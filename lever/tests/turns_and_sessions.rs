@@ -827,25 +827,115 @@ fn lever_speaks_every_message_documented_in_readme() {
     let fulcrum_sock = dir.0.join("fulcrum.sock");
     let fulcrum_listener = std::os::unix::net::UnixListener::bind(&fulcrum_sock).unwrap();
     let fulcrum_thread = std::thread::spawn(move || {
-        if let Ok((mut stream, _)) = fulcrum_listener.accept() {
-            let hello = read_raw_frame(&mut stream).unwrap();
-            assert_eq!(hello, json!({ "version": 1 }));
-            write_frame(&mut stream, &json!({ "version": 1 })).unwrap();
-            let req = read_raw_frame(&mut stream).unwrap();
-            assert_eq!(req["op"], "snapshot");
-            write_frame(
-                &mut stream,
-                &json!({
-                    "reply": "snapshot",
-                    "workspace": 1,
-                    "active": null,
-                    "locked": false,
-                    "pointer_display": null,
-                    "windows": [],
-                    "displays": []
-                }),
-            )
-            .unwrap();
+        use fulcrum_wire::protocol::{
+            crowbar_agent_v1::{crowbar_agent_context_v1, crowbar_agent_manager_v1, crowbar_thread_socket_v1},
+            wayland::{wl_callback, wl_display, wl_registry},
+        };
+        use fulcrum_wire::{ArgReader, ArgWriter, Connection, Encode};
+
+        fn send(conn: &mut Connection, obj: u32, msg: impl Encode) {
+            let mut w = ArgWriter::default();
+            let op = msg.opcode();
+            msg.encode(&mut w);
+            let (bytes, fds) = w.finish(obj, op).unwrap();
+            let _ = conn.queue(bytes, fds);
+            let _ = conn.flush();
+        }
+        if let Ok((stream, _)) = fulcrum_listener.accept() {
+            let mut conn = Connection::new(stream).unwrap();
+            let mut reg_id = 0u32;
+            let mut mgr_id = 0u32;
+            let mut ctx_id = 0u32;
+            let deadline = std::time::Instant::now() + Duration::from_secs(15);
+            while std::time::Instant::now() < deadline {
+                if let Ok(Some(msg)) = conn.next_message() {
+                    let mut r = ArgReader::new(&msg.body, conn.fds());
+                    if msg.header.object == 1 {
+                        if let Ok(req) = wl_display::Request::decode(msg.header.opcode, &mut r) {
+                            match req {
+                                wl_display::Request::GetRegistry { registry } => {
+                                    reg_id = registry.0;
+                                    send(
+                                        &mut conn,
+                                        reg_id,
+                                        wl_registry::Event::Global {
+                                            name: 1,
+                                            interface: crowbar_agent_manager_v1::NAME.into(),
+                                            version: 1,
+                                        },
+                                    );
+                                    send(
+                                        &mut conn,
+                                        reg_id,
+                                        wl_registry::Event::Global {
+                                            name: 2,
+                                            interface: crowbar_agent_context_v1::NAME.into(),
+                                            version: 1,
+                                        },
+                                    );
+                                }
+                                wl_display::Request::Sync { callback } => {
+                                    send(&mut conn, callback.0, wl_callback::Event::Done { callback_data: 0 });
+                                }
+                            }
+                        }
+                    } else if msg.header.object == reg_id {
+                        if let Ok(wl_registry::Request::Bind { id, .. }) =
+                            wl_registry::Request::decode(msg.header.opcode, &mut r)
+                        {
+                            if id.interface == crowbar_agent_manager_v1::NAME {
+                                mgr_id = id.id;
+                            } else if id.interface == crowbar_agent_context_v1::NAME {
+                                ctx_id = id.id;
+                                send(
+                                    &mut conn,
+                                    ctx_id,
+                                    crowbar_agent_context_v1::Event::State {
+                                        workspace: 1,
+                                        active_window: None,
+                                        locked: 0,
+                                        pointer_display: None,
+                                    },
+                                );
+                                send(&mut conn, ctx_id, crowbar_agent_context_v1::Event::Done);
+                            }
+                        }
+                    } else if msg.header.object == mgr_id {
+                        if let Ok(crowbar_agent_manager_v1::Request::CreateThreadSocket { id, .. }) =
+                            crowbar_agent_manager_v1::Request::decode(msg.header.opcode, &mut r)
+                        {
+                            send(
+                                &mut conn,
+                                id.0,
+                                crowbar_thread_socket_v1::Event::Failed {
+                                    reason: "unused".into(),
+                                },
+                            );
+                        }
+                    } else if msg.header.object == ctx_id
+                        && let Ok(crowbar_agent_context_v1::Request::Refresh) =
+                            crowbar_agent_context_v1::Request::decode(msg.header.opcode, &mut r)
+                    {
+                        send(
+                            &mut conn,
+                            ctx_id,
+                            crowbar_agent_context_v1::Event::State {
+                                workspace: 1,
+                                active_window: None,
+                                locked: 0,
+                                pointer_display: None,
+                            },
+                        );
+                        send(&mut conn, ctx_id, crowbar_agent_context_v1::Event::Done);
+                    }
+                    continue;
+                }
+                match conn.fill() {
+                    Ok(0) => std::thread::sleep(Duration::from_millis(5)),
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
         }
     });
 
@@ -858,7 +948,7 @@ fn lever_speaks_every_message_documented_in_readme() {
         "--script".into(),
         "--harness-arg".into(),
         script.to_str().unwrap().into(),
-        "--fulcrum-socket".into(),
+        "--fulcrum-wayland-socket".into(),
         fulcrum_sock.to_str().unwrap().into(),
     ];
     let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
@@ -2416,41 +2506,97 @@ fn harness_env_disables_autoupdate_and_free_models_until_chosen_and_selects_mode
 
 #[test]
 fn idle_lever_main_poll_loop_wakes_and_reconnects_after_fulcrum_restart() {
+    use fulcrum_wire::protocol::{
+        crowbar_agent_v1::{crowbar_agent_context_v1, crowbar_agent_manager_v1},
+        wayland::{wl_callback, wl_display, wl_registry},
+    };
+    use fulcrum_wire::{ArgReader, ArgWriter, Connection, Encode};
     use std::os::unix::net::UnixListener;
 
     let dir = TempDir::new();
     let uid = my_uid();
-    let fulcrum_sock = dir.0.join("fulcrum-agent.sock");
+    let fulcrum_sock = dir.0.join("fulcrum-wl");
     let listener1 = UnixListener::bind(&fulcrum_sock).unwrap();
     listener1.set_nonblocking(true).unwrap();
 
-    let extra: Vec<String> = vec!["--fulcrum-socket".into(), fulcrum_sock.to_str().unwrap().into()];
+    let extra: Vec<String> = vec!["--fulcrum-wayland-socket".into(), fulcrum_sock.to_str().unwrap().into()];
     let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
 
-    let accept_within = |listener: &UnixListener, label: &str| {
+    let accept_and_handshake = |listener: &UnixListener, label: &str| {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        loop {
+        let stream = loop {
             match listener.accept() {
-                Ok((stream, _)) => {
-                    stream.set_nonblocking(false).unwrap();
-                    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-                    stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
-                    return stream;
-                }
+                Ok((stream, _)) => break stream,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     assert!(std::time::Instant::now() < deadline, "timed out waiting for {label}");
                     std::thread::sleep(Duration::from_millis(20));
                 }
                 Err(e) => panic!("{label} accept failed: {e}"),
             }
+        };
+        let mut conn = Connection::new(stream).unwrap();
+        fn send(conn: &mut Connection, obj: u32, msg: impl Encode) {
+            let mut w = ArgWriter::default();
+            let op = msg.opcode();
+            msg.encode(&mut w);
+            let (bytes, fds) = w.finish(obj, op).unwrap();
+            let _ = conn.queue(bytes, fds);
+            let _ = conn.flush();
         }
+        let mut reg_id = 0u32;
+        let mut bound_mgr = false;
+        while !bound_mgr {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out during {label} handshake"
+            );
+            if let Ok(Some(msg)) = conn.next_message() {
+                let mut r = ArgReader::new(&msg.body, conn.fds());
+                if msg.header.object == 1 {
+                    match wl_display::Request::decode(msg.header.opcode, &mut r).unwrap() {
+                        wl_display::Request::GetRegistry { registry } => {
+                            reg_id = registry.0;
+                            send(
+                                &mut conn,
+                                reg_id,
+                                wl_registry::Event::Global {
+                                    name: 1,
+                                    interface: crowbar_agent_manager_v1::NAME.into(),
+                                    version: 1,
+                                },
+                            );
+                            send(
+                                &mut conn,
+                                reg_id,
+                                wl_registry::Event::Global {
+                                    name: 2,
+                                    interface: crowbar_agent_context_v1::NAME.into(),
+                                    version: 1,
+                                },
+                            );
+                        }
+                        wl_display::Request::Sync { callback } => {
+                            send(&mut conn, callback.0, wl_callback::Event::Done { callback_data: 0 });
+                        }
+                    }
+                } else if msg.header.object == reg_id {
+                    let wl_registry::Request::Bind { id, .. } =
+                        wl_registry::Request::decode(msg.header.opcode, &mut r).unwrap();
+                    if id.interface == crowbar_agent_manager_v1::NAME {
+                        bound_mgr = true;
+                    }
+                }
+                continue;
+            }
+            if conn.fill().unwrap() == 0 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        conn
     };
 
     // 1. Lever connects eagerly at startup with zero client peers connected.
-    let mut conn1 = accept_within(&listener1, "initial Fulcrum connection");
-    let ver1 = read_frame(&mut conn1).unwrap();
-    assert_eq!(ver1["version"], 1);
-    write_frame(&mut conn1, &json!({ "version": 1 })).unwrap();
+    let conn1 = accept_and_handshake(&listener1, "initial Fulcrum connection");
 
     // Give Lever a moment to enter its idle `poll(2)` sleep (`timeout = -1`).
     std::thread::sleep(Duration::from_millis(80));
@@ -2465,11 +2611,8 @@ fn idle_lever_main_poll_loop_wakes_and_reconnects_after_fulcrum_restart() {
 
     // 3. Lever's main poll loop must wake on `POLLRDHUP` and reconnect with no
     //    peer activity or RPCs.
-    let mut conn2 = accept_within(&listener2, "idle reconnect after Fulcrum restart");
-    let ver2 = read_frame(&mut conn2).unwrap();
-    assert_eq!(ver2["version"], 1);
-    write_frame(&mut conn2, &json!({ "version": 1 })).unwrap();
-
+    let conn2 = accept_and_handshake(&listener2, "idle reconnect after Fulcrum restart");
+    drop(conn2);
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 }

@@ -1384,6 +1384,106 @@ fn in_process_first_send_fails_cleanly_when_harness_cannot_honor_thread_mode() {
     );
 }
 
+fn emit_fake_context_snapshot(
+    conn: &mut fulcrum_wire::Connection,
+    context_id: u32,
+    snap: &serde_json::Value,
+    prev_displays: &mut std::collections::HashSet<String>,
+    prev_windows: &mut std::collections::HashSet<String>,
+) {
+    use fulcrum_wire::protocol::crowbar_agent_v1::crowbar_agent_context_v1;
+    let workspace = snap["workspace"].as_u64().unwrap_or(1) as u32;
+    let active_window = snap["active"].as_str().map(str::to_string);
+    let locked = u32::from(snap["locked"].as_bool().unwrap_or(false));
+    let pointer_display = snap["pointer_display"].as_str().map(str::to_string);
+    fake_wl_send(
+        conn,
+        context_id,
+        crowbar_agent_context_v1::Event::State {
+            workspace,
+            active_window,
+            locked,
+            pointer_display,
+        },
+    );
+
+    let mut next_displays = std::collections::HashSet::new();
+    if let Some(arr) = snap["displays"].as_array() {
+        for d in arr {
+            let name = d["name"].as_str().unwrap_or("").to_string();
+            if name.is_empty() {
+                continue;
+            }
+            next_displays.insert(name.clone());
+            fake_wl_send(
+                conn,
+                context_id,
+                crowbar_agent_context_v1::Event::Display {
+                    name,
+                    width: d["width"].as_i64().unwrap_or(1280) as i32,
+                    height: d["height"].as_i64().unwrap_or(800) as i32,
+                    x: d["x"].as_i64().unwrap_or(0) as i32,
+                    y: d["y"].as_i64().unwrap_or(0) as i32,
+                    scale: d["scale"].as_u64().unwrap_or(120) as u32,
+                },
+            );
+        }
+    }
+    for gone in prev_displays.difference(&next_displays) {
+        fake_wl_send(
+            conn,
+            context_id,
+            crowbar_agent_context_v1::Event::DisplayRemoved { name: gone.clone() },
+        );
+    }
+    *prev_displays = next_displays;
+
+    let mut next_windows = std::collections::HashSet::new();
+    if let Some(arr) = snap["windows"].as_array() {
+        for w in arr {
+            let id = w["id"].as_str().unwrap_or("").to_string();
+            if id.is_empty() {
+                continue;
+            }
+            next_windows.insert(id.clone());
+            let mode = match w["mode"].as_str().unwrap_or("floating") {
+                "tiled" => crowbar_agent_context_v1::window_mode::TILED,
+                "maximized" => crowbar_agent_context_v1::window_mode::MAXIMIZED,
+                "fullscreen" => crowbar_agent_context_v1::window_mode::FULLSCREEN,
+                _ => crowbar_agent_context_v1::window_mode::FLOATING,
+            };
+            let rect = w.get("rect");
+            fake_wl_send(
+                conn,
+                context_id,
+                crowbar_agent_context_v1::Event::Window {
+                    id,
+                    app_id: w["app_id"].as_str().unwrap_or("").to_string(),
+                    title: w["title"].as_str().unwrap_or("").to_string(),
+                    workspace: w["workspace"].as_u64().unwrap_or(1) as u32,
+                    display: w["display"].as_str().map(str::to_string),
+                    mode,
+                    x: rect.and_then(|r| r["x"].as_i64()).unwrap_or(0) as i32,
+                    y: rect.and_then(|r| r["y"].as_i64()).unwrap_or(0) as i32,
+                    width: rect.and_then(|r| r["width"].as_i64()).unwrap_or(800) as i32,
+                    height: rect.and_then(|r| r["height"].as_i64()).unwrap_or(600) as i32,
+                    attention: u32::from(w["attention"].as_bool().unwrap_or(false)),
+                },
+            );
+        }
+    }
+    for gone in prev_windows.difference(&next_windows) {
+        fake_wl_send(
+            conn,
+            context_id,
+            crowbar_agent_context_v1::Event::WindowClosed { id: gone.clone() },
+        );
+    }
+    *prev_windows = next_windows;
+
+    fake_wl_send(conn, context_id, crowbar_agent_context_v1::Event::Done);
+}
+
 struct FakeFulcrum {
     sock: PathBuf,
     snapshot: std::sync::Arc<std::sync::Mutex<serde_json::Value>>,
@@ -1393,45 +1493,126 @@ struct FakeFulcrum {
 
 impl FakeFulcrum {
     fn start(dir: &std::path::Path, initial: serde_json::Value) -> Self {
-        use crowbar_ipc::frames::{self, DEFAULT_MAX_FRAME};
+        Self::start_at(dir.join("fulcrum-wl"), initial)
+    }
+
+    fn start_at(sock: PathBuf, initial: serde_json::Value) -> Self {
+        use fulcrum_wire::protocol::{
+            crowbar_agent_v1::{crowbar_agent_context_v1, crowbar_agent_manager_v1, crowbar_thread_socket_v1},
+            wayland::{wl_callback, wl_display, wl_registry},
+        };
+        use fulcrum_wire::{ArgReader, Connection};
         use std::os::unix::net::UnixListener;
         use std::sync::{
             Arc, Mutex,
             atomic::{AtomicBool, Ordering},
         };
 
-        let sock = dir.join("fulcrum-agent.sock");
         let _ = std::fs::remove_file(&sock);
-        let listener = UnixListener::bind(&sock).expect("bind fake fulcrum socket");
+        let listener = UnixListener::bind(&sock).expect("bind fake fulcrum wayland socket");
         listener.set_nonblocking(true).expect("nonblocking listener");
+        let threads_dir = sock.parent().unwrap().join("fake-threads");
+        std::fs::create_dir_all(&threads_dir).expect("create fake threads dir");
         let snapshot = Arc::new(Mutex::new(initial));
         let stop = Arc::new(AtomicBool::new(false));
         let snap_ref = Arc::clone(&snapshot);
         let stop_ref = Arc::clone(&stop);
         let thread = std::thread::spawn(move || {
+            let mut next_sock = 0u32;
             while !stop_ref.load(Ordering::Relaxed) {
                 match listener.accept() {
-                    Ok((mut stream, _)) => {
-                        let _ = stream.set_nonblocking(false);
-                        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-                        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-                        let v: serde_json::Value = match frames::read_frame(&mut stream, DEFAULT_MAX_FRAME) {
-                            Ok(v) => v,
-                            Err(_) => continue,
-                        };
-                        if v["version"] != 1 {
+                    Ok((stream, _)) => {
+                        let Ok(mut conn) = Connection::new(stream) else {
                             continue;
-                        }
-                        if frames::write_frame(&mut stream, &json!({ "version": 1 })).is_err() {
-                            continue;
-                        }
-                        let req: serde_json::Value = match frames::read_frame(&mut stream, DEFAULT_MAX_FRAME) {
-                            Ok(r) => r,
-                            Err(_) => continue,
                         };
-                        if req["op"] == "snapshot" {
-                            let reply = snap_ref.lock().unwrap().clone();
-                            let _ = frames::write_frame(&mut stream, &reply);
+                        let mut registry_id = 0u32;
+                        let mut manager_id = 0u32;
+                        let mut context_id = 0u32;
+                        let mut prev_displays = std::collections::HashSet::new();
+                        let mut prev_windows = std::collections::HashSet::new();
+                        while let Some(msg) = fake_wl_next(&mut conn, &stop_ref) {
+                            let mut reader = ArgReader::new(&msg.body, conn.fds());
+                            let obj = msg.header.object;
+                            if obj == 1 {
+                                if let Ok(req) = wl_display::Request::decode(msg.header.opcode, &mut reader) {
+                                    match req {
+                                        wl_display::Request::GetRegistry { registry } => {
+                                            registry_id = registry.0;
+                                            fake_wl_send(
+                                                &mut conn,
+                                                registry_id,
+                                                wl_registry::Event::Global {
+                                                    name: 1,
+                                                    interface: crowbar_agent_manager_v1::NAME.into(),
+                                                    version: 1,
+                                                },
+                                            );
+                                            fake_wl_send(
+                                                &mut conn,
+                                                registry_id,
+                                                wl_registry::Event::Global {
+                                                    name: 2,
+                                                    interface: crowbar_agent_context_v1::NAME.into(),
+                                                    version: 1,
+                                                },
+                                            );
+                                        }
+                                        wl_display::Request::Sync { callback } => {
+                                            fake_wl_send(
+                                                &mut conn,
+                                                callback.0,
+                                                wl_callback::Event::Done { callback_data: 0 },
+                                            );
+                                        }
+                                    }
+                                }
+                            } else if obj == registry_id {
+                                if let Ok(wl_registry::Request::Bind { id, .. }) =
+                                    wl_registry::Request::decode(msg.header.opcode, &mut reader)
+                                {
+                                    if id.interface == crowbar_agent_manager_v1::NAME {
+                                        manager_id = id.id;
+                                    } else if id.interface == crowbar_agent_context_v1::NAME {
+                                        context_id = id.id;
+                                        let snap = snap_ref.lock().unwrap().clone();
+                                        emit_fake_context_snapshot(
+                                            &mut conn,
+                                            context_id,
+                                            &snap,
+                                            &mut prev_displays,
+                                            &mut prev_windows,
+                                        );
+                                    }
+                                }
+                            } else if obj == manager_id {
+                                if let Ok(crowbar_agent_manager_v1::Request::CreateThreadSocket { id, .. }) =
+                                    crowbar_agent_manager_v1::Request::decode(msg.header.opcode, &mut reader)
+                                {
+                                    next_sock += 1;
+                                    let sp = threads_dir.join(format!("t-{next_sock}"));
+                                    let _ = std::fs::remove_file(&sp);
+                                    let _ = UnixListener::bind(&sp);
+                                    fake_wl_send(
+                                        &mut conn,
+                                        id.0,
+                                        crowbar_thread_socket_v1::Event::Ready {
+                                            path: sp.to_string_lossy().into_owned(),
+                                        },
+                                    );
+                                }
+                            } else if obj == context_id
+                                && let Ok(crowbar_agent_context_v1::Request::Refresh) =
+                                    crowbar_agent_context_v1::Request::decode(msg.header.opcode, &mut reader)
+                            {
+                                let snap = snap_ref.lock().unwrap().clone();
+                                emit_fake_context_snapshot(
+                                    &mut conn,
+                                    context_id,
+                                    &snap,
+                                    &mut prev_displays,
+                                    &mut prev_windows,
+                                );
+                            }
                         }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -1481,17 +1662,13 @@ fn build_service_with_fulcrum(
         Some(fake_config()),
         Box::new(handle.factory()),
         None,
-        Some(fulcrum_socket.clone()),
+        Some(fulcrum_socket),
         tool_sock,
         DEFAULT_IDLE_TIMEOUT,
         DEFAULT_STOP_TIMEOUT,
         DEFAULT_WAKE_QUIET,
         DEFAULT_DISCOVERY_DEBOUNCE,
     );
-    let wl_sock = fulcrum_socket.with_file_name("fulcrum-wl");
-    if wl_sock.exists() {
-        svc.set_fulcrum_wayland_socket(wl_sock);
-    }
     let runtime_dir = dir.0.join("runtime");
     std::fs::create_dir_all(&runtime_dir).expect("create test runtime dir");
     svc.set_capture_runtime_dir_for_test(runtime_dir);
@@ -2832,7 +3009,7 @@ fn desktop_context_mcp_subagent_isolation_and_error_paths() {
     assert!(prompt2.contains("Workspace: 1 -> 2"), "{prompt2}");
 
     // Missing/unreachable Fulcrum returns a clean MCP error while turn 2 is active.
-    let _ = std::fs::remove_file(&fulcrum.sock);
+    drop(fulcrum);
     let no_fulcrum = svc.handle_request(
         99,
         false,
@@ -3049,10 +3226,8 @@ struct ShareFulcrumState {
 
 struct FakeShareFulcrum {
     sock: PathBuf,
-    wl_sock: PathBuf,
     state: std::sync::Arc<std::sync::Mutex<ShareFulcrumState>>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
     wl_thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -3077,12 +3252,20 @@ fn fake_wl_next(
     conn: &mut fulcrum_wire::Connection,
     stop: &std::sync::atomic::AtomicBool,
 ) -> Option<fulcrum_wire::Incoming> {
+    use std::os::fd::AsRawFd;
     while !stop.load(std::sync::atomic::Ordering::Relaxed) {
         if let Ok(Some(msg)) = conn.next_message() {
             return Some(msg);
         }
         match conn.fill() {
-            Ok(0) => std::thread::sleep(Duration::from_millis(2)),
+            Ok(0) => {
+                let mut pfd = [libc::pollfd {
+                    fd: conn.stream().as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                }];
+                let _ = crowbar_lever::sys::poll(&mut pfd, 5);
+            }
             Ok(_) => {}
             Err(_) => return None,
         }
@@ -3121,6 +3304,7 @@ fn serve_fake_share_thread_client(
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) {
     use fulcrum_wire::protocol::{
+        crowbar_agent_v1::{crowbar_agent_clipboard_read_v1, crowbar_agent_op_v1, crowbar_agent_ops_v1},
         ext_foreign_toplevel_list_v1::{ext_foreign_toplevel_handle_v1, ext_foreign_toplevel_list_v1},
         ext_image_capture_source_v1::{
             ext_foreign_toplevel_image_capture_source_manager_v1, ext_output_image_capture_source_manager_v1,
@@ -3142,6 +3326,7 @@ fn serve_fake_share_thread_client(
     let mut toplevel_src_mgr = 0u32;
     let mut output_src_mgr = 0u32;
     let mut cap_mgr = 0u32;
+    let mut ops_id = 0u32;
     let mut output_globals: HashMap<u32, String> = HashMap::new(); // global_name -> display name
     let mut output_objs: HashMap<u32, String> = HashMap::new(); // obj_id -> display name
     let mut toplevel_handles: HashMap<u32, String> = HashMap::new(); // handle_id -> window id
@@ -3166,6 +3351,7 @@ fn serve_fake_share_thread_client(
                             (3, ext_output_image_capture_source_manager_v1::NAME),
                             (4, ext_foreign_toplevel_image_capture_source_manager_v1::NAME),
                             (5, ext_image_copy_capture_manager_v1::NAME),
+                            (6, crowbar_agent_ops_v1::NAME),
                         ] {
                             fake_wl_send(
                                 &mut conn,
@@ -3273,6 +3459,7 @@ fn serve_fake_share_thread_client(
                     ext_output_image_capture_source_manager_v1::NAME => output_src_mgr = id.id,
                     ext_foreign_toplevel_image_capture_source_manager_v1::NAME => toplevel_src_mgr = id.id,
                     ext_image_copy_capture_manager_v1::NAME => cap_mgr = id.id,
+                    crowbar_agent_ops_v1::NAME => ops_id = id.id,
                     _ => {}
                 }
             }
@@ -3450,24 +3637,425 @@ fn serve_fake_share_thread_client(
                     _ => {}
                 }
             }
+        } else if obj == ops_id
+            && let Ok(req) = crowbar_agent_ops_v1::Request::decode(msg.header.opcode, &mut reader)
+        {
+            let btn_str = |b: u32| match b {
+                crowbar_agent_ops_v1::button::RIGHT => "right",
+                crowbar_agent_ops_v1::button::MIDDLE => "middle",
+                _ => "left",
+            };
+            let map_err_reason = |code: &str| match code {
+                "not_shared" => crowbar_agent_op_v1::reason::NOT_SHARED,
+                "stepped_in" => crowbar_agent_op_v1::reason::STEPPED_IN,
+                "in_use" => crowbar_agent_op_v1::reason::IN_USE,
+                "locked" => crowbar_agent_op_v1::reason::LOCKED,
+                "stopped" => crowbar_agent_op_v1::reason::STOPPED,
+                "not_found" => crowbar_agent_op_v1::reason::NOT_FOUND,
+                "not_visible" => crowbar_agent_op_v1::reason::NOT_VISIBLE,
+                "invalid_request" => crowbar_agent_op_v1::reason::INVALID_REQUEST,
+                "busy" => crowbar_agent_op_v1::reason::BUSY,
+                _ => crowbar_agent_op_v1::reason::UNAVAILABLE,
+            };
+            match req {
+                crowbar_agent_ops_v1::Request::Click {
+                    id,
+                    window_id,
+                    x,
+                    y,
+                    button,
+                    count,
+                    wait_ms,
+                } => {
+                    let rec = json!({
+                        "op": "input_click",
+                        "thread": thread_id,
+                        "id": window_id,
+                        "x": x,
+                        "y": y,
+                        "button": btn_str(button),
+                        "count": count,
+                        "wait_ms": wait_ms,
+                    });
+                    let outcome = {
+                        let mut g = state.lock().unwrap();
+                        g.input_requests.push(rec);
+                        if g.locked {
+                            Err((crowbar_agent_op_v1::reason::LOCKED, "the desktop is locked".to_string()))
+                        } else if let Some((code, msg)) = g.forced_input_error.take() {
+                            Err((map_err_reason(&code), msg))
+                        } else if g.use_grants.contains_key(&(thread_id.to_string(), window_id)) {
+                            Ok(1u32)
+                        } else {
+                            Err((
+                                crowbar_agent_op_v1::reason::NOT_SHARED,
+                                "window is not shared for use with this thread".to_string(),
+                            ))
+                        }
+                    };
+                    match outcome {
+                        Ok(drawn) => fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Done { drawn }),
+                        Err((reason, message)) => {
+                            fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Refused { reason, message })
+                        }
+                    }
+                }
+                crowbar_agent_ops_v1::Request::Drag {
+                    id,
+                    window_id,
+                    from_x,
+                    from_y,
+                    to_x,
+                    to_y,
+                    button,
+                    wait_ms,
+                } => {
+                    let rec = json!({
+                        "op": "input_drag",
+                        "thread": thread_id,
+                        "id": window_id,
+                        "from_x": from_x,
+                        "from_y": from_y,
+                        "to_x": to_x,
+                        "to_y": to_y,
+                        "button": btn_str(button),
+                        "wait_ms": wait_ms,
+                    });
+                    let outcome = {
+                        let mut g = state.lock().unwrap();
+                        g.input_requests.push(rec);
+                        if g.locked {
+                            Err((crowbar_agent_op_v1::reason::LOCKED, "the desktop is locked".to_string()))
+                        } else if let Some((code, msg)) = g.forced_input_error.take() {
+                            Err((map_err_reason(&code), msg))
+                        } else if g.use_grants.contains_key(&(thread_id.to_string(), window_id)) {
+                            Ok(1u32)
+                        } else {
+                            Err((
+                                crowbar_agent_op_v1::reason::NOT_SHARED,
+                                "window is not shared for use with this thread".to_string(),
+                            ))
+                        }
+                    };
+                    match outcome {
+                        Ok(drawn) => fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Done { drawn }),
+                        Err((reason, message)) => {
+                            fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Refused { reason, message })
+                        }
+                    }
+                }
+                crowbar_agent_ops_v1::Request::Scroll {
+                    id,
+                    window_id,
+                    x,
+                    y,
+                    dx,
+                    dy,
+                    wait_ms,
+                } => {
+                    let rec = json!({
+                        "op": "input_scroll",
+                        "thread": thread_id,
+                        "id": window_id,
+                        "x": x,
+                        "y": y,
+                        "dx": dx,
+                        "dy": dy,
+                        "wait_ms": wait_ms,
+                    });
+                    let outcome = {
+                        let mut g = state.lock().unwrap();
+                        g.input_requests.push(rec);
+                        if g.locked {
+                            Err((crowbar_agent_op_v1::reason::LOCKED, "the desktop is locked".to_string()))
+                        } else if let Some((code, msg)) = g.forced_input_error.take() {
+                            Err((map_err_reason(&code), msg))
+                        } else if g.use_grants.contains_key(&(thread_id.to_string(), window_id)) {
+                            Ok(1u32)
+                        } else {
+                            Err((
+                                crowbar_agent_op_v1::reason::NOT_SHARED,
+                                "window is not shared for use with this thread".to_string(),
+                            ))
+                        }
+                    };
+                    match outcome {
+                        Ok(drawn) => fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Done { drawn }),
+                        Err((reason, message)) => {
+                            fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Refused { reason, message })
+                        }
+                    }
+                }
+                crowbar_agent_ops_v1::Request::Key {
+                    id,
+                    window_id,
+                    key,
+                    wait_ms,
+                } => {
+                    let rec = json!({
+                        "op": "input_key",
+                        "thread": thread_id,
+                        "id": window_id,
+                        "key": key,
+                        "wait_ms": wait_ms,
+                    });
+                    let outcome = {
+                        let mut g = state.lock().unwrap();
+                        g.input_requests.push(rec);
+                        if g.locked {
+                            Err((crowbar_agent_op_v1::reason::LOCKED, "the desktop is locked".to_string()))
+                        } else if let Some((code, msg)) = g.forced_input_error.take() {
+                            Err((map_err_reason(&code), msg))
+                        } else if g.use_grants.contains_key(&(thread_id.to_string(), window_id)) {
+                            Ok(1u32)
+                        } else {
+                            Err((
+                                crowbar_agent_op_v1::reason::NOT_SHARED,
+                                "window is not shared for use with this thread".to_string(),
+                            ))
+                        }
+                    };
+                    match outcome {
+                        Ok(drawn) => fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Done { drawn }),
+                        Err((reason, message)) => {
+                            fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Refused { reason, message })
+                        }
+                    }
+                }
+                crowbar_agent_ops_v1::Request::Text {
+                    id,
+                    window_id,
+                    text,
+                    wait_ms,
+                } => {
+                    let rec = json!({
+                        "op": "input_text",
+                        "thread": thread_id,
+                        "id": window_id,
+                        "text": text,
+                        "wait_ms": wait_ms,
+                    });
+                    let outcome = {
+                        let mut g = state.lock().unwrap();
+                        g.input_requests.push(rec);
+                        if g.locked {
+                            Err((crowbar_agent_op_v1::reason::LOCKED, "the desktop is locked".to_string()))
+                        } else if let Some((code, msg)) = g.forced_input_error.take() {
+                            Err((map_err_reason(&code), msg))
+                        } else if g.use_grants.contains_key(&(thread_id.to_string(), window_id)) {
+                            Ok(1u32)
+                        } else {
+                            Err((
+                                crowbar_agent_op_v1::reason::NOT_SHARED,
+                                "window is not shared for use with this thread".to_string(),
+                            ))
+                        }
+                    };
+                    match outcome {
+                        Ok(drawn) => fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Done { drawn }),
+                        Err((reason, message)) => {
+                            fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Refused { reason, message })
+                        }
+                    }
+                }
+                crowbar_agent_ops_v1::Request::Wait { id, window_id, wait_ms } => {
+                    let rec = json!({
+                        "op": "input_wait",
+                        "thread": thread_id,
+                        "id": window_id,
+                        "wait_ms": wait_ms,
+                    });
+                    let outcome = {
+                        let mut g = state.lock().unwrap();
+                        g.input_requests.push(rec);
+                        if g.locked {
+                            Err((crowbar_agent_op_v1::reason::LOCKED, "the desktop is locked".to_string()))
+                        } else if let Some((code, msg)) = g.forced_input_error.take() {
+                            Err((map_err_reason(&code), msg))
+                        } else if g.use_grants.contains_key(&(thread_id.to_string(), window_id)) {
+                            Ok(1u32)
+                        } else {
+                            Err((
+                                crowbar_agent_op_v1::reason::NOT_SHARED,
+                                "window is not shared for use with this thread".to_string(),
+                            ))
+                        }
+                    };
+                    match outcome {
+                        Ok(drawn) => fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Done { drawn }),
+                        Err((reason, message)) => {
+                            fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Refused { reason, message })
+                        }
+                    }
+                }
+                crowbar_agent_ops_v1::Request::ReadClipboard { id, kind, source, .. } => {
+                    let is_agent = source == crowbar_agent_ops_v1::clipboard_source::AGENT;
+                    let is_sel_only = kind == crowbar_agent_ops_v1::clipboard_kind::PRIMARY_SELECTION;
+                    let include_sel = kind == crowbar_agent_ops_v1::clipboard_kind::CLIPBOARD_AND_SELECTION;
+                    let op_name = if is_sel_only {
+                        "read_selection"
+                    } else {
+                        "read_clipboard"
+                    };
+                    let payload = {
+                        let mut g = state.lock().unwrap();
+                        g.read_calls.push((
+                            if is_agent {
+                                format!("{op_name}:agent")
+                            } else {
+                                op_name.to_string()
+                            },
+                            thread_id.to_string(),
+                        ));
+                        if g.locked {
+                            Err((
+                                crowbar_agent_clipboard_read_v1::reason::LOCKED,
+                                "Desktop is locked.".to_string(),
+                            ))
+                        } else if is_agent {
+                            let holds = g.agent_clipboard_thread.as_ref().is_none_or(|t| t == thread_id);
+                            if holds {
+                                Ok((
+                                    (!is_sel_only).then(|| g.clipboard.clone()),
+                                    (is_sel_only || include_sel).then(|| g.selection.clone()),
+                                ))
+                            } else {
+                                Ok((
+                                    (!is_sel_only).then(|| json!({ "empty": true })),
+                                    (is_sel_only || include_sel).then(|| json!({ "empty": true })),
+                                ))
+                            }
+                        } else if let Some(scope) = g.grants.get(thread_id).cloned() {
+                            if scope == "once" {
+                                g.grants.remove(thread_id);
+                            }
+                            Ok((
+                                (!is_sel_only).then(|| g.clipboard.clone()),
+                                (is_sel_only || include_sel).then(|| g.selection.clone()),
+                            ))
+                        } else {
+                            Err((
+                                crowbar_agent_clipboard_read_v1::reason::NOT_SHARED,
+                                "Clipboard is not shared with this thread.".to_string(),
+                            ))
+                        }
+                    };
+                    let write_pipe = |bytes: Vec<u8>| -> OwnedFd {
+                        let (rfd, wfd) = rustix::pipe::pipe().expect("pipe");
+                        std::thread::spawn(move || {
+                            use std::io::Write;
+                            let mut f = std::fs::File::from(wfd);
+                            let _ = f.write_all(&bytes);
+                        });
+                        rfd
+                    };
+                    match payload {
+                        Err((reason, message)) => {
+                            fake_wl_send(
+                                &mut conn,
+                                id.0,
+                                crowbar_agent_clipboard_read_v1::Event::Refused { reason, message },
+                            );
+                        }
+                        Ok((clip_val, sel_val)) => {
+                            if let Some(clip) = clip_val {
+                                if clip["empty"].as_bool().unwrap_or(true) {
+                                    fake_wl_send(
+                                        &mut conn,
+                                        id.0,
+                                        crowbar_agent_clipboard_read_v1::Event::ClipboardEmpty,
+                                    );
+                                } else if let Some(b64) = clip["data_base64"].as_str() {
+                                    let raw = decode_b64_test(b64);
+                                    let mime = clip["mime"].as_str().unwrap_or("image/png").to_string();
+                                    let rfd = write_pipe(raw);
+                                    fake_wl_send(
+                                        &mut conn,
+                                        id.0,
+                                        crowbar_agent_clipboard_read_v1::Event::Clipboard {
+                                            mime_type: mime,
+                                            fd: rfd,
+                                        },
+                                    );
+                                } else {
+                                    let text = clip["text"].as_str().unwrap_or("").as_bytes().to_vec();
+                                    let mime = clip["mime"].as_str().unwrap_or("text/plain;charset=utf-8").to_string();
+                                    let rfd = write_pipe(text);
+                                    fake_wl_send(
+                                        &mut conn,
+                                        id.0,
+                                        crowbar_agent_clipboard_read_v1::Event::Clipboard {
+                                            mime_type: mime,
+                                            fd: rfd,
+                                        },
+                                    );
+                                }
+                            }
+                            if let Some(sel) = sel_val {
+                                if sel["empty"].as_bool().unwrap_or(true) {
+                                    fake_wl_send(
+                                        &mut conn,
+                                        id.0,
+                                        crowbar_agent_clipboard_read_v1::Event::SelectionEmpty,
+                                    );
+                                } else {
+                                    let text = sel["text"].as_str().unwrap_or("").as_bytes().to_vec();
+                                    let mime = sel["mime"].as_str().unwrap_or("text/plain").to_string();
+                                    let rfd = write_pipe(text);
+                                    fake_wl_send(
+                                        &mut conn,
+                                        id.0,
+                                        crowbar_agent_clipboard_read_v1::Event::Selection {
+                                            mime_type: mime,
+                                            fd: rfd,
+                                        },
+                                    );
+                                }
+                            }
+                            fake_wl_send(&mut conn, id.0, crowbar_agent_clipboard_read_v1::Event::Done);
+                        }
+                    }
+                }
+                _ => {}
+            }
         }
     }
 }
 
+fn decode_b64_test(input: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut buf = 0u32;
+    let mut bits = 0u32;
+    for b in input.bytes() {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' | b'\n' | b'\r' | b' ' => continue,
+            _ => continue,
+        };
+        buf = (buf << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    out
+}
+
 impl FakeShareFulcrum {
     fn start(dir: &std::path::Path) -> Self {
-        use crowbar_ipc::frames::{self, DEFAULT_MAX_FRAME};
-        use fulcrum_wire::protocol::crowbar_agent_v1::{crowbar_agent_manager_v1, crowbar_thread_socket_v1};
+        use fulcrum_wire::protocol::crowbar_agent_v1::{
+            crowbar_agent_context_v1, crowbar_agent_manager_v1, crowbar_thread_socket_v1,
+        };
         use fulcrum_wire::protocol::wayland::{wl_callback, wl_display, wl_registry};
         use fulcrum_wire::{ArgReader, Connection};
         use std::os::unix::net::UnixListener;
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::{Arc, Mutex};
-
-        let sock = dir.join("fulcrum-share.sock");
-        let _ = std::fs::remove_file(&sock);
-        let listener = UnixListener::bind(&sock).expect("bind fake share fulcrum socket");
-        listener.set_nonblocking(true).expect("nonblocking");
 
         let wl_sock = dir.join("fulcrum-wl");
         let _ = std::fs::remove_file(&wl_sock);
@@ -3510,135 +4098,6 @@ impl FakeShareFulcrum {
             agent_clipboard_thread: None,
         }));
         let stop = Arc::new(AtomicBool::new(false));
-        let st = Arc::clone(&state);
-        let stop_ref = Arc::clone(&stop);
-        let thread = std::thread::spawn(move || {
-            while !stop_ref.load(Ordering::Relaxed) {
-                match listener.accept() {
-                    Ok((mut stream, _)) => {
-                        let _ = stream.set_nonblocking(false);
-                        let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-                        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-                        let Ok(v) = frames::read_frame::<serde_json::Value>(&mut stream, DEFAULT_MAX_FRAME) else {
-                            continue;
-                        };
-                        if v["version"] != 1 || frames::write_frame(&mut stream, &json!({ "version": 1 })).is_err() {
-                            continue;
-                        }
-                        while !stop_ref.load(Ordering::Relaxed) {
-                            let req: serde_json::Value = match frames::read_frame(&mut stream, DEFAULT_MAX_FRAME) {
-                                Ok(r) => r,
-                                Err(frames::FrameError::TimedOut) => continue,
-                                Err(frames::FrameError::Io(ref e))
-                                    if matches!(
-                                        e.kind(),
-                                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                                    ) =>
-                                {
-                                    continue;
-                                }
-                                Err(_) => break,
-                            };
-                            let op = req["op"].as_str().unwrap_or("");
-                            let reply = {
-                                let mut g = st.lock().unwrap();
-                                match op {
-                                    "snapshot" => g.snapshot.clone(),
-                                    "revoke_thread_shares" => {
-                                        if let Some(tid) = req["thread"].as_str() {
-                                            g.grants.remove(tid);
-                                            g.visual_grants.retain(|(t, _, _), _| t != tid);
-                                            g.use_grants.retain(|(t, _), _| t != tid);
-                                            g.revoked_threads.push(tid.to_string());
-                                        }
-                                        json!({ "reply": "ok" })
-                                    }
-                                    "end_turn" => {
-                                        if let Some(tid) = req["thread"].as_str() {
-                                            g.use_grants.retain(|(t, _), scope| !(t == tid && scope == "once"));
-                                            g.ended_turns.push(tid.to_string());
-                                        }
-                                        json!({ "reply": "ok" })
-                                    }
-                                    "input_move" | "input_button" | "input_click" | "input_drag" | "input_scroll"
-                                    | "input_key" | "input_text" | "input_wait" => {
-                                        let tid = req["thread"].as_str().unwrap_or("").to_string();
-                                        let id = req["id"].as_str().unwrap_or("").to_string();
-                                        g.input_requests.push(req.clone());
-                                        if req.get("capture").is_some() {
-                                            json!({ "reply": "error", "code": "invalid_request", "message": "input ops no longer take capture" })
-                                        } else if g.locked {
-                                            json!({ "reply": "error", "code": "locked", "message": "the desktop is locked" })
-                                        } else if let Some((code, msg)) = g.forced_input_error.take() {
-                                            json!({ "reply": "error", "code": code, "message": msg })
-                                        } else if g.use_grants.contains_key(&(tid.clone(), id.clone())) {
-                                            json!({ "reply": "input_done", "drawn": true })
-                                        } else {
-                                            json!({ "reply": "error", "code": "not_shared", "message": "window is not shared for use with this thread" })
-                                        }
-                                    }
-                                    "read_clipboard" | "read_selection" => {
-                                        let tid = req["thread"].as_str().unwrap_or("").to_string();
-                                        let source = req.get("source").and_then(|v| v.as_str()).unwrap_or("person");
-                                        g.read_calls.push((
-                                            if source == "agent" {
-                                                format!("{op}:agent")
-                                            } else {
-                                                op.to_string()
-                                            },
-                                            tid.clone(),
-                                        ));
-                                        if g.locked {
-                                            json!({ "reply": "error", "code": "locked", "message": "Desktop is locked." })
-                                        } else if source == "agent" {
-                                            let holds = g.agent_clipboard_thread.as_ref().is_none_or(|t| *t == tid);
-                                            match (op == "read_clipboard", holds) {
-                                                (true, true) => g.clipboard.clone(),
-                                                (false, true) => g.selection.clone(),
-                                                (true, false) => json!({ "reply": "clipboard", "empty": true }),
-                                                (false, false) => json!({ "reply": "selection", "empty": true }),
-                                            }
-                                        } else if let Some(scope) = g.grants.get(&tid).cloned() {
-                                            if scope == "once" {
-                                                g.grants.remove(&tid);
-                                            }
-                                            if op == "read_clipboard" {
-                                                let mut resp = g.clipboard.clone();
-                                                if req["include_selection"].as_bool() == Some(true)
-                                                    && g.selection["reply"] == "selection"
-                                                {
-                                                    let mut sel = g.selection.clone();
-                                                    if let Some(obj) = sel.as_object_mut() {
-                                                        obj.remove("reply");
-                                                    }
-                                                    if let Some(obj) = resp.as_object_mut() {
-                                                        obj.insert("selection".into(), sel);
-                                                    }
-                                                }
-                                                resp
-                                            } else {
-                                                g.selection.clone()
-                                            }
-                                        } else {
-                                            json!({ "reply": "error", "code": "not_shared", "message": "Clipboard is not shared with this thread." })
-                                        }
-                                    }
-                                    _ => json!({ "reply": "error", "code": "unsupported", "message": "unknown op" }),
-                                }
-                            };
-                            if frames::write_frame(&mut stream, &reply).is_err() {
-                                break;
-                            }
-                        }
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(Duration::from_millis(2));
-                    }
-                    Err(_) => break,
-                }
-            }
-        });
-
         let st_wl = Arc::clone(&state);
         let stop_wl = Arc::clone(&stop);
         let wl_thread = std::thread::spawn(move || {
@@ -3655,6 +4114,9 @@ impl FakeShareFulcrum {
                         };
                         let mut registry_id = 0u32;
                         let mut manager_id = 0u32;
+                        let mut context_id = 0u32;
+                        let mut prev_displays = std::collections::HashSet::new();
+                        let mut prev_windows = std::collections::HashSet::new();
                         while let Some(msg) = fake_wl_next(&mut conn, &stop_wl) {
                             let mut reader = ArgReader::new(&msg.body, conn.fds());
                             let obj = msg.header.object;
@@ -3672,6 +4134,15 @@ impl FakeShareFulcrum {
                                                     version: 1,
                                                 },
                                             );
+                                            fake_wl_send(
+                                                &mut conn,
+                                                registry_id,
+                                                wl_registry::Event::Global {
+                                                    name: 2,
+                                                    interface: crowbar_agent_context_v1::NAME.into(),
+                                                    version: 1,
+                                                },
+                                            );
                                         }
                                         wl_display::Request::Sync { callback } => {
                                             fake_wl_send(
@@ -3686,52 +4157,95 @@ impl FakeShareFulcrum {
                                 if let Ok(wl_registry::Request::Bind { id, .. }) =
                                     wl_registry::Request::decode(msg.header.opcode, &mut reader)
                                 {
-                                    manager_id = id.id;
+                                    if id.interface == crowbar_agent_manager_v1::NAME {
+                                        manager_id = id.id;
+                                    } else if id.interface == crowbar_agent_context_v1::NAME {
+                                        context_id = id.id;
+                                        let snap = st_wl.lock().unwrap().snapshot.clone();
+                                        emit_fake_context_snapshot(
+                                            &mut conn,
+                                            context_id,
+                                            &snap,
+                                            &mut prev_displays,
+                                            &mut prev_windows,
+                                        );
+                                    }
                                 }
                             } else if obj == manager_id {
-                                if let Ok(crowbar_agent_manager_v1::Request::CreateThreadSocket { id, thread_id }) =
+                                if let Ok(req) =
                                     crowbar_agent_manager_v1::Request::decode(msg.header.opcode, &mut reader)
                                 {
-                                    next_sock += 1;
-                                    let sp = threads_dir.join(format!("t-{next_sock}"));
-                                    let _ = std::fs::remove_file(&sp);
-                                    let tl = UnixListener::bind(&sp).expect("bind fake thread socket");
-                                    tl.set_nonblocking(true).expect("nonblocking");
-                                    let sock_stop = Arc::new(AtomicBool::new(false));
-                                    let sock_stop_bg = Arc::clone(&sock_stop);
-                                    let global_stop = Arc::clone(&stop_wl);
-                                    let st_child = Arc::clone(&st_wl);
-                                    let tid = thread_id.clone();
-                                    let jh = std::thread::spawn(move || {
-                                        let mut workers = Vec::new();
-                                        while !sock_stop_bg.load(Ordering::Relaxed)
-                                            && !global_stop.load(Ordering::Relaxed)
-                                        {
-                                            match tl.accept() {
-                                                Ok((s, _)) => {
-                                                    let st_c = Arc::clone(&st_child);
-                                                    let tid_c = tid.clone();
-                                                    let stp = Arc::clone(&sock_stop_bg);
-                                                    workers.push(std::thread::spawn(move || {
-                                                        serve_fake_share_thread_client(s, &tid_c, st_c, stp);
-                                                    }));
+                                    match req {
+                                        crowbar_agent_manager_v1::Request::CreateThreadSocket { id, thread_id } => {
+                                            next_sock += 1;
+                                            let sp = threads_dir.join(format!("t-{next_sock}"));
+                                            let _ = std::fs::remove_file(&sp);
+                                            let tl = UnixListener::bind(&sp).expect("bind fake thread socket");
+                                            tl.set_nonblocking(true).expect("nonblocking");
+                                            let sock_stop = Arc::new(AtomicBool::new(false));
+                                            let sock_stop_bg = Arc::clone(&sock_stop);
+                                            let global_stop = Arc::clone(&stop_wl);
+                                            let st_child = Arc::clone(&st_wl);
+                                            let tid = thread_id.clone();
+                                            let jh = std::thread::spawn(move || {
+                                                let mut workers = Vec::new();
+                                                while !sock_stop_bg.load(Ordering::Relaxed)
+                                                    && !global_stop.load(Ordering::Relaxed)
+                                                {
+                                                    match tl.accept() {
+                                                        Ok((s, _)) => {
+                                                            let st_c = Arc::clone(&st_child);
+                                                            let tid_c = tid.clone();
+                                                            let stp = Arc::clone(&sock_stop_bg);
+                                                            workers.push(std::thread::spawn(move || {
+                                                                serve_fake_share_thread_client(s, &tid_c, st_c, stp);
+                                                            }));
+                                                        }
+                                                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                                                            std::thread::sleep(Duration::from_millis(2));
+                                                        }
+                                                        Err(_) => break,
+                                                    }
                                                 }
-                                                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                                                    std::thread::sleep(Duration::from_millis(2));
+                                                for w in workers {
+                                                    let _ = w.join();
                                                 }
-                                                Err(_) => break,
-                                            }
+                                            });
+                                            let path_str = sp.to_string_lossy().into_owned();
+                                            active_listeners.insert(id.0, (sp, sock_stop, jh));
+                                            fake_wl_send(
+                                                &mut conn,
+                                                id.0,
+                                                crowbar_thread_socket_v1::Event::Ready { path: path_str },
+                                            );
                                         }
-                                        for w in workers {
-                                            let _ = w.join();
+                                        crowbar_agent_manager_v1::Request::EndTurn { thread_id } => {
+                                            let mut g = st_wl.lock().unwrap();
+                                            g.use_grants
+                                                .retain(|(t, _), scope| !(t == &thread_id && scope == "once"));
+                                            g.ended_turns.push(thread_id);
                                         }
-                                    });
-                                    let path_str = sp.to_string_lossy().into_owned();
-                                    active_listeners.insert(id.0, (sp, sock_stop, jh));
-                                    fake_wl_send(
+                                        crowbar_agent_manager_v1::Request::RevokeThreadShares { thread_id } => {
+                                            let mut g = st_wl.lock().unwrap();
+                                            g.grants.remove(&thread_id);
+                                            g.visual_grants.retain(|(t, _, _), _| t != &thread_id);
+                                            g.use_grants.retain(|(t, _), _| t != &thread_id);
+                                            g.revoked_threads.push(thread_id);
+                                        }
+                                        crowbar_agent_manager_v1::Request::Destroy => {}
+                                    }
+                                }
+                            } else if obj == context_id {
+                                if let Ok(crowbar_agent_context_v1::Request::Refresh) =
+                                    crowbar_agent_context_v1::Request::decode(msg.header.opcode, &mut reader)
+                                {
+                                    let snap = st_wl.lock().unwrap().snapshot.clone();
+                                    emit_fake_context_snapshot(
                                         &mut conn,
-                                        id.0,
-                                        crowbar_thread_socket_v1::Event::Ready { path: path_str },
+                                        context_id,
+                                        &snap,
+                                        &mut prev_displays,
+                                        &mut prev_windows,
                                     );
                                 }
                             } else if let Some((sp, s_stop, jh)) = active_listeners.remove(&obj) {
@@ -3757,11 +4271,9 @@ impl FakeShareFulcrum {
         });
 
         Self {
-            sock,
-            wl_sock,
+            sock: wl_sock,
             state,
             stop,
-            thread: Some(thread),
             wl_thread: Some(wl_thread),
         }
     }
@@ -3895,15 +4407,10 @@ impl Drop for FakeShareFulcrum {
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         let _ = std::os::unix::net::UnixStream::connect(&self.sock);
-        let _ = std::os::unix::net::UnixStream::connect(&self.wl_sock);
-        if let Some(handle) = self.thread.take() {
-            let _ = handle.join();
-        }
         if let Some(handle) = self.wl_thread.take() {
             let _ = handle.join();
         }
         let _ = std::fs::remove_file(&self.sock);
-        let _ = std::fs::remove_file(&self.wl_sock);
     }
 }
 
@@ -5313,13 +5820,10 @@ fn queued_share_cleared_across_lever_restart_adds_explicit_note_instead_of_silen
 
 #[test]
 fn lever_proactively_reconnects_to_fulcrum_after_boot_startup_race() {
-    use crowbar_ipc::frames::{self, VERSION_1};
-    use std::os::unix::net::UnixListener;
-
     let dir = TempDir::new();
     let sock = dir.0.join("late-fulcrum.sock");
 
-    // Start Lever BEFORE Fulcrum has bound its agent socket (boot startup race).
+    // Start Lever BEFORE Fulcrum has bound its agent Wayland socket (boot startup race).
     let (mut svc, _handle, mut log, _) = build_service_with_fulcrum(&dir, full_capabilities(), sock.clone());
     let wait_ms = svc.poll_timeout_ms();
     assert!(
@@ -5327,23 +5831,15 @@ fn lever_proactively_reconnects_to_fulcrum_after_boot_startup_race() {
         "disconnected Fulcrum client must schedule a bounded reconnect wake, got {wait_ms}"
     );
 
-    // Fulcrum starts later and begins accepting on the agent socket.
-    let listener = UnixListener::bind(&sock).unwrap();
-    let server = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let ver: serde_json::Value = frames::read_frame(&mut stream, 65536).unwrap();
-        assert_eq!(ver["version"], VERSION_1);
-        frames::write_frame(&mut stream, &json!({ "version": VERSION_1 })).unwrap();
-        // Hold the socket open briefly until test finishes.
-        let _: Result<serde_json::Value, _> = frames::read_frame(&mut stream, 65536);
-    });
+    // Fulcrum starts later and begins accepting on the agent Wayland socket.
+    let fulcrum = FakeFulcrum::start_at(sock.clone(), enriched_snapshot_a());
 
     // First request from the Agent's surface (`is_person = false`) forces an
     // immediate reconnect to Fulcrum even before any snapshot or share RPC.
     let status = svc.handle_request(1, false, false, &json!({ "op": "status" }), &mut log);
     assert_eq!(status.reply.unwrap()["reply"], "status");
     assert!(
-        svc.fulcrum_fd().is_some(),
+        svc.fulcrum_wayland_fd().is_some(),
         "connected Fulcrum socket fd must be exposed to Lever's poll loop for hangup detection"
     );
     assert_eq!(
@@ -5353,7 +5849,7 @@ fn lever_proactively_reconnects_to_fulcrum_after_boot_startup_race() {
     );
 
     svc.shutdown(&mut log).unwrap();
-    server.join().unwrap();
+    drop(fulcrum);
 }
 
 #[test]

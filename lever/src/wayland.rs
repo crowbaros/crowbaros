@@ -820,8 +820,8 @@ impl FulcrumWaylandManager {
                     "Timed out waiting for Fulcrum to create thread Wayland socket".to_string(),
                 ));
             };
-            let mut reader = ArgReader::new(&msg.body, conn.raw.fds());
             if msg.header.object == obj_id {
+                let mut reader = ArgReader::new(&msg.body, conn.raw.fds());
                 let event = crowbar_thread_socket_v1::Event::decode(msg.header.opcode, &mut reader).map_err(|e| {
                     SocketCreateError::Transport(format!("Malformed thread socket reply from Fulcrum: {e}"))
                 })?;
@@ -843,7 +843,6 @@ impl FulcrumWaylandManager {
                     }
                 }
             } else {
-                drop(reader);
                 Self::handle_manager_event(conn, msg);
             }
         }
