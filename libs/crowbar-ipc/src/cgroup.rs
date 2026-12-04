@@ -14,11 +14,16 @@
 //! paths, and cannot collide with cgroup interface files (`cgroup.procs`,
 //! `cgroup.kill`, etc.) or Lever's startup probe (`.probe-<pid>`).
 //!
+//! `/proc/<pid>/cgroup` reports paths relative to the *reader's* cgroup
+//! namespace. This contract assumes the reader runs in the initial cgroup
+//! namespace (as Base's root helper does under runit), so a thread calling
+//! `unshare(CLONE_NEWCGROUP)` cannot spoof its path to the root helper.
+//!
 //! Both Lever and the root helper share this module so path layout, directory
 //! naming, and `/proc/<pid>/cgroup` parsing stay in lockstep.
 
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 /// Mount point of the Linux cgroup v2 unified hierarchy.
 pub const CGROUP_FS_ROOT: &str = "/sys/fs/cgroup";
@@ -38,6 +43,10 @@ pub const THREADS_DIR_NAME: &str = "threads";
 
 /// Maximum byte length of a thread cgroup directory name (Linux `NAME_MAX`).
 pub const MAX_THREAD_CGROUP_NAME_LEN: usize = 255;
+
+/// Suffix the Linux kernel appends to a `/proc/<pid>/cgroup` path when the
+/// cgroup has been removed.
+const DELETED_SUFFIX: &str = " (deleted)";
 
 /// Returns whether `name` is a valid thread cgroup directory name.
 ///
@@ -75,39 +84,29 @@ pub fn thread_cgroup_path(lever_subtree: &str, thread_id: &str) -> Option<String
 
 /// Converts a filesystem cgroup directory under [`CGROUP_FS_ROOT`] (such as
 /// `/sys/fs/cgroup/crowbar-lever`) into its cgroup v2 hierarchy path (such as
-/// `/crowbar-lever`).
+/// `/crowbar-lever`), tolerating a single trailing `/`.
 ///
 /// Returns `None` for `/sys/fs/cgroup` itself, paths outside `/sys/fs/cgroup`,
-/// non-UTF-8 paths, or paths containing `.` / `..` or control bytes.
+/// non-UTF-8 paths, or paths containing `.`, `..`, empty (`//`) segments, or
+/// control bytes.
 pub fn cgroup_path_from_dir(cgroup_dir: &Path) -> Option<String> {
-    let rel = cgroup_dir.strip_prefix(CGROUP_FS_ROOT).ok()?;
-    let mut path = String::new();
-    for component in rel.components() {
-        match component {
-            Component::Normal(part) => {
-                let seg = part.to_str()?;
-                if !is_safe_nested_segment(seg) {
-                    return None;
-                }
-                path.push('/');
-                path.push_str(seg);
-            }
-            _ => return None,
-        }
-    }
-    if path.is_empty() {
+    let raw = cgroup_dir.to_str()?;
+    let rest = raw.strip_prefix(CGROUP_FS_ROOT)?;
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    if !is_valid_cgroup_subtree(rest) {
         return None;
     }
-    Some(path)
+    Some(rest.to_string())
 }
 
 /// Parses the contents of `/proc/<pid>/cgroup` (either a full file or a single
 /// `0::...` line) against [`DEFAULT_LEVER_CGROUP_PATH`].
 ///
 /// Returns `Some(thread_id)` when the cgroup v2 unified hierarchy (`0::`) entry
-/// places the process in `/crowbar-lever/threads/<thread_id>` or any nested
-/// subgroup beneath it, and `None` for Lever's own `/crowbar-lever/lever` leaf,
-/// any non-thread process, cgroup v1 lines, or malformed/spoofed paths.
+/// places the process in `/crowbar-lever/threads/<thread_id>` or any safe
+/// nested subgroup beneath it, and `None` for Lever's own `/crowbar-lever/lever`
+/// leaf, any non-thread process, cgroup v1 lines, dead (` (deleted)`) cgroups,
+/// or malformed/spoofed paths.
 pub fn thread_id_from_proc_cgroup(content: &str) -> Option<String> {
     thread_id_from_proc_cgroup_under(content, DEFAULT_LEVER_CGROUP_PATH)
 }
@@ -116,21 +115,37 @@ pub fn thread_id_from_proc_cgroup(content: &str) -> Option<String> {
 /// cgroup v2 subtree path (such as a temporary delegated test subtree) instead
 /// of [`DEFAULT_LEVER_CGROUP_PATH`].
 pub fn thread_id_from_proc_cgroup_under(content: &str, lever_subtree: &str) -> Option<String> {
+    thread_id_from_proc_cgroup_bytes_under(content.as_bytes(), lever_subtree)
+}
+
+/// Parses raw bytes from `/proc/<pid>/cgroup` against `lever_subtree`.
+///
+/// Every line must be either the single unified cgroup v2 entry (`0::...`) or a
+/// syntactically valid cgroup v1 entry (`<nonzero-id>:<controllers>:/<path>`).
+/// Non-UTF-8 bytes in unrelated v1 lines are tolerated; non-UTF-8 bytes on the
+/// `0::` line return `None` rather than failing the caller with an I/O error.
+pub fn thread_id_from_proc_cgroup_bytes_under(content: &[u8], lever_subtree: &str) -> Option<String> {
     if !is_valid_cgroup_subtree(lever_subtree) {
         return None;
     }
-    let body = content.strip_suffix('\n').unwrap_or(content);
-    let mut v2_path: Option<&str> = None;
-    for line in body.split('\n') {
-        if let Some(path) = line.strip_prefix("0::") {
+    let body = content.strip_suffix(b"\n").unwrap_or(content);
+    if body.is_empty() {
+        return None;
+    }
+    let mut v2_path: Option<&[u8]> = None;
+    for line in body.split(|&b| b == b'\n') {
+        if let Some(path) = line.strip_prefix(b"0::") {
             if v2_path.is_some() {
                 // Linux emits at most one unified hierarchy (`0::`) line.
                 return None;
             }
             v2_path = Some(path);
+        } else if !is_valid_v1_cgroup_line(line) {
+            return None;
         }
     }
-    thread_id_from_cgroup_path(v2_path?, lever_subtree)
+    let v2_str = std::str::from_utf8(v2_path?).ok()?;
+    thread_id_from_cgroup_path(v2_str, lever_subtree)
 }
 
 /// Parses a cgroup v2 hierarchy path (the portion after `0::`) under
@@ -138,7 +153,7 @@ pub fn thread_id_from_proc_cgroup_under(content: &str, lever_subtree: &str) -> O
 /// `<lever_subtree>/threads/<thread_id>` and any safe nested subgroup beneath
 /// it.
 pub fn thread_id_from_cgroup_path(cgroup_path: &str, lever_subtree: &str) -> Option<String> {
-    if !is_valid_cgroup_subtree(lever_subtree) {
+    if !is_valid_cgroup_subtree(lever_subtree) || cgroup_path.ends_with(DELETED_SUFFIX) {
         return None;
     }
     let rest = cgroup_path
@@ -161,20 +176,56 @@ pub fn thread_id_from_cgroup_path(cgroup_path: &str, lever_subtree: &str) -> Opt
 /// Lever thread control group under [`DEFAULT_LEVER_CGROUP_PATH`].
 ///
 /// Returns `Ok(None)` when `pid` is live and outside Lever's thread groups
-/// (including Lever's own `lever` leaf), and `Err` if `pid` is `0` or
-/// `/proc/<pid>/cgroup` cannot be read (for example because the process exited).
+/// (including Lever's own `lever` leaf, or a process whose cgroup name is not
+/// valid UTF-8), and `Err` if `pid` is `0` or `/proc/<pid>/cgroup` cannot be
+/// read (for example because the process exited).
+///
+/// Note on PID lifetimes: looking up `/proc/<pid>/cgroup` from a `SO_PEERCRED`
+/// PID has an inherent exit/PID-reuse window between `connect(2)` and reading
+/// `/proc`. Per ADR 0054, thread attribution is for routing and display rather
+/// than a privilege wall; callers that want tighter lifetime binding can pair
+/// `SO_PEERPIDFD` or inspect an opened `/proc/<pid>` handle directly.
 pub fn thread_id_for_pid(pid: u32) -> io::Result<Option<String>> {
     thread_id_for_pid_under(pid, DEFAULT_LEVER_CGROUP_PATH)
 }
 
 /// Same as [`thread_id_for_pid`], matching against a caller-specified cgroup v2
 /// subtree path instead of [`DEFAULT_LEVER_CGROUP_PATH`].
+///
+/// Returns `Err(ErrorKind::InvalidInput)` if `pid` is `0` or `lever_subtree` is
+/// not a valid canonical cgroup v2 subtree path.
 pub fn thread_id_for_pid_under(pid: u32, lever_subtree: &str) -> io::Result<Option<String>> {
     if pid == 0 {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "pid must be non-zero"));
     }
-    let content = std::fs::read_to_string(format!("/proc/{pid}/cgroup"))?;
-    Ok(thread_id_from_proc_cgroup_under(&content, lever_subtree))
+    if !is_valid_cgroup_subtree(lever_subtree) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid lever cgroup subtree path",
+        ));
+    }
+    let content = std::fs::read(format!("/proc/{pid}/cgroup"))?;
+    Ok(thread_id_from_proc_cgroup_bytes_under(&content, lever_subtree))
+}
+
+fn is_valid_v1_cgroup_line(line: &[u8]) -> bool {
+    let Some(first_colon) = line.iter().position(|&b| b == b':') else {
+        return false;
+    };
+    let id = &line[..first_colon];
+    if id.is_empty() || !id.iter().all(|b| b.is_ascii_digit()) || id.iter().all(|&b| b == b'0') {
+        return false;
+    }
+    let rest = &line[first_colon + 1..];
+    let Some(second_colon) = rest.iter().position(|&b| b == b':') else {
+        return false;
+    };
+    let controllers = &rest[..second_colon];
+    let path = &rest[second_colon + 1..];
+    !controllers.is_empty()
+        && !controllers.iter().any(|b| b.is_ascii_control())
+        && path.starts_with(b"/")
+        && !path.iter().any(|b| b.is_ascii_control())
 }
 
 fn is_valid_cgroup_subtree(path: &str) -> bool {
@@ -191,6 +242,14 @@ fn is_safe_nested_segment(seg: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_constants_stay_consistent() {
+        assert_eq!(
+            cgroup_path_from_dir(Path::new(DEFAULT_LEVER_CGROUP_DIR)).as_deref(),
+            Some(DEFAULT_LEVER_CGROUP_PATH)
+        );
+    }
 
     #[test]
     fn valid_thread_cgroup_names_round_trip_losslessly() {
@@ -276,11 +335,37 @@ mod tests {
     }
 
     #[test]
+    fn non_utf8_cgroup_bytes_do_not_error_and_only_affect_v2_line() {
+        // Non-UTF-8 bytes on an unrelated v1 line do not prevent parsing a valid v2 line.
+        let hybrid_non_utf8_v1 = b"1:name=systemd:/bad-\xff-name\n0::/crowbar-lever/threads/t-0123456789ab\n";
+        assert_eq!(
+            thread_id_from_proc_cgroup_bytes_under(hybrid_non_utf8_v1, DEFAULT_LEVER_CGROUP_PATH).as_deref(),
+            Some("t-0123456789ab")
+        );
+
+        // Non-UTF-8 bytes on the v2 line return None cleanly (outside Lever or nested).
+        assert_eq!(
+            thread_id_from_proc_cgroup_bytes_under(b"0::/other-\xff\n", DEFAULT_LEVER_CGROUP_PATH),
+            None
+        );
+        assert_eq!(
+            thread_id_from_proc_cgroup_bytes_under(
+                b"0::/crowbar-lever/threads/t-0123456789ab/sub-\xff\n",
+                DEFAULT_LEVER_CGROUP_PATH
+            ),
+            None
+        );
+    }
+
+    #[test]
     fn lever_leaf_and_non_thread_processes_return_none() {
+        let lever_leaf = format!("0::{DEFAULT_LEVER_CGROUP_PATH}/{LEVER_LEAF_NAME}\n");
+        let lever_nested = format!("0::{DEFAULT_LEVER_CGROUP_PATH}/{LEVER_LEAF_NAME}/child\n");
+        let lever_spoof = format!("0::{DEFAULT_LEVER_CGROUP_PATH}/{LEVER_LEAF_NAME}/threads/t-0123456789ab\n");
         for content in [
-            "0::/crowbar-lever/lever\n",
-            "0::/crowbar-lever/lever/child\n",
-            "0::/crowbar-lever/lever/threads/t-0123456789ab\n",
+            lever_leaf.as_str(),
+            lever_nested.as_str(),
+            lever_spoof.as_str(),
             "0::/crowbar-lever\n",
             "0::/crowbar-lever/threads\n",
             "0::/crowbar-lever/threads/\n",
@@ -312,6 +397,13 @@ mod tests {
             "10::/crowbar-lever/threads/t-0123456789ab\n",
             "0:cpu:/crowbar-lever/threads/t-0123456789ab\n",
             "::/crowbar-lever/threads/t-0123456789ab\n",
+            // Newline-injected continuation lines, trailing blank lines, or malformed companion lines.
+            "0::/crowbar-lever/threads/t-0123456789ab/sub\nbad\n",
+            "0::/crowbar-lever/threads/t-0123456789ab\n/../../lever\n",
+            "0::/crowbar-lever/threads/t-0123456789ab\n\n",
+            "garbage\n0::/crowbar-lever/threads/t-0123456789ab\n",
+            "0:cpu:/other\n0::/crowbar-lever/threads/t-0123456789ab\n",
+            "1:pids:relative/path\n0::/crowbar-lever/threads/t-0123456789ab\n",
             // Leading/trailing whitespace or missing leading slash.
             " 0::/crowbar-lever/threads/t-0123456789ab\n",
             "0::crowbar-lever/threads/t-0123456789ab\n",
@@ -338,8 +430,9 @@ mod tests {
             "0::/crowbar-lever/threads/t-0123456789ab/\n",
             "0::/crowbar-lever/threads//t-0123456789ab\n",
             "0::/crowbar-lever/threads/t-0123456789ab//sub\n",
-            // Control bytes or deleted suffix.
+            // Deleted cgroups (at both thread leaf and nested subgroup depth) and control bytes.
             "0::/crowbar-lever/threads/t-0123456789ab (deleted)\n",
+            "0::/crowbar-lever/threads/t-0123456789ab/worker (deleted)\n",
             "0::/crowbar-lever/threads/t-0123456789ab/sub\0bad\n",
             "0::/crowbar-lever/threads/t-0123456789ab/sub\r\n",
         ] {
@@ -365,17 +458,23 @@ mod tests {
         // Same line does not match Base's default /crowbar-lever subtree.
         assert_eq!(thread_id_from_proc_cgroup(&line), None);
 
-        // Trailing slash on directory is normalized cleanly.
+        // Single trailing slash on directory is normalized cleanly.
         assert_eq!(
             cgroup_path_from_dir(Path::new("/sys/fs/cgroup/crowbar-lever/")).as_deref(),
             Some("/crowbar-lever")
         );
 
-        // Invalid directories and subtree prefixes are rejected.
+        // Invalid directories and subtree prefixes are rejected (including `.` and `//`).
         for bad_dir in [
             "/sys/fs/cgroup",
             "/sys/fs/cgroup/",
+            "/sys/fs/cgroup-evil/crowbar-lever",
             "/tmp/crowbar-lever",
+            "/sys/fs/cgroup/./crowbar-lever",
+            "/sys/fs/cgroup/crowbar-lever/.",
+            "/sys/fs/cgroup/crowbar-lever/./sub",
+            "/sys/fs/cgroup/crowbar-lever//sub",
+            "/sys/fs/cgroup/crowbar-lever//",
             "/sys/fs/cgroup/crowbar-lever/../other",
             "crowbar-lever",
         ] {
@@ -386,6 +485,7 @@ mod tests {
             "/",
             "crowbar-lever",
             "/crowbar-lever/",
+            "/crowbar-lever/.",
             "/crowbar-lever/../other",
             "/crowbar-lever//sub",
         ] {
@@ -399,16 +499,26 @@ mod tests {
     }
 
     #[test]
-    fn thread_id_for_pid_handles_live_non_thread_process_and_invalid_pids() {
-        // Test runner itself is not in /crowbar-lever/threads/<id>.
-        assert_eq!(thread_id_for_pid(std::process::id()).unwrap(), None);
+    fn thread_id_for_pid_handles_live_process_invalid_inputs_and_missing_pid() {
+        let pid = std::process::id();
+        // Calling against Base's default subtree succeeds whether this test runs
+        // on a host or inside a CrowbarOS thread.
+        assert!(thread_id_for_pid(pid).is_ok());
 
-        // PID 0 is rejected as invalid input.
-        let zero_err = thread_id_for_pid(0).unwrap_err();
-        assert_eq!(zero_err.kind(), io::ErrorKind::InvalidInput);
+        // Against a subtree this process cannot live in, returns Ok(None).
+        assert_eq!(
+            thread_id_for_pid_under(pid, "/crowbar-lever-unit-test-nonexistent").unwrap(),
+            None
+        );
+
+        // PID 0 and invalid subtree paths fail fast with InvalidInput.
+        assert_eq!(thread_id_for_pid(0).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(
+            thread_id_for_pid_under(pid, "/crowbar-lever/").unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
 
         // Nonexistent PID surfaces NotFound from /proc/<pid>/cgroup.
-        let missing_err = thread_id_for_pid(u32::MAX).unwrap_err();
-        assert_eq!(missing_err.kind(), io::ErrorKind::NotFound);
+        assert_eq!(thread_id_for_pid(u32::MAX).unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 }

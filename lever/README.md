@@ -125,7 +125,10 @@ share one pinned control group layout in [`libs/crowbar-ipc`](../libs/crowbar-ip
   unified cgroup v2 (`0::`) line, returns `Some(thread_id)` for a process in
   `/crowbar-lever/threads/<thread_id>` or any safe nested subgroup under it, and
   returns `None` for `/crowbar-lever/lever`, any process outside Lever's
-  subtree, cgroup v1 lines, and malformed or spoofed paths.
+  subtree, dead (` (deleted)`) cgroups, non-UTF-8 v2 paths, cgroup v1 lines,
+  and malformed or spoofed paths. `/proc/<pid>/cgroup` is reported relative to
+  the reader's cgroup namespace, so the root helper reads it from Base's
+  initial cgroup namespace (preventing `unshare(CLONE_NEWCGROUP)` spoofing).
 
 Each harness child runs in Lever's environment (on Base, the launcher's
 environment for apps) with OpenCode's self-update turned off and the Ask first

@@ -616,21 +616,26 @@ impl DelegatedCgroupGuard {
     }
 }
 
+fn remove_cgroup_tree(dir: &Path) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                remove_cgroup_tree(&path);
+            }
+        }
+    }
+    let _ = std::fs::remove_dir(dir);
+}
+
 impl Drop for DelegatedCgroupGuard {
     fn drop(&mut self) {
         let kill_file = self.root.join("cgroup.kill");
         let _ = std::fs::write(&kill_file, "1\n");
         let deadline = Instant::now() + Duration::from_secs(2);
-        let threads_dir = self.root.join("threads");
         while Instant::now() < deadline {
-            if let Ok(entries) = std::fs::read_dir(&threads_dir) {
-                for entry in entries.flatten() {
-                    let _ = std::fs::remove_dir(entry.path());
-                }
-            }
-            let _ = std::fs::remove_dir(&threads_dir);
-            let _ = std::fs::remove_dir(&self.lever_leaf);
-            if std::fs::remove_dir(&self.root).is_ok() || !self.root.exists() {
+            remove_cgroup_tree(&self.root);
+            if !self.root.exists() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -852,14 +857,25 @@ fn real_cgroup_v2_isolates_each_threads_process_tree_and_kills_it_on_archive_or_
     let nested_parsed = move_result
         .as_ref()
         .ok()
-        .and_then(|()| crowbar_ipc::cgroup::thread_id_for_pid_under(nested_pid, &subtree).ok())
-        .flatten();
+        .map(|()| crowbar_ipc::cgroup::thread_id_for_pid_under(nested_pid, &subtree));
     let _ = nested_proc.kill();
     let _ = nested_proc.wait();
-    let _ = std::fs::remove_dir(&nested_dir);
+    let remove_deadline = Instant::now() + Duration::from_millis(500);
+    let remove_result = loop {
+        match std::fs::remove_dir(&nested_dir) {
+            Ok(()) => break Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => break Ok(()),
+            Err(_) if Instant::now() < remove_deadline => std::thread::sleep(Duration::from_millis(10)),
+            Err(err) => break Err(err),
+        }
+    };
     move_result.expect("move process into nested subgroup");
+    remove_result.expect("remove nested subgroup before archiving thread A");
+    let nested_tid = nested_parsed
+        .expect("parse nested subgroup /proc/<pid>/cgroup")
+        .expect("read nested subgroup /proc/<pid>/cgroup");
     assert_eq!(
-        nested_parsed.as_deref(),
+        nested_tid.as_deref(),
         Some(thread_a.as_str()),
         "nested subgroup under thread A must still map to {thread_a}"
     );
