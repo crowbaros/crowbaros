@@ -63,6 +63,7 @@ impl PowerState {
         match result {
             Ok(loaded) => {
                 self.async_state.finish_ready(PowerData::from(loaded));
+                self.async_state.status.clear();
             }
             Err(err) => {
                 self.async_state.finish_load_failed(err);
@@ -94,44 +95,28 @@ impl PowerState {
         }
     }
 
-    /// Reconciles an external power change reported by
+    /// Handles an external power change reported by
     /// `crowbar_actions::watch::PowerWatcher` (for example from `crowbar` or
-    /// the Agent). Returns `true` when visible state changed.
+    /// the Agent).
     ///
-    /// If a refresh or apply is currently in flight, remembers the latest
-    /// snapshot so [`Self::take_needs_external_refresh`] can trigger a follow-up
-    /// read once the in-flight operation finishes.
-    pub fn apply_external_snapshot(&mut self, snapshot: PowerSnapshot) -> bool {
+    /// Returns `true` when the page should re-query `power get` (which checks
+    /// Fulcrum's live timers before falling back to disk) rather than treating
+    /// a saved-file snapshot as live state.
+    ///
+    /// - While the page is `Idle` (never entered), ignores the event so
+    ///   [`PowerPage::on_enter`] loads fresh state on first visit.
+    /// - If a refresh or apply is currently in flight, remembers the latest
+    ///   snapshot so [`Self::take_needs_external_refresh`] can trigger a
+    ///   follow-up `power get` once the in-flight operation finishes.
+    pub fn should_refresh_for_external_snapshot(&mut self, snapshot: PowerSnapshot) -> bool {
+        if self.async_state.is_idle() {
+            return false;
+        }
         if self.async_state.is_in_flight() {
             self.pending_external_snapshot = Some(snapshot);
             return false;
         }
-        match snapshot.settings {
-            Ok(saved) => {
-                let next = saved.unwrap_or_default();
-                if let Some(current) = self.async_state.value() {
-                    if current.settings != next {
-                        let live = current.live;
-                        self.async_state.sync_value(PowerData { settings: next, live });
-                        self.async_state.error = None;
-                        self.async_state.status.clear();
-                        return true;
-                    }
-                } else if matches!(self.async_state.data, AsyncData::Failed(_)) {
-                    self.async_state.sync_value(PowerData {
-                        settings: next,
-                        live: false,
-                    });
-                    self.async_state.error = None;
-                    self.async_state.status.clear();
-                    return true;
-                }
-            }
-            Err(err) => {
-                log::warn!("STUDIO event=power-watch-invalid {}", err.message);
-            }
-        }
-        false
+        self.snapshot_requires_refresh(&snapshot)
     }
 
     /// Returns `true` when a watcher snapshot arrived while a refresh or apply
@@ -141,12 +126,23 @@ impl PowerState {
         let Some(snapshot) = self.pending_external_snapshot.take() else {
             return false;
         };
-        match snapshot.settings {
+        self.snapshot_requires_refresh(&snapshot)
+    }
+
+    fn snapshot_requires_refresh(&self, snapshot: &PowerSnapshot) -> bool {
+        match &snapshot.settings {
             Ok(saved) => {
-                let next = saved.unwrap_or_default();
-                self.async_state.value().is_none_or(|cur| cur.settings != next)
+                let next = saved.clone().unwrap_or_default();
+                if let Some(current) = self.async_state.value() {
+                    current.settings != next
+                } else {
+                    matches!(self.async_state.data, AsyncData::Failed(_))
+                }
             }
-            Err(_) => true,
+            Err(err) => {
+                log::warn!("STUDIO event=power-watch-invalid {}", err.message);
+                true
+            }
         }
     }
 
@@ -476,8 +472,18 @@ mod tests {
         assert_eq!(power::load_saved(&paths).unwrap().unwrap().lock_after_secs, 900);
 
         if let Ok(own_snap) = rx.recv_timeout(Duration::from_secs(2)) {
-            assert!(!state.apply_external_snapshot(own_snap));
+            assert!(!state.should_refresh_for_external_snapshot(own_snap));
         }
+
+        // Idle page ignores watcher notifications until first visit (`on_enter`).
+        let mut idle = PowerState::new();
+        assert!(!idle.should_refresh_for_external_snapshot(PowerSnapshot {
+            settings: Ok(Some(PowerSettings {
+                schema_version: 1,
+                lock_after_secs: 1800,
+                suspend_after_secs: 7200,
+            })),
+        }));
 
         // Bridge error surfaces cleanly without overwriting committed state.
         let failing = LiveBridge {
@@ -499,7 +505,7 @@ mod tests {
         assert_eq!(state.current().lock_after_secs, 900);
         assert_eq!(state.current().suspend_after_secs, 3600);
 
-        // External change (as from `crowbar power set`) updates open page state live.
+        // External change (as from `crowbar power set`) triggers a refresh through `power get`.
         power::set_with(
             &paths,
             &PowerSetArgs {
@@ -512,11 +518,56 @@ mod tests {
         let snap = rx
             .recv_timeout(Duration::from_secs(2))
             .expect("watcher should report external power change");
-        assert!(state.apply_external_snapshot(snap));
+        assert!(state.should_refresh_for_external_snapshot(snap));
+        assert_eq!(
+            state.current().lock_after_secs,
+            900,
+            "watcher event must not overwrite live state directly from disk"
+        );
+        assert!(state.begin_refresh());
+        let refreshed = power::get_with(&paths, &bridge).map_err(|e| e.message);
+        state.finish_refresh(refreshed);
+        assert!(state.is_live());
         assert_eq!(state.current().lock_after_secs, 1800);
         assert_eq!(state.current().suspend_after_secs, 7200);
         assert!(state.async_state.error().is_none());
         assert_eq!(state.footer_status(), "Lock: 30 minutes · Suspend: 2 hours");
+
+        // Deleting `power.json` while automatic locking is disabled live must NOT
+        // replace the displayed live timers with the 5-minute default; refreshing
+        // through `power get` keeps Fulcrum's true live state (`lock_after_secs: 0`).
+        assert!(state.begin_apply());
+        let disabled = power::set_with(
+            &paths,
+            &PowerSetArgs {
+                lock_after_secs: Some(0),
+                suspend_after_secs: Some(0),
+            },
+            &bridge,
+        )
+        .map_err(|e| e.message);
+        state.finish_apply(disabled).unwrap();
+        if let Ok(own_snap) = rx.recv_timeout(Duration::from_secs(2)) {
+            assert!(!state.should_refresh_for_external_snapshot(own_snap));
+        }
+        fs::remove_file(paths.power_path()).unwrap();
+        let delete_snap = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("watcher should report deleted power.json");
+        assert!(delete_snap.settings.as_ref().unwrap().is_none());
+        assert!(state.should_refresh_for_external_snapshot(delete_snap));
+        assert_eq!(
+            state.current().lock_after_secs,
+            0,
+            "deleting power.json must not replace live disabled timer with default before refresh"
+        );
+        assert!(state.begin_refresh());
+        let live_after_delete = power::get_with(&paths, &bridge).map_err(|e| e.message);
+        state.finish_refresh(live_after_delete);
+        assert!(state.is_live());
+        assert_eq!(state.current().lock_after_secs, 0);
+        assert_eq!(state.current().suspend_after_secs, 0);
+        assert_eq!(state.footer_status(), "Lock: Never · Suspend: Never");
 
         // Watcher snapshot arriving while a refresh is in flight must not be lost.
         assert!(state.begin_refresh());
@@ -527,7 +578,7 @@ mod tests {
                 suspend_after_secs: 900,
             })),
         };
-        assert!(!state.apply_external_snapshot(concurrent));
+        assert!(!state.should_refresh_for_external_snapshot(concurrent));
         let stale = power::get_with(&paths, &bridge).map_err(|e| e.message);
         state.finish_refresh(stale);
         assert!(

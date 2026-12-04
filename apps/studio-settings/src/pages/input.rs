@@ -63,6 +63,7 @@ impl InputState {
         match result {
             Ok(loaded) => {
                 self.async_state.finish_ready(InputData::from(loaded));
+                self.async_state.status.clear();
             }
             Err(err) => {
                 self.async_state.finish_load_failed(err);
@@ -94,44 +95,28 @@ impl InputState {
         }
     }
 
-    /// Reconciles an external input change reported by
+    /// Handles an external input change reported by
     /// `crowbar_actions::watch::InputWatcher` (for example from `crowbar` or
-    /// the Agent). Returns `true` when visible state changed.
+    /// the Agent).
     ///
-    /// If a refresh or apply is currently in flight, remembers the latest
-    /// snapshot so [`Self::take_needs_external_refresh`] can trigger a follow-up
-    /// read once the in-flight operation finishes.
-    pub fn apply_external_snapshot(&mut self, snapshot: InputSnapshot) -> bool {
+    /// Returns `true` when the page should re-query `input get` (which checks
+    /// Fulcrum's live input state before falling back to disk) rather than
+    /// treating a saved-file snapshot as live state.
+    ///
+    /// - While the page is `Idle` (never entered), ignores the event so
+    ///   [`InputPage::on_enter`] loads fresh state on first visit.
+    /// - If a refresh or apply is currently in flight, remembers the latest
+    ///   snapshot so [`Self::take_needs_external_refresh`] can trigger a
+    ///   follow-up `input get` once the in-flight operation finishes.
+    pub fn should_refresh_for_external_snapshot(&mut self, snapshot: InputSnapshot) -> bool {
+        if self.async_state.is_idle() {
+            return false;
+        }
         if self.async_state.is_in_flight() {
             self.pending_external_snapshot = Some(snapshot);
             return false;
         }
-        match snapshot.settings {
-            Ok(saved) => {
-                let next = saved.unwrap_or_default();
-                if let Some(current) = self.async_state.value() {
-                    if current.settings != next {
-                        let live = current.live;
-                        self.async_state.sync_value(InputData { settings: next, live });
-                        self.async_state.error = None;
-                        self.async_state.status.clear();
-                        return true;
-                    }
-                } else if matches!(self.async_state.data, AsyncData::Failed(_)) {
-                    self.async_state.sync_value(InputData {
-                        settings: next,
-                        live: false,
-                    });
-                    self.async_state.error = None;
-                    self.async_state.status.clear();
-                    return true;
-                }
-            }
-            Err(err) => {
-                log::warn!("STUDIO event=input-watch-invalid {}", err.message);
-            }
-        }
-        false
+        self.snapshot_requires_refresh(&snapshot)
     }
 
     /// Returns `true` when a watcher snapshot arrived while a refresh or apply
@@ -141,12 +126,23 @@ impl InputState {
         let Some(snapshot) = self.pending_external_snapshot.take() else {
             return false;
         };
-        match snapshot.settings {
+        self.snapshot_requires_refresh(&snapshot)
+    }
+
+    fn snapshot_requires_refresh(&self, snapshot: &InputSnapshot) -> bool {
+        match &snapshot.settings {
             Ok(saved) => {
-                let next = saved.unwrap_or_default();
-                self.async_state.value().is_none_or(|cur| cur.settings != next)
+                let next = saved.clone().unwrap_or_default();
+                if let Some(current) = self.async_state.value() {
+                    current.settings != next
+                } else {
+                    matches!(self.async_state.data, AsyncData::Failed(_))
+                }
             }
-            Err(_) => true,
+            Err(err) => {
+                log::warn!("STUDIO event=input-watch-invalid {}", err.message);
+                true
+            }
         }
     }
 
@@ -668,8 +664,17 @@ mod tests {
 
         // Drain the watcher event from our own write (no-op because state already matches).
         if let Ok(own_snap) = rx.recv_timeout(Duration::from_secs(2)) {
-            assert!(!state.apply_external_snapshot(own_snap));
+            assert!(!state.should_refresh_for_external_snapshot(own_snap));
         }
+
+        // Idle page ignores watcher notifications until first visit (`on_enter`).
+        let mut idle = InputState::new();
+        assert!(!idle.should_refresh_for_external_snapshot(InputSnapshot {
+            settings: Ok(Some(InputSettings {
+                layout: "gb".into(),
+                ..InputSettings::default()
+            })),
+        }));
 
         // Rejected apply must surface the error without overwriting committed state.
         let rejecting = FakeBridge {
@@ -695,7 +700,7 @@ mod tests {
             "rejected apply must not overwrite committed input settings"
         );
 
-        // External change (as from `crowbar input set`) updates open page state live.
+        // External change (as from `crowbar input set`) schedules a refresh through `input get`.
         input::set_with(
             &paths,
             &InputSetArgs {
@@ -709,11 +714,58 @@ mod tests {
         let snap = rx
             .recv_timeout(Duration::from_secs(2))
             .expect("watcher should report external input change");
-        assert!(state.apply_external_snapshot(snap));
+        assert!(state.should_refresh_for_external_snapshot(snap));
+        assert_eq!(
+            state.current().layout,
+            "de",
+            "watcher event must not overwrite committed input state directly from disk"
+        );
+        assert!(state.begin_refresh());
+        let refreshed = input::get_with(&paths, &offline).map_err(|e| e.message);
+        state.finish_refresh(refreshed);
+        assert!(!state.is_live());
         assert_eq!(state.current().layout, "gb");
         assert_eq!(state.current().pointer_speed, 4);
         assert!(state.async_state.error().is_none());
         assert_eq!(state.footer_status(), "Layout gb · 50 keys/s · Natural scroll on");
+
+        // When Fulcrum is live, deleting `input.json` on disk must NOT replace the
+        // displayed live settings with defaults; refreshing via `input get` keeps
+        // Fulcrum's real live state (`layout: "de"`, `live: true`).
+        let live_bridge = FakeBridge {
+            state: Mutex::new(InputSettings {
+                layout: "de".into(),
+                repeat_rate: 50,
+                natural_scroll: true,
+                ..InputSettings::default()
+            }),
+            live: true,
+            fail_configure: false,
+        };
+        assert!(state.begin_refresh());
+        let live_loaded = input::get_with(&paths, &live_bridge).map_err(|e| e.message);
+        state.finish_refresh(live_loaded);
+        assert!(state.is_live());
+        assert_eq!(state.current().layout, "de");
+
+        fs::remove_file(paths.input_path()).unwrap();
+        let delete_snap = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("watcher should report deleted input.json");
+        assert!(delete_snap.settings.as_ref().unwrap().is_none());
+        assert!(state.should_refresh_for_external_snapshot(delete_snap));
+        assert_eq!(
+            state.current().layout,
+            "de",
+            "deleting input.json must not replace live layout with default before refresh"
+        );
+        assert!(state.begin_refresh());
+        let live_after_delete = input::get_with(&paths, &live_bridge).map_err(|e| e.message);
+        state.finish_refresh(live_after_delete);
+        assert!(state.is_live());
+        assert_eq!(state.current().layout, "de");
+        assert_eq!(state.current().repeat_rate, 50);
+        assert!(state.current().natural_scroll);
 
         // Watcher snapshot arriving while a refresh is in flight must not be lost:
         // once the stale refresh finishes, take_needs_external_refresh() requests a re-read.
@@ -724,9 +776,9 @@ mod tests {
                 ..state.current()
             })),
         };
-        assert!(!state.apply_external_snapshot(concurrent));
-        // Stale refresh finishes with old "gb" state.
-        let stale = input::get_with(&paths, &offline).map_err(|e| e.message);
+        assert!(!state.should_refresh_for_external_snapshot(concurrent));
+        // Stale refresh finishes with old "de" state.
+        let stale = input::get_with(&paths, &live_bridge).map_err(|e| e.message);
         state.finish_refresh(stale);
         assert!(
             state.take_needs_external_refresh(),
@@ -742,14 +794,14 @@ mod tests {
                 ..state.current()
             })),
         };
-        assert!(!state.apply_external_snapshot(own_echo));
+        assert!(!state.should_refresh_for_external_snapshot(own_echo));
         let applied_se = input::set_with(
             &paths,
             &InputSetArgs {
                 layout: Some("se".into()),
                 ..Default::default()
             },
-            &offline,
+            &live_bridge,
         )
         .map_err(|e| e.message);
         state.finish_apply(applied_se).unwrap();

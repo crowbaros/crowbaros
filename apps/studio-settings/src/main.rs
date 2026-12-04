@@ -26,7 +26,7 @@ use gpui::{
     actions, div, prelude::*, px, rgb, size,
 };
 use pages::common::{page_action_button, page_button, tab_focus};
-use pages::{Backends, FooterMode, PageId, Pages};
+use pages::{Backends, FooterMode, PageId, Pages, SettingsPage};
 
 actions!(studio, [Next, Previous, Save, Undo, Reload, Quit, CancelClose]);
 
@@ -88,19 +88,11 @@ impl Settings {
                     cx.spawn(async move |this, cx| {
                         while let Ok(snapshot) = input_rx.recv().await {
                             let updated = this.update(cx, |this, cx| {
-                            if this.pages.input.state.apply_external_snapshot(snapshot) {
-                                let cur = this.pages.input.state.current();
-                                log::info!(
-                                    "STUDIO event=input-external-update layout={} rate={} delay={} speed={} natural={}",
-                                    cur.layout,
-                                    cur.repeat_rate,
-                                    cur.repeat_delay,
-                                    cur.pointer_speed,
-                                    cur.natural_scroll
-                                );
-                                cx.notify();
-                            }
-                        });
+                                if this.pages.input.state.should_refresh_for_external_snapshot(snapshot) {
+                                    log::info!("STUDIO event=input-external-update");
+                                    this.pages.input.refresh(cx);
+                                }
+                            });
                             if updated.is_err() {
                                 break;
                             }
@@ -122,14 +114,9 @@ impl Settings {
                     cx.spawn(async move |this, cx| {
                         while let Ok(snapshot) = power_rx.recv().await {
                             let updated = this.update(cx, |this, cx| {
-                                if this.pages.power.state.apply_external_snapshot(snapshot) {
-                                    let cur = this.pages.power.state.current();
-                                    log::info!(
-                                        "STUDIO event=power-external-update lock={} suspend={}",
-                                        cur.lock_after_secs,
-                                        cur.suspend_after_secs
-                                    );
-                                    cx.notify();
+                                if this.pages.power.state.should_refresh_for_external_snapshot(snapshot) {
+                                    log::info!("STUDIO event=power-external-update");
+                                    this.pages.power.refresh(cx);
                                 }
                             });
                             if updated.is_err() {
