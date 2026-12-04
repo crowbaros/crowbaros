@@ -674,9 +674,22 @@ fn excluded_pids(target_harness: Option<u32>, keep_harnesses: &[u32], workers: &
     excluded
 }
 
-/// Live processes in POSIX process group `pgid` (started at or after `started`,
-/// or `pid == pgid`), plus their descendants, excluding `excluded`.
+/// Live processes in POSIX process group `pgid` belonging to the original
+/// harness instance that started at `started`, plus their descendants,
+/// excluding `excluded`.
+///
+/// If a new, unrelated leader now holds PID `pgid` (its `/proc/<pgid>/stat`
+/// start time differs from `started`), the PGID has been recycled and nothing
+/// is returned.
 fn live_in_process_group(pgid: u32, started: u64, excluded: &HashSet<u32>) -> Vec<u32> {
+    if started == 0 {
+        return Vec::new();
+    }
+    if let Some(leader_start) = start_time(pgid)
+        && leader_start != started
+    {
+        return Vec::new();
+    }
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return Vec::new();
     };
@@ -697,7 +710,13 @@ fn live_in_process_group(pgid: u32, started: u64, excluded: &HashSet<u32>) -> Ve
         }
         let pgrp = fields.get(2).and_then(|p| p.parse::<u32>().ok());
         let proc_start = fields.get(19).and_then(|t| t.parse::<u64>().ok());
-        if pgrp == Some(pgid) && (pid == pgid || proc_start.is_some_and(|t| t >= started)) {
+        let matches_group = pgrp == Some(pgid)
+            && if pid == pgid {
+                proc_start == Some(started)
+            } else {
+                proc_start.is_some_and(|t| t >= started)
+            };
+        if matches_group {
             found.push(pid);
             found.extend(descendants(pid));
         }
@@ -706,6 +725,14 @@ fn live_in_process_group(pgid: u32, started: u64, excluded: &HashSet<u32>) -> Ve
     found.sort_unstable();
     found.dedup();
     found
+}
+
+/// Whether any live process remains in fallback POSIX process group `pgid`
+/// started at `started`, excluding `keep_harnesses` and workers.
+pub fn has_live_in_process_group(pgid: u32, started: u64, keep_harnesses: &[u32]) -> bool {
+    let workers: Vec<u32> = worker_children().clone();
+    let excluded = excluded_pids(None, keep_harnesses, &workers);
+    !live_in_process_group(pgid, started, &excluded).is_empty()
 }
 
 /// Every process of a harness's that has not ended: the harness's own tree and
@@ -933,5 +960,19 @@ mod tests {
         let out = run_bounded(cmd, Duration::from_secs(5), 1024).unwrap();
         assert!(out.success);
         assert_eq!(out.stdout, b"done\n");
+    }
+
+    #[test]
+    fn live_in_process_group_ignores_recycled_pgid() {
+        let mut child = spawn_harness_in_cgroup("/bin/sleep", &["30".to_string()], &[], &[], None).unwrap();
+        let pid = child.id();
+        let real_started = start_time(pid).expect("child start time");
+        assert!(has_live_in_process_group(pid, real_started, &[]));
+        // A different start time simulates an unrelated process that reused `pid` as its PGID.
+        assert!(!has_live_in_process_group(pid, real_started.saturating_sub(1), &[]));
+        assert!(!has_live_in_process_group(pid, real_started.saturating_add(1), &[]));
+        assert!(!has_live_in_process_group(pid, 0, &[]));
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }

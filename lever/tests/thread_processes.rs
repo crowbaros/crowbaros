@@ -575,9 +575,9 @@ struct DelegatedCgroupGuard {
 
 impl DelegatedCgroupGuard {
     /// Tries to create a temporary delegated cgroup root beside our own cgroup
-    /// leaf when the host delegates cgroup v2 to the current user (e.g. systemd
-    /// user session or Base). Returns `None` in environments without writable
-    /// delegated cgroup v2.
+    /// leaf when the environment delegates cgroup v2 to the current account
+    /// (e.g. systemd session or Base). Returns `None` in environments without
+    /// writable delegated cgroup v2.
     fn try_create() -> Option<Self> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let rel = proc_cgroup_path(std::process::id())?;
@@ -834,6 +834,61 @@ fn real_cgroup_v2_isolates_each_threads_process_tree_and_kills_it_on_archive_or_
     wait_until("thread B cgroup and processes to end after crash", || {
         !alive(b_child) && !alive(b_det) && !cg.root.join("threads").join(&thread_b).exists()
     });
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn archiving_a_thread_with_queued_messages_drops_them_and_spawns_no_new_harness() {
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "turns": [
+                {
+                    "match": "first",
+                    "steps": [{ "kind": "text", "text": "Stalling." }],
+                    "stall": true
+                },
+                {
+                    "match": "queued-followup",
+                    "steps": [{ "kind": "text", "text": "Should never run." }]
+                }
+            ]
+        }),
+    );
+
+    let mut lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, None);
+    let mut peer = handshake(&lever.person);
+    let mut admin = handshake(&lever.person);
+
+    let (thread, _) = send(&mut peer, None, "first");
+    read_until(&mut peer, |f| f["event"] == "text" && f["thread"] == thread);
+
+    // Steering is not supported by this script, so the second message queues.
+    let queued = ask_lever(
+        &mut admin,
+        json!({ "op": "send", "thread": thread, "text": "queued-followup" }),
+    );
+    assert_eq!(queued["reply"], "queued", "{queued}");
+
+    // Archiving drops queued messages, ends the harness, and spawns no new one.
+    assert_eq!(
+        ask_lever(&mut admin, json!({ "op": "archive", "thread": thread }))["reply"],
+        "archived"
+    );
+    assert_eq!(
+        ask_lever(&mut admin, json!({ "op": "status" }))["harness_started"],
+        false
+    );
+    assert!(
+        stub_harness_children(lever.pid()).is_empty(),
+        "no harness process may remain or respawn after archiving a thread with queued messages"
+    );
+    let rec = resume(&mut admin, &thread);
+    assert_eq!(rec["turns"].as_array().unwrap().len(), 1, "{rec}");
+    assert_eq!(rec["turns"][0]["state"], "interrupted", "{rec}");
 
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));

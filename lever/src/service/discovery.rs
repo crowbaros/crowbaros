@@ -110,6 +110,20 @@ pub(super) struct DiscoveryCoordinator {
 }
 
 impl DiscoveryCoordinator {
+    pub(super) fn has_active_work_for(&self, key: &HarnessKey) -> bool {
+        if self.live_list_owner.as_ref() == Some(key) {
+            return true;
+        }
+        match key {
+            HarnessKey::Thread(tid) => {
+                self.is_loading_history(tid)
+                    || self.pending_resumes.iter().any(|(_, t)| t == tid)
+                    || self.has_pending_send(tid)
+            }
+            HarnessKey::Probe => false,
+        }
+    }
+
     pub(super) fn new(discoverer: Option<Box<dyn SessionDiscoverer>>, debounce: Duration) -> Self {
         let runner = discoverer.and_then(|d| DiscoveryRunner::new(d).ok());
         let watcher = runner

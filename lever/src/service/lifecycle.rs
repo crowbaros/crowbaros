@@ -2,7 +2,7 @@
 
 use super::turns::{DeleteTarget, PendingDelete};
 use super::wire::{Broadcast, Effects, PeerReply, RequestOutcome, error_outcome, store_failed, unix_now};
-use super::{HarnessKey, Service};
+use super::{HarnessKey, Service, session_owned_by_other_in};
 use crate::log::{Event, Log};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -32,6 +32,7 @@ impl Service {
             self.flush_pending_session_reset(thread);
             let mut broadcasts = Vec::new();
             if archived {
+                broadcasts.extend(self.drop_queued(thread, None, log));
                 broadcasts.extend(self.withdraw_waiting_shares(|w| w.thread_id == thread, "This thread was archived."));
                 self.cleanup_thread_shares(thread);
                 // Archiving a thread ends its harness (if running) and every
@@ -250,12 +251,7 @@ impl Service {
                 let mut dispatched = false;
                 while let Some(target) = pending.remaining.pop_front() {
                     // Never delete a session ID that another thread now owns.
-                    let owned_by_other = self.harnesses.values().any(|slot| {
-                        slot.harness
-                            .thread_for_session(&target.session_id)
-                            .is_some_and(|owner| owner != pending.thread)
-                    });
-                    if owned_by_other {
+                    if session_owned_by_other_in(&self.harnesses, &pending.thread, &target.session_id) {
                         continue;
                     }
                     let sid = target.session_id.clone();

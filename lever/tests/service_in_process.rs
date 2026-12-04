@@ -6869,3 +6869,84 @@ fn agent_clipboard_read_falls_back_to_the_pending_alias_its_input_used() {
         "{calls:?}"
     );
 }
+
+#[test]
+fn permission_withdrawal_scopes_to_withdrawing_thread_when_handles_collide() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+
+    let t1 = svc
+        .handle_request(1, true, false, &json!({ "op": "send", "text": "one" }), &mut log)
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &t1, "s-1", "ask-first");
+
+    let t2 = svc
+        .handle_request(1, true, false, &json!({ "op": "send", "text": "two" }), &mut log)
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &t2, "s-2", "ask-first");
+
+    // Both separate thread harnesses issue handle = 1.
+    handle.push_event(HarnessEvent::PermissionRequested {
+        thread_id: t1.clone(),
+        harness_subagent_id: None,
+        subagent_title: None,
+        handle: 1,
+        harness_call_id: "call-1".into(),
+        kind: Some("command".into()),
+        title: "echo one".into(),
+        detail: Some("echo one".into()),
+        path: None,
+        answers: vec![("once".into(), "Allow once".into())],
+    });
+    handle.push_event(HarnessEvent::PermissionRequested {
+        thread_id: t2.clone(),
+        harness_subagent_id: None,
+        subagent_title: None,
+        handle: 1,
+        harness_call_id: "call-2".into(),
+        kind: Some("command".into()),
+        title: "echo two".into(),
+        detail: Some("echo two".into()),
+        path: None,
+        answers: vec![("once".into(), "Allow once".into())],
+    });
+    svc.on_harness_readable(&mut log);
+
+    // Thread 2's harness withdraws handle 1: only thread 2's request is withdrawn.
+    handle.push_event(HarnessEvent::PermissionWithdrawn { handle: 1 });
+    let effects = svc.on_harness_readable_for(&crowbar_lever::service::HarnessKey::Thread(t2.clone()), &mut log);
+    assert!(
+        effects
+            .broadcasts
+            .iter()
+            .any(|b| b.thread_id == t2 && b.message["event"] == "request" && b.message["state"] == "withdrawn"),
+        "expected thread 2's request to be withdrawn"
+    );
+    assert!(
+        !effects
+            .broadcasts
+            .iter()
+            .any(|b| b.thread_id == t1 && b.message["state"] == "withdrawn"),
+        "thread 1's request must not be withdrawn by thread 2"
+    );
+
+    let r1 = svc
+        .handle_request(1, true, false, &json!({ "op": "resume", "thread": t1 }), &mut log)
+        .reply
+        .unwrap();
+    let r2 = svc
+        .handle_request(1, true, false, &json!({ "op": "resume", "thread": t2 }), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(r1["turns"][0]["requests"][0]["state"], "waiting", "{r1}");
+    assert_eq!(r2["turns"][0]["requests"][0]["state"], "withdrawn", "{r2}");
+    svc.shutdown(&mut log).unwrap();
+}

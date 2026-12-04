@@ -98,6 +98,18 @@ pub(super) struct ManagedHarness {
     pub(super) live_list_unanswered: bool,
 }
 
+pub(super) fn session_owned_by_other_in(
+    harnesses: &BTreeMap<HarnessKey, ManagedHarness>,
+    thread_id: &str,
+    session_id: &str,
+) -> bool {
+    harnesses.values().any(|slot| {
+        slot.harness
+            .thread_for_session(session_id)
+            .is_some_and(|owner| owner != thread_id)
+    })
+}
+
 pub struct Service {
     store: Store,
     harness_config: Option<HarnessConfig>,
@@ -270,11 +282,7 @@ impl Service {
     /// Whether `session_id` is currently owned by any running harness for a
     /// thread other than `thread_id`.
     pub(super) fn session_owned_by_other(&self, thread_id: &str, session_id: &str) -> bool {
-        self.harnesses.values().any(|slot| {
-            slot.harness
-                .thread_for_session(session_id)
-                .is_some_and(|owner| owner != thread_id)
-        })
+        session_owned_by_other_in(&self.harnesses, thread_id, session_id)
     }
 
     pub(super) fn clear_idle_since(&mut self, key: &HarnessKey) {
@@ -299,37 +307,23 @@ impl Service {
     }
 
     pub(super) fn slot_has_active_work(&self, key: &HarnessKey) -> bool {
-        let is_live_list_owner = self.discovery.live_list_owner.as_ref() == Some(key);
-        match key {
-            HarnessKey::Thread(tid) => {
-                self.turns.working_turns.contains_key(tid)
-                    || self.turns.has_working_subagent(tid)
-                    || self.turns.has_waiting_request(tid)
-                    || self.turns.waiting_shares.values().any(|w| w.thread_id == *tid)
-                    || self.turns.has_pending_steer(tid)
-                    || self.turns.pending_deletes.iter().any(|p| p.harness_key == *key)
-                    || self
-                        .catalog
-                        .pending_set_models
-                        .iter()
-                        .any(|p| p.in_flight_on_session && p.thread_id == *tid)
-                    || self.catalog.pending_set_modes.iter().any(|p| p.thread_id == *tid)
-                    || self.catalog.has_mode_in_flight(tid)
-                    || self.discovery.is_loading_history(tid)
-                    || self.discovery.pending_resumes.iter().any(|(_, t)| t == tid)
-                    || self.discovery.has_pending_send(tid)
-                    || is_live_list_owner
-                    || self.harnesses.get(key).is_some_and(|s| s.harness.probing_models())
-            }
-            HarnessKey::Probe => {
-                !self.catalog.pending_models.is_empty()
-                    || self.catalog.pending_set_models.iter().any(|p| !p.in_flight_on_session)
-                    || !self.catalog.pending_efforts.is_empty()
-                    || self.catalog.probe_wanted
-                    || self.turns.pending_deletes.iter().any(|p| p.harness_key == *key)
-                    || is_live_list_owner
-                    || self.harnesses.get(key).is_some_and(|s| s.harness.probing_models())
-            }
+        self.turns.has_active_work_for(key)
+            || self.catalog.has_active_work_for(key)
+            || self.discovery.has_active_work_for(key)
+            || self.harnesses.get(key).is_some_and(|s| s.harness.probing_models())
+    }
+
+    fn harness_label(&self, key: &HarnessKey, pid: Option<u32>) -> String {
+        let name = self
+            .harness_config
+            .as_ref()
+            .map(|c| c.name.as_str())
+            .unwrap_or("harness");
+        match (pid, key.thread_id()) {
+            (Some(pid), Some(tid)) => format!("{name} (process {pid}) for {tid}"),
+            (Some(pid), None) => format!("{name} (process {pid})"),
+            (None, Some(tid)) => format!("{name} for {tid}"),
+            (None, None) => name.to_string(),
         }
     }
 
@@ -728,8 +722,8 @@ impl Service {
             thread_id: thread_id.clone(),
             cgroup_dir: cgroup_dir.clone(),
         };
-        let harness = match self.harness_factory.spawn(&cfg, spawn_opts) {
-            Ok(harness) => harness,
+        let (harness, in_cgroup) = match self.harness_factory.spawn(&cfg, spawn_opts) {
+            Ok(harness) => (harness, cgroup_dir.is_some()),
             Err(HarnessSpawnError::Cgroup(io_err)) => {
                 if let Some(tid) = thread_id.as_deref() {
                     self.cgroups.note_spawn_placement_failed(tid, &io_err, log);
@@ -743,7 +737,7 @@ impl Service {
                         cgroup_dir: None,
                     },
                 ) {
-                    Ok(harness) => harness,
+                    Ok(harness) => (harness, false),
                     Err(err) => {
                         self.mcp.remove_harness(&key);
                         return Err(err.to_string());
@@ -759,18 +753,13 @@ impl Service {
             }
         };
 
-        if let (Some(tid), Some(pid)) = (thread_id.as_deref(), harness.pid()) {
+        if !in_cgroup && let (Some(tid), Some(pid)) = (thread_id.as_deref(), harness.pid()) {
             self.cgroups
                 .record_fallback_process(tid, pid, harness.start_time().unwrap_or(0));
         }
 
-        let started_msg = match (harness.pid(), thread_id.as_deref()) {
-            (Some(pid), Some(tid)) => format!("started {} (process {pid}) for {tid}", cfg.name),
-            (Some(pid), None) => format!("started {} (process {pid})", cfg.name),
-            (None, Some(tid)) => format!("started {} for {tid}", cfg.name),
-            (None, None) => format!("started {}", cfg.name),
-        };
-        let _ = log.write(Event::Harness, &started_msg);
+        let who = self.harness_label(&key, harness.pid());
+        let _ = log.write(Event::Harness, &format!("started {who}"));
 
         self.next_harness_gen = self.next_harness_gen.wrapping_add(1);
         let generation = self.next_harness_gen;
@@ -792,24 +781,16 @@ impl Service {
     }
 
     pub(super) fn stop_harness_slot(&mut self, key: &HarnessKey, reason: &str, log: &mut Log) {
+        let keep = self.active_harness_pids(Some(key));
         if let Some(slot) = self.harnesses.remove(key) {
             let pid = slot.harness.pid();
             slot.harness.stop();
             if let Some(tid) = key.thread_id() {
                 self.cgroups.remove_if_empty(tid);
+                self.cgroups.prune_fallback_groups(tid, &keep);
             }
-            let name = self
-                .harness_config
-                .as_ref()
-                .map(|c| c.name.as_str())
-                .unwrap_or("harness");
-            let msg = match (pid, key.thread_id()) {
-                (Some(pid), Some(tid)) => format!("stopped {name} (process {pid}) for {tid} {reason}"),
-                (Some(pid), None) => format!("stopped {name} (process {pid}) {reason}"),
-                (None, Some(tid)) => format!("stopped {name} for {tid} {reason}"),
-                (None, None) => format!("stopped {name} {reason}"),
-            };
-            let _ = log.write(Event::Harness, &msg);
+            let who = self.harness_label(key, pid);
+            let _ = log.write(Event::Harness, &format!("stopped {who} {reason}"));
         }
         self.cleanup_slot_ephemeral(key);
     }
@@ -825,20 +806,11 @@ impl Service {
             if let Some(tid) = key.thread_id() {
                 self.cgroups.kill_thread_group(tid, &keep);
             }
-            let name = self
-                .harness_config
-                .as_ref()
-                .map(|c| c.name.as_str())
-                .unwrap_or("harness");
-            let msg = match (pid, key.thread_id()) {
-                (Some(pid), Some(tid)) => {
-                    format!("stopped {name} (process {pid}) for {tid} and every process under it: {why}")
-                }
-                (Some(pid), None) => format!("stopped {name} (process {pid}) and every process under it: {why}"),
-                (None, Some(tid)) => format!("stopped {name} for {tid} and every process under it: {why}"),
-                (None, None) => format!("stopped {name} and every process under it: {why}"),
-            };
-            let _ = log.write(Event::Harness, &msg);
+            let who = self.harness_label(key, pid);
+            let _ = log.write(
+                Event::Harness,
+                &format!("stopped {who} and every process under it: {why}"),
+            );
         } else if let Some(tid) = key.thread_id() {
             self.cgroups.kill_thread_group(tid, &keep);
         }
@@ -854,16 +826,8 @@ impl Service {
         if let Some(slot) = self.harnesses.remove(&key) {
             let pid = slot.harness.pid();
             slot.harness.kill_tree(&keep);
-            let name = self
-                .harness_config
-                .as_ref()
-                .map(|c| c.name.as_str())
-                .unwrap_or("harness");
-            let msg = match pid {
-                Some(pid) => format!("stopped {name} (process {pid}) for {thread_id} {reason}"),
-                None => format!("stopped {name} for {thread_id} {reason}"),
-            };
-            let _ = log.write(Event::Harness, &msg);
+            let who = self.harness_label(&key, pid);
+            let _ = log.write(Event::Harness, &format!("stopped {who} {reason}"));
         }
         self.cgroups.kill_thread_group(thread_id, &keep);
         if had_harness {
@@ -886,17 +850,7 @@ impl Service {
             if let Some(tid) = key.thread_id() {
                 self.cgroups.kill_thread_group(tid, &keep);
             }
-            let name = self
-                .harness_config
-                .as_ref()
-                .map(|c| c.name.as_str())
-                .unwrap_or("harness");
-            let who = match (pid, key.thread_id()) {
-                (Some(pid), Some(tid)) => format!("{name} (process {pid}) for {tid}"),
-                (Some(pid), None) => format!("{name} (process {pid})"),
-                (None, Some(tid)) => format!("{name} for {tid}"),
-                (None, None) => name.to_string(),
-            };
+            let who = self.harness_label(key, pid);
             let what = match fault {
                 Some(fault) => format!("{who} was stopped: it {fault}"),
                 None => format!("{who} exited unexpectedly"),

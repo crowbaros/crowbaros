@@ -812,6 +812,21 @@ impl TurnTracker {
                 .any(|s| s.thread_id != thread_id && s.harness_session_id == child_sid)
     }
 
+    pub(super) fn has_active_work_for(&self, key: &HarnessKey) -> bool {
+        let has_delete = self.pending_deletes.iter().any(|p| p.harness_key == *key);
+        match key {
+            HarnessKey::Thread(tid) => {
+                self.working_turns.contains_key(tid)
+                    || self.has_working_subagent(tid)
+                    || self.has_waiting_request(tid)
+                    || self.waiting_shares.values().any(|w| w.thread_id == *tid)
+                    || self.has_pending_steer(tid)
+                    || has_delete
+            }
+            HarnessKey::Probe => has_delete,
+        }
+    }
+
     pub(super) fn all_harness_children(&self) -> impl Iterator<Item = &String> {
         self.harness_children.values().flat_map(|set| set.iter())
     }

@@ -95,7 +95,7 @@ impl Service {
                     log,
                 )
             }
-            HarnessEvent::PermissionWithdrawn { handle } => self.on_permission_withdrawn(handle, log),
+            HarnessEvent::PermissionWithdrawn { handle } => self.on_permission_withdrawn(key, handle, log),
             HarnessEvent::SubagentUpdated {
                 thread_id,
                 harness_subagent_id,
@@ -785,12 +785,15 @@ impl Service {
         effects
     }
 
-    fn on_permission_withdrawn(&mut self, handle: u64, log: &mut Log) -> Effects {
+    fn on_permission_withdrawn(&mut self, key: &HarnessKey, handle: u64, log: &mut Log) -> Effects {
+        let Some(thread_id) = key.thread_id() else {
+            return Effects::default();
+        };
         let id = self
             .turns
             .waiting
             .iter()
-            .find(|(_, w)| w.handle == handle)
+            .find(|(_, w)| w.thread_id == thread_id && w.handle == handle)
             .map(|(id, _)| id.clone());
         let mut effects = Effects::default();
         if let Some(id) = id {

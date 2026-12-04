@@ -422,18 +422,13 @@ ACP today:
   of its work settles so the next turn opens in the project folder.
 - **A Stop the harness does not carry out is carried out by Lever.** Lever
   sends `session/cancel` and waits up to `--stop-timeout-ms` (5 seconds) for
-  the turn to end. When it has not, Lever ends the turn as `stopped`, and stops
-  the harness with every process under it, so no command the turn started goes
-  on: each process is held still (`SIGSTOP`) and the tree read again until no
-  process is new, then all are killed, those whose parent had ended too. What
-  started before this harness did is not its, and goes on. Lever tells them
-  apart by when each started, so a process that an earlier harness's left
-  running starts after this harness did, and whose own parent then ends, is
-  taken for this harness's and ended with it. Every
-  other turn working on that harness is `interrupted`, or `stopped` if the
-  person had asked to stop it, and its requests are withdrawn. A harness that
-  ends by itself while a Stop waits on it is ended the same way, with every
-  process under it. The next message starts the harness again.
+  the turn to end. When it has not, Lever ends the turn as `stopped`, withdraws
+  its waiting requests, and stops that thread's harness with every process in
+  its control group (via `cgroup.kill`, with a POSIX process-group fallback
+  when control groups are unavailable), leaving other threads working on their
+  own harnesses undisturbed. A harness that ends by itself (whether or not a
+  Stop was waiting on it) ends every process in that thread's group the same
+  way. The next message on that thread starts a fresh harness again.
 - **Lever reads at most 256 KiB from the harness each time it wakes**, so a
   harness that never stops writing holds back neither Lever's peers nor a stop
   signal. A harness that writes more than 16 MiB with no line end is stopped,
@@ -621,7 +616,7 @@ Reply:
 ```
 
 - `version`: Lever's version string.
-- `harness_started`: `true` while the harness child process is running.
+- `harness_started`: `true` while any harness child process is running.
 - `harnesses`: configured harnesses as `{id, name}` entries (empty when no
   harness is configured).
 - `free_hosted_models`: `true` once the person has enabled OpenCode's free

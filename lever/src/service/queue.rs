@@ -429,6 +429,12 @@ impl Service {
                 self.turns.drain_wanted.remove(&thread_id);
                 continue;
             }
+            // Never drain queued messages into an archived or deleted thread
+            // (archiving ends the thread's processes and must not respawn a harness).
+            if self.store.is_thread_archived(&thread_id).unwrap_or(false) {
+                self.turns.drain_wanted.remove(&thread_id);
+                continue;
+            }
             // A change of the session, a delete, a message the harness has yet
             // to say it took, and a subagent's waiting request each hold what
             // waits until they end (ADR 0037).

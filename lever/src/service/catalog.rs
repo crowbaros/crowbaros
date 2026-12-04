@@ -82,6 +82,24 @@ pub(super) struct CatalogState {
 }
 
 impl CatalogState {
+    pub(super) fn has_active_work_for(&self, key: &HarnessKey) -> bool {
+        match key {
+            HarnessKey::Thread(tid) => {
+                self.pending_set_models
+                    .iter()
+                    .any(|p| p.in_flight_on_session && p.thread_id == *tid)
+                    || self.pending_set_modes.iter().any(|p| p.thread_id == *tid)
+                    || self.has_mode_in_flight(tid)
+            }
+            HarnessKey::Probe => {
+                !self.pending_models.is_empty()
+                    || self.pending_set_models.iter().any(|p| !p.in_flight_on_session)
+                    || !self.pending_efforts.is_empty()
+                    || self.probe_wanted
+            }
+        }
+    }
+
     pub(super) fn clear_on_all_harnesses_stopped(&mut self) {
         self.model_catalog = None;
         self.efforts.clear();

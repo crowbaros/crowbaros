@@ -29,11 +29,10 @@ const CONTROLLERS: [&str; 3] = ["cpu", "memory", "pids"];
 /// Manages per-thread control groups under a delegated cgroup v2 root, with
 /// per-thread fallback POSIX process group tracking when cgroups cannot be used.
 pub struct CgroupManager {
-    root: Option<PathBuf>,
     threads_dir: Option<PathBuf>,
-    /// Fallback `(pgid, start_time)` entries recorded per thread so archive,
-    /// delete, and unexpected exit still end every process of a thread when
-    /// control groups are unavailable.
+    /// Fallback `(pgid, start_time)` entries recorded per thread when control
+    /// group placement was unavailable, so archive, delete, and unexpected
+    /// exit still end every process of that thread.
     fallback_groups: HashMap<String, Vec<(u32, u64)>>,
 }
 
@@ -41,7 +40,6 @@ impl CgroupManager {
     /// Disabled manager for in-process tests that do not spawn OS processes.
     pub fn disabled() -> Self {
         Self {
-            root: None,
             threads_dir: None,
             fallback_groups: HashMap::new(),
         }
@@ -55,7 +53,6 @@ impl CgroupManager {
     pub fn init(root: PathBuf, log: &mut Log) -> Self {
         match prepare_root(&root) {
             Ok(threads_dir) => Self {
-                root: Some(root),
                 threads_dir: Some(threads_dir),
                 fallback_groups: HashMap::new(),
             },
@@ -75,11 +72,6 @@ impl CgroupManager {
     /// Whether per-thread control groups are active.
     pub fn is_enabled(&self) -> bool {
         self.threads_dir.is_some()
-    }
-
-    /// The `threads/` directory under the delegated root, when active.
-    pub fn threads_dir(&self) -> Option<&Path> {
-        self.threads_dir.as_deref()
     }
 
     /// Path of `thread_id`'s control group directory, if control groups are
@@ -143,6 +135,17 @@ impl CgroupManager {
         }
     }
 
+    /// Drops any recorded fallback process groups for `thread_id` that have no
+    /// live processes remaining, avoiding stale PID references after idle stops.
+    pub fn prune_fallback_groups(&mut self, thread_id: &str, keep_pids: &[u32]) {
+        if let Some(groups) = self.fallback_groups.get_mut(thread_id) {
+            groups.retain(|&(pgid, started)| sys::has_live_in_process_group(pgid, started, keep_pids));
+            if groups.is_empty() {
+                self.fallback_groups.remove(thread_id);
+            }
+        }
+    }
+
     /// Ends every process in `thread_id`'s control group (and any recorded
     /// fallback POSIX process groups) and removes the control group directory.
     /// Never signals any PID in `keep_pids` or Lever itself.
@@ -159,11 +162,6 @@ impl CgroupManager {
             }
             sys::reap_orphans(keep_pids);
         }
-    }
-
-    /// The configured root directory, when active.
-    pub fn root(&self) -> Option<&Path> {
-        self.root.as_deref()
     }
 }
 
@@ -224,7 +222,7 @@ fn create_cgroup_dir(dir: &Path) -> io::Result<()> {
 
 /// Enables each available controller from `CONTROLLERS` on `dir/cgroup.subtree_control`.
 /// Best-effort: cgroup membership and `cgroup.kill` work even when a controller
-/// is not delegated by the host kernel.
+/// is not delegated by the Linux kernel.
 fn enable_controllers(dir: &Path) {
     let Ok(available) = fs::read_to_string(dir.join("cgroup.controllers")) else {
         return;
