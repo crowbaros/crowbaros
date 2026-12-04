@@ -190,6 +190,7 @@ test -z "$(chroot "$R" env -i LANG="$LOCALE" locale 2>&1 >/dev/null)" || {
   exit 1
 }
 install -D -m 644 "$DESKTOP/foot.ini" "$R/etc/xdg/foot/foot.ini"
+install -D -m 755 "$DESKTOP/crowbar-foot-pipe" "$R/usr/local/bin/crowbar-foot-pipe"
 # PipeWire spawns WirePlumber and pipewire-pulse, and takes default ALSA output.
 install -d "$R/etc/pipewire/pipewire.conf.d" "$R/etc/alsa/conf.d"
 ln -sfn /usr/share/examples/wireplumber/10-wireplumber.conf "$R/etc/pipewire/pipewire.conf.d/10-wireplumber.conf"

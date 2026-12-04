@@ -100,6 +100,10 @@ STAYED_UP = 3
 SHELL_PROGRAM = "/usr/local/bin/crowbaros-shell"
 # Lever, as the image holds it and its service, desktop/lever-run, runs it.
 LEVER_PROGRAM = "/usr/local/bin/crowbar-lever"
+FOOT_PIPE_HELPER = "/usr/local/bin/crowbar-foot-pipe"
+FOOT_CONFIG_PATH = "/etc/xdg/foot/foot.ini"
+FOOT_PIPE_VISIBLE = f"pipe-visible=[{FOOT_PIPE_HELPER} visible] Control+Print"
+FOOT_PIPE_SCROLLBACK = f"pipe-scrollback=[{FOOT_PIPE_HELPER} scrollback] Control+Shift+Print"
 LEVER_SURFACE_SOCKET = "/run/crowbar-lever/surface"
 LEVER_PERSON_SOCKET = f"/run/user/{image.PERSON_UID}/crowbar-lever/person"
 LEVER_STATE = ".local/state/crowbaros/lever"
@@ -768,6 +772,17 @@ def opencode_and_tools_installed(out):
             and bool(only(lines, "git-path")))
 
 
+def foot_pipe_bindings_ready(out):
+    """Whether Base's foot configuration carries both terminal-text pipe chords,
+    installs the executable helper they call, and passes `foot --check-config`."""
+    lines = labelled(out)
+    cfg_lines = {line.strip() for line in lines.get("cfg", [])}
+    return (only(lines, "helper-exec") == "yes"
+            and only(lines, "check-config-rc") == "0"
+            and FOOT_PIPE_VISIBLE in cfg_lines
+            and FOOT_PIPE_SCROLLBACK in cfg_lines)
+
+
 def opencode_stub_turn_ok(out):
     """Whether the OpenCode + stub Model boot check saw:
     - no OpenCode running while Lever is idle before and after,
@@ -1034,6 +1049,13 @@ CHECKS = [
      f"stat -c 'directory %u %a' {LEVER_PERSON_SOCKET.rsplit('/', 1)[0]}; "
      f"stat -c 'socket %u %a' {LEVER_PERSON_SOCKET}",
      lambda out: lever_answers_person(out)),
+    ("foot's configuration carries both terminal-text pipe chords and its helper is installed",
+     PERSON_IN_GUEST
+     + f"test -x {FOOT_PIPE_HELPER} && echo 'helper-exec yes' || echo 'helper-exec no'; "
+     f"sed 's/^/cfg /' {FOOT_CONFIG_PATH}; "
+     f"chpst -u \"$u\" env HOME=\"$h\" LANG=en_US.UTF-8 foot --check-config -c {FOOT_CONFIG_PATH} >/dev/null 2>&1; "
+     "echo \"check-config-rc $?\"",
+     lambda out: foot_pipe_bindings_ready(out)),
     # Waits until the service has run for STAYED_UP seconds, for at most 30s.
     ("Lever runs as the person, in an app's environment, with its state theirs alone",
      LEVER_PID + PERSON_IN_GUEST
