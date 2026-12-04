@@ -2829,3 +2829,109 @@ fn abrupt_watcher_or_watched_app_disconnect_immediately_notifies_shell_and_stops
         "abrupt watched-app disconnect must immediately clear active_streams on shell control: {saw_app_cleared}"
     );
 }
+
+/// A turn takes the timers that ran out before it reads its clients. A frame
+/// that completes in the turn the stream's idle timer runs out has renewed the
+/// stream, so the old timer must not end it.
+#[test]
+fn a_frame_completed_in_the_turn_the_idle_timer_runs_out_keeps_the_stream() {
+    // Fulcrum's `STREAM_IDLE_TIMEOUT`, and a little more.
+    const PAST_IDLE: Duration = Duration::from_millis(2300);
+
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let _shell = open_drawer(&compositor, &mut control);
+
+    let mut app = compositor.app();
+    let win = app
+        .open_toplevel("RenewedWatch", "com.crowbaros.Editor", (160, 120), 0xff22_5588)
+        .unwrap();
+    app.roundtrip().unwrap();
+    let mut lever = compositor.lever_wayland();
+    let win_id = window_ids(&mut lever).into_iter().next().expect("window id");
+
+    assert_eq!(ask_reply(&mut control, r#"{"op":"focus_agent"}"#), r#"{"reply":"ok"}"#);
+    human_key(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-renew","kind":"window","scope":"allowance","target":"{win_id}"}}"#
+            )
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let sock = lever.create_thread_socket("t-renew").unwrap();
+
+    let redraw = |app: &mut crowbar_probe::Client, colour: u32| {
+        let buffer = app.shm_buffer((160, 120), colour).unwrap();
+        app.request(
+            win.surface,
+            wl_surface::Request::Attach {
+                buffer: Some(ObjectId(buffer.buffer)),
+                x: 0,
+                y: 0,
+            },
+        )
+        .unwrap();
+        app.request(
+            win.surface,
+            wl_surface::Request::DamageBuffer {
+                x: 0,
+                y: 0,
+                width: 160,
+                height: 120,
+            },
+        )
+        .unwrap();
+        app.request(win.surface, wl_surface::Request::Commit).unwrap();
+        app.roundtrip().unwrap();
+        std::thread::sleep(Duration::from_millis(25));
+    };
+
+    // Two frames close together make the session a stream, and the second
+    // sets its idle timer.
+    let mut watcher = ThreadWayland::connect(&sock.path).unwrap();
+    let mut sess = watcher.open_window_session(&win_id).unwrap();
+    let _ = watcher.take_frame(&mut sess).unwrap();
+    redraw(&mut app, 0xff88_5522);
+    let _ = watcher.take_frame(&mut sess).unwrap();
+    let streaming = ask_reply(&mut control, r#"{"op":"list_shares"}"#);
+    assert!(
+        streaming.contains(r#""active_streams":[{"thread":"t-renew""#),
+        "two frames close together must make a stream: {streaming}"
+    );
+
+    // The window changes, so the next frame completes as soon as it is asked
+    // for. Fulcrum is then held past the idle timer's deadline while the
+    // watcher asks, so one turn finds both the request and the timer.
+    redraw(&mut app, 0xff44_aa44);
+    let (held_tx, held_rx) = std::sync::mpsc::channel();
+    let frame = std::thread::scope(|scope| {
+        let (watcher, sess) = (&mut watcher, &mut sess);
+        let asking = scope.spawn(move || {
+            held_rx.recv().unwrap();
+            watcher.take_frame(sess)
+        });
+        compositor.with(move |_| {
+            held_tx.send(()).unwrap();
+            std::thread::sleep(PAST_IDLE);
+        });
+        asking.join().unwrap()
+    });
+    frame.expect("the frame asked for while Fulcrum was held completes");
+
+    let renewed = ask_reply(&mut control, r#"{"op":"list_shares"}"#);
+    assert!(
+        renewed.contains(r#""active_streams":[{"thread":"t-renew""#),
+        "the idle timer the new frame replaced must not end the stream: {renewed}"
+    );
+
+    // The renewed stream still ends once it has been idle for its timeout.
+    std::thread::sleep(PAST_IDLE);
+    let ended = ask_reply(&mut control, r#"{"op":"list_shares"}"#);
+    assert!(
+        !ended.contains("active_streams"),
+        "an idle stream ends after its timeout: {ended}"
+    );
+}

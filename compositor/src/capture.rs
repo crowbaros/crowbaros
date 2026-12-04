@@ -843,7 +843,19 @@ impl State {
         }
     }
 
+    /// Whether a session's timer handler is running for a timer the session
+    /// has since replaced: the timer it holds now is still set. A turn takes
+    /// the timers that ran out before it reads its clients, so a request
+    /// read in the same turn can replace one that is already on its way.
+    fn capture_timer_was_replaced(&self, held: Option<TimerId>) -> bool {
+        held.is_some_and(|timer| self.event_loop.timer_is_set(timer))
+    }
+
     pub(crate) fn capture_pace_timer(&mut self, session_id: CaptureSessionId) {
+        let held = self.captures.sessions.get(&session_id).and_then(|s| s.pace_timer);
+        if self.capture_timer_was_replaced(held) {
+            return;
+        }
         let pending = self.captures.sessions.get_mut(&session_id).and_then(|s| {
             s.pace_timer = None;
             s.pending_frame
@@ -858,6 +870,14 @@ impl State {
     /// has waited past [`STREAM_PARK_GRACE`], distinguishing real watchers
     /// from Lever's synchronous unchanged probe.
     pub(crate) fn capture_stream_promote_timer(&mut self, session_id: CaptureSessionId) {
+        let held = self
+            .captures
+            .sessions
+            .get(&session_id)
+            .and_then(|s| s.stream_park_timer);
+        if self.capture_timer_was_replaced(held) {
+            return;
+        }
         let mut cancel_idle = None;
         let mut promoted_source = None;
         if let Some(session) = self.captures.sessions.get_mut(&session_id) {
@@ -882,8 +902,17 @@ impl State {
     }
 
     /// Ends a session's stream state after [`STREAM_IDLE_TIMEOUT`] with no
-    /// waiting frame.
+    /// waiting frame. A frame that completes in the turn this timer runs out
+    /// has set a new one, and the stream lasts until that one runs out.
     pub(crate) fn capture_stream_idle_timer(&mut self, session_id: CaptureSessionId) {
+        let held = self
+            .captures
+            .sessions
+            .get(&session_id)
+            .and_then(|s| s.stream_idle_timer);
+        if self.capture_timer_was_replaced(held) {
+            return;
+        }
         let mut cleared_source = None;
         if let Some(session) = self.captures.sessions.get_mut(&session_id) {
             session.stream_idle_timer = None;
