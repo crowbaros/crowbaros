@@ -1,0 +1,7 @@
+[
+  {
+    "name": "neither capture shortcut opens an overlay on the lock screen",
+    "passed": true,
+    "detail": ""
+  }
+]
