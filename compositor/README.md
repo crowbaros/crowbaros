@@ -142,7 +142,9 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   launcher as soon as it opens. The keyboard then returns to the desktop's
   current focus. On-demand layers take the keyboard on a click. A click on a
   window raises and activates it. A new window takes the keyboard, and a
-  dialog does where its parent has it. A new window that does not get it,
+  dialog does where its parent has it. When the window with the keyboard goes
+  away, the keyboard returns to the window that had it before, if it is still
+  on the workspace in view. A new window that does not get it,
   as one that maps while the session is locked, wants attention, which the
   shell's snapshot shows.
   The shell's `launching` request is still answered, and changes nothing.

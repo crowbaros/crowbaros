@@ -384,15 +384,21 @@ impl State {
         if !was_mapped {
             return;
         }
+        let was_regular_window =
+            self.windows.iter().any(|window| window.surface == surface) && !self.is_agent_window(surface);
         let outputs = self.outputs_showing(surface);
         if let Some(xdg) = self.xdg.get_mut(&surface) {
             xdg.mapped = false;
         }
         self.windows.retain(|window| window.surface != surface);
-        self.shares_window_closed(surface);
         self.pass_children_up(surface);
         self.drag_surface_unmapped(surface);
-        self.drop_focus_from(surface);
+        if was_regular_window {
+            self.drop_window_focus_from(surface);
+        } else {
+            self.drop_focus_from(surface);
+        }
+        self.shares_window_closed(surface);
         for output in outputs {
             self.queue_redraw(output);
         }
