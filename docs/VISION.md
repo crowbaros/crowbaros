@@ -8,7 +8,8 @@ which replaced the [Fedora blueprint](archive/fedora-blueprint/README.md). The
 decisions are [ADR 0030](adr/0030-crowbaros-starts-again-with-an-agent-at-the-persons-side.md)
 and [ADR 0036](adr/0036-lever-drives-the-harnesses-a-person-has-and-crowbaros-builds-none.md).
 Jim Martin changed it on December 3, 2026: the Agent is a user of the OS in
-its own right ([ADR 0048](adr/0048-the-agent-is-a-user-of-the-os-in-its-own-right.md)).
+its own right ([ADR 0048](adr/0048-the-agent-is-a-user-of-the-os-in-its-own-right.md)),
+and what the rest is built on comes first.
 Terms are in the [glossary](../GLOSSARY.md).
 
 ## What CrowbarOS is
@@ -173,7 +174,14 @@ Each milestone ends in something a person can use.
 | **8. Room to try** | A harness process and a process group for each thread. A thread's project kept before each turn, and taken back. A copy of a project, and a copy of the system entered as a container, with one ask to bring its acts to the real system. An Agent's workspace with no display. Later, a copy booted in a virtual machine |
 
 The milestones are built in this order: 3 and 6 together, then 4, 8, 5, and
-7.
+7. What the rest is built on comes first, from whichever milestone holds it.
+Milestone 6 starts with a harness process and a Wayland socket for each
+thread, and the Agent's ops on that socket. Beside them go two parts of
+Milestone 4: one action end to end, with the library, the `crowbar` command,
+a tool Lever makes from it, and Studio Settings' appearance page calling it;
+and the record for the ask, the yes, YOLO mode, and the root helper. From
+then on, a feature of the shell or an app uses an action where one exists.
+The rest of Milestone 6 follows.
 
 The substrate vision's security architecture, with its broker, gate, labels,
 and compartments, is not part of this plan. It stays in the archive. If the
