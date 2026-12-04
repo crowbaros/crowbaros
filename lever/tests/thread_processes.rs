@@ -789,6 +789,21 @@ fn real_cgroup_v2_isolates_each_threads_process_tree_and_kills_it_on_archive_or_
 
     let expected_a_suffix = format!("/threads/{thread_a}");
     let expected_b_suffix = format!("/threads/{thread_b}");
+    let subtree = crowbar_ipc::cgroup::cgroup_path_from_dir(&cg.root)
+        .expect("delegated test cgroup root maps to cgroup v2 subtree path");
+
+    // Lever itself runs in `<subtree>/lever`, and this test process runs
+    // outside Lever's subtree: neither maps to a thread.
+    assert_eq!(
+        crowbar_ipc::cgroup::thread_id_for_pid_under(lever.pid(), &subtree).unwrap(),
+        None,
+        "Lever's own leaf must not map to a thread"
+    );
+    assert_eq!(
+        crowbar_ipc::cgroup::thread_id_for_pid_under(std::process::id(), &subtree).unwrap(),
+        None,
+        "non-thread process outside Lever's subtree must not map to a thread"
+    );
 
     // Every process of thread A (harness, child, detached grandchild) lives in
     // thread A's cgroup and not thread B's; same for thread B.
@@ -806,12 +821,48 @@ fn real_cgroup_v2_isolates_each_threads_process_tree_and_kills_it_on_archive_or_
         let path = proc_cgroup_path(pid).expect("thread A cgroup path");
         assert!(path.ends_with(&expected_a_suffix), "pid {pid} in {path}");
         assert!(!path.ends_with(&expected_b_suffix), "pid {pid} in {path}");
+        assert_eq!(
+            crowbar_ipc::cgroup::thread_id_for_pid_under(pid, &subtree)
+                .unwrap()
+                .as_deref(),
+            Some(thread_a.as_str()),
+            "shared parser must map thread A process {pid} back to {thread_a}"
+        );
     }
     for pid in [harness_b, b_child, b_det] {
         let path = proc_cgroup_path(pid).expect("thread B cgroup path");
         assert!(path.ends_with(&expected_b_suffix), "pid {pid} in {path}");
         assert!(!path.ends_with(&expected_a_suffix), "pid {pid} in {path}");
+        assert_eq!(
+            crowbar_ipc::cgroup::thread_id_for_pid_under(pid, &subtree)
+                .unwrap()
+                .as_deref(),
+            Some(thread_b.as_str()),
+            "shared parser must map thread B process {pid} back to {thread_b}"
+        );
     }
+
+    // A process placed in a nested subgroup under thread A's cgroup still
+    // resolves back to thread A via the shared parser.
+    let nested_dir = cg.root.join("threads").join(&thread_a).join("nested");
+    std::fs::create_dir(&nested_dir).expect("create nested subgroup under thread A");
+    let mut nested_proc = Command::new("/bin/sleep").arg("60").spawn().expect("spawn nested proc");
+    let nested_pid = nested_proc.id();
+    let move_result = std::fs::write(nested_dir.join("cgroup.procs"), format!("{nested_pid}\n"));
+    let nested_parsed = move_result
+        .as_ref()
+        .ok()
+        .and_then(|()| crowbar_ipc::cgroup::thread_id_for_pid_under(nested_pid, &subtree).ok())
+        .flatten();
+    let _ = nested_proc.kill();
+    let _ = nested_proc.wait();
+    let _ = std::fs::remove_dir(&nested_dir);
+    move_result.expect("move process into nested subgroup");
+    assert_eq!(
+        nested_parsed.as_deref(),
+        Some(thread_a.as_str()),
+        "nested subgroup under thread A must still map to {thread_a}"
+    );
 
     // Archiving thread A kills its entire cgroup and removes its directory while
     // leaving thread B's cgroup and processes alive.

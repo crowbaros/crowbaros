@@ -93,6 +93,40 @@ fallback) without affecting any other thread. A session the person started by
 hand in a terminal still appears as a thread through discovery, and Lever does
 not move or end its processes.
 
+### Thread control group contract
+
+Lever and the root helper ([ADR 0050](../docs/adr/0050-a-thread-has-a-harness-process-and-a-process-group-of-its-own.md),
+[ADR 0054](../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md))
+share one pinned control group layout in [`libs/crowbar-ipc`](../libs/crowbar-ipc/src/cgroup.rs):
+
+- **Delegated subtree on Base**: `/sys/fs/cgroup/crowbar-lever` (cgroup v2
+  hierarchy path `/crowbar-lever` after `0::` in `/proc/<pid>/cgroup`), prepared
+  and handed to the person's account by `base/desktop/lever-run`.
+- **Lever's own leaf**: `/sys/fs/cgroup/crowbar-lever/lever`
+  (`0::/crowbar-lever/lever`). Lever runs here; processes in this leaf are not
+  attributed to any thread.
+- **Thread directories**: `/sys/fs/cgroup/crowbar-lever/threads/<thread_id>`
+  (`0::/crowbar-lever/threads/<thread_id>`). Every process spawned by that
+  thread's harness — including children, detached grandchildren, and any nested
+  subgroup `<thread_id>/<subgroup...>` — maps back to `<thread_id>`.
+- **Directory naming and round-trip**: every thread ID Lever creates has the
+  form `t-<12 lowercase hex digits>` (6 random bytes), which satisfies the
+  shared directory-name grammar of 1 to 255 bytes of ASCII `[A-Za-z0-9_-]`
+  (`crowbar_ipc::cgroup::is_valid_thread_cgroup_name`). Because `.` and `/` are
+  excluded, the literal thread ID is used directly with no escaping, cannot
+  traverse paths (`.` or `..`), and cannot collide with cgroup interface files
+  (`cgroup.procs`, `cgroup.kill`, etc.) or Lever's temporary startup probe
+  (`.probe-<pid>`). Every valid thread ID round-trips losslessly through
+  `/proc/<pid>/cgroup`.
+- **Shared parser**: callers outside Lever (such as the root helper) use
+  `crowbar_ipc::cgroup::thread_id_from_proc_cgroup` or
+  `crowbar_ipc::cgroup::thread_id_for_pid` (and their `*_under` variants for
+  tests running under a custom delegated subtree). The parser reads only the
+  unified cgroup v2 (`0::`) line, returns `Some(thread_id)` for a process in
+  `/crowbar-lever/threads/<thread_id>` or any safe nested subgroup under it, and
+  returns `None` for `/crowbar-lever/lever`, any process outside Lever's
+  subtree, cgroup v1 lines, and malformed or spoofed paths.
+
 Each harness child runs in Lever's environment (on Base, the launcher's
 environment for apps) with OpenCode's self-update turned off and the Ask first
 agent added through `OPENCODE_CONFIG_CONTENT` (`"update":"disable"`,

@@ -13,6 +13,7 @@
 
 use crate::log::{Event, Log};
 use crate::sys;
+use crowbar_ipc::cgroup as ipc_cgroup;
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -21,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Default delegated cgroup v2 directory on Base.
-pub const DEFAULT_CGROUP_DIR: &str = "/sys/fs/cgroup/crowbar-lever";
+pub const DEFAULT_CGROUP_DIR: &str = ipc_cgroup::DEFAULT_LEVER_CGROUP_DIR;
 
 /// Controllers Lever asks its delegated subtree to offer to thread groups.
 const CONTROLLERS: [&str; 3] = ["cpu", "memory", "pids"];
@@ -179,15 +180,9 @@ impl CgroupManager {
     }
 }
 
-/// Validates that `name` is a safe single cgroup directory component.
-pub fn is_safe_cgroup_name(name: &str) -> bool {
-    !name.is_empty()
-        && name != "."
-        && name != ".."
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
+/// Validates that `name` is a safe single cgroup directory component under the
+/// shared contract in [`crowbar_ipc::cgroup`].
+pub use ipc_cgroup::is_valid_thread_cgroup_name as is_safe_cgroup_name;
 
 /// Opens `<cgroup_dir>/cgroup.procs` for writing with `O_CLOEXEC`, ready for a
 /// forked child to write `"0\n"` before `exec`.
@@ -210,7 +205,7 @@ fn prepare_root(root: &Path) -> io::Result<PathBuf> {
         ));
     }
     enable_controllers(root);
-    let threads_dir = root.join("threads");
+    let threads_dir = root.join(ipc_cgroup::THREADS_DIR_NAME);
     create_cgroup_dir(&threads_dir)?;
     enable_controllers(&threads_dir);
     // Verify we can actually create and remove a child group under `threads/`.
@@ -413,8 +408,27 @@ mod tests {
         assert!(!is_safe_cgroup_name(""));
         assert!(!is_safe_cgroup_name("."));
         assert!(!is_safe_cgroup_name(".."));
+        assert!(!is_safe_cgroup_name(".probe-1"));
+        assert!(!is_safe_cgroup_name("cgroup.procs"));
         assert!(!is_safe_cgroup_name("a/b"));
         assert!(!is_safe_cgroup_name("../x"));
+    }
+
+    #[test]
+    fn generated_lever_thread_ids_round_trip_through_shared_parser() {
+        assert_eq!(DEFAULT_CGROUP_DIR, ipc_cgroup::DEFAULT_LEVER_CGROUP_DIR);
+        let root = Path::new(DEFAULT_CGROUP_DIR);
+        for _ in 0..32 {
+            let tid = format!("t-{}", sys::random_hex(6));
+            assert!(is_safe_cgroup_name(&tid), "generated thread ID must be valid: {tid}");
+            let dir = ipc_cgroup::thread_cgroup_dir(root, &tid).unwrap();
+            let cgroup_path = ipc_cgroup::cgroup_path_from_dir(&dir).unwrap();
+            let proc_content = format!("0::{cgroup_path}\n");
+            assert_eq!(
+                ipc_cgroup::thread_id_from_proc_cgroup(&proc_content).as_deref(),
+                Some(tid.as_str())
+            );
+        }
     }
 
     #[test]
