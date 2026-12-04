@@ -167,6 +167,7 @@ The shell's `tests/gpui_source.rs` fails when the prepared source loses it.
 `gpui-0.2.2-file-clipboard.patch` lets a clipboard owner offer several MIME
 representations of the same selection. A receiver can request a particular
 format and read its stream on a worker. Files uses this to exchange file URIs
-and cut markers with other windows. Its ordinary text and image inputs still
+and cut markers with other windows. A native drag offers its own URI list for the lifetime of the pointer drag.
+It leaves the clipboard selection in place. Ordinary text and image inputs
 use GPUI's existing clipboard reader. The shell's `tests/gpui_clipboard.rs`
 checks the offered types and the corresponding bytes.

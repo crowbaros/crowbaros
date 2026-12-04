@@ -773,6 +773,78 @@ print((root/'Archive').read_bytes() == b'Keep' and all((root/p).read_bytes() == 
             session.python(f"import shutil; shutil.rmtree({folder!r})", person)
 
 
+def files_transfers(session):
+    """Move files from a Wayland clipboard client, then drag them between Files windows."""
+    person, _ = session.person()
+
+    def files(path, folder, side):
+        session.as_app('crowbaros-files ' + shlex.quote(path), '/tmp/files-transfers.log')
+        session.wait('Files opened ' + folder,
+                     lambda: session.snapshot()['active'].get('title') == 'Files — ' + folder)
+        session.key('ctrl', '2')
+        session.key('meta_l', side)
+
+    with session.backup_config(('crowbaros/files.json',), prefix='files-transfers-'):
+        # The columns and pointer coordinates below are in List view on the lab's 1280×960 display.
+        # Use /tmp so Files' title displays an absolute path rather than a HOME-relative one.
+        folder = session.python("import tempfile; print(tempfile.mkdtemp(prefix='files-transfers-'))", person).strip()
+        source, cut, target = (folder + '/' + leaf for leaf in ('Source', 'Cut', 'Target'))
+        try:
+            session.python(f"""
+import os, subprocess
+from pathlib import Path
+source, cut, target = map(Path, ({source!r}, {cut!r}, {target!r}))
+for directory in (source, cut, target):
+    directory.mkdir()
+first, second = cut/'Alpha note', cut/'Bravo'
+first.write_bytes(b'first')
+second.write_bytes(b'second')
+payload = ('cut\\n' + first.as_uri() + '\\n' + second.as_uri()).encode()
+subprocess.run(['wl-copy', '--type', 'x-special/gnome-copied-files'], input=payload,
+               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=15,
+               env=dict(os.environ, WAYLAND_DISPLAY='wayland-0', XDG_RUNTIME_DIR='/run/user/' + str(os.getuid())))
+""", person)
+            files(source, source, 'left')
+            session.key('ctrl', 'v')
+            def both(directory):
+                return session.guest.ssh('test "$(cat ' + shlex.quote(directory + '/Alpha note')
+                                         + ')" = first && test "$(cat ' + shlex.quote(directory + '/Bravo')
+                                         + ')" = second', check=False).returncode == 0
+            session.wait('cut files arrived', lambda: both(source))
+            session.check('Files moved both items from an external cut selection',
+                          session.python(f"from pathlib import Path; print(not any(Path({cut!r}).iterdir()))",
+                                         person).strip() == 'True')
+            session.python(f"from pathlib import Path; "
+                           f"[(Path({cut!r})/name).write_bytes(b'replacement') for name in ('Alpha note', 'Bravo')]",
+                           person)
+            session.key('ctrl', 'v')
+            session.key('home')
+            session.key('shift', 'down')
+            files(target, target, 'right')
+            session.qmp.pointer(290 / 1280, 94 / 960)
+            session.button(True)
+            try:
+                for x in range(300, 921, 40):
+                    session.qmp.pointer(x / 1280, 94 / 960)
+                    time.sleep(0.05)
+            finally:
+                session.button(False)
+            session.wait('the selected files arrived in the other window', lambda: both(target))
+            session.check('dragging the selection between Files windows preserved both originals', both(source))
+            session.check('a spent cut left replacement files at both original paths',
+                          session.python(f"from pathlib import Path; print(all((Path({cut!r})/name).read_bytes() "
+                                         "== b'replacement' for name in ('Alpha note', 'Bravo')))", person).strip() == 'True')
+            session.capture('files-cross-window-drop')
+        finally:
+            for x, expected in [(920, target), (290, source)]:
+                session.click(x, 460)
+                if session.snapshot()['active'].get('title') == 'Files — ' + expected:
+                    session.key('ctrl', 'q')
+                    session.wait('Files closed ' + expected, lambda: all(
+                        c.get('title') != 'Files — ' + expected for c in session.snapshot()['clients']))
+            session.python(f"import shutil; shutil.rmtree({folder!r})", person)
+
+
 def files_and_browser_defaults(session):
     """Verify Files and Chromium MIME defaults and native dock launches."""
     person, person_home = session.person()

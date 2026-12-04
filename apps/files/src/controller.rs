@@ -361,8 +361,8 @@ impl LaunchJob {
 
 enum MutationKind {
     ReadClipboard {
-        mime: &'static str,
-        reader: Box<dyn std::io::Read + Send>,
+        offer: crate::transfer::ClipboardOffer,
+        revision: u64,
         dst_dir: PathBuf,
     },
     CopyPaths {
@@ -375,8 +375,9 @@ enum MutationKind {
         origin_generation: u64,
         progress: Arc<archive::Progress>,
     },
-    Paste {
-        clip: FileClipboard,
+    MoveCuts {
+        revision: u64,
+        clips: Vec<FileClipboard>,
         dst_dir: PathBuf,
     },
     Duplicate {
@@ -415,7 +416,8 @@ pub struct MutationResult {
     error: Option<String>,
     prefer_select: Option<PathBuf>,
     open_extracted: Option<(u64, PathBuf)>,
-    clear_clipboard_if_matches: Option<FileClipboard>,
+    clear_clipboard_if_matches: Option<Vec<FileClipboard>>,
+    pub spent_selection: Option<u64>,
 }
 
 impl MutationResult {
@@ -427,6 +429,7 @@ impl MutationResult {
             prefer_select,
             open_extracted: None,
             clear_clipboard_if_matches: None,
+            spent_selection: None,
         }
     }
 
@@ -438,12 +441,8 @@ impl MutationResult {
             prefer_select: None,
             open_extracted: None,
             clear_clipboard_if_matches: None,
+            spent_selection: None,
         }
-    }
-
-    fn with_clear_clipboard(mut self, clip: Option<FileClipboard>) -> Self {
-        self.clear_clipboard_if_matches = clip;
-        self
     }
 }
 
@@ -472,53 +471,83 @@ fn copy_paths(pane_id: u64, sources: &[PathBuf], dst_dir: &Path) -> MutationResu
     MutationResult::ok(pane_id, status, last)
 }
 
-fn paste_entry(pane_id: u64, clip: FileClipboard, dst_dir: &Path) -> MutationResult {
-    if !clip.may_paste(fs_model::item_identity(&clip.path)) {
-        let msg = format!(
-            "“{}” is not what was cut any more; nothing was moved. Cut it again to move it.",
-            clip.path.display()
-        );
-        return MutationResult::err(pane_id, msg).with_clear_clipboard(Some(clip));
-    }
-    let (result, cut_spent) = match clip.op {
-        ClipboardOp::Copy => (fs_model::copy_entry(&clip.path, dst_dir), false),
-        ClipboardOp::Cut => match fs_model::move_entry(&clip.path, dst_dir) {
-            Ok(dest) => (Ok(dest), true),
-            // A move that published a copy but kept its original is spent all the same:
-            // pasted again, it would make a second copy. One that moved nothing can be
-            // tried again.
-            Err(failure) => (Err(failure.message), failure.copied),
-        },
-    };
-    let clear_clip = cut_spent.then_some(clip.clone());
-    match result {
-        Ok(dest) => {
-            let status = format!(
-                "{} {}",
-                if clip.op == ClipboardOp::Copy {
-                    "Copied"
-                } else {
-                    "Moved"
-                },
-                dest.file_name().and_then(|n| n.to_str()).unwrap_or("")
-            );
-            MutationResult::ok(pane_id, status, Some(dest)).with_clear_clipboard(clear_clip)
+fn move_cuts(pane_id: u64, clips: Vec<FileClipboard>, dst_dir: &Path, revision: u64) -> MutationResult {
+    let count = clips.len();
+    let mut last = None;
+    for (moved, clip) in clips.iter().enumerate() {
+        let current = fs_model::item_identity(&clip.path);
+        let outcome = if current.is_some() && clip.may_paste(current) {
+            fs_model::move_entry(&clip.path, dst_dir).map_err(|failure| (failure.message, failure.copied))
+        } else {
+            Err((
+                format!(
+                    "“{}” is not what was cut any more. Cut it again to move it.",
+                    clip.path.display()
+                ),
+                true,
+            ))
+        };
+        match outcome {
+            Ok(dest) => last = Some(dest),
+            Err((error, spent)) => {
+                let mut failure = MutationResult::err(pane_id, format!("Moved {moved} of {count} items. {error}"));
+                if spent || moved > 0 {
+                    failure.clear_clipboard_if_matches = Some(clips);
+                    failure.spent_selection = Some(revision);
+                }
+                return failure;
+            }
         }
-        Err(e) => MutationResult::err(pane_id, e).with_clear_clipboard(clear_clip),
     }
+    let mut result = MutationResult::ok(
+        pane_id,
+        format!("Moved {count} {}", if count == 1 { "item" } else { "items" }),
+        last,
+    );
+    result.spent_selection = Some(revision);
+    result.clear_clipboard_if_matches = Some(clips);
+    result
+}
+
+/// An external file manager provides paths only. Snapshot the entire list before moving
+/// anything, then recheck each identity immediately before its move.
+fn paste_external_cut(pane_id: u64, paths: Vec<PathBuf>, dst_dir: &Path, revision: u64) -> MutationResult {
+    let mut clips = Vec::with_capacity(paths.len());
+    for path in paths {
+        let Some(identity) = fs_model::item_identity(&path) else {
+            return MutationResult::err(pane_id, format!("Could not find the cut item “{}”.", path.display()));
+        };
+        clips.push(FileClipboard {
+            path,
+            op: ClipboardOp::Cut,
+            identity: Some(identity),
+        });
+    }
+    move_cuts(pane_id, clips, dst_dir, revision)
 }
 
 impl MutationJob {
     pub fn run(self) -> MutationResult {
         let pane_id = self.pane_id;
         match self.kind {
-            MutationKind::ReadClipboard { mime, reader, dst_dir } => match crate::transfer::read(mime, reader) {
+            MutationKind::ReadClipboard {
+                offer,
+                revision,
+                dst_dir,
+            } => match offer.read() {
                 Ok(crate::transfer::Transfer::Copy(sources)) => copy_paths(pane_id, &sources, &dst_dir),
-                Ok(crate::transfer::Transfer::Cut(clip)) => paste_entry(pane_id, clip, &dst_dir),
+                Ok(crate::transfer::Transfer::ExternalCut(paths)) => {
+                    paste_external_cut(pane_id, paths, &dst_dir, revision)
+                }
+                Ok(crate::transfer::Transfer::Cut(clips)) => move_cuts(pane_id, clips, &dst_dir, revision),
                 Err(error) => MutationResult::err(pane_id, error),
             },
             MutationKind::CopyPaths { sources, dst_dir } => copy_paths(pane_id, &sources, &dst_dir),
-            MutationKind::Paste { clip, dst_dir } => paste_entry(pane_id, clip, &dst_dir),
+            MutationKind::MoveCuts {
+                clips,
+                dst_dir,
+                revision,
+            } => move_cuts(pane_id, clips, &dst_dir, revision),
             MutationKind::Archive {
                 action,
                 sources,
@@ -645,7 +674,7 @@ pub struct FilesController {
     next_pane_id: u64,
     pub home_dirs: Vec<SidebarEntry>,
     pub drives: Vec<SidebarEntry>,
-    pub clipboard: Option<FileClipboard>,
+    pub clipboard: Vec<FileClipboard>,
     pub prompt: Option<PromptMode>,
     pub prompt_pane: usize,
     pub overlay: Option<Overlay>,
@@ -714,7 +743,7 @@ impl FilesController {
             next_pane_id: 2,
             home_dirs: Vec::new(),
             drives: Vec::new(),
-            clipboard: None,
+            clipboard: Vec::new(),
             prompt: None,
             prompt_pane: 0,
             overlay: None,
@@ -807,7 +836,7 @@ impl FilesController {
     }
 
     pub fn dismiss_notice(&mut self) {
-        self.clipboard = None;
+        self.clipboard.clear();
         self.clear_notices();
     }
 
@@ -1095,45 +1124,49 @@ impl FilesController {
         Some(self.saved.clone())
     }
 
+    /// Keep the identities from the listing so a replacement cannot become part of a cut.
+    fn put_on_clipboard(&mut self, entry: Entry, op: ClipboardOp) -> bool {
+        if op == ClipboardOp::Cut && self.pane().location.is_trash() {
+            return false;
+        }
+        let pane = self.pane();
+        let selected = pane.selected_entries();
+        let entries = if selected.iter().any(|other| other.path == entry.path) {
+            selected
+        } else {
+            vec![&entry]
+        };
+        self.clipboard = entries
+            .into_iter()
+            .map(|item| FileClipboard {
+                op,
+                path: item.path.clone(),
+                identity: item.identity,
+            })
+            .collect();
+        true
+    }
+
     pub fn copy_entry(&mut self, entry: Entry) {
-        self.clipboard = Some(FileClipboard {
-            op: ClipboardOp::Copy,
-            identity: entry.identity,
-            path: entry.path,
-        });
-        self.status = Some(format!("Copied “{}”", entry.name));
+        self.put_on_clipboard(entry, ClipboardOp::Copy);
     }
 
     pub fn copy_selected(&mut self) -> bool {
-        let Some(entry) = self.pane().selected_entry().cloned() else {
-            return false;
-        };
-        self.copy_entry(entry);
-        true
+        self.pane()
+            .selected_entry()
+            .cloned()
+            .is_some_and(|entry| self.put_on_clipboard(entry, ClipboardOp::Copy))
     }
 
-    /// Put `entry` on the clipboard as a Cut using the device/inode recorded when the folder was
-    /// listed. Keeping the listing identity performs zero UI-thread disk I/O and avoids any
-    /// post-`Ctrl+X` async race that could adopt a replacement file as the cut item; if a file was
-    /// replaced externally, refresh (`F5`) before cutting.
     pub fn cut_entry(&mut self, entry: Entry) -> bool {
-        if self.pane().location.is_trash() {
-            return false;
-        }
-        self.clipboard = Some(FileClipboard {
-            op: ClipboardOp::Cut,
-            identity: entry.identity,
-            path: entry.path,
-        });
-        self.status = Some(format!("Cut “{}”", entry.name));
-        true
+        self.put_on_clipboard(entry, ClipboardOp::Cut)
     }
 
     pub fn cut_selected(&mut self) -> bool {
-        let Some(entry) = self.pane().selected_entry().cloned() else {
-            return false;
-        };
-        self.cut_entry(entry)
+        self.pane()
+            .selected_entry()
+            .cloned()
+            .is_some_and(|entry| self.cut_entry(entry))
     }
 
     /// Ask whether the app may quit now. Returns `true` if no file mutation or preference save is
@@ -1201,18 +1234,25 @@ impl FilesController {
 
     pub fn start_clipboard_read(
         &mut self,
-        mime: &'static str,
-        reader: Box<dyn std::io::Read + Send>,
+        offer: crate::transfer::ClipboardOffer,
+        revision: u64,
     ) -> Option<MutationJob> {
         let Some(dst_dir) = self.pane().location.directory().map(Path::to_path_buf) else {
             self.error = Some("Switch to a folder to paste here.".into());
             return None;
         };
-        self.begin_mutation("Pasting…", MutationKind::ReadClipboard { mime, reader, dst_dir })
+        self.begin_mutation(
+            "Pasting…",
+            MutationKind::ReadClipboard {
+                offer,
+                revision,
+                dst_dir,
+            },
+        )
     }
 
-    pub fn start_paste(&mut self) -> Option<MutationJob> {
-        let clip = self.clipboard.clone()?;
+    pub fn start_paste(&mut self, revision: u64) -> Option<MutationJob> {
+        let op = self.clipboard.first()?.op;
         if self.active_operation.is_some() {
             self.error = Some(BUSY_MUTATION_ERROR.into());
             return None;
@@ -1221,12 +1261,18 @@ impl FilesController {
             self.error = Some("Switch to a folder to paste here.".into());
             return None;
         };
-        let verb = if clip.op == ClipboardOp::Copy {
-            "Copying…"
-        } else {
-            "Moving…"
-        };
-        self.begin_mutation(verb, MutationKind::Paste { clip, dst_dir })
+        if op == ClipboardOp::Copy {
+            let sources = self.clipboard.iter().map(|clip| clip.path.clone()).collect();
+            return self.begin_mutation("Copying…", MutationKind::CopyPaths { sources, dst_dir });
+        }
+        self.begin_mutation(
+            "Moving…",
+            MutationKind::MoveCuts {
+                revision,
+                clips: self.clipboard.clone(),
+                dst_dir,
+            },
+        )
     }
 
     pub fn start_archive(&mut self, action: archive::Action, sources: Vec<PathBuf>) -> Option<MutationJob> {
@@ -1298,9 +1344,9 @@ impl FilesController {
         self.active_operation = None;
         self.archive_progress = None;
         if let Some(spent) = result.clear_clipboard_if_matches
-            && self.clipboard.as_ref() == Some(&spent)
+            && self.clipboard == spent
         {
-            self.clipboard = None;
+            self.clipboard.clear();
         }
         self.status = result.status;
         self.error = result.error;
@@ -1792,7 +1838,7 @@ mod tests {
         let mut from = window(&source);
         let mut to = window(&destination);
         assert!(from.cut_selected());
-        let item = offer(from.clipboard.as_ref().unwrap());
+        let item = offer(&from.clipboard);
         let bytes = item
             .into_entries()
             .find_map(|e| match e {
@@ -1802,7 +1848,16 @@ mod tests {
             .unwrap();
         let paste = |ctrl: &mut FilesController| {
             let stream = Box::new(std::io::Cursor::new(bytes.clone()));
-            let job = ctrl.start_clipboard_read(FILES_CUT, stream).unwrap();
+            let job = ctrl
+                .start_clipboard_read(
+                    crate::transfer::ClipboardOffer {
+                        mime: FILES_CUT,
+                        data: stream,
+                        kde_marker: None,
+                    },
+                    1,
+                )
+                .unwrap();
             let reload = ctrl.apply_mutation_result(job.run()).unwrap();
             drain_reload(ctrl, reload);
         };
@@ -1813,6 +1868,30 @@ mod tests {
         paste(&mut to);
         assert!(to.error.as_ref().unwrap().contains("not what was cut"));
         assert_eq!(fs::read(&source).unwrap(), b"replacement");
+    }
+
+    #[test]
+    fn external_cut_validates_the_whole_batch_then_moves_under_free_names() {
+        let dir = TempDir::new("external-cut");
+        let destination = dir.path().join("destination");
+        fs::create_dir(&destination).unwrap();
+        let one = dir.path().join("one");
+        let two = dir.path().join("two");
+        fs::write(&one, b"first").unwrap();
+        fs::write(destination.join("two"), b"occupied").unwrap();
+        let paste = || paste_external_cut(3, vec![one.clone(), two.clone()], &destination, 42);
+        let missing = paste();
+        assert!(missing.error.is_some());
+        assert_eq!(missing.spent_selection, None);
+        assert!(one.exists());
+        fs::write(&two, b"second").unwrap();
+        let done = paste();
+        assert_eq!(done.error, None);
+        assert_eq!(done.spent_selection, Some(42));
+        assert!(!one.exists() && !two.exists());
+        assert_eq!(fs::read(destination.join("one")).unwrap(), b"first");
+        assert_eq!(fs::read(destination.join("two (copy)")).unwrap(), b"second");
+        assert_eq!(fs::read(destination.join("two")).unwrap(), b"occupied");
     }
 
     #[test]
@@ -1908,14 +1987,14 @@ mod tests {
         let idx = ctrl.pane().entries.iter().position(|e| e.name == "notes.txt").unwrap();
         ctrl.pane_mut().selected = Some(idx);
         assert!(ctrl.cut_selected());
-        assert!(ctrl.clipboard.as_ref().unwrap().identity.is_some());
+        assert!(ctrl.clipboard.first().unwrap().identity.is_some());
 
         let nav = ctrl.navigate_active(Location::Directory(sub.clone()), None);
         ctrl.apply_pane_load(nav.run());
-        let paste_job = ctrl.start_paste().unwrap();
+        let paste_job = ctrl.start_paste(1).unwrap();
         let reload = ctrl.apply_mutation_result(paste_job.run()).unwrap();
         drain_reload(&mut ctrl, reload);
-        assert!(ctrl.clipboard.is_none(), "spent cut clears clipboard");
+        assert!(ctrl.clipboard.is_empty(), "spent cut clears clipboard");
         assert!(sub.join("notes.txt").exists());
         assert!(!file.exists());
 
@@ -2101,10 +2180,10 @@ mod tests {
         assert_eq!(ctrl.pane().location, Location::Directory(sub.clone()));
 
         // Paste refuses because inode changed after cut, clears clipboard, and does not move the new file.
-        let paste_job = ctrl.start_paste().unwrap();
+        let paste_job = ctrl.start_paste(1).unwrap();
         let reload = ctrl.apply_mutation_result(paste_job.run()).unwrap();
         drain_reload(&mut ctrl, reload);
-        assert!(ctrl.clipboard.is_none());
+        assert!(ctrl.clipboard.is_empty());
         assert!(ctrl.error.as_deref().unwrap().contains("not what was cut"));
         assert!(file.exists());
         assert!(!sub.join("doc.txt").exists());
@@ -2138,10 +2217,10 @@ mod tests {
 
         let nav = ctrl.navigate_active(Location::Directory(sub.clone()), None);
         ctrl.apply_pane_load(nav.run());
-        let paste_job = ctrl.start_paste().unwrap();
+        let paste_job = ctrl.start_paste(1).unwrap();
         let reload = ctrl.apply_mutation_result(paste_job.run()).unwrap();
         drain_reload(&mut ctrl, reload);
-        assert!(ctrl.clipboard.is_none());
+        assert!(ctrl.clipboard.is_empty());
         assert!(ctrl.error.as_deref().unwrap().contains("not what was cut"));
         assert_eq!(fs::read_to_string(&file).unwrap(), "v2");
         assert!(!sub.join("draft.txt").exists());
@@ -2184,15 +2263,9 @@ mod tests {
 
         // Invoking context-menu actions on captured B acts on B even when A is selected.
         ctrl.copy_entry(entry_b.clone());
-        assert_eq!(
-            ctrl.clipboard.as_ref().map(|c| c.path.as_path()),
-            Some(file_b.as_path())
-        );
+        assert_eq!(ctrl.clipboard.first().map(|c| c.path.as_path()), Some(file_b.as_path()));
         assert!(ctrl.cut_entry(entry_b.clone()));
-        assert_eq!(
-            ctrl.clipboard.as_ref().map(|c| c.path.as_path()),
-            Some(file_b.as_path())
-        );
+        assert_eq!(ctrl.clipboard.first().map(|c| c.path.as_path()), Some(file_b.as_path()));
 
         let dup_job = ctrl.start_duplicate_entry(entry_b.clone()).unwrap();
         let after = ctrl.apply_mutation_result(dup_job.run()).unwrap();

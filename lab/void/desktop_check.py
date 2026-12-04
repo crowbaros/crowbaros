@@ -48,6 +48,7 @@ def run_suite(session, built):
     notifications.notification_cards(session, 'light')
     apps.studio_settings_pages_flow(session, settings, built)
     apps.files_archive_roundtrip(session)
+    apps.files_transfers(session)
     apps.files_and_browser_defaults(session)
     agent_surface.agent_surface(session)
     agent_surface.agent_reached_lever_idle(session)

@@ -104,12 +104,15 @@ fn render_list_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Contex
         .flex_col()
         .gap(px(1.));
 
+    let cut_paths: HashSet<_> = ctrl
+        .clipboard
+        .iter()
+        .filter(|c| c.op == ClipboardOp::Cut)
+        .map(|c| &c.path)
+        .collect();
     for (row_idx, entry) in pane.entries.iter().enumerate() {
         let selected = is_active_pane && pane.is_selected(row_idx);
-        let is_cut = ctrl
-            .clipboard
-            .as_ref()
-            .is_some_and(|c| c.op == ClipboardOp::Cut && c.path == entry.path);
+        let is_cut = cut_paths.contains(&entry.path);
         let meta_col = if entry.is_dir {
             fs_model::format_item_count(entry.child_count)
         } else {
@@ -679,10 +682,15 @@ pub fn render_footer_notice(app: &FilesApp, p: Palette, cx: &mut Context<FilesAp
         Some((err.clone(), p.signal_fg()))
     } else if ctrl.active_operation.is_some() {
         None
-    } else if let Some(clip) = &ctrl.clipboard {
+    } else if let Some(clip) = ctrl.clipboard.first() {
         let verb = if clip.op == ClipboardOp::Copy { "Copied" } else { "Cut" };
         let name = clip.path.file_name().and_then(|n| n.to_str()).unwrap_or("item");
-        Some((format!("{verb} “{name}” · Ctrl+V to paste"), p.muted))
+        let subject = if ctrl.clipboard.len() == 1 {
+            format!("“{name}”")
+        } else {
+            format!("{} items", ctrl.clipboard.len())
+        };
+        Some((format!("{verb} {subject} · Ctrl+V to paste"), p.muted))
     } else {
         ctrl.status.clone().map(|msg| (msg, p.muted))
     };

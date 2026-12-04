@@ -205,6 +205,15 @@ impl Pane {
         self.selected.and_then(|i| self.entries.get(i))
     }
 
+    pub fn selected_entries(&self) -> Vec<&Entry> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(idx, _)| self.is_selected(*idx))
+            .map(|(_, entry)| entry)
+            .collect()
+    }
+
     pub fn is_selected(&self, idx: usize) -> bool {
         self.selected == Some(idx) || self.entries.get(idx).is_some_and(|e| self.marked.contains(&e.path))
     }
