@@ -36,7 +36,7 @@ if [ -r /sys/fs/cgroup/cgroup.controllers ]; then
         *" $ctrl "*) printf '+%s\n' "$ctrl" > /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null || true ;;
       esac
     done
-    mkdir -p "$CGROUP_ROOT" "$CGROUP_ROOT/lever"
+    mkdir -p "$CGROUP_ROOT" "$CGROUP_ROOT/lever" && \
     chown "$PERSON:$PERSON" \
       "$CGROUP_ROOT" \
       "$CGROUP_ROOT/cgroup.procs" \

@@ -30,6 +30,11 @@ const CONTROLLERS: [&str; 3] = ["cpu", "memory", "pids"];
 /// per-thread fallback POSIX process group tracking when cgroups cannot be used.
 pub struct CgroupManager {
     threads_dir: Option<PathBuf>,
+    /// Set to `true` after a spawn-time placement failure so Lever stops
+    /// attempting new control-group placements for the rest of the run while
+    /// still retaining `threads_dir` to tear down any thread groups already
+    /// created earlier.
+    placement_disabled: bool,
     /// Fallback `(pgid, start_time)` entries recorded per thread when control
     /// group placement was unavailable, so archive, delete, and unexpected
     /// exit still end every process of that thread.
@@ -41,6 +46,7 @@ impl CgroupManager {
     pub fn disabled() -> Self {
         Self {
             threads_dir: None,
+            placement_disabled: true,
             fallback_groups: HashMap::new(),
         }
     }
@@ -54,6 +60,7 @@ impl CgroupManager {
         match prepare_root(&root) {
             Ok(threads_dir) => Self {
                 threads_dir: Some(threads_dir),
+                placement_disabled: false,
                 fallback_groups: HashMap::new(),
             },
             Err(err) => {
@@ -69,13 +76,13 @@ impl CgroupManager {
         }
     }
 
-    /// Whether per-thread control groups are active.
+    /// Whether new threads will be placed into per-thread control groups.
     pub fn is_enabled(&self) -> bool {
-        self.threads_dir.is_some()
+        self.threads_dir.is_some() && !self.placement_disabled
     }
 
-    /// Path of `thread_id`'s control group directory, if control groups are
-    /// enabled and `thread_id` is a safe single path component.
+    /// Path of `thread_id`'s control group directory, if control groups were
+    /// initialized and `thread_id` is a safe single path component.
     pub fn thread_dir(&self, thread_id: &str) -> Option<PathBuf> {
         if !is_safe_cgroup_name(thread_id) {
             return None;
@@ -83,10 +90,13 @@ impl CgroupManager {
         self.threads_dir.as_ref().map(|dir| dir.join(thread_id))
     }
 
-    /// Ensures `threads/<thread_id>` exists and returns its path. On failure,
-    /// logs why and returns `None` so Lever still runs the thread on its own
-    /// process.
+    /// Ensures `threads/<thread_id>` exists and returns its path. On failure
+    /// (or when placement has been disabled), returns `None` so Lever still
+    /// runs the thread on its own process.
     pub fn prepare_thread_group(&self, thread_id: &str, log: &mut Log) -> Option<PathBuf> {
+        if self.placement_disabled {
+            return None;
+        }
         let dir = self.thread_dir(thread_id)?;
         if let Err(err) = create_cgroup_dir(&dir) {
             let _ = log.write(
@@ -103,8 +113,8 @@ impl CgroupManager {
 
     /// Logs that moving a newly spawned harness into `thread_id`'s control
     /// group failed, cleans up the empty directory if possible, and disables
-    /// further cgroup placement attempts for the rest of this run so Lever
-    /// does not log an error on every subsequent thread.
+    /// further cgroup placement attempts for new spawns while preserving
+    /// `threads_dir` so earlier threads' control groups still tear down cleanly.
     pub fn note_spawn_placement_failed(&mut self, thread_id: &str, err: &io::Error, log: &mut Log) {
         let path = self
             .thread_dir(thread_id)
@@ -117,7 +127,7 @@ impl CgroupManager {
             ),
         );
         self.remove_if_empty(thread_id);
-        self.threads_dir = None;
+        self.placement_disabled = true;
     }
 
     /// Records a harness's POSIX process group (`pgid == pid`) for fallback
@@ -405,5 +415,40 @@ mod tests {
         assert!(!is_safe_cgroup_name(".."));
         assert!(!is_safe_cgroup_name("a/b"));
         assert!(!is_safe_cgroup_name("../x"));
+    }
+
+    #[test]
+    fn placement_failure_disables_new_placements_without_forgetting_existing_thread_groups() {
+        let dir = temp_dir("place-fail");
+        let log_path = dir.join("lever.log");
+        let mut log = Log::open(log_path.clone()).unwrap();
+        let root = dir.join("crowbar-lever");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("cgroup.procs"), "").unwrap();
+
+        let mut mgr = CgroupManager::init(root.clone(), &mut log);
+        assert!(mgr.is_enabled());
+
+        // Thread A is placed in a control group.
+        let dir_a = mgr.prepare_thread_group("t-aaaa", &mut log).unwrap();
+        fs::write(dir_a.join("cgroup.kill"), "").unwrap();
+        fs::write(dir_a.join("cgroup.events"), "populated 0\n").unwrap();
+
+        // Later, Thread B's spawn placement fails.
+        let dir_b = mgr.prepare_thread_group("t-bbbb", &mut log).unwrap();
+        assert!(dir_b.is_dir());
+        mgr.note_spawn_placement_failed("t-bbbb", &io::Error::from_raw_os_error(libc::EACCES), &mut log);
+
+        // New placements are disabled and empty B dir is removed.
+        assert!(!mgr.is_enabled());
+        assert!(!dir_b.exists());
+        assert!(mgr.prepare_thread_group("t-cccc", &mut log).is_none());
+
+        // Earlier Thread A's control group still resolves and tears down via `cgroup.kill`.
+        assert_eq!(mgr.thread_dir("t-aaaa"), Some(dir_a.clone()));
+        mgr.kill_thread_group("t-aaaa", &[]);
+        assert_eq!(fs::read_to_string(dir_a.join("cgroup.kill")).unwrap(), "1\n");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

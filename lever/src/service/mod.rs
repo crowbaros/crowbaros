@@ -407,21 +407,12 @@ impl Service {
         }
     }
 
-    /// What Lever does each time it wakes: reaps ended orphans, saves the ends
-    /// of turns the database did not take before, carries out a Stop a harness
-    /// did not, stops harnesses whose environment changed once idle, and stops
-    /// any harness that has been idle for its timeout.
-    pub fn on_wake(&mut self, log: &mut Log) -> Effects {
-        let mut effects = Effects {
-            broadcasts: std::mem::take(&mut self.pending_peer_broadcasts),
-            replies: std::mem::take(&mut self.pending_peer_replies),
-        };
-        // Detect any harness process that exited on its own even when one of
-        // its children still holds the stdout pipe open (#427). Drain any
-        // remaining buffered stdout without running post-batch idle reaping or
-        // queue draining (which could otherwise gracefully drop the dead slot
-        // without killing its children, or dispatch a queued turn onto it),
-        // then run full exit teardown right away.
+    /// Detects any harness process that exited on its own (even when a
+    /// surviving child still holds its stdout pipe open, #427), drains any
+    /// remaining buffered stdout without running post-batch idle reaping or
+    /// queue draining, and runs full exit teardown right away.
+    pub fn reap_exited_harnesses(&mut self, log: &mut Log) -> Effects {
+        let mut effects = Effects::default();
         let exited_keys: Vec<HarnessKey> = self
             .harnesses
             .iter_mut()
@@ -435,6 +426,20 @@ impl Service {
                 effects.extend(self.on_harness_exited_for(&key, log));
             }
         }
+        effects
+    }
+
+    /// What Lever does each time it wakes: tears down any exited harness, reaps
+    /// ended orphans, saves the ends of turns the database did not take before,
+    /// carries out a Stop a harness did not, stops harnesses whose environment
+    /// changed once idle, and stops any harness that has been idle for its
+    /// timeout.
+    pub fn on_wake(&mut self, log: &mut Log) -> Effects {
+        let mut effects = Effects {
+            broadcasts: std::mem::take(&mut self.pending_peer_broadcasts),
+            replies: std::mem::take(&mut self.pending_peer_replies),
+        };
+        effects.extend(self.reap_exited_harnesses(log));
         let keep = self.active_harness_pids(None);
         sys::reap_orphans(&keep);
         self.maybe_reconnect_fulcrum(false);
@@ -662,6 +667,12 @@ impl Service {
 
     pub fn on_harness_readable_for(&mut self, key: &HarnessKey, log: &mut Log) -> Effects {
         let mut effects = self.drain_harness_readable_only(key, log);
+        // If the harness process itself already exited while a surviving child
+        // still holds stdout open (no EOF), tear down its group before running
+        // post-batch idle reaping or queue draining (#427).
+        if self.harnesses.get_mut(key).is_some_and(|s| s.harness.has_exited()) {
+            effects.extend(self.on_harness_exited_for(key, log));
+        }
         // A request the harness withdrew, or a subagent's end, can free a
         // prompt that waited on it, as can the end of the batch.
         effects.broadcasts.extend(self.send_held_prompts(log));

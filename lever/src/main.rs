@@ -753,9 +753,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         {
             break sig;
         }
-        if pollfds[1].revents & libc::POLLIN != 0 {
-            signals.drain_chld();
-        }
+        let chld_fired = pollfds[1].revents & libc::POLLIN != 0 && signals.drain_chld();
 
         if pollfds[2].revents & libc::POLLIN != 0 {
             accept_pending(&person_listener, person_channel, &mut peers, &mut next_peer_id, log);
@@ -781,6 +779,11 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
                 effects.broadcasts.extend(got.broadcasts);
                 effects.replies.extend(got.replies);
             }
+        }
+        if chld_fired {
+            let got = service.reap_exited_harnesses(log);
+            effects.broadcasts.extend(got.broadcasts);
+            effects.replies.extend(got.replies);
         }
         // Their input next, while these are still the harnesses that were
         // polled: a peer below may have Lever start another.

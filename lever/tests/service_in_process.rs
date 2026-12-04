@@ -7052,6 +7052,75 @@ fn exited_harness_with_open_stdout_kills_tree_even_when_stale_and_drains_queue_t
     assert_eq!(rec["turns"][0]["state"], "done", "{rec}");
     assert_eq!(rec["turns"][1]["state"], "working", "{rec}");
     svc2.shutdown(&mut log2).unwrap();
+
+    // Part C: Same scenario driven through `on_harness_readable_for` directly
+    // (matching the live `poll()` path when stdout POLLIN and SIGCHLD arrive in
+    // the same poll cycle): `env_stale` must still take `KilledTree`, and a
+    // queued follow-up must spawn a fresh harness rather than targeting the
+    // dead one.
+    let dir3 = TempDir::new();
+    let mut caps3 = full_capabilities();
+    caps3.supports_steering = false;
+    let (mut svc3, handle3, mut log3, _) = build_service(&dir3, caps3, None);
+    let tid3 = svc3
+        .handle_request(1, true, false, &json!({ "op": "send", "text": "turn 1" }), &mut log3)
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    drive_init_and_session(&mut svc3, &handle3, &mut log3, &tid3, "s-poll", "ask-first");
+    let _ = svc3.handle_request(
+        1,
+        true,
+        false,
+        &json!({ "op": "free-models", "enabled": true }),
+        &mut log3,
+    );
+    let q3 = svc3
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "thread": tid3, "text": "queued via readable" }),
+            &mut log3,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(q3["reply"], "queued");
+    assert_eq!(handle3.spawns(), 1);
+    let _ = handle3.take_calls();
+
+    handle3.push_event(HarnessEvent::PromptFinished {
+        thread_id: tid3.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    handle3.mark_exited(&tid3);
+    let _ = svc3.on_harness_readable_for(&crowbar_lever::service::HarnessKey::Thread(tid3.clone()), &mut log3);
+
+    let calls3 = handle3.take_calls();
+    assert!(
+        calls3.contains(&RecordedCall::KilledTree),
+        "on_harness_readable_for must tear down an exited harness with kill_tree: {calls3:?}"
+    );
+    assert!(
+        !calls3.contains(&RecordedCall::Stopped),
+        "on_harness_readable_for must not gracefully stop an exited stale harness: {calls3:?}"
+    );
+    assert_eq!(
+        handle3.spawns(),
+        2,
+        "queued follow-up drained by on_harness_readable_for must spawn a fresh harness"
+    );
+    let rec3 = svc3
+        .handle_request(1, true, false, &json!({ "op": "resume", "thread": tid3 }), &mut log3)
+        .reply
+        .unwrap();
+    assert_eq!(rec3["turns"].as_array().unwrap().len(), 2, "{rec3}");
+    assert_eq!(rec3["turns"][0]["state"], "done", "{rec3}");
+    assert_eq!(rec3["turns"][1]["state"], "working", "{rec3}");
+    svc3.shutdown(&mut log3).unwrap();
 }
 
 #[test]
