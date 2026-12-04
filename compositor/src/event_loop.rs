@@ -104,6 +104,9 @@ pub enum TimerKey {
     /// One frame time after the draw with this number on this output, for a
     /// backend that does not hear when the display shows a frame.
     FrameWait(u64, u64),
+    /// One frame time after the off-screen draw with this number on a hidden
+    /// workspace driven or captured by the Agent.
+    OffscreenFrameWait(u32, u64),
     /// The session may have been idle long enough to lock (see `lock.rs`).
     IdleLock,
     /// A clipboard source did not finish in time.

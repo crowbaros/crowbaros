@@ -17,6 +17,11 @@ use fulcrum_wire::protocol::wayland::wl_callback;
 
 use crate::{State, backend::Drawn, event_loop::TimerKey, surface::SurfaceId};
 
+/// Frame-callback pacing rate for active off-screen workspaces, in millihertz.
+/// Independent of any physical display so hidden workspaces (and monitorless
+/// Agent workspaces, ADR 0053) progress without spinning.
+pub(crate) const OFFSCREEN_REFRESH_MHZ: i32 = 60_000;
+
 /// Where an output is in drawing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Redraw {
@@ -29,6 +34,13 @@ pub(crate) enum Redraw {
     /// A draw ran less than one frame time ago. `again` says something has
     /// changed since.
     Waiting { again: bool },
+}
+
+/// Off-screen frame-progression state for one hidden workspace.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct OffscreenRedraw {
+    pub(crate) redraw: Redraw,
+    pub(crate) draws: u64,
 }
 
 impl State {
@@ -55,12 +67,36 @@ impl State {
     }
 
     /// A surface changed: queues the outputs that showed its window or layer
-    /// before, and the ones that show it now.
+    /// before, and the ones that show it now. Hidden workspaces never wake
+    /// physical displays; if the Agent is actively using or waiting on the
+    /// window, its hidden workspace queues an off-screen frame pass instead.
     pub(crate) fn queue_redraw_for(&mut self, surface: SurfaceId) {
         let root = self.root_of(surface);
-        if self.cursor_surface() == Some(root) || self.drag_icon() == Some(root) || self.is_agent_drag_icon(root) {
-            // An image that follows the pointer changed.
+        if self.cursor_surface() == Some(root) || self.drag_icon() == Some(root) {
+            // An image that follows the person's pointer changed.
             self.queue_redraw_all();
+            return;
+        }
+        if let Some(drag_window) = self.agent_drag_window_for_icon(root) {
+            if let Some(workspace) = self.workspace_of(drag_window) {
+                if workspace == self.workspace {
+                    self.queue_redraw_all();
+                } else if self.is_window_offscreen_active(drag_window) {
+                    self.queue_offscreen_redraw(workspace);
+                }
+            }
+            return;
+        }
+        let toplevel = self.toplevel_of(root).unwrap_or(root);
+        if let Some(workspace) = self.workspace_of(toplevel)
+            && workspace != self.workspace
+        {
+            if self.xdg.get(&root).is_some_and(|xdg| xdg.mapped) {
+                self.update_outputs_of(root);
+            }
+            if self.is_window_offscreen_active(toplevel) {
+                self.queue_offscreen_redraw(workspace);
+            }
             return;
         }
         let before = self
@@ -181,11 +217,14 @@ impl State {
 
     /// Tells the clients shown on an output that a frame was drawn, so each
     /// may draw its next. A window on several outputs hears from the first.
+    /// Hidden-workspace windows are never driven by a physical output's draws;
+    /// active ones progress through [`State::run_due_offscreen_draws`].
     fn send_frames(&mut self, number: u64) -> Vec<SurfaceId> {
         let time = self.start_time.elapsed().as_millis() as u32;
         let shown: Vec<SurfaceId> = self
             .windows
             .iter()
+            .filter(|window| window.workspace == self.workspace)
             .map(|window| window.surface)
             .chain(self.layer_surfaces())
             .filter(|surface| self.surfaces.get(surface).and_then(|s| s.entered.first()) == Some(&number))
@@ -218,9 +257,123 @@ impl State {
         every
     }
 
+    /// Queues an off-screen frame pass for a hidden workspace that has active
+    /// Agent capture or input. Never wakes a physical display.
+    pub(crate) fn queue_offscreen_redraw(&mut self, workspace: u32) {
+        if workspace == self.workspace || self.locked() {
+            return;
+        }
+        let entry = self.offscreen_redraw.entry(workspace).or_default();
+        match entry.redraw {
+            Redraw::Idle => {
+                entry.redraw = Redraw::Queued;
+                self.offscreen_draws_due.push(workspace);
+            }
+            Redraw::Queued => {}
+            Redraw::Waiting { .. } => entry.redraw = Redraw::Waiting { again: true },
+        }
+    }
+
+    /// Runs every off-screen workspace frame pass queued in this turn.
+    pub(crate) fn run_due_offscreen_draws(&mut self) {
+        for workspace in std::mem::take(&mut self.offscreen_draws_due) {
+            self.draw_offscreen(workspace);
+        }
+    }
+
+    fn draw_offscreen(&mut self, workspace: u32) {
+        if workspace == self.workspace || self.locked() {
+            self.offscreen_redraw.remove(&workspace);
+            return;
+        }
+        if self.offscreen_redraw.get(&workspace).map(|o| o.redraw) != Some(Redraw::Queued) {
+            return;
+        }
+        let active_windows: Vec<SurfaceId> = self
+            .windows
+            .iter()
+            .filter(|w| w.workspace == workspace)
+            .map(|w| w.surface)
+            .collect();
+        let mut driven = Vec::new();
+        for surface in active_windows {
+            let one_shot = self.offscreen_one_shot.remove(&surface);
+            if self.is_window_offscreen_active(surface) || one_shot {
+                driven.push(surface);
+            }
+        }
+        if driven.is_empty() {
+            self.offscreen_redraw.remove(&workspace);
+            return;
+        }
+        let time = self.start_time.elapsed().as_millis() as u32;
+        let agent_icons = self.agent_drag_icons_on_workspace(workspace);
+        let mut every = Vec::new();
+        for root in driven.into_iter().chain(agent_icons) {
+            for surface in self.surfaces_of_window(root) {
+                every.push(surface);
+                let Some(state) = self.surfaces.get_mut(&surface) else {
+                    continue;
+                };
+                let callbacks = std::mem::take(&mut state.current.frames);
+                let client = state.client;
+                if let Some(client) = self.clients.get_mut(&client) {
+                    for callback in callbacks {
+                        client.send(callback, wl_callback::Event::Done { callback_data: time });
+                        client.destroy(callback);
+                    }
+                }
+            }
+        }
+        self.present_offscreen(&every, crate::presentation::Shown::now(), OFFSCREEN_REFRESH_MHZ);
+        self.offscreen_draws += 1;
+        let entry = self.offscreen_redraw.entry(workspace).or_default();
+        entry.redraw = Redraw::Waiting { again: false };
+        entry.draws += 1;
+        let draw = entry.draws;
+        let frame = Duration::from_secs_f64(1_000.0 / f64::from(OFFSCREEN_REFRESH_MHZ));
+        self.event_loop
+            .set_timer(Instant::now() + frame, TimerKey::OffscreenFrameWait(workspace, draw));
+    }
+
+    /// One off-screen frame time elapsed on `workspace`: runs another pass only
+    /// if something active on that workspace changed meanwhile, else goes idle.
+    pub(crate) fn offscreen_wait_over(&mut self, workspace: u32, timer_of_draw: u64) {
+        if workspace == self.workspace || self.locked() {
+            self.offscreen_redraw.remove(&workspace);
+            return;
+        }
+        let has_active = self.windows.iter().any(|w| {
+            w.workspace == workspace
+                && (self.is_window_offscreen_active(w.surface) || self.offscreen_one_shot.contains(&w.surface))
+        });
+        let Some(entry) = self.offscreen_redraw.get_mut(&workspace) else {
+            return;
+        };
+        if entry.draws != timer_of_draw {
+            return;
+        }
+        match entry.redraw {
+            Redraw::Waiting { again: true } if has_active => {
+                entry.redraw = Redraw::Queued;
+                self.offscreen_draws_due.push(workspace);
+            }
+            Redraw::Waiting { .. } => {
+                self.offscreen_redraw.remove(&workspace);
+            }
+            Redraw::Idle | Redraw::Queued => {}
+        }
+    }
+
     /// Frames that reached a display, and times the compositor looked for
     /// something to draw. On a still desktop neither moves.
     pub fn drawing(&self) -> (u64, u64) {
         (self.frames_drawn, self.draw_passes)
+    }
+
+    /// Off-screen workspace frame passes that have run (for tests).
+    #[doc(hidden)]
+    pub fn offscreen_draws(&self) -> u64 {
+        self.offscreen_draws
     }
 }

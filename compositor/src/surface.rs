@@ -891,7 +891,8 @@ impl State {
         if before.0 && !after.0 {
             self.drag_surface_unmapped(id);
         }
-        if after.0 {
+        let visual_commit = attached || before != after || !surface_damage.is_empty() || !buffer_damage.is_empty();
+        if after.0 && visual_commit {
             self.agent_input_surface_committed(id);
         }
         Ok(())
@@ -1053,11 +1054,16 @@ impl State {
     pub(crate) fn destroy_surface(&mut self, id: SurfaceId, tell: bool) {
         let root = self.root_of(id);
         let is_icon_child = root != id && (self.drag_icon() == Some(root) || self.is_agent_drag_icon(root));
-        let outputs = self
-            .surfaces
-            .get(&root)
-            .map(|root| root.entered.clone())
-            .unwrap_or_default();
+        let toplevel = self.toplevel_of(root).unwrap_or(root);
+        let redraw_visible = self.workspace_of(toplevel).is_none_or(|ws| ws == self.workspace);
+        let outputs = if redraw_visible {
+            self.surfaces
+                .get(&root)
+                .map(|root| root.entered.clone())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         self.forget_xdg(id);
         self.forget_layer(id);
         self.drop_focus_from(id);

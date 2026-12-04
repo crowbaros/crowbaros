@@ -417,7 +417,7 @@ impl State {
             if self.toplevel_of(*popup) != Some(window.surface) || !self.xdg[popup].mapped {
                 continue;
             }
-            if let Some(corner) = self.xdg_location(*popup, 0) {
+            if let Some(corner) = self.xdg_location_any_workspace(*popup, 0) {
                 let geometry = self.window_geometry(*popup);
                 self.push_tree(
                     *popup,
@@ -531,7 +531,7 @@ impl State {
             if self.toplevel_of(*popup) != Some(window.surface) || !self.xdg[popup].mapped {
                 continue;
             }
-            if let Some(corner) = self.xdg_location(*popup, 0) {
+            if let Some(corner) = self.xdg_location_any_workspace(*popup, 0) {
                 let geometry = self.window_geometry(*popup);
                 self.push_tree(
                     *popup,

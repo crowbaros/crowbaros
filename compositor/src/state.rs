@@ -91,6 +91,16 @@ pub struct State {
     pub(crate) draws_due: Vec<u64>,
     pub(crate) frames_drawn: u64,
     pub(crate) draw_passes: u64,
+    /// Per-workspace off-screen redraw pacing state (independent of physical
+    /// displays so hidden workspaces progress without tying to one output).
+    pub(crate) offscreen_redraw: HashMap<u32, crate::redraw::OffscreenRedraw>,
+    /// Hidden workspaces whose off-screen draw is queued for this turn.
+    pub(crate) offscreen_draws_due: Vec<u32>,
+    /// Hidden-workspace windows nudged for one off-screen frame pass after a
+    /// read-only capture, cleared as soon as that pass runs so they never spin.
+    pub(crate) offscreen_one_shot: std::collections::HashSet<SurfaceId>,
+    /// How many off-screen workspace frame passes have run.
+    pub(crate) offscreen_draws: u64,
     pub(crate) start_time: std::time::Instant,
     /// The shell's layer surfaces, in the order they were made.
     pub(crate) layers: Vec<LayerSurface>,
@@ -163,6 +173,10 @@ impl State {
             draws_due: Vec::new(),
             frames_drawn: 0,
             draw_passes: 0,
+            offscreen_redraw: HashMap::new(),
+            offscreen_draws_due: Vec::new(),
+            offscreen_one_shot: std::collections::HashSet::new(),
+            offscreen_draws: 0,
             start_time: std::time::Instant::now(),
             layers: Vec::new(),
             usable: HashMap::new(),
@@ -316,6 +330,7 @@ impl State {
             match timer {
                 TimerKey::RetryListener(index) => self.retry_listener(index),
                 TimerKey::FrameWait(output, draw) => self.wait_over(output, Some(draw)),
+                TimerKey::OffscreenFrameWait(workspace, draw) => self.offscreen_wait_over(workspace, draw),
                 TimerKey::Clipboard(generation) => self.clipboard_timeout(generation),
                 TimerKey::AgentShareRead(read_id) => self.agent_share_read_timeout(read_id),
                 TimerKey::IdleLock => self.idle_timer(),
@@ -328,11 +343,13 @@ impl State {
         self.agent_input_reconcile_owners();
         self.tell_shell_of_changes();
         self.run_due_draws();
+        self.run_due_offscreen_draws();
         // Flushing lets go of clients that are done, and a client that goes
         // can take a window with it: draw that before the loop sleeps.
         self.flush_clients();
-        if !self.draws_due.is_empty() {
+        if !self.draws_due.is_empty() || !self.offscreen_draws_due.is_empty() {
             self.run_due_draws();
+            self.run_due_offscreen_draws();
             self.flush_clients();
         }
         self.answer_locks_shown();

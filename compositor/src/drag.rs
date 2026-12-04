@@ -166,7 +166,9 @@ impl State {
                 let time = self.start_time.elapsed().as_millis() as u32;
                 self.agent_drag_motion(&thread, time, local);
             }
-            self.queue_redraw_all();
+            if self.window_is_shown(window) {
+                self.queue_redraw_all();
+            }
             return Ok(());
         }
         if let Some(source) = source {
@@ -575,7 +577,9 @@ impl State {
             return;
         };
         self.finish_taken_drag(drag.source, drag.target);
-        self.queue_redraw_all();
+        if self.window_is_shown(drag.window) {
+            self.queue_redraw_all();
+        }
     }
 
     /// Cancels an active per-thread Agent drag without touching the human seat.
@@ -589,7 +593,9 @@ impl State {
             return;
         };
         self.cancel_drag_parts(drag.source, drag.target);
-        self.queue_redraw_all();
+        if self.window_is_shown(drag.window) {
+            self.queue_redraw_all();
+        }
     }
 
     pub(crate) fn drag_accept(&mut self, object: u32, id: OfferId, mime: Option<String>) -> Result<(), ProtocolError> {

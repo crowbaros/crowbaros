@@ -561,15 +561,25 @@ impl State {
         self.agent_input_on_lock();
     }
 
+    fn outline_target_is_visible(&self, target: &CaptureOutlineTarget) -> bool {
+        match target {
+            CaptureOutlineTarget::Display(_) => true,
+            CaptureOutlineTarget::Window(surface) => self.window_is_shown(*surface),
+        }
+    }
+
     fn show_capture_outline(&mut self, target: CaptureOutlineTarget) {
         self.clear_capture_outlines(|o| o.target == target);
         self.shares.next_outline += 1;
         let id = self.shares.next_outline;
+        let visible = self.outline_target_is_visible(&target);
         let timer = self
             .event_loop
             .set_timer(Instant::now() + CAPTURE_OUTLINE_DURATION, TimerKey::CaptureOutline(id));
         self.shares.capture_outlines.push(CaptureOutline { id, target, timer });
-        self.queue_redraw_all();
+        if visible {
+            self.queue_redraw_all();
+        }
     }
 
     /// Event loop callback when a transient capture outline's ~1.5s timer expires.
@@ -588,10 +598,16 @@ impl State {
             }
         }
         if !removed.is_empty() {
+            let mut redraw = false;
             for outline in removed {
+                if self.outline_target_is_visible(&outline.target) {
+                    redraw = true;
+                }
                 self.event_loop.cancel_timer(outline.timer);
             }
-            self.queue_redraw_all();
+            if redraw {
+                self.queue_redraw_all();
+            }
         }
     }
 
@@ -921,11 +937,8 @@ impl State {
             .find(|w| w.surface == surface && !self.is_agent_window(w.surface))
             .map(|w| self.window_rect(w))
             .ok_or(("not_found", "no such window".to_string()))?;
-        if !self.is_window_visibly_on_screen(surface) {
-            return Err((
-                "not_visible",
-                "window is not visible on the current workspace and cannot be visibly captured".to_string(),
-            ));
+        if logical.width <= 0 || logical.height <= 0 {
+            return Err(("not_visible", "window has no visible area".to_string()));
         }
         if let Some((cx, cy, cw, ch)) = crop
             && (cx < 0
@@ -958,6 +971,9 @@ impl State {
             .unwrap_or_default();
         self.show_capture_outline(CaptureOutlineTarget::Window(surface));
         self.emit_share_take(thread, "window", Some(&canonical_id));
+        if !self.window_is_shown(surface) {
+            self.nudge_offscreen_window_once(surface);
+        }
         let bytes = png_bytes.len();
         let data_base64 = encode_base64(&png_bytes);
         Ok(format!(
@@ -1000,12 +1016,6 @@ impl State {
             .any(|w| w.surface == surface && !self.is_agent_window(w.surface));
         if !exists {
             return error_reply_with_code("not_found", "no such window");
-        }
-        if !self.is_window_visibly_on_screen(surface) {
-            return error_reply_with_code(
-                "not_visible",
-                "window is not visible on the current workspace and cannot be visibly captured",
-            );
         }
         let window_display = self
             .output_of_window(surface)

@@ -92,7 +92,10 @@ impl State {
             XdgRole::Toplevel { .. } => self
                 .windows
                 .iter()
-                .find(|window| window.surface == surface && window.workspace == self.workspace)
+                .find(|window| {
+                    window.surface == surface
+                        && (window.workspace == self.workspace || self.is_window_offscreen_active(window.surface))
+                })
                 .map(|window| window.location),
             XdgRole::Popup { parent, at, .. } => {
                 let parent = parent?;
