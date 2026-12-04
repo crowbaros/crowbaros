@@ -1055,6 +1055,11 @@ impl State {
         let root = self.root_of(id);
         let is_icon_child = root != id && (self.drag_icon() == Some(root) || self.is_visible_agent_drag_icon(root));
         let outputs = self.outputs_showing(root);
+        // Clear output membership before `forget_xdg` unmaps so we never send
+        // `wl_surface.leave` on a `wl_surface` that is being destroyed.
+        if let Some(surface) = self.surfaces.get_mut(&id) {
+            surface.entered.clear();
+        }
         self.forget_xdg(id);
         self.forget_layer(id);
         self.drop_focus_from(id);

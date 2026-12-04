@@ -11,9 +11,9 @@
 //! A dialog takes the keyboard only if its parent has it. A new window
 //! that does not get the keyboard, as one that maps while the session is
 //! locked, wants attention, which the snapshot tells the shell, until it
-//! gets it. A window
+//! gets it. An idle window
 //! on a workspace that is not showing is nowhere: it is not drawn, takes no
-//! input, and is on no output (see `workspaces.rs`).
+//! input from the person, and is on no output (see `workspaces.rs`).
 
 use fulcrum_wire::protocol::wayland::wl_surface;
 
@@ -400,6 +400,7 @@ impl State {
             self.drop_focus_from(surface);
         }
         self.shares_window_closed(surface, was_shown);
+        self.update_outputs_of(surface);
         for output in outputs {
             self.queue_redraw(output);
         }

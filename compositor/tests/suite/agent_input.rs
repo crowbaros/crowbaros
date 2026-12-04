@@ -3880,7 +3880,7 @@ fn hidden_workspace_capture_and_input_progress_frames_at_full_speed_and_resume_v
 fn hidden_workspace_presentation_feedback_popup_and_use_display_occlusion() {
     use fulcrum_wire::protocol::{
         presentation_time::wp_presentation,
-        wayland::wl_surface,
+        wayland::{wl_output, wl_surface},
         xdg_shell::{xdg_popup, xdg_positioner, xdg_surface, xdg_wm_base},
     };
 
@@ -3961,7 +3961,8 @@ fn hidden_workspace_presentation_feedback_popup_and_use_display_occlusion() {
 
     let mut cover_app = compositor.app();
     cover_app.listen_to_pointer().unwrap();
-    let _cover_win = cover_app
+    cover_app.bind(wl_output::NAME, 4).unwrap();
+    let cover_win = cover_app
         .open_toplevel("CoverWin", "editor", (200, 200), 0xff40_1010)
         .unwrap();
 
@@ -4127,7 +4128,8 @@ fn hidden_workspace_presentation_feedback_popup_and_use_display_occlusion() {
     );
 
     // 6. Returning to W1 allows capture_display("TEST-1") again; moving CoverWin
-    //    off W1 (Super+Shift+3) revokes its W1-pinned use_display access immediately.
+    //    off W1 (Super+Shift+3) revokes W1-pinned use_display access and cancels
+    //    even an unowned pending input_wait immediately (sending wl_surface.leave).
     assert_eq!(
         ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":1}"#),
         r#"{"reply":"ok"}"#
@@ -4137,6 +4139,7 @@ fn hidden_workspace_presentation_feedback_popup_and_use_display_occlusion() {
         disp_cap_w1.contains(r#""reply":"capture""#),
         "W1-pinned use_display must allow capture_display when back on W1: {disp_cap_w1}"
     );
+    assert_eq!(agent.ask(r#"{"op":"end_turn","thread":"t-disp"}"#), r#"{"reply":"ok"}"#);
     assert_eq!(
         ask_reply(
             &mut shell_control,
@@ -4144,7 +4147,30 @@ fn hidden_workspace_presentation_feedback_popup_and_use_display_occlusion() {
         ),
         r#"{"reply":"ok"}"#
     );
+    cover_app.roundtrip().unwrap();
+    let _ = cover_app.take_event(cover_win.surface, "leave");
+    let wait_start = Instant::now();
+    agent.send(&format!(
+        r#"{{"op":"input_wait","thread":"t-disp","id":"{cover_id}","wait_ms":2000,"capture":false}}"#
+    ));
+    std::thread::sleep(Duration::from_millis(25));
     compositor.chord(&[125, 42, 4]); // Super+Shift+3 moves CoverWin to W3.
+    let wait_cancelled = agent.message();
+    let wait_elapsed = wait_start.elapsed();
+    assert!(
+        wait_cancelled.contains(r#""code":"not_shared""#)
+            && wait_cancelled.contains("window left the shared display or workspace"),
+        "moving CoverWin off W1 must immediately cancel unowned input_wait: {wait_cancelled}"
+    );
+    assert!(
+        wait_elapsed < Duration::from_millis(500),
+        "unowned input_wait must cancel immediately on workspace move, took {wait_elapsed:?}"
+    );
+    cover_app.roundtrip().unwrap();
+    assert!(
+        cover_app.take_event(cover_win.surface, "leave").is_some(),
+        "cancelling unowned input_wait on workspace move must send wl_surface.leave"
+    );
     let moved_denied = agent.ask(&format!(
         r#"{{"op":"input_click","thread":"t-disp","id":"{cover_id}","x":50,"y":50}}"#
     ));
@@ -4432,7 +4458,22 @@ fn hidden_workspace_lock_unlock_stop_disconnect_timer_and_close_edge_cases() {
     assert!(vis_click.contains(r#""reply":"input_done""#), "{vis_click}");
     let (frames_before_close, passes_before_close) = compositor.wait_until_still();
 
-    // Unmap hidden WorkWin (on W2 while viewing W1): physical displays stay still.
+    // Unmap hidden WorkWin via null-buffer commit (on W2 while viewing W1):
+    // client receives wl_surface.leave and physical displays stay still.
+    app.roundtrip().unwrap();
+    let _ = app.take_event(win.surface, "leave");
+    app.show(win.surface, None).unwrap();
+    app.roundtrip().unwrap();
+    assert!(
+        app.take_event(win.surface, "leave").is_some(),
+        "null-buffer unmap of an owned hidden window must send wl_surface.leave"
+    );
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(
+        compositor.drawing(),
+        (frames_before_close, passes_before_close),
+        "null-buffer unmap of an owned hidden window must not wake physical displays"
+    );
     app.request(win.toplevel, xdg_toplevel::Request::Destroy).unwrap();
     app.request(win.xdg_surface, xdg_surface::Request::Destroy).unwrap();
     app.request(win.surface, wl_surface::Request::Destroy).unwrap();
@@ -4441,7 +4482,7 @@ fn hidden_workspace_lock_unlock_stop_disconnect_timer_and_close_edge_cases() {
     assert_eq!(
         compositor.drawing(),
         (frames_before_close, passes_before_close),
-        "closing an owned hidden window must not wake physical displays"
+        "destroying an unmapped hidden window must not wake physical displays"
     );
 
     // Unmap visible VisClose (on W1): physical displays redraw to clear window/outline/pointer.

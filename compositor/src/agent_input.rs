@@ -1112,37 +1112,44 @@ impl State {
         }
     }
 
-    /// Reconciles active window owners at the end of an event-loop turn: if a
-    /// window owned under a `use_display` share moved onto an unshared output
-    /// or another workspace, cancels any unauthorized paced ops/waits and
-    /// clears its standing outline, drawn pointer, and `Using` mark immediately.
+    /// Reconciles active window owners and pending ops/waits at the end of an
+    /// event-loop turn (and on workspace changes): if a window used or waited
+    /// on under a `use_display` share moved onto an unshared output or another
+    /// workspace, cancels any unauthorized paced ops/waits and clears its
+    /// standing outline, drawn pointer, and `Using` mark immediately.
     pub(crate) fn agent_input_reconcile_owners(&mut self) {
-        if self.agent_input.window_owner.is_empty() {
+        if self.agent_input.window_owner.is_empty()
+            && self.agent_input.pending_paced.is_empty()
+            && self.agent_input.pending_waits.is_empty()
+        {
             return;
         }
-        let conn_id = self.active_agent_conn_id();
-        let to_release: Vec<SurfaceId> = self
-            .agent_input
-            .window_owner
-            .iter()
-            .filter_map(|(&surface, thread)| {
-                let still_ok = conn_id.is_some_and(|cid| {
-                    !matches!(
-                        self.authorize_window_use(cid, thread, surface),
-                        UseAuthorization::Denied
-                    )
-                });
-                (!still_ok).then_some(surface)
-            })
-            .collect();
-        if to_release.is_empty() {
-            return;
+        if !self.agent_input.pending_paced.is_empty() {
+            self.cancel_unauthorized_paced(None, "window left the shared display or workspace");
         }
-        self.cancel_unauthorized_paced(None, "window left the shared display");
-        for surface in to_release {
-            self.release_window_ownership(surface);
+        if !self.agent_input.window_owner.is_empty() {
+            let conn_id = self.active_agent_conn_id();
+            let to_release: Vec<SurfaceId> = self
+                .agent_input
+                .window_owner
+                .iter()
+                .filter_map(|(&surface, thread)| {
+                    let still_ok = conn_id.is_some_and(|cid| {
+                        !matches!(
+                            self.authorize_window_use(cid, thread, surface),
+                            UseAuthorization::Denied
+                        )
+                    });
+                    (!still_ok).then_some(surface)
+                })
+                .collect();
+            for surface in to_release {
+                self.release_window_ownership(surface);
+            }
         }
-        self.cancel_unauthorized_waits(None, "window left the shared display");
+        if !self.agent_input.pending_waits.is_empty() {
+            self.cancel_unauthorized_waits(None, "window left the shared display or workspace");
+        }
     }
 
     /// Releases windows on a removed display and cancels their paced ops/waits.

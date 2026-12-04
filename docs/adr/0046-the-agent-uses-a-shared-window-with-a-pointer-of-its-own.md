@@ -27,7 +27,7 @@ Computer use is the floor. Reading is done better wherever an app allows it. Act
 - **A use share is its own share, and the stronger one.** A window shared to be seen is never typed in. A use share gives the Agent's pointer that window, and gives captures of it and the tree of its controls as well.
 - **For once is one turn.** A use share sent with a message lasts until that turn ends. As an allowance it lasts for the thread, and ends as a capture allowance does.
 - **The share is the yes.** Under a live use share the Agent's input raises no request and no ask, in any mode. That includes what it types into the person's own shell. Fulcrum is the one gate, as it is for captures.
-- **The use of a display is the use of every app's window on it**, those there now and those that open or move there later. It is never the bar, the Agent's surface, an ask, or the lock screen.
+- **The use of a display is the use of every app's window on it**, those there now and those that open or move there later, on the workspace that was showing when the share was granted. It is never the bar, the Agent's surface, an ask, or the lock screen.
 - **YOLO mode gives the use of any app's window without a share**, as it gives captures and the clipboard, and with the same limits.
 - **One thread at a time has its hands in a window.** A second thread is refused until the first lets go.
 
