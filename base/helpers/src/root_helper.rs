@@ -908,7 +908,7 @@ fn execute_plan_behind_ask(
             return (
                 RootReply::Error {
                     code: RootErrorCode::PermissionDenied,
-                    message: "Refused at system confirmation.".into(),
+                    message: "Refused at Fulcrum's ask.".into(),
                 },
                 op,
                 "refused:person_no".to_string(),
@@ -1292,6 +1292,8 @@ mod tests {
         needs_index: bool,
         executed: Mutex<Vec<ResolvedAct>>,
         fail_on_act: Option<usize>,
+        /// How long each act takes to run.
+        act_takes: Duration,
     }
 
     impl FakeBackend {
@@ -1316,6 +1318,7 @@ mod tests {
                 needs_index: false,
                 executed: Mutex::new(Vec::new()),
                 fail_on_act: None,
+                act_takes: Duration::ZERO,
             }
         }
 
@@ -1366,6 +1369,7 @@ mod tests {
                 list.len() - 1
             };
             on_output(OutputStream::Stdout, &format!("running {}\n", act.audit_label()));
+            std::thread::sleep(self.act_takes);
             if self.fail_on_act == Some(idx) {
                 on_output(OutputStream::Stderr, "ERROR: simulated failure\n");
                 return Err((RootErrorCode::IoError, "simulated failure".into()));
@@ -2220,6 +2224,51 @@ mod tests {
             other => panic!("expected batch failure error, got {other:?}"),
         }
         assert_eq!(backend.executed().len(), 1, "batch must stop at first failure");
+    }
+
+    #[test]
+    fn no_other_callers_act_runs_between_two_acts_of_a_confirmed_batch() {
+        let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
+        backend.ask_outcome = AskOutcome::Approved;
+        backend.act_takes = Duration::from_millis(120);
+        let backend = &backend;
+        let cred = |pid| PeerCred {
+            pid,
+            uid: PERSON_UID,
+            gid: PERSON_UID,
+        };
+        let software = |act: &str, args: Value| RootAct::Action {
+            thing: "software".into(),
+            act: act.into(),
+            args,
+        };
+        let batch = RootRequest::Batch {
+            acts: vec![
+                software("install", json!({ "packages": ["ripgrep"], "sync": false })),
+                software("remove", json!({ "packages": ["tree"] })),
+            ],
+            thread_id: None,
+        };
+        let single = RootRequest::Act {
+            act: software("update", json!({})),
+            thread_id: None,
+        };
+        std::thread::scope(|scope| {
+            let first = scope.spawn(move || exchange_stream(cred(9101), PERSON_UID, backend, batch).unwrap());
+            // The batch's first act is under way when the other caller's act is confirmed.
+            while backend.executed().is_empty() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let second = scope.spawn(move || exchange_stream(cred(9102), PERSON_UID, backend, single).unwrap());
+            assert!(matches!(first.join().unwrap().1, RootReply::Ok { .. }));
+            assert!(matches!(second.join().unwrap().1, RootReply::Ok { .. }));
+        });
+        let order: Vec<&str> = backend.executed().iter().map(ResolvedAct::audit_label).collect();
+        assert_eq!(
+            order,
+            ["act:software.install", "act:software.remove", "act:software.update"],
+            "another caller's act ran inside a batch the person said yes to as one"
+        );
     }
 
     #[test]

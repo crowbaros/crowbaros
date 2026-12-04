@@ -743,7 +743,7 @@ fn software_install_and_remove_stream_output_and_support_json() {
                         .write_frame_before(
                             &RootReply::Error {
                                 code: RootErrorCode::PermissionDenied,
-                                message: "Refused at system confirmation.".into(),
+                                message: "Refused at Fulcrum's ask.".into(),
                             },
                             deadline,
                         )

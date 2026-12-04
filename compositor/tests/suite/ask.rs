@@ -732,6 +732,45 @@ fn keys_and_buttons_held_when_an_ask_appears_do_not_stick() {
 }
 
 #[test]
+fn a_button_held_past_the_end_of_an_ask_leaves_the_pointer_free() {
+    let (compositor, socket) = start_with_root_helper(own_uid());
+    let mut app = compositor.app();
+    app.listen_to_pointer().unwrap();
+    app.open_toplevel("app", "test.app", (200, 120), 0xffc0_2020).unwrap();
+    compositor.pointer(80, 80);
+    compositor.with(|state| state.pointer_button_from(InputSource::Human, BTN_LEFT, true, 1));
+    let before: Vec<_> = app.take_pointer_events().unwrap().into_iter().map(|e| e.name).collect();
+    assert!(before.contains(&"button"), "the app heard no press: {before:?}");
+
+    // The ask comes and goes while the button stays down.
+    let mut rh = RootHelperClient::connect(&socket);
+    rh.send(r#"{"op":"ask","id":"held","caller":"person","act":"action: software install\npackages: jq"}"#);
+    wait_for_ask(&compositor);
+    compositor.with(|state| {
+        assert_eq!(
+            state.held_keys_and_buttons().1,
+            Vec::new(),
+            "a button the app was told it lost is still held"
+        );
+        state.handle_key_from(InputSource::Human, KEY_ESC, true, 2);
+        state.handle_key_from(InputSource::Human, KEY_ESC, false, 3);
+    });
+    assert!(rh.recv().contains(r#""decision":"no""#));
+    wait_for_no_ask(&compositor);
+    let during: Vec<_> = app.take_pointer_events().unwrap().into_iter().map(|e| e.name).collect();
+    assert_eq!(
+        during,
+        ["leave", "enter"],
+        "the pointer found no window after the ask, with the button still down"
+    );
+
+    // The button comes up: the app heard `leave` for it, so it hears no release.
+    compositor.with(|state| state.pointer_button_from(InputSource::Human, BTN_LEFT, false, 4));
+    let after: Vec<_> = app.take_pointer_events().unwrap().into_iter().map(|e| e.name).collect();
+    assert!(!after.contains(&"button"), "{after:?}");
+}
+
+#[test]
 fn no_trusted_font_refuses_every_ask() {
     let (compositor, socket) = start_with_root_helper(own_uid());
     compositor.with(|state| state.ask_forget_fonts_for_tests());

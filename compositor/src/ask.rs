@@ -481,7 +481,7 @@ impl State {
                         active.dragging_scrollbar = false;
                     }
                     self.rebuild_active_ask_layout_and_render();
-                    self.reconcile_ask_dwell(Instant::now());
+                    self.reconcile_ask_dwell();
                     self.queue_redraw_all();
                     return Some(ok_reply());
                 }
@@ -616,7 +616,7 @@ impl State {
             self.input_taken_by_ask();
         }
         self.rebuild_active_ask_layout_and_render();
-        self.reconcile_ask_dwell(Instant::now());
+        self.reconcile_ask_dwell();
         self.queue_redraw_all();
     }
 
@@ -655,7 +655,7 @@ impl State {
 
     /// Starts or updates the half-second wait when the active ask is visible,
     /// unchanged, uncovered, and scrolled to its end.
-    fn reconcile_ask_dwell(&mut self, _now: Instant) {
+    fn reconcile_ask_dwell(&mut self) {
         let visible = !self.locked() && !self.asks.covered;
         let Some(active) = self.asks.active.as_mut() else {
             return;
@@ -822,10 +822,11 @@ impl State {
     /// half-second wait.
     pub(crate) fn ask_on_unlock(&mut self) {
         if self.asks.active.is_some() {
-            self.leave_pointer_focus();
-            self.reset_cursor();
+            // An ask that arrived while the desktop was locked takes its
+            // input here, as one that arrives unlocked does when it appears.
+            self.input_taken_by_ask();
             self.rebuild_active_ask_layout_and_render();
-            self.reconcile_ask_dwell(Instant::now());
+            self.reconcile_ask_dwell();
             self.queue_redraw_all();
         }
     }
@@ -848,7 +849,7 @@ impl State {
         if changed {
             self.reset_active_ask_dwell();
             self.rebuild_active_ask_layout_and_render();
-            self.reconcile_ask_dwell(Instant::now());
+            self.reconcile_ask_dwell();
             self.queue_redraw_all();
         }
     }
@@ -910,7 +911,7 @@ impl State {
         }
         active.scroll_y = next;
         self.reset_active_ask_dwell();
-        self.reconcile_ask_dwell(Instant::now());
+        self.reconcile_ask_dwell();
         self.queue_redraw_all();
     }
 
@@ -928,7 +929,7 @@ impl State {
         }
         active.scroll_y = next;
         self.reset_active_ask_dwell();
-        self.reconcile_ask_dwell(Instant::now());
+        self.reconcile_ask_dwell();
         self.queue_redraw_all();
     }
 
@@ -1573,7 +1574,7 @@ impl State {
                 active.dragging_scrollbar = false;
             }
         } else {
-            self.reconcile_ask_dwell(Instant::now());
+            self.reconcile_ask_dwell();
         }
         self.render_active_ask_card(Instant::now());
         self.queue_redraw_all();
