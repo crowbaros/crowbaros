@@ -162,8 +162,12 @@ steered into that turn by the pinned OpenCode and answered by the Model in
 the same turn, after the command it was held on, a shell restart redrawing the
 thread from Lever, a
 command the person's own OpenCode settings refuse refused in Ask first with no
-request to allow it, and the person's own OpenCode settings left unchanged and
-free of Lever's additions in a session they start by hand.
+request to allow it, real `foot` use sharing (typing a command, reading both
+visible screen and scrollback back as fenced plain text with raw text kept out
+of Lever's SQLite act details, refusing non-`foot` windows, person step-in
+hold, and Stop via the mark and Super+Escape), and the person's own OpenCode
+settings left unchanged and free of Lever's additions in a session they start
+by hand.
 The recovery checks restart the shell and Fulcrum during real OpenCode work,
 send a surface message while Fulcrum is unavailable and verify it has no desktop
 context, and kill Lever and OpenCode separately while a request waits. They

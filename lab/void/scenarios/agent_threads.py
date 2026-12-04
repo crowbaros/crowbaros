@@ -14,7 +14,7 @@ import guest
 void_base = guest.void_base
 
 
-def _default_stub_script(tmp, home, foot_id=None):
+def _default_stub_script(tmp, home, foot_id=None, non_foot_id=None):
     rules = [
             {
                 'match': 'show-markdown',
@@ -208,6 +208,44 @@ def _default_stub_script(tmp, home, foot_id=None):
                 'after_tool': 'FOOT_TYPED={tool_output}',
             },
             {
+                'match': 'foot-scrollback-seed',
+                'tool_call': {
+                    'name': 'crowbar_type',
+                    'arguments': {
+                        'id': foot_id,
+                        'text': (
+                            "printf '\\033[3J\\033[2J\\033[H'; "
+                            "for i in $(seq 1 80); do echo FOOT_SCROLL_LINE_$i; done; "
+                            f"echo FOOT_VISIBLE_TOKEN; touch {tmp}/foot-seed-done\n"
+                        ),
+                        'capture': False,
+                    },
+                },
+                'after_tool': 'FOOT_SEEDED={tool_output}',
+            },
+            {
+                'match': 'foot-read-visible',
+                'tool_call': {
+                    'name': 'crowbar_read_terminal',
+                    'arguments': {
+                        'id': foot_id,
+                        'scope': 'visible',
+                    },
+                },
+                'after_tool': 'FOOT_VISIBLE_READ={tool_output}',
+            },
+            {
+                'match': 'foot-read-scrollback',
+                'tool_call': {
+                    'name': 'crowbar_read_terminal',
+                    'arguments': {
+                        'id': foot_id,
+                        'scope': 'scrollback',
+                    },
+                },
+                'after_tool': 'FOOT_SCROLLBACK_READ={tool_output}',
+            },
+            {
                 'match': 'foot-step-in',
                 'hold_until': f'{tmp}/foot-step-in-release',
                 'tool_call': {
@@ -259,6 +297,18 @@ def _default_stub_script(tmp, home, foot_id=None):
                 'after_tool': 'Should not finish after key stop',
             },
         ])
+    if non_foot_id:
+        rules.append({
+            'match': 'foot-read-non-foot',
+            'tool_call': {
+                'name': 'crowbar_read_terminal',
+                'arguments': {
+                    'id': non_foot_id,
+                    'scope': 'visible',
+                },
+            },
+            'after_tool': 'NON_FOOT_READ={tool_output}',
+        })
     return {
         'models': ['stub-1', 'spare-1'],
         'rules': rules,
@@ -276,6 +326,7 @@ class StubModelSession:
         self.window_secret = 'WINSECRET_' + os.urandom(6).hex()
         self.clipboard_secret = 'CLIPSECRET_' + os.urandom(6).hex()
         self.foot = None
+        self.studio = None
         self.port = None
         self.settings_before = None
 
@@ -285,11 +336,14 @@ class StubModelSession:
             s.run(f'rm -rf {self.tmp} && mkdir -p {self.tmp}')
             # Put unique secrets in the terminal window and live clipboard to
             # prove neither crosses into desktop context or reaches the Model.
-            self.foot = next((c for c in s.snapshot()['clients'] if c['class'] == 'foot'), None)
+            clients = s.snapshot()['clients']
+            self.foot = next((c for c in clients if c['class'] == 'foot'), None)
+            self.studio = next((c for c in clients if c['class'] == 'com.crowbaros.StudioSettings'), None)
             stub_script = _default_stub_script(
                 self.tmp,
                 self.home,
                 foot_id=self.foot['address'] if self.foot is not None else None,
+                non_foot_id=self.studio['address'] if self.studio is not None else None,
             )
             if self.foot is not None:
                 s.click_v1(680, 935)
@@ -2054,11 +2108,111 @@ def _foot_use_step_in_and_stop(stub):
     )
     s.check('Agent types and executes a command in real foot once use_window is shared', bool(marker))
 
+    # 1b. Seed scrollback + visible text in real foot, then read both back as exact fenced plain text
+    #     via read_terminal (verifying raw terminal contents stay out of Lever's SQLite act details,
+    #     and that reading a non-foot window refuses cleanly).
+    s.run(f'rm -f {stub.tmp}/foot-seed-done')
+    turns_so_far = len(used['state'].get('turns', []))
+    s.type('please foot-scrollback-seed')
+    s.key('ret')
+    turns_so_far += 1
+    s.wait(
+        'foot scrollback seed turn finishes',
+        lambda: (v := s.agent_view()) and len(v['state'].get('turns', [])) >= turns_so_far
+        and v['state']['turns'][-1]['state']['kind'] == 'done' and v,
+        timeout=45,
+    )
+    seeded = s.wait(
+        'seeded scrollback command finishes in real foot',
+        lambda: bool(s.guest.ssh(f'test -f {stub.tmp}/foot-seed-done && echo YES', check=False).stdout.strip()),
+        timeout=20,
+    )
+    s.check('seeded scrollback command completed in real foot', bool(seeded))
+
+    s.type('please foot-read-visible')
+    s.key('ret')
+    turns_so_far += 1
+    vis_view = s.wait(
+        'read_terminal visible turn finishes on real foot',
+        lambda: (v := s.agent_view()) and len(v['state'].get('turns', [])) >= turns_so_far
+        and v['state']['turns'][-1]['state']['kind'] == 'done' and v,
+        timeout=45,
+    )
+    vis_answer = vis_view['state']['turns'][-1].get('answer', '')
+    s.check(
+        'read_terminal visible returns fenced visible text from real foot without scrolled-off top lines',
+        '<shared-terminal>' in vis_answer
+        and 'FOOT_VISIBLE_TOKEN' in vis_answer
+        and 'FOOT_SCROLL_LINE_1\n' not in vis_answer,
+        vis_answer[:400],
+    )
+
+    s.type('please foot-read-scrollback')
+    s.key('ret')
+    turns_so_far += 1
+    scr_view = s.wait(
+        'read_terminal scrollback turn finishes on real foot',
+        lambda: (v := s.agent_view()) and len(v['state'].get('turns', [])) >= turns_so_far
+        and v['state']['turns'][-1]['state']['kind'] == 'done' and v,
+        timeout=45,
+    )
+    scr_answer = scr_view['state']['turns'][-1].get('answer', '')
+    s.check(
+        'read_terminal scrollback returns fenced scrollback and visible text from real foot',
+        '<shared-terminal>' in scr_answer
+        and 'FOOT_SCROLL_LINE_1' in scr_answer
+        and 'FOOT_VISIBLE_TOKEN' in scr_answer,
+        scr_answer[:400],
+    )
+
+    db_act_details = s.guest.ssh(
+        f'python3 -c '
+        + shlex.quote(
+            'import json, sqlite3, sys; '
+            'conn = sqlite3.connect(sys.argv[1]); '
+            'rows = conn.execute("SELECT title, detail FROM acts WHERE thread_id = ?", (sys.argv[2],)).fetchall(); '
+            'print(json.dumps(rows))'
+        )
+        + f' {shlex.quote(f"{stub.home}/.local/state/crowbaros/lever/lever.sqlite")} {shlex.quote(thread_id)}',
+        check=False,
+    ).stdout.strip()
+    try:
+        db_acts = json.loads(db_act_details) if db_act_details else []
+    except json.JSONDecodeError:
+        db_acts = []
+    term_details = [d or '' for t, d in db_acts if 'read_terminal' in (t or '').lower()]
+    s.check(
+        'Lever SQLite stores lightweight ShareAudit metadata and never raw foot terminal text',
+        len(term_details) >= 2
+        and any('text/plain;scope=visible' in d for d in term_details)
+        and any('text/plain;scope=scrollback' in d for d in term_details)
+        and all('FOOT_SCROLL_LINE_1' not in d and 'FOOT_VISIBLE_TOKEN' not in d for d in term_details),
+        json.dumps(db_acts)[:400],
+    )
+
+    if stub.studio is not None:
+        s.type('please foot-read-non-foot')
+        s.key('ret')
+        turns_so_far += 1
+        nf_view = s.wait(
+            'read_terminal on non-foot window finishes with refusal',
+            lambda: (v := s.agent_view()) and len(v['state'].get('turns', [])) >= turns_so_far
+            and v['state']['turns'][-1]['state']['kind'] == 'done' and v,
+            timeout=45,
+        )
+        nf_answer = nf_view['state']['turns'][-1].get('answer', '').lower()
+        s.check(
+            'read_terminal refuses a non-foot window and directs the Agent to use capture',
+            'not a foot terminal' in nf_answer and 'capture' in nf_answer,
+            nf_answer[:300],
+        )
+
     # 2. Person steps in on real foot while a turn is about to type there -> Lever returns the
     #    stepped_in tool error telling the Agent to look again, without queueing or running the op.
     s.run(f'rm -f {stub.tmp}/foot-step-in-release {stub.tmp}/foot-step-in-marker')
     s.type('please foot-step-in')
     s.key('ret')
+    turns_so_far += 1
     s.wait('foot-step-in turn starts working', lambda: s.agent_view()['state']['mark'] in ('working', 'using'))
     # Put the drawer away and click/type directly into real foot as the person.
     s.key('meta_l', 'spc')
@@ -2073,7 +2227,7 @@ def _foot_use_step_in_and_stop(stub):
         # the Agent's tool call reaches Fulcrum, however slow the guest is.
         s.key('spc')
         v = s.agent_view()
-        return v and len(v['state'].get('turns', [])) >= 2 and v['state']['turns'][-1]['state']['kind'] == 'done' and v
+        return v and len(v['state'].get('turns', [])) >= turns_so_far and v['state']['turns'][-1]['state']['kind'] == 'done' and v
 
     stepped = s.wait('foot-step-in turn finishes with stepped_in tool error', stepped_in_turn_done, timeout=45)
     stepped_answer = stepped['state']['turns'][-1].get('answer', '').lower()
@@ -2094,6 +2248,7 @@ def _foot_use_step_in_and_stop(stub):
     s.run(f'rm -f {stub.tmp}/foot-stop-mark-hold {stub.tmp}/foot-stop-mark-marker {stub.tmp}/foot-after-stop-marker')
     s.type('please foot-global-stop-mark')
     s.key('ret')
+    turns_so_far += 1
     mark_stop = s.wait(
         'bar mark exposes mark_stop control while working',
         lambda: (v := s.agent_view()) and v['state']['mark'] in ('working', 'using') and v.get('mark_stop'),
@@ -2102,7 +2257,7 @@ def _foot_use_step_in_and_stop(stub):
     s.click_v1(mark_stop['x'] + mark_stop['w'] / 2, mark_stop['y'] + mark_stop['h'] / 2)
     stopped_view = s.wait(
         'clicking Stop on the bar mark interrupts the working turn',
-        lambda: (v := s.agent_view()) and len(v['state'].get('turns', [])) >= 3
+        lambda: (v := s.agent_view()) and len(v['state'].get('turns', [])) >= turns_so_far
         and v['state']['turns'][-1]['state']['kind'] == 'stopped' and v,
         timeout=30,
     )
@@ -2121,9 +2276,10 @@ def _foot_use_step_in_and_stop(stub):
     # Sending the next message clears global stop automatically and types into foot without re-sharing.
     s.type('please foot-after-stop')
     s.key('ret')
+    turns_so_far += 1
     s.wait(
         'next message after mark Stop finishes using preserved allowance',
-        lambda: (v := s.agent_view()) and len(v['state'].get('turns', [])) >= 4
+        lambda: (v := s.agent_view()) and len(v['state'].get('turns', [])) >= turns_so_far
         and v['state']['turns'][-1]['state']['kind'] == 'done' and v,
         timeout=45,
     )
@@ -2138,11 +2294,12 @@ def _foot_use_step_in_and_stop(stub):
     s.run(f'rm -f {stub.tmp}/foot-stop-key-hold {stub.tmp}/foot-stop-key-marker')
     s.type('please foot-global-stop-key')
     s.key('ret')
+    turns_so_far += 1
     s.wait('foot-global-stop-key turn starts working', lambda: s.agent_view()['state']['mark'] in ('working', 'using'))
     s.key('meta_l', 'esc')
     key_stopped = s.wait(
         'Super+Escape interrupts the working turn',
-        lambda: (v := s.agent_view()) and len(v['state'].get('turns', [])) >= 5
+        lambda: (v := s.agent_view()) and len(v['state'].get('turns', [])) >= turns_so_far
         and v['state']['turns'][-1]['state']['kind'] == 'stopped' and v,
         timeout=30,
     )

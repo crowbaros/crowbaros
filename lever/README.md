@@ -327,7 +327,7 @@ ACP today:
   directory (OpenCode), Lever resolves the calling thread first from the harness's `_meta` session ID hint
   when present (refusing unknown sessions) and otherwise from
   `CROWBAR_MCP_SESSION` (requiring an active in-flight turn on that thread).
-  Lever exposes fifteen tools: `make_project(name, place?)` (main thread
+  Lever exposes sixteen tools: `make_project(name, place?)` (main thread
   only; subagents are refused), which creates
   `~/Projects/<name>` (or `<place>/<name>` when `place` is given, using an
   existing directory as-is) and ties the calling thread to it; read-only
@@ -335,12 +335,20 @@ ACP today:
   (workspaces, active window, all windows with stable IDs/display/mode/rect/attention,
   displays, `pointer_display`, and `locked`); Fulcrum-gated `read_clipboard(source?)`,
   `read_selection(source?)` (default `source: "person"` reads the person's shared clipboard/primary selection; `source: "agent"` reads this thread's own isolated Agent clipboard/primary selection copied inside a shared window without requiring a Clipboard Share, falling back to a new thread's pending share alias until the shell binds it), `capture_window(id)`, `capture_display(name)`, `capture(id)`,
-  and `zoom(id, x, y, width, height)` (native-resolution cropped window capture), which
+  `zoom(id, x, y, width, height)` (native-resolution cropped window capture), and
+  `read_terminal(id, scope?)` (`scope`: `"visible"` default or `"scrollback"`), which
   read the clipboard (text capped at 64 KiB or `image/png` as an MCP `image`
-  content block), primary selection, or a window/display PNG capture (downscaled
+  content block), primary selection, a window/display PNG capture (downscaled
   to at most 1920px on the longest edge and excluding the Agent's surface, mark
   overlay, and ask cards, returned as an MCP `image` content block alongside a
-  brief metadata text block); and Fulcrum-gated window-use input tools
+  brief metadata text block), or a shared `foot` terminal window as exact plain
+  UTF-8 text (capped at 64 KiB — head for `visible`, most recent tail for
+  `scrollback` — wrapped in escaped `<shared-terminal>` untrusted fences;
+  refuses non-`foot` windows and tells the Agent to take a capture instead;
+  serializes in-flight pipe reads with a bounded queue so incoming text from
+  `crowbar-foot-pipe` over the person socket pairs with the exact `foot` window
+  asked; times out cleanly after 2 s when a full-screen program ignores
+  `pipe-scrollback` or bindings changed); and Fulcrum-gated window-use input tools
   `click(id, x, y, button?, wait_ms?, capture?)`,
   `double_click(id, x, y, button?, wait_ms?, capture?)`,
   `drag(id, from_x, from_y, to_x, to_y, button?, wait_ms?, capture?)`,
@@ -378,8 +386,8 @@ ACP today:
   `make_project` (respecting any explicit rule for `crowbar_make_project` in
   the person's OpenCode rules), while allowing `crowbar_desktop_context`,
   `crowbar_read_clipboard`, `crowbar_read_selection`, `crowbar_capture_window`,
-  `crowbar_capture_display`, `crowbar_capture`, `crowbar_zoom`, `crowbar_click`,
-  `crowbar_double_click`, `crowbar_drag`, `crowbar_scroll`, `crowbar_type`,
+  `crowbar_capture_display`, `crowbar_capture`, `crowbar_zoom`, `crowbar_read_terminal`,
+  `crowbar_click`, `crowbar_double_click`, `crowbar_drag`, `crowbar_scroll`, `crowbar_type`,
   `crowbar_key`, and `crowbar_wait`
   by default (Fulcrum enforces human-verified shares and allowances) unless the person's OpenCode rules say otherwise (top-level rules
   cover Ask first and its General subagent—Explore starts with a blanket deny
@@ -406,7 +414,7 @@ ACP today:
   volatile PNG under `$XDG_RUNTIME_DIR/crowbar-lever/captures/` (swept on
   startup, 15-minute TTL expiry, thread archive/delete, and Lever shutdown)
   and never repeated automatically on later turns. Raw clipboard, primary
-  selection, and PNG capture bytes are never persisted to Lever's own SQLite database —
+  selection, terminal text, and PNG capture bytes are never persisted to Lever's own SQLite database —
   turns, steers, and share tool acts store only
   lightweight `ShareAudit` metadata (`kind`, `target`, `title`, `app_id`,
   `width`, `height`, `scale`, `mime`, `bytes`, `truncated`,
@@ -563,7 +571,11 @@ immediately on `accept` with `SO_PEERCRED`:
   user ID. Any other peer is closed at once without a reply.
 - The **person socket** (`/run/user/<uid>/crowbar-lever/person`, mode `0600`,
   in a `0700` directory owned by the person) serves only the person's user ID.
-  Any other peer is closed at once without a reply.
+  Any other peer is closed at once without a reply. It also receives
+  `{"op":"terminal-text","scope":"visible"|"scrollback","text":"...","truncated":false,"total_bytes":...}`
+  from `crowbar-lever foot-pipe` (`/usr/local/bin/crowbar-foot-pipe`),
+  accepting a frame only when it matches Lever's single active `read_terminal`
+  request and ignoring unsolicited pushes.
 
 Every message on both sockets is framed with a 4-byte unsigned big-endian
 length prefix followed by that many bytes of UTF-8 JSON. Frames longer than

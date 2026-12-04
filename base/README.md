@@ -308,7 +308,11 @@ Apps reach the compositor at one ordinary Wayland socket, in a directory only
 the compositor and the person's group may enter, and the compositor takes only
 the person's UID there. The launcher links it into the person's runtime
 directory, `/run/user/1003`, as `wayland-0`, the `WAYLAND_DISPLAY` every app
-gets, so any Wayland app from Void runs as it is. Apps and the shell share one
+gets, so any Wayland app from Void runs as it is. Base's `/etc/xdg/foot/foot.ini`
+binds `Control+Print` to `pipe-visible` and `Control+Shift+Print` to
+`pipe-scrollback`, each invoking `/usr/local/bin/crowbar-foot-pipe` (`crowbar-lever foot-pipe`)
+so the Agent can read a shared `foot` window's visible screen or scrollback as
+plain text ([ADR 0046](../docs/adr/0046-the-agent-uses-a-shared-window-with-a-pointer-of-its-own.md)). Apps and the shell share one
 clipboard, and a new window takes the keyboard, as on any desktop. The shell reads saved appearance
 through a read-only request to the launcher, and Studio Settings keeps its
 preferences in the person's home. The compositor has no animations, so Studio
