@@ -213,11 +213,17 @@ impl State {
         } else {
             self.scene(offer.output)?
         };
+        // Asks are trusted compositor surfaces and are excluded from every capture.
+        scene
+            .elements
+            .retain(|element| !matches!(element, Element::Scrim { .. } | Element::Ask { .. }));
         let crop = offer.pixels;
         scene.size = (crop.width, crop.height);
         for element in &mut scene.elements {
             let (Element::Solid { rect, .. }
+            | Element::Scrim { rect, .. }
             | Element::Surface { rect, .. }
+            | Element::Ask { rect, .. }
             | Element::Cursor { rect, .. }
             | Element::AgentPointer { rect, .. }) = element;
             *rect = rect.translated(-crop.x, -crop.y);
