@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 publish = false
-description = "Shared CrowbarOS local IPC primitives: framed JSON, monotonic deadline streams, bounded line RPC, SO_PEERCRED, and Lever's typed wire protocol"
+description = "Shared CrowbarOS local IPC primitives: framed JSON, monotonic deadline streams, bounded line RPC, SO_PEERCRED, Lever's typed wire protocol, and Lever's thread control group contract"
 
 [dependencies]
 libc = "0.2"
