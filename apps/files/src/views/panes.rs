@@ -83,7 +83,7 @@ fn render_list_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Contex
         .gap(px(1.));
 
     for (row_idx, entry) in pane.entries.iter().enumerate() {
-        let selected = is_active_pane && pane.selected == Some(row_idx);
+        let selected = is_active_pane && pane.is_selected(row_idx);
         let is_cut = ctrl
             .clipboard
             .as_ref()
@@ -146,7 +146,7 @@ fn render_list_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Contex
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, event: &MouseDownEvent, w, cx| {
-                        this.on_entry_click(pane_idx, row_idx, event.click_count >= 2, entry_open.clone(), w, cx);
+                        this.on_entry_click(pane_idx, row_idx, event, entry_open.clone(), w, cx);
                     }),
                 )
                 .on_mouse_down(
@@ -185,7 +185,7 @@ fn render_grid_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Contex
         .gap(px(GRID_GAP));
 
     for (idx, entry) in pane.entries.iter().enumerate() {
-        let selected = is_active_pane && pane.selected == Some(idx);
+        let selected = is_active_pane && pane.is_selected(idx);
         let entry_open = entry.clone();
         let entry_ctx = entry.clone();
         let thumb = if thumbnails.contains(&entry.path) {
@@ -252,7 +252,7 @@ fn render_grid_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Contex
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, event: &MouseDownEvent, w, cx| {
-                        this.on_entry_click(pane_idx, idx, event.click_count >= 2, entry_open.clone(), w, cx);
+                        this.on_entry_click(pane_idx, idx, event, entry_open.clone(), w, cx);
                     }),
                 )
                 .on_mouse_down(
@@ -383,7 +383,7 @@ fn render_columns_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Con
     }
 
     for (row_idx, entry) in pane.entries.iter().enumerate() {
-        let selected = is_active_pane && pane.selected == Some(row_idx);
+        let selected = is_active_pane && pane.is_selected(row_idx);
         let entry_open = entry.clone();
         let entry_ctx = entry.clone();
         active_col = active_col.child(
@@ -419,7 +419,7 @@ fn render_columns_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Con
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, event: &MouseDownEvent, w, cx| {
-                        this.on_entry_click(pane_idx, row_idx, event.click_count >= 2, entry_open.clone(), w, cx);
+                        this.on_entry_click(pane_idx, row_idx, event, entry_open.clone(), w, cx);
                     }),
                 )
                 .on_mouse_down(
@@ -661,6 +661,16 @@ pub fn render_footer_notice(app: &FilesApp, p: Palette, cx: &mut Context<FilesAp
             .text_size(px(TEXT_SUPPORTING))
             .text_color(rgb(p.muted))
             .when_some(ctrl.active_operation, |bar, operation| bar.child(operation))
+            .when_some(ctrl.archive_progress.as_ref(), |bar, progress| {
+                bar.child(fs_model::format_size(progress.bytes())).child(
+                    div()
+                        .id("cancel-archive")
+                        .cursor_pointer()
+                        .text_color(rgb(p.signal_fg()))
+                        .child("Cancel")
+                        .on_click(cx.listener(|this, _, _, _| this.cancel_archive())),
+                )
+            })
             .when_some(notice, |bar, (msg, color)| {
                 bar.child(div().flex_1().text_color(rgb(color)).child(msg)).child(
                     div()

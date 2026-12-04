@@ -2,6 +2,7 @@
 //! Filesystem browsing, metadata formatting, search, previews, Trash, and safe non-overwriting
 //! file operations. Pure Rust with no GPUI dependency so every operation is unit-tested directly.
 
+pub mod archive;
 mod browse;
 mod entry;
 mod ops;

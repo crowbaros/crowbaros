@@ -5,7 +5,10 @@
 use crate::{
     FilesApp,
     assets::icon,
-    fs_model::{Entry, SortField, SortOrder},
+    fs_model::{
+        Entry, SortField, SortOrder,
+        archive::{Action, Format},
+    },
     state::{Overlay, QuickPreviewContent, ViewMode},
     theme::{FONT_MONO, Palette, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL},
 };
@@ -19,6 +22,7 @@ pub fn render_overlay(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) ->
         Overlay::ViewMenu => Some(render_view_menu(app, p, cx)),
         Overlay::SortMenu => Some(render_sort_menu(app, p, cx)),
         Overlay::ContextMenu(entry) => Some(render_context_menu(app, entry, p, cx)),
+        Overlay::Compress(items) => Some(compression_menu(items.len(), p, cx)),
         Overlay::ConfirmDelete(entry) => Some(render_confirm_delete(entry, p, cx)),
         Overlay::QuickPreview(entry, content) => Some(render_quick_preview(app, entry, content, p, cx)),
         Overlay::Help => Some(render_help(p, cx)),
@@ -300,6 +304,8 @@ fn render_context_menu(app: &FilesApp, entry: &Entry, p: Palette, cx: &mut Conte
         let e_copy = entry.clone();
         let e_cut = entry.clone();
         let e_dup = entry.clone();
+        let e_compress = entry.clone();
+        let e_extract = entry.clone();
         let e_pin = entry.clone();
         let e_trash = entry.clone();
         menu = menu
@@ -342,6 +348,22 @@ fn render_context_menu(app: &FilesApp, entry: &Entry, p: Palette, cx: &mut Conte
                     this.duplicate_entry(e_dup.clone(), cx);
                 })),
             )
+            .when(Action::Extract.available(&entry), |menu| {
+                menu.child(row("ctx-extract", "Extract here", "Ctrl+Shift+E").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.dismiss_overlay(cx);
+                        this.run_archive(Action::Extract, vec![e_extract.path.clone()], cx);
+                    },
+                )))
+            })
+            .when(Action::Compress(Format::Zip).available(&entry), |menu| {
+                menu.child(row("ctx-compress", "Compress…", "Ctrl+Shift+C").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.dismiss_overlay(cx);
+                        this.choose_compression(e_compress.clone(), cx);
+                    },
+                )))
+            })
             .when(ctrl.clipboard.is_some(), |d| {
                 d.child(
                     row("ctx-paste", "Paste here", "Ctrl+V").on_click(cx.listener(|this, _, _, cx| {
@@ -395,6 +417,58 @@ fn render_context_menu(app: &FilesApp, entry: &Entry, p: Palette, cx: &mut Conte
         .child(menu.on_mouse_down(MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         }))
+}
+
+fn compression_menu(count: usize, p: Palette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
+    let mut card = div()
+        .w(px(320.))
+        .p(px(16.))
+        .rounded(px(8.))
+        .bg(rgb(p.surface))
+        .border_1()
+        .border_color(rgb(p.line))
+        .text_color(rgb(p.text))
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(format!("Compress {}", crate::fs_model::format_item_count(Some(count)))),
+        );
+    for (id, label, key, format) in [
+        ("archive-zip", "ZIP (.zip)", "Z", Format::Zip),
+        ("archive-tar", "Zstandard tar (.tar.zst)", "T", Format::TarZst),
+    ] {
+        card = card.child(
+            div()
+                .id(id)
+                .px(px(10.))
+                .py(px(6.))
+                .flex()
+                .justify_between()
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgb(p.canvas)))
+                .child(label)
+                .child(div().font_family(FONT_MONO).text_color(rgb(p.muted)).child(key))
+                .on_click(cx.listener(move |this, _, _, cx| this.compress_as(format, cx))),
+        );
+    }
+    div()
+        .id("compress-menu")
+        .occlude()
+        .absolute()
+        .inset_0()
+        .bg(rgba(0x00000080))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| this.dismiss_overlay(cx)),
+        )
+        .child(card)
 }
 
 fn render_confirm_delete(entry: &Entry, p: Palette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
@@ -626,7 +700,7 @@ fn render_quick_preview(
 }
 
 fn render_help(p: Palette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
-    let shortcuts: [(&'static str, &'static str); 18] = [
+    let shortcuts = [
         ("Arrows, Enter", "Move and open"),
         ("Space", "Quick preview"),
         ("Backspace", "Parent folder"),
@@ -636,6 +710,8 @@ fn render_help(p: Palette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
         ("/", "Search here and below"),
         ("Ctrl+C / X / V", "Copy, cut, paste"),
         ("Ctrl+D", "Duplicate item"),
+        ("Ctrl+Shift+C / E", "Compress / Extract here"),
+        ("Ctrl+Esc", "Cancel archive operation"),
         ("F2", "Rename"),
         ("Delete / Shift+Del", "Trash / Delete permanently"),
         ("Ctrl+Shift+N", "New folder"),

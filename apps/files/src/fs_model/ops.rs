@@ -110,7 +110,7 @@ fn candidate_name(name: &OsStr, idx: usize, is_folder: bool) -> OsString {
 /// Calls `place` with each free-looking name in `dir` until it succeeds. `place` must create its
 /// target atomically and fail with `AlreadyExists` only when that name is taken, so nothing is ever
 /// overwritten.
-fn place_new(
+pub(super) fn place_new(
     dir: &Path,
     name: &OsStr,
     is_folder: bool,

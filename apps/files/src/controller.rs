@@ -7,7 +7,7 @@
 
 use crate::{
     cache::{ColumnsCache, ColumnsRequest, ImageProbeCache, ImageProbeRequest, TextPreviewCache, TextPreviewRequest},
-    fs_model::{self, Entry, ImageProbeOutcome, SidebarEntry, SortField, SortOrder},
+    fs_model::{self, Entry, ImageProbeOutcome, SidebarEntry, SortField, SortOrder, archive},
     launcher::ExternalLauncher,
     state::{
         ClipboardOp, FileClipboard, ListingOptions, Location, Overlay, Pane, PromptMode, QuickPreviewContent,
@@ -42,6 +42,12 @@ pub struct InitialOpenResult {
     select_file: Option<PathBuf>,
     listing: ListingOptions,
     entries: Result<Vec<Entry>, String>,
+}
+
+impl InitialOpenResult {
+    pub fn requested_archive(&self) -> Option<&Path> {
+        self.select_file.as_deref().filter(|path| archive::supported(path))
+    }
 }
 
 impl InitialOpenJob {
@@ -354,13 +360,38 @@ impl LaunchJob {
 }
 
 enum MutationKind {
-    Paste { clip: FileClipboard, dst_dir: PathBuf },
-    Duplicate { src: PathBuf },
-    Rename { src: PathBuf, new_name: String },
-    NewFolder { dir: PathBuf, name: String },
-    Trash { entry: Entry, trash_root: Option<PathBuf> },
-    Restore { entry: Entry, trash_root: Option<PathBuf> },
-    DeletePermanent { entry: Entry },
+    Archive {
+        action: archive::Action,
+        sources: Vec<PathBuf>,
+        origin_generation: u64,
+        progress: Arc<archive::Progress>,
+    },
+    Paste {
+        clip: FileClipboard,
+        dst_dir: PathBuf,
+    },
+    Duplicate {
+        src: PathBuf,
+    },
+    Rename {
+        src: PathBuf,
+        new_name: String,
+    },
+    NewFolder {
+        dir: PathBuf,
+        name: String,
+    },
+    Trash {
+        entry: Entry,
+        trash_root: Option<PathBuf>,
+    },
+    Restore {
+        entry: Entry,
+        trash_root: Option<PathBuf>,
+    },
+    DeletePermanent {
+        entry: Entry,
+    },
 }
 
 pub struct MutationJob {
@@ -374,6 +405,7 @@ pub struct MutationResult {
     status: Option<String>,
     error: Option<String>,
     prefer_select: Option<PathBuf>,
+    open_extracted: Option<(u64, PathBuf)>,
     clear_clipboard_if_matches: Option<FileClipboard>,
 }
 
@@ -384,6 +416,7 @@ impl MutationResult {
             status: Some(status),
             error: None,
             prefer_select,
+            open_extracted: None,
             clear_clipboard_if_matches: None,
         }
     }
@@ -394,6 +427,7 @@ impl MutationResult {
             status: None,
             error: Some(error),
             prefer_select: None,
+            open_extracted: None,
             clear_clipboard_if_matches: None,
         }
     }
@@ -443,6 +477,28 @@ impl MutationJob {
                     Err(e) => MutationResult::err(pane_id, e).with_clear_clipboard(clear_clip),
                 }
             }
+            MutationKind::Archive {
+                action,
+                sources,
+                progress,
+                origin_generation,
+            } => match archive::run(action, &sources, &progress) {
+                Ok(output) => {
+                    let verb = match action {
+                        archive::Action::Extract => "Extracted to",
+                        archive::Action::Compress(_) => "Created",
+                    };
+                    let status = format!("{verb} {}", fs_model::display_path(&output, &self.home));
+                    if matches!(action, archive::Action::Extract) {
+                        let mut result = MutationResult::ok(pane_id, status, None);
+                        result.open_extracted = Some((origin_generation, output));
+                        result
+                    } else {
+                        MutationResult::ok(pane_id, status, Some(output))
+                    }
+                }
+                Err(error) => MutationResult::err(pane_id, error.to_string()),
+            },
             MutationKind::Duplicate { src } => match fs_model::duplicate_entry(&src) {
                 Ok(dup) => MutationResult::ok(
                     pane_id,
@@ -563,6 +619,7 @@ pub struct FilesController {
     path_resolve_gen: u64,
     initial_open_pending: Option<(u64, u64)>,
     pub active_operation: Option<&'static str>,
+    pub archive_progress: Option<Arc<archive::Progress>>,
     pub quit_requested: bool,
     launcher: Arc<dyn ExternalLauncher>,
     trash_root_override: Option<PathBuf>,
@@ -631,6 +688,7 @@ impl FilesController {
             path_resolve_gen: 0,
             initial_open_pending: Some((initial_job.pane_id, initial_job.generation)),
             active_operation: None,
+            archive_progress: None,
             quit_requested: false,
             launcher,
             trash_root_override: None,
@@ -722,16 +780,20 @@ impl FilesController {
         }
     }
 
-    pub fn select_entry(&mut self, pane_idx: usize, row_idx: usize) {
+    pub fn select_entry(&mut self, pane_idx: usize, row_idx: usize, toggle: bool, range: bool) {
         self.active_pane = pane_idx;
         self.dismiss_overlay();
-        self.panes[pane_idx].selected = Some(row_idx);
+        self.panes[pane_idx].select(row_idx, toggle, range);
         self.unverify_offscreen_selected_image();
     }
 
     pub fn open_context_menu_for(&mut self, pane_idx: usize, row_idx: usize, entry: Entry) {
         self.active_pane = pane_idx;
-        self.panes[pane_idx].selected = Some(row_idx);
+        if self.panes[pane_idx].is_selected(row_idx) {
+            self.panes[pane_idx].selected = Some(row_idx);
+        } else {
+            self.panes[pane_idx].select(row_idx, false, false);
+        }
         self.unverify_offscreen_selected_image();
         self.show_context_menu(entry);
     }
@@ -1054,6 +1116,7 @@ impl FilesController {
     /// the disk may already have changed partway through the operation.
     pub fn recover_mutation_panic(&mut self) -> Option<ReloadBatch> {
         self.active_operation = None;
+        self.archive_progress = None;
         self.status = None;
         self.error = Some("The file operation failed unexpectedly.".into());
         (!self.quit_requested).then(|| self.reload_all(None))
@@ -1093,6 +1156,28 @@ impl FilesController {
             "Moving…"
         };
         self.begin_mutation(verb, MutationKind::Paste { clip, dst_dir })
+    }
+
+    pub fn start_archive(&mut self, action: archive::Action, sources: Vec<PathBuf>) -> Option<MutationJob> {
+        if self.pane().location.is_trash() || sources.is_empty() {
+            return None;
+        }
+        let progress = Arc::new(archive::Progress::default());
+        let label = match action {
+            archive::Action::Extract => "Extracting…",
+            archive::Action::Compress(_) => "Compressing…",
+        };
+        let job = self.begin_mutation(
+            label,
+            MutationKind::Archive {
+                action,
+                sources,
+                origin_generation: self.pane().load_generation,
+                progress: progress.clone(),
+            },
+        )?;
+        self.archive_progress = Some(progress);
+        Some(job)
     }
 
     pub fn start_duplicate_entry(&mut self, entry: Entry) -> Option<MutationJob> {
@@ -1140,6 +1225,7 @@ impl FilesController {
 
     pub fn apply_mutation_result(&mut self, result: MutationResult) -> Option<ReloadBatch> {
         self.active_operation = None;
+        self.archive_progress = None;
         if let Some(spent) = result.clear_clipboard_if_matches
             && self.clipboard.as_ref() == Some(&spent)
         {
@@ -1148,6 +1234,14 @@ impl FilesController {
         self.status = result.status;
         self.error = result.error;
         if !self.quit_requested {
+            if let Some((generation, path)) = result.open_extracted
+                && let Some(pane) = self
+                    .panes
+                    .iter_mut()
+                    .find(|p| p.id == result.pane_id && p.load_generation == generation)
+            {
+                pane.navigate(Location::Directory(path), None);
+            }
             let target = result.prefer_select.map(|path| (result.pane_id, path));
             Some(self.reload_all_targeting(target))
         } else {
@@ -1764,6 +1858,43 @@ mod tests {
         let fresh_qp = ctrl.toggle_quick_preview().unwrap();
         assert!(!ctrl.apply_quick_preview_result(stale_qp.run()));
         assert!(ctrl.apply_quick_preview_result(fresh_qp.run()));
+    }
+
+    #[test]
+    fn selection_survives_a_refresh_and_extraction_respects_later_navigation() {
+        let dir = TempDir::new("archive-pane");
+        for name in ["a", "b", "c"] {
+            fs::write(dir.path().join(name), name).unwrap();
+        }
+        let (mut ctrl, init, _) = FilesController::new(
+            dir.path().into(),
+            SavedState::default(),
+            dir.path().into(),
+            MockLauncher::ok(),
+        );
+        ctrl.apply_initial_open(init.run());
+        ctrl.pane_mut().extend_selection(1);
+        ctrl.pane_mut().select(2, true, false);
+        ctrl.pane_mut().select(1, true, false);
+        let reload = ctrl.reload_all(None);
+        drain_reload(&mut ctrl, reload);
+        assert!(ctrl.pane().is_selected(0) && ctrl.pane().is_selected(2));
+        assert!(!ctrl.pane().is_selected(1));
+        let archive = archive::run(
+            archive::Action::Compress(archive::Format::Zip),
+            &[dir.path().join("a")],
+            &archive::Progress::default(),
+        )
+        .unwrap();
+        let job = ctrl.start_archive(archive::Action::Extract, vec![archive]).unwrap();
+        let elsewhere = dir.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        let nav = ctrl.navigate_active(Location::Directory(elsewhere.clone()), None);
+        ctrl.apply_pane_load(nav.run());
+        let reload = ctrl.apply_mutation_result(job.run()).unwrap();
+        drain_reload(&mut ctrl, reload);
+        assert_eq!(ctrl.pane().location, Location::Directory(elsewhere));
+        assert!(dir.path().join("a (copy)/a").exists());
     }
 
     #[test]

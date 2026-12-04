@@ -719,6 +719,60 @@ def studio_settings_pages_flow(session, settings, built):
         session.capture(name)
 
 
+def files_archive_roundtrip(session):
+    """Create and extract an archive through the Files window."""
+    person, _ = session.person()
+    def title():
+        return session.snapshot()['active'].get('title')
+
+    def close_files():
+        address = session.snapshot()['active']['address']
+        session.key('ctrl', 'q')
+        session.wait('archive window closed',
+                     lambda: all(c['address'] != address for c in session.snapshot()['clients']))
+
+    for suffix, key in [('zip', 'z'), ('tar.zst', 't')]:
+        folder = session.python("import tempfile; print(tempfile.mkdtemp(prefix='files-archive-'))", person).strip()
+        archive = folder + '/Archive.' + suffix
+        source = folder + '/readme.txt'
+        restored = folder + '/Archive (copy)'
+        try:
+            session.python(f"""
+from pathlib import Path
+root = Path({folder!r})
+(root / 'Sketches').mkdir()
+(root / 'Sketches/draft').write_bytes(b'Sketch')
+(root / 'readme.txt').write_bytes(b'Notes')
+""", person)
+            session.as_app('crowbaros-files ' + shlex.quote(source), '/tmp/files-archive.log')
+            session.wait('Files selected readme.txt beside Sketches', lambda: title() == 'Files — ' + folder)
+            session.key('shift', 'up')
+            session.key('ctrl', 'shift', 'c')
+            session.key(key)
+            session.wait('Files published ' + suffix,
+                         lambda: session.guest.ssh('test -s ' + shlex.quote(archive), check=False).returncode == 0)
+            close_files()
+            session.python(f"from pathlib import Path; Path({folder!r}, 'Archive').write_bytes(b'Keep')", person)
+            if suffix == 'zip':
+                session.as_app('xdg-open ' + shlex.quote(archive), '/tmp/files-xdg-open.log')
+            else:
+                session.as_app('crowbaros-files ' + shlex.quote(archive), '/tmp/files-archive.log')
+                session.wait('Files selected the tar archive', lambda: title() == 'Files — ' + folder)
+                session.key('ctrl', 'shift', 'e')
+            session.wait('Files opened the extracted ' + suffix + ' folder', lambda: title() == 'Files — ' + restored)
+            session.check(suffix + ' restored both selected items and preserved the occupied name',
+                          session.python(f"""
+from pathlib import Path
+root, output = Path({folder!r}), Path({restored!r})
+print((root/'Archive').read_bytes() == b'Keep' and all((root/p).read_bytes() == (output/p).read_bytes()
+      for p in ['readme.txt', 'Sketches/draft']))
+""", person).strip() == 'True')
+            session.capture('files-archive-roundtrip-' + key)
+            close_files()
+        finally:
+            session.python(f"import shutil; shutil.rmtree({folder!r})", person)
+
+
 def files_and_browser_defaults(session):
     """Verify Files and Chromium MIME defaults and native dock launches."""
     person, person_home = session.person()
