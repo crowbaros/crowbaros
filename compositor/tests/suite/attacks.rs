@@ -147,23 +147,21 @@ fn a_program_that_is_neither_the_shell_nor_the_person_finds_no_wayland_socket() 
     let public: Vec<_> = std::fs::read_dir(runtime_dir()).unwrap().collect();
     assert!(public.is_empty(), "something was made in XDG_RUNTIME_DIR: {public:?}");
 
-    // The compositor made its five sockets and the empty threads directory.
+    // The compositor made its four sockets and the empty threads directory.
     let mut made: Vec<String> = std::fs::read_dir(&compositor.dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
     made.sort();
-    assert_eq!(made, ["agent", "agent-wl", "apps", "control", "shell", "threads"]);
+    assert_eq!(made, ["agent-wl", "apps", "control", "shell", "threads"]);
 
     // None is a way in.
     let control = compositor.dir.join("control");
-    let agent = compositor.dir.join("agent");
     let agent_wl = compositor.agent_wayland_socket();
     for socket in [
         &compositor.parts.shell.socket,
         &compositor.parts.apps.socket,
         &control,
-        &agent,
         &agent_wl,
     ] {
         assert!(

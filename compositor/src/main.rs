@@ -32,14 +32,11 @@ required:
                          Where the shell's control channel connects, from
                          the shell's user ID. Without it there is none.
 
-  --agent-socket PATH    Where the Harness connects, from the person's
-                         user ID (--apps-uid). Without it there is none.
-
   --agent-wayland-socket PATH
-                         Where Lever's own Wayland manager connection connects,
-                         from the person's user ID (--apps-uid), to create and
-                         end per-thread Wayland sockets (ADR 0047). Without it
-                         there is none.
+                         Where Lever's own Wayland connection connects, from
+                         the person's user ID (--apps-uid), for desktop
+                         context and per-thread Wayland sockets (ADR 0047).
+                         Without it there is none.
 
   --lock-after SECONDS   Locks the session after this long without input,
                          unless a shown surface inhibits idle. Without it,
@@ -84,7 +81,6 @@ struct Args {
     parts: TrustedParts,
     backend: BackendKind,
     shell_control: Option<PathBuf>,
-    agent: Option<PathBuf>,
     agent_wayland: Option<PathBuf>,
     layout: Option<PathBuf>,
     lock_after: Option<std::time::Duration>,
@@ -97,7 +93,6 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
     let (mut shell_socket, mut shell_uid, mut apps_socket, mut apps_uid) = (None, None, None, None);
     let mut backend = BackendKind::Tty;
     let mut shell_control = None;
-    let mut agent = None;
     let mut agent_wayland = None;
     let mut layout = None;
     let mut lock_after = None;
@@ -114,7 +109,6 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--apps-socket" => apps_socket = Some(PathBuf::from(value()?)),
             "--apps-uid" => apps_uid = Some(uid(value()?)?),
             "--shell-control-socket" => shell_control = Some(PathBuf::from(value()?)),
-            "--agent-socket" => agent = Some(PathBuf::from(value()?)),
             "--agent-wayland-socket" => agent_wayland = Some(PathBuf::from(value()?)),
             "--layout" => layout = Some(PathBuf::from(value()?)),
             "--unlock-socket" => unlock_socket = Some(PathBuf::from(value()?)),
@@ -159,7 +153,6 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
         },
         backend,
         shell_control,
-        agent,
         agent_wayland,
         layout,
         lock_after,
@@ -205,9 +198,6 @@ fn main() {
         state.listen(&args.parts)?;
         if let Some(socket) = &args.shell_control {
             state.listen_for_control(socket, args.parts.shell.uid)?;
-        }
-        if let Some(socket) = &args.agent {
-            state.listen_for_agent(socket, args.parts.apps.uid)?;
         }
         if let Some(socket) = &args.agent_wayland {
             state.listen_for_agent_wayland(socket, args.parts.apps.uid)?;
@@ -299,21 +289,14 @@ mod tests {
     }
 
     #[test]
-    fn the_harness_socket_is_read_from_the_command_line() {
-        assert_eq!(parse(&PARTS).unwrap().agent, None);
+    fn the_agent_wayland_socket_is_read_from_the_command_line_and_agent_socket_is_rejected() {
         assert_eq!(parse(&PARTS).unwrap().agent_wayland, None);
+        let mut rejected = PARTS.to_vec();
+        rejected.extend(["--agent-socket", "/run/crowbar-trusted/agent/compositor"]);
+        assert!(parse(&rejected).is_err(), "--agent-socket must no longer be accepted");
         let mut args = PARTS.to_vec();
-        args.extend([
-            "--agent-socket",
-            "/run/crowbar-trusted/agent/compositor",
-            "--agent-wayland-socket",
-            "/run/crowbar-trusted/agent/wayland",
-        ]);
+        args.extend(["--agent-wayland-socket", "/run/crowbar-trusted/agent/wayland"]);
         let parsed = parse(&args).unwrap();
-        assert_eq!(
-            parsed.agent,
-            Some(PathBuf::from("/run/crowbar-trusted/agent/compositor"))
-        );
         assert_eq!(
             parsed.agent_wayland,
             Some(PathBuf::from("/run/crowbar-trusted/agent/wayland"))

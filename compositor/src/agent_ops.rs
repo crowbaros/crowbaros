@@ -57,8 +57,6 @@ const PNG_MIME: &str = "image/png";
 /// Where an Agent input/wait op sends its asynchronous completion or refusal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AgentOpReplyTarget {
-    /// Legacy JSON agent socket connection (removed once Lever migrates).
-    Control(u64),
     /// Wayland `crowbar_agent_op_v1` object on a thread's socket.
     Wayland { client_id: ClientId, object_id: u32 },
 }
@@ -195,14 +193,8 @@ impl State {
             windows.insert(
                 window_id(window.surface),
                 ContextWindowSnapshot {
-                    app_id: cap_utf8(
-                        requests.map_or("", |r| r.app_id.as_str()),
-                        MAX_CONTEXT_LABEL_BYTES,
-                    ),
-                    title: cap_utf8(
-                        requests.map_or("", |r| r.title.as_str()),
-                        MAX_CONTEXT_LABEL_BYTES,
-                    ),
+                    app_id: cap_utf8(requests.map_or("", |r| r.app_id.as_str()), MAX_CONTEXT_LABEL_BYTES),
+                    title: cap_utf8(requests.map_or("", |r| r.title.as_str()), MAX_CONTEXT_LABEL_BYTES),
                     workspace: window.workspace,
                     display,
                     mode,
@@ -515,8 +507,7 @@ impl State {
         }
         let now = Instant::now();
         // Prune expired holds (while keeping holds backed by a currently pressed key/button).
-        let held_pkeys: HashSet<crate::agent_input::ProcessKey> =
-            self.agent_input.active_human_hold_keys(now);
+        let held_pkeys: HashSet<crate::agent_input::ProcessKey> = self.agent_input.active_human_hold_keys(now);
 
         let mut desired: HashSet<(ClientId, u32, SurfaceId)> = HashSet::new();
         if !held_pkeys.is_empty() && !self.agent_ops.ops_watchers.is_empty() {
@@ -539,11 +530,10 @@ impl State {
                 .collect();
             for (client_id, object_id, thread) in watchers {
                 for &surface in &held_windows {
-                    let owned = self.agent_input.window_owner.get(&surface).map(String::as_str) == Some(thread.as_str());
-                    let authorized = !matches!(
-                        self.authorize_window_use(0, &thread, surface),
-                        UseAuthorization::Denied
-                    );
+                    let owned =
+                        self.agent_input.window_owner.get(&surface).map(String::as_str) == Some(thread.as_str());
+                    let authorized =
+                        !matches!(self.authorize_window_use(0, &thread, surface), UseAuthorization::Denied);
                     if owned || authorized {
                         desired.insert((client_id, object_id, surface));
                     }
@@ -551,12 +541,8 @@ impl State {
             }
         }
 
-        let ended: Vec<(ClientId, u32, SurfaceId)> = self
-            .agent_ops
-            .reported_holds
-            .difference(&desired)
-            .copied()
-            .collect();
+        let ended: Vec<(ClientId, u32, SurfaceId)> =
+            self.agent_ops.reported_holds.difference(&desired).copied().collect();
         for key @ (client_id, object_id, surface) in ended {
             self.agent_ops.reported_holds.remove(&key);
             if self.agent_ops.ops_watchers.contains_key(&(client_id, object_id))
@@ -572,10 +558,8 @@ impl State {
             }
         }
 
-        let started: Vec<(ClientId, u32, SurfaceId)> = desired
-            .difference(&self.agent_ops.reported_holds)
-            .copied()
-            .collect();
+        let started: Vec<(ClientId, u32, SurfaceId)> =
+            desired.difference(&self.agent_ops.reported_holds).copied().collect();
         for key @ (client_id, object_id, surface) in started {
             self.agent_ops.reported_holds.insert(key);
             if let Some(client) = self.clients.get_mut(&client_id) {
@@ -593,13 +577,6 @@ impl State {
     /// Sends the final `done` or `refused` result for an Agent input/wait op.
     pub(crate) fn finish_agent_op(&mut self, target: AgentOpReplyTarget, result: Result<bool, (&str, &str)>) {
         match target {
-            AgentOpReplyTarget::Control(conn_id) => {
-                let reply = match result {
-                    Ok(drawn) => format!(r#"{{"reply":"input_done","drawn":{drawn}}}"#),
-                    Err((code, msg)) => crate::control::error_reply_with_code(code, msg),
-                };
-                self.finish_agent_async_reply(conn_id, &reply);
-            }
             AgentOpReplyTarget::Wayland { client_id, object_id } => {
                 let Some(client) = self.clients.get_mut(&client_id) else {
                     return;
@@ -635,7 +612,9 @@ impl State {
             .agent_input
             .pending_paced
             .values()
-            .filter(|p| matches!(p.target.reply, AgentOpReplyTarget::Wayland { client_id: cid, .. } if cid == client_id))
+            .filter(
+                |p| matches!(p.target.reply, AgentOpReplyTarget::Wayland { client_id: cid, .. } if cid == client_id),
+            )
             .count();
         let waits = self
             .agent_input
@@ -673,9 +652,7 @@ impl State {
     }
 
     fn check_wayland_op_budget(&mut self, target: AgentOpReplyTarget, thread: &str, is_wait: bool) -> bool {
-        let AgentOpReplyTarget::Wayland { client_id, .. } = target else {
-            return true;
-        };
+        let AgentOpReplyTarget::Wayland { client_id, .. } = target;
         if self.count_pending_wayland_ops_for_client(client_id) >= MAX_PENDING_WAYLAND_OPS_PER_CLIENT {
             self.finish_agent_op(target, Err(("busy", "too many pending Agent ops on this client")));
             return false;
@@ -759,7 +736,10 @@ impl State {
                     crowbar_agent_ops_v1::button_state::RELEASED => false,
                     crowbar_agent_ops_v1::button_state::PRESSED => true,
                     _ => {
-                        self.finish_agent_op(target, Err(("invalid_request", "state must be released (0) or pressed (1)")));
+                        self.finish_agent_op(
+                            target,
+                            Err(("invalid_request", "state must be released (0) or pressed (1)")),
+                        );
                         return Ok(());
                     }
                 };
@@ -1016,8 +996,10 @@ impl State {
             return Ok(None);
         };
         let (source_client, source_object) = (source.client, source.object);
-        self.may_hold_descriptor(source_client).map_err(|over| over.to_string())?;
-        self.may_hold_descriptor(requesting_client).map_err(|over| over.to_string())?;
+        self.may_hold_descriptor(source_client)
+            .map_err(|over| over.to_string())?;
+        self.may_hold_descriptor(requesting_client)
+            .map_err(|over| over.to_string())?;
         let (read_fd, write_fd) = pipe_with(PipeFlags::CLOEXEC).map_err(|e| e.to_string())?;
         if let Some(client) = self.clients.get_mut(&source_client) {
             client.send(
@@ -1049,8 +1031,10 @@ impl State {
             return Ok(None);
         };
         let (source_client, source_object) = (source.client, source.object);
-        self.may_hold_descriptor(source_client).map_err(|over| over.to_string())?;
-        self.may_hold_descriptor(requesting_client).map_err(|over| over.to_string())?;
+        self.may_hold_descriptor(source_client)
+            .map_err(|over| over.to_string())?;
+        self.may_hold_descriptor(requesting_client)
+            .map_err(|over| over.to_string())?;
         let (read_fd, write_fd) = pipe_with(PipeFlags::CLOEXEC).map_err(|e| e.to_string())?;
         if let Some(client) = self.clients.get_mut(&source_client) {
             client.send(
@@ -1085,12 +1069,7 @@ impl State {
             clipboard_kind::PRIMARY_SELECTION => (false, true),
             clipboard_kind::CLIPBOARD_AND_SELECTION => (true, true),
             _ => {
-                self.send_clipboard_refused(
-                    client_id,
-                    read_obj,
-                    reason::INVALID_REQUEST,
-                    "invalid clipboard kind",
-                );
+                self.send_clipboard_refused(client_id, read_obj, reason::INVALID_REQUEST, "invalid clipboard kind");
                 return;
             }
         };
@@ -1123,11 +1102,9 @@ impl State {
             return;
         }
         if is_person
-            && !self.shares.is_authorized_clipboard(
-                self.shares.agent_session,
-                &thread,
-                token.as_deref(),
-            )
+            && !self
+                .shares
+                .is_authorized_clipboard(self.shares.agent_session, &thread, token.as_deref())
         {
             let msg = if want_clip.0 {
                 "clipboard is not shared with this thread"
@@ -1180,8 +1157,7 @@ impl State {
 
         if is_person {
             let session_id = self.shares.agent_session;
-            self.shares
-                .authorize_clipboard(session_id, &thread, token.as_deref());
+            self.shares.authorize_clipboard(session_id, &thread, token.as_deref());
             if matches!(clip_res, Some(Some(_))) {
                 self.emit_share_take(&thread, "clipboard", None);
             }

@@ -371,10 +371,8 @@ impl State {
                 }
                 Token::ControlListener => self.accept_control(crate::control::ChannelKind::Shell),
                 Token::AuthorityListener => self.accept_control(crate::control::ChannelKind::Authority),
-                Token::AgentListener => self.accept_control(crate::control::ChannelKind::Agent),
                 Token::Control(id) => self.control_ready(id, readiness),
                 Token::Clipboard => self.clipboard_ready(),
-                Token::AgentShareRead(read_id) => self.agent_share_read_ready(read_id),
                 Token::ThreadListener(sock_id) => self.accept_thread_socket(sock_id),
                 Token::Held(surface) => self.release_held(surface),
                 Token::Backend(source) => {
@@ -394,7 +392,6 @@ impl State {
                 TimerKey::FrameWait(output, draw) => self.wait_over(output, Some(draw)),
                 TimerKey::OffscreenFrameWait(workspace, draw) => self.offscreen_wait_over(workspace, draw),
                 TimerKey::Clipboard(generation) => self.clipboard_timeout(generation),
-                TimerKey::AgentShareRead(read_id) => self.agent_share_read_timeout(read_id),
                 TimerKey::IdleLock => self.idle_timer(),
                 TimerKey::LockShown(id) => self.answer_lock_anyway(id),
                 TimerKey::CaptureOutline(id) => self.capture_outline_expired(id),
