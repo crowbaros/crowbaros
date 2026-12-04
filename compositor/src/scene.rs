@@ -369,15 +369,8 @@ impl State {
             elements,
         };
         if paint_cursors {
-            let (px, py) = (self.pointer.0.round() as i32, self.pointer.1.round() as i32);
-            let local = to_output((px, py));
-            let cursor_rect = Rect::new(local.0, local.1, 24, 24);
-            if cursor_rect.overlaps(&output_bounds) {
-                scene.elements.push(Element::Cursor {
-                    shape: 1,
-                    rect: cursor_rect,
-                });
-            }
+            let cursor = self.cursor_elements(number, &scene);
+            scene.elements.extend(cursor);
         }
         let pixel_scene = self.in_pixels(number, scene);
         (pixel_scene.size.0 > 0 && pixel_scene.size.1 > 0).then_some(pixel_scene)

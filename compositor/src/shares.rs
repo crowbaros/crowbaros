@@ -247,6 +247,36 @@ impl Shares {
         self.last_human_input = None;
     }
 
+    /// Allocation-free order-independent fingerprint of share/allowance/YOLO
+    /// state for skipping no-op capture reconciliation passes.
+    pub(crate) fn state_fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.yolo_mode.hash(&mut h);
+        self.agent_session.hash(&mut h);
+        self.once.len().hash(&mut h);
+        self.allowances.len().hash(&mut h);
+        let mut once_xor = 0u64;
+        for (k, v) in &self.once {
+            let mut eh = std::collections::hash_map::DefaultHasher::new();
+            k.hash(&mut eh);
+            v.session_id.hash(&mut eh);
+            v.workspace.hash(&mut eh);
+            once_xor ^= eh.finish();
+        }
+        once_xor.hash(&mut h);
+        let mut allow_xor = 0u64;
+        for (k, v) in &self.allowances {
+            let mut eh = std::collections::hash_map::DefaultHasher::new();
+            k.hash(&mut eh);
+            v.session_id.hash(&mut eh);
+            v.workspace.hash(&mut eh);
+            allow_xor ^= eh.finish();
+        }
+        allow_xor.hash(&mut h);
+        h.finish()
+    }
+
     fn has_recent_human_input(&self, now: Instant) -> bool {
         self.last_human_input
             .is_some_and(|at| now.saturating_duration_since(at) <= HUMAN_INPUT_WINDOW)

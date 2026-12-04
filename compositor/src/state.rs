@@ -385,6 +385,7 @@ impl State {
                 TimerKey::CaptureOutline(id) => self.capture_outline_expired(id),
                 TimerKey::AgentInputWait(id) => self.agent_input_wait_timeout(id),
                 TimerKey::AgentInputPace(id) => self.agent_input_pace_tick(id),
+                TimerKey::CapturePace(session_id) => self.capture_pace_timer(session_id),
             }
         }
         self.agent_input_reconcile_owners();

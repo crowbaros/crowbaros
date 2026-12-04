@@ -259,14 +259,6 @@ fn capture_session_reports_full_then_partial_then_empty_damage_and_handles_bad_b
     assert_eq!(frame1.damage, vec![(0, 0, 300, 200)]);
     assert_eq!(frame1.pixel_rgba(50, 50), [0x10, 0x20, 0x30, 0xff]);
 
-    // Frame 2 with no changes: empty damage.
-    let frame2 = client.take_frame(&mut session).expect("frame 2");
-    assert!(
-        frame2.damage.is_empty(),
-        "unchanged second frame should report no damage, got {:?}",
-        frame2.damage
-    );
-
     // Commit a partial damage update to (10, 20, 40, 30) with a new color.
     let buf = app.shm_buffer((300, 200), 0xff44_88cc).unwrap();
     app.request(
@@ -291,20 +283,42 @@ fn capture_session_reports_full_then_partial_then_empty_damage_and_handles_bad_b
     app.request(win.surface, wl_surface::Request::Commit).unwrap();
     app.roundtrip().unwrap();
 
-    // Frame 3 reports partial damage covering (10, 20, 40, 30), not the whole 300x200 window.
-    let frame3 = client.take_frame(&mut session).expect("frame 3");
+    // Frame 2 reports partial damage covering (10, 20, 40, 30), not the whole 300x200 window.
+    let frame2 = client.take_frame(&mut session).expect("frame 2");
     assert_eq!(
-        frame3.damage,
+        frame2.damage,
         vec![(10, 20, 40, 30)],
         "expected partial damage rect (10,20,40,30)"
     );
-    assert_eq!(frame3.pixel_rgba(25, 35), [0x44, 0x88, 0xcc, 0xff]);
+    assert_eq!(frame2.pixel_rgba(25, 35), [0x44, 0x88, 0xcc, 0xff]);
 
-    // Frame 4 in XRGB8888 succeeds cleanly.
-    let frame4 = client
+    // Commit a fresh update and verify Frame 3 in XRGB8888 succeeds cleanly.
+    let buf2 = app.shm_buffer((300, 200), 0xff55_99dd).unwrap();
+    app.request(
+        win.surface,
+        wl_surface::Request::Attach {
+            buffer: Some(ObjectId(buf2.buffer)),
+            x: 0,
+            y: 0,
+        },
+    )
+    .unwrap();
+    app.request(
+        win.surface,
+        wl_surface::Request::DamageBuffer {
+            x: 0,
+            y: 0,
+            width: 300,
+            height: 200,
+        },
+    )
+    .unwrap();
+    app.request(win.surface, wl_surface::Request::Commit).unwrap();
+    app.roundtrip().unwrap();
+    let frame3 = client
         .take_frame_format(&mut session, wl_shm::format::XRGB8888)
         .expect("XRGB8888 frame");
-    assert_eq!(frame4.pixel_rgba(25, 35), [0x44, 0x88, 0xcc, 0xff]);
+    assert_eq!(frame3.pixel_rgba(25, 35), [0x55, 0x99, 0xdd, 0xff]);
 
     // A wrongly sized buffer returns BUFFER_CONSTRAINTS without closing the session.
     let bad_fd = memfd_create("bad-cap", MemfdFlags::CLOEXEC).unwrap();
@@ -553,4 +567,260 @@ fn capture_client_limits_cap_sessions_sources_toplevel_lists_and_thread_sockets(
     compositor.shell().roundtrip().unwrap();
     let mut healthy = ThreadWayland::connect(&test_path).unwrap();
     healthy.roundtrip().unwrap();
+}
+
+#[test]
+fn session_cap_holds_when_session_is_destroyed_with_live_frame_and_toplevel_destroy_not_reemitted() {
+    use fulcrum_wire::protocol::{
+        ext_foreign_toplevel_list_v1::ext_foreign_toplevel_handle_v1,
+        ext_image_copy_capture_v1::ext_image_copy_capture_session_v1,
+    };
+
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut agent = agent_connect(&compositor);
+    let mut app = compositor.app();
+    let win = app
+        .open_toplevel("Paced", "org.crowbaros.Paced", (160, 120), 0xff22_44aa)
+        .unwrap();
+    app.roundtrip().unwrap();
+
+    let mut lever = compositor.lever_wayland();
+    let sock = lever.create_thread_socket("t-cap-regress").unwrap();
+    let _drawer = open_drawer(&compositor, &mut control);
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let win_id = window_ids(&snap).into_iter().next().expect("window id");
+    human_key(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-cap-regress","kind":"window","scope":"allowance","target":"{win_id}"}}"#
+            )
+        ),
+        r#"{"reply":"ok"}"#
+    );
+
+    // 1. Destroying a session while holding its active frame must NOT bypass CLIENT_CAPTURE_SESSIONS.
+    {
+        let mut client = ThreadWayland::connect(&sock.path).unwrap();
+        let output_id = *client.outputs.keys().next().unwrap();
+        let source_id = client.raw.alloc_id();
+        client
+            .raw
+            .send(
+                client.output_source_mgr_id,
+                ext_output_image_capture_source_manager_v1::Request::CreateSource {
+                    source: NewId(source_id),
+                    output: ObjectId(output_id),
+                },
+            )
+            .unwrap();
+        for _ in 0..limits::CLIENT_CAPTURE_SESSIONS {
+            let sid = client.raw.alloc_id();
+            client
+                .raw
+                .send(
+                    client.capture_mgr_id,
+                    ext_image_copy_capture_manager_v1::Request::CreateSession {
+                        session: NewId(sid),
+                        source: ObjectId(source_id),
+                        options: 0,
+                    },
+                )
+                .unwrap();
+            let fid = client.raw.alloc_id();
+            client
+                .raw
+                .send(
+                    sid,
+                    ext_image_copy_capture_session_v1::Request::CreateFrame { frame: NewId(fid) },
+                )
+                .unwrap();
+            client
+                .raw
+                .send(sid, ext_image_copy_capture_session_v1::Request::Destroy)
+                .unwrap();
+        }
+        client.roundtrip().expect("16 destroyed-with-frame sessions fit in cap");
+        let extra = client.raw.alloc_id();
+        let err = client
+            .raw
+            .send(
+                client.capture_mgr_id,
+                ext_image_copy_capture_manager_v1::Request::CreateSession {
+                    session: NewId(extra),
+                    source: ObjectId(source_id),
+                    options: 0,
+                },
+            )
+            .and_then(|_| client.roundtrip());
+        assert!(
+            matches!(
+                err,
+                Err(WireFailure::ProtocolError { .. }) | Err(WireFailure::Connection(_))
+            ),
+            "destroying sessions while holding frames must not bypass CLIENT_CAPTURE_SESSIONS: {err:?}"
+        );
+    }
+
+    // 2. Destroying an ext_foreign_toplevel_handle_v1 must NOT cause Fulcrum to
+    //    re-emit a handle while the window remains shared; only after unshare + re-share.
+    let mut client = ThreadWayland::connect(&sock.path).unwrap();
+    client.roundtrip().unwrap();
+    let handle_obj = client
+        .toplevels
+        .iter()
+        .find_map(|(&id, t)| (!t.closed && t.identifier.as_deref() == Some(win_id.as_str())).then_some(id))
+        .expect("initial handle must be present");
+    client
+        .raw
+        .send(handle_obj, ext_foreign_toplevel_handle_v1::Request::Destroy)
+        .unwrap();
+    client.toplevels.remove(&handle_obj);
+    client.roundtrip().unwrap();
+    client.roundtrip().unwrap();
+    assert!(
+        client.visible_window_ids().unwrap().is_empty(),
+        "destroyed handle must not be re-emitted while window remains visible"
+    );
+
+    // Revoking and re-granting makes the window leave and re-enter visibility, so a new handle arrives.
+    assert_eq!(
+        ask_reply(
+            &mut control,
+            &format!(r#"{{"op":"revoke_share","thread":"t-cap-regress","kind":"window","target":"{win_id}"}}"#)
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    client.roundtrip().unwrap();
+    human_key(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-cap-regress","kind":"window","scope":"allowance","target":"{win_id}"}}"#
+            )
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    assert_eq!(
+        client.visible_window_ids().unwrap(),
+        vec![win_id.clone()],
+        "re-shared window must emit a new handle"
+    );
+
+    // 3. Second capture frame on the same session waits until source changes,
+    //    then completes with Ready once the app commits new content.
+    let mut session = client.open_window_session(&win_id).unwrap();
+    let first = client
+        .take_frame(&mut session)
+        .expect("first frame must complete immediately");
+    assert!(!first.damage.is_empty());
+
+    // Queue a second frame with no changes to the window: it must stay parked.
+    let stride = session.width * 4;
+    let byte_len = (stride * session.height) as usize;
+    let file = memfd_create("cap-pace", MemfdFlags::CLOEXEC).unwrap();
+    ftruncate(&file, byte_len as u64).unwrap();
+    let pool = client.raw.alloc_id();
+    client
+        .raw
+        .send(
+            client.shm_id,
+            wl_shm::Request::CreatePool {
+                id: NewId(pool),
+                fd: file,
+                size: byte_len as i32,
+            },
+        )
+        .unwrap();
+    let buf = client.raw.alloc_id();
+    client
+        .raw
+        .send(
+            pool,
+            wl_shm_pool::Request::CreateBuffer {
+                id: NewId(buf),
+                offset: 0,
+                width: session.width as i32,
+                height: session.height as i32,
+                stride: stride as i32,
+                format: wl_shm::format::ARGB8888,
+            },
+        )
+        .unwrap();
+    let frame2 = client.raw.alloc_id();
+    client
+        .raw
+        .send(
+            session.session_id,
+            ext_image_copy_capture_session_v1::Request::CreateFrame { frame: NewId(frame2) },
+        )
+        .unwrap();
+    client
+        .raw
+        .send(
+            frame2,
+            ext_image_copy_capture_frame_v1::Request::AttachBuffer { buffer: ObjectId(buf) },
+        )
+        .unwrap();
+    client
+        .raw
+        .send(frame2, ext_image_copy_capture_frame_v1::Request::Capture)
+        .unwrap();
+    client.roundtrip().unwrap();
+    assert!(
+        client.raw.next_event(Duration::from_millis(60)).unwrap().is_none(),
+        "second frame on unchanged source must wait for damage rather than completing immediately"
+    );
+
+    // Now commit a new solid colour in the app: the parked frame must wake and emit Ready.
+    let new_buf = app.shm_buffer((160, 120), 0xff44_cc55).unwrap();
+    app.request(
+        win.surface,
+        wl_surface::Request::Attach {
+            buffer: Some(ObjectId(new_buf.buffer)),
+            x: 0,
+            y: 0,
+        },
+    )
+    .unwrap();
+    app.request(
+        win.surface,
+        wl_surface::Request::DamageBuffer {
+            x: 0,
+            y: 0,
+            width: 160,
+            height: 120,
+        },
+    )
+    .unwrap();
+    app.request(win.surface, wl_surface::Request::Commit).unwrap();
+    app.roundtrip().unwrap();
+    let mut saw_ready = false;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        if let Some(msg) = client.raw.next_event(Duration::from_millis(100)).unwrap()
+            && msg.header.object == frame2
+        {
+            let mut reader = fulcrum_wire::ArgReader::new(&msg.body, client.raw.fds());
+            if let Ok(ext_image_copy_capture_frame_v1::Event::Ready) =
+                ext_image_copy_capture_frame_v1::Event::decode(msg.header.opcode, &mut reader)
+            {
+                saw_ready = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        saw_ready,
+        "parked capture frame must complete once window commits new pixels"
+    );
+    client
+        .raw
+        .send(frame2, ext_image_copy_capture_frame_v1::Request::Destroy)
+        .unwrap();
+    client.raw.send(buf, wl_buffer::Request::Destroy).unwrap();
+    client.raw.send(pool, wl_shm_pool::Request::Destroy).unwrap();
 }

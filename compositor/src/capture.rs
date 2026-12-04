@@ -15,7 +15,12 @@
 //!   `wl_buffer` with per-session damage, brief capture outline, and
 //!   `share_take` reporting.
 
-use std::{borrow::Cow, collections::HashMap};
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    hash::{Hash, Hasher},
+    time::{Duration, Instant},
+};
 
 use fulcrum_wire::{
     NewId,
@@ -38,7 +43,7 @@ use crate::{
     client::{ClientId, ObjectKind, ProtocolError},
     control::window_id,
     damage::DamageTracker,
-    geometry::Rect,
+    event_loop::{TimerId, TimerKey},
     image::format,
     limits::{CLIENT_CAPTURE_SESSIONS, CLIENT_CAPTURE_SOURCES, CLIENT_TOPLEVEL_LISTS},
     log,
@@ -50,6 +55,8 @@ use crate::{
 pub(crate) const FOREIGN_TOPLEVEL_LIST_VERSION: u32 = 1;
 pub(crate) const CAPTURE_SOURCE_MANAGER_VERSION: u32 = 1;
 pub(crate) const COPY_CAPTURE_MANAGER_VERSION: u32 = 1;
+/// Default pacing interval (60 Hz) when a source has no known display refresh.
+const DEFAULT_CAPTURE_PACE: Duration = Duration::from_micros(16_667);
 
 pub(crate) type ToplevelListId = u64;
 pub(crate) type ToplevelHandleId = u64;
@@ -63,14 +70,18 @@ pub(crate) struct ForeignToplevelList {
     pub object: u32,
     pub thread_socket: u64,
     pub stopped: bool,
-    /// Open handles emitted by this list, keyed by window `SurfaceId`.
-    pub handles: HashMap<SurfaceId, ToplevelHandleId>,
+    /// Per-surface handle tracking for this list. `Some(id)` is a live handle;
+    /// `None` remembers that the client destroyed its handle while the window
+    /// remained visible so the compositor does not re-emit a handle until the
+    /// window leaves visibility and returns (per `ext-foreign-toplevel-list-v1`).
+    pub handles: HashMap<SurfaceId, Option<ToplevelHandleId>>,
 }
 
 pub(crate) struct ForeignToplevelHandle {
     pub client: ClientId,
     pub object: u32,
     pub list_id: ToplevelListId,
+    pub thread_socket: u64,
     pub surface: SurfaceId,
     pub closed: bool,
     pub last_title: String,
@@ -99,6 +110,10 @@ pub(crate) struct CaptureSession {
     pub stopped: bool,
     pub session_alive: bool,
     pub active_frame: Option<CaptureFrameId>,
+    pub has_captured_first: bool,
+    pub last_capture_at: Option<Instant>,
+    pub pending_frame: Option<(u32, BufferId)>,
+    pub pace_timer: Option<TimerId>,
     pub damage: DamageTracker,
 }
 
@@ -106,7 +121,6 @@ pub(crate) struct CaptureFrame {
     pub client: ClientId,
     pub session_id: CaptureSessionId,
     pub buffer: Option<BufferId>,
-    pub client_damage: Vec<Rect>,
     pub captured: bool,
 }
 
@@ -123,6 +137,15 @@ pub(crate) struct Captures {
     pub sessions: HashMap<CaptureSessionId, CaptureSession>,
     pub frames: HashMap<CaptureFrameId, CaptureFrame>,
     pub cursor_sessions: HashMap<CursorSessionId, CursorSession>,
+    pub last_fingerprint: Option<u64>,
+    pub force_reconcile: bool,
+}
+
+struct WindowVisMeta {
+    surface: SurfaceId,
+    disp_ws: Option<(String, u32)>,
+    app_id: String,
+    title: String,
 }
 
 fn monotonic_timestamp() -> (u32, u32, u32) {
@@ -227,7 +250,9 @@ impl State {
                 handles: HashMap::new(),
             },
         );
-        self.reconcile_toplevel_list(list_id);
+        self.captures.force_reconcile = true;
+        let windows_meta = self.collect_visible_window_meta();
+        self.reconcile_toplevel_list(list_id, &windows_meta);
     }
 
     pub(crate) fn foreign_toplevel_list_request(
@@ -403,7 +428,7 @@ impl State {
                     .captures
                     .sessions
                     .values()
-                    .filter(|s| s.client == client_id && s.session_alive)
+                    .filter(|s| s.client == client_id)
                     .count();
                 if held >= CLIENT_CAPTURE_SESSIONS {
                     return Err(ProtocolError {
@@ -463,9 +488,14 @@ impl State {
                         stopped,
                         session_alive: true,
                         active_frame: None,
+                        has_captured_first: false,
+                        last_capture_at: None,
+                        pending_frame: None,
+                        pace_timer: None,
                         damage: DamageTracker::default(),
                     },
                 );
+                self.captures.force_reconcile = true;
                 if let Some((w, h)) = initial_size {
                     self.send_session_constraints(client_id, session.0, w as u32, h as u32);
                 } else if let Some(client) = self.clients.get_mut(&client_id) {
@@ -546,6 +576,19 @@ impl State {
     ) -> Result<(), ProtocolError> {
         match request {
             ext_image_copy_capture_cursor_session_v1::Request::GetCaptureSession { session } => {
+                let held = self
+                    .captures
+                    .sessions
+                    .values()
+                    .filter(|s| s.client == client_id)
+                    .count();
+                if held >= CLIENT_CAPTURE_SESSIONS {
+                    return Err(ProtocolError {
+                        object,
+                        code: wl_display::error::NO_MEMORY,
+                        message: format!("client holds {CLIENT_CAPTURE_SESSIONS} capture sessions"),
+                    });
+                }
                 let Some(cursor) = self.captures.cursor_sessions.get_mut(&cursor_id) else {
                     return Ok(());
                 };
@@ -581,6 +624,10 @@ impl State {
                         stopped: true,
                         session_alive: true,
                         active_frame: None,
+                        has_captured_first: false,
+                        last_capture_at: None,
+                        pending_frame: None,
+                        pace_timer: None,
                         damage: DamageTracker::default(),
                     },
                 );
@@ -633,7 +680,6 @@ impl State {
                         client: client_id,
                         session_id,
                         buffer: None,
-                        client_damage: Vec::new(),
                         captured: false,
                     },
                 );
@@ -703,11 +749,6 @@ impl State {
                         message: format!("invalid buffer damage ({x}, {y}, {width}x{height})"),
                     });
                 }
-                if let Some(frame) = self.captures.frames.get_mut(&frame_id)
-                    && frame.client_damage.len() < 64
-                {
-                    frame.client_damage.push(Rect::new(x, y, width, height));
-                }
                 Ok(())
             }
             ext_image_copy_capture_frame_v1::Request::Capture => {
@@ -736,9 +777,41 @@ impl State {
                 if let Some(frame) = self.captures.frames.get_mut(&frame_id) {
                     frame.captured = true;
                 }
-                self.execute_capture_frame(client_id, object, session_id, buffer_id);
+                self.execute_capture_frame(client_id, object, session_id, buffer_id, false);
                 Ok(())
             }
+        }
+    }
+
+    fn capture_pacing_interval(&self, source: CaptureSourceKind) -> Duration {
+        let refresh_mhz = match source {
+            CaptureSourceKind::Output(number) => self
+                .outputs
+                .iter()
+                .find(|o| o.number == number)
+                .map(|o| o.refresh)
+                .unwrap_or(0),
+            CaptureSourceKind::Window(surface) => self
+                .window_display_and_workspace_for_use(surface)
+                .and_then(|(name, _)| self.outputs.iter().find(|o| o.name == name).map(|o| o.refresh))
+                .unwrap_or(0),
+            CaptureSourceKind::Closed => 0,
+        };
+        if refresh_mhz > 0 {
+            Duration::from_nanos(1_000_000_000_000 / refresh_mhz as u64)
+        } else {
+            DEFAULT_CAPTURE_PACE
+        }
+    }
+
+    pub(crate) fn capture_pace_timer(&mut self, session_id: CaptureSessionId) {
+        let pending = self.captures.sessions.get_mut(&session_id).and_then(|s| {
+            s.pace_timer = None;
+            s.pending_frame
+                .map(|(frame_object, buffer_id)| (s.client, frame_object, buffer_id))
+        });
+        if let Some((client_id, frame_object, buffer_id)) = pending {
+            self.execute_capture_frame(client_id, frame_object, session_id, buffer_id, true);
         }
     }
 
@@ -748,18 +821,32 @@ impl State {
         frame_object: u32,
         session_id: CaptureSessionId,
         buffer_id: BufferId,
+        from_pending: bool,
     ) {
         let fail_frame = |state: &mut State, reason: u32| {
+            if let Some(session) = state.captures.sessions.get_mut(&session_id) {
+                session.pending_frame = None;
+                if let Some(timer) = session.pace_timer.take() {
+                    state.event_loop.cancel_timer(timer);
+                }
+            }
             if let Some(client) = state.clients.get_mut(&client_id) {
                 client.send(frame_object, ext_image_copy_capture_frame_v1::Event::Failed { reason });
             }
         };
 
-        let Some((thread_socket, source, paint_cursors, last_size, stopped)) = self
-            .captures
-            .sessions
-            .get(&session_id)
-            .map(|s| (s.thread_socket, s.source, s.paint_cursors, s.last_size, s.stopped))
+        let Some((thread_socket, source, paint_cursors, last_size, stopped, has_captured_first, last_capture_at)) =
+            self.captures.sessions.get(&session_id).map(|s| {
+                (
+                    s.thread_socket,
+                    s.source,
+                    s.paint_cursors,
+                    s.last_size,
+                    s.stopped,
+                    s.has_captured_first,
+                    s.last_capture_at,
+                )
+            })
         else {
             fail_frame(self, ext_image_copy_capture_frame_v1::failure_reason::STOPPED);
             return;
@@ -772,13 +859,17 @@ impl State {
 
         let Some(thread_id) = self.thread_id_for_socket(thread_socket).map(str::to_string) else {
             self.stop_capture_session(session_id);
-            fail_frame(self, ext_image_copy_capture_frame_v1::failure_reason::STOPPED);
+            if !from_pending {
+                fail_frame(self, ext_image_copy_capture_frame_v1::failure_reason::STOPPED);
+            }
             return;
         };
 
         let Some(current_size) = self.capture_source_size(thread_socket, source) else {
             self.stop_capture_session(session_id);
-            fail_frame(self, ext_image_copy_capture_frame_v1::failure_reason::STOPPED);
+            if !from_pending {
+                fail_frame(self, ext_image_copy_capture_frame_v1::failure_reason::STOPPED);
+            }
             return;
         };
 
@@ -813,7 +904,9 @@ impl State {
         };
         let Some(scene) = scene else {
             self.stop_capture_session(session_id);
-            fail_frame(self, ext_image_copy_capture_frame_v1::failure_reason::STOPPED);
+            if !from_pending {
+                fail_frame(self, ext_image_copy_capture_frame_v1::failure_reason::STOPPED);
+            }
             return;
         };
         if scene.size != current_size {
@@ -829,6 +922,42 @@ impl State {
                 ext_image_copy_capture_frame_v1::failure_reason::BUFFER_CONSTRAINTS,
             );
             return;
+        }
+
+        // After a session's first frame, pace subsequent frames until the
+        // source has actually changed and at least one output refresh interval
+        // has elapsed (ADR 0047).
+        if has_captured_first {
+            let changed = self
+                .captures
+                .sessions
+                .get(&session_id)
+                .is_none_or(|s| s.damage.changes(self, &scene));
+            let now = Instant::now();
+            let due = last_capture_at.map(|t| t + self.capture_pacing_interval(source));
+            if !changed || due.is_some_and(|d| now < d) {
+                let arm_deadline = if changed { due } else { None };
+                if let Some(session) = self.captures.sessions.get_mut(&session_id) {
+                    session.pending_frame = Some((frame_object, buffer_id));
+                    if let Some(deadline) = arm_deadline {
+                        if session.pace_timer.is_none() {
+                            session.pace_timer =
+                                Some(self.event_loop.set_timer(deadline, TimerKey::CapturePace(session_id)));
+                        }
+                    } else if let Some(timer) = session.pace_timer.take() {
+                        self.event_loop.cancel_timer(timer);
+                    }
+                }
+                return;
+            }
+        }
+
+        // Ready to render and fill the client buffer.
+        if let Some(session) = self.captures.sessions.get_mut(&session_id) {
+            session.pending_frame = None;
+            if let Some(timer) = session.pace_timer.take() {
+                self.event_loop.cancel_timer(timer);
+            }
         }
 
         let image = match self.render_capture(&scene) {
@@ -861,6 +990,8 @@ impl State {
             let rects = tracker.damage(self, &scene, 1);
             if let Some(session) = self.captures.sessions.get_mut(&session_id) {
                 session.damage = tracker;
+                session.has_captured_first = true;
+                session.last_capture_at = Some(Instant::now());
             }
             rects
         };
@@ -929,6 +1060,7 @@ impl State {
         }
 
         // Reconcile immediately in case a one-shot capture share was just consumed.
+        self.captures.force_reconcile = true;
         self.reconcile_capture_state();
     }
 
@@ -955,14 +1087,35 @@ impl State {
     }
 
     fn stop_capture_session(&mut self, session_id: CaptureSessionId) {
-        let notify = self.captures.sessions.get_mut(&session_id).and_then(|s| {
-            if s.stopped {
-                return None;
+        let mut notify_session = None;
+        let mut fail_pending = None;
+        let mut cancel_timer = None;
+        if let Some(s) = self.captures.sessions.get_mut(&session_id) {
+            if let Some((frame_object, _)) = s.pending_frame.take() {
+                fail_pending = Some((s.client, frame_object));
             }
-            s.stopped = true;
-            s.session_alive.then_some((s.client, s.object))
-        });
-        if let Some((client_id, object)) = notify
+            cancel_timer = s.pace_timer.take();
+            if !s.stopped {
+                s.stopped = true;
+                if s.session_alive {
+                    notify_session = Some((s.client, s.object));
+                }
+            }
+        }
+        if let Some(timer) = cancel_timer {
+            self.event_loop.cancel_timer(timer);
+        }
+        if let Some((client_id, frame_object)) = fail_pending
+            && let Some(client) = self.clients.get_mut(&client_id)
+        {
+            client.send(
+                frame_object,
+                ext_image_copy_capture_frame_v1::Event::Failed {
+                    reason: ext_image_copy_capture_frame_v1::failure_reason::STOPPED,
+                },
+            );
+        }
+        if let Some((client_id, object)) = notify_session
             && let Some(client) = self.clients.get_mut(&client_id)
         {
             client.send(object, ext_image_copy_capture_session_v1::Event::Stopped);
@@ -992,80 +1145,227 @@ impl State {
         }
     }
 
-    /// Reconciles every active `ext_foreign_toplevel_list_v1` and
-    /// `ext_image_copy_capture_session_v1` with current windows, outputs,
-    /// shares, and lock state.
-    pub(crate) fn reconcile_capture_state(&mut self) {
-        let list_ids: Vec<ToplevelListId> = self.captures.toplevel_lists.keys().copied().collect();
-        for list_id in list_ids {
-            self.reconcile_toplevel_list(list_id);
+    fn capture_state_fingerprint(&self) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.locked().hash(&mut h);
+        self.workspace.hash(&mut h);
+        self.shares.state_fingerprint().hash(&mut h);
+        self.thread_sockets.next_id.hash(&mut h);
+        self.thread_sockets.sockets.len().hash(&mut h);
+        self.outputs.len().hash(&mut h);
+        for o in &self.outputs {
+            o.number.hash(&mut h);
+            o.name.hash(&mut h);
+            o.size.hash(&mut h);
+            o.scale.hash(&mut h);
+            o.position.hash(&mut h);
         }
-        let session_ids: Vec<CaptureSessionId> = self
+        self.windows.len().hash(&mut h);
+        for w in &self.windows {
+            w.surface.hash(&mut h);
+            w.workspace.hash(&mut h);
+            let rect = self.window_rect(w);
+            rect.x.hash(&mut h);
+            rect.y.hash(&mut h);
+            rect.width.hash(&mut h);
+            rect.height.hash(&mut h);
+            if let Some(xdg) = self.xdg.get(&w.surface) {
+                xdg.toplevel.app_id.hash(&mut h);
+                xdg.toplevel.title.hash(&mut h);
+            }
+        }
+        h.finish()
+    }
+
+    fn collect_visible_window_meta(&self) -> Vec<WindowVisMeta> {
+        if self.locked() {
+            return Vec::new();
+        }
+        self.windows
+            .iter()
+            .filter(|w| !self.is_agent_window(w.surface))
+            .map(|w| {
+                let disp_ws = self.window_display_and_workspace_for_use(w.surface);
+                let (app_id, title) = self
+                    .xdg
+                    .get(&w.surface)
+                    .map(|xdg| (xdg.toplevel.app_id.clone(), xdg.toplevel.title.clone()))
+                    .unwrap_or_default();
+                WindowVisMeta {
+                    surface: w.surface,
+                    disp_ws,
+                    app_id,
+                    title,
+                }
+            })
+            .collect()
+    }
+
+    fn thread_can_see_meta(&self, thread: &str, meta: &WindowVisMeta) -> bool {
+        self.shares.is_capture_authorized_wayland(
+            thread,
+            &ShareTarget::Window(meta.surface),
+            meta.disp_ws.as_ref().map(|(d, ws)| (d.as_str(), *ws)),
+            self.workspace,
+        )
+    }
+
+    /// Reconciles every active `ext_foreign_toplevel_list_v1`, orphaned
+    /// `ext_foreign_toplevel_handle_v1`, and `ext_image_copy_capture_session_v1`
+    /// with current windows, outputs, shares, and lock state, and advances any
+    /// parked paced capture frames whose sources changed.
+    pub(crate) fn reconcile_capture_state(&mut self) {
+        if self.captures.toplevel_lists.is_empty()
+            && self.captures.toplevel_handles.is_empty()
+            && self.captures.sessions.is_empty()
+        {
+            self.captures.last_fingerprint = None;
+            self.captures.force_reconcile = false;
+            return;
+        }
+
+        let fingerprint = self.capture_state_fingerprint();
+        if self.captures.force_reconcile || self.captures.last_fingerprint != Some(fingerprint) {
+            self.captures.force_reconcile = false;
+            self.captures.last_fingerprint = Some(fingerprint);
+
+            let windows_meta = self.collect_visible_window_meta();
+            let list_ids: Vec<ToplevelListId> = self.captures.toplevel_lists.keys().copied().collect();
+            for list_id in list_ids {
+                self.reconcile_toplevel_list(list_id, &windows_meta);
+            }
+            self.reconcile_orphaned_toplevel_handles(&windows_meta);
+
+            let session_ids: Vec<CaptureSessionId> = self
+                .captures
+                .sessions
+                .iter()
+                .filter(|(_, s)| !s.stopped)
+                .map(|(id, _)| *id)
+                .collect();
+            for session_id in session_ids {
+                let Some((client_id, object, thread_socket, source, last_size, session_alive)) =
+                    self.captures.sessions.get(&session_id).map(|s| {
+                        (
+                            s.client,
+                            s.object,
+                            s.thread_socket,
+                            s.source,
+                            s.last_size,
+                            s.session_alive,
+                        )
+                    })
+                else {
+                    continue;
+                };
+                match self.capture_source_size(thread_socket, source) {
+                    None => self.stop_capture_session(session_id),
+                    Some(size) if last_size != Some(size) => {
+                        let mut fail_pending = None;
+                        let mut cancel_timer = None;
+                        if let Some(session) = self.captures.sessions.get_mut(&session_id) {
+                            session.last_size = Some(size);
+                            if let Some((frame_object, _)) = session.pending_frame.take() {
+                                fail_pending = Some(frame_object);
+                            }
+                            cancel_timer = session.pace_timer.take();
+                        }
+                        if let Some(timer) = cancel_timer {
+                            self.event_loop.cancel_timer(timer);
+                        }
+                        if session_alive {
+                            self.send_session_constraints(client_id, object, size.0 as u32, size.1 as u32);
+                        }
+                        if let Some(frame_object) = fail_pending
+                            && let Some(client) = self.clients.get_mut(&client_id)
+                        {
+                            client.send(
+                                frame_object,
+                                ext_image_copy_capture_frame_v1::Event::Failed {
+                                    reason: ext_image_copy_capture_frame_v1::failure_reason::BUFFER_CONSTRAINTS,
+                                },
+                            );
+                        }
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+
+        // Advance any parked paced frames whose source committed new pixels.
+        let pending_sessions: Vec<(CaptureSessionId, ClientId, u32, BufferId)> = self
             .captures
             .sessions
             .iter()
-            .filter(|(_, s)| !s.stopped)
-            .map(|(id, _)| *id)
+            .filter_map(|(&sid, s)| {
+                let (frame_object, buffer_id) = s.pending_frame?;
+                Some((sid, s.client, frame_object, buffer_id))
+            })
             .collect();
-        for session_id in session_ids {
-            let Some((client_id, object, thread_socket, source, last_size, session_alive)) =
-                self.captures.sessions.get(&session_id).map(|s| {
-                    (
-                        s.client,
-                        s.object,
-                        s.thread_socket,
-                        s.source,
-                        s.last_size,
-                        s.session_alive,
-                    )
-                })
-            else {
-                continue;
-            };
-            match self.capture_source_size(thread_socket, source) {
-                None => self.stop_capture_session(session_id),
-                Some(size) if last_size != Some(size) => {
-                    if let Some(session) = self.captures.sessions.get_mut(&session_id) {
-                        session.last_size = Some(size);
-                    }
-                    if session_alive {
-                        self.send_session_constraints(client_id, object, size.0 as u32, size.1 as u32);
-                    }
+        for (session_id, client_id, frame_object, buffer_id) in pending_sessions {
+            self.execute_capture_frame(client_id, frame_object, session_id, buffer_id, true);
+        }
+    }
+
+    fn reconcile_orphaned_toplevel_handles(&mut self, windows_meta: &[WindowVisMeta]) {
+        let orphan_ids: Vec<(ToplevelHandleId, ClientId, u32, u64, SurfaceId)> = self
+            .captures
+            .toplevel_handles
+            .iter()
+            .filter(|(_, h)| !h.closed && !self.captures.toplevel_lists.contains_key(&h.list_id))
+            .map(|(&id, h)| (id, h.client, h.object, h.thread_socket, h.surface))
+            .collect();
+        for (handle_id, client_id, obj, thread_socket, surface) in orphan_ids {
+            let still_visible = self.thread_id_for_socket(thread_socket).is_some_and(|tid| {
+                windows_meta
+                    .iter()
+                    .find(|m| m.surface == surface)
+                    .is_some_and(|m| self.thread_can_see_meta(tid, m))
+            });
+            if !still_visible {
+                if let Some(h) = self.captures.toplevel_handles.get_mut(&handle_id) {
+                    h.closed = true;
                 }
-                Some(_) => {}
+                if let Some(client) = self.clients.get_mut(&client_id) {
+                    client.send(obj, ext_foreign_toplevel_handle_v1::Event::Closed);
+                }
             }
         }
     }
 
-    fn reconcile_toplevel_list(&mut self, list_id: ToplevelListId) {
-        let Some((client_id, list_object, thread_socket, stopped, existing)) = self
+    fn reconcile_toplevel_list(&mut self, list_id: ToplevelListId, windows_meta: &[WindowVisMeta]) {
+        let Some((client_id, list_object, thread_socket, stopped)) = self
             .captures
             .toplevel_lists
             .get(&list_id)
-            .map(|l| (l.client, l.object, l.thread_socket, l.stopped, l.handles.clone()))
+            .map(|l| (l.client, l.object, l.thread_socket, l.stopped))
         else {
             return;
         };
         let Some(thread_id) = self.thread_id_for_socket(thread_socket).map(str::to_string) else {
             return;
         };
-        let visible: Vec<(SurfaceId, String, String)> = self
-            .windows
+        let visible: Vec<&WindowVisMeta> = windows_meta
             .iter()
-            .filter(|w| self.thread_can_see_window(&thread_id, w.surface))
-            .map(|w| {
-                let (app_id, title) = self
-                    .xdg
-                    .get(&w.surface)
-                    .map(|xdg| (xdg.toplevel.app_id.clone(), xdg.toplevel.title.clone()))
-                    .unwrap_or_default();
-                (w.surface, app_id, title)
-            })
+            .filter(|m| self.thread_can_see_meta(&thread_id, m))
             .collect();
 
-        // 1. Close handles for windows no longer visible to this thread.
-        for (&surface, &handle_id) in &existing {
-            if !visible.iter().any(|(s, _, _)| *s == surface) {
+        // 1. Close handles (and drop destroyed-handle tombstones) for windows
+        //    no longer visible to this thread.
+        let to_remove: Vec<(SurfaceId, Option<ToplevelHandleId>)> = self
+            .captures
+            .toplevel_lists
+            .get(&list_id)
+            .map(|l| {
+                l.handles
+                    .iter()
+                    .filter(|(surface, _)| !visible.iter().any(|m| m.surface == **surface))
+                    .map(|(&s, &h)| (s, h))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (surface, maybe_handle_id) in to_remove {
+            if let Some(handle_id) = maybe_handle_id {
                 let notify = self.captures.toplevel_handles.get_mut(&handle_id).and_then(|h| {
                     if h.closed {
                         return None;
@@ -1078,40 +1378,66 @@ impl State {
                 {
                     client.send(obj, ext_foreign_toplevel_handle_v1::Event::Closed);
                 }
-                if let Some(list) = self.captures.toplevel_lists.get_mut(&list_id) {
-                    list.handles.remove(&surface);
-                }
+            }
+            if let Some(list) = self.captures.toplevel_lists.get_mut(&list_id) {
+                list.handles.remove(&surface);
             }
         }
 
-        // 2. Update existing handles or emit new ones (if list is not stopped).
-        for (surface, app_id, title) in visible {
-            if let Some(&handle_id) = existing.get(&surface) {
-                let changed = self.captures.toplevel_handles.get_mut(&handle_id).and_then(|h| {
-                    if h.closed {
-                        return None;
+        // 2. Update existing live handles or emit new ones (if list is not
+        //    stopped and the client did not already destroy its handle while
+        //    this window remained visible).
+        for meta in visible {
+            let existing = self
+                .captures
+                .toplevel_lists
+                .get(&list_id)
+                .and_then(|l| l.handles.get(&meta.surface).copied());
+            match existing {
+                Some(Some(handle_id)) => {
+                    let changed = self.captures.toplevel_handles.get_mut(&handle_id).and_then(|h| {
+                        if h.closed {
+                            return None;
+                        }
+                        let title_changed = h.last_title != meta.title;
+                        let app_changed = h.last_app_id != meta.app_id;
+                        if !title_changed && !app_changed {
+                            return None;
+                        }
+                        h.last_title = meta.title.clone();
+                        h.last_app_id = meta.app_id.clone();
+                        Some((h.client, h.object, title_changed, app_changed))
+                    });
+                    if let Some((cid, obj, title_changed, app_changed)) = changed
+                        && let Some(client) = self.clients.get_mut(&cid)
+                    {
+                        if app_changed {
+                            client.send(
+                                obj,
+                                ext_foreign_toplevel_handle_v1::Event::AppId {
+                                    app_id: meta.app_id.clone(),
+                                },
+                            );
+                        }
+                        if title_changed {
+                            client.send(
+                                obj,
+                                ext_foreign_toplevel_handle_v1::Event::Title {
+                                    title: meta.title.clone(),
+                                },
+                            );
+                        }
+                        client.send(obj, ext_foreign_toplevel_handle_v1::Event::Done);
                     }
-                    let title_changed = h.last_title != title;
-                    let app_changed = h.last_app_id != app_id;
-                    if !title_changed && !app_changed {
-                        return None;
-                    }
-                    h.last_title = title.clone();
-                    h.last_app_id = app_id.clone();
-                    Some((h.client, h.object, title_changed, app_changed))
-                });
-                if let Some((cid, obj, title_changed, app_changed)) = changed
-                    && let Some(client) = self.clients.get_mut(&cid)
-                {
-                    if app_changed {
-                        client.send(obj, ext_foreign_toplevel_handle_v1::Event::AppId { app_id });
-                    }
-                    if title_changed {
-                        client.send(obj, ext_foreign_toplevel_handle_v1::Event::Title { title });
-                    }
-                    client.send(obj, ext_foreign_toplevel_handle_v1::Event::Done);
+                    continue;
                 }
-                continue;
+                Some(None) => {
+                    // Client destroyed the handle while this surface stayed
+                    // visible; per spec do not create a replacement until the
+                    // window leaves visibility and returns.
+                    continue;
+                }
+                None => {}
             }
             if stopped {
                 continue;
@@ -1135,14 +1461,15 @@ impl State {
                     client: client_id,
                     object: obj_id,
                     list_id,
-                    surface,
+                    thread_socket,
+                    surface: meta.surface,
                     closed: false,
-                    last_title: title.clone(),
-                    last_app_id: app_id.clone(),
+                    last_title: meta.title.clone(),
+                    last_app_id: meta.app_id.clone(),
                 },
             );
             if let Some(list) = self.captures.toplevel_lists.get_mut(&list_id) {
-                list.handles.insert(surface, handle_id);
+                list.handles.insert(meta.surface, Some(handle_id));
             }
             if let Some(client) = self.clients.get_mut(&client_id) {
                 client.send(
@@ -1154,11 +1481,21 @@ impl State {
                 client.send(
                     obj_id,
                     ext_foreign_toplevel_handle_v1::Event::Identifier {
-                        identifier: window_id(surface),
+                        identifier: window_id(meta.surface),
                     },
                 );
-                client.send(obj_id, ext_foreign_toplevel_handle_v1::Event::AppId { app_id });
-                client.send(obj_id, ext_foreign_toplevel_handle_v1::Event::Title { title });
+                client.send(
+                    obj_id,
+                    ext_foreign_toplevel_handle_v1::Event::AppId {
+                        app_id: meta.app_id.clone(),
+                    },
+                );
+                client.send(
+                    obj_id,
+                    ext_foreign_toplevel_handle_v1::Event::Title {
+                        title: meta.title.clone(),
+                    },
+                );
                 client.send(obj_id, ext_foreign_toplevel_handle_v1::Event::Done);
             }
         }
@@ -1167,36 +1504,61 @@ impl State {
     pub(crate) fn forget_toplevel_handle(&mut self, handle_id: ToplevelHandleId) {
         if let Some(handle) = self.captures.toplevel_handles.remove(&handle_id)
             && let Some(list) = self.captures.toplevel_lists.get_mut(&handle.list_id)
-            && list.handles.get(&handle.surface) == Some(&handle_id)
+            && list.handles.get(&handle.surface) == Some(&Some(handle_id))
         {
-            list.handles.remove(&handle.surface);
-        }
-    }
-
-    pub(crate) fn forget_capture_session_object(&mut self, session_id: CaptureSessionId) {
-        if let Some(session) = self.captures.sessions.get_mut(&session_id) {
-            session.session_alive = false;
-            if session.active_frame.is_none() {
-                self.captures.sessions.remove(&session_id);
+            if handle.closed {
+                list.handles.remove(&handle.surface);
+            } else {
+                list.handles.insert(handle.surface, None);
             }
         }
     }
 
+    pub(crate) fn forget_capture_session_object(&mut self, session_id: CaptureSessionId) {
+        let mut cancel_timer = None;
+        if let Some(session) = self.captures.sessions.get_mut(&session_id) {
+            session.session_alive = false;
+            if session.active_frame.is_none() {
+                cancel_timer = session.pace_timer.take();
+                self.captures.sessions.remove(&session_id);
+            }
+        }
+        if let Some(timer) = cancel_timer {
+            self.event_loop.cancel_timer(timer);
+        }
+    }
+
     pub(crate) fn forget_capture_frame(&mut self, frame_id: CaptureFrameId) {
+        let mut cancel_timer = None;
         if let Some(frame) = self.captures.frames.remove(&frame_id)
             && let Some(session) = self.captures.sessions.get_mut(&frame.session_id)
         {
             if session.active_frame == Some(frame_id) {
                 session.active_frame = None;
+                session.pending_frame = None;
+                cancel_timer = session.pace_timer.take();
             }
             if !session.session_alive {
                 self.captures.sessions.remove(&frame.session_id);
             }
         }
+        if let Some(timer) = cancel_timer {
+            self.event_loop.cancel_timer(timer);
+        }
     }
 
     /// Cleans up all capture and foreign toplevel state held by `client_id`.
     pub(crate) fn forget_client_captures(&mut self, client_id: ClientId) {
+        let timers: Vec<TimerId> = self
+            .captures
+            .sessions
+            .values_mut()
+            .filter(|s| s.client == client_id)
+            .filter_map(|s| s.pace_timer.take())
+            .collect();
+        for timer in timers {
+            self.event_loop.cancel_timer(timer);
+        }
         self.captures.toplevel_lists.retain(|_, l| l.client != client_id);
         self.captures.toplevel_handles.retain(|_, h| h.client != client_id);
         self.captures.sources.retain(|_, s| s.client != client_id);

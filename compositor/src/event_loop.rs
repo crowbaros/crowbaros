@@ -128,6 +128,8 @@ pub enum TimerKey {
     AgentInputWait(u64),
     /// The next paced pointer glide, drag, multi-click, or typing step for an Agent input op.
     AgentInputPace(u64),
+    /// The next capture frame on a streaming `ext_image_copy_capture_session_v1` is due.
+    CapturePace(u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

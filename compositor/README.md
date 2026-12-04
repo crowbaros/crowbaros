@@ -16,7 +16,7 @@ CrowbarOS decides what the compositor must do, in its decision records:
 | --- | --- |
 | CrowbarOS owns its compositor | [ADR 0015](../docs/adr/0015-our-own-compositor-on-smithay.md) |
 | Its two kinds of client, the shell and the person's apps, how each connects, and what each is offered | [ADR 0032](../docs/adr/0032-fulcrum-serves-the-shell-and-the-persons-apps.md) |
-| Each thread gets a Wayland socket of its own for gated capture and future Agent protocols | [ADR 0047](../docs/adr/0047-a-thread-gets-a-wayland-socket-of-its-own.md) |
+| Each thread gets a Wayland socket of its own for gated capture and future Agent protocols | [ADR 0047](../docs/adr/0047-fulcrum-holds-each-windows-tree-and-the-agents-ops-and-frames-share-one-wayland-wire.md) |
 | It is built in this repository, and reaches Base when a change merges | [ADR 0031](../docs/adr/0031-the-compositor-is-built-in-this-repository-again.md), which replaces [ADR 0027](../docs/adr/0027-the-compositor-is-built-in-its-own-repository.md) |
 | It is written from the ground up | [ADR 0028](../docs/adr/0028-the-compositor-is-written-from-the-ground-up.md) |
 
@@ -359,7 +359,7 @@ Fulcrum also sends the shell events, at any time, which get no reply:
 | `{"event":"shares_changed","allowances":[...],"turn_uses":[...],"active_uses":[...],"stopped":false}` | The set of live thread Allowances, turn-scoped use shares, windows actively in use by the Agent's pointer, or the global Agent stop flag changed (grant, revoke, bind, input op claim, turn end, stop/resume, pinned window close, display removal, YOLO disable, or Agent disconnect) |
 | `{"event":"stop_agent"}` | The person pressed Super+Escape, halting Agent input in Fulcrum across every window and signalling the shell to interrupt active turns in Lever (`stop-all`) without revoking active Shares or Allowances |
 | `{"event":"outputs","outputs":["HDMI-A-1"]}` | The connected display list changed (output added or removed) |
-| `{"event":"share_take","thread":"t-1","kind":"clipboard","target":null}` | Fulcrum served a live `read_clipboard`, `read_selection`, `capture_window`, or `capture_display` take for a thread, so the shell can highlight the bar mark |
+| `{"event":"share_take","thread":"t-1","kind":"clipboard","target":null}` | Fulcrum served a live `read_clipboard`, `read_selection`, or Wayland `ext-image-copy-capture-v1` window/display frame take for a thread, so the shell can highlight the bar mark |
 
 ADR 0032 accepts these messages but the summon gesture's: `summon`,
 `focus_agent`, and `unfocus_agent`. ADR 0035, which is proposed, decides
@@ -422,7 +422,7 @@ events.
 
 ### Per-thread Wayland sockets and capture
 
-Where `--agent-wayland-socket` is given ([ADR 0047](../docs/adr/0047-a-thread-gets-a-wayland-socket-of-its-own.md)),
+Where `--agent-wayland-socket` is given ([ADR 0047](../docs/adr/0047-fulcrum-holds-each-windows-tree-and-the-agents-ops-and-frames-share-one-wayland-wire.md)),
 Fulcrum listens for Lever's persistent Wayland manager connection (accepting
 `--apps-uid` alone, at most one live connection, offering
 `crowbar_agent_manager_v1` alone). Lever creates a `crowbar_thread_socket_v1`
