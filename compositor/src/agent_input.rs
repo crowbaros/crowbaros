@@ -1441,6 +1441,8 @@ impl State {
             .collect();
         for cid in kb_clients {
             self.leave_client_keyboard(cid);
+            // The thread's virtual keymap goes with it.
+            self.ensure_client_keymap(cid, None);
         }
         let ptr_clients: Vec<ClientId> = self
             .agent_input
@@ -1853,6 +1855,8 @@ impl State {
                 Some((s, FocusHolder::Agent(t))) if *s == surface && t == &thread
             ) {
                 self.leave_client_keyboard(client_id);
+                // The thread's virtual keymap goes with its keys.
+                self.ensure_client_keymap(client_id, None);
                 // If the person's keyboard focus belongs to this same client, restore it cleanly.
                 if let Some(human_focus) = self.seat.keyboard_focus
                     && self.surfaces.get(&human_focus).is_some_and(|s| s.client == client_id)
@@ -3670,7 +3674,19 @@ impl State {
     /// down, in every window.
     pub(crate) fn release_everything_agent_holds(&mut self, thread: &str) {
         self.release_held_agent_keys(thread, None);
-        self.release_held_agent_buttons(thread, None);
+        let buttons: Vec<(SurfaceId, u32)> = self
+            .agent_input
+            .threads
+            .get(thread)
+            .map(|st| st.held_buttons.clone())
+            .unwrap_or_default();
+        for (window, button) in buttons {
+            self.force_release_agent_button(thread, window, button);
+        }
+        self.cancel_agent_drag(thread);
+        if let Some(st) = self.agent_input.threads.get_mut(thread) {
+            st.drag_press = None;
+        }
     }
 
     /// One key, or one change of modifiers, from a thread's virtual keyboard
@@ -3704,7 +3720,8 @@ impl State {
             }
         }
         let sends_keymap = self.agent_input.client_keymap.get(&target.client_id).map(|k| k.id) != Some(key.keymap.id);
-        if sends_keymap && self.may_hold_descriptor(target.client_id).is_err() {
+        let keyboards = self.objects_of(target.client_id, true).len();
+        if sends_keymap && self.may_hold_descriptors(target.client_id, keyboards).is_err() {
             return Some(Err((
                 "unavailable",
                 "target window client has not read the descriptors it was sent".into(),

@@ -816,19 +816,20 @@ on the shell's or the person's apps' socket), Fulcrum offers:
   - **Keys** go to the window with the thread's Agent's keyboard: the one
     `give_keyboard`, a wlr handle's `activate`, or a virtual pointer's press
     gave it. Each is read in the virtual keyboard's own keymap, which must be
-    a regular file in memory (a memfd, or one in `XDG_RUNTIME_DIR`) of at
-    most 1 MiB, so no file system can keep Fulcrum waiting; Fulcrum compiles
-    it with libxkbcommon and sends the app the text the library writes, in a
-    sealed memfd, which counts against the descriptor budget. The
-    app is sent the person's keymap again before the person's next key, or a
-    key from Lever's ops, reaches it, and a new `wl_keyboard` of that app
-    hears the keymap its keys are read in. In a window on screen and
-    uncovered, one key goes down every 25 ms (`VIRTUAL_KEY_PACE`, the `text`
-    op's rate); out of sight they go at once. A key held down is let go at
-    the stop, the hold, the lock, the end of the use, and when its device
-    goes, so no app is left repeating it. No virtual key is ever one of
-    Fulcrum's bindings: Super+Escape from a virtual keyboard reaches the
-    window and stops nothing.
+    a regular file in memory (a memfd, or one in `XDG_RUNTIME_DIR`) of at most
+    1 MiB, so no file system can keep Fulcrum waiting; Fulcrum compiles it
+    with libxkbcommon and sends the app the text the library writes, in a
+    sealed memfd, which counts against the descriptor budget, once for each of
+    the app's keyboards. The app is sent the person's keymap again when the
+    thread's keys leave the window, and before the person's next key, or a key
+    from Lever's ops, reaches it. A keyboard the app makes is sent one keymap,
+    the one its keys are read in. In a window on screen and uncovered, one key
+    goes down every 25 ms (`VIRTUAL_KEY_PACE`, the `text` op's rate); out of
+    sight they go at once. A key held down is let go at the stop, the hold,
+    the lock, the end of the use, and when its device goes, so no app is left
+    repeating it. A key state that is neither a press nor a release does
+    nothing. No virtual key is ever one of Fulcrum's bindings: Super+Escape
+    from a virtual keyboard reaches the window and stops nothing.
   - **The pointer**: one made with an output maps absolute motion onto that
     output, and its events go to the app's window under it on the workspace
     showing there; over the bar, the Agent's surface, an ask, the lock screen,
@@ -849,8 +850,9 @@ on the shell's or the person's apps' socket), Fulcrum offers:
   ADR 0059): the windows `ext_foreign_toplevel_list_v1` lists, for tools
   written for the wlr list. `activate` is `give_keyboard`, dropped when
   refused, and a handle shows `activated` while its window has the thread's
-  Agent's keyboard. Its other requests are dropped: arranging is
-  `crowbar_windows_v1`'s.
+  Agent's keyboard. A handle the client destroys is not announced again
+  while its window stays in sight, as for the `ext` list. Its other requests
+  are dropped: arranging is `crowbar_windows_v1`'s.
 
 ### The actions on windows and workspaces
 

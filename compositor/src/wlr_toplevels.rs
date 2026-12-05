@@ -43,8 +43,11 @@ struct Manager {
     object: u32,
     version: u32,
     thread_socket: u64,
-    /// The live handle for each window this manager lists.
-    handles: HashMap<SurfaceId, WlrHandleId>,
+    /// The handle for each window this manager lists. `None` remembers that
+    /// the client destroyed a live handle while its window stayed in sight,
+    /// so the window is not announced again until it leaves and comes back,
+    /// as for `ext_foreign_toplevel_list_v1`.
+    handles: HashMap<SurfaceId, Option<WlrHandleId>>,
 }
 
 struct Handle {
@@ -191,8 +194,12 @@ impl State {
             return;
         };
         for manager in self.wlr_toplevels.managers.values_mut() {
-            if manager.handles.get(&gone.surface) == Some(&handle) {
-                manager.handles.remove(&gone.surface);
+            if manager.handles.get(&gone.surface) == Some(&Some(handle)) {
+                if gone.closed {
+                    manager.handles.remove(&gone.surface);
+                } else {
+                    manager.handles.insert(gone.surface, None);
+                }
             }
         }
     }
@@ -247,7 +254,7 @@ impl State {
         let visible: Vec<&WindowVisMeta> = meta.iter().filter(|m| self.thread_can_see_meta(&thread, m)).collect();
 
         // Windows the thread can no longer see are closed.
-        let gone: Vec<(SurfaceId, WlrHandleId)> = self.wlr_toplevels.managers[&manager_id]
+        let gone: Vec<(SurfaceId, Option<WlrHandleId>)> = self.wlr_toplevels.managers[&manager_id]
             .handles
             .iter()
             .filter(|(surface, _)| !visible.iter().any(|m| m.surface == **surface))
@@ -257,6 +264,9 @@ impl State {
             if let Some(manager) = self.wlr_toplevels.managers.get_mut(&manager_id) {
                 manager.handles.remove(&surface);
             }
+            let Some(handle) = handle else {
+                continue;
+            };
             if let Some(h) = self.wlr_toplevels.handles.get_mut(&handle)
                 && !h.closed
             {
@@ -275,6 +285,10 @@ impl State {
                 .get(&m.surface)
                 .copied();
             if let Some(handle) = existing {
+                // A handle the client destroyed: not announced again yet.
+                let Some(handle) = handle else {
+                    continue;
+                };
                 let Some(h) = self.wlr_toplevels.handles.get_mut(&handle) else {
                     continue;
                 };
@@ -341,7 +355,7 @@ impl State {
                 },
             );
             if let Some(manager) = self.wlr_toplevels.managers.get_mut(&manager_id) {
-                manager.handles.insert(m.surface, handle);
+                manager.handles.insert(m.surface, Some(handle));
             }
             if let Some(client) = self.clients.get_mut(&client_id) {
                 client.send(

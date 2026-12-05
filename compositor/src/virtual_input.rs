@@ -290,7 +290,15 @@ impl State {
                 let Some(keymap) = keyboard.keymap.clone() else {
                     return Err(no_keymap());
                 };
-                let pressed = state == wl_keyboard::key_state::PRESSED;
+                let pressed = match state {
+                    wl_keyboard::key_state::PRESSED => true,
+                    wl_keyboard::key_state::RELEASED => false,
+                    // Neither a press nor a release: nothing to do.
+                    _ => {
+                        self.virtual_input.dropped += 1;
+                        return Ok(());
+                    }
+                };
                 if key > KEY_MAX {
                     // No keyboard has it, so nothing is held for it.
                     self.virtual_input.dropped += 1;
@@ -440,7 +448,7 @@ impl State {
                 if let Some(at) = self.virtual_pointer_moved_by(device, dx.to_f64(), dy.to_f64()) {
                     self.virtual_pointer_moved_to(device, at);
                 } else {
-                    self.virtual_input.dropped += 1;
+                    self.virtual_pointer_motion_lost(device);
                 }
             }
             zwlr_virtual_pointer_v1::Request::MotionAbsolute {
@@ -453,11 +461,18 @@ impl State {
                 if let Some(at) = self.virtual_pointer_absolute(device, (x, y), (x_extent, y_extent)) {
                     self.virtual_pointer_moved_to(device, at);
                 } else {
-                    self.virtual_input.dropped += 1;
+                    self.virtual_pointer_motion_lost(device);
                 }
             }
             zwlr_virtual_pointer_v1::Request::Button { time: _, button, state } => {
-                let pressed = state == wl_pointer::button_state::PRESSED;
+                let pressed = match state {
+                    wl_pointer::button_state::PRESSED => true,
+                    wl_pointer::button_state::RELEASED => false,
+                    _ => {
+                        self.virtual_input.dropped += 1;
+                        return Ok(());
+                    }
+                };
                 if !BUTTONS.contains(&button) {
                     self.virtual_input.dropped += 1;
                     return Ok(());
@@ -554,6 +569,40 @@ impl State {
         let socket = pointer.thread_socket;
         let (dy, dx) = (steps[0].clamp(-100, 100), steps[1].clamp(-100, 100));
         self.enqueue_virtual(socket, VirtualEvent::Scroll { dx, dy });
+    }
+
+    /// A motion that could not be mapped, as on an output that has gone:
+    /// the pointer's place is lost, and presses and scrolls wait for a
+    /// motion to a place.
+    fn virtual_pointer_motion_lost(&mut self, device: VirtualDeviceId) {
+        self.virtual_input.dropped += 1;
+        let Some(socket) = self.virtual_input.pointers.get(&device).map(|p| p.thread_socket) else {
+            return;
+        };
+        let Some(thread) = self.thread_id_for_socket(socket).map(str::to_string) else {
+            return;
+        };
+        let id = match self.virtual_input.queues.iter().find(|(_, q)| q.thread == thread) {
+            Some((id, _)) => *id,
+            None => {
+                let id = self.virtual_input.next();
+                self.virtual_input.queues.insert(
+                    id,
+                    Queue {
+                        thread,
+                        events: VecDeque::new(),
+                        waiting: false,
+                        gliding: false,
+                        pointer_lost: false,
+                        timer: None,
+                    },
+                );
+                id
+            }
+        };
+        if let Some(queue) = self.virtual_input.queues.get_mut(&id) {
+            queue.pointer_lost = true;
+        }
     }
 
     fn virtual_pointer_moved_to(&mut self, device: VirtualDeviceId, at: PointerAt) {
@@ -836,6 +885,13 @@ impl State {
                 .values()
                 .any(|p| p.target.thread == thread)
         {
+            if matches!(event, VirtualEvent::Motion(_))
+                && let Some(queue) = self.virtual_input.queues.get_mut(&queue)
+            {
+                // The move did not happen: the pointer's place is lost, and
+                // presses and scrolls wait for a motion to a place.
+                queue.pointer_lost = true;
+            }
             self.refuse_give_keyboard(
                 &event,
                 "busy",
@@ -987,6 +1043,12 @@ impl State {
 
     /// The Agent's pointer is in no window, and its drawn pointer goes.
     fn virtual_pointer_in_no_window(&mut self, thread: &str, from: Option<SurfaceId>) {
+        // The window it was in hears it go, unless a button pressed there is
+        // still held: its release goes there yet.
+        let held_there = from.is_some_and(|window| st_holds_any_button(self, thread, window));
+        if !held_there {
+            self.leave_virtual_pointer(thread, from, None);
+        }
         if let Some(st) = self.agent_input.threads.get_mut(thread) {
             st.pointer_window = None;
             st.pointer_pos = None;
@@ -1138,6 +1200,14 @@ impl State {
             self.leave_client_pointer(client_id);
         }
     }
+}
+
+fn st_holds_any_button(state: &State, thread: &str, window: SurfaceId) -> bool {
+    state
+        .agent_input
+        .threads
+        .get(thread)
+        .is_some_and(|st| st.held_buttons.iter().any(|&(held, _)| held == window))
 }
 
 fn st_holds_button(state: &State, thread: &str, window: SurfaceId, button: u32) -> bool {

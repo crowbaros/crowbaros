@@ -198,13 +198,29 @@ impl State {
                     code: wl_display::error::NO_MEMORY,
                     message: format!("no keyboard: {over}"),
                 })?;
-                let Some((file, size)) = self.seat.keyboard.as_ref().and_then(|keyboard| keyboard.keymap().ok()) else {
+                let Some((person_file, person_size)) =
+                    self.seat.keyboard.as_ref().and_then(|keyboard| keyboard.keymap().ok())
+                else {
                     return Err(ProtocolError {
                         object,
                         code: wl_seat::error::MISSING_CAPABILITY,
                         message: "the seat has no keyboard".into(),
                     });
                 };
+                // One keymap: a thread's virtual keyboard's while that thread
+                // has this client's keys, the person's otherwise.
+                let agent_has_keys = matches!(
+                    self.agent_input.client_keyboard_focus.get(&client_id),
+                    Some((_, crate::agent_input::FocusHolder::Agent(_)))
+                );
+                let virtual_keymap = self
+                    .agent_input
+                    .client_keymap
+                    .get(&client_id)
+                    .filter(|_| agent_has_keys)
+                    .and_then(|keymap| keymap.file.try_clone().ok().map(|file| (file, keymap.size)));
+                let stale_keymap = !agent_has_keys && self.agent_input.client_keymap.contains_key(&client_id);
+                let (file, size) = virtual_keymap.unwrap_or((person_file, person_size));
                 let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
                 client.create(
                     id,
@@ -221,22 +237,6 @@ impl State {
                         size,
                     },
                 );
-                // A keyboard made while a thread's virtual keyboard's keymap
-                // is this client's reads keys in that keymap too.
-                if let Some(keymap) = self.agent_input.client_keymap.get(&client_id)
-                    && let Ok(file) = keymap.file.try_clone()
-                {
-                    let size = keymap.size;
-                    let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
-                    client.send(
-                        id.0,
-                        wl_keyboard::Event::Keymap {
-                            format: wl_keyboard::keymap_format::XKB_V1,
-                            fd: file,
-                            size,
-                        },
-                    );
-                }
                 let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
                 if version >= 4 {
                     client.send(
@@ -265,6 +265,11 @@ impl State {
                     self.agent_input
                         .client_keyboard_focus
                         .insert(client_id, (focus, crate::agent_input::FocusHolder::Human));
+                }
+                // A thread's keymap left on this client's other keyboards
+                // gives way to the person's.
+                if stale_keymap {
+                    self.ensure_client_keymap(client_id, None);
                 }
                 Ok(())
             }
