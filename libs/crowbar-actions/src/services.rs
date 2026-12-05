@@ -10,10 +10,10 @@
 //! as stale.
 //!
 //! `start`, `stop`, and `restart` go to Base's root helper, which runs `sv`
-//! only on the person's yes at Fulcrum's ask. A service Base keeps up
-//! ([`crowbar_ipc::root_helper::KEPT_UP_SERVICES`]) may be started, never
-//! stopped or restarted: that is refused with the reason before anything is
-//! sent, and the root helper refuses it again on its own.
+//! only on the person's yes at Fulcrum's ask. For a service Base keeps up
+//! ([`crowbar_ipc::root_helper::KEPT_UP_SERVICES`]), `stop` and `restart` are
+//! refused with the reason before anything is sent, and the root helper
+//! refuses them again on its own; `start` may bring one that is down back.
 
 use crate::error::ActionError;
 use crate::root_helper;
@@ -102,8 +102,8 @@ pub struct Service {
     pub paused: bool,
     /// Whether runit has been told to bring it up or down and it has not yet.
     pub want: Option<String>,
-    /// When Base keeps it up, what it is: it may be started, never stopped or
-    /// restarted.
+    /// When Base keeps it up, what it is: `services stop` and `services
+    /// restart` refuse it, and `services start` may bring it back.
     pub kept_up: Option<String>,
     /// For an unknown state, what runit said.
     pub detail: Option<String>,

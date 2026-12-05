@@ -803,7 +803,7 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
                 act: id.act().to_string(),
                 summary: summary.to_string(),
                 description: format!(
-                    "{what} via Base's root helper behind Fulcrum's ask, with no password and no terminal. Fails if the service does not reach its new state within seven seconds; runit goes on trying, so services show says where it got. {}",
+                    "{what} via Base's root helper behind Fulcrum's ask, with no password and no terminal. Fails if the service does not reach its new state within seven seconds, and sv is ended if it runs past 30 seconds; runit goes on trying either way, so services show says where it got. {}",
                     kept_up_note()
                 ),
                 mutates: true,

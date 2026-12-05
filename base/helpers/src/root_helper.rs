@@ -271,6 +271,19 @@ impl ResolvedAct {
         Some((program.to_string(), args))
     }
 
+    /// How long the act may run before it and all it began are ended: a
+    /// service act's `sv` may hang on the service's own `check` program.
+    fn deadline(&self) -> Option<Duration> {
+        matches!(self, Self::Service { .. }).then_some(SERVICE_ACT_DEADLINE)
+    }
+
+    /// Whether the act's program leads a process group of its own, so a
+    /// Stop or its deadline ends it and all it began: an explicit command,
+    /// and a service act with a `check` program under it.
+    fn leads_own_group(&self) -> bool {
+        matches!(self, Self::Command { .. } | Self::Service { .. })
+    }
+
     pub fn audit_label(&self) -> &'static str {
         match self {
             Self::SoftwareInstall { .. } => "act:software.install",
@@ -1058,8 +1071,7 @@ fn run_root_act(
     caller_gone: &dyn Fn() -> bool,
     on_output: &mut dyn FnMut(OutputStream, &str),
 ) -> Result<Value, (RootErrorCode, String)> {
-    let deadline = matches!(act, ResolvedAct::Service { .. }).then_some(SERVICE_ACT_DEADLINE);
-    run_root_act_within(act, caller_gone, on_output, deadline)
+    run_root_act_within(act, caller_gone, on_output, act.deadline())
 }
 
 /// [`run_root_act`], ending the act and all it began once it has run for
@@ -1083,24 +1095,19 @@ fn run_root_act_within(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if act.leads_own_group() {
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    }
     match act {
         // An explicit command runs where it was asked to, with a plain root
         // environment: nothing of the root helper's own, or of the caller's.
         ResolvedAct::Command { cwd, .. } => {
-            // A process group of its own, so a Stop ends it and all it began.
-            std::os::unix::process::CommandExt::process_group(&mut command, 0);
             command
                 .current_dir(cwd)
                 .env_clear()
                 .env("PATH", ROOT_COMMAND_ENV_PATH)
                 .env("HOME", "/root")
                 .env("LANG", "C.UTF-8");
-        }
-        // A process group of its own, so the deadline ends `sv` and a
-        // service's `check` program with it.
-        ResolvedAct::Service { .. } => {
-            std::os::unix::process::CommandExt::process_group(&mut command, 0);
-            command.env("LC_ALL", "C");
         }
         _ => {
             command.env("LC_ALL", "C");
@@ -1163,16 +1170,22 @@ fn run_root_act_within(
     let mut stopped = false;
     let mut timed_out = false;
     let mut readers_done = false;
-    let mut last_stdout_line = String::new();
+    // The end of what it said on stdout, whole lines across reads.
+    let mut stdout_tail = String::new();
     loop {
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok((stream, text)) => {
                 if stream == OutputStream::Stderr {
                     stderr_scan.push(&text);
-                } else if says_why_on_stdout
-                    && let Some(line) = text.lines().rev().map(str::trim).find(|line| !line.is_empty())
-                {
-                    last_stdout_line = line.chars().take(512).collect();
+                } else if says_why_on_stdout {
+                    stdout_tail.push_str(&text);
+                    if stdout_tail.len() > MAX_STDERR_TAIL_BYTES {
+                        let mut cut = stdout_tail.len() - MAX_STDERR_TAIL_BYTES;
+                        while !stdout_tail.is_char_boundary(cut) {
+                            cut += 1;
+                        }
+                        stdout_tail.drain(..cut);
+                    }
                 }
                 on_output(stream, &text);
             }
@@ -1239,11 +1252,16 @@ fn run_root_act_within(
         ));
     }
     let (stderr_failed, detail) = stderr_scan.finish();
-    let detail = if detail.is_empty() {
-        last_stdout_line.as_str()
-    } else {
-        detail
-    };
+    let last_stdout_line: String = stdout_tail
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
+        .chars()
+        .take(512)
+        .collect();
+    let detail = failure_detail(act, detail, &last_stdout_line);
     // XBPS can say it failed on stderr and still exit 0; another program's
     // stderr is its own business, and its exit status says how it went.
     let stderr_failed = stderr_failed && !matches!(act, ResolvedAct::Command { .. } | ResolvedAct::Service { .. });
@@ -1278,6 +1296,18 @@ fn run_root_act_within(
         }
     };
     Ok(result)
+}
+
+/// What a failed act's error says it said: `sv` says why on stdout, so for a
+/// service act its last stdout line comes before what the service's `check`
+/// program printed on stderr; for any other act stderr comes first, and its
+/// last stdout line only when stderr is empty.
+fn failure_detail<'a>(act: &ResolvedAct, stderr: &'a str, last_stdout_line: &'a str) -> &'a str {
+    match act {
+        ResolvedAct::Service { .. } if !last_stdout_line.is_empty() => last_stdout_line,
+        _ if stderr.is_empty() => last_stdout_line,
+        _ => stderr,
+    }
 }
 
 /// Sanitizes an untrusted identifier into a safe single-line log token.
@@ -3475,26 +3505,94 @@ mod tests {
     /// never held for good (#587).
     #[test]
     fn an_act_past_its_deadline_is_ended_with_all_it_began() {
+        // A service act has a deadline and leads its own group, so the
+        // deadline reaches `sv` and the `check` program under it.
+        let service = ResolvedAct::Service {
+            verb: ServiceVerb::Start,
+            name: "sshd".into(),
+        };
+        assert_eq!(service.deadline(), Some(SERVICE_ACT_DEADLINE));
+        assert!(service.leads_own_group());
+        for other in [ResolvedAct::SoftwareUpdate, ResolvedAct::PowerSleep] {
+            assert_eq!(other.deadline(), None, "{other:?}");
+        }
+
+        // What the deadline does: the program and what it began both end,
+        // well before the drain that follows a program's exit would.
+        let dir = std::env::temp_dir().join(format!("cb-rh-deadline-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pidfile = dir.join("child.pid");
         let hung = ResolvedAct::Command {
             program: "/bin/sh".into(),
-            args: vec!["-c".into(), "sleep 30 & sleep 30".into()],
+            args: vec!["-c".into(), format!("sleep 30 & echo $! > {}; wait", pidfile.display())],
             cwd: "/".into(),
         };
+        assert!(hung.leads_own_group());
         let started = Instant::now();
         let (code, message) =
             run_root_act_within(&hung, &|| false, &mut |_, _| {}, Some(Duration::from_millis(300))).unwrap_err();
         assert_eq!(code, RootErrorCode::IoError);
         assert!(message.contains("did not finish within"), "{message}");
-        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
-        assert_eq!(
-            ResolvedAct::Service {
-                verb: ServiceVerb::Start,
-                name: "sshd".into()
-            }
-            .command_spec()
-            .map(|(program, _)| program),
-            Some("/usr/bin/sv".to_string())
-        );
+        assert!(started.elapsed() < OUTPUT_DRAIN_AFTER_EXIT, "{:?}", started.elapsed());
+        let child: u32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
+        let gone = |pid: u32| {
+            std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |stat| {
+                stat.rsplit(')')
+                    .next()
+                    .is_some_and(|rest| rest.trim_start().starts_with('Z'))
+            })
+        };
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !gone(child) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(gone(child), "the background child {child} outlived the deadline");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_service_act_gives_svs_reason_before_its_check_programs_words() {
+        let service = ResolvedAct::Service {
+            verb: ServiceVerb::Stop,
+            name: "sshd".into(),
+        };
+        let sv_said = "timeout: run: /var/service/sshd: (pid 9) 40s, want down";
+        assert_eq!(failure_detail(&service, "not ready", sv_said), sv_said);
+        assert_eq!(failure_detail(&service, "not ready", ""), "not ready");
+        let command = ResolvedAct::Command {
+            program: "/bin/true".into(),
+            args: Vec::new(),
+            cwd: "/".into(),
+        };
+        assert_eq!(failure_detail(&command, "nope", sv_said), "nope");
+        assert_eq!(failure_detail(&command, "", sv_said), sv_said);
+    }
+
+    #[test]
+    fn a_failing_commands_last_stdout_line_stays_whole_across_reads() {
+        let act = ResolvedAct::Command {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "printf 'timeout: '; sleep 0.1; echo 'down: /var/service/x: 1s, want up'; echo 'not ready' >&2; exit 1"
+                    .into(),
+            ],
+            cwd: "/".into(),
+        };
+        let (_, message) = run_root_act(&act, &|| false, &mut |_, _| {}).unwrap_err();
+        // An explicit command's own stderr comes first.
+        assert!(message.contains("not ready"), "{message}");
+        // Split across reads, the stdout line is still whole.
+        let quiet = ResolvedAct::Command {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "printf 'timeout: '; sleep 0.1; echo 'down: /var/service/x: 1s, want up'; exit 1".into(),
+            ],
+            cwd: "/".into(),
+        };
+        let (_, message) = run_root_act(&quiet, &|| false, &mut |_, _| {}).unwrap_err();
+        assert!(message.contains("timeout: down: /var/service/x"), "{message}");
     }
 
     #[test]

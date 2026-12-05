@@ -71,19 +71,15 @@ pub fn waiting(act: ServiceAct, name: &str) -> String {
 /// Starts, stops, or restarts `name` behind the ask, and says how it went in
 /// one line for Monitor's footer.
 pub fn run(act: ServiceAct, name: &str) -> String {
-    let mut last = String::new();
     let socket = crowbar_actions::root_helper::default_socket_path();
-    let result = crowbar_actions::services::run_act_at(&socket, act, name, |_, text| {
-        if let Some(line) = text.lines().rev().find(|line| !line.trim().is_empty()) {
-            last = line.trim().to_string();
-        }
-    });
-    outcome(act, name, result.map(|_| ()), &last)
+    let result = crowbar_actions::services::run_act_at(&socket, act, name, |_, _| {});
+    outcome(act, name, result.map(|_| ()))
 }
 
-/// How an act ended, in one line: what was done, a no at the ask, a refusal
-/// with its reason, or what `sv` said when the service did not get there.
-pub fn outcome(act: ServiceAct, name: &str, result: Result<(), ActionError>, sv_said: &str) -> String {
+/// How an act ended, in one line: what was done, a no at the ask, or the
+/// root helper's reason, which carries what `sv` said when the service did
+/// not get there, or that `sv` was ended past its deadline.
+pub fn outcome(act: ServiceAct, name: &str, result: Result<(), ActionError>) -> String {
     let done = match act {
         ServiceAct::Start => "Started",
         ServiceAct::Stop => "Stopped",
@@ -93,9 +89,6 @@ pub fn outcome(act: ServiceAct, name: &str, result: Result<(), ActionError>, sv_
         Ok(()) => format!("{done} {name}. The list catches up within five seconds."),
         Err(e) if e.kind == ErrorKind::PermissionDenied && e.message.starts_with("Refused at Fulcrum's ask") => {
             format!("Cancelled. {name} was left as it was.")
-        }
-        Err(e) if e.kind == ErrorKind::IoError && !sv_said.is_empty() => {
-            format!("Could not {} {name}: {}", act.name(), printable(sv_said))
         }
         Err(e) => format!("Could not {} {name}: {}", act.name(), printable(&e.message)),
     }
@@ -202,7 +195,7 @@ mod tests {
     #[test]
     fn each_outcome_reads_as_one_plain_line() {
         assert_eq!(
-            outcome(ServiceAct::Restart, "sshd", Ok(()), ""),
+            outcome(ServiceAct::Restart, "sshd", Ok(())),
             "Restarted sshd. The list catches up within five seconds."
         );
         assert_eq!(
@@ -210,7 +203,6 @@ mod tests {
                 ServiceAct::Stop,
                 "sshd",
                 Err(ActionError::permission_denied("Refused at Fulcrum's ask.")),
-                ""
             ),
             "Cancelled. sshd was left as it was."
         );
@@ -218,17 +210,29 @@ mod tests {
             outcome(
                 ServiceAct::Start,
                 "sshd",
-                Err(ActionError::io("/usr/bin/sv exited with exit status: 1")),
-                "timeout: down: /var/service/sshd: 1s, normally up, want up"
+                Err(ActionError::io(
+                    "/usr/bin/sv (exit status: 1): timeout: down: /var/service/sshd: 1s, normally up, want up"
+                )),
             ),
-            "Could not start sshd: timeout: down: /var/service/sshd: 1s, normally up, want up"
+            "Could not start sshd: /usr/bin/sv (exit status: 1): timeout: down: /var/service/sshd: 1s, normally up, want up"
+        );
+        // A hung `check` program's words never stand in for the helper's
+        // reason that it ended `sv`.
+        assert!(
+            outcome(
+                ServiceAct::Start,
+                "sshd",
+                Err(ActionError::io(
+                    "/usr/bin/sv did not finish within 30 seconds, and it and all it began were ended."
+                )),
+            )
+            .contains("did not finish within 30 seconds")
         );
         assert_eq!(
             outcome(
                 ServiceAct::Stop,
                 "crowbar-lever",
                 Err(ActionError::permission_denied("Base keeps 'crowbar-lever' up.")),
-                ""
             ),
             "Could not stop crowbar-lever: Base keeps 'crowbar-lever' up."
         );
@@ -237,7 +241,6 @@ mod tests {
                 ServiceAct::Start,
                 "sshd",
                 Err(ActionError::unavailable("Could not confirm act\nwith Fulcrum")),
-                ""
             ),
             "Could not start sshd: Could not confirm act with Fulcrum"
         );
