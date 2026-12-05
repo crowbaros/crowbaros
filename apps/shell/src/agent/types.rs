@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use crate::compositor;
 pub use crowbar_ipc::protocol::{
     CommandInfo, DesktopContext, DirEntry, DirListing, EffortInfo, ModeInfo, ModelInfo, Offer, RequestAnswer,
-    SendShare, ShareAudit, SubagentMessage, ThreadSummary, answer_label, mode_name,
+    SendShare, ShareAudit, SubagentMessage, ThreadSummary, WaitWire, answer_label, mode_name,
 };
 #[cfg(test)]
 pub use crowbar_ipc::protocol::{DesktopDisplay, DesktopWindow};
@@ -788,6 +788,10 @@ pub struct Turn {
     /// as OpenCode does when a subagent reports back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub from_harness: bool,
+    /// A wait the thread set started this turn, with a message Lever wrote
+    /// (ADR 0052): it is not the person's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_wait: bool,
     /// Messages the person sent while the turn worked, which the harness
     /// took into it, in the order it took them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -975,6 +979,7 @@ pub enum LeverMessage {
         text: String,
         context: Option<DesktopContext>,
         from_harness: bool,
+        from_wait: bool,
     },
     TurnContext {
         thread: String,
@@ -1093,6 +1098,13 @@ pub enum LeverMessage {
         working: Vec<String>,
         waiting: Vec<String>,
     },
+    /// Every wait that outlasts its turn, as `waits` lists them.
+    Waits(Vec<WaitWire>),
+    /// A wait was set, came, was held or lifted, or ended.
+    Wait {
+        ended: bool,
+        wait: WaitWire,
+    },
 }
 
 /// Events sent from the surface-socket client to the shell's UI loop.
@@ -1145,6 +1157,7 @@ pub enum AgentEvent {
         text: String,
         context: Option<DesktopContext>,
         from_harness: bool,
+        from_wait: bool,
     },
     TurnContext {
         thread: String,
@@ -1261,6 +1274,13 @@ pub enum AgentEvent {
         working: Vec<String>,
         waiting: Vec<String>,
     },
+    /// Every wait that outlasts its turn (ADR 0052, ADR 0058).
+    Waits(Vec<WaitWire>),
+    /// One wait changed, or ended.
+    WaitChanged {
+        ended: bool,
+        wait: WaitWire,
+    },
     Error {
         code: String,
         message: String,
@@ -1298,12 +1318,14 @@ impl LeverMessage {
                 text,
                 context,
                 from_harness,
+                from_wait,
             } => Some(AgentEvent::Message {
                 thread,
                 turn,
                 text,
                 context,
                 from_harness,
+                from_wait,
             }),
             LeverMessage::TurnContext { thread, turn, context } => {
                 Some(AgentEvent::TurnContext { thread, turn, context })
@@ -1379,6 +1401,8 @@ impl LeverMessage {
             LeverMessage::ModeSet { thread, mode } => Some(AgentEvent::ModeSet { thread, mode }),
             LeverMessage::DefaultMode { mode } => Some(AgentEvent::DefaultMode(mode)),
             LeverMessage::Activity { working, waiting } => Some(AgentEvent::Activity { working, waiting }),
+            LeverMessage::Waits(waits) => Some(AgentEvent::Waits(waits)),
+            LeverMessage::Wait { ended, wait } => Some(AgentEvent::WaitChanged { ended, wait }),
             LeverMessage::Done { thread, turn } => Some(AgentEvent::Done { thread, turn }),
             LeverMessage::Stopped { thread, turn } => Some(AgentEvent::Stopped { thread, turn }),
             LeverMessage::Failed { thread, turn, message } => Some(AgentEvent::Failed { thread, turn, message }),
@@ -1463,6 +1487,10 @@ pub enum AgentCommand {
         refresh: bool,
     },
     RefreshStatus,
+    /// End a wait that outlasts its turn.
+    EndWait {
+        wait: String,
+    },
 }
 
 /// Where a control the drawer drew is on its display, in the display's

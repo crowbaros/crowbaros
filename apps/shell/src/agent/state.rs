@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use super::types::{
     AgentEvent, CommandInfo, EffortInfo, Mark, ModeInfo, ModelInfo, RequestState, RequestView, ResumedThread,
-    StatusInfo, Subagent, SubagentMessage, SubagentState, ThreadSummary, Turn, TurnState, calm_turn_error,
+    StatusInfo, Subagent, SubagentMessage, SubagentState, ThreadSummary, Turn, TurnState, WaitWire, calm_turn_error,
     request_view, share_request_view, unix_now,
 };
 use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance};
@@ -95,6 +95,10 @@ pub struct AgentState {
     /// The threads working and waiting, from Lever's `activity`.
     pub working_threads: Vec<String>,
     pub waiting_threads: Vec<String>,
+    /// Every wait that outlasts its turn, on every thread, in the order they
+    /// were set (ADR 0052, ADR 0058).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waits: Vec<WaitWire>,
     /// Active Fulcrum Allowances across all threads (`shares_changed` / `list_shares`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub active_allowances: Vec<ShareAllowance>,
@@ -181,6 +185,30 @@ impl AgentState {
         } else {
             Mark::Idle
         }
+    }
+
+    /// A thread's waits that outlast their turn, in the order they were set.
+    pub fn waits_of(&self, thread: &str) -> Vec<&WaitWire> {
+        self.waits.iter().filter(|w| w.thread == thread).collect()
+    }
+
+    /// What a thread's row in the list says of its waits: how many, and how
+    /// many of them are held.
+    pub fn waits_note(&self, thread: &str) -> Option<String> {
+        let waits = self.waits_of(thread);
+        if waits.is_empty() {
+            return None;
+        }
+        let held = waits.iter().filter(|w| w.held.is_some()).count();
+        let count = match waits.len() {
+            1 => "1 wait".to_string(),
+            n => format!("{n} waits"),
+        };
+        Some(match held {
+            0 => count,
+            n if n == waits.len() => format!("{count} held"),
+            n => format!("{count}, {n} held"),
+        })
     }
 
     pub fn working(&self) -> bool {
@@ -900,6 +928,8 @@ impl AgentState {
                 self.watching = false;
                 self.working_threads.clear();
                 self.waiting_threads.clear();
+                // Lever lists them again when the surface connects again.
+                self.waits.clear();
                 self.modes_loading = false;
                 self.modes_error = None;
                 self.offer_known = false;
@@ -953,17 +983,19 @@ impl AgentState {
                 text,
                 context,
                 from_harness,
+                from_wait,
             } => {
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     return false;
                 }
-                if !from_harness {
+                if !from_harness && !from_wait {
                     self.sending = false;
                 }
                 self.active_turn = Some(turn);
                 if let Some(existing) = self.turns.iter_mut().find(|t| t.turn == turn) {
                     existing.message = text;
                     existing.context = context;
+                    existing.from_wait = from_wait;
                     if from_harness {
                         existing.from_harness = true;
                         existing.state = TurnState::Working;
@@ -986,6 +1018,7 @@ impl AgentState {
                         started: Some(unix_now()),
                         ended: None,
                         from_harness,
+                        from_wait,
                         steered: Vec::new(),
                         queued: Vec::new(),
                     });
@@ -1373,6 +1406,30 @@ impl AgentState {
                 }
                 self.effort = effort;
                 true
+            }
+            AgentEvent::Waits(waits) => {
+                let changed = self.waits != waits;
+                self.waits = waits;
+                changed
+            }
+            AgentEvent::WaitChanged { ended, wait } => {
+                let at = self.waits.iter().position(|w| w.wait == wait.wait);
+                match (ended, at) {
+                    (true, Some(at)) => {
+                        self.waits.remove(at);
+                        true
+                    }
+                    (true, None) => false,
+                    (false, Some(at)) => {
+                        let changed = self.waits[at] != wait;
+                        self.waits[at] = wait;
+                        changed
+                    }
+                    (false, None) => {
+                        self.waits.push(wait);
+                        true
+                    }
+                }
             }
             AgentEvent::Activity { working, waiting } => {
                 let was_busy = self.watching && (!self.working_threads.is_empty() || !self.waiting_threads.is_empty());

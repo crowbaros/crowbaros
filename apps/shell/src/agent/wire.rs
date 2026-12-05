@@ -156,10 +156,8 @@ pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
             WireReply::Dirs(listing) => Some(LeverMessage::Dirs(listing)),
             WireReply::Ok => Some(LeverMessage::Ok),
             WireReply::Error { code, message, request } => Some(LeverMessage::Error { code, message, request }),
-            // The Agent's surface does not list waits yet.
-            WireReply::McpTools { .. } | WireReply::McpResult { .. } | WireReply::Waits { .. } | WireReply::Unknown => {
-                None
-            }
+            WireReply::Waits { waits } => Some(LeverMessage::Waits(waits)),
+            WireReply::McpTools { .. } | WireReply::McpResult { .. } | WireReply::Unknown => None,
         },
         ServerMessage::Event(event) => match event {
             WireEvent::Activity { working, waiting } => Some(LeverMessage::Activity { working, waiting }),
@@ -210,6 +208,7 @@ pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
                 text,
                 context,
                 from_harness: origin.as_deref() == Some("harness"),
+                from_wait: origin.as_deref() == Some("wait"),
             }),
             WireEvent::TurnContext { thread, turn, context } => {
                 Some(LeverMessage::TurnContext { thread, turn, context })
@@ -279,7 +278,11 @@ pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
             WireEvent::Stopped { thread, turn } => Some(LeverMessage::Stopped { thread, turn }),
             WireEvent::Failed { thread, turn, message } => Some(LeverMessage::Failed { thread, turn, message }),
             WireEvent::Interrupted { thread, turn } => Some(LeverMessage::Interrupted { thread, turn }),
-            WireEvent::Wait { .. } | WireEvent::Unknown => None,
+            WireEvent::Wait { state, wait, .. } => Some(LeverMessage::Wait {
+                ended: state == "ended",
+                wait,
+            }),
+            WireEvent::Unknown => None,
         },
     }
 }
@@ -428,6 +431,7 @@ fn turn_from_wire(t: TurnWire) -> Turn {
         started: t.started,
         ended: t.ended,
         from_harness: t.origin.as_deref() == Some("harness"),
+        from_wait: t.origin.as_deref() == Some("wait"),
         steered: t.steered.into_iter().map(|s| steer_from_wire(s, answer_len)).collect(),
         queued: t.queued.into_iter().map(queued_from_wire).collect(),
     }

@@ -183,6 +183,8 @@ pub enum ThreadAction {
     Subagent(String),
     /// Take back a message that waits behind a turn.
     Unqueue(String),
+    /// End a wait that outlasts its turn.
+    EndWait(String),
     /// Toggle the composer's Clipboard Share popover.
     ToggleShareMenu,
     /// Pick one-shot or thread Allowance clipboard sharing from the composer.
@@ -2254,6 +2256,7 @@ impl AgentController {
                 | ThreadAction::ChooseFreeModels(_)
                 | ThreadAction::RefreshModels
                 | ThreadAction::Unqueue(_)
+                | ThreadAction::EndWait(_)
                 | ThreadAction::CancelMakeProject
                 | ThreadAction::ToggleShareMenu
                 | ThreadAction::PickClipboardShare(_)
@@ -2463,6 +2466,11 @@ impl AgentController {
                         thread,
                         queued: id,
                     }));
+                }
+            }
+            ThreadAction::EndWait(wait) => {
+                if self.state.configured {
+                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::EndWait { wait }));
                 }
             }
             ThreadAction::Act(id) => {
