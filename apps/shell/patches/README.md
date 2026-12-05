@@ -121,17 +121,18 @@ read its stream on a worker (`App::open_clipboard_mime`).
 `App::clipboard_revision` changes whenever the selection's owner or offer
 does. Files uses these to exchange file URIs and cut markers with other
 windows. `Window::start_external_drag` starts a native drag from the press
-held now, with upstream's Wayland drag source, which builds the URI list and
-offers Copy and Move. Ordinary text and image reads use GPUI's own clipboard
-reader.
+held now, with upstream's Wayland drag source, which builds the URI list.
+Ordinary text and image reads use GPUI's own clipboard reader.
 
-Two fixes to upstream's transfers come with it. Upstream keeps one drag, so
-an earlier drag whose target finished late ended the drag in progress, and
-could send it its own list. Now only the drag in progress sends its list or
-ends, and an earlier drag's source is only destroyed. And the event loop wrote
-each transfer to the receiver's pipe as the receiver handed it over, blocking
-or not, so a slow receiver of a long list could hold every window; the pipe is
-now made non-blocking first.
+Three changes to upstream's transfers come with it. A drag offers Copy alone,
+as Files' did: upstream also offers Move, which would leave the source to
+remove the files once the target has them, and nothing does. Upstream keeps
+one drag, so a new drag replaced the list of one whose target had not read it
+yet, and an earlier drag ending ended the new one. Now each drag keeps its own
+list until its source finishes. And the event loop wrote each transfer to the
+receiver's pipe as the receiver handed it over, blocking or not, so a slow
+receiver of a long list could hold every window; the pipe is now made
+non-blocking first.
 
 ### server-decorations: a window keeps the decorations it asked for
 

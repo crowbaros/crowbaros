@@ -307,6 +307,7 @@ class RustToolchain(PinFixture):
             (prefix / 'bin').mkdir(parents=True)
             (prefix / 'bin/cargo').write_text('cargo')
             (prefix / 'bin/rustc').write_text('rustc')
+            (prefix / 'lib/rustlib/x86_64-unknown-linux-gnu/lib').mkdir(parents=True)
             self.installs.append(command)
 
         p = patch.object(rootfs, 'run', run)
@@ -336,14 +337,14 @@ class RustToolchain(PinFixture):
     def test_a_toolchain_left_without_its_rustc_is_installed_again(self):
         self.serve(b'#!/bin/bash\n')
         half = self.cache / f"rust-{rootfs.CFG['rust_sha256']}-toolchain"
-        (half / 'lib').mkdir(parents=True)
         # A cargo without its rustc is not a toolchain either.
-        (half / 'bin').mkdir()
+        (half / 'bin').mkdir(parents=True)
         (half / 'bin/cargo').write_text('cargo')
+        (half / 'left-over').write_text('from the half-made install')
         toolchain = image.rust_toolchain()
         self.assertEqual(toolchain, half)
-        self.assertTrue((toolchain / 'bin/cargo').exists())
-        self.assertFalse((toolchain / 'lib').exists())
+        self.assertTrue((toolchain / 'bin/rustc').exists())
+        self.assertFalse((toolchain / 'left-over').exists())
 
     def test_a_toolchain_left_without_its_cargo_is_installed_again(self):
         self.serve(b'#!/bin/bash\n')
@@ -352,6 +353,16 @@ class RustToolchain(PinFixture):
         (half / 'bin/rustc').write_text('rustc')
         toolchain = image.rust_toolchain()
         self.assertTrue((toolchain / 'bin/cargo').exists())
+        self.assertEqual(len(self.installs), 1)
+
+    def test_a_toolchain_left_without_its_standard_library_is_installed_again(self):
+        self.serve(b'#!/bin/bash\n')
+        half = self.cache / f"rust-{rootfs.CFG['rust_sha256']}-toolchain"
+        (half / 'bin').mkdir(parents=True)
+        (half / 'bin/cargo').write_text('cargo')
+        (half / 'bin/rustc').write_text('rustc')
+        toolchain = image.rust_toolchain()
+        self.assertTrue((toolchain / 'lib/rustlib/x86_64-unknown-linux-gnu/lib').is_dir())
         self.assertEqual(len(self.installs), 1)
 
     def test_an_archive_that_is_not_the_pinned_one_is_refused(self):

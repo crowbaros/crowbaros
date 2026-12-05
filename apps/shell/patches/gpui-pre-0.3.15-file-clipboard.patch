@@ -127,10 +127,44 @@ index ed77695..c7eec96 100644
  }
  
 diff --git a/gpui_linux/src/linux/wayland/client.rs b/gpui_linux/src/linux/wayland/client.rs
-index 184df58..6d9adf0 100644
+index 184df58..19bcaa7 100644
 --- a/gpui_linux/src/linux/wayland/client.rs
 +++ b/gpui_linux/src/linux/wayland/client.rs
-@@ -1510,6 +1510,17 @@ impl WaylandConnection {
+@@ -389,6 +389,9 @@ pub(crate) struct WaylandClientState {
+     compose_state: Option<xkb::compose::State>,
+     drag: DragState,
+     external_drag: Option<ExternalDrag>,
++    // CrowbarOS: earlier drags whose targets have not finished, each with its
++    // own list, which a target may still read after its drop.
++    earlier_drags: Vec<(wl_data_source::WlDataSource, Vec<u8>)>,
+     click: ClickState,
+     repeat: KeyRepeat,
+     pub modifiers: Modifiers,
+@@ -697,9 +700,14 @@ impl WaylandClientStatePtr {
+         let source =
+             data_device_manager.create_data_source(&state.globals.qh, DataSourceKind::Drag);
+         source.offer(FILE_LIST_MIME_TYPE.to_string());
+-        source.set_actions(DndAction::Copy | DndAction::Move);
++        // CrowbarOS: a drag offers Copy alone. A Move would leave the source
++        // to remove the files once the target has them, which nothing does.
++        source.set_actions(DndAction::Copy);
+         data_device.start_drag(Some(&source), surface, None, serial.as_raw());
+ 
++        if let Some(earlier) = state.external_drag.take() {
++            state.earlier_drags.push((earlier.source, earlier.bytes));
++        }
+         state.external_drag = Some(ExternalDrag {
+             source,
+             bytes: uri_list.into_bytes(),
+@@ -1094,6 +1102,7 @@ impl WaylandConnection {
+                 uri_read_generation: 0,
+             },
+             external_drag: None,
++            earlier_drags: Vec::new(),
+             click: ClickState {
+                 last_click: Instant::now(),
+                 last_mouse_button: None,
+@@ -1510,6 +1519,17 @@ impl WaylandConnection {
          self.0.borrow_mut().clipboard.read()
      }
  
@@ -148,22 +182,33 @@ index 184df58..6d9adf0 100644
      pub(crate) fn active_window(&self) -> Option<AnyWindowHandle> {
          self.0
              .borrow_mut()
-@@ -3042,7 +3053,13 @@ impl Dispatch<wl_data_source::WlDataSource, DataSourceKind> for WaylandClientSta
+@@ -3042,16 +3062,40 @@ impl Dispatch<wl_data_source::WlDataSource, DataSourceKind> for WaylandClientSta
                  data_source.destroy();
              }
              (DataSourceKind::Drag, wl_data_source::Event::Send { fd, .. }) => {
 -                let Some(external_drag) = state.external_drag.as_ref() else {
-+                // CrowbarOS: only the drag in progress sends its list. A source
-+                // left from an earlier drag has none to send.
-+                let Some(external_drag) = state
+-                    return;
++                // CrowbarOS: each drag sends its own list, the drag in progress
++                // or an earlier one whose target reads it after its drop.
++                let bytes = match state
 +                    .external_drag
 +                    .as_ref()
 +                    .filter(|drag| drag.source == *data_source)
-+                else {
-                     return;
++                {
++                    Some(drag) => drag.bytes.clone(),
++                    None => match state
++                        .earlier_drags
++                        .iter()
++                        .find(|(source, _)| source == data_source)
++                    {
++                        Some((_, bytes)) => bytes.clone(),
++                        None => return,
++                    },
                  };
-                 let bytes = external_drag.bytes.clone();
-@@ -3052,6 +3069,16 @@ impl Dispatch<wl_data_source::WlDataSource, DataSourceKind> for WaylandClientSta
+-                let bytes = external_drag.bytes.clone();
+                 state.clipboard.send_bytes(fd, bytes);
+             }
+             (
                  DataSourceKind::Drag,
                  wl_data_source::Event::DndFinished | wl_data_source::Event::Cancelled,
              ) => {
@@ -174,6 +219,7 @@ index 184df58..6d9adf0 100644
 +                    .as_ref()
 +                    .is_none_or(|drag| drag.source != *data_source)
 +                {
++                    state.earlier_drags.retain(|(source, _)| source != data_source);
 +                    data_source.destroy();
 +                    return;
 +                }

@@ -135,18 +135,24 @@ fn files_clipboard_and_drag_reach_the_app() {
     assert!(open.contains("offer.inner.receive(mime.to_owned(), writer.as_fd());"));
 }
 
-/// A drag's late events belong to its own source: an earlier drag that
-/// finishes after Files starts another neither sends the new drag's list nor
-/// ends it.
+/// Each drag keeps its own list until its source finishes. A target may read
+/// a drop's list after the drop, so an earlier drag whose target reads late
+/// still sends its own list, and its end leaves the drag in progress alone. A
+/// drag offers Copy alone: nothing removes the files after a Move.
 #[test]
-fn an_earlier_drags_source_leaves_the_drag_in_progress_alone() {
+fn each_drag_sends_its_own_list_and_offers_copy() {
     let client = source("gpui_linux/src/linux/wayland/client.rs");
+    let start = between(&client, "    pub fn start_external_drag(", "\n    }\n");
+    assert!(start.contains("source.set_actions(DndAction::Copy);"));
+    assert!(!start.contains("DndAction::Move"));
+    assert!(start.contains("state.earlier_drags.push((earlier.source, earlier.bytes));"));
     let send = between(
         &client,
         "            (DataSourceKind::Drag, wl_data_source::Event::Send { fd, .. }) => {",
-        "            }\n",
+        "state.clipboard.send_bytes(fd, bytes);",
     );
     assert!(send.contains(".filter(|drag| drag.source == *data_source)"));
+    assert!(send.contains(".find(|(source, _)| source == data_source)"));
     let end = between(
         &client,
         "wl_data_source::Event::DndFinished | wl_data_source::Event::Cancelled,",
@@ -156,6 +162,7 @@ fn an_earlier_drags_source_leaves_the_drag_in_progress_alone() {
         .split_once("state.external_drag.take()")
         .expect("the drag in progress is taken when it ends");
     assert!(check.contains(".is_none_or(|drag| drag.source != *data_source)"));
+    assert!(check.contains("state.earlier_drags.retain(|(source, _)| source != data_source);"));
     assert!(check.contains("data_source.destroy();"));
     assert!(take.contains("external_drag.source.destroy();"));
 }

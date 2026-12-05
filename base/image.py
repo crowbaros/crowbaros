@@ -127,7 +127,9 @@ def rust_toolchain():
     builds that share the cache never remove what another is reading."""
     name = rootfs.CFG["rust_url"].rsplit("/", 1)[1].removesuffix(".tar.xz")
     toolchain = rootfs.CACHE / f"rust-{rootfs.CFG['rust_sha256']}-toolchain"
-    whole = lambda: all((toolchain / "bin" / tool).exists() for tool in ("cargo", "rustc"))
+    # Whole: cargo, rustc, and the standard library they build against.
+    parts = ("bin/cargo", "bin/rustc", "lib/rustlib/x86_64-unknown-linux-gnu/lib")
+    whole = lambda: all((toolchain / part).exists() for part in parts)
     if whole():
         return toolchain
     archive = rootfs.pinned_file(rootfs.CFG["rust_url"], rootfs.CFG["rust_sha256"])
@@ -142,8 +144,8 @@ def rust_toolchain():
             rootfs.run("bash", Path(unpacked) / name / "install.sh", f"--prefix={installing}",
                        "--components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu",
                        "--disable-ldconfig")
-            # A toolchain left without its cargo or rustc, as a cache restored
-            # in part leaves it, is made again.
+            # A toolchain left without any of them, as a cache restored in
+            # part leaves it, is made again.
             if toolchain.exists() and not whole():
                 shutil.rmtree(toolchain)
             try:
