@@ -248,7 +248,9 @@ Arranging needs no share. A thread's action that would change where the
 person's keys go while the person is typing is refused `typing`. What counts
 as typing is defined in [Fulcrum's README](../../compositor/README.md): a key
 of the person's own is down, or went down or came up less than five seconds
-ago. An action that leaves the keyboard where it is goes ahead, and the
+ago. A thread's `windows close` is refused then too, since the app may answer
+with a window of its own that takes the keyboard. An action that leaves the
+keyboard where it is goes ahead, and the
 person's own call, on the person's actions socket, is never refused for
 typing. No action reaches the bar, the Agent's
 surface, an ask, or the lock screen: they are never listed, and an action that
