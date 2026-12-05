@@ -826,6 +826,9 @@ impl Service {
                 ("storage-error", err)
             })?;
 
+        // A wait on a file hears the new project folder, not the old one.
+        self.forget_thread_file_scopes(thread_id);
+
         // Any active turn on the old session must no longer clear `needs_handoff`
         // when it emits output or finishes: the flag in SQLite now belongs to
         // this newer move, not the old session's handoff.

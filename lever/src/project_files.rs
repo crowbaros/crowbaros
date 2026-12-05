@@ -12,6 +12,11 @@
 //!   it is a path under the scope's folder.
 //! - A folder moved away is no longer watched under its old path; one moved
 //!   in is watched under its new one.
+//! - Before an event is passed on, the folder it came from must still be
+//!   what its path names: the same folder (device and inode), reached
+//!   through no link. A folder whose parent was moved out of the project,
+//!   or replaced with a link, fails that, and is no longer watched. So does
+//!   every folder, looked at again, when the kernel's queue overflowed.
 //!
 //! Bounds: a scope watches at most [`MAX_DIRS_PER_SCOPE`] folders and Lever
 //! at most [`MAX_DIRS`]. A whole project does not go into `.git`; a scope set
@@ -76,6 +81,37 @@ struct Scope {
     dir: PathBuf,
     recursive: bool,
     wds: HashSet<i32>,
+    /// The watch on `dir` itself. Without it the scope hears nothing.
+    root_wd: Option<i32>,
+}
+
+/// A folder Lever watches, as it was when Lever began to.
+struct Watched {
+    path: PathBuf,
+    dev: u64,
+    ino: u64,
+}
+
+impl Watched {
+    /// Whether `path` still names this folder, through no link.
+    fn still_there(&self) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        self.path.canonicalize().is_ok_and(|real| real == self.path)
+            && std::fs::symlink_metadata(&self.path)
+                .is_ok_and(|m| m.is_dir() && m.dev() == self.dev && m.ino() == self.ino)
+    }
+}
+
+/// What one look at the project files found.
+#[derive(Debug, Default)]
+pub struct Drained {
+    /// Each change, with the scopes it is for.
+    pub events: Vec<(FileEvent, Vec<String>)>,
+    /// Scopes whose own folder is gone, moved, or no longer what its path
+    /// names. They are no longer watched.
+    pub lost: Vec<String>,
+    /// More changes wait to be read.
+    pub more: bool,
 }
 
 impl Scope {
@@ -98,7 +134,7 @@ impl Scope {
 
 pub struct ProjectFiles {
     inotify: Inotify,
-    dirs: HashMap<i32, PathBuf>,
+    dirs: HashMap<i32, Watched>,
     refs: HashMap<i32, usize>,
     scopes: HashMap<String, Scope>,
 }
@@ -134,6 +170,10 @@ impl ProjectFiles {
         if !meta.is_dir() {
             return Err(format!("{} is not a folder.", dir.display()));
         }
+        // No link on the way to it, either.
+        if dir.canonicalize().ok().as_deref() != Some(dir) {
+            return Err(format!("{} goes through a link. Lever watches no link.", dir.display()));
+        }
         let found = if recursive {
             walk(dir, MAX_DIRS_PER_SCOPE).ok_or_else(|| {
                 format!(
@@ -144,7 +184,10 @@ impl ProjectFiles {
         } else {
             vec![dir.to_path_buf()]
         };
-        let new = found.iter().filter(|d| !self.dirs.values().any(|w| w == *d)).count();
+        let new = found
+            .iter()
+            .filter(|d| !self.dirs.values().any(|w| w.path == **d))
+            .count();
         if self.dirs.len() + new > MAX_DIRS {
             return Err(format!(
                 "Lever watches {MAX_DIRS} folders for waits already, the most it watches. End a wait on a file first."
@@ -156,11 +199,19 @@ impl ProjectFiles {
                 dir: dir.to_path_buf(),
                 recursive,
                 wds: HashSet::new(),
+                root_wd: None,
             },
         );
         for (i, path) in found.iter().enumerate() {
             match self.watch_dir(path) {
-                Ok(wd) => self.hold(owner, wd),
+                Ok(wd) => {
+                    self.hold(owner, wd);
+                    if i == 0
+                        && let Some(scope) = self.scopes.get_mut(owner)
+                    {
+                        scope.root_wd = Some(wd);
+                    }
+                }
                 // A folder that went while Lever walked is not watched.
                 Err(_) if i > 0 => {}
                 Err(err) => {
@@ -181,8 +232,16 @@ impl ProjectFiles {
     }
 
     fn watch_dir(&mut self, path: &Path) -> io::Result<i32> {
+        use std::os::unix::fs::MetadataExt;
         let wd = self.inotify.add_watch(path, MASK)?;
-        self.dirs.entry(wd).or_insert_with(|| path.to_path_buf());
+        // What it is once watched: a folder swapped in between is caught
+        // by the first look at what it says.
+        let meta = std::fs::symlink_metadata(path)?;
+        self.dirs.entry(wd).or_insert_with(|| Watched {
+            path: path.to_path_buf(),
+            dev: meta.dev(),
+            ino: meta.ino(),
+        });
         Ok(wd)
     }
 
@@ -226,7 +285,7 @@ impl ProjectFiles {
         let gone: Vec<i32> = self
             .dirs
             .iter()
-            .filter(|(_, dir)| dir.starts_with(path))
+            .filter(|(_, dir)| dir.path.starts_with(path))
             .map(|(wd, _)| *wd)
             .collect();
         for wd in gone {
@@ -263,18 +322,56 @@ impl ProjectFiles {
         }
     }
 
-    /// What changed since the last look, each with the scopes it is for.
-    pub fn drain(&mut self) -> Vec<(FileEvent, Vec<String>)> {
+    /// Stops watching each folder that is no longer what its path names.
+    fn forget_what_moved(&mut self) {
+        let moved: Vec<PathBuf> = self
+            .dirs
+            .values()
+            .filter(|w| !w.still_there())
+            .map(|w| w.path.clone())
+            .collect();
+        for path in moved {
+            self.forget_tree(&path);
+        }
+    }
+
+    /// The scopes whose own folder is no longer watched, taken out.
+    fn take_lost(&mut self) -> Vec<String> {
+        let lost: Vec<String> = self
+            .scopes
+            .iter()
+            .filter(|(_, s)| s.root_wd.is_none_or(|wd| !self.dirs.contains_key(&wd)))
+            .map(|(o, _)| o.clone())
+            .collect();
+        for owner in &lost {
+            self.remove_scope(owner);
+        }
+        lost
+    }
+
+    /// What changed since the last look.
+    pub fn drain(&mut self) -> Drained {
         let batch = self.inotify.read(READ_BOUND);
+        if batch.overflowed {
+            // The moves that would have told are lost: look at every folder.
+            self.forget_what_moved();
+        }
         let mut out = Vec::new();
+        // Whether each folder an event came from is still what its path names.
+        let mut checked: HashMap<i32, bool> = HashMap::new();
         for ev in batch.events {
             if ev.mask & libc::IN_IGNORED != 0 {
                 self.forget(ev.wd);
                 continue;
             }
-            let Some(dir) = self.dirs.get(&ev.wd).cloned() else {
+            let Some(watched) = self.dirs.get(&ev.wd) else {
                 continue;
             };
+            let dir = watched.path.clone();
+            if !*checked.entry(ev.wd).or_insert_with(|| watched.still_there()) {
+                self.forget_tree(&dir);
+                continue;
+            }
             if ev.mask & (libc::IN_DELETE_SELF | libc::IN_MOVE_SELF) != 0 {
                 self.forget_tree(&dir);
                 continue;
@@ -310,7 +407,11 @@ impl ProjectFiles {
                 out.push((FileEvent { path, change }, owners));
             }
         }
-        out
+        Drained {
+            events: out,
+            lost: self.take_lost(),
+            more: batch.more,
+        }
     }
 }
 
@@ -365,7 +466,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(1);
         let mut seen = Vec::new();
         while Instant::now() < deadline {
-            for (ev, owners) in files.drain() {
+            for (ev, owners) in files.drain().events {
                 if owners.iter().any(|o| o == owner) {
                     seen.push((ev.path, ev.change));
                 }
@@ -408,6 +509,63 @@ mod tests {
         std::fs::write(root.join("away/through-link"), "x").unwrap();
         let seen = changes_for(&mut files, "w");
         assert!(seen.is_empty(), "{seen:?}");
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    /// What `drain` says within a second: the changes for `owner`, and the
+    /// scopes lost.
+    fn look(files: &mut ProjectFiles, owner: &str) -> (Vec<(PathBuf, FileChange)>, Vec<String>) {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let (mut seen, mut lost) = (Vec::new(), Vec::new());
+        while Instant::now() < deadline {
+            let drained = files.drain();
+            for (ev, owners) in drained.events {
+                if owners.iter().any(|o| o == owner) {
+                    seen.push((ev.path, ev.change));
+                }
+            }
+            lost.extend(drained.lost);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        (seen, lost)
+    }
+
+    #[test]
+    fn a_folder_whose_unwatched_parent_moved_out_is_no_longer_heard() {
+        let root = temp_dir("parent");
+        let outside = temp_dir("parent-to");
+        std::fs::create_dir_all(root.join("build/output")).unwrap();
+        let mut files = ProjectFiles::new().unwrap();
+        // Only `output` is watched, not `build`.
+        files.add_scope("w", &root.join("build/output"), true).unwrap();
+        std::fs::rename(root.join("build"), outside.join("build")).unwrap();
+        std::fs::write(outside.join("build/output/app"), "x").unwrap();
+        let (seen, lost) = look(&mut files, "w");
+        assert!(seen.is_empty(), "{seen:?}");
+        assert_eq!(lost, vec!["w".to_string()]);
+        assert_eq!(files.watched(), 0);
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn a_scope_whose_folder_is_made_again_is_lost_and_a_link_on_the_way_is_refused() {
+        let root = temp_dir("again");
+        let outside = temp_dir("again-outside");
+        std::fs::create_dir_all(root.join("out")).unwrap();
+        let mut files = ProjectFiles::new().unwrap();
+        files.add_scope("w", &root.join("out"), true).unwrap();
+        std::fs::remove_dir(root.join("out")).unwrap();
+        std::fs::create_dir(root.join("out")).unwrap();
+        let (_, lost) = look(&mut files, "w");
+        assert_eq!(lost, vec!["w".to_string()], "so its wait can watch the new one");
+        assert!(files.is_empty());
+
+        std::fs::create_dir_all(outside.join("output")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("build")).unwrap();
+        let err = files.add_scope("w", &root.join("build/output"), true).unwrap_err();
+        assert!(err.contains("link"), "{err}");
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&outside);
     }

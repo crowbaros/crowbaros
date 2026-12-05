@@ -78,6 +78,9 @@ pub(super) struct MachineEvents {
     files: Option<ProjectFiles>,
     scopes: HashMap<String, FileScope>,
     pub(super) file_events: HashMap<String, VecDeque<Sequenced>>,
+    /// Scopes Lever stopped watching because their folder went, for the
+    /// waits that hold them to watch again.
+    pub(super) lost_scopes: HashSet<String>,
     /// Event sequence numbers an in-turn wait of each thread has taken.
     pub(super) consumed: HashMap<String, HashSet<u64>>,
 }
@@ -276,11 +279,14 @@ impl Service {
             return;
         };
         let now = service_report::parse(&text);
-        let changes = match self.waits.machine.last_report.as_ref() {
-            Some(before) => service_report::changes(before, &now),
-            None => Vec::new(),
+        let (changes, kept) = match self.waits.machine.last_report.take() {
+            Some(before) => (
+                service_report::changes(&before, &now),
+                service_report::merge(before, now),
+            ),
+            None => (Vec::new(), now),
         };
-        self.waits.machine.last_report = Some(now);
+        self.waits.machine.last_report = Some(kept);
         for (name, change) in changes {
             let seq = self.waits.alloc_seq();
             push_bounded(
@@ -366,6 +372,9 @@ impl Service {
     /// covers, for `owner`.
     pub(super) fn add_file_scope(&mut self, owner: &str, thread_id: &str, rel: Option<&str>) -> Result<(), String> {
         let root = self.thread_project_root(thread_id)?;
+        // Checked again each time, as after a restart: what was a folder
+        // when the wait was set may be a link now.
+        project_path(&root, rel)?;
         let (dir, recursive) = scope_dir(&root, rel);
         let machine = &mut self.waits.machine;
         if machine.files.is_none() {
@@ -405,13 +414,40 @@ impl Service {
         }
     }
 
-    fn drain_project_files(&mut self) {
+    /// Stops watching the files of `thread_id`'s waits: its project moved.
+    /// The waits that outlast their turn watch the new folder again.
+    pub(super) fn forget_thread_file_scopes(&mut self, thread_id: &str) {
+        let machine = &mut self.waits.machine;
+        let owners: Vec<String> = machine
+            .scopes
+            .iter()
+            .filter(|(_, s)| s.thread_id == thread_id)
+            .map(|(o, _)| o.clone())
+            .collect();
+        for owner in owners {
+            machine.scopes.remove(&owner);
+            if let Some(files) = machine.files.as_mut() {
+                files.remove_scope(&owner);
+            }
+            machine.lost_scopes.insert(owner);
+        }
+        machine.file_events.remove(thread_id);
+    }
+
+    /// Reads what changed in the projects; returns whether more waits.
+    fn drain_project_files(&mut self) -> bool {
         let Some(files) = self.waits.machine.files.as_mut() else {
-            return;
+            return false;
         };
-        let changed = files.drain();
+        let drained = files.drain();
+        for owner in drained.lost {
+            self.waits.machine.scopes.remove(&owner);
+            self.waits.machine.lost_scopes.insert(owner);
+        }
+        let more = drained.more;
+        let changed = drained.events;
         if changed.is_empty() {
-            return;
+            return more;
         }
         // A thread moved to another folder since its wait was set hears
         // nothing of the old one.
@@ -454,12 +490,25 @@ impl Service {
                 );
             }
         }
+        more
     }
 
     /// Reads what Base and the projects say changed.
     pub(super) fn drain_machine_sources(&mut self) {
         self.drain_services_report();
         self.drain_project_files();
+    }
+
+    /// Reads all that waits, even past one wake's bound, so what changed
+    /// before now is told before now: as when a Stop's hold lifts.
+    pub(super) fn drain_machine_sources_fully(&mut self) {
+        self.drain_services_report();
+        // Bounded too: a folder that never stops changing ends it.
+        for _ in 0..64 {
+            if !self.drain_project_files() {
+                break;
+            }
+        }
     }
 
     /// Keeps reading what a wait needs, and lets the rest go.

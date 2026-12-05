@@ -85,7 +85,9 @@ fn parse_line(line: &str) -> Option<(String, ServiceState)> {
         .strip_prefix("(pid ")
         .and_then(|r| r.split_once(')'))
         .and_then(|(n, _)| n.parse::<u32>().ok());
-    let want_up = if running {
+    // `sv` says `want down` of a service with a process, as one running or
+    // running its `finish`, and `want up` of one without.
+    let want_up = if pid.is_some() {
         !main.contains(", want down")
     } else {
         main.contains(", want up")
@@ -102,6 +104,18 @@ pub fn parse(text: &str) -> BTreeMap<String, ServiceState> {
         }
     }
     services
+}
+
+/// What Lever keeps to compare the next report with: `now`, and what
+/// `before` said of a service `now` leaves out. `crowbar-monitor-status`
+/// cuts `sv status` off after 3 s, so a report may be short; a service it
+/// leaves out has not started again when the next one names it.
+pub fn merge(
+    mut before: BTreeMap<String, ServiceState>,
+    now: BTreeMap<String, ServiceState>,
+) -> BTreeMap<String, ServiceState> {
+    before.extend(now);
+    before
 }
 
 /// What changed from `before` to `now`, in the order of the services' names.
@@ -191,7 +205,7 @@ run: /var/service/crowbar-lever: (pid 900) 30s
 down: /var/service/bluetoothd: 12s, normally up, want up
 down: /var/service/cups: 400s, normally up
 run: /var/service/old: (pid 77) 3s, want down
-finish: /var/service/agetty-tty1: (pid 55) 0s, want up
+finish: /var/service/agetty-tty1: (pid 55) 0s
 warning: /var/service/broken: unable to open supervise/ok: file does not exist
 fail: /var/service/gone: runsv not running
 run: /var/service/../../etc: (pid 1) 1s
@@ -212,6 +226,8 @@ run: /var/service/../../etc: (pid 1) 1s
         assert!(!services["bluetoothd"].running && services["bluetoothd"].want_up);
         assert!(!services["cups"].running && !services["cups"].want_up);
         assert!(services["old"].running && !services["old"].want_up);
+        // Running its `finish`, with a process: `sv` would say `want down`
+        // were it taken down on purpose.
         assert!(!services["agetty-tty1"].running && services["agetty-tty1"].want_up);
         assert!(!services.contains_key("broken"));
         assert!(!services.contains_key("gone"));
@@ -270,5 +286,29 @@ run: /var/service/../../etc: (pid 1) 1s
             ]
         );
         assert!(changes(&now, &now).is_empty());
+    }
+
+    #[test]
+    fn a_service_that_ended_and_runs_its_finish_failed() {
+        let before = parse("run: /var/service/x: (pid 10) 50s\n");
+        let finishing = parse("finish: /var/service/x: (pid 11) 2s\n");
+        assert_eq!(changes(&before, &finishing), vec![("x".to_string(), Change::Failed)]);
+        assert_eq!(
+            changes(&finishing, &parse("run: /var/service/x: (pid 12) 1s\n")),
+            vec![("x".to_string(), Change::Started)]
+        );
+        // Taken down on purpose, its finish running.
+        let stopping = parse("finish: /var/service/x: (pid 11) 0s, want down\n");
+        assert!(changes(&before, &stopping).is_empty());
+    }
+
+    #[test]
+    fn a_short_report_makes_no_service_start_again() {
+        let full = parse("run: /var/service/a: (pid 10) 50s\nrun: /var/service/b: (pid 20) 50s\n");
+        let short = parse("run: /var/service/a: (pid 10) 55s\n");
+        assert!(changes(&full, &short).is_empty());
+        let kept = merge(full, short);
+        let again = parse("run: /var/service/a: (pid 10) 60s\nrun: /var/service/b: (pid 20) 60s\n");
+        assert!(changes(&kept, &again).is_empty());
     }
 }

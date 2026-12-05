@@ -57,7 +57,8 @@ const CLOCK_LOOK: Duration = Duration::from_secs(60);
 /// How long Lever waits before trying again a turn it could not start.
 const START_RETRY: Duration = Duration::from_secs(5);
 /// How often Lever tries again to watch a wait's files when it could not.
-const FILES_RETRY: Duration = Duration::from_secs(30);
+/// A wait whose folder went is tried again at once, then this often.
+const FILES_RETRY: Duration = Duration::from_secs(5);
 
 /// The subscription a `waits` op with `watch` puts a peer under. No thread has it.
 pub(super) const WAITS_SUBSCRIPTION: &str = "*waits";
@@ -113,7 +114,7 @@ pub(super) struct LaterWaits {
     /// Threads the person stopped, until their next message: no wait is set
     /// on one, even by a subagent the Stop left working.
     stopped: HashSet<String>,
-    /// When Lever last tried to watch a wait's files.
+    /// When Lever last tried, and failed, to watch a wait's files.
     files_tried: HashMap<String, Instant>,
 }
 
@@ -658,8 +659,12 @@ impl Service {
         if let Some(path) = file
             && !self.waits.machine.has_file_scope(&record.id)
         {
-            self.later.files_tried.insert(record.id.clone(), Instant::now());
-            let _ = self.add_file_scope(&record.id, &record.thread_id, path.as_deref());
+            if self
+                .add_file_scope(&record.id, &record.thread_id, path.as_deref())
+                .is_err()
+            {
+                self.later.files_tried.insert(record.id.clone(), Instant::now());
+            }
         }
     }
 
@@ -685,6 +690,13 @@ impl Service {
     /// as after a restart when its folder was not there, and reads what
     /// Base and the projects say changed.
     fn watch_later_machine(&mut self) {
+        // A wait whose folder went, or whose thread moved project, is tried
+        // again at once; what ended keeps no mark.
+        for owner in std::mem::take(&mut self.waits.machine.lost_scopes) {
+            self.later.files_tried.remove(&owner);
+        }
+        let live = &self.later.live;
+        self.later.files_tried.retain(|id, _| live.contains_key(id));
         let due: Vec<(String, String, Option<String>)> = self
             .later
             .live
@@ -703,8 +715,10 @@ impl Service {
             })
             .collect();
         for (id, thread_id, path) in due {
-            self.later.files_tried.insert(id.clone(), Instant::now());
-            if self.add_file_scope(&id, &thread_id, path.as_deref()).is_ok() {
+            if self.add_file_scope(&id, &thread_id, path.as_deref()).is_err() {
+                self.later.files_tried.insert(id.clone(), Instant::now());
+            } else {
+                self.later.files_tried.remove(&id);
                 // What changed before its folders were watched is none of its.
                 let seq = self.waits.current_seq();
                 if let Some(live) = self.later.live.get_mut(&id) {
@@ -1231,7 +1245,6 @@ impl Service {
                 if let Err(msg) = self.add_file_scope(&id, thread_id, rel.as_deref()) {
                     return fail(msg);
                 }
-                self.later.files_tried.insert(id.clone(), Instant::now());
                 what = file_what(rel.as_deref());
                 spec = json!({ "path": rel });
                 on = On::Event(EventMatcher::FileChanged { path: rel });
@@ -1497,7 +1510,7 @@ impl Service {
         // Window events Fulcrum sent while they were held are none of theirs,
         // whether or not Lever has read them yet.
         self.drain_thread_watchers();
-        self.drain_machine_sources();
+        self.drain_machine_sources_fully();
         let seq = self.waits.current_seq();
         let lifted = match self.store.lift_waits(thread_id, now) {
             Ok(lifted) => lifted,

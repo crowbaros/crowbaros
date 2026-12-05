@@ -613,6 +613,9 @@ struct ActiveWait {
     act_call_id: String,
     /// For a wait on a file, the scope of the project files it holds.
     file_owner: Option<String>,
+    /// Events up to this one came before the wait: for a wait on a file,
+    /// which hears only what changes once it waits.
+    after_seq: Option<u64>,
 }
 
 impl ActiveWait {
@@ -750,8 +753,14 @@ impl WaitCoordinator {
 
     /// The first event from Base or the thread's project an in-turn wait
     /// matches, after its turn began, and not taken by another wait.
-    fn find_buffered_machine_match(&mut self, thread_id: &str, matcher: &EventMatcher) -> Option<MachineEvent> {
-        let min_seq = self.turn_start_seq.get(thread_id).copied().unwrap_or(0);
+    fn find_buffered_machine_match(
+        &mut self,
+        thread_id: &str,
+        matcher: &EventMatcher,
+        after_seq: Option<u64>,
+    ) -> Option<MachineEvent> {
+        let turn_start = self.turn_start_seq.get(thread_id).copied().unwrap_or(0);
+        let min_seq = after_seq.map_or(turn_start, |after| after.max(turn_start));
         let consumed = self.machine.consumed.get(thread_id);
         let found = self
             .machine
@@ -1831,6 +1840,7 @@ impl Service {
                 last_process_scan: Instant::now(),
                 act_call_id,
                 file_owner: None,
+                after_seq: None,
             });
             return RequestOutcome {
                 reply: None,
@@ -2036,6 +2046,7 @@ impl Service {
             last_process_scan: Instant::now(),
             act_call_id,
             file_owner: None,
+            after_seq: None,
         });
         RequestOutcome {
             reply: None,
@@ -2090,7 +2101,7 @@ impl Service {
         // A file wait hears what changes once its folders are watched, so
         // only a service's or a notification's event can be waiting already.
         if file_owner.is_none()
-            && let Some(ev) = self.waits.find_buffered_machine_match(thread_id, &spec.matcher)
+            && let Some(ev) = self.waits.find_buffered_machine_match(thread_id, &spec.matcher, None)
         {
             let payload = format_machine_event_json(&ev);
             let detail = format_event_act_detail(&payload);
@@ -2130,6 +2141,7 @@ impl Service {
             watched_pids: Vec::new(),
             last_process_scan: Instant::now(),
             act_call_id,
+            after_seq: file_owner.is_some().then(|| self.waits.current_seq()),
             file_owner,
         });
         RequestOutcome {
@@ -2380,7 +2392,7 @@ impl Service {
                     .map(|ev| format_window_event_json(&ev))
             } else if wait.matcher.is_machine() {
                 self.waits
-                    .find_buffered_machine_match(&wait.thread_id, &wait.matcher)
+                    .find_buffered_machine_match(&wait.thread_id, &wait.matcher, wait.after_seq)
                     .map(|ev| format_machine_event_json(&ev))
             } else {
                 self.waits

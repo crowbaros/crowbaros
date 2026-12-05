@@ -462,3 +462,77 @@ fn waits_that_outlast_the_turn_start_it_on_a_file_a_service_and_a_notification()
     assert!(text.contains("waits again"), "{text}");
     lever.kill_and_wait();
 }
+
+#[test]
+fn an_in_turn_wait_on_a_file_hears_only_what_changes_once_it_waits() {
+    let dir = TempDir::new();
+    let report = report_path(&dir.0);
+    let mine = project(&dir.0, "mine");
+    let early = mine.join("early.txt");
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "modes": true,
+            "turns": [
+                came_turn(),
+                // A wait that outlasts the turn keeps the project watched.
+                { "match": "set", "steps": [ set_wait_step("c1", json!({ "on": "file_changed", "path": "src" }), "SET") ] },
+                { "match": "late", "steps": [
+                    { "kind": "spawn", "pid_file": dir.0.join("pid").to_str().unwrap(),
+                      "command": format!("echo x > '{}'", early.display()) },
+                    { "kind": "pause_ms", "ms": 500 },
+                    wait_step("c2", json!({ "on": "file_changed", "path": "early.txt", "timeout_ms": 800 }), "LATE")
+                ] }
+            ]
+        }),
+    );
+    let mut lever = start_lever(&dir.0, &script, &report);
+    let mut peer = handshake(&lever.person);
+    let (tid, turn) = send_in(&mut peer, None, "set", &mine);
+    turn_events(&mut peer, &tid, turn);
+    let (_, turn) = send_in(&mut peer, Some(&tid), "late", &mine);
+    let events = turn_events(&mut peer, &tid, turn);
+    assert!(early.exists());
+    let late = tool_result(&events, "LATE=");
+    assert_eq!(late["timed_out"], true, "the write came before the wait: {late}");
+    lever.kill_and_wait();
+}
+
+#[test]
+fn a_wait_on_a_file_follows_its_thread_to_a_new_project() {
+    let dir = TempDir::new();
+    let report = report_path(&dir.0);
+    let mine = project(&dir.0, "mine");
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "modes": true,
+            "turns": [
+                came_turn(),
+                { "match": "set", "steps": [ set_wait_step("c1", json!({ "on": "file_changed" }), "SET") ] },
+                { "match": "move", "steps": [ {
+                    "kind": "mcp_call", "id": "c2", "tool": "make_project",
+                    "arguments": { "name": "moved" }, "reply": "MOVED={mcp_result}\n|"
+                } ] }
+            ]
+        }),
+    );
+    let mut lever = start_lever(&dir.0, &script, &report);
+    let mut peer = handshake(&lever.person);
+    let (tid, turn) = send_in(&mut peer, None, "set", &mine);
+    turn_events(&mut peer, &tid, turn);
+    let (_, turn) = send_in(&mut peer, Some(&tid), "move", &mine);
+    let events = turn_events(&mut peer, &tid, turn);
+    assert!(text_of(&events).contains("MOVED="), "{events:?}");
+    let moved = PathBuf::from(resume(&mut peer, &tid)["cwd"].as_str().unwrap().to_string());
+    assert_ne!(moved, mine);
+
+    // The old folder is no longer the thread's.
+    std::fs::write(mine.join("src/old.rs"), "x").unwrap();
+    assert!(!a_turn_begins_within(&mut peer, &tid, 600));
+    std::fs::write(moved.join("new.rs"), "x").unwrap();
+    let message = next_wait_turn(&mut peer, &tid);
+    let text = message["text"].as_str().unwrap();
+    assert!(text.contains(r#""path":"new.rs""#), "{text}");
+    lever.kill_and_wait();
+}
