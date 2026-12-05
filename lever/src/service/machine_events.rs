@@ -68,6 +68,8 @@ struct FileScope {
     root: PathBuf,
     /// The path its wait wants, relative to `root`; `None` for all of it.
     want: Option<String>,
+    /// It watches a folder and all under it, not the folder a path is in.
+    recursive: bool,
 }
 
 /// Whether a wait on `want` (relative to the project folder, `None` for all
@@ -103,9 +105,6 @@ pub(super) struct MachineEvents {
     /// Scopes Lever stopped watching because their folder went, for the
     /// waits that hold them to watch again.
     pub(super) lost_scopes: HashSet<String>,
-    /// Waits on a folder whose folder went: watched again only once the
-    /// folder is there, not by the folder it was in.
-    lost_folders: HashSet<String>,
     /// Event sequence numbers an in-turn wait of each thread has taken.
     pub(super) consumed: HashMap<String, HashSet<u64>>,
 }
@@ -279,6 +278,10 @@ impl Service {
         let Some(path) = machine.report_path.clone() else {
             return Err("Service events are not available: Lever was not given Base's service report.".to_string());
         };
+        if machine.report.is_none() {
+            // Every way this fails is tried again after a while, not at once.
+            machine.report_tried = Some(Instant::now());
+        }
         // A report no one writes any more would hold a wait that never
         // comes, whether or not Lever watches it already.
         let age = std::fs::metadata(&path)
@@ -287,7 +290,6 @@ impl Service {
             .elapsed()
             .unwrap_or_default();
         if age > REPORT_STALE {
-            machine.report_tried = Some(Instant::now());
             return Err(format!(
                 "Service events are not available right now: Base's service report was last written {} s ago.",
                 age.as_secs()
@@ -296,7 +298,6 @@ impl Service {
         if machine.report.is_some() {
             return Ok(());
         }
-        machine.report_tried = Some(Instant::now());
         let watcher = ReportWatcher::open(&path)
             .map_err(|e| format!("Service events are not available right now: {}: {e}", path.display()))?;
         // What the first report says is where Lever starts from.
@@ -415,22 +416,19 @@ impl Service {
         // when the wait was set may be a link now.
         project_path(&root, rel)?;
         let (dir, recursive) = scope_dir(&root, rel);
-        if !recursive && self.waits.machine.lost_folders.contains(owner) {
-            return Err(format!("{} is not there yet.", root.join(rel.unwrap_or("")).display()));
-        }
         let machine = &mut self.waits.machine;
         if machine.files.is_none() {
             machine.files = Some(ProjectFiles::new().map_err(|e| format!("Lever cannot watch files: {e}"))?);
         }
         let files = machine.files.as_mut().expect("made above");
         files.add_scope(owner, &dir, recursive)?;
-        machine.lost_folders.remove(owner);
         machine.scopes.insert(
             owner.to_string(),
             FileScope {
                 thread_id: thread_id.to_string(),
                 root,
                 want: rel.map(str::to_string),
+                recursive,
             },
         );
         Ok(())
@@ -447,7 +445,6 @@ impl Service {
         let machine = &mut self.waits.machine;
         // Only a wait that outlasts its turn watches its files again.
         machine.lost_scopes.retain(|owner| later.contains(owner));
-        machine.lost_folders.retain(|owner| later.contains(owner));
         let gone: Vec<String> = machine
             .scopes
             .keys()
@@ -496,19 +493,40 @@ impl Service {
         let more = drained.more;
         let mut changed = drained.events;
         for (owner, dir, folder) in drained.lost {
-            if folder {
-                self.waits.machine.lost_folders.insert(owner.clone());
-            }
             // The folder a wait watched went: that is a change to it, as
-            // removing a file is to a wait on the file.
+            // removing a file is to a wait on the file. A wait on a file in
+            // that folder hears its file removed.
+            let path = match self.waits.machine.scopes.get(&owner) {
+                Some(FileScope {
+                    root, want: Some(want), ..
+                }) if !folder => root.join(want),
+                _ => dir,
+            };
             changed.push((
                 crate::project_files::FileEvent {
-                    path: dir,
+                    path,
                     change: FileChange::Removed,
                 },
                 vec![owner.clone()],
             ));
             self.waits.machine.lost_scopes.insert(owner);
+        }
+        // A wait on a folder that was not there watches the folder it would
+        // be in. When the folder is made, Lever watches it, and all in it.
+        let mut made: Vec<(String, String, String)> = Vec::new();
+        for (ev, owners) in &changed {
+            if ev.change != FileChange::Created || !std::fs::symlink_metadata(&ev.path).is_ok_and(|m| m.is_dir()) {
+                continue;
+            }
+            for owner in owners {
+                if let Some(scope) = self.waits.machine.scopes.get(owner)
+                    && !scope.recursive
+                    && let Some(want) = &scope.want
+                    && scope.root.join(want) == ev.path
+                {
+                    made.push((owner.clone(), scope.thread_id.clone(), want.clone()));
+                }
+            }
         }
         if changed.is_empty() {
             return more;
@@ -560,6 +578,13 @@ impl Service {
                         },
                     },
                 );
+            }
+        }
+        for (owner, thread_id, want) in made {
+            // Where it cannot be watched, the parent's watch went with the
+            // attempt; a wait that outlasts its turn is tried again.
+            if self.add_file_scope(&owner, &thread_id, Some(&want)).is_err() {
+                self.waits.machine.lost_scopes.insert(owner);
             }
         }
         let lost: Vec<String> = self.waits.machine.lost_scopes.iter().cloned().collect();

@@ -635,12 +635,42 @@ fn a_wait_on_a_service_is_refused_while_no_one_writes_the_report() {
     lever.kill_and_wait();
 }
 
+/// CPU time a process has used, in clock ticks.
+fn cpu_ticks(pid: u32) -> u64 {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let after = &stat[stat.rfind(')').unwrap() + 2..];
+    let fields: Vec<&str> = after.split_whitespace().collect();
+    fields[11].parse::<u64>().unwrap() + fields[12].parse::<u64>().unwrap()
+}
+
 #[test]
-fn a_repeating_wait_on_a_folder_hears_what_is_written_in_it_once_it_is_made_again() {
+fn a_turn_does_not_spin_lever_while_the_service_report_is_not_there() {
+    let dir = TempDir::new();
+    // Its folder is there; no report is yet.
+    let report = report_path(&dir.0);
+    let script = write_script(
+        &dir.0,
+        &json!({ "modes": true, "turns": [{ "match": "pause", "steps": [
+            { "kind": "pause_ms", "ms": 2000 }, { "kind": "text", "text": "ok" }
+        ] }] }),
+    );
+    let project_dir = project(&dir.0, "p");
+    let mut lever = start_lever(&dir.0, &script, &report);
+    let mut peer = handshake(&lever.person);
+    let (tid, turn) = send_in(&mut peer, None, "pause", &project_dir);
+    std::thread::sleep(Duration::from_millis(300));
+    let before = cpu_ticks(lever.pid());
+    turn_events(&mut peer, &tid, turn);
+    let used = cpu_ticks(lever.pid()) - before;
+    assert!(used < 40, "Lever used {used} clock ticks in a turn of 2 s");
+    lever.kill_and_wait();
+}
+
+#[test]
+fn a_repeating_wait_on_a_folder_not_there_yet_hears_what_is_written_in_it() {
     let dir = TempDir::new();
     let report = report_path(&dir.0);
     let mine = project(&dir.0, "mine");
-    std::fs::create_dir_all(mine.join("out")).unwrap();
     let script = write_script(
         &dir.0,
         &json!({ "modes": true, "turns": [
@@ -652,18 +682,15 @@ fn a_repeating_wait_on_a_folder_hears_what_is_written_in_it_once_it_is_made_agai
     let mut peer = handshake(&lever.person);
     let (tid, turn) = send_in(&mut peer, None, "set", &mine);
     turn_events(&mut peer, &tid, turn);
-    std::fs::remove_dir(mine.join("out")).unwrap();
-    let message = next_wait_turn(&mut peer, &tid);
-    assert!(message["text"].as_str().unwrap().contains(r#""change":"removed""#));
-    turn_events(&mut peer, &tid, message["turn"].as_u64().unwrap());
-    // Made again only after Lever first tried to watch it again.
-    std::thread::sleep(Duration::from_millis(500));
     std::fs::create_dir(mine.join("out")).unwrap();
-    // Lever tries again within 5 s, and watches the folder itself, not the
-    // one it is in: making it was not heard.
-    std::thread::sleep(Duration::from_millis(5600));
-    let waits = ask_lever(&mut handshake(&lever.person), json!({ "op": "waits" }));
-    assert!(waits["waits"][0].get("held").is_none_or(Value::is_null), "{waits}");
+    let message = next_wait_turn(&mut peer, &tid);
+    assert!(
+        message["text"]
+            .as_str()
+            .unwrap()
+            .contains(r#""path":"out","change":"created""#)
+    );
+    turn_events(&mut peer, &tid, message["turn"].as_u64().unwrap());
     // A write inside it is heard. Within the minute, the wait is held for
     // coming too often: so it heard it.
     std::fs::write(mine.join("out/app"), "x").unwrap();
@@ -671,5 +698,39 @@ fn a_repeating_wait_on_a_folder_hears_what_is_written_in_it_once_it_is_made_agai
         let waits = ask_lever(&mut handshake(&lever.person), json!({ "op": "waits" }));
         waits["waits"][0]["held"] == "too-often"
     });
+    lever.kill_and_wait();
+}
+
+#[test]
+fn a_wait_on_a_file_hears_its_folder_swapped_and_a_folder_it_cannot_read_refuses_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new();
+    let report = report_path(&dir.0);
+    let mine = project(&dir.0, "mine");
+    std::fs::create_dir_all(mine.join("out")).unwrap();
+    std::fs::create_dir_all(mine.join("locked")).unwrap();
+    std::fs::set_permissions(mine.join("locked"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    let script = write_script(
+        &dir.0,
+        &json!({ "modes": true, "turns": [
+            came_turn(),
+            { "match": "set", "steps": [
+                set_wait_step("c1", json!({ "on": "file_changed", "path": "out/app" }), "FILE"),
+                set_wait_step("c2", json!({ "on": "file_changed", "path": "nothing-here" }), "WHOLE")
+            ] }
+        ] }),
+    );
+    let mut lever = start_lever(&dir.0, &script, &report);
+    let mut peer = handshake(&lever.person);
+    let (tid, turn) = send_in(&mut peer, None, "set", &mine);
+    let events = turn_events(&mut peer, &tid, turn);
+    assert!(tool_result(&events, "FILE=")["wait"].is_string(), "{events:?}");
+    assert!(tool_result(&events, "WHOLE=")["wait"].is_string(), "{events:?}");
+    std::fs::rename(mine.join("out"), mine.join("out.old")).unwrap();
+    std::fs::create_dir(mine.join("out")).unwrap();
+    let message = next_wait_turn(&mut peer, &tid);
+    let text = message["text"].as_str().unwrap();
+    assert!(text.contains(r#""path":"out/app","change":"removed""#), "{text}");
+    std::fs::set_permissions(mine.join("locked"), std::fs::Permissions::from_mode(0o755)).unwrap();
     lever.kill_and_wait();
 }

@@ -217,12 +217,15 @@ impl ProjectFiles {
                         scope.root_wd = Some(wd);
                     }
                 }
-                // A folder that went while Lever walked is not watched.
-                // Anything else, as the account's limit on watches, leaves
-                // part of the folder unheard, so the wait is refused.
+                // A folder that went while Lever walked is not watched, nor
+                // one the person's account may not read, as the Agent
+                // cannot either. Anything else, as the account's limit on
+                // watches, leaves part of the folder unheard, so the wait is
+                // refused.
                 Err(err)
                     if i > 0
-                        && (err.kind() == io::ErrorKind::NotFound || err.raw_os_error() == Some(libc::ENOTDIR)) => {}
+                        && (matches!(err.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied)
+                            || err.raw_os_error() == Some(libc::ENOTDIR)) => {}
                 Err(err) => {
                     self.remove_scope(owner);
                     return Err(format!("Lever cannot watch {}: {err}", path.display()));
