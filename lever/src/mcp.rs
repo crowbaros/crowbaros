@@ -482,14 +482,26 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_WAIT,
-            "description": "Wait within the current turn for something to happen on the machine instead of sleeping and looking again. Pass 'on' to wait for an event: 'window_opened' or 'window_closed' (matching optional 'id', 'app_id', or 'title' substring on windows visible in desktop_context; returns metadata only, never contents), 'window_drawn' (waits for a shared window 'id' to draw a new frame, optionally returning a capture), or 'process_exited' (waits for a process in this thread's own control group, optionally matching 'pid' or 'command', returning its exit_code or signal). Returns the matched event or timed_out when timeout_ms elapses (default 30000 ms, cap 180000 ms; capped at 5000 ms for 'window_drawn'). Calling wait(id, wait_ms?, capture?) without 'on' is a shorthand for 'window_drawn' on that shared window.",
+            "description": "Wait within the current turn for something to happen on the machine instead of sleeping and looking again. Pass 'on' to wait for an event: 'window_opened' or 'window_closed' (matching optional 'id', 'app_id', or 'title' substring on windows visible in desktop_context; returns metadata only, never contents), 'window_drawn' (waits for a shared window 'id' to draw a new frame, optionally returning a capture), 'process_exited' (waits for a process in this thread's own control group, optionally matching 'pid' or 'command', returning its exit_code or signal), 'service_started' or 'service_failed' (a service of the machine, optionally matching its 'service' name; Lever reads the machine's service report every 5 s, so an event can come up to 5 s late, and a restart shows as failed then started), 'notification_arrived' (a notification comes, optionally matching the 'app' that sent it; returns the app and the time, never the text), or 'file_changed' (a file changes in this thread's project folder, optionally under 'path', relative to the folder; returns its path in the folder and whether it was created, written, or removed; only changes after the wait began count). Returns the matched event or timed_out when timeout_ms elapses (default 30000 ms, cap 180000 ms; capped at 5000 ms for 'window_drawn'). Calling wait(id, wait_ms?, capture?) without 'on' is a shorthand for 'window_drawn' on that shared window.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "on": {
                         "type": "string",
-                        "enum": ["window_opened", "window_closed", "window_drawn", "process_exited"],
+                        "enum": ["window_opened", "window_closed", "window_drawn", "process_exited", "service_started", "service_failed", "notification_arrived", "file_changed"],
                         "description": "Event kind to wait for. Omit with 'id' as a shorthand for 'window_drawn'."
+                    },
+                    "service": {
+                        "type": "string",
+                        "description": "Optional service name (as in 'sv status', e.g. 'sshd') for 'service_started' and 'service_failed'."
+                    },
+                    "app": {
+                        "type": "string",
+                        "description": "Optional name of the app that sent it (case-insensitive) for 'notification_arrived'."
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "Optional file or folder in this thread's project folder, relative to it, for 'file_changed'. A folder covers all under it."
                     },
                     "id": {
                         "type": "string",
@@ -588,19 +600,22 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_SET_WAIT,
-            "description": "Set a wait that outlasts this turn, so this thread's next turn starts when something happens on the machine, instead of looking again and again. The turn it starts is told which event it was. 'on' is one of: 'window_opened' or 'window_closed' (with 'app_id', 'title' substring, or window 'id', as in desktop_context; 'repeat': true to come each time), 'process_exited' (with the 'pid' of a process in this thread's own control group, as a background build you started), or 'time' (a schedule: 'at' an RFC 3339 time with its offset, or 'in_minutes', for once; 'every_minutes', at least 5, for again and again, starting 'at' or one interval from now). A thread has at most 8 waits, and a wait starts at most one turn a minute and 12 an hour: one that comes more often is held. A Stop by the person holds every wait until their next message. To wait within this turn, use 'wait' instead. Returns the wait's ID; end it with end_wait.",
+            "description": "Set a wait that outlasts this turn, so this thread's next turn starts when something happens on the machine, instead of looking again and again. The turn it starts is told which event it was. 'on' is one of: 'window_opened' or 'window_closed' (with 'app_id', 'title' substring, or window 'id', as in desktop_context; 'repeat': true to come each time, as for a service, a notification, or a file), 'process_exited' (with the 'pid' of a process in this thread's own control group, as a background build you started), 'service_started' or 'service_failed' (optionally one 'service' by name), 'notification_arrived' (optionally from one 'app'; never its text), 'file_changed' (in this thread's project folder, optionally under 'path'), or 'time' (a schedule: 'at' an RFC 3339 time with its offset, or 'in_minutes', for once; 'every_minutes', at least 5, for again and again, starting 'at' or one interval from now). A thread has at most 8 waits, and a wait starts at most one turn a minute and 12 an hour: one that comes more often is held. A Stop by the person holds every wait until their next message. To wait within this turn, use 'wait' instead. Returns the wait's ID; end it with end_wait.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "on": {
                         "type": "string",
-                        "enum": ["window_opened", "window_closed", "process_exited", "time"],
+                        "enum": ["window_opened", "window_closed", "process_exited", "service_started", "service_failed", "notification_arrived", "file_changed", "time"],
                         "description": "What to wait for."
                     },
+                    "service": { "type": "string", "description": "Service name (as in 'sv status'), for a wait on a service." },
+                    "app": { "type": "string", "description": "Name of the app that sends it (case-insensitive), for 'notification_arrived'." },
+                    "path": { "type": "string", "description": "File or folder in this thread's project folder, relative to it, for 'file_changed'." },
                     "id": { "type": "string", "description": "Window ID (e.g. '0x5') from desktop_context, for a window wait." },
                     "app_id": { "type": "string", "description": "App ID of the window (exact, case-insensitive), for a window wait." },
                     "title": { "type": "string", "description": "Part of the window's title (case-insensitive), for a window wait." },
-                    "repeat": { "type": "boolean", "description": "For a window wait: come each time, not once (default false)." },
+                    "repeat": { "type": "boolean", "description": "For a wait on a window, a service, a notification, or a file: come each time, not once (default false)." },
                     "pid": { "type": "integer", "minimum": 1, "description": "Process ID in this thread's control group, for 'process_exited'." },
                     "at": {
                         "type": ["string", "integer"],

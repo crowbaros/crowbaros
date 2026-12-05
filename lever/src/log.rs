@@ -22,6 +22,8 @@ pub enum Event {
     Harness,
     Stop,
     Error,
+    /// What a wait hears from: Base, the shell, a project.
+    Waits,
 }
 
 impl Event {
@@ -34,6 +36,7 @@ impl Event {
             Event::Harness => "harness",
             Event::Stop => "stop",
             Event::Error => "error",
+            Event::Waits => "waits",
         }
     }
 }

@@ -8,6 +8,7 @@ mod discovery;
 mod events;
 mod journal;
 mod later;
+mod machine_events;
 mod lifecycle;
 mod mcp_tools;
 mod ops;
@@ -585,6 +586,7 @@ impl Service {
         let share_timeout = self.next_share_request_timeout();
         let terminal_timeout = self.terminal_reads.next_timeout();
         let wait_timeout = self.waits.next_timeout();
+        let machine_timeout = self.machine_next_timeout();
         let later_timeout = self.later_next_timeout();
         let root_ask_timeout = self.root_asks.next_timeout();
         let capture_expiry = self.next_capture_expiry();
@@ -598,6 +600,7 @@ impl Service {
             share_timeout,
             terminal_timeout,
             wait_timeout,
+            machine_timeout,
             later_timeout,
             root_ask_timeout,
             capture_expiry,
