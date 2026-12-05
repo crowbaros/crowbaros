@@ -11,15 +11,17 @@
 //! attribute the request to a Lever thread or the person's own program.
 //!
 //! Read-only root queries (`snapshots list` and `status`) run with no ask.
-//! For the person's own system-changing software acts (`software install`,
-//! `software remove`, `software update`, and batches of them), the helper
+//! For the person's own system-changing acts (`software install`, `software
+//! remove`, `software update`, `power restart`, `power off`, `power sleep`,
+//! `snapshots create`, `snapshots restore`, and batches of them), the helper
 //! builds the exact canonical act, sends it to Fulcrum's root-only ask socket,
-//! runs XBPS directly only on Fulcrum's matching `yes` (exact ID and exact act
-//! bytes), and streams stdout/stderr directly back to the caller. Thread
-//! writes, explicit commands, and other root actions remain refused until
-//! subsequent slices.
+//! carries it out only on Fulcrum's matching `yes` (exact ID and exact act
+//! bytes), and streams any output directly back to the caller. Thread writes,
+//! explicit commands, and other root actions remain refused until subsequent
+//! slices.
 
-use crate::{snapshots, sys};
+use crate::snapshots::{self, Change};
+use crate::sys;
 use crowbar_ipc::cgroup::{
     CgroupCaller, DEFAULT_LEVER_CGROUP_DIR, DEFAULT_LEVER_CGROUP_PATH, THREADS_DIR_NAME, caller_for_peer_under,
     cgroup_path_from_dir, is_valid_thread_cgroup_name,
@@ -29,7 +31,7 @@ use crowbar_ipc::peer::{PeerCred, peer_cred};
 use crowbar_ipc::root_helper::{
     CallerIdentity, DEFAULT_SOCKET_PATH, FulcrumAskDecision, FulcrumAskReply, FulcrumAskRequest, MAX_REPLY_FRAME,
     MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootErrorCode, RootReply, RootRequest,
-    is_valid_xbps_package_name, resolve_fulcrum_ask_socket_path,
+    is_valid_snapshot_label, is_valid_xbps_package_name, resolve_fulcrum_ask_socket_path,
 };
 use serde_json::{Value, json};
 use std::io::{self, Read};
@@ -55,9 +57,10 @@ const MAX_STDERR_TAIL_BYTES: usize = 4096;
 
 static NEXT_ASK_ID: AtomicU64 = AtomicU64::new(1);
 /// Held for the whole of one confirmed act or batch, so two callers' package
-/// transactions never meet on XBPS's package database lock and no other act
-/// runs between two acts of a batch the person said yes to as one.
-static XBPS_EXEC_LOCK: Mutex<()> = Mutex::new(());
+/// transactions never meet on XBPS's package database lock, the machine never
+/// restarts, powers off, or sleeps partway through one, and no other act runs
+/// between two acts of a batch the person said yes to as one.
+static ACT_LOCK: Mutex<()> = Mutex::new(());
 
 /// Parsed CLI configuration for `crowbar-root-helper`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -144,12 +147,18 @@ pub enum ResolvedAct {
     SoftwareInstall { packages: Vec<String>, sync: bool },
     SoftwareRemove { packages: Vec<String> },
     SoftwareUpdate,
+    PowerRestart,
+    PowerOff,
+    PowerSleep,
+    SnapshotsCreate { label: String },
+    SnapshotsRestore { label: String },
 }
 
 impl ResolvedAct {
-    /// Exact executable path and argv that will be spawned as root on yes.
-    pub fn command_spec(&self) -> (&'static str, Vec<String>) {
-        match self {
+    /// Exact executable path and argv spawned as root on yes, or `None` for a
+    /// snapshot change, which the root helper makes itself.
+    pub fn command_spec(&self) -> Option<(&'static str, Vec<String>)> {
+        Some(match self {
             Self::SoftwareInstall { packages, sync } => {
                 let mut args = Vec::with_capacity(packages.len() + 2);
                 args.push(if *sync { "-Sy".into() } else { "-y".into() });
@@ -165,7 +174,11 @@ impl ResolvedAct {
                 ("/usr/bin/xbps-remove", args)
             }
             Self::SoftwareUpdate => ("/usr/bin/xbps-install", vec!["-Suy".into()]),
-        }
+            Self::PowerRestart => ("/usr/bin/reboot", Vec::new()),
+            Self::PowerOff => ("/usr/bin/poweroff", Vec::new()),
+            Self::PowerSleep => ("/usr/bin/zzz", Vec::new()),
+            Self::SnapshotsCreate { .. } | Self::SnapshotsRestore { .. } => return None,
+        })
     }
 
     pub fn audit_label(&self) -> &'static str {
@@ -173,16 +186,25 @@ impl ResolvedAct {
             Self::SoftwareInstall { .. } => "act:software.install",
             Self::SoftwareRemove { .. } => "act:software.remove",
             Self::SoftwareUpdate => "act:software.update",
+            Self::PowerRestart => "act:power.restart",
+            Self::PowerOff => "act:power.off",
+            Self::PowerSleep => "act:power.sleep",
+            Self::SnapshotsCreate { .. } => "act:snapshots.create",
+            Self::SnapshotsRestore { .. } => "act:snapshots.restore",
         }
     }
 
     /// Canonical, human-readable lines describing this exact act and its command.
     fn canonical_lines(&self) -> Vec<String> {
-        let (program, args) = self.command_spec();
-        let command = std::iter::once(program.to_string())
-            .chain(args)
-            .collect::<Vec<_>>()
-            .join(" ");
+        let command = self
+            .command_spec()
+            .map(|(program, args)| {
+                std::iter::once(program.to_string())
+                    .chain(args)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_default();
         match self {
             Self::SoftwareInstall { packages, .. } => vec![
                 "action: software install".into(),
@@ -195,6 +217,31 @@ impl ResolvedAct {
                 format!("command: {command}"),
             ],
             Self::SoftwareUpdate => vec!["action: software update".into(), format!("command: {command}")],
+            Self::PowerRestart => vec![
+                "action: power restart".into(),
+                "effect: the machine restarts now, and apps close without saving".into(),
+                format!("command: {command}"),
+            ],
+            Self::PowerOff => vec![
+                "action: power off".into(),
+                "effect: the machine powers off now, and apps close without saving".into(),
+                format!("command: {command}"),
+            ],
+            Self::PowerSleep => vec![
+                "action: power sleep".into(),
+                "effect: the desktop locks and the machine sleeps".into(),
+                format!("command: {command}"),
+            ],
+            Self::SnapshotsCreate { label } => vec![
+                "action: snapshots create".into(),
+                format!("label: {label}"),
+                "effect: a read-only snapshot of the system files; home is not in it".into(),
+            ],
+            Self::SnapshotsRestore { label } => vec![
+                "action: snapshots restore".into(),
+                format!("label: {label}"),
+                "effect: the system files return to this snapshot at the next boot; home stays as it is".into(),
+            ],
         }
     }
 
@@ -249,12 +296,7 @@ impl ResolvedAct {
                 Ok(Self::SoftwareRemove { packages })
             }
             RootAct::Action { thing, act, args } if thing == "software" && act == "update" => {
-                let valid = match args {
-                    Value::Null => true,
-                    Value::Object(map) => map.is_empty(),
-                    _ => false,
-                };
-                if !valid {
+                if !no_arguments(args) {
                     return Err((
                         RootErrorCode::InvalidInput,
                         "Action 'software update' takes no arguments.".into(),
@@ -262,18 +304,70 @@ impl ResolvedAct {
                 }
                 Ok(Self::SoftwareUpdate)
             }
+            RootAct::Action { thing, act, args } if thing == "power" && matches!(act.as_str(), "restart" | "off" | "sleep") => {
+                if !no_arguments(args) {
+                    return Err((
+                        RootErrorCode::InvalidInput,
+                        format!("Action 'power {act}' takes no arguments."),
+                    ));
+                }
+                Ok(match act.as_str() {
+                    "restart" => Self::PowerRestart,
+                    "off" => Self::PowerOff,
+                    _ => Self::PowerSleep,
+                })
+            }
+            RootAct::Action { thing, act, args } if thing == "snapshots" && matches!(act.as_str(), "create" | "restore") => {
+                let label = parse_snapshot_label(args, act)?;
+                Ok(if act == "create" {
+                    Self::SnapshotsCreate { label }
+                } else {
+                    Self::SnapshotsRestore { label }
+                })
+            }
             RootAct::Action { thing, act, .. } => Err((
                 RootErrorCode::PermissionDenied,
                 format!(
-                    "The root helper does not carry out system-changing or unsupported action '{thing} {act}' yet; only read-only root queries and software actions are allowed."
+                    "The root helper does not carry out system-changing or unsupported action '{thing} {act}' yet; only read-only root queries and the software, power, and snapshot actions are allowed."
                 ),
             )),
             RootAct::Command { .. } => Err((
                 RootErrorCode::PermissionDenied,
-                "The root helper does not carry out explicit root commands yet; only read-only root queries and software actions are allowed.".into(),
+                "The root helper does not carry out explicit root commands yet; only read-only root queries and the software, power, and snapshot actions are allowed.".into(),
             )),
         }
     }
+}
+
+fn no_arguments(args: &Value) -> bool {
+    match args {
+        Value::Null => true,
+        Value::Object(map) => map.is_empty(),
+        _ => false,
+    }
+}
+
+fn parse_snapshot_label(args: &Value, act: &str) -> Result<String, (RootErrorCode, String)> {
+    let invalid = |message: String| (RootErrorCode::InvalidInput, message);
+    let obj = args
+        .as_object()
+        .ok_or_else(|| invalid(format!("Action 'snapshots {act}' requires a JSON object of arguments.")))?;
+    if let Some(key) = obj.keys().find(|key| *key != "label") {
+        return Err(invalid(format!(
+            "Action 'snapshots {act}' does not accept argument '{key}'."
+        )));
+    }
+    let label = obj
+        .get("label")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid(format!("Action 'snapshots {act}' requires a 'label' string.")))?;
+    if !is_valid_snapshot_label(label) {
+        return Err(invalid(format!(
+            "Invalid snapshot label '{}': use 1 to 48 letters, digits, hyphens, or underscores, starting with a letter or digit.",
+            label.escape_default()
+        )));
+    }
+    Ok(label.to_string())
 }
 
 fn parse_package_list(value: Option<&Value>, action_name: &str) -> Result<Vec<String>, (RootErrorCode, String)> {
@@ -500,7 +594,17 @@ impl Backend for SystemBackend {
         act: &ResolvedAct,
         on_output: &mut dyn FnMut(OutputStream, &str),
     ) -> Result<Value, (RootErrorCode, String)> {
-        run_xbps_command(act, on_output)
+        match act {
+            ResolvedAct::SnapshotsCreate { label } => {
+                snapshots::change(Change::Create, label)?;
+                Ok(json!({ "action": "create", "label": label }))
+            }
+            ResolvedAct::SnapshotsRestore { label } => {
+                snapshots::change(Change::Restore, label)?;
+                Ok(json!({ "action": "restore", "label": label }))
+            }
+            _ => run_act_command(act, on_output),
+        }
     }
 
     fn record(&self, event: AuditEvent) {
@@ -610,11 +714,14 @@ impl StderrScanner {
     }
 }
 
-fn run_xbps_command(
+/// Runs a software or power act's command as root, streaming its output.
+fn run_act_command(
     act: &ResolvedAct,
     on_output: &mut dyn FnMut(OutputStream, &str),
 ) -> Result<Value, (RootErrorCode, String)> {
-    let (program, args) = act.command_spec();
+    let Some((program, args)) = act.command_spec() else {
+        return Err((RootErrorCode::Internal, "This act runs no command.".into()));
+    };
     let mut child = Command::new(program)
         .args(&args)
         .env("LC_ALL", "C")
@@ -695,6 +802,12 @@ fn run_xbps_command(
             json!({ "action": "remove", "packages": packages, "exit_code": 0 })
         }
         ResolvedAct::SoftwareUpdate => json!({ "action": "update", "exit_code": 0 }),
+        ResolvedAct::PowerRestart => json!({ "action": "restart", "exit_code": 0 }),
+        ResolvedAct::PowerOff => json!({ "action": "off", "exit_code": 0 }),
+        ResolvedAct::PowerSleep => json!({ "action": "sleep", "exit_code": 0 }),
+        ResolvedAct::SnapshotsCreate { .. } | ResolvedAct::SnapshotsRestore { .. } => {
+            return Err((RootErrorCode::Internal, "This act runs no command.".into()));
+        }
     };
     Ok(result)
 }
@@ -946,7 +1059,7 @@ fn execute_plan_behind_ask(
         }
     }
 
-    let _running = XBPS_EXEC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _running = ACT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     match plan {
         ResolvedPlan::Single(act) => match backend.run_resolved_act(&act, emit_output) {
             Ok(result) => (RootReply::Ok { result }, op, "ok".to_string()),
@@ -2302,6 +2415,164 @@ mod tests {
             );
         }
         assert!(backend.executed().is_empty());
+    }
+
+    /// The person's power and snapshot acts each reach Fulcrum as the exact
+    /// act, and a yes carries out that act and no other (#567).
+    #[test]
+    fn power_and_snapshot_acts_run_only_on_fulcrums_yes_to_their_exact_act() {
+        let cred = PeerCred {
+            pid: 9010,
+            uid: PERSON_UID,
+            gid: PERSON_UID,
+        };
+        let cases = [
+            (
+                "power",
+                "restart",
+                json!({}),
+                ResolvedAct::PowerRestart,
+                "/usr/bin/reboot",
+            ),
+            ("power", "off", json!({}), ResolvedAct::PowerOff, "/usr/bin/poweroff"),
+            ("power", "sleep", json!({}), ResolvedAct::PowerSleep, "/usr/bin/zzz"),
+            (
+                "snapshots",
+                "create",
+                json!({ "label": "before-update" }),
+                ResolvedAct::SnapshotsCreate {
+                    label: "before-update".into(),
+                },
+                "label: before-update",
+            ),
+            (
+                "snapshots",
+                "restore",
+                json!({ "label": "before-update" }),
+                ResolvedAct::SnapshotsRestore {
+                    label: "before-update".into(),
+                },
+                "at the next boot",
+            ),
+        ];
+        for (thing, act, args, expected, shown) in cases {
+            let req = RootRequest::Act {
+                act: RootAct::Action {
+                    thing: thing.into(),
+                    act: act.into(),
+                    args,
+                },
+                thread_id: None,
+            };
+            for decision in [FulcrumAskDecision::No, FulcrumAskDecision::Yes] {
+                let heading = format!("action: {thing} {act}");
+                let shown = shown.to_string();
+                let (sock, fulcrum) = spawn_mock_fulcrum(move |mut framed, req| {
+                    let FulcrumAskRequest::Ask { id, caller, act } = req else {
+                        panic!("expected ask request, got {req:?}");
+                    };
+                    assert_eq!(caller, "person");
+                    assert!(act.starts_with(&heading), "{act}");
+                    assert!(act.contains(&shown), "{act}");
+                    framed
+                        .write_frame(&FulcrumAskReply::Ask {
+                            id,
+                            decision,
+                            reason: None,
+                            act,
+                        })
+                        .unwrap();
+                });
+                let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
+                backend.fulcrum_socket = Some(sock.0.clone());
+                let (_, reply) = exchange_stream(cred, PERSON_UID, &backend, req.clone()).unwrap();
+                fulcrum.join().unwrap();
+                if decision == FulcrumAskDecision::Yes {
+                    assert!(matches!(reply, RootReply::Ok { .. }), "{thing} {act}: {reply:?}");
+                    assert_eq!(backend.executed(), vec![expected.clone()], "{thing} {act}");
+                } else {
+                    assert!(
+                        matches!(
+                            reply,
+                            RootReply::Error {
+                                code: RootErrorCode::PermissionDenied,
+                                ..
+                            }
+                        ),
+                        "{thing} {act}: {reply:?}"
+                    );
+                    assert!(backend.executed().is_empty(), "{thing} {act}: a no must run nothing");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bad_power_and_snapshot_arguments_are_rejected_before_asking_fulcrum() {
+        let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
+        backend.ask_outcome = AskOutcome::Approved;
+        let cred = PeerCred {
+            pid: 9011,
+            uid: PERSON_UID,
+            gid: PERSON_UID,
+        };
+        let bad = [
+            ("power", "restart", json!({ "now": true })),
+            ("power", "off", json!(["now"])),
+            ("snapshots", "create", json!({})),
+            ("snapshots", "create", json!({ "label": "../home" })),
+            ("snapshots", "create", json!({ "label": "-r" })),
+            ("snapshots", "restore", json!({ "label": "ok", "force": true })),
+            ("snapshots", "restore", json!({ "label": 7 })),
+        ];
+        for (thing, act, args) in bad {
+            let req = RootRequest::Act {
+                act: RootAct::Action {
+                    thing: thing.into(),
+                    act: act.into(),
+                    args: args.clone(),
+                },
+                thread_id: None,
+            };
+            let reply = exchange_pair(cred, PERSON_UID, &backend, req).unwrap();
+            assert!(
+                matches!(
+                    reply,
+                    RootReply::Error {
+                        code: RootErrorCode::InvalidInput,
+                        ..
+                    }
+                ),
+                "expected InvalidInput for {thing} {act} {args}, got {reply:?}"
+            );
+        }
+        assert!(backend.executed().is_empty());
+    }
+
+    #[test]
+    fn power_and_snapshot_acts_show_what_they_do_and_power_runs_voids_own_commands() {
+        assert_eq!(
+            ResolvedAct::PowerRestart.command_spec(),
+            Some(("/usr/bin/reboot", Vec::new()))
+        );
+        assert_eq!(
+            ResolvedAct::PowerOff.command_spec(),
+            Some(("/usr/bin/poweroff", Vec::new()))
+        );
+        assert_eq!(
+            ResolvedAct::PowerSleep.command_spec(),
+            Some(("/usr/bin/zzz", Vec::new()))
+        );
+        assert_eq!(
+            ResolvedPlan::Single(ResolvedAct::PowerSleep).canonical_act_text(),
+            "action: power sleep\neffect: the desktop locks and the machine sleeps\ncommand: /usr/bin/zzz"
+        );
+        let restore = ResolvedAct::SnapshotsRestore { label: "before".into() };
+        assert_eq!(restore.command_spec(), None);
+        assert_eq!(
+            ResolvedPlan::Single(restore).canonical_act_text(),
+            "action: snapshots restore\nlabel: before\neffect: the system files return to this snapshot at the next boot; home stays as it is"
+        );
     }
 
     #[test]

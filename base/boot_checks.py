@@ -19,14 +19,38 @@ def root_fills_disk(out):
     return disk > image_sectors and disk - start - size <= 4096 and 0 <= size * 512 - filesystem < 4096
 
 
-def person_may_reboot(out):
+# Void's commands that a NOPASSWD rule once let the person run as root with no
+# password and no ask (ADR 0054, #567).
+POWER_COMMANDS = ("/usr/bin/reboot", "/usr/bin/poweroff", "/usr/bin/zzz")
+
+
+def person_sudo_takes_a_password(out):
     """Whether the check's output shows the person in `wheel`, with `reboot`
-    and `poweroff` that ask sudo for Void's own, and sudo letting them run
-    both with no password: their groups, where each command is found, then
-    what sudo allows."""
-    lines = out.splitlines()
-    return len(lines) == 5 and "wheel" in lines[0].split() and lines[1:] == [
-        "/usr/local/bin/reboot", "/usr/local/bin/poweroff", "/usr/bin/reboot", "/usr/bin/poweroff"]
+    and `poweroff` from /usr/local/bin that ask sudo for Void's own, `sudo -n`
+    refusing each of Void's power commands and any other, and sudo running a
+    command as root once given the person's password: `groups`, `reboot`,
+    `poweroff`, a `no-password <command> <rc>` line for each, then
+    `password <rc>`."""
+    lines = labelled(out)
+    refused = {}
+    for line in lines.get("no-password", []):
+        command, _, rc = line.rpartition(" ")
+        refused[command] = rc
+    return ("wheel" in (only(lines, "groups") or "").split()
+            and only(lines, "reboot") == "/usr/local/bin/reboot"
+            and only(lines, "poweroff") == "/usr/local/bin/poweroff"
+            and set(refused) == {*POWER_COMMANDS, "true"}
+            and all(rc not in ("", "0") for rc in refused.values())
+            and only(lines, "password") == "0")
+
+
+def sudoers_has_no_rule_without_a_password(out):
+    """Whether the check's output shows no rule in /etc/sudoers or
+    /etc/sudoers.d that takes no password (`NOPASSWD` or `!authenticate`)
+    and sudo's rules parse: `rule <line>` for each such line found, then
+    `visudo <rc>`."""
+    lines = labelled(out)
+    return "rule" not in lines and only(lines, "visudo") == "0"
 
 
 def person_has_home(out):
@@ -891,7 +915,12 @@ def crowbar_describes_its_actions(out):
         (("input", "set"), True, False),
         (("power", "get"), False, False),
         (("power", "set"), True, False),
+        (("power", "restart"), True, True),
+        (("power", "off"), True, True),
+        (("power", "sleep"), True, True),
         (("snapshots", "list"), False, True),
+        (("snapshots", "create"), True, True),
+        (("snapshots", "restore"), True, True),
         (("software", "install"), True, True),
         (("software", "remove"), True, True),
         (("software", "update"), True, True),
@@ -1067,9 +1096,9 @@ ROOT_HELPER_MUTATING_REQ = json.dumps(
         "op": "act",
         "act": {
             "kind": "action",
-            "thing": "snapshots",
-            "act": "create",
-            "args": {"label": "boot-check-refused"},
+            "thing": "services",
+            "act": "restart",
+            "args": {"name": "boot-check-refused"},
         },
     },
     separators=(",", ":"),
@@ -1082,9 +1111,9 @@ def root_helper_answers(out):
     answers the person's account with version-1 status attributed to `person`,
     refuses root, `crowbar-shell` (both by directory mode and via SO_PEERCRED
     with the person's group), and another account via SO_PEERCRED, refuses a
-    system-changing request with `permission-denied`, lists system snapshots
-    through `crowbar snapshots list --json` with exit 0, and Base no longer
-    keeps a `NOPASSWD` sudo rule for `crowbar-snapshots list`."""
+    system-changing request it does not carry out with `permission-denied`,
+    and lists system snapshots through `crowbar snapshots list --json` with
+    exit 0. The checks above hold that no sudo rule takes no password."""
     lines = labelled(out)
     person_gid = only(lines, "person-gid")
     if not person_gid or not person_gid.isdigit():
@@ -1141,8 +1170,7 @@ def root_helper_answers(out):
         or not (listed.get("pending") is None or isinstance(listed.get("pending"), str))
     ):
         return False
-    sudo_rc = only(lines, "sudo-list-rc")
-    return sudo_rc is not None and sudo_rc != "0"
+    return True
 
 
 CROWBAR_INSTALL_CHECK = (rootfs.HERE / "checks/crowbar_install_check.sh").read_text()
@@ -1231,10 +1259,22 @@ CHECKS = [
      "sleep 0.2; done; "
      "grep -rhs \"$m-\" /var/log/socklog | sed 's/.*crowbar-check-[0-9]*-//' | sort -u",
      lambda out: {"service", "kernel"} <= set(out.split())),
-    # As the person: no password is asked for either, and sudo -n would fail if one were.
-    ("the person may reboot and power off from the terminal",
-     "id -nG; command -v reboot poweroff; sudo -n -l /usr/bin/reboot; sudo -n -l /usr/bin/poweroff",
-     lambda out: person_may_reboot(out), "person"),
+    # As the person: sudo takes their password for everything, power too, so
+    # no program of theirs restarts, powers off, or sleeps the machine without
+    # the root helper's ask (ADR 0054). `sudo -n -l` only asks whether a
+    # command would run with no password; it runs nothing.
+    ("the person's sudo takes their password, for power too",
+     "echo \"groups $(id -nG)\"; echo \"reboot $(command -v reboot)\"; "
+     "echo \"poweroff $(command -v poweroff)\"; sudo -k; "
+     + "".join(f"sudo -n -l {c} >/dev/null 2>&1; echo \"no-password {c} $?\"; " for c in POWER_COMMANDS)
+     + "sudo -n true >/dev/null 2>&1; echo \"no-password true $?\"; "
+     f"printf '%s\\n' {shlex.quote(image.LAB_ACCOUNT['password'])} | sudo -S -k -p '' true >/dev/null 2>&1; "
+     "echo \"password $?\"; sudo -k",
+     lambda out: person_sudo_takes_a_password(out), "person"),
+    ("Base keeps no sudo rule that takes no password",
+     "grep -rhsE '^[[:space:]]*[^#[:space:]].*(NOPASSWD|!authenticate)' /etc/sudoers /etc/sudoers.d "
+     "| sed 's/^/rule /'; visudo -cq; echo \"visudo $?\"",
+     lambda out: sudoers_has_no_rule_without_a_password(out)),
     # A login as the person reads LANG from /etc/locale.conf, the file the
     # launcher reads it from for every app; `locale` warns on stderr of a
     # locale glibc lacks.
@@ -1446,9 +1486,9 @@ CHECKS = [
      "rmdir \"$cg\" 2>/dev/null || true",
      lambda out: crowbar_apps_start_works(out)),
     # The root helper (ADR 0054): runs as root, serves only the person's UID,
-    # refuses crowbar-shell, root, and other accounts, refuses system changes,
-    # lists system snapshots through `crowbar snapshots list --json`, and has no
-    # NOPASSWD sudo rule left for `crowbar-snapshots list`.
+    # refuses crowbar-shell, root, and other accounts, refuses a system change
+    # it does not carry out, and lists system snapshots through
+    # `crowbar snapshots list --json`.
     ("the root helper runs as root, answers only the person, lists snapshots with no sudo rule, and refuses system changes",
      ROOT_HELPER_PROBE + PERSON_IN_GUEST
      + f"g=$(getent passwd {image.PERSON_UID} | cut -d: -f4); "
@@ -1468,9 +1508,7 @@ CHECKS = [
      f"echo \"mutating $(rh_probe {ROOT_HELPER_SOCKET} \"$u\" {shlex.quote(ROOT_HELPER_MUTATING_REQ)})\"; "
      "out=$(chpst -u \"$u\" /usr/local/bin/crowbar snapshots list --json 2>&1); rc=$?; "
      "echo \"list-rc $rc\"; "
-     "echo \"list-json $(printf '%s' \"$out\" | tr '\\n' ' ')\"; "
-     "chpst -u \"$u\" sudo -n -l /usr/local/bin/crowbar-snapshots list >/dev/null 2>&1; "
-     "echo \"sudo-list-rc $?\"",
+     "echo \"list-json $(printf '%s' \"$out\" | tr '\\n' ' ')\"",
      lambda out: root_helper_answers(out)),
     # An AppImage, as a vendor's app comes (ADR 0040): the person runs one
     # through FUSE, with Base's setuid fusermount, and no password.

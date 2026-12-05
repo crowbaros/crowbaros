@@ -27,7 +27,7 @@ mod session_bus;
 
 use crate::request;
 use crate::sys::{self, Account};
-use quick_controls::PowerAction;
+pub use quick_controls::PowerAction;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{self, Read, Write};
@@ -60,10 +60,13 @@ pub struct CommandOutput {
 /// Port for external commands executed by the launcher service so every
 /// operation in `answer()` is testable in-process.
 pub trait CommandRunner {
-    /// Launches a detached command in its own session (`gio launch`, `sudo -n`).
+    /// Launches a detached command in its own session (`gio launch`).
     fn launch(&mut self, command: &mut Command) -> Result<(), String>;
     /// Runs a short-lived tool command and returns its captured output.
     fn output(&mut self, command: &mut Command) -> Result<CommandOutput, String>;
+    /// Asks Base's root helper for a power act without waiting for the
+    /// person's answer at Fulcrum's ask.
+    fn power(&mut self, action: PowerAction) -> Result<(), String>;
 }
 
 struct SystemRunner;
@@ -80,6 +83,10 @@ impl CommandRunner for SystemRunner {
             stdout: out.stdout,
             stderr: out.stderr,
         })
+    }
+
+    fn power(&mut self, action: PowerAction) -> Result<(), String> {
+        quick_controls::ask_root_helper(action)
     }
 }
 
@@ -215,7 +222,7 @@ fn dispatch(
         }
         Request::SetWifiPower { powered } => quick_controls::set_wifi_power(person, powered, runner),
         Request::SetBluetoothPower { powered } => quick_controls::set_bluetooth_power(person, powered, runner),
-        Request::Power { action } => quick_controls::run_power(person, action, runner),
+        Request::Power { action } => quick_controls::run_power(action, runner),
     }
 }
 
@@ -390,6 +397,7 @@ mod tests {
     use crate::launcher::person_state::appearance;
     use crate::sys::tests::TempDir;
     use base64::Engine;
+    use crowbar_actions::power::PowerAct;
     use crowbar_theme::wallpaper;
     use serde_json::json;
     use std::collections::VecDeque;
@@ -439,6 +447,7 @@ mod tests {
 
     struct FakeRunner {
         launched: Vec<RecordedCommand>,
+        powered: Vec<PowerAction>,
         outputs_ran: Vec<RecordedCommand>,
         launch_result: Result<(), String>,
         output_handler: OutputHandler,
@@ -448,6 +457,7 @@ mod tests {
         fn new() -> Self {
             Self {
                 launched: Vec::new(),
+                powered: Vec::new(),
                 outputs_ran: Vec::new(),
                 launch_result: Ok(()),
                 output_handler: Box::new(|_| {
@@ -494,6 +504,11 @@ mod tests {
             let res = (self.output_handler)(&recorded);
             self.outputs_ran.push(recorded);
             res
+        }
+
+        fn power(&mut self, action: PowerAction) -> Result<(), String> {
+            self.powered.push(action);
+            Ok(())
         }
     }
 
@@ -1554,37 +1569,49 @@ mod tests {
         assert_eq!(runner.outputs_ran.len(), before_bad_path + 1);
     }
 
+    /// The shell's power words become the root helper's power acts, behind
+    /// the ask, and nothing runs `sudo` or Void's power commands itself (#567).
     #[test]
     fn power_op_only_accepts_bounded_actions_from_the_shell() {
         let home = Home::new();
-        for (action, target) in [
-            ("suspend", "/usr/bin/zzz"),
-            ("reboot", "/usr/bin/reboot"),
-            ("poweroff", "/usr/bin/poweroff"),
+        let backlight = TempDir::new();
+        for (action, expected, act) in [
+            ("suspend", PowerAction::Suspend, PowerAct::Sleep),
+            ("reboot", PowerAction::Reboot, PowerAct::Restart),
+            ("poweroff", PowerAction::Poweroff, PowerAct::Off),
         ] {
             let line = format!("{{\"op\":\"power\",\"action\":\"{action}\"}}\n");
-            let (reply, ran) = ask(line.as_bytes(), SHELL_UID, &person(home.path()));
+            let mut runner = FakeRunner::new();
+            let reply = answer(
+                SHELL_UID,
+                SHELL_UID,
+                &mut line.as_bytes(),
+                &person(home.path()),
+                &backlight.0,
+                &mut runner,
+            );
             assert_eq!(reply, json!({"ok": true}), "{action}");
-            assert_eq!(ran.len(), 1, "{action}");
-            assert_eq!(ran[0].program, "/usr/bin/sudo");
-            assert_eq!(ran[0].args, ["-n", target]);
+            assert_eq!(runner.powered, [expected], "{action}");
+            assert_eq!(expected.act(), act, "{action}");
+            assert!(runner.launched.is_empty() && runner.outputs_ran.is_empty(), "{action}");
         }
 
-        let (bad_action, ran_bad) = ask(
-            b"{\"op\":\"power\",\"action\":\"rm -rf /\"}\n",
-            SHELL_UID,
-            &person(home.path()),
-        );
-        assert_eq!(bad_action["ok"], false);
-        assert!(ran_bad.is_empty());
-
-        let (non_shell, ran_non_shell) = ask(
-            b"{\"op\":\"power\",\"action\":\"reboot\"}\n",
-            1003,
-            &person(home.path()),
-        );
-        assert_eq!(non_shell["ok"], false);
-        assert!(ran_non_shell.is_empty());
+        for (line, peer) in [
+            (&b"{\"op\":\"power\",\"action\":\"rm -rf /\"}\n"[..], SHELL_UID),
+            (&b"{\"op\":\"power\",\"action\":\"reboot\"}\n"[..], 1003),
+        ] {
+            let mut runner = FakeRunner::new();
+            let reply = answer(
+                peer,
+                SHELL_UID,
+                &mut &line[..],
+                &person(home.path()),
+                &backlight.0,
+                &mut runner,
+            );
+            assert_eq!(reply["ok"], false);
+            assert!(runner.powered.is_empty() && runner.launched.is_empty());
+        }
     }
 
     #[test]

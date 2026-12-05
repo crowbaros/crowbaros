@@ -54,8 +54,7 @@ impl StoragePage {
             cx.notify();
             return;
         }
-        self.state
-            .begin_mutation(format!("Confirm the request for '{name}' in the terminal."));
+        self.state.begin_mutation(action.waiting(&name));
         let collect = Arc::clone(&self.collect);
         let task = cx.background_executor().spawn(async move {
             let outcome = action.execute(&name);

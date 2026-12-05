@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: MIT
-//! Power & Lock idle timeout settings actions (`power get`, `power set`).
+//! Power & Lock idle timeout settings actions (`power get`, `power set`), and
+//! the machine's power acts as root (`power restart`, `power off`, `power
+//! sleep`).
 //!
 //! Owns reading and atomic writing of `$XDG_CONFIG_HOME/crowbaros/power.json`
 //! (schema 1) and live application through Fulcrum's settings bridge
-//! (`CROWBAR_DISPLAY_SOCKET`).
+//! (`CROWBAR_DISPLAY_SOCKET`). The power acts go to Base's root helper, which
+//! carries one out only on the person's yes at Fulcrum's ask (ADR 0054).
 
 use crate::error::ActionError;
 use crate::fulcrum::{FulcrumBridge, FulcrumError, SocketFulcrumBridge};
+use crate::root_helper;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -391,9 +395,131 @@ pub fn set_with(paths: &PowerPaths, args: &PowerSetArgs, bridge: &dyn FulcrumBri
     Ok(Power::from_settings(&next, live))
 }
 
+/// One of the machine's power acts, each carried out as root behind the ask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PowerAct {
+    Restart,
+    Off,
+    Sleep,
+}
+
+impl PowerAct {
+    /// The act's word in its action name: `power restart`, `power off`, `power sleep`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Restart => "restart",
+            Self::Off => "off",
+            Self::Sleep => "sleep",
+        }
+    }
+}
+
+/// Empty arguments object for `power restart`, `power off`, and `power sleep`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PowerActArgs {}
+
+/// Answer after a power act's command ran as root.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PowerActResult {
+    pub action: String,
+    pub exit_code: i32,
+}
+
+/// Restarts, powers off, or sleeps the machine through Base's root helper,
+/// behind Fulcrum's ask. Returns once the person has answered and the act's
+/// command has run; sleep returns when the machine wakes.
+pub fn run_act(act: PowerAct) -> Result<PowerActResult, ActionError> {
+    run_act_at(&root_helper::default_socket_path(), act)
+}
+
+/// Same as [`run_act`] targeting an explicit root helper socket path.
+pub fn run_act_at(socket: &Path, act: PowerAct) -> Result<PowerActResult, ActionError> {
+    let value = root_helper::run_action_streaming(socket, "power", act.name(), serde_json::json!({}), |_, _| {})?;
+    serde_json::from_value(value).map_err(|e| {
+        ActionError::corrupt_state(format!("Unreadable power {} result from root helper: {e}", act.name()))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn power_acts_go_to_the_root_helper_by_name_and_read_its_answer() {
+        use crowbar_ipc::frames::{self, FramedStream};
+        use crowbar_ipc::root_helper::{
+            MAX_REQUEST_FRAME, PROTOCOL_VERSION, RootAct, RootErrorCode, RootReply, RootRequest,
+        };
+        use std::os::unix::net::UnixListener;
+        use std::time::{Duration, Instant};
+
+        for (act, reply) in [
+            (
+                PowerAct::Restart,
+                RootReply::Ok {
+                    result: serde_json::json!({ "action": "restart", "exit_code": 0 }),
+                },
+            ),
+            (
+                PowerAct::Off,
+                RootReply::Ok {
+                    result: serde_json::json!({ "action": "off", "exit_code": 0 }),
+                },
+            ),
+            (
+                PowerAct::Sleep,
+                RootReply::Error {
+                    code: RootErrorCode::PermissionDenied,
+                    message: "Refused at Fulcrum's ask.".into(),
+                },
+            ),
+        ] {
+            let path = std::env::temp_dir().join(format!("cb-power-act-{}-{}.sock", std::process::id(), act.name()));
+            let _ = fs::remove_file(&path);
+            let listener = UnixListener::bind(&path).unwrap();
+            let refused = matches!(reply, RootReply::Error { .. });
+            let server = std::thread::spawn(move || {
+                let (stream, _) = listener.accept().unwrap();
+                let deadline = Instant::now() + Duration::from_secs(3);
+                let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
+                let hello = framed.read_frame_bytes_before(deadline).unwrap();
+                assert!(frames::states_version(&hello, PROTOCOL_VERSION));
+                framed
+                    .write_frame_before(&serde_json::json!({ "version": PROTOCOL_VERSION }), deadline)
+                    .unwrap();
+                let req: RootRequest = framed.read_frame_before(deadline).unwrap();
+                framed.write_frame_before(&reply, deadline).unwrap();
+                req
+            });
+            let result = run_act_at(&path, act);
+            let req = server.join().unwrap();
+            let _ = fs::remove_file(&path);
+            assert_eq!(
+                req,
+                RootRequest::Act {
+                    act: RootAct::Action {
+                        thing: "power".into(),
+                        act: act.name().into(),
+                        args: serde_json::json!({}),
+                    },
+                    thread_id: None,
+                }
+            );
+            if refused {
+                assert_eq!(result.unwrap_err().kind, crate::error::ErrorKind::PermissionDenied);
+            } else {
+                assert_eq!(
+                    result.unwrap(),
+                    PowerActResult {
+                        action: act.name().into(),
+                        exit_code: 0
+                    }
+                );
+            }
+        }
+    }
     use crate::error::ErrorKind;
     use crate::input::InputSettings;
     use std::os::unix::fs::PermissionsExt;

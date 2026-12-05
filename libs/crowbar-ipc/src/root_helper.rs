@@ -70,6 +70,17 @@ pub fn is_valid_xbps_package_name(name: &str) -> bool {
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
 }
 
+/// Validates a system snapshot label: 1 to 48 ASCII letters, digits, hyphens,
+/// or underscores, starting with a letter or digit, so a label can never name
+/// a path outside Base's snapshot store or read as an option.
+pub fn is_valid_snapshot_label(label: &str) -> bool {
+    (1..=48).contains(&label.len())
+        && label.as_bytes()[0].is_ascii_alphanumeric()
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 fn default_empty_object() -> Value {
     Value::Object(Map::new())
 }
@@ -389,6 +400,27 @@ mod tests {
         assert!(is_valid_xbps_package_name("python3-3.13.0_1"));
         for bad in ["", "-y", "--repository", "./foo", "a b", "foo/bar", "pkg;rm"] {
             assert!(!is_valid_xbps_package_name(bad), "{bad:?} should be rejected");
+        }
+    }
+
+    #[test]
+    fn snapshot_labels_cannot_name_a_path_or_an_option() {
+        assert!(is_valid_snapshot_label("Before_update-2"));
+        assert!(is_valid_snapshot_label(&"a".repeat(48)));
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../home",
+            "etc/passwd",
+            "-r",
+            "_x",
+            "X\n",
+            "a b",
+            "caf\u{e9}",
+            &"a".repeat(49),
+        ] {
+            assert!(!is_valid_snapshot_label(bad), "{bad:?} should be rejected");
         }
     }
 }

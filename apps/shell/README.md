@@ -65,8 +65,11 @@ historical behavior evidence, not a current Fedora workflow.
 - Clicking the top-right Quick Settings control opens a floating layer popover
   with Wi-Fi (`iwd`), Bluetooth (`BlueZ`), PipeWire volume and microphone mute,
   display brightness (when `/sys/class/backlight/*` exists), Lock/Suspend/Reboot/Power
-  Off actions (with confirmation on Reboot and Power Off), and a shortcut to
-  Studio Settings. Hardware volume, mute, and brightness keys or Quick Settings
+  Off actions, and a shortcut to Studio Settings. Suspend, Reboot, and Power Off
+  go to Base's launcher, which asks the root helper for `power sleep`, `power
+  restart`, or `power off` as the person; Fulcrum's ask shows the exact act and
+  waits for the person's yes, so the popover asks nothing of its own, and the
+  shell never reaches the root helper itself. Hardware volume, mute, and brightness keys or Quick Settings
   changes show a brief non-focus-stealing OSD pill clear of the dock that
   auto-dismisses.
 - Clicking the center clock in the bar toggles a month calendar popover with

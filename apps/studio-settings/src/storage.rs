@@ -4,6 +4,8 @@
 use serde::Deserialize;
 use std::{fs, os::unix::fs::MetadataExt, process::Command};
 
+use crowbar_actions::{ActionError, ErrorKind};
+
 #[derive(Deserialize)]
 pub struct Volume {
     pub target: String,
@@ -31,15 +33,7 @@ struct MountTable {
 
 pub use crowbar_actions::snapshots::SnapshotInventory as Inventory;
 
-pub fn valid_label(name: &str) -> bool {
-    (1..=48).contains(&name.len())
-        && name.as_bytes()[0].is_ascii_alphanumeric()
-        && name
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-}
-
-const HELPER: &str = "/usr/local/bin/crowbar-snapshots";
+pub use crowbar_ipc::root_helper::is_valid_snapshot_label as valid_label;
 
 fn inventory() -> Result<Inventory, String> {
     inventory_with(crowbar_actions::snapshots::list)
@@ -67,33 +61,37 @@ pub enum Action {
 }
 
 impl Action {
+    /// Makes or restores the snapshot through Base's root helper, which waits
+    /// for the person's yes at Fulcrum's ask: no terminal and no password.
     pub fn execute(self, name: &str) -> Result<(), String> {
+        self.execute_with(name, |action, name| {
+            match action {
+                Self::Create => crowbar_actions::snapshots::create(name),
+                Self::Rollback => crowbar_actions::snapshots::restore(name),
+            }
+            .map(drop)
+        })
+    }
+
+    fn execute_with(self, name: &str, run: impl FnOnce(Self, &str) -> Result<(), ActionError>) -> Result<(), String> {
         if !valid_label(name) {
             return Err("Invalid snapshot label.".into());
         }
-        let verb = match self {
-            Self::Create => "create",
-            Self::Rollback => "rollback",
-        };
-        let status = Command::new("/usr/bin/foot")
-            .args([
-                "--title",
-                "Confirm system snapshot",
-                "--",
-                "/usr/bin/sudo",
-                "--",
-                HELPER,
-                verb,
-                name,
-            ])
-            .status()
-            .map_err(|_| "Could not open the snapshot confirmation terminal.")?;
-        if status.success() {
-            Ok(())
-        } else if status.code() == Some(3) {
-            Err("Cancelled.".into())
-        } else {
-            Err("Snapshot operation failed. Refresh to check the current inventory.".into())
+        run(self, name).map_err(|err| match err.kind {
+            ErrorKind::PermissionDenied => "Cancelled.".into(),
+            ErrorKind::Conflict => format!("{}. Refresh to check the current inventory.", err.message),
+            ErrorKind::Unavailable if err.message.contains("Fulcrum") => {
+                "The ask could not be shown, so nothing changed.".into()
+            }
+            _ => "Snapshot operation failed. Refresh to check the current inventory.".into(),
+        })
+    }
+
+    /// What the page says while Fulcrum's ask waits for the person.
+    pub fn waiting(self, name: &str) -> String {
+        match self {
+            Self::Create => format!("Answer the ask to create '{name}'."),
+            Self::Rollback => format!("Answer the ask to restore '{name}' at the next boot."),
         }
     }
 }
@@ -224,6 +222,49 @@ mod tests {
             .snapshot_status()
             .contains("could not be identified")
         );
+    }
+
+    #[test]
+    fn create_and_restore_go_to_the_actions_and_a_no_reads_as_cancelled() {
+        let mut ran = Vec::new();
+        Action::Create
+            .execute_with("before", |action, name| {
+                ran.push((matches!(action, Action::Create), name.to_string()));
+                Ok(())
+            })
+            .unwrap();
+        Action::Rollback
+            .execute_with("before", |action, name| {
+                ran.push((matches!(action, Action::Create), name.to_string()));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(ran, [(true, "before".into()), (false, "before".into())]);
+
+        let refused = Action::Rollback.execute_with("before", |_, _| {
+            Err(ActionError::permission_denied("Refused at Fulcrum's ask."))
+        });
+        assert_eq!(refused.unwrap_err(), "Cancelled.");
+        let busy = Action::Create.execute_with("before", |_, _| {
+            Err(ActionError::conflict("That snapshot label already exists"))
+        });
+        assert_eq!(
+            busy.unwrap_err(),
+            "That snapshot label already exists. Refresh to check the current inventory."
+        );
+        let no_ask = Action::Create.execute_with("before", |_, _| {
+            Err(ActionError::unavailable("Could not confirm act with Fulcrum: gone"))
+        });
+        assert_eq!(no_ask.unwrap_err(), "The ask could not be shown, so nothing changed.");
+
+        let mut called = false;
+        let bad = Action::Create.execute_with("../home", |_, _| {
+            called = true;
+            Ok(())
+        });
+        assert_eq!(bad.unwrap_err(), "Invalid snapshot label.");
+        assert!(!called);
+        assert_eq!(Action::Create.waiting("x"), "Answer the ask to create 'x'.");
     }
 
     #[test]

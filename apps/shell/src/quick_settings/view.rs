@@ -5,7 +5,7 @@
 use gpui::{layer_shell::*, prelude::*, *};
 use std::time::Instant;
 
-use super::{AudioQuickState, OSD_DURATION, OsdKind, OsdState, PowerConfirm};
+use super::{AudioQuickState, OSD_DURATION, OsdKind, OsdState};
 use crate::{
     chrome,
     events::{Event, MediaKey},
@@ -19,7 +19,6 @@ use crate::{
 pub struct QuickSettingsPopover {
     model: Entity<Model>,
     focus: FocusHandle,
-    confirm_power: Option<PowerConfirm>,
     busy: bool,
     error: Option<String>,
 }
@@ -122,7 +121,6 @@ impl Render for QuickSettingsPopover {
         let wifi = &qs.wifi;
         let bt = &qs.bluetooth;
         let brightness = &qs.brightness;
-        let confirm_power = self.confirm_power;
         let error = self.error.clone();
 
         let wifi_label = if !wifi.available {
@@ -575,126 +573,67 @@ impl Render for QuickSettingsPopover {
             panel = panel.child(div().text_size(px(11.)).text_color(rgb(p.muted)).child(err));
         }
 
-        if let Some(confirm) = confirm_power {
-            panel = panel.child(
-                div()
-                    .p(px(10.))
-                    .rounded(px(8.))
-                    .bg(rgb(p.surface))
-                    .border_1()
-                    .border_color(rgb(p.focus))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(confirm.prompt()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(6.))
-                            .child(
-                                div()
-                                    .id("qs-power-cancel")
-                                    .h(px(26.))
-                                    .px(px(8.))
-                                    .rounded(px(6.))
-                                    .bg(rgb(p.canvas))
-                                    .border_1()
-                                    .border_color(rgb(p.line))
-                                    .flex()
-                                    .items_center()
-                                    .cursor_pointer()
-                                    .text_size(px(11.5))
-                                    .child("Cancel")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.confirm_power = None;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .id("qs-power-confirm")
-                                    .h(px(26.))
-                                    .px(px(10.))
-                                    .rounded(px(6.))
-                                    .bg(rgb(p.accent))
-                                    .text_color(rgb(p.on_accent))
-                                    .flex()
-                                    .items_center()
-                                    .cursor_pointer()
-                                    .text_size(px(11.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(confirm.confirm_label())
-                                    .on_click(cx.listener(move |this, _, w, cx| {
-                                        let action = confirm.action_name();
-                                        let launcher = this.model.read(cx).launcher_client.clone();
-                                        this.confirm_power = None;
-                                        this.close(w, cx);
-                                        std::thread::spawn(move || {
-                                            if let Err(e) = launcher.power_action(action) {
-                                                log::warn!("SHELL power action={action} failed: {e}");
-                                            }
-                                        });
-                                    })),
-                            ),
-                    ),
-            );
-        } else {
-            let power_btn = |id: &'static str, label: &'static str| {
-                div()
-                    .id(id)
-                    .flex_1()
-                    .h(px(30.))
-                    .rounded(px(7.))
-                    .bg(rgb(p.surface))
-                    .border_1()
-                    .border_color(rgb(p.line))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|s| s.opacity(0.85))
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(label)
-            };
-            panel = panel.child(
-                div()
-                    .flex()
-                    .gap(px(6.))
-                    .child(power_btn("qs-lock", "Lock").on_click(cx.listener(|this, _, w, cx| {
-                        let compositor = this.model.read(cx).compositor.clone();
-                        this.close(w, cx);
-                        compositor.lock(true);
-                    })))
-                    .child(
-                        power_btn("qs-suspend", "Suspend").on_click(cx.listener(|this, _, w, cx| {
-                            let launcher = this.model.read(cx).launcher_client.clone();
+        // Each power act goes to Base's launcher, which asks the root helper as
+        // the person. Fulcrum's ask then shows the exact act and waits for the
+        // person's yes, so Quick Settings asks nothing of its own (#567).
+        let power_btn = |id: &'static str, label: &'static str, action: &'static str| {
+            div()
+                .id(id)
+                .flex_1()
+                .h(px(30.))
+                .rounded(px(7.))
+                .bg(rgb(p.surface))
+                .border_1()
+                .border_color(rgb(p.line))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.85))
+                .text_size(px(11.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(label)
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    let launcher = this.model.read(cx).launcher_client.clone();
+                    this.close(w, cx);
+                    std::thread::spawn(move || {
+                        if let Err(e) = launcher.power_action(action) {
+                            log::warn!("SHELL power action={action} failed: {e}");
+                        }
+                    });
+                }))
+        };
+        panel = panel.child(
+            div()
+                .flex()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .id("qs-lock")
+                        .flex_1()
+                        .h(px(30.))
+                        .rounded(px(7.))
+                        .bg(rgb(p.surface))
+                        .border_1()
+                        .border_color(rgb(p.line))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|s| s.opacity(0.85))
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Lock")
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            let compositor = this.model.read(cx).compositor.clone();
                             this.close(w, cx);
-                            std::thread::spawn(move || {
-                                if let Err(e) = launcher.power_action("suspend") {
-                                    log::warn!("SHELL power action=suspend failed: {e}");
-                                }
-                            });
+                            compositor.lock(true);
                         })),
-                    )
-                    .child(power_btn("qs-reboot", "Reboot").on_click(cx.listener(|this, _, _, cx| {
-                        this.confirm_power = Some(PowerConfirm::Reboot);
-                        cx.notify();
-                    })))
-                    .child(
-                        power_btn("qs-poweroff", "Power Off").on_click(cx.listener(|this, _, _, cx| {
-                            this.confirm_power = Some(PowerConfirm::PowerOff);
-                            cx.notify();
-                        })),
-                    ),
-            );
-        }
+                )
+                .child(power_btn("qs-suspend", "Suspend", "suspend"))
+                .child(power_btn("qs-reboot", "Reboot", "reboot"))
+                .child(power_btn("qs-poweroff", "Power Off", "poweroff")),
+        );
 
         div()
             .id("quick-settings-backdrop")
@@ -745,7 +684,6 @@ pub fn toggle(model: Entity<Model>, cx: &mut App) {
             cx.new(|_| QuickSettingsPopover {
                 model: model2,
                 focus,
-                confirm_power: None,
                 busy: false,
                 error: None,
             })
