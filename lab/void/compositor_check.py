@@ -946,7 +946,7 @@ def check_window_actions(ev, qmp):
                  "windows: the person moves" in log and "acts for thread t-windows001" in log
                  and "refused typing" in log)
     finally:
-        ev.run("pkill -f 'crowbar-probe keylog wa-'; rm -f /tmp/wa-one.out /tmp/wa-two.out /tmp/wa.out /tmp/wa.err; true",
+        ev.run("pkill -f 'crowbar-probe keylog wa-[ot]'; rm -f /tmp/wa-one.out /tmp/wa-two.out /tmp/wa.out /tmp/wa.err; true",
                check=False)
         ev.run(f"rmdir {thread_cg} 2>/dev/null || true", check=False)
 

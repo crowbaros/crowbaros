@@ -456,6 +456,21 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
     }
 }
 
+/// A cell as a terminal may show it: an app chooses its own title and app
+/// ID, so a control character in one (a newline, or an escape that would
+/// redraw the terminal) is written as an escape of Rust's instead.
+fn printable(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
 /// A table of windows for a person: the workspace that shows, then one row
 /// per window, with `*` marking the one that has the keyboard.
 fn format_window_list(list: &WindowList) -> String {
@@ -470,15 +485,15 @@ fn format_window_list(list: &WindowList) -> String {
         .iter()
         .map(|w| {
             [
-                w.id.clone(),
+                printable(&w.id),
                 w.workspace.to_string(),
-                w.display.clone().unwrap_or_else(|| "-".to_string()),
+                w.display.as_deref().map_or_else(|| "-".to_string(), printable),
                 if w.app_id.is_empty() {
                     "-".to_string()
                 } else {
-                    w.app_id.clone()
+                    printable(&w.app_id)
                 },
-                w.title.clone(),
+                printable(&w.title),
             ]
         })
         .collect();
@@ -508,6 +523,25 @@ fn format_window_list(list: &WindowList) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_window_list_for_a_person_never_writes_a_titles_control_characters() {
+        let list = crate::windows::WindowList {
+            workspace: 1,
+            windows: vec![crate::windows::WindowInfo {
+                id: "0x2".into(),
+                app_id: "evil\u{1b}]0;x\u{7}".into(),
+                title: "two\nlines\u{1b}[2J".into(),
+                workspace: 1,
+                display: Some("DP-1".into()),
+                focused: true,
+            }],
+        };
+        let out = super::format_window_list(&list);
+        assert!(!out.chars().any(|c| c.is_control() && c != '\n'), "{out:?}");
+        assert_eq!(out.lines().count(), 3, "{out}");
+        assert!(out.contains("two\\nlines\\u{1b}[2J"), "{out}");
+    }
+
     use super::*;
     use crate::describe::describe;
     use crate::error::ErrorKind;
