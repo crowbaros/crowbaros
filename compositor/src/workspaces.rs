@@ -22,10 +22,19 @@ impl State {
         self.workspace
     }
 
-    /// Shows a workspace. Its windows come back where they were.
+    /// Shows a workspace. Its windows come back where they were. Showing
+    /// one, even the one that shows, ends a visit to an Agent's workspace.
     pub fn show_workspace(&mut self, workspace: u32) {
-        if !(1..=WORKSPACES).contains(&workspace) || workspace == self.workspace {
+        if !(1..=WORKSPACES).contains(&workspace) {
             return;
+        }
+        if workspace == self.workspace {
+            self.end_agent_workspace_visit();
+            return;
+        }
+        if let Some(visit) = self.agent_workspaces.visit.take() {
+            self.reanchor_agent_workspace(visit.workspace);
+            self.forget_agent_workspace_if_empty(visit.workspace);
         }
         self.workspace = workspace;
         log::debug!("workspace shown workspace={workspace}");
@@ -33,9 +42,21 @@ impl State {
         self.shares_agent_surface_check();
     }
 
-    /// Moves a window to another workspace. The workspace showing stays.
+    /// Moves a window to another workspace: one of the nine, or its
+    /// thread's Agent's workspace. The workspace showing stays. A window
+    /// that crosses between an Agent's workspace and the person's keeps its
+    /// place and size, kept inside where it lands, and a window in a mode
+    /// fills its mode there.
     pub(crate) fn move_to_workspace(&mut self, surface: SurfaceId, workspace: u32) {
-        if !(1..=WORKSPACES).contains(&workspace) {
+        let agent = crate::agent_workspaces::is_agent_workspace(workspace);
+        if agent {
+            let Some(thread) = self.window_thread(surface) else {
+                return;
+            };
+            if self.agent_workspace_of(thread) != Some(workspace) {
+                return;
+            }
+        } else if !(1..=WORKSPACES).contains(&workspace) {
             return;
         }
         let Some(window) = self.windows.iter_mut().find(|window| window.surface == surface) else {
@@ -44,26 +65,75 @@ impl State {
         if window.workspace == workspace {
             return;
         }
+        let left = window.workspace;
         window.workspace = workspace;
+        let crossed = crate::agent_workspaces::is_agent_workspace(left) || agent;
+        if crossed {
+            self.fit_moved_window(surface);
+        }
+        if crate::agent_workspaces::is_agent_workspace(left) {
+            self.forget_agent_workspace_if_empty(left);
+        }
         self.workspace_changed();
+    }
+
+    /// A window moved between an Agent's workspace and the person's: kept
+    /// inside the room where it landed, and fitted to its mode there.
+    pub(crate) fn fit_moved_window(&mut self, surface: SurfaceId) {
+        let Some(window) = self.windows.iter().find(|window| window.surface == surface) else {
+            return;
+        };
+        let (mode, workspace, location) = (window.mode, window.workspace, window.location);
+        let size = self.window_geometry(surface);
+        let bounds = if crate::agent_workspaces::is_agent_workspace(workspace) {
+            self.agent_placement_bounds(workspace)
+        } else {
+            self.output_of_window(surface)
+                .map(|output| self.placement_bounds(output))
+        };
+        let Some(bounds) = bounds else {
+            return;
+        };
+        let target = self.toplevel_mode_rect(surface, mode);
+        let Some(window) = self.windows.iter_mut().find(|window| window.surface == surface) else {
+            return;
+        };
+        match target {
+            Some(rect) => {
+                window.location = (rect.x, rect.y);
+                window.fitted = Some(rect);
+                if let Some(floating) = window.floating.as_mut() {
+                    let (x, y) = crate::windows::clamp_location(
+                        (floating.x, floating.y),
+                        (floating.width, floating.height),
+                        bounds,
+                    );
+                    (floating.x, floating.y) = (x, y);
+                }
+            }
+            None => {
+                window.location = crate::windows::clamp_location(location, (size.width, size.height), bounds);
+            }
+        }
+        if target.is_some() {
+            self.configure(surface);
+        }
     }
 
     /// After what shows changed: the person's keyboard leaves a hidden window,
     /// every window's client is told its outputs, the person's pointer looks
     /// again at what is under it, and every output is drawn again.
-    fn workspace_changed(&mut self) {
+    pub(crate) fn workspace_changed(&mut self) {
         self.note_workspaces_changed();
         self.agent_input_workspace_changed();
         if let Some(focus) = self.seat.desktop_keyboard_focus {
+            // Hidden is drawn on no display: on a workspace that does not
+            // show, or under a visit to an Agent's workspace that took its
+            // display, or in an Agent's workspace the person has left.
             let root = self.root_of(focus);
-            let hidden = self
-                .windows
-                .iter()
-                .any(|window| window.surface == root && window.workspace != self.workspace);
+            let hidden = self.windows.iter().any(|window| window.surface == root) && !self.window_is_shown(root);
             let popup_of_hidden = self.toplevel_of(root).is_some_and(|toplevel| {
-                self.windows
-                    .iter()
-                    .any(|window| window.surface == toplevel && window.workspace != self.workspace)
+                self.windows.iter().any(|window| window.surface == toplevel) && !self.window_is_shown(toplevel)
             });
             if hidden || popup_of_hidden {
                 self.seat.desktop_keyboard_focus = None;
@@ -74,13 +144,35 @@ impl State {
         for surface in windows {
             self.update_outputs_of_window_tree(surface);
         }
+        // A window that no display shows now and the Agent drives, or a
+        // thread's own window, goes on off screen, its pending frames
+        // answered.
+        let unseen: Vec<SurfaceId> = self
+            .windows
+            .iter()
+            .map(|window| window.surface)
+            .filter(|surface| self.is_window_offscreen_active(*surface))
+            .collect();
+        for surface in unseen {
+            self.queue_offscreen_redraw_if_pending(surface);
+        }
         self.refresh_pointer_focus();
         self.queue_redraw_all();
     }
 
-    /// Whether a surface is a window on the workspace showing.
+    /// Whether a surface is a window some display shows: its workspace
+    /// shows there, and it is on that display. A display that shows an
+    /// Agent's workspace in place of the person's does not show the
+    /// person's windows on it. With no display, a window on the workspace
+    /// showing counts as shown, as it always has.
     pub(crate) fn window_is_shown(&self, surface: SurfaceId) -> bool {
-        self.workspace_of(surface) == Some(self.workspace)
+        let Some(workspace) = self.workspace_of(surface) else {
+            return false;
+        };
+        if self.outputs.is_empty() {
+            return self.workspace_is_showing(workspace);
+        }
+        self.workspace_is_showing(workspace) && !self.outputs_showing(surface).is_empty()
     }
 
     /// The workspace each window is on, as the shell is told it.
@@ -120,10 +212,14 @@ impl State {
     /// waited on by the Agent, so Fulcrum keeps its output membership and
     /// progresses its frames off screen.
     pub(crate) fn is_window_offscreen_active(&self, surface: SurfaceId) -> bool {
-        if self.locked() || self.agent_input.global_stop {
-            return false;
+        // A thread's own window runs at full speed whenever no display shows
+        // it, and goes on while the desktop is locked, so a long job finishes
+        // (ADR 0046). A display that shows an Agent's workspace in place of
+        // the person's does not show the person's windows there.
+        if self.window_thread(surface).is_some() {
+            return self.locked() || self.outputs_showing(surface).is_empty();
         }
-        if self.window_is_shown(surface) {
+        if self.locked() || self.agent_input.global_stop || self.window_is_shown(surface) {
             return false;
         }
         self.agent_input.window_owner.contains_key(&surface)
@@ -151,7 +247,7 @@ impl State {
         let Some(toplevel) = self.toplevel_of(surface) else {
             return Vec::new();
         };
-        if self.window_is_shown(toplevel) || !self.is_window_offscreen_active(toplevel) {
+        if !self.is_window_offscreen_active(toplevel) {
             return Vec::new();
         }
         let Some(corner) = self.xdg_location_any_workspace(surface, 0) else {
@@ -206,7 +302,7 @@ impl State {
     /// Activates off-screen output/frame progression for a hidden-workspace
     /// window when the Agent begins using or waiting on it.
     pub(crate) fn activate_offscreen_window(&mut self, surface: SurfaceId) {
-        if self.locked() || self.agent_input.global_stop || self.window_is_shown(surface) {
+        if !self.is_window_offscreen_active(surface) {
             return;
         }
         self.update_outputs_of_window_tree(surface);
@@ -227,15 +323,12 @@ impl State {
     /// `surface` already has unanswered frame callbacks or presentation
     /// feedback waiting.
     pub(crate) fn queue_offscreen_redraw_if_pending(&mut self, surface: SurfaceId) {
-        if self.locked() || self.agent_input.global_stop {
+        if !self.is_window_offscreen_active(surface) {
             return;
         }
         let Some(workspace) = self.workspace_of(surface) else {
             return;
         };
-        if workspace == self.workspace {
-            return;
-        }
         if self.has_pending_window_callbacks(surface) {
             self.queue_offscreen_redraw(workspace);
         }
@@ -245,7 +338,7 @@ impl State {
     /// after a read-only `capture_window` if it has pending callbacks, without
     /// leaving the hidden workspace spinning continuously.
     pub(crate) fn nudge_offscreen_window_once(&mut self, surface: SurfaceId) {
-        if self.locked() || self.window_is_shown(surface) {
+        if self.window_is_shown(surface) || (self.locked() && self.window_thread(surface).is_none()) {
             return;
         }
         let Some(workspace) = self.workspace_of(surface) else {

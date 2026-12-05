@@ -3,6 +3,7 @@
 //! persistent layer windows, and the shell event loop.
 
 mod agent;
+mod agent_workspaces;
 mod appearance;
 mod calendar;
 mod catalog;
@@ -356,6 +357,8 @@ fn main() -> anyhow::Result<()> {
         Some("--start-session") => return control_server::start_session(),
         #[cfg(feature = "gallery")]
         Some("--drawer-gallery") => return drawer::gallery::run(std::env::args().skip(2).collect()),
+        #[cfg(feature = "gallery")]
+        Some("--bar-gallery") => return drawer::gallery::run_bar(std::env::args().skip(2).collect()),
         Some(_) => {
             anyhow::bail!("Use --version, --list-apps, --launcher, --quit or --start-session")
         }

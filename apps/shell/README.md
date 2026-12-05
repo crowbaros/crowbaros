@@ -32,6 +32,20 @@ Its scenes are `thread`, `request`, `share`, `share-menu`, `share-clipboard-menu
 `models`, `picker`, `trouble`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `delete`, `long`,
 `waits`, `waits-list`, and `waits-many`.
 
+The bar gallery shows the real bar, a 24-pixel layer across the top, from a
+fixed snapshot of the desktop and fixed threads, built the same way:
+
+```sh
+cargo run --release --locked --features gallery -- --bar-gallery agent-workspaces \
+  [--theme light] [--display-width 1280]
+```
+
+Its scenes are `plain`, the person's terminal on workspace 1 and no thread's
+window; `agent-workspaces`, the same with two threads' chips, the second with
+the Agent's pointer at work; `visiting`, with the person looking at the first
+thread's Agent's workspace; and `menu`, with the first chip's menu of windows
+open, one in the Agent's workspace and one on workspace 2.
+
 GPUI 0.2.2 uses the existing verified layer-shell backport, a patch with
 which a still window commits nothing, and one with which a destroyed window
 draws nothing ([patches](patches/README.md)).
@@ -102,6 +116,28 @@ historical behavior evidence, not a current Fedora workflow.
 - Workspace and window focus requests go over the compositor's control
   channel, and the compositor tells the shell of each change to the windows
   and workspaces as it happens, so the bar shows it at once.
+- A window a thread's program opens is that thread's, and opens in the
+  thread's Agent's workspace, not on the person's. After the numbered
+  workspaces and a thin divider, the bar shows a chip for each thread that
+  has a window anywhere, with the Agent's sign, in the order of the threads'
+  IDs. Resting the pointer on a chip shows the thread's title, and a dot on
+  it says the Agent's pointer is at work in one of that thread's windows.
+  Clicking a chip shows that Agent's workspace in place of the person's on
+  the display the pointer is on (`show_agent_workspace`). While the person
+  is there, its chip fills with the accent and no numbered chip does, and a
+  numbered chip, or Super+1 to 9, brings them back. A thread with a window
+  has a button in its header in the Agent's surface that goes there too.
+- Right-clicking a thread's chip opens a menu of its windows, wherever they
+  are (`crowbaros-agent-window-menu`). A window in the Agent's workspace has
+  **Bring here**, which moves it to the person's workspace (`move_window`)
+  and, if the person is looking at the Agent's workspace, shows their own
+  workspace so they see it arrive. A window on one of the person's
+  workspaces says which, and has **Send back**, which returns it to the
+  thread's Agent's workspace (`return_window`). The keys do the same:
+  Super+Shift+1 to 9 move the window with the keyboard to that workspace,
+  and Super+Shift+0 sends a thread's window back. A window keeps its place
+  and size where it lands, does not take the keyboard, and stays the
+  thread's to use.
 - A still desktop draws nothing: the bar, dock, lock screen, and wallpaper
   commit only when what they show changes.
 - Viewer can save a custom wallpaper in the person's appearance directory.

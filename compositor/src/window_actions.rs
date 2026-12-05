@@ -285,7 +285,17 @@ impl State {
         let keyboard = self.keyboard_windows();
         match *action {
             Action::Show(workspace) => {
-                workspace != self.workspace && keyboard.iter().any(|window| self.workspace_of(*window).is_some())
+                // Showing any of the nine ends the person's visit to an
+                // Agent's workspace, which takes the keyboard from a window
+                // there.
+                let ends_visit = self.agent_workspaces.visit.is_some_and(|visit| {
+                    keyboard
+                        .iter()
+                        .any(|window| self.workspace_of(*window) == Some(visit.workspace))
+                });
+                ends_visit
+                    || (workspace != self.workspace
+                        && keyboard.iter().any(|window| self.workspace_of(*window).is_some()))
             }
             Action::Move(window, workspace) => {
                 keyboard.contains(&window) && self.workspace_of(window) != Some(workspace)
@@ -405,14 +415,14 @@ impl State {
             .map(|window| {
                 let requests = self.xdg.get(&window.surface).map(|xdg| &xdg.toplevel);
                 let display = self
-                    .output_of_window(window.surface)
+                    .display_of_window(window.surface)
                     .and_then(|number| self.outputs.iter().find(|output| output.number == number))
                     .map(|output| cap(&output.name));
                 crowbar_windows_list_v1::Event::Window {
                     id: window_id(window.surface),
                     app_id: cap(requests.map_or("", |requests| requests.app_id.as_str())),
                     title: cap(requests.map_or("", |requests| requests.title.as_str())),
-                    workspace: window.workspace,
+                    workspace: crate::agent_workspaces::wire_workspace(window.workspace),
                     display,
                     focused: u32::from(keyboard == Some(window.surface)),
                 }

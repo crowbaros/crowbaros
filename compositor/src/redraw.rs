@@ -89,7 +89,7 @@ impl State {
         }
         if let Some(drag_window) = self.agent_drag_window_for_icon(root) {
             if let Some(workspace) = self.workspace_of(drag_window) {
-                if workspace == self.workspace {
+                if self.workspace_is_showing(workspace) {
                     self.queue_redraw_all();
                 } else if self.is_window_offscreen_active(drag_window) {
                     self.queue_offscreen_redraw(workspace);
@@ -99,7 +99,7 @@ impl State {
         }
         let toplevel = self.toplevel_of(root).unwrap_or(root);
         if let Some(workspace) = self.workspace_of(toplevel)
-            && workspace != self.workspace
+            && (!self.workspace_is_showing(workspace) || self.is_window_offscreen_active(toplevel))
         {
             if self.xdg.get(&root).is_some_and(|xdg| xdg.mapped) {
                 self.update_outputs_of(root);
@@ -240,7 +240,7 @@ impl State {
         let shown: Vec<SurfaceId> = self
             .windows
             .iter()
-            .filter(|window| window.workspace == self.workspace)
+            .filter(|window| self.workspace_on_output(number) == window.workspace)
             .map(|window| window.surface)
             .chain(self.layer_surfaces())
             .filter(|surface| self.surfaces.get(surface).and_then(|s| s.entered.first()) == Some(&number))
@@ -297,10 +297,28 @@ impl State {
         self.offscreen_one_shot.clear();
     }
 
+    /// Whether a workspace's windows may progress off screen: a hidden one
+    /// while the desktop is unlocked, and while it is locked, any that holds
+    /// a thread's own window, whose work goes on (ADR 0046).
+    fn offscreen_allowed(&self, workspace: u32) -> bool {
+        if self.locked() {
+            return self
+                .windows
+                .iter()
+                .any(|window| window.workspace == workspace && window.thread.is_some());
+        }
+        !self.workspace_is_showing(workspace)
+            || self.windows.iter().any(|window| {
+                window.workspace == workspace
+                    && (self.is_window_offscreen_active(window.surface)
+                        || (self.offscreen_one_shot.contains(&window.surface) && !self.window_is_shown(window.surface)))
+            })
+    }
+
     /// Queues an off-screen frame pass for a hidden workspace that has active
     /// Agent capture or input. Never wakes a physical display.
     pub(crate) fn queue_offscreen_redraw(&mut self, workspace: u32) {
-        if workspace == self.workspace || self.locked() {
+        if !self.offscreen_allowed(workspace) {
             return;
         }
         let entry = self.offscreen_redraw.entry(workspace).or_default();
@@ -322,7 +340,7 @@ impl State {
     }
 
     fn draw_offscreen(&mut self, workspace: u32) {
-        if workspace == self.workspace || self.locked() {
+        if !self.offscreen_allowed(workspace) {
             self.clear_offscreen_workspace(workspace);
             return;
         }
@@ -385,7 +403,7 @@ impl State {
     /// One off-screen frame time elapsed on `workspace`: runs another pass only
     /// if something active on that workspace changed meanwhile, else goes idle.
     pub(crate) fn offscreen_wait_over(&mut self, workspace: u32, timer_of_draw: u64) {
-        if workspace == self.workspace || self.locked() {
+        if !self.offscreen_allowed(workspace) {
             self.clear_offscreen_workspace(workspace);
             return;
         }

@@ -88,7 +88,12 @@ pub struct WindowsCloseArgs {
     pub window: String,
 }
 
+/// The workspace Fulcrum gives a window in its thread's Agent's workspace,
+/// which is none of the person's nine.
+pub const AGENT_WORKSPACE: u32 = 0;
+
 /// One window, as the desktop context gives it: never what it holds.
+/// `workspace` is 1 to 9, or [`AGENT_WORKSPACE`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WindowInfo {

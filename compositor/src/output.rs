@@ -114,6 +114,7 @@ impl State {
         });
         self.queue_redraw(number);
         self.emit_outputs_changed();
+        self.agent_workspaces_outputs_changed();
         self.ask_on_outputs_changed();
         number
     }
@@ -150,6 +151,11 @@ impl State {
             let area = self.usable_area(first);
             let bounds: Vec<_> = self.outputs.iter().map(Output::rect).collect();
             for window in &mut self.windows {
+                // An Agent's workspace needs no display: its windows move
+                // with it, below.
+                if crate::agent_workspaces::is_agent_workspace(window.workspace) {
+                    continue;
+                }
                 if !bounds
                     .iter()
                     .any(|rect| rect.contains(window.location.0, window.location.1))
@@ -161,6 +167,7 @@ impl State {
                 }
             }
         }
+        self.agent_workspaces_outputs_changed();
         let windows: Vec<_> = self.windows.iter().map(|window| window.surface).collect();
         for surface in windows {
             self.update_outputs_of(surface);

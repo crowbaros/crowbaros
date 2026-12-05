@@ -38,7 +38,16 @@ pub struct Client {
     pub fullscreen: bool,
     /// The display this window is on, as Fulcrum names it.
     pub output: String,
+    /// The thread whose program opened this window, which makes it that
+    /// thread's: it opens in the thread's Agent's workspace (`workspace` 0)
+    /// and stays the thread's wherever the person moves it. `None` for the
+    /// person's own window.
+    pub thread: Option<String>,
 }
+
+/// A window that is in its thread's Agent's workspace is said to be on this
+/// workspace, which is none of the person's.
+pub const AGENT_WORKSPACE: i32 = 0;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Snapshot {
@@ -48,6 +57,9 @@ pub struct Snapshot {
     pub connected: bool,
     /// The compositor locked the session: the lock screen shows.
     pub locked: bool,
+    /// The thread whose Agent's workspace the person is looking at, in place
+    /// of their own workspace, which `workspace` still names.
+    pub visiting: Option<String>,
 }
 
 /// The summon gesture, Super+Space, as the compositor tells of it.
@@ -176,6 +188,20 @@ pub trait Adapter: Send + Sync {
     fn snapshot(&self) -> Result<Snapshot>;
     fn focus_workspace(&self, id: i32) -> Result<()>;
     fn focus_window(&self, address: &str) -> Result<()>;
+    /// Shows a thread's Agent's workspace in place of the person's, on the
+    /// display the pointer is on.
+    fn show_agent_workspace(&self, _thread: &str) -> Result<()> {
+        bail!("This compositor has no Agent's workspaces")
+    }
+    /// Moves a window to one of the person's workspaces, 1 to 9, without
+    /// giving it the keyboard or changing the workspace that shows.
+    fn move_window(&self, _address: &str, _workspace: i32) -> Result<()> {
+        bail!("This compositor does not move windows for the shell")
+    }
+    /// Sends a thread's window back to its thread's Agent's workspace.
+    fn return_window(&self, _address: &str) -> Result<()> {
+        bail!("This compositor has no Agent's workspaces")
+    }
     /// Says the person is launching an app, whose first window then takes
     /// the keyboard. A compositor that does not ask for it is not told.
     fn launching(&self) -> Result<()> {
@@ -384,6 +410,8 @@ fn snapshot_from(message: serde_json::Value) -> Result<Snapshot> {
         fullscreen: bool,
         #[serde(default)]
         output: String,
+        #[serde(default)]
+        thread: Option<String>,
     }
     #[derive(Deserialize)]
     struct Reply {
@@ -391,6 +419,8 @@ fn snapshot_from(message: serde_json::Value) -> Result<Snapshot> {
         active: Option<String>,
         #[serde(default)]
         locked: bool,
+        #[serde(default)]
+        visiting: Option<String>,
         windows: Vec<Window>,
     }
     let reply: Reply = serde_json::from_value(message)?;
@@ -405,6 +435,7 @@ fn snapshot_from(message: serde_json::Value) -> Result<Snapshot> {
             attention: w.attention,
             fullscreen: w.fullscreen,
             output: w.output,
+            thread: w.thread,
         })
         .collect();
     let active = clients
@@ -418,6 +449,7 @@ fn snapshot_from(message: serde_json::Value) -> Result<Snapshot> {
         active,
         connected: true,
         locked: reply.locked,
+        visiting: reply.visiting,
     })
 }
 
@@ -555,6 +587,7 @@ impl Adapter for Hyprland {
             active: serde_json::from_str(&self.request("j/activewindow")?)?,
             connected: true,
             locked: false,
+            visiting: None,
         })
     }
 
@@ -757,6 +790,21 @@ impl Adapter for Compositor {
 
     fn focus_window(&self, address: &str) -> Result<()> {
         self.request(serde_json::json!({"op": "focus_window", "id": address}))
+            .map(drop)
+    }
+
+    fn show_agent_workspace(&self, thread: &str) -> Result<()> {
+        self.request(serde_json::json!({"op": "show_agent_workspace", "thread": thread}))
+            .map(drop)
+    }
+
+    fn move_window(&self, address: &str, workspace: i32) -> Result<()> {
+        self.request(serde_json::json!({"op": "move_window", "id": address, "workspace": workspace}))
+            .map(drop)
+    }
+
+    fn return_window(&self, address: &str) -> Result<()> {
+        self.request(serde_json::json!({"op": "return_window", "id": address}))
             .map(drop)
     }
 
@@ -1250,6 +1298,30 @@ impl CompositorClient {
         }
     }
 
+    /// Shows a thread's Agent's workspace in place of the person's.
+    pub fn show_agent_workspace(&self, thread: String) {
+        self.agent_workspace_requests(vec![crate::agent_workspaces::Request::Show { thread }]);
+    }
+
+    /// Asks for each of an Agent's workspace's requests in turn, in order,
+    /// off the thread that draws the shell.
+    pub fn agent_workspace_requests(&self, requests: Vec<crate::agent_workspaces::Request>) {
+        let Some(adapter) = self.adapter.clone() else {
+            return;
+        };
+        if requests.is_empty() {
+            return;
+        }
+        std::thread::spawn(move || {
+            for request in requests {
+                if let Err(e) = request.send(adapter.as_ref()) {
+                    log::warn!("Agent's workspace: {e}");
+                    return;
+                }
+            }
+        });
+    }
+
     pub fn focus_window(&self, address: String) {
         if address.starts_with("0x") && address[2..].chars().all(|c| c.is_ascii_hexdigit()) {
             let Some(adapter) = self.adapter.clone() else {
@@ -1579,6 +1651,7 @@ mod tests {
             attention: false,
             fullscreen: false,
             output: String::new(),
+            thread: None,
         };
         assert_eq!(
             snapshot,
@@ -1593,12 +1666,14 @@ mod tests {
                         attention: false,
                         fullscreen: false,
                         output: String::new(),
+                        thread: None,
                     },
                     studio.clone(),
                 ],
                 active: studio,
                 connected: true,
                 locked: false,
+                visiting: None,
             }
         );
         peer.join().unwrap();
@@ -1615,6 +1690,54 @@ mod tests {
         compositor.focus_window("0x1f").unwrap();
 
         peer.join().unwrap();
+    }
+
+    #[test]
+    fn agent_workspace_requests_use_the_compositors_wire_format() {
+        let (compositor, peer) = scripted(vec![
+            (
+                r#"{"op":"show_agent_workspace","thread":"t-1"}"#,
+                &[r#"{"reply":"ok"}"#],
+            ),
+            (
+                r#"{"id":"0x2","op":"move_window","workspace":3}"#,
+                &[r#"{"reply":"ok"}"#],
+            ),
+            (r#"{"id":"0x2","op":"return_window"}"#, &[r#"{"reply":"ok"}"#]),
+        ]);
+
+        compositor.show_agent_workspace("t-1").unwrap();
+        compositor.move_window("0x2", 3).unwrap();
+        compositor.return_window("0x2").unwrap();
+
+        peer.join().unwrap();
+    }
+
+    #[test]
+    fn a_snapshot_names_each_windows_thread_and_the_agents_workspace_the_person_visits() {
+        let snapshot = snapshot_from(serde_json::json!({
+            "reply": "snapshot", "workspace": 2, "active": null, "locked": false, "visiting": "t-1",
+            "windows": [
+                {"id": "0x1", "app_id": "foot", "title": "~", "workspace": 0, "thread": "t-1"},
+                {"id": "0x2", "app_id": "foot", "title": "build", "workspace": 2, "thread": "t-1"},
+                {"id": "0x3", "app_id": "org.example.Notes", "title": "Notes", "workspace": 2, "thread": null}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(snapshot.visiting.as_deref(), Some("t-1"));
+        assert_eq!(snapshot.clients[0].workspace.id, AGENT_WORKSPACE);
+        assert_eq!(snapshot.clients[0].thread.as_deref(), Some("t-1"));
+        assert_eq!(snapshot.clients[1].thread.as_deref(), Some("t-1"));
+        assert_eq!(snapshot.clients[2].thread, None);
+
+        // A compositor that knows nothing of Agent's workspaces still gives a snapshot.
+        let older = snapshot_from(serde_json::json!({
+            "reply": "snapshot", "workspace": 1, "active": null,
+            "windows": [{"id": "0x1", "app_id": "foot", "title": "~", "workspace": 1}]
+        }))
+        .unwrap();
+        assert_eq!(older.visiting, None);
+        assert_eq!(older.clients[0].thread, None);
     }
 
     #[test]
@@ -1755,6 +1878,7 @@ mod tests {
             attention: false,
             fullscreen: false,
             output: String::new(),
+            thread: None,
         };
         assert_eq!(
             snapshot,
@@ -1764,6 +1888,7 @@ mod tests {
                 active: terminal,
                 connected: true,
                 locked: false,
+                visiting: None,
             }
         );
         peer.join().unwrap();
@@ -1800,6 +1925,7 @@ mod tests {
                     attention: false,
                     fullscreen: false,
                     output: String::new(),
+                    thread: None,
                 },
                 Client {
                     address: "0x2".into(),
@@ -1809,6 +1935,7 @@ mod tests {
                     attention: false,
                     fullscreen: false,
                     output: String::new(),
+                    thread: None,
                 },
             ]
         );

@@ -1684,6 +1684,7 @@ fn visual_share_pins_window_id_ignores_focus_changes_switches_targets_auto_clear
         attention: false,
         fullscreen: false,
         output: "Virtual-1".into(),
+        thread: None,
     };
     let editor = make_client("0x2", "com.crowbaros.Editor", "notes.md", 1);
     let terminal = make_client("0x3", "com.crowbaros.Terminal", "~/Code/crowbaros", 1);
@@ -1701,6 +1702,7 @@ fn visual_share_pins_window_id_ignores_focus_changes_switches_targets_auto_clear
             active: editor.clone(),
             connected: true,
             locked: false,
+            visiting: None,
         },
         displays: vec!["Virtual-1".into(), "HDMI-A-1".into()],
     });
@@ -1721,6 +1723,7 @@ fn visual_share_pins_window_id_ignores_focus_changes_switches_targets_auto_clear
             active: Client::default(),
             connected: true,
             locked: false,
+            visiting: None,
         },
         displays: vec!["Virtual-1".into(), "HDMI-A-1".into()],
     });
@@ -1752,6 +1755,7 @@ fn visual_share_pins_window_id_ignores_focus_changes_switches_targets_auto_clear
             active: terminal.clone(),
             connected: true,
             locked: false,
+            visiting: None,
         },
         displays: vec!["Virtual-1".into(), "HDMI-A-1".into()],
     });
@@ -1866,6 +1870,7 @@ fn visual_share_pins_window_id_ignores_focus_changes_switches_targets_auto_clear
             active: terminal,
             connected: true,
             locked: false,
+            visiting: None,
         },
         displays: vec!["Virtual-1".into()],
     });
@@ -1998,6 +2003,7 @@ fn multiple_visual_allowances_individual_revoke_workspace_default_and_sent_bind_
         attention: false,
         fullscreen: false,
         output: "Virtual-1".into(),
+        thread: None,
     };
     let editor_w1 = make_client("0x2", "com.crowbaros.Editor", "notes.md", 1);
     let term_w1 = make_client("0x3", "com.crowbaros.Terminal", "shell", 1);
@@ -2014,6 +2020,7 @@ fn multiple_visual_allowances_individual_revoke_workspace_default_and_sent_bind_
             active: editor_w1.clone(),
             connected: true,
             locked: false,
+            visiting: None,
         },
         displays: vec!["Virtual-1".into()],
     });
@@ -2031,6 +2038,7 @@ fn multiple_visual_allowances_individual_revoke_workspace_default_and_sent_bind_
             active: Client::default(),
             connected: true,
             locked: false,
+            visiting: None,
         },
         displays: vec!["Virtual-1".into()],
     });
@@ -2048,6 +2056,7 @@ fn multiple_visual_allowances_individual_revoke_workspace_default_and_sent_bind_
             active: Client::default(),
             connected: true,
             locked: false,
+            visiting: None,
         },
         displays: vec!["Virtual-1".into()],
     });
@@ -2136,6 +2145,7 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
         attention: false,
         fullscreen: false,
         output: "Virtual-1".into(),
+        thread: None,
     };
     let editor_w1 = make_client("0x2", "com.crowbaros.Editor", "notes.md", 1);
     let term_w2 = make_client("0x9", "com.crowbaros.Terminal", "other-ws", 2);
@@ -2149,6 +2159,7 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
             active: editor_w1,
             connected: true,
             locked: false,
+            visiting: None,
         },
         displays: vec!["Virtual-1".into()],
     });
@@ -2293,6 +2304,7 @@ fn round3_display_unplug_is_authoritative_and_send_preserves_off_workspace_stage
         attention: false,
         fullscreen: false,
         output: output.into(),
+        thread: None,
     };
     let editor_w1 = make_client("0x2", "com.crowbaros.Editor", "notes.md", 1, "HDMI-A-1");
 
@@ -2306,6 +2318,7 @@ fn round3_display_unplug_is_authoritative_and_send_preserves_off_workspace_stage
             active: editor_w1.clone(),
             connected: true,
             locked: false,
+            visiting: None,
         },
         displays: vec!["DP-1".into(), "HDMI-A-1".into()],
     });
@@ -2342,6 +2355,7 @@ fn round3_display_unplug_is_authoritative_and_send_preserves_off_workspace_stage
             active: Client::default(),
             connected: true,
             locked: false,
+            visiting: None,
         },
         displays: vec!["DP-1".into()],
     });
@@ -2379,6 +2393,7 @@ fn round3_display_unplug_is_authoritative_and_send_preserves_off_workspace_stage
             active: editor_w1,
             connected: true,
             locked: false,
+            visiting: None,
         },
         displays: vec!["DP-1".into()],
     });
@@ -2441,6 +2456,7 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
         attention: false,
         fullscreen: false,
         output: "Virtual-1".into(),
+        thread: None,
     };
     let terminal = Client {
         address: "0x3".into(),
@@ -2450,6 +2466,7 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
         attention: false,
         fullscreen: false,
         output: "Virtual-1".into(),
+        thread: None,
     };
 
     let mut ctrl = connected_controller();
@@ -2462,6 +2479,7 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
             active: editor,
             connected: true,
             locked: false,
+            visiting: None,
         },
         displays: vec!["Virtual-1".into()],
     });
@@ -2651,6 +2669,7 @@ fn staged_once_use_stays_visible_beside_allowance_and_queued_once_use_is_refused
         attention: false,
         fullscreen: false,
         output: "Virtual-1".into(),
+        thread: None,
     };
     let terminal = Client {
         address: "0x3".into(),
@@ -2660,6 +2679,7 @@ fn staged_once_use_stays_visible_beside_allowance_and_queued_once_use_is_refused
         attention: false,
         fullscreen: false,
         output: "Virtual-1".into(),
+        thread: None,
     };
 
     let mut ctrl = connected_controller();
@@ -2672,6 +2692,7 @@ fn staged_once_use_stays_visible_beside_allowance_and_queued_once_use_is_refused
             active: editor,
             connected: true,
             locked: false,
+            visiting: None,
         },
         displays: vec!["Virtual-1".into()],
     });
@@ -2852,6 +2873,7 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
             attention: false,
             fullscreen: true,
             output: "DP-1".into(),
+            thread: None,
         }],
         ..Default::default()
     };
@@ -2994,6 +3016,7 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
             attention: false,
             fullscreen: true,
             output: "DP-1".into(),
+            thread: None,
         }],
         ..Default::default()
     };
@@ -3308,6 +3331,7 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
         attention: false,
         fullscreen: false,
         output: "Virtual-1".into(),
+        thread: None,
     };
     let editor_again = editor.clone();
     let mut ctrl = connected_controller();
@@ -3320,6 +3344,7 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
             active: editor,
             connected: true,
             locked: false,
+            visiting: None,
         },
         displays: vec!["Virtual-1".into()],
     });
@@ -3391,6 +3416,7 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
             active: editor_again,
             connected: true,
             locked: false,
+            visiting: None,
         },
         displays: vec!["Virtual-1".into()],
     });

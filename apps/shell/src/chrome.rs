@@ -5,7 +5,7 @@
 use gpui::{prelude::*, *};
 
 use crate::{
-    agent, appearance, calendar,
+    agent, agent_workspaces, appearance, calendar,
     catalog::AppEntry,
     compositor, drawer, launcher, lock, quick_settings,
     ui::{Model, asset, icon},
@@ -484,6 +484,9 @@ impl Render for Bar {
             .map(|c| c.workspace.id)
             .collect();
         let workspaces = bar_workspaces(active, &m.snapshot.clients);
+        let agent_chips =
+            agent_workspaces::agent_chips(&m.snapshot, &m.agent.state().threads, &m.agent.state().active_uses);
+        let chip_mark = mark.clone();
         let calendar_open = m.is_calendar_open();
         let quick_settings_open = m.is_quick_settings_open();
         let compositor = m.compositor.clone();
@@ -530,7 +533,7 @@ impl Render for Bar {
                             .children(workspaces.into_iter().map(|id| {
                                 let has_windows = occupied.contains(&id);
                                 let attention = wanting.contains(&id);
-                                let selected = active == id;
+                                let selected = agent_workspaces::numbered_chip_selected(&m.snapshot, id);
                                 let ws_compositor = compositor.clone();
                                 div()
                                     .id(("workspace", id as usize))
@@ -575,6 +578,65 @@ impl Render for Bar {
                                     .on_click(move |_, _, _| ws_compositor.focus_workspace(id))
                             })),
                     )
+                    .when(!agent_chips.is_empty(), |d| {
+                        d.child(div().w(px(1.)).h(px(10.)).bg(rgb(p.line))).child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(2.))
+                                .children(agent_chips.into_iter().enumerate().map(|(index, chip)| {
+                                    let show_compositor = compositor.clone();
+                                    let show_thread = chip.thread.clone();
+                                    let menu_thread = chip.thread.clone();
+                                    let title: SharedString = chip.title.clone().into();
+                                    div()
+                                        .id(("agent-workspace", index))
+                                        .relative()
+                                        .w(px(22.))
+                                        .h(px(17.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(4.))
+                                        .cursor_pointer()
+                                        .bg(rgb(if chip.visiting { p.accent } else { p.canvas }))
+                                        .hover(move |s| s.bg(rgb(if chip.visiting { p.accent } else { p.surface })))
+                                        .child(img(chip_mark.clone()).size(px(11.)).object_fit(ObjectFit::Contain))
+                                        .when(chip.using && !chip.visiting, |d| {
+                                            d.child(
+                                                div()
+                                                    .absolute()
+                                                    .right(px(1.))
+                                                    .top(px(1.))
+                                                    .size(px(4.))
+                                                    .rounded_full()
+                                                    .bg(rgb(p.accent)),
+                                            )
+                                        })
+                                        .tooltip(move |_, cx| {
+                                            cx.new(|_| agent_workspaces::ChipTip {
+                                                label: title.clone(),
+                                                palette: p,
+                                            })
+                                            .into()
+                                        })
+                                        .on_click(move |_, _, _| {
+                                            show_compositor.show_agent_workspace(show_thread.clone())
+                                        })
+                                        .on_mouse_down(
+                                            MouseButton::Right,
+                                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                                agent_workspaces::toggle_menu(
+                                                    this.model.clone(),
+                                                    menu_thread.clone(),
+                                                    f32::from(event.position.x),
+                                                    cx,
+                                                )
+                                            }),
+                                        )
+                                })),
+                        )
+                    })
                     .when(!title.is_empty(), |d| {
                         d.child(div().w(px(1.)).h(px(10.)).bg(rgb(p.line))).child(
                             div()
@@ -916,6 +978,7 @@ mod tests {
             attention,
             fullscreen: false,
             output: String::new(),
+            thread: None,
         };
         assert!(occupied_workspaces(&[]).is_empty());
         assert_eq!(bar_workspaces(1, &[]), vec![1, 2, 3, 4]);
@@ -960,6 +1023,7 @@ mod tests {
             attention: false,
             fullscreen: false,
             output: String::new(),
+            thread: None,
         };
         let settings_client = compositor::Client {
             address: "0x2".into(),
@@ -969,6 +1033,7 @@ mod tests {
             attention: false,
             fullscreen: false,
             output: String::new(),
+            thread: None,
         };
 
         let empty = compositor::Snapshot::default();
@@ -981,6 +1046,7 @@ mod tests {
             active: foot_client.clone(),
             connected: true,
             locked: false,
+            visiting: None,
         };
         assert_eq!(
             dock_pin_state(Some(&foot), &focused_foot),
@@ -999,6 +1065,7 @@ mod tests {
             active: foot_client,
             connected: true,
             locked: false,
+            visiting: None,
         };
         assert_eq!(
             dock_pin_state(Some(&settings), &urgent_snapshot),
@@ -1011,6 +1078,7 @@ mod tests {
             active: compositor::Client::default(),
             connected: true,
             locked: false,
+            visiting: None,
         };
         assert_eq!(
             dock_pin_state(Some(&settings), &no_active),

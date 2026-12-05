@@ -48,6 +48,7 @@ pub struct ContextWindow {
     pub width: i32,
     pub height: i32,
     pub attention: bool,
+    pub thread: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -112,6 +113,7 @@ impl ContextState {
                 width,
                 height,
                 attention,
+                thread,
             } => {
                 self.windows.insert(
                     id.clone(),
@@ -127,6 +129,7 @@ impl ContextState {
                         width,
                         height,
                         attention: attention != 0,
+                        thread,
                     },
                 );
                 false

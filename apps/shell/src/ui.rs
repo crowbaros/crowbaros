@@ -244,6 +244,7 @@ pub enum ActivePopover {
     Calendar(WindowHandle<calendar::CalendarPopover>),
     ThemeSwitcher(WindowHandle<appearance::ThemeSwitcher>),
     Picker(WindowHandle<clipboard_picker::Picker>),
+    WindowMenu(WindowHandle<crate::agent_workspaces::WindowMenu>),
 }
 
 impl ActivePopover {
@@ -256,6 +257,7 @@ impl ActivePopover {
             ActivePopover::Calendar(w) => w.update(cx, |view, w, cx| view.close(w, cx)).is_ok(),
             ActivePopover::ThemeSwitcher(w) => w.update(cx, |view, w, cx| view.close(w, cx)).is_ok(),
             ActivePopover::Picker(w) => w.update(cx, |view, w, cx| view.close(w, cx)).is_ok(),
+            ActivePopover::WindowMenu(w) => w.update(cx, |view, w, cx| view.close(w, cx)).is_ok(),
         }
     }
 

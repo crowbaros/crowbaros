@@ -127,6 +127,9 @@ pub struct State {
     pub(crate) agent: crate::agent::Agent,
     /// The workspace showing.
     pub(crate) workspace: u32,
+    /// Each thread's Agent's workspace, and the one the person is looking
+    /// at (`agent_workspaces.rs`).
+    pub(crate) agent_workspaces: crate::agent_workspaces::AgentWorkspaces,
     pub(crate) controls: crate::control::Controls,
     pub(crate) theme_colors: [u32; 3],
     pub(crate) explicit_sync: crate::explicit_sync::ExplicitSync,
@@ -213,6 +216,7 @@ impl State {
             seat: crate::seat::Seat::new(),
             agent: crate::agent::Agent::default(),
             workspace: 1,
+            agent_workspaces: crate::agent_workspaces::AgentWorkspaces::default(),
             controls: crate::control::Controls::default(),
             theme_colors: [
                 crate::scene::FRAME_FOCUSED,

@@ -2465,6 +2465,7 @@ mod tests {
             mode: Some("floating".to_string()),
             rect: None,
             attention: false,
+            thread: None,
         };
         let payload = format_window_event_json(&WindowEvent::Opened(win.lean()));
         assert_eq!(payload["matched"], true);
@@ -2494,6 +2495,7 @@ mod tests {
             mode: None,
             rect: None,
             attention: false,
+            thread: None,
         };
         let win_b = DesktopWindow {
             id: "0x2".to_string(),
@@ -2504,6 +2506,7 @@ mod tests {
             mode: None,
             rect: None,
             attention: false,
+            thread: None,
         };
         coord.record_thread_window_events("t-1", vec![WindowEvent::Opened(win_a), WindowEvent::Opened(win_b)]);
 

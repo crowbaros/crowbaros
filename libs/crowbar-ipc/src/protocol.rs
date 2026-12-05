@@ -29,11 +29,26 @@ pub struct DesktopWindow {
     pub rect: Option<WindowRect>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub attention: bool,
+    /// The thread whose program opened the window on that thread's Wayland
+    /// socket, which sees and uses it with no share. `None` for the person's
+    /// window. A window in its thread's Agent's workspace has `workspace` 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
 }
 
+/// The `workspace` Fulcrum gives a window in its thread's Agent's workspace.
+pub const AGENT_WORKSPACE: i32 = 0;
+
 impl DesktopWindow {
+    /// Whether the window is in its thread's Agent's workspace, not on one of
+    /// the person's workspaces.
+    pub fn in_agent_workspace(&self) -> bool {
+        self.workspace == AGENT_WORKSPACE
+    }
+
     /// Returns the lean ambient view of this window (`id`, `app_id`, `title`,
-    /// `workspace`), omitting display, layout mode, geometry, and attention.
+    /// `workspace`, and the thread that opened it), omitting display, layout
+    /// mode, geometry, and attention.
     pub fn lean(&self) -> Self {
         Self {
             id: self.id.clone(),
@@ -44,6 +59,7 @@ impl DesktopWindow {
             mode: None,
             rect: None,
             attention: false,
+            thread: self.thread.clone(),
         }
     }
 }
@@ -1277,6 +1293,24 @@ where
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn desktop_window_carries_the_thread_that_opened_it_and_old_json_still_parses() {
+        let old: DesktopWindow =
+            serde_json::from_value(json!({ "id": "0x1", "app_id": "foot", "title": "~", "workspace": 1 })).unwrap();
+        assert_eq!(old.thread, None);
+        assert!(!old.in_agent_workspace());
+        assert!(serde_json::to_value(&old).unwrap().get("thread").is_none());
+
+        let own: DesktopWindow = serde_json::from_value(
+            json!({ "id": "0x7", "app_id": "foot", "title": "build", "workspace": 0, "thread": "t-1" }),
+        )
+        .unwrap();
+        assert_eq!(own.thread.as_deref(), Some("t-1"));
+        assert!(own.in_agent_workspace());
+        assert_eq!(own.lean().thread.as_deref(), Some("t-1"));
+        assert_eq!(serde_json::to_value(&own).unwrap()["thread"], "t-1");
+    }
 
     #[test]
     fn thread_updated_distinguishes_absent_null_and_set_effort() {

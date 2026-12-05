@@ -1532,7 +1532,7 @@ impl State {
             // the person's work. The windows are bottom to top.
             let covered_by_window = self.windows[index + 1..]
                 .iter()
-                .any(|w| w.workspace == self.workspace && self.window_rect(w).overlaps(&rect));
+                .any(|w| self.window_is_shown(w.surface) && self.window_rect(w).overlaps(&rect));
             // Nor does one an OVERLAY shell layer on its display covers, as
             // the launcher: the bar and the dock (TOP) frame the desktop and
             // hold nothing back. The mark's floating overlay shows the ask

@@ -472,6 +472,7 @@ impl ContextCache {
                 width,
                 height,
                 attention,
+                thread,
             } => {
                 let mode_str = match mode {
                     crowbar_agent_context_v1::window_mode::FLOATING => "floating",
@@ -493,6 +494,7 @@ impl ContextCache {
                         mode: Some(mode_str.to_string()),
                         rect: Some(WindowRect { x, y, width, height }),
                         attention: attention != 0,
+                        thread: thread.map(|s| sanitize_label(&s)).filter(|s| !s.is_empty()),
                     },
                 );
                 if self.received_done && !existed && !self.batch_opened.contains(&id) {
@@ -2648,6 +2650,10 @@ pub struct CaptureSpec {
     /// `SessionStopped` into `Locked` vs `NotFound` vs `NotShared`).
     pub snapshot: Option<DesktopContext>,
     pub damage_mode: DamageMode,
+    /// The thread the capture is taken for. A window that thread opened is
+    /// its own to see with no share, locked or not, so a refusal there is
+    /// never classified as `NotShared` or `Locked`.
+    pub thread: Option<String>,
 }
 
 /// Outcome of one [`CaptureSpec`], classified into Lever's [`FulcrumError`].
@@ -2775,8 +2781,18 @@ impl Drop for CaptureWorker {
     }
 }
 
-fn classify_capture_refusal(target: &CaptureTarget, snapshot: Option<&DesktopContext>) -> FulcrumError {
+/// Classifies a capture Fulcrum refused, from the desktop snapshot taken
+/// before it. A window `thread` opened needs no share and stays its own to
+/// capture while the desktop is locked, so a refusal there means it went.
+pub(crate) fn classify_capture_refusal(
+    target: &CaptureTarget,
+    snapshot: Option<&DesktopContext>,
+    thread: Option<&str>,
+) -> FulcrumError {
     if let Some(ctx) = snapshot {
+        if let Some(own) = owned_window_refusal(target, ctx, thread) {
+            return own;
+        }
         if ctx.locked {
             return FulcrumError::Locked;
         }
@@ -2802,6 +2818,29 @@ fn classify_capture_refusal(target: &CaptureTarget, snapshot: Option<&DesktopCon
         }
     }
     FulcrumError::NotShared
+}
+
+/// The refusal for a window `thread` opened, which no share and no lock
+/// gates: it has gone, or has no area to capture. `None` for any other target.
+pub(crate) fn owned_window_refusal(
+    target: &CaptureTarget,
+    ctx: &DesktopContext,
+    thread: Option<&str>,
+) -> Option<FulcrumError> {
+    let (CaptureTarget::Window { id }, Some(thread)) = (target, thread) else {
+        return None;
+    };
+    let norm = normalize_window_id(id);
+    let win = ctx.windows.iter().find(|w| normalize_window_id(&w.id) == norm)?;
+    if win.thread.as_deref() != Some(thread) {
+        return None;
+    }
+    if win.rect.as_ref().is_some_and(|r| r.width <= 0 || r.height <= 0) {
+        return Some(FulcrumError::NotVisible("Window has no visible area.".to_string()));
+    }
+    Some(FulcrumError::NotFound(format!(
+        "The window this thread opened with ID {id} is no longer open."
+    )))
 }
 
 /// Maximum capture edge in Fulcrum (`compositor/src/scene.rs:MAX_CAPTURE_EDGE`).
@@ -2888,19 +2927,35 @@ fn run_capture_spec(spec: &CaptureSpec, cache: &mut CaptureSessionCache) -> Resu
             match capture_frame_on_socket(alias_path, &spec.target, spec.timeout) {
                 Ok(frame) => SessionFrameOutcome::Captured(frame),
                 Err(WaylandCaptureError::NotListed | WaylandCaptureError::SessionStopped) => {
-                    return Err(classify_capture_refusal(&spec.target, spec.snapshot.as_ref()));
+                    return Err(classify_capture_refusal(
+                        &spec.target,
+                        spec.snapshot.as_ref(),
+                        spec.thread.as_deref(),
+                    ));
                 }
                 Err(WaylandCaptureError::OutputNotFound) => {
-                    return Err(classify_capture_refusal(&spec.target, spec.snapshot.as_ref()));
+                    return Err(classify_capture_refusal(
+                        &spec.target,
+                        spec.snapshot.as_ref(),
+                        spec.thread.as_deref(),
+                    ));
                 }
                 Err(WaylandCaptureError::Failed(msg)) => return Err(FulcrumError::Unavailable(msg)),
             }
         }
         Err(WaylandCaptureError::NotListed | WaylandCaptureError::SessionStopped) => {
-            return Err(classify_capture_refusal(&spec.target, spec.snapshot.as_ref()));
+            return Err(classify_capture_refusal(
+                &spec.target,
+                spec.snapshot.as_ref(),
+                spec.thread.as_deref(),
+            ));
         }
         Err(WaylandCaptureError::OutputNotFound) => {
-            return Err(classify_capture_refusal(&spec.target, spec.snapshot.as_ref()));
+            return Err(classify_capture_refusal(
+                &spec.target,
+                spec.snapshot.as_ref(),
+                spec.thread.as_deref(),
+            ));
         }
         Err(WaylandCaptureError::Failed(msg)) => return Err(FulcrumError::Unavailable(msg)),
     };
@@ -3037,6 +3092,69 @@ mod tests {
     use crate::fulcrum::decode_base64;
     use rustix::io::pwrite;
     use std::os::unix::net::UnixListener;
+
+    fn context_window(id: &str, workspace: u32, thread: Option<&str>) -> crowbar_agent_context_v1::Event {
+        crowbar_agent_context_v1::Event::Window {
+            id: id.to_string(),
+            app_id: "foot".to_string(),
+            title: "t".to_string(),
+            workspace,
+            display: None,
+            mode: crowbar_agent_context_v1::window_mode::FLOATING,
+            x: 0,
+            y: 0,
+            width: 800,
+            height: 600,
+            attention: 0,
+            thread: thread.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn context_cache_reads_the_thread_that_opened_a_window() {
+        let mut cache = ContextCache::default();
+        cache.apply(context_window("0x7", 0, Some("t-1")));
+        cache.apply(context_window("0x1", 1, None));
+        cache.apply(context_window("0x2", 1, Some("")));
+        let ctx = cache.to_desktop_context();
+        let find = |id: &str| ctx.windows.iter().find(|w| w.id == id).unwrap().clone();
+        assert_eq!(find("0x7").thread.as_deref(), Some("t-1"));
+        assert!(find("0x7").in_agent_workspace());
+        assert_eq!(find("0x1").thread, None);
+        assert_eq!(find("0x2").thread, None, "an empty thread is no thread");
+    }
+
+    #[test]
+    fn a_refusal_on_a_window_the_thread_opened_is_never_locked_or_not_shared() {
+        let mut cache = ContextCache::default();
+        cache.apply(context_window("0x7", 0, Some("t-1")));
+        cache.apply(context_window("0x1", 1, None));
+        let mut ctx = cache.to_desktop_context();
+        ctx.locked = true;
+        let own = CaptureTarget::Window { id: "0x7".to_string() };
+        let person = CaptureTarget::Window { id: "0x1".to_string() };
+        assert!(matches!(
+            classify_capture_refusal(&own, Some(&ctx), Some("t-1")),
+            FulcrumError::NotFound(_)
+        ));
+        assert_eq!(
+            classify_capture_refusal(&own, Some(&ctx), Some("t-2")),
+            FulcrumError::Locked
+        );
+        assert_eq!(
+            classify_capture_refusal(&person, Some(&ctx), Some("t-1")),
+            FulcrumError::Locked
+        );
+        ctx.locked = false;
+        assert!(matches!(
+            classify_capture_refusal(&own, Some(&ctx), Some("t-1")),
+            FulcrumError::NotFound(_)
+        ));
+        assert_eq!(
+            classify_capture_refusal(&own, Some(&ctx), Some("t-2")),
+            FulcrumError::NotShared
+        );
+    }
 
     fn decode_png(bytes: &[u8]) -> (u32, u32, png::ColorType, Vec<u8>) {
         let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
@@ -3480,6 +3598,7 @@ mod tests {
                 timeout: Duration::from_secs(2),
                 snapshot: None,
                 damage_mode: DamageMode::OneShot,
+                thread: None,
             }])
             .expect("submit job");
 
@@ -3516,6 +3635,7 @@ mod tests {
                 timeout: Duration::from_secs(2),
                 snapshot: None,
                 damage_mode: DamageMode::OneShot,
+                thread: None,
             }])
             .unwrap();
         let _ = crate::sys::poll(&mut pfd, 3000).unwrap();
@@ -3876,6 +3996,7 @@ mod tests {
                     timeout: Duration::from_secs(2),
                     snapshot: None,
                     damage_mode,
+                    thread: None,
                 }])
                 .unwrap();
             let polled = crate::sys::poll(&mut pfd, 3000).unwrap();

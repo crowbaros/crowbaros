@@ -165,7 +165,10 @@
     <event name="window">
       <description summary="mapped non-Agent window metadata">
         Emitted for each mapped non-Agent window on bind and whenever any of
-        its fields change. Never carries window contents.
+        its fields change. Never carries window contents. workspace is from 1
+        to 9, or 0 for a window in its thread's Agent's workspace. thread is
+        the thread whose program opened the window on that thread's Wayland
+        socket, or null for the person's window.
       </description>
       <arg name="id" type="string"/>
       <arg name="app_id" type="string"/>
@@ -178,6 +181,7 @@
       <arg name="width" type="int"/>
       <arg name="height" type="int"/>
       <arg name="attention" type="uint"/>
+      <arg name="thread" type="string" allow-null="true"/>
     </event>
 
     <event name="window_closed">

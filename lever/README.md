@@ -164,6 +164,19 @@ Restarting the shell or Fulcrum leaves Lever and the harness running. The shell
 redraws the record on reconnect. With Fulcrum unavailable, a new surface message
 has no desktop context; it does not reuse an old snapshot.
 
+### The Agent's workspace
+
+A window that a program a thread runs opens on that thread's Wayland socket is
+the thread's (ADR 0046). Fulcrum opens it in the thread's Agent's workspace and
+names the thread with it in the desktop context: `workspace` is 0 while it is
+there, and keeps its thread when the person moves it to one of their own
+workspaces. The thread captures, lists, and drives it with no share, and goes on
+while the desktop is locked; another thread still needs a share. Lever passes
+the thread on in each `DesktopWindow`, groups a thread's windows under its
+Agent's workspace in the desktop context the harness reads, marks the windows
+the thread opened as its own (`"yours": true` in `desktop_context`), and never
+turns a refusal on one of them into a share card or a `locked` error.
+
 ## The harness
 
 Lever is the client in ACP and the harness is the agent. What Lever does with

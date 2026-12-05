@@ -32,10 +32,10 @@ fn each_message_is_a_length_and_then_json_and_the_first_states_the_version() {
     assert_eq!(&answer, b"\0\0\0\x0d{\"version\":1}");
 
     // Before anything is asked, the shell is told the snapshot.
-    let told = br#"{"event":"snapshot","workspace":1,"active":null,"locked":false,"windows":[]}"#;
+    let told = br#"{"event":"snapshot","workspace":1,"active":null,"locked":false,"visiting":null,"windows":[]}"#;
     let mut event = vec![0u8; 4 + told.len()];
     stream.read_exact(&mut event).unwrap();
-    assert_eq!(event[..4], [0, 0, 0, 76]);
+    assert_eq!(event[..4], [0, 0, 0, 92]);
     assert_eq!(&event[4..], told);
 
     stream.write_all(b"\0\0\0\x12{\"op\":\"launching\"}").unwrap();
@@ -150,7 +150,7 @@ fn a_snapshot_lists_every_window_and_the_one_with_the_keyboard() {
     let mut control = Control::connect(&compositor);
     assert_eq!(
         control.ask(r#"{"op":"snapshot"}"#),
-        r#"{"reply":"snapshot","workspace":1,"active":null,"locked":false,"windows":[]}"#
+        r#"{"reply":"snapshot","workspace":1,"active":null,"locked":false,"visiting":null,"windows":[]}"#
     );
     let _first = window(&compositor, "test.first");
     let _second = window(&compositor, "test.second");
@@ -297,7 +297,7 @@ fn the_shell_is_told_of_each_change_without_asking() {
     let mut control = Control::connect(&compositor);
     assert_eq!(
         control.snapshot_event(),
-        r#"{"event":"snapshot","workspace":1,"active":null,"locked":false,"windows":[]}"#
+        r#"{"event":"snapshot","workspace":1,"active":null,"locked":false,"visiting":null,"windows":[]}"#
     );
 
     let _client = window(&compositor, "test.told");

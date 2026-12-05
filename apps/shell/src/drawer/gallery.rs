@@ -8,6 +8,13 @@
 //! crowbaros-shell --drawer-gallery thread [--theme light] [--display-width 1280] \\
 //!     [--width 900] [--place window] [--scroll top]
 //! ```
+//!
+//! The bar gallery shows the real bar, as Base draws it, from a fixed
+//! snapshot of the desktop and fixed threads, with no compositor or Lever:
+//!
+//! ```sh
+//! crowbaros-shell --bar-gallery agent-workspaces [--theme light] [--display-width 1280]
+//! ```
 
 use anyhow::{Context as _, bail};
 use crowbar_ipc::protocol::DesktopWindow;
@@ -222,6 +229,7 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
                 attention: false,
                 fullscreen: false,
                 output: "Virtual-1".into(),
+                thread: None,
             };
             let snapshot = Snapshot {
                 workspace: 1,
@@ -229,6 +237,7 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
                 active: foot,
                 connected: true,
                 locked: false,
+                visiting: None,
             };
             model.update(cx, |m, _| {
                 m.snapshot = snapshot;
@@ -437,6 +446,7 @@ fn window(id: &str, app_id: &str, title: &str, workspace: i32) -> DesktopWindow 
         mode: None,
         rect: None,
         attention: false,
+        thread: None,
     }
 }
 
@@ -1135,6 +1145,7 @@ fn scene(name: &str) -> Scene {
                 attention: false,
                 fullscreen: false,
                 output: "Virtual-1".into(),
+                thread: None,
             };
             let terminal = Client {
                 address: "0x3".into(),
@@ -1144,6 +1155,7 @@ fn scene(name: &str) -> Scene {
                 attention: false,
                 fullscreen: false,
                 output: "Virtual-1".into(),
+                thread: None,
             };
             let files = Client {
                 address: "0x4".into(),
@@ -1153,6 +1165,7 @@ fn scene(name: &str) -> Scene {
                 attention: false,
                 fullscreen: false,
                 output: "Virtual-1".into(),
+                thread: None,
             };
             let snapshot = Snapshot {
                 workspace: 1,
@@ -1160,6 +1173,7 @@ fn scene(name: &str) -> Scene {
                 active: editor,
                 connected: true,
                 locked: false,
+                visiting: None,
             };
             let turns = if name == "share-both" {
                 vec![first]
@@ -1286,6 +1300,7 @@ fn scene(name: &str) -> Scene {
                 attention: false,
                 fullscreen: false,
                 output: "Virtual-1".into(),
+                thread: None,
             };
             let terminal = Client {
                 address: "0x3".into(),
@@ -1295,6 +1310,7 @@ fn scene(name: &str) -> Scene {
                 attention: false,
                 fullscreen: false,
                 output: "Virtual-1".into(),
+                thread: None,
             };
             let files = Client {
                 address: "0x4".into(),
@@ -1304,6 +1320,7 @@ fn scene(name: &str) -> Scene {
                 attention: false,
                 fullscreen: false,
                 output: "Virtual-1".into(),
+                thread: None,
             };
             let snapshot = Snapshot {
                 workspace: 1,
@@ -1311,6 +1328,7 @@ fn scene(name: &str) -> Scene {
                 active: editor,
                 connected: true,
                 locked: false,
+                visiting: None,
             };
             let thread = resumed("t-share-use", "Edit notes and run checks", HOME, vec![first, second]);
             let allowances = vec![ShareAllowance {
@@ -1351,6 +1369,7 @@ fn scene(name: &str) -> Scene {
                 attention: false,
                 fullscreen: false,
                 output: "Virtual-1".into(),
+                thread: None,
             };
             let terminal = Client {
                 address: "0x3".into(),
@@ -1360,6 +1379,7 @@ fn scene(name: &str) -> Scene {
                 attention: false,
                 fullscreen: false,
                 output: "Virtual-1".into(),
+                thread: None,
             };
             let snapshot = Snapshot {
                 workspace: 1,
@@ -1367,6 +1387,7 @@ fn scene(name: &str) -> Scene {
                 active: editor,
                 connected: true,
                 locked: false,
+                visiting: None,
             };
             Scene {
                 events: vec![connected(None), home(), threads("working"), offer()],
@@ -1537,9 +1558,181 @@ fn scene(name: &str) -> Scene {
     }
 }
 
+/// The bar gallery's scenes, by name.
+pub const BAR_SCENES: [&str; 4] = ["plain", "agent-workspaces", "visiting", "menu"];
+
+/// What the bar gallery shows: a scene, in a theme.
+struct BarOptions {
+    scene: String,
+    theme: Theme,
+}
+
+fn bar_options(args: Vec<String>) -> anyhow::Result<BarOptions> {
+    let mut args = args.into_iter();
+    let scene = args
+        .next()
+        .with_context(|| format!("Name a scene: {}", BAR_SCENES.join(", ")))?;
+    if !BAR_SCENES.contains(&scene.as_str()) {
+        bail!("No scene {scene}. The scenes: {}", BAR_SCENES.join(", "));
+    }
+    let mut out = BarOptions {
+        scene,
+        theme: Theme::Dark,
+    };
+    while let Some(flag) = args.next() {
+        let value = args.next().with_context(|| format!("{flag} needs a value"))?;
+        match flag.as_str() {
+            "--theme" => {
+                out.theme = match value.as_str() {
+                    "dark" => Theme::Dark,
+                    "light" => Theme::Light,
+                    "warm-paper" => Theme::WarmPaper,
+                    other => bail!("No theme {other}: dark, light, or warm-paper"),
+                }
+            }
+            // The bar spans whatever display it is on; the flag is taken so a
+            // capture script can pass the drawer gallery's flags unchanged.
+            "--display-width" => {
+                let _: f32 = value.parse().context("--display-width takes pixels")?;
+            }
+            other => bail!("Unknown flag {other}"),
+        }
+    }
+    Ok(out)
+}
+
+/// The desktop a bar scene shows: the person's terminal on workspace 1 with
+/// the keyboard, and, but for `plain`, two threads' windows.
+fn bar_snapshot(scene: &str) -> Snapshot {
+    let window = |id: &str, class: &str, title: &str, workspace: i32, thread: Option<&str>| Client {
+        address: id.into(),
+        class: class.into(),
+        title: title.into(),
+        workspace: Workspace { id: workspace },
+        attention: false,
+        fullscreen: false,
+        output: "Virtual-1".into(),
+        thread: thread.map(str::to_string),
+    };
+    let foot = window("0x2", "foot", "foot — ~/src", 1, None);
+    let mut clients = vec![foot.clone()];
+    if scene != "plain" {
+        clients.extend([
+            window(
+                "0x3",
+                "foot",
+                "~/build",
+                crate::compositor::AGENT_WORKSPACE,
+                Some("t-build"),
+            ),
+            window("0x4", "foot", "make check", 2, Some("t-build")),
+            window(
+                "0x5",
+                "chromium",
+                "Bank sign-in",
+                crate::compositor::AGENT_WORKSPACE,
+                Some("t-bank"),
+            ),
+        ]);
+    }
+    Snapshot {
+        workspace: 1,
+        clients,
+        active: foot,
+        connected: true,
+        locked: false,
+        visiting: (scene == "visiting").then(|| "t-build".to_string()),
+    }
+}
+
+/// The threads a bar scene knows of, so each chip shows its thread's title.
+fn bar_threads() -> AgentEvent {
+    AgentEvent::Threads {
+        threads: vec![
+            summary("t-build", "Fix the build", HOME, "working", 20, 0),
+            summary("t-bank", "Sign in to the bank portal", HOME, "working", 60, 0),
+        ],
+        finished: true,
+    }
+}
+
+/// Shows the bar in a scene: `--bar-gallery <scene>`.
+pub fn run_bar(args: Vec<String>) -> anyhow::Result<()> {
+    let options = bar_options(args)?;
+    let (tx, _rx) = events::channel();
+    Application::new().with_assets(Assets).run(move |cx| {
+        crowbar_ui::load_fonts(cx);
+        ui::bind_keys(cx);
+        let controller = AgentController::new(true, None, None);
+        let agent_view = Arc::new(Mutex::new(AgentViewSnapshot {
+            state: controller.state().clone(),
+            ..Default::default()
+        }));
+        let preferences = Preferences {
+            theme: options.theme,
+            ..Default::default()
+        };
+        let model = cx.new(|_| {
+            Model::new(
+                preferences,
+                controller,
+                None,
+                agent_view,
+                tx,
+                CompositorClient::disconnected(),
+                LauncherClient::from_env(),
+                UnlockClient::from_env(),
+                None,
+            )
+        });
+        let scene = options.scene.clone();
+        model.update(cx, |m, _| {
+            m.snapshot = bar_snapshot(&scene);
+            m.clock = "Fri, Dec 4 · 09:15".into();
+        });
+        if scene != "plain" {
+            handle_agent_event(&model, bar_threads(), cx);
+            let effects = model.update(cx, |m, _| {
+                m.agent.handle_intent(AgentIntent::SharesState {
+                    allowances: Vec::new(),
+                    active_uses: vec![ActiveWindowUse {
+                        thread: "t-bank".into(),
+                        window: "0x5".into(),
+                    }],
+                    active_streams: Vec::new(),
+                    stopped: false,
+                })
+            });
+            apply_effects_from_app(&model, effects, cx);
+        }
+        let bar_model = model.clone();
+        let _ = cx.open_window(
+            layer(
+                "bar",
+                Layer::Top,
+                Anchor::TOP | Anchor::LEFT | Anchor::RIGHT,
+                0.,
+                BAR_HEIGHT,
+                Some(BAR_HEIGHT),
+                KeyboardInteractivity::None,
+            ),
+            move |_, cx| cx.new(|_| chrome::Bar { model: bar_model }),
+        );
+        if scene == "menu" {
+            // Under t-build's chip, the second, since chips go in the order
+            // of their threads' IDs: past the bar's padding, the
+            // applications button, two dividers, the four numbered chips,
+            // and t-bank's chip.
+            crate::agent_workspaces::toggle_menu(model.clone(), "t-build".into(), 172., cx);
+        }
+        cx.refresh_windows();
+    });
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{SCENES, Then, options, scene};
+    use super::{BAR_SCENES, SCENES, Then, bar_options, bar_snapshot, options, scene};
     use crate::{
         agent::{AgentController, AgentIntent, ThreadAction},
         appearance::Theme,
@@ -1592,6 +1785,24 @@ mod tests {
                 _ => assert!(!state.turns.is_empty(), "{name}"),
             }
         }
+    }
+
+    #[test]
+    fn each_bar_scene_parses_and_an_unknown_one_is_refused() {
+        for name in BAR_SCENES {
+            let ok = bar_options(vec![name.into(), "--theme".into(), "light".into()]).unwrap();
+            assert_eq!(ok.scene, name);
+            assert_eq!(ok.theme, Theme::Light);
+            let snapshot = bar_snapshot(name);
+            assert_eq!(snapshot.active.title, "foot — ~/src", "{name}");
+            let threads = snapshot.clients.iter().filter(|c| c.thread.is_some()).count();
+            assert_eq!(threads == 0, name == "plain", "{name}");
+            assert_eq!(snapshot.visiting.is_some(), name == "visiting", "{name}");
+        }
+        assert!(bar_options(vec![]).is_err());
+        assert!(bar_options(vec!["nowhere".into()]).is_err());
+        assert!(bar_options(vec!["plain".into(), "--width".into(), "900".into()]).is_err());
+        assert!(bar_options(vec!["plain".into(), "--display-width".into(), "1280".into()]).is_ok());
     }
 
     #[test]

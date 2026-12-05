@@ -44,6 +44,7 @@ fn sample_context() -> DesktopContext {
             mode: None,
             rect: None,
             attention: false,
+            thread: None,
         }),
         locked: false,
         pointer_display: None,
@@ -57,6 +58,7 @@ fn sample_context() -> DesktopContext {
                 mode: None,
                 rect: None,
                 attention: false,
+                thread: None,
             },
             DesktopWindow {
                 id: "0x2".into(),
@@ -67,6 +69,7 @@ fn sample_context() -> DesktopContext {
                 mode: None,
                 rect: None,
                 attention: false,
+                thread: None,
             },
         ],
         displays: vec![DesktopDisplay {
@@ -503,6 +506,7 @@ fn fullscreen_mark_overlay_visibility_and_output_rules() {
             attention: false,
             fullscreen: true,
             output: "Virtual-2".into(),
+            thread: None,
         }],
         ..Default::default()
     };
@@ -2443,6 +2447,7 @@ fn the_mark_overlay_shows_waiting_over_a_fullscreen_window() {
             attention: false,
             fullscreen: true,
             output: "Virtual-1".into(),
+            thread: None,
         }],
         ..Default::default()
     };
@@ -4563,6 +4568,7 @@ fn format_context_summary_renders_deltas_clearly() {
         mode: None,
         rect: None,
         attention: false,
+        thread: None,
     };
     let ctx = DesktopContext {
         workspace: 2,

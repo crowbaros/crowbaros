@@ -17,7 +17,7 @@ use fulcrum_wire::{
 };
 
 /// Exports a window and returns its exported object and handle.
-fn export(client: &mut Client, window: &Toplevel) -> (u32, String) {
+pub(super) fn export(client: &mut Client, window: &Toplevel) -> (u32, String) {
     let exporter = client.bind(zxdg_exporter_v2::NAME, 1).unwrap();
     let exported = client.new_id(zxdg_exported_v2::NAME);
     client
@@ -40,7 +40,7 @@ fn export(client: &mut Client, window: &Toplevel) -> (u32, String) {
 }
 
 /// Imports a handle and returns the imported object.
-fn import(client: &mut Client, handle: &str) -> u32 {
+pub(super) fn import(client: &mut Client, handle: &str) -> u32 {
     let importer = client.bind(zxdg_importer_v2::NAME, 1).unwrap();
     let imported = client.new_id(zxdg_imported_v2::NAME);
     client
@@ -57,7 +57,7 @@ fn import(client: &mut Client, handle: &str) -> u32 {
 }
 
 /// Opens a window that names an imported window its parent before it maps.
-fn open_dialog(client: &mut Client, imported: u32, title: &str, size: (i32, i32)) -> Toplevel {
+pub(super) fn open_dialog(client: &mut Client, imported: u32, title: &str, size: (i32, i32)) -> Toplevel {
     client
         .open_toplevel_then(title, "test.dialog", size, 0xff00_8000, |client, window| {
             client.request(

@@ -370,7 +370,7 @@ impl State {
                 let on_output = self
                     .windows
                     .iter()
-                    .find(|w| w.surface == drag.window && w.workspace == self.workspace)
+                    .find(|w| w.surface == drag.window && self.window_is_shown(w.surface))
                     .is_some_and(|_| self.output_of_window(drag.window) == Some(output));
                 on_output.then_some(icon)
             })
@@ -406,14 +406,24 @@ impl State {
     /// Returns `false` when the window is off the visible workspace or fully
     /// covered by other mapped windows on screen (out of sight => full speed).
     pub(crate) fn should_pace_window(&self, surface: SurfaceId) -> bool {
-        self.is_window_visibly_on_screen(surface) && !self.is_window_fully_covered(surface)
+        !self.locked() && self.is_window_visibly_on_screen(surface) && !self.is_window_fully_covered(surface)
+    }
+
+    /// Whether the lock holds `thread`'s input in `surface`: in every window
+    /// but the ones the thread opened, whose work goes on while the desktop
+    /// is locked (ADR 0046).
+    pub(crate) fn locked_for(&self, thread: &str, surface: SurfaceId) -> bool {
+        self.locked() && !self.thread_owns_window(thread, surface)
     }
 
     /// Returns `true` when every visible on-screen pixel of `surface` is
     /// covered by mapped windows stacked above it on the active workspace.
     pub(crate) fn is_window_fully_covered(&self, surface: SurfaceId) -> bool {
-        let showing: Vec<&crate::windows::Window> =
-            self.windows.iter().filter(|w| w.workspace == self.workspace).collect();
+        let showing: Vec<&crate::windows::Window> = self
+            .windows
+            .iter()
+            .filter(|w| self.window_is_shown(w.surface))
+            .collect();
         let Some(pos) = showing.iter().position(|w| w.surface == surface) else {
             return true;
         };
@@ -1378,34 +1388,54 @@ impl State {
             .collect();
         affected_hidden.sort_unstable();
         affected_hidden.dedup();
+        // A thread's work in the windows it opened goes on while the desktop
+        // is locked; everything in the person's windows is held.
+        let owned: std::collections::HashSet<(String, SurfaceId)> = self
+            .windows
+            .iter()
+            .filter_map(|window| window.thread.clone().map(|thread| (thread, window.surface)))
+            .collect();
+        let is_owned = |thread: &str, surface: SurfaceId| owned.contains(&(thread.to_string(), surface));
         self.clear_all_offscreen_redraws();
-        self.cancel_pending_paced_ops(|_| true, "locked", "the desktop is locked");
+        self.cancel_pending_paced_ops(
+            |p| !is_owned(&p.target.thread, p.target.surface),
+            "locked",
+            "the desktop is locked",
+        );
         let drag_threads: Vec<String> = self
             .agent_input
             .threads
             .iter()
-            .filter(|(_, st)| st.active_drag.is_some())
+            .filter(|(t, st)| st.active_drag.as_ref().is_some_and(|drag| !is_owned(t, drag.window)))
             .map(|(t, _)| t.clone())
             .collect();
         for thread in drag_threads {
             self.cancel_agent_drag(&thread);
         }
-        let button_threads: Vec<String> = self
+        let held: Vec<(String, SurfaceId)> = self
             .agent_input
             .threads
             .iter()
-            .filter(|(_, st)| !st.held_buttons.is_empty())
-            .map(|(t, _)| t.clone())
+            .flat_map(|(t, st)| st.held_buttons.iter().map(move |&(window, _)| (t.clone(), window)))
+            .filter(|(t, window)| !is_owned(t, *window))
             .collect();
-        for thread in button_threads {
-            self.release_held_agent_buttons(&thread, None);
+        for (thread, window) in held {
+            self.release_held_agent_buttons(&thread, Some(window));
         }
-        for st in self.agent_input.threads.values_mut() {
-            st.drag_press = None;
+        for (thread, st) in self.agent_input.threads.iter_mut() {
+            if st.drag_press.is_some_and(|(window, _)| !is_owned(thread, window)) {
+                st.drag_press = None;
+            }
         }
-        self.cancel_pending_input_waits(|_| true, "locked", "the desktop is locked");
+        self.cancel_pending_input_waits(|p| !is_owned(&p.thread, p.surface), "locked", "the desktop is locked");
         for surface in affected_hidden {
             self.update_outputs_of_window_tree(surface);
+        }
+        let mut owned_windows: Vec<SurfaceId> = owned.into_iter().map(|(_, surface)| surface).collect();
+        owned_windows.sort_unstable();
+        for surface in owned_windows {
+            self.update_outputs_of_window_tree(surface);
+            self.queue_offscreen_redraw_if_pending(surface);
         }
     }
 
@@ -1435,10 +1465,19 @@ impl State {
     /// pacing on screen.
     pub(crate) fn agent_input_workspace_changed(&mut self) {
         self.agent_input_reconcile_owners();
-        let visible = self.workspace;
-        self.clear_offscreen_workspace(visible);
-        self.offscreen_one_shot
-            .retain(|&s| !self.windows.iter().any(|w| w.surface == s && w.workspace == visible));
+        let showing: Vec<u32> = std::iter::once(self.workspace)
+            .chain(self.agent_workspaces.visit.map(|visit| visit.workspace))
+            .filter(|&workspace| self.workspace_is_showing(workspace))
+            .collect();
+        for &workspace in &showing {
+            self.clear_offscreen_workspace(workspace);
+        }
+        self.offscreen_one_shot.retain(|&s| {
+            !self
+                .windows
+                .iter()
+                .any(|w| w.surface == s && showing.contains(&w.workspace))
+        });
         let active_hidden: Vec<SurfaceId> = self
             .agent_input
             .window_owner
@@ -1679,7 +1718,7 @@ impl State {
         let Some(surface) = parse_window_id(id_str) else {
             return Err(("invalid_request", "invalid window ID".into()));
         };
-        if self.locked() {
+        if self.locked_for(thread, surface) {
             return Err(("locked", "the desktop is locked".into()));
         }
         if self.agent_input.global_stop {
@@ -1710,8 +1749,8 @@ impl State {
         if let Some(owner) = self.agent_input.window_owner.get(&surface).cloned()
             && owner != thread
         {
-            let owner_still_authorized =
-                !matches!(self.authorize_window_use(&owner, surface), UseAuthorization::Denied);
+            let owner_still_authorized = !self.locked_for(&owner, surface)
+                && !matches!(self.authorize_window_use(&owner, surface), UseAuthorization::Denied);
             if owner_still_authorized {
                 return Err(("in_use", "another thread is currently using this window".into()));
             }
@@ -1766,7 +1805,9 @@ impl State {
         // layers and windows on the *visible* workspace do not cover it; under
         // `use_display`, check occlusion only against windows on `surface`'s
         // own workspace.
-        if self.window_is_shown(surface) {
+        // Locked, only a thread's own window gets here, and nothing of the
+        // desktop is on screen: the lock screen does not cover it.
+        if self.window_is_shown(surface) && !self.locked() {
             if let Some((hit_surface, _)) = self.surface_under(f64::from(dx), f64::from(dy)) {
                 let hit_root = self.root_of(hit_surface);
                 let is_shell_layer = self.layers.iter().any(|l| l.surface == hit_root);
@@ -2222,7 +2263,7 @@ impl State {
         drawn: bool,
         check_human_hold: bool,
     ) -> Result<bool, (&'static str, String)> {
-        if self.locked() {
+        if self.locked_for(thread, surface) {
             return Err(("locked", "the desktop is locked".into()));
         }
         if self.agent_input.global_stop {
@@ -2478,7 +2519,7 @@ impl State {
         &mut self,
         paced: &PacedTarget,
     ) -> Result<(AuthorizedWindow, UseAuthorization), (&'static str, &'static str)> {
-        if self.locked() {
+        if self.locked_for(&paced.thread, paced.surface) {
             return Err(("locked", "the desktop is locked"));
         }
         if self.agent_input.global_stop {

@@ -94,6 +94,8 @@ impl ShareTarget {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum UseAuthorization {
     Denied,
+    /// The thread opened the window, and uses it with no share.
+    Owned,
     Yolo,
     Window,
     Display(String),
@@ -461,8 +463,8 @@ impl State {
         let Some(agent) = self.agent_surface() else {
             return false;
         };
-        if let Some(window) = self.windows.iter().find(|w| w.surface == agent) {
-            return window.workspace == self.workspace;
+        if self.windows.iter().any(|w| w.surface == agent) {
+            return self.window_is_shown(agent);
         }
         true
     }
@@ -528,6 +530,13 @@ impl State {
     /// a window sits completely off every display.
     pub(crate) fn window_display_and_workspace_for_use(&self, surface: SurfaceId) -> Option<(String, u32)> {
         let window = self.windows.iter().find(|w| w.surface == surface)?;
+        // A window in an Agent's workspace is on a display only while the
+        // person looks at it there.
+        if crate::agent_workspaces::is_agent_workspace(window.workspace) {
+            let number = self.display_of_window(surface)?;
+            let output = self.outputs.iter().find(|o| o.number == number)?;
+            return Some((output.name.clone(), window.workspace));
+        }
         let rect = self.window_rect(window);
         let output = self
             .outputs
@@ -543,6 +552,9 @@ impl State {
 
     /// Authorizes Agent use of `surface` for `thread`.
     pub(crate) fn authorize_window_use(&self, thread: &str, surface: SurfaceId) -> UseAuthorization {
+        if self.thread_owns_window(thread, surface) {
+            return UseAuthorization::Owned;
+        }
         let disp_ws = self.window_display_and_workspace_for_use(surface);
         self.shares
             .authorize_use(thread, surface, disp_ws.as_ref().map(|(d, ws)| (d.as_str(), *ws)))
@@ -700,7 +712,7 @@ impl State {
         self.shares.clear_human_input();
         let grant = ShareGrant {
             session_id,
-            workspace: self.workspace,
+            workspace: self.workspace_showing_for(&target),
         };
         match scope {
             ShareScope::Once => {
@@ -785,11 +797,11 @@ impl State {
         }
         // Single real human press authorizes this single atomic batch.
         self.shares.clear_human_input();
-        let grant = ShareGrant {
-            session_id,
-            workspace: self.workspace,
-        };
         for (target, scope, token) in grants {
+            let grant = ShareGrant {
+                session_id,
+                workspace: self.workspace_showing_for(&target),
+            };
             match scope {
                 ShareScope::Once => {
                     self.shares.once.insert((thread.clone(), target.clone(), token), grant);
@@ -804,6 +816,20 @@ impl State {
             );
         }
         Ok(())
+    }
+
+    /// The workspace a share is pinned to: the one its display shows, which
+    /// is an Agent's workspace while the person visits one there, and
+    /// otherwise the person's.
+    fn workspace_showing_for(&self, target: &ShareTarget) -> u32 {
+        match target {
+            ShareTarget::Display(name) | ShareTarget::UseDisplay(name) => self
+                .outputs
+                .iter()
+                .find(|output| output.name == *name)
+                .map_or(self.workspace, |output| self.workspace_on_output(output.number)),
+            _ => self.workspace,
+        }
     }
 
     /// Shell control op `revoke_share`.

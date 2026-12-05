@@ -125,10 +125,11 @@ impl State {
                 }
             }
         };
+        let on_output = self.workspace_on_output(number);
         let showing: Vec<&Window> = self
             .windows
             .iter()
-            .filter(|window| window.workspace == self.workspace)
+            .filter(|window| window.workspace == on_output)
             .collect();
         let split = showing
             .iter()
@@ -149,6 +150,22 @@ impl State {
             ],
             &mut elements,
         );
+        // An Agent's workspace the person is looking at shows at its own
+        // size: the theme's canvas colour fills the display around it, and a
+        // line marks its edge (`agent_workspaces.rs`).
+        if crate::agent_workspaces::is_agent_workspace(on_output)
+            && let Some(area) = self.agent_workspace_rect(on_output)
+        {
+            let (ax, ay) = to_output((area.x, area.y));
+            let inner = Rect::new(ax, ay, area.width, area.height);
+            push_surround(
+                inner,
+                output_bounds,
+                self.theme_colors[2],
+                self.theme_colors[1],
+                &mut elements,
+            );
+        }
         // Draw each active Agent pointer (and any Agent DnD drag icon) above
         // sibling app windows in its band so partial overlap never hides where
         // the Agent is clicking, while skipping fully covered windows, keeping
@@ -292,11 +309,10 @@ impl State {
     /// Whether `surface` is on the active workspace and intersects at least one
     /// connected output, so Fulcrum can visibly outline any capture of it.
     pub(crate) fn is_window_visibly_on_screen(&self, surface: SurfaceId) -> bool {
-        let Some(window) = self
-            .windows
-            .iter()
-            .find(|w| w.surface == surface && w.workspace == self.workspace)
-        else {
+        if !self.window_is_shown(surface) {
+            return false;
+        }
+        let Some(window) = self.windows.iter().find(|w| w.surface == surface) else {
             return false;
         };
         let rect = self.window_rect(window);
@@ -354,7 +370,9 @@ impl State {
         let showing: Vec<&Window> = self
             .windows
             .iter()
-            .filter(|window| window.workspace == self.workspace && !self.is_agent_window(window.surface))
+            .filter(|window| {
+                window.workspace == self.workspace_on_output(number) && !self.is_agent_window(window.surface)
+            })
             .collect();
         let split = showing
             .iter()
@@ -406,10 +424,16 @@ impl State {
         (pixel_scene.size.0 > 0 && pixel_scene.size.1 > 0).then_some(pixel_scene)
     }
 
+    /// Whether the lock holds a capture of a window: every window but a
+    /// thread's own, which only its thread reaches (`thread_can_see_window`).
+    fn capture_held_by_lock(&self, surface: SurfaceId) -> bool {
+        self.locked() && self.window_thread(surface).is_none()
+    }
+
     /// Native pixel dimensions of a capturable non-Agent window, bounded to
     /// [`MAX_CAPTURE_EDGE`] so an oversized geometry cannot exhaust memory.
     pub(crate) fn window_capture_pixel_size(&self, surface: SurfaceId) -> Option<(i32, i32)> {
-        if self.locked() || self.is_agent_window(surface) {
+        if self.capture_held_by_lock(surface) || self.is_agent_window(surface) {
             return None;
         }
         let window = self.windows.iter().find(|w| w.surface == surface)?;
@@ -431,7 +455,7 @@ impl State {
     /// tree and mapped popups) at its native pixel resolution (ADR 0047).
     /// Returns the pixel scene and its `scale_120`.
     pub(crate) fn window_capture_scene_native(&self, surface: SurfaceId, paint_cursors: bool) -> Option<(Scene, u32)> {
-        if self.locked() || self.is_agent_window(surface) {
+        if self.capture_held_by_lock(surface) || self.is_agent_window(surface) {
             return None;
         }
         let window = self.windows.iter().find(|w| w.surface == surface)?;
@@ -459,7 +483,7 @@ impl State {
                 );
             }
         }
-        if paint_cursors && window.workspace == self.workspace {
+        if paint_cursors && !self.locked() && self.window_is_shown(surface) {
             elements.extend(self.window_cursor_elements(rect));
         }
         let scale_120 = self
@@ -851,6 +875,53 @@ fn frame_inside_width(rect: Rect, width: i32) -> [Rect; 4] {
         Rect::new(rect.x, rect.y + w, w, inner_h),
         Rect::new(rect.x + rect.width - w, rect.y + w, w, inner_h),
     ]
+}
+
+/// Fills `bounds` around `inner` with `fill`, and draws a line of `line` one
+/// unit outside `inner`'s edge: how an Agent's workspace that is smaller than
+/// its display is shown on it.
+fn push_surround(inner: Rect, bounds: Rect, fill: u32, line: u32, elements: &mut Vec<Element>) {
+    let outer = Rect::new(inner.x - 1, inner.y - 1, inner.width + 2, inner.height + 2);
+    let bands = [
+        Rect::new(bounds.x, bounds.y, bounds.width, outer.y - bounds.y),
+        Rect::new(
+            bounds.x,
+            outer.y + outer.height,
+            bounds.width,
+            bounds.y + bounds.height - (outer.y + outer.height),
+        ),
+        Rect::new(bounds.x, outer.y, outer.x - bounds.x, outer.height),
+        Rect::new(
+            outer.x + outer.width,
+            outer.y,
+            bounds.x + bounds.width - (outer.x + outer.width),
+            outer.height,
+        ),
+    ];
+    for band in bands {
+        let band = band.intersection(&bounds);
+        if !band.is_empty() {
+            elements.push(Element::Solid {
+                rect: band,
+                colour: fill,
+            });
+        }
+    }
+    let edges = [
+        Rect::new(outer.x, outer.y, outer.width, 1),
+        Rect::new(outer.x, outer.y + outer.height - 1, outer.width, 1),
+        Rect::new(outer.x, outer.y + 1, 1, outer.height - 2),
+        Rect::new(outer.x + outer.width - 1, outer.y + 1, 1, outer.height - 2),
+    ];
+    for edge in edges {
+        let edge = edge.intersection(&bounds);
+        if !edge.is_empty() {
+            elements.push(Element::Solid {
+                rect: edge,
+                colour: line,
+            });
+        }
+    }
 }
 
 #[cfg(test)]

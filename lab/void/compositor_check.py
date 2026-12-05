@@ -1314,6 +1314,7 @@ def run_agent_input_checks(ev, qmp):
                  json.dumps({"resume": resume_reply, "key": resumed_key_reply}))
 
         run_stream_watch_checks(ev, qmp, ask_shell_control, ask_agent_driver, shared_addr, person_addr)
+        run_agent_workspace_checks(ev, qmp, ask_shell_control, ask_agent_driver, person_addr)
     finally:
         vm.ssh("pkill -f '[c]rowbar-probe' || true", check=False)
 
@@ -1510,6 +1511,215 @@ def run_stream_watch_checks(ev, qmp, ask_shell_control, ask_agent_driver, shared
         json.dumps(rate),
     )
     ev.run("pkill -f '[c]rowbar-probe animate' || true", check=False)
+
+
+AGENT_WINDOW_RGB = "1e6f8c"
+
+
+def run_agent_workspace_checks(ev, qmp, ask_shell_control, ask_agent_driver, person_addr):
+    """A window a thread's program opens lives in that thread's Agent's
+    workspace: it takes no keyboard of the person's, the thread uses it with
+    no share and goes on while the desktop is locked, and the person goes
+    there, and brings it beside their own window and sends it back
+    (ADR 0046, ADR 0053)."""
+    from desktop_session import encode_recording
+
+    vm = ev.vm
+    ev.log()
+    ev.log("== the Agent's workspace: a thread's own windows (ADR 0046, ADR 0053)")
+    sock_reply = ask_agent_driver({"op": "thread_socket", "thread": "t-work"})
+    thread_sock = sock_reply.get("path", "")
+    if not thread_sock:
+        ev.check("Agent driver obtains t-work's thread Wayland socket", False, json.dumps(sock_reply))
+        return
+
+    ask_shell_control({"op": "set_theme", "focused": "#49d7e8", "unfocused": "#364957", "background": "#080d12"})
+    ask_shell_control({"op": "focus_window", "id": person_addr})
+    time.sleep(0.3)
+    qmp.screendump(vm.work / f"compositor-{ev.stamp}-9-agent-workspace-dark-before.png", 0)
+
+    ev.run(f"rm -f /tmp/agent-page.out; ({AS_APP} WAYLAND_DISPLAY={shlex.quote(thread_sock)} "
+           "crowbar-probe inputlog agent-page >/tmp/agent-page.out 2>&1 &); true")
+    wait_for(ev, "the thread's window",
+             lambda: "window mapped" in vm.ssh("cat /tmp/agent-page.out 2>/dev/null", check=False).stdout)
+    time.sleep(0.3)
+    opened_path = vm.work / f"compositor-{ev.stamp}-9-agent-workspace-dark-opened.png"
+    qmp.screendump(opened_path, 0)
+    snap = ask_shell_control({"op": "snapshot"})
+    page = next((w for w in snap.get("windows", []) if w.get("title") == "agent-page"), None)
+    ev.check("a thread's window opens in its Agent's workspace and the person keeps the keyboard",
+             page is not None and page.get("thread") == "t-work" and page.get("workspace") == 0
+             and page.get("output") == "" and snap.get("active") == person_addr
+             and snap.get("visiting") is None,
+             json.dumps(snap))
+    if page is None:
+        return
+    page_addr = page["id"]
+
+    person_before = ev.run("cat /tmp/agent-person.out").count("key 25 pressed")
+    qmp.key("p", True)
+    qmp.key("p", False)
+    time.sleep(0.3)
+    person_after = ev.run("cat /tmp/agent-person.out").count("key 25 pressed")
+    page_log = ev.run("cat /tmp/agent-page.out")
+    ev.check("the person's keys still go to their own window and none to the thread's",
+             person_after == person_before + 1 and "key 25 pressed" not in page_log,
+             json.dumps({"before": person_before, "after": person_after}))
+    # Every probe window is one colour, so compare the person's display
+    # before and after the thread's window opened: nothing on it changed.
+    before_rows = guest.png_pixels(vm.work / f"compositor-{ev.stamp}-9-agent-workspace-dark-before.png")[2]
+    opened_rows = guest.png_pixels(opened_path)[2]
+    changed = sum(1 for a, b in zip(before_rows, opened_rows) if a != b)
+    ev.check("the thread's window is not drawn on the person's display",
+             len(before_rows) == len(opened_rows) and changed == 0, f"{changed} rows changed")
+
+    typed = ask_agent_driver({"op": "input_text", "thread": "t-work", "id": page_addr, "text": "ab", "wait_ms": 50})
+    time.sleep(0.3)
+    page_log = ev.run("cat /tmp/agent-page.out")
+    ev.check("the thread types into its own window with no share, at full speed out of sight",
+             typed.get("reply") == "input_done" and "key 30 pressed" in page_log and "key 48 pressed" in page_log,
+             json.dumps(typed))
+    other = ask_agent_driver({"op": "input_text", "thread": "t-check", "id": page_addr, "text": "x", "wait_ms": 50})
+    ev.check("another thread is refused the window with not_shared",
+             other.get("reply") == "error" and other.get("code") == "not_shared", json.dumps(other))
+
+    # Locked: the thread goes on in its own window, watched over its socket,
+    # and is held from the person's.
+    locked = ask_shell_control({"op": "lock"})
+    time.sleep(0.3)
+    locked_typed = ask_agent_driver({"op": "input_text", "thread": "t-work", "id": page_addr, "text": "c", "wait_ms": 50})
+    held = ask_agent_driver({"op": "input_text", "thread": "t-work", "id": person_addr, "text": "c", "wait_ms": 50})
+    watched = ev.run(f"{AS_APP} WAYLAND_DISPLAY={shlex.quote(thread_sock)} "
+                     f"crowbar-probe stream-watch {shlex.quote(page_addr)} --seconds 0.5 --mode shm", check=False)
+    try:
+        watched_json = json.loads(watched.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        watched_json = {}
+    time.sleep(0.3)
+    page_log = ev.run("cat /tmp/agent-page.out")
+    unlocked = ask_shell_control({"op": "unlock"})
+    ev.check("locked, the thread types into and captures its own window and is held from the person's",
+             locked.get("reply") == "ok" and locked_typed.get("reply") == "input_done"
+             and "key 46 pressed" in page_log and watched_json.get("width") == 480
+             and held.get("reply") == "error" and held.get("code") == "locked"
+             and unlocked.get("reply") == "ok",
+             json.dumps({"typed": locked_typed, "held": held, "watched": watched_json}))
+
+    # The person goes there, in Dark and in Light.
+    themes = [
+        ("dark", {"op": "set_theme", "focused": "#49d7e8", "unfocused": "#364957", "background": "#080d12"},
+         "080d12"),
+        ("light", {"op": "set_theme", "focused": "#086a78", "unfocused": "#b2c2cc", "background": "#f4f7f9"},
+         "f4f7f9"),
+    ]
+    for label, theme_op, canvas_hex in themes:
+        ask_shell_control(theme_op)
+        ask_shell_control({"op": "focus_workspace", "id": 1})
+        time.sleep(0.3)
+        if label == "light":
+            qmp.screendump(vm.work / f"compositor-{ev.stamp}-10-agent-workspace-light-before.png", 0)
+        shown = ask_shell_control({"op": "show_agent_workspace", "thread": "t-work"})
+        time.sleep(0.4)
+        path = vm.work / f"compositor-{ev.stamp}-11-agent-workspace-{label}-after.png"
+        qmp.screendump(path, 0)
+        width, height, rows = guest.png_pixels(path)
+        corner = rows[2][3 * 2:3 * 2 + 3].hex()
+        seen = {rows[y][3 * x:3 * x + 3].hex() for y in range(0, height, 20) for x in range(0, width, 20)}
+        visiting = ask_shell_control({"op": "snapshot"})
+        ev.check(f"the person goes to the Agent's workspace, drawn at its own size on the canvas ({label} theme)",
+                 shown.get("reply") == "ok" and visiting.get("visiting") == "t-work"
+                 and AGENT_WINDOW_RGB in seen and corner == canvas_hex,
+                 json.dumps({"reply": shown, "corner": corner, "visiting": visiting.get("visiting")}))
+    ask_shell_control({"op": "set_theme", "focused": "#49d7e8", "unfocused": "#364957", "background": "#080d12"})
+
+    # Where the person looks, the Agent's pointer is paced and drawn.
+    started = time.monotonic()
+    glided = ask_agent_driver({"op": "input_click", "thread": "t-work", "id": page_addr, "x": 400, "y": 260,
+                               "wait_ms": 50})
+    glide_ms = (time.monotonic() - started) * 1000
+    ev.check("in the Agent's workspace the person looks at, the Agent's pointer is paced",
+             glided.get("reply") == "input_done" and glide_ms >= 120, json.dumps({"ms": round(glide_ms)}))
+
+    # Recorded: the person focuses the Agent's window, brings it to their
+    # workspace with Super+Shift+1, goes there, watches the Agent type in it
+    # beside their own, and sends it back with Super+Shift+0.
+    frames = vm.work / f"agent-workspace-frames-{ev.stamp}"
+    frames.mkdir(parents=True, exist_ok=True)
+    shot = [0]
+
+    def frame():
+        qmp.screendump(frames / f"frame-{shot[0]:03d}.png", 0)
+        shot[0] += 1
+
+    agent_snap = ask_agent_driver({"op": "snapshot"})
+    rect = next((w.get("rect") for w in agent_snap.get("windows", []) if w.get("id") == page_addr), None) or {}
+    frame()
+    if rect:
+        qmp.pointer((rect["x"] + 60) / 1280, (rect["y"] + 60) / 960)
+        qmp.click()
+    frame()
+    qmp.key("meta_l", True)
+    qmp.key("shift", True)
+    qmp.key("1", True)
+    qmp.key("1", False)
+    qmp.key("shift", False)
+    qmp.key("meta_l", False)
+    frame()
+    qmp.key("meta_l", True)
+    qmp.key("1", True)
+    qmp.key("1", False)
+    qmp.key("meta_l", False)
+    time.sleep(0.3)
+    frame()
+    beside = ask_shell_control({"op": "snapshot"})
+    moved = next((w for w in beside.get("windows", []) if w.get("id") == page_addr), {})
+    start_agent = (
+        "import socket, sys\n"
+        "s = socket.socket(socket.AF_UNIX)\n"
+        "s.settimeout(30)\n"
+        "s.connect('/tmp/agent-driver.sock')\n"
+        "s.sendall((sys.argv[1] + '\\n').encode())\n"
+        "print(s.makefile('rb').readline().decode().strip())\n"
+    )
+    body = format_driver_cmd({"op": "input_text", "thread": "t-work", "id": page_addr, "text": "beside you",
+                              "wait_ms": 50})
+    ev.run(f"rm -f /tmp/agent-beside.out; (python3 -c {shlex.quote(start_agent)} {shlex.quote(body)} "
+           ">/tmp/agent-beside.out 2>&1 &); true")
+    for _ in range(4):
+        time.sleep(0.12)
+        frame()
+    beside_typed = wait_for(ev, "the Agent's typing beside the person",
+                            lambda: vm.ssh("cat /tmp/agent-beside.out 2>/dev/null", check=False).stdout.strip())
+    ev.check("a thread's window brought to the person's workspace keeps its thread, and the thread types "
+             "into it with no share at a pace they can follow",
+             moved.get("workspace") == 1 and moved.get("thread") == "t-work" and beside.get("visiting") is None
+             and '"input_done"' in (beside_typed or ""),
+             json.dumps({"window": moved, "typed": beside_typed}))
+    if rect:
+        moved_rect = next((w.get("rect") for w in ask_agent_driver({"op": "snapshot"}).get("windows", [])
+                           if w.get("id") == page_addr), None) or rect
+        qmp.pointer((moved_rect["x"] + 60) / 1280, (moved_rect["y"] + 60) / 960)
+        qmp.click()
+    qmp.key("meta_l", True)
+    qmp.key("shift", True)
+    qmp.key("0", True)
+    qmp.key("0", False)
+    qmp.key("shift", False)
+    qmp.key("meta_l", False)
+    time.sleep(0.3)
+    frame()
+    frame()
+    back = ask_shell_control({"op": "snapshot"})
+    returned = next((w for w in back.get("windows", []) if w.get("id") == page_addr), {})
+    ev.check("Super+Shift+0 sends the thread's window back to its Agent's workspace",
+             returned.get("workspace") == 0 and returned.get("thread") == "t-work", json.dumps(returned))
+    recording = vm.work / f"compositor-{ev.stamp}-12-agent-window-beside.mp4"
+    try:
+        encode_recording(frames, recording)
+        ev.log(f"    recording: {recording.name} ({shot[0]} frames)")
+    except (OSError, subprocess.SubprocessError) as error:
+        ev.log(f"    recording not encoded: {error}")
+    ev.run("pkill -f '[c]rowbar-probe inputlog agent-page' || true", check=False)
 
 
 if __name__ == "__main__":

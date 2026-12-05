@@ -179,6 +179,11 @@ impl State {
     /// Whether `thread` may currently see/capture `surface` (desktop unlocked,
     /// non-Agent mapped window, authorized by share/allowance/use/YOLO).
     pub(crate) fn thread_can_see_window(&self, thread: &str, surface: SurfaceId) -> bool {
+        // The thread that opened a window sees it with no share, while the
+        // desktop is locked too (`agent_workspaces.rs`).
+        if self.thread_owns_window(thread, surface) {
+            return true;
+        }
         if self.locked() {
             return false;
         }
@@ -205,9 +210,12 @@ impl State {
         }
         let output = self.outputs.iter().find(|o| o.number == output_number)?;
         let target = ShareTarget::Display(output.name.clone());
+        // A share pinned to one of the person's workspaces covers the display
+        // while it shows that one, and not while it shows an Agent's
+        // workspace the person is visiting there.
         if self
             .shares
-            .is_capture_authorized_wayland(thread, &target, None, self.workspace)
+            .is_capture_authorized_wayland(thread, &target, None, self.workspace_on_output(output_number))
         {
             Some(output.name.clone())
         } else {
@@ -1284,6 +1292,17 @@ impl State {
         // single captures draw the brief 1.5s outline and emit `share_take`,
         // while live streams hold the standing outline and `active_streams`.
         match source {
+            CaptureSourceKind::Window(surface) if self.thread_owns_window(&thread_id, surface) => {
+                // A thread's own window takes no share, so nothing is spent
+                // and the mark shows no take of the person's. Locked, nothing
+                // shows, so no outline is drawn.
+                if !now_stream && !self.locked() {
+                    self.show_capture_outline(CaptureOutlineTarget::Window(surface));
+                }
+                if !self.window_is_shown(surface) {
+                    self.nudge_offscreen_window_once(surface);
+                }
+            }
             CaptureSourceKind::Window(surface) => {
                 let disp_ws = self.window_display_and_workspace_for_use(surface);
                 self.shares.consume_capture_once_wayland(
@@ -1307,7 +1326,7 @@ impl State {
                         &thread_id,
                         &ShareTarget::Display(name.clone()),
                         None,
-                        self.workspace,
+                        self.workspace_on_output(number),
                     );
                     if !now_stream {
                         self.show_capture_outline(CaptureOutlineTarget::Display(name.clone()));
@@ -1571,10 +1590,12 @@ impl State {
     /// Computes the native pixel buffer size of `source` if `thread_socket` is
     /// currently authorized to capture it and the desktop is unlocked.
     fn capture_source_size(&self, thread_socket: u64, source: CaptureSourceKind) -> Option<(i32, i32)> {
-        if self.locked() {
+        let thread_id = self.thread_id_for_socket(thread_socket)?;
+        if self.locked()
+            && !matches!(source, CaptureSourceKind::Window(surface) if self.thread_owns_window(thread_id, surface))
+        {
             return None;
         }
-        let thread_id = self.thread_id_for_socket(thread_socket)?;
         match source {
             CaptureSourceKind::Output(number) => {
                 self.thread_can_see_output(thread_id, number)?;
@@ -1595,6 +1616,10 @@ impl State {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.locked().hash(&mut h);
         self.workspace.hash(&mut h);
+        self.agent_workspaces
+            .visit
+            .map(|visit| (visit.workspace, visit.output))
+            .hash(&mut h);
         self.shares.state_fingerprint().hash(&mut h);
         self.thread_sockets.next_id.hash(&mut h);
         self.thread_sockets.sockets.len().hash(&mut h);
@@ -1624,12 +1649,13 @@ impl State {
     }
 
     fn collect_visible_window_meta(&self) -> Vec<WindowVisMeta> {
-        if self.locked() {
-            return Vec::new();
-        }
+        // While the desktop is locked, a thread still lists the windows it
+        // opened, and nothing of the person's.
+        let locked = self.locked();
         self.windows
             .iter()
             .filter(|w| !self.is_agent_window(w.surface))
+            .filter(|w| !locked || w.thread.is_some())
             .map(|w| {
                 let disp_ws = self.window_display_and_workspace_for_use(w.surface);
                 let (app_id, title) = self
@@ -1648,6 +1674,12 @@ impl State {
     }
 
     fn thread_can_see_meta(&self, thread: &str, meta: &WindowVisMeta) -> bool {
+        if self.thread_owns_window(thread, meta.surface) {
+            return true;
+        }
+        if self.locked() {
+            return false;
+        }
         self.shares.is_capture_authorized_wayland(
             thread,
             &ShareTarget::Window(meta.surface),
