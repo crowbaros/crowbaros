@@ -9,7 +9,7 @@ use gpui::{layer_shell::*, prelude::*, *};
 
 use super::{Card, Hide};
 use crate::ui::{BAR_HEIGHT, Model, layer_with_margin};
-use crowbar_ipc::notifications::{CloseReason, ToShell};
+use crowbar_ipc::notifications::{CloseReason, MAX_APP_NAME, ToShell, clean_text};
 
 /// The cards' width, and the gaps around and between them.
 pub const WIDTH: f32 = 320.;
@@ -216,6 +216,13 @@ pub fn receive(model: &Entity<Model>, number: u64, message: ToShell, cx: &mut Ap
             urgency,
             timeout_ms,
         } => {
+            // A thread may wait on a notification: Lever hears which app sent
+            // it, whether or not it is drawn, and never its words.
+            if let Some(word) = word_for_lever(&app)
+                && let Some(tx) = model.read(cx).agent_tx.as_ref()
+            {
+                tx.dispatch(word);
+            }
             if !may_show(model, cx) {
                 dropped(model, id, "locked", cx);
                 return;
@@ -260,6 +267,14 @@ pub fn receive(model: &Entity<Model>, number: u64, message: ToShell, cx: &mut Ap
             }
         }
     }
+}
+
+/// What Lever is told of a notification from `app`: the app's name, bounded
+/// and cleaned as a card shows it, and nothing else.
+fn word_for_lever(app: &str) -> Option<crate::agent::types::AgentCommand> {
+    let app = clean_text(app, MAX_APP_NAME, false);
+    let app = app.trim();
+    (!app.is_empty()).then(|| crate::agent::types::AgentCommand::Notified { app: app.to_string() })
 }
 
 /// The person clicked a card.
@@ -359,7 +374,8 @@ fn sync_with(model: &Entity<Model>, redraw: bool, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: GPUI's prelude brings its own `test` attribute.
-    use super::{Beside, Card, EDGE, GAP, WIDTH, card_height, lines, place};
+    use super::{Beside, Card, EDGE, GAP, WIDTH, card_height, lines, place, word_for_lever};
+    use crate::agent::types::AgentCommand;
     use crowbar_ipc::notifications::Urgency;
 
     fn card(summary: &str, body: &str) -> Card {
@@ -408,5 +424,19 @@ mod tests {
         // Wider than that, the cards sit over the drawer: none is off the display.
         assert_eq!(beside(1280. - WIDTH - 2. * EDGE + 1.), EDGE);
         assert_eq!(beside(1160.), EDGE);
+    }
+
+    #[test]
+    fn lever_hears_which_app_sent_a_notification_and_nothing_more() {
+        assert_eq!(
+            word_for_lever("  Firefox\u{202e} "),
+            Some(AgentCommand::Notified { app: "Firefox".into() })
+        );
+        let long = "a".repeat(200);
+        match word_for_lever(&long) {
+            Some(AgentCommand::Notified { app }) => assert!(app.chars().count() <= 64, "{app}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(word_for_lever(" \u{7} "), None);
     }
 }

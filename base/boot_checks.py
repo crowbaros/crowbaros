@@ -132,6 +132,11 @@ FOOT_PIPE_SCROLLBACK = f"pipe-scrollback=[{FOOT_PIPE_HELPER} scrollback] Control
 LEVER_SURFACE_SOCKET = "/run/crowbar-lever/surface"
 LEVER_PERSON_SOCKET = f"/run/user/{image.PERSON_UID}/crowbar-lever/person"
 LEVER_STATE = ".local/state/crowbaros/lever"
+# Base's service report, which Lever reads for a thread's wait on a service
+# (ADR 0052), and what Lever's log says once the shell told it of a
+# notification.
+SERVICES_REPORT = "/run/crowbar-monitor/services"
+LEVER_HEARD_NOTIFICATION = "the shell told of a notification"
 LEVER_CGROUP = "/sys/fs/cgroup/crowbar-lever"
 # Starting idle memory limit for Lever, in MiB (issue #371 / #373).
 LEVER_MEMORY_MIB = 50
@@ -707,7 +712,8 @@ def notification_reaches_the_shell(out):
     person, was started by their session bus, and passed a notification sent with
     `notify-send` to the shell through a socket in a directory that is the
     shell's and the person's group's alone, and the shell, locked, dropped
-    it and logged that without its words."""
+    it and logged that without its words, and told Lever, for a thread's
+    wait, which never logged its words either."""
     lines = labelled(out)
     uid = str(image.PERSON_UID)
     shell = (only(lines, "shell-account") or "").split()
@@ -722,7 +728,19 @@ def notification_reaches_the_shell(out):
             and sent.isdigit() and int(sent) > 0
             and only(lines, "dropped") == "1"
             and only(lines, "connected") not in (None, "0")
-            and only(lines, "words") == "0")
+            and only(lines, "words") == "0"
+            and only(lines, "lever-heard") not in (None, "0")
+            and only(lines, "lever-words") == "0")
+
+
+def lever_reads_the_service_report(out):
+    """Whether Lever is given Base's service report, for a thread's wait on a
+    service, and the person, as whom Lever runs, can read it, with Lever's
+    own service in it."""
+    lines = labelled(out)
+    return (only(lines, "arg") == f"--services-report {SERVICES_REPORT}"
+            and only(lines, "lever-line") == "1"
+            and only(lines, "directory") == "0 755")
 
 
 def notification_service_follows_the_bus(out):
@@ -1431,6 +1449,14 @@ CHECKS = [
      "tr '\\0' '\\n' < \"/proc/$p/environ\" | sed 's/^/env /'; "
      f"stat -c 'state %a %u %n' \"$h/{LEVER_STATE}\" \"$h/{LEVER_STATE}\"/*",
      lambda out: lever_runs_as_the_person(out)),
+    ("Lever is given Base's service report, and the person can read it",
+     LEVER_PID + PERSON_IN_GUEST
+     + "p=$(pid); "
+     "tr '\\0' '\\n' < \"/proc/$p/cmdline\" | grep -A1 -x -- --services-report | paste -sd ' ' | sed 's/^/arg /'; "
+     + wait_in_guest(f"[ -s {SERVICES_REPORT} ]")
+     + f"echo \"lever-line $(chpst -u \"$u\" grep -c '^run: /var/service/crowbar-lever:' {SERVICES_REPORT})\"; "
+     f"stat -c 'directory %u %a' $(dirname {SERVICES_REPORT})",
+     lambda out: lever_reads_the_service_report(out)),
     ("Lever's control group exists, delegates controllers, and is the person's",
      LEVER_PID
      + "p=$(pid); "
@@ -1675,7 +1701,11 @@ CHECKS = [
      "echo \"sent $i\"; "
      f"echo \"dropped $(grep -c \"SHELL notification dropped id=$i reason=locked\" {SHELL_LOG})\"; "
      f"echo \"connected $(grep -c 'SHELL notifications connected uid={image.PERSON_UID}' {SHELL_LOG})\"; "
-     f"echo \"words $(grep -c -e \"$m\" -e 'the body' {SHELL_LOG})\"",
+     f"echo \"words $(grep -c -e \"$m\" -e 'the body' {SHELL_LOG})\"; "
+     # The shell tells Lever whether or not it draws the notification.
+     + wait_in_guest(f"grep -q '{LEVER_HEARD_NOTIFICATION}' \"$h/{LEVER_STATE}/lever.log\"", seconds=10)
+     + f"echo \"lever-heard $(grep -c '{LEVER_HEARD_NOTIFICATION}' \"$h/{LEVER_STATE}/lever.log\")\"; "
+     f"echo \"lever-words $(grep -c -e \"$m\" -e 'the body' \"$h/{LEVER_STATE}/lever.log\")\"",
      lambda out: notification_reaches_the_shell(out)),
     # The person's own launcher entry (ADR 0040), written as the person,
     # asked for as the shell, and removed again.

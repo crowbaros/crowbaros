@@ -1183,6 +1183,23 @@ class LeverChecks(unittest.TestCase):
         self.assertFalse(boot_checks.lever_runs_as_the_person(
             good.replace(f'env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus\n', '')))
 
+    def test_lever_reads_the_service_report_check(self):
+        name = "Lever is given Base's service report, and the person can read it"
+        checks = {n: (command, ok) for n, command, ok, *_ in boot_checks.CHECKS}
+        command, ok = checks[name]
+        self.assertIn(boot_checks.SERVICES_REPORT, command)
+        self.assertIn('chpst -u "$u" grep', command)
+        good = f'arg --services-report {boot_checks.SERVICES_REPORT}\nlever-line 1\ndirectory 0 755\n'
+        self.assertTrue(ok(good))
+        self.assertFalse(ok(good.replace('arg --services-report', 'arg --cgroup-dir')))
+        self.assertFalse(ok(good.replace('lever-line 1', 'lever-line 0')))
+        self.assertFalse(ok(good.replace('directory 0 755', 'directory 1003 755')))
+        self.assertFalse(ok(''))
+        lever_run = (rootfs.HERE / 'desktop/lever-run').read_text()
+        self.assertIn(f'--services-report {boot_checks.SERVICES_REPORT}', lever_run)
+        monitor_run = (rootfs.HERE / 'desktop/monitor-status-run').read_text()
+        self.assertIn(boot_checks.SERVICES_REPORT, monitor_run)
+
     def test_lever_restarted_and_memory_checks(self):
         good = f'before 400\nafter 512\nshell {self.OK_STATUS}\nlogged 1\n'
         self.assertTrue(boot_checks.lever_restarted(good))
@@ -1791,6 +1808,8 @@ class NotificationChecks(unittest.TestCase):
             'dropped 1',
             'connected 1',
             'words 0',
+            'lever-heard 1',
+            'lever-words 0',
         ]) + '\n'
 
     def test_a_notification_that_crossed_passes(self):
@@ -1811,6 +1830,9 @@ class NotificationChecks(unittest.TestCase):
                               ('dropped 1', 'dropped 0'),
                               ('connected 1', 'connected 0'),
                               ('words 0', 'words 1'),
+                              ('lever-heard 1', 'lever-heard 0'),
+                              ('lever-heard 1\n', ''),
+                              ('lever-words 0', 'lever-words 1'),
                               ('person-group 1003\n', '')):
             self.assertFalse(self.ok(good.replace(before, after)), before)
         self.assertFalse(self.ok(''))
@@ -1820,6 +1842,12 @@ class NotificationChecks(unittest.TestCase):
                       self.command)
         self.assertIn('SHELL notification dropped id=$i reason=locked', self.command)
         self.assertIn(boot_checks.SHELL_LOG, self.command)
+
+    def test_the_check_looks_for_lever_hearing_it_in_levers_own_log(self):
+        # A thread may wait on a notification (ADR 0052): the shell tells Lever
+        # which app sent it, and Lever's log never holds its words.
+        self.assertIn(boot_checks.LEVER_HEARD_NOTIFICATION, self.command)
+        self.assertIn(f'"$h/{boot_checks.LEVER_STATE}/lever.log"', self.command)
 
     def test_the_first_notification_is_sent_once_and_must_cross(self):
         # Sent again until one crossed, a first notification the service

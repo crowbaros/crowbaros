@@ -452,7 +452,8 @@ from the firmware's boot menu, and join Wi-Fi from a terminal.
 publishes its bounded output every five seconds to the root-owned, readable
 `/run/crowbar-monitor/services`. `crowbar services list` and `services show`
 read it as the person, and refuse it when more than 20 seconds old; Monitor
-lists services through them. Runit's supervision directories and control
+lists services through them. Lever reads the same report for a thread's wait
+on a service (`--services-report`). Runit's supervision directories and control
 FIFOs retain their original permissions; this service accepts no requests
 and cannot be used to start, stop, or signal a service. A service is started,
 stopped, or restarted only through `crowbar services start|stop|restart`,

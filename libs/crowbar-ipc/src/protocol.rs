@@ -825,6 +825,11 @@ pub enum ClientRequest {
     EndWait {
         wait: String,
     },
+    /// The shell was given a notification by `app`, for the waits on one
+    /// (ADR 0052). Never its text. Lever takes it on the surface socket alone.
+    Notified {
+        app: String,
+    },
     McpListTools {
         auth: String,
     },

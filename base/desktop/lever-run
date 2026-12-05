@@ -60,4 +60,5 @@ exec chpst -u "$PERSON:$(id -Gn "$PERSON" | tr ' ' ':')" \
   --person-socket "/run/user/$PERSON_UID/crowbar-lever/person" --person-uid "$PERSON_UID" \
   --fulcrum-wayland-socket /run/crowbar-trusted/agent/wayland \
   --cgroup-dir "$CGROUP_ROOT" \
+  --services-report /run/crowbar-monitor/services \
   --harness /usr/local/bin/opencode --harness-arg acp --harness-name OpenCode

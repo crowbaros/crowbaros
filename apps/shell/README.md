@@ -482,6 +482,12 @@ historical behavior evidence, not a current Fedora workflow.
   timeout, and takes at most 8 notifications waiting to be drawn; what is over
   is dropped and answered. The log says `SHELL notification show`, `hide`,
   and `dropped`, with the card's ID and reason, never its words.
+- A thread may wait on a notification
+  ([ADR 0052](../../docs/adr/0052-a-thread-waits-on-what-happens-on-the-machine.md)).
+  For each one the service sends, drawn or not, as while the desktop is
+  locked, the shell tells Lever which app sent it (`notified` on the surface
+  socket): the app's name, bounded and cleaned as a card shows it, and never
+  the summary or the body.
 - Desktop-entry discovery honors XDG precedence, visibility, locale, and executable availability. Search text is never executed as a command.
 - The compositor and the shell restart independently under runit. A shell
   restart keeps the person's windows open; a compositor restart comes back

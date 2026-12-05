@@ -189,14 +189,14 @@ pub(super) fn project_path(root: &Path, raw: Option<&str>) -> Result<Option<Stri
         }
     }
     let real = existing.canonicalize().map_err(|_| outside())?;
-    if !real.starts_with(root) {
-        return Err(outside());
-    }
     if real != existing {
         return Err(format!(
-            "'path' goes through a link, at {}. Name the folder it links to, inside the project.",
+            "'path' goes through a link, at {}. Lever watches no link: name a folder inside the project.",
             existing.display()
         ));
+    }
+    if !real.starts_with(root) {
+        return Err(outside());
     }
     let text = rel
         .to_str()
