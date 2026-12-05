@@ -6810,7 +6810,7 @@ impl Render for AgentSurface {
                 );
         } else if needs_choice {
             let ready = state.connected && !state.no_harness;
-            let choice = |title: &'static str, says: &'static str, button: Stateful<Div>| {
+            let choice = |title: SharedString, says: SharedString, button: Stateful<Div>| {
                 div()
                     .w_full()
                     .p(px(16.))
@@ -6859,23 +6859,29 @@ impl Render for AgentSurface {
                                 .child("Nothing leaves your machine until you choose. You can change this later from the drawer."),
                         ),
                 )
-                .child(choice(
-                    "OpenCode free hosted Models",
-                    "Start right away with no account. Requests go to OpenCode's makers.",
-                    self.primary_button(
-                        "agent-choose-free-models",
-                        "Use free hosted Models",
-                        ThreadAction::ChooseFreeModels(true),
-                        ready,
-                        p,
-                        cx,
-                    ),
-                ))
-                .child(choice(
-                    "Sign in to a provider",
-                    "Opens OpenCode's sign-in in a terminal. CrowbarOS keeps no credentials.",
-                    self.button("agent-sign-in", "Sign in", ThreadAction::SignIn, ready, p, cx),
-                ))
+                .child({
+                    let harness = state.active_harness_name();
+                    choice(
+                        format!("{harness} free hosted Models").into(),
+                        format!("Start right away with no account. Requests go to {harness}'s makers.").into(),
+                        self.primary_button(
+                            "agent-choose-free-models",
+                            "Use free hosted Models",
+                            ThreadAction::ChooseFreeModels(true),
+                            ready,
+                            p,
+                            cx,
+                        ),
+                    )
+                })
+                .child({
+                    let harness = state.active_harness_name();
+                    choice(
+                        "Sign in to a provider".into(),
+                        format!("Opens {harness}'s sign-in in a terminal. CrowbarOS keeps no credentials.").into(),
+                        self.button("agent-sign-in", "Sign in", ThreadAction::SignIn, ready, p, cx),
+                    )
+                })
                 .when(state.sign_in_launched, |b| {
                     b.child(
                         div()
@@ -8247,7 +8253,7 @@ mod tests {
 
         // ADR 0044: with multiple unshared windows and no pending request,
         // highlight the active window (`visual_picker_target`), not row 0.
-        let mut snap = AgentController::new(true, None, None).render_snapshot();
+        let mut snap = AgentController::new(true).render_snapshot();
         snap.visual_picker_target = Some(w2.clone());
         assert_eq!(initial_visual_share_row(&snap, &targets), 1);
 

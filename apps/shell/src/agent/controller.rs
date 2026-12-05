@@ -381,10 +381,6 @@ pub enum AgentEffect {
         request: String,
         answer: String,
     },
-    SavePicks {
-        model: Option<String>,
-        effort: Option<String>,
-    },
     LaunchSignIn,
     AgentKeyboard(bool),
     SyncMarkOverlay,
@@ -671,10 +667,8 @@ pub struct AgentController {
 }
 
 impl AgentController {
-    pub fn new(configured: bool, last_model: Option<String>, last_effort: Option<String>) -> Self {
-        let mut state = AgentState::new(configured);
-        state.last_model = last_model;
-        state.last_effort = last_effort;
+    pub fn new(configured: bool) -> Self {
+        let state = AgentState::new(configured);
         let seen_catalog_epoch = state.catalog_epoch;
         let was_choosing = state.needs_model_choice();
         Self {
@@ -3013,10 +3007,6 @@ impl AgentController {
                         effects,
                     );
                 }
-                effects.push(AgentEffect::SavePicks {
-                    model: self.state.last_model.clone(),
-                    effort: self.state.last_effort.clone(),
-                });
                 let known = self.state.efforts.contains_key(&model);
                 if typed {
                     self.set_composer_text("", effects);
@@ -3028,6 +3018,12 @@ impl AgentController {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetModel {
                             thread,
                             model: value,
+                        }));
+                    } else {
+                        effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetLastPick {
+                            instance: self.state.thread_instance.clone(),
+                            model: self.state.last_model.clone(),
+                            effort: self.state.last_effort.clone(),
                         }));
                     }
                     if !known && self.asked_efforts.insert(model.clone()) {
@@ -3048,21 +3044,23 @@ impl AgentController {
                         effects,
                     );
                 }
-                effects.push(AgentEffect::SavePicks {
-                    model: self.state.last_model.clone(),
-                    effort: self.state.last_effort.clone(),
-                });
                 if typed {
                     self.set_composer_text("", effects);
                 }
                 self.state.error = None;
-                if self.state.configured
-                    && let SettingPick::SetThread { thread, value } = pick
-                {
-                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetEffort {
-                        thread,
-                        effort: Some(value),
-                    }));
+                if self.state.configured {
+                    if let SettingPick::SetThread { thread, value } = pick {
+                        effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetEffort {
+                            thread,
+                            effort: Some(value),
+                        }));
+                    } else {
+                        effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetLastPick {
+                            instance: self.state.thread_instance.clone(),
+                            model: self.state.last_model.clone(),
+                            effort: self.state.last_effort.clone(),
+                        }));
+                    }
                 }
             }
             Run::PickMode(mode) => {
@@ -3198,8 +3196,10 @@ impl AgentController {
             return;
         }
         if self.state.no_models_available() {
-            self.state.missing_model =
-                Some("No Model is available. Turn on OpenCode's free hosted Models or sign in to a provider.".into());
+            let harness = self.state.active_harness_name();
+            self.state.missing_model = Some(format!(
+                "No Model is available. Turn on {harness}'s free hosted Models or sign in to a provider."
+            ));
             effects.push(AgentEffect::SyncAgentView);
             effects.push(AgentEffect::NotifyDrawer);
             return;

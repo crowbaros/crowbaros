@@ -114,43 +114,52 @@ impl Service {
                 return error_outcome("storage-error", &e);
             }
         }
-        if let Some(session) = meta.harness_session_id.filter(|s| !s.is_empty()) {
-            let owned_by_other = self.session_owned_by_other(thread, &session);
+        if let Some(session) = meta.harness_session_id.as_deref().filter(|s| !s.is_empty()) {
+            let owned_by_other = self.session_owned_by_other(thread, session);
             if !owned_by_other && !sessions.iter().any(|t| t.session_id == session) {
                 sessions.push_back(DeleteTarget {
-                    session_id: session,
+                    session_id: session.to_string(),
                     retired: false,
                 });
             }
         }
         if !sessions.is_empty() {
-            // Reuse the thread's own running harness when present; otherwise
-            // ask the shared Probe harness so deleting an idle thread does not
-            // spin up a new thread cgroup/harness just for `session/delete`.
-            let thread_key = HarnessKey::Thread(thread.to_string());
-            let harness_key = if self.harnesses.contains_key(&thread_key) {
-                thread_key
-            } else {
-                HarnessKey::Probe
-            };
-            if let Err(e) = self.ensure_harness(harness_key.clone(), log) {
-                return error_outcome("harness-error", &e);
-            }
-            self.turns.pending_deletes.push(PendingDelete {
-                peer_id,
-                thread: thread.into(),
-                harness_key: harness_key.clone(),
-                remaining: sessions,
-                in_flight: None,
-                warning: None,
+            let instance_id = self.resolve_thread_instance(&meta);
+            let runnable = instance_id.as_deref().filter(|id| {
+                self.resolve_runnable_instance(id, true, meta.harness_name.as_deref())
+                    .is_ok()
             });
-            let effects = self.dispatch_deletes_for(&harness_key, log);
-            // An unsupported deletion finishes synchronously; otherwise the peer waits.
-            return RequestOutcome {
-                reply: effects.replies.into_iter().next().map(|r| r.message),
-                subscribe: None,
-                broadcasts: effects.broadcasts,
-            };
+            if let Some(inst_id) = runnable {
+                let thread_key = HarnessKey::Thread(thread.to_string());
+                let harness_key = if self.harnesses.contains_key(&thread_key) {
+                    thread_key
+                } else {
+                    HarnessKey::Probe(inst_id.to_string())
+                };
+                if let Err(e) = self.ensure_harness(harness_key.clone(), inst_id, log) {
+                    return error_outcome("harness-error", &e);
+                }
+                self.turns.pending_deletes.push(PendingDelete {
+                    peer_id,
+                    thread: thread.into(),
+                    harness_key: harness_key.clone(),
+                    remaining: sessions,
+                    in_flight: None,
+                    warning: None,
+                });
+                let effects = self.dispatch_deletes_for(&harness_key, log);
+                // An unsupported deletion finishes synchronously; otherwise the peer waits.
+                return RequestOutcome {
+                    reply: effects.replies.into_iter().next().map(|r| r.message),
+                    subscribe: None,
+                    broadcasts: effects.broadcasts,
+                };
+            }
+            return self.delete_record(
+                thread,
+                Some("This thread's harness is off or removed; its session copy may remain."),
+                log,
+            );
         }
         self.delete_record(thread, None, log)
     }

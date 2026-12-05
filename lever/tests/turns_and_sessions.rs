@@ -763,6 +763,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "done",
                 "failed",
                 "free-models",
+                "instances",
                 "interrupted",
                 "message",
                 "turn-context",
@@ -2485,7 +2486,7 @@ fn harness_env_disables_autoupdate_and_free_models_until_chosen_and_selects_mode
     let toggled = read_frame(&mut peer).unwrap();
     assert_eq!(
         toggled,
-        json!({ "reply": "free-models", "enabled": true, "models_chosen": true })
+        json!({ "reply": "free-models", "instance": "opencode", "enabled": true, "models_chosen": true })
     );
 
     write_frame(&mut peer, &json!({ "op": "models" })).unwrap();

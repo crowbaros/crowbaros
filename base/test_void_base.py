@@ -1178,7 +1178,7 @@ class LeverChecks(unittest.TestCase):
     OK_STATUS = (
         f'ok {boot_checks.VERSION_FRAME} '
         '{"reply":"status","version":"0.1.0","harness_started":false,'
-        '"harnesses":[{"id":"harness-1","name":"OpenCode"}],"free_hosted_models":false}'
+        '"harnesses":[{"id":"opencode","name":"OpenCode","kind":"opencode"}],"free_hosted_models":false}'
     )
 
     def test_lever_is_built_and_wired_into_base(self):
@@ -1190,7 +1190,7 @@ class LeverChecks(unittest.TestCase):
         lever_run = (rootfs.HERE / 'desktop/lever-run').read_text()
         self.assertIn('/usr/local/bin/crowbar-launcher as-app', lever_run)
         self.assertIn('/usr/local/bin/crowbar-lever', lever_run)
-        self.assertIn('--harness /usr/local/bin/opencode --harness-arg acp --harness-name OpenCode', lever_run)
+        self.assertNotIn('--harness', lever_run)
         self.assertNotIn('--fulcrum-socket', lever_run)
         self.assertIn('--fulcrum-wayland-socket /run/crowbar-trusted/agent/wayland', lever_run)
         self.assertIn('--cgroup-dir "$CGROUP_ROOT"', lever_run)

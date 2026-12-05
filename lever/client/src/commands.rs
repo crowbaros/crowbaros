@@ -5,7 +5,11 @@
 use crate::connection::{Connection, plain};
 use crate::render::{mode_name, refused};
 use crate::talk::Ended;
-use crowbar_ipc::protocol::{ClientRequest, Reply};
+use crowbar_ipc::protocol::{
+    ClientRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
+    InstancesSnapshot, NewThreadStart, Reply,
+};
+use std::collections::BTreeMap;
 use std::io::Result;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -208,9 +212,13 @@ pub fn default_mode(lever: &mut Connection, mode: Option<&str>) -> Result<Ended>
     Ok(Ended::Done)
 }
 
-/// `crowbar-agent models`: list the Models the harness offers.
-pub fn models(lever: &mut Connection) -> Result<Ended> {
-    let reply = lever.request(&ClientRequest::Models { refresh: false })?;
+/// `crowbar-agent models [--harness ID]`: list the Models the harness offers.
+pub fn models(lever: &mut Connection, instance: Option<&str>) -> Result<Ended> {
+    let reply = lever.request(&ClientRequest::Models {
+        instance: instance.map(str::to_string),
+        refresh: false,
+        include_hidden: false,
+    })?;
     if refused(&reply).is_some() {
         return Ok(Ended::Failed);
     }
@@ -243,9 +251,10 @@ pub fn models(lever: &mut Connection) -> Result<Ended> {
     Ok(Ended::Done)
 }
 
-/// `crowbar-agent efforts M`: list the effort levels of a Model.
-pub fn efforts(lever: &mut Connection, model: &str) -> Result<Ended> {
+/// `crowbar-agent efforts [--harness ID] M`: list the effort levels of a Model.
+pub fn efforts(lever: &mut Connection, instance: Option<&str>, model: &str) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::Efforts {
+        instance: instance.map(str::to_string),
         model: model.to_string(),
     })?;
     if refused(&reply).is_some() {
@@ -287,10 +296,14 @@ pub fn set_effort(lever: &mut Connection, thread: &str, effort: &str) -> Result<
     Ok(Ended::Done)
 }
 
-/// `crowbar-agent commands`: list the commands the harness offers. Lever
+/// `crowbar-agent commands [--harness ID]`: list the commands the harness offers. Lever
 /// has the harness say when it has not yet, so this asks again for a while.
-pub fn commands(lever: &mut Connection) -> Result<Ended> {
-    let mut reply = lever.request(&ClientRequest::Commands { thread: None })?;
+pub fn commands(lever: &mut Connection, instance: Option<&str>) -> Result<Ended> {
+    let req = ClientRequest::Commands {
+        thread: None,
+        instance: instance.map(str::to_string),
+    };
+    let mut reply = lever.request(&req)?;
     for _ in 0..50 {
         if refused(&reply).is_some() {
             return Ok(Ended::Failed);
@@ -299,7 +312,7 @@ pub fn commands(lever: &mut Connection) -> Result<Ended> {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
-        reply = lever.request(&ClientRequest::Commands { thread: None })?;
+        reply = lever.request(&req)?;
     }
     let Reply::Commands { commands: list, .. } = reply else {
         return Ok(Ended::Failed);
@@ -320,10 +333,29 @@ pub fn commands(lever: &mut Connection) -> Result<Ended> {
     Ok(Ended::Done)
 }
 
-/// `crowbar-agent free-models [on|off]`: show or switch OpenCode's free hosted Models.
-pub fn free_models(lever: &mut Connection, enabled: Option<bool>) -> Result<Ended> {
+/// `crowbar-agent free-models [--harness ID] [on|off]`: show or switch OpenCode's free hosted Models.
+pub fn free_models(lever: &mut Connection, instance: Option<&str>, enabled: Option<bool>) -> Result<Ended> {
     match enabled {
         None => {
+            if let Some(id) = instance {
+                let reply = lever.request(&ClientRequest::Instances)?;
+                if refused(&reply).is_some() {
+                    return Ok(Ended::Failed);
+                }
+                let Reply::Instances(snapshot) = reply else {
+                    return Ok(Ended::Failed);
+                };
+                let Some(inst) = snapshot.instances.iter().find(|i| i.config.id == id) else {
+                    eprintln!("crowbar-agent: No harness instance named {}.", plain(id));
+                    return Ok(Ended::Failed);
+                };
+                println!(
+                    "Free hosted Models ({}): {}.",
+                    plain(&inst.config.name),
+                    if inst.config.free_hosted_models { "on" } else { "off" }
+                );
+                return Ok(Ended::Done);
+            }
             let reply = lever.request(&ClientRequest::Status)?;
             if refused(&reply).is_some() {
                 return Ok(Ended::Failed);
@@ -338,7 +370,10 @@ pub fn free_models(lever: &mut Connection, enabled: Option<bool>) -> Result<Ende
             Ok(Ended::Done)
         }
         Some(enable) => {
-            let reply = lever.request(&ClientRequest::SetFreeModels { enabled: enable })?;
+            let reply = lever.request(&ClientRequest::SetFreeModels {
+                instance: instance.map(str::to_string),
+                enabled: enable,
+            })?;
             if refused(&reply).is_some() {
                 return Ok(Ended::Failed);
             }
@@ -379,6 +414,9 @@ pub fn status(lever: &mut Connection) -> Result<Ended> {
         return Ok(Ended::Failed);
     };
     let version = plain(&info.lever_version);
+    if let Some(err) = info.settings_error.as_deref() {
+        eprintln!("crowbar-agent: harness settings error: {}", plain(err));
+    }
     if info.harnesses.is_empty() {
         println!("Lever {version} is running with no harness available.");
         return Ok(Ended::Failed);
@@ -501,6 +539,289 @@ pub fn lifecycle(lever: &mut Connection, op: &str, thread: &str) -> Result<Ended
         _ => return Ok(Ended::Failed),
     }
     eprintln!("Thread {}.", if op == "archive" { "archived" } else { "deleted" });
+    Ok(Ended::Done)
+}
+
+fn kind_label(kind: HarnessKind) -> &'static str {
+    match kind {
+        HarnessKind::OpenCode => "opencode",
+        HarnessKind::ClaudeCode => "claude-code",
+        HarnessKind::Acp => "acp",
+    }
+}
+
+fn state_label(state: InstanceState) -> &'static str {
+    match state {
+        InstanceState::Off => "off",
+        InstanceState::NotInstalled => "not-installed",
+        InstanceState::NotSignedIn => "not-signed-in",
+        InstanceState::SignedIn => "signed-in",
+        InstanceState::Ready => "ready",
+        InstanceState::Locked => "locked",
+        InstanceState::UnsupportedVersion => "unsupported-version",
+    }
+}
+
+fn print_instance(inst: &HarnessInstanceStatus) {
+    let mut notes = Vec::new();
+    if let Some(ver) = inst.version.as_deref() {
+        notes.push(format!("v{}", plain(ver)));
+    }
+    if let Some(who) = inst.signed_in_as.as_deref() {
+        notes.push(format!("signed in as {}", plain(who)));
+    }
+    if let Some(detail) = inst.state_detail.as_deref() {
+        notes.push(plain(detail).into_owned());
+    }
+    let tail = if notes.is_empty() {
+        String::new()
+    } else {
+        format!("  ({})", notes.join("; "))
+    };
+    println!(
+        "{}  {}  {}  {}{tail}",
+        plain(&inst.config.id),
+        plain(&inst.config.name),
+        kind_label(inst.config.kind),
+        state_label(inst.state),
+    );
+}
+
+fn print_instances_snapshot(snapshot: &InstancesSnapshot) {
+    if let Some(err) = snapshot.settings_error.as_deref() {
+        eprintln!("crowbar-agent: harness settings error: {}", plain(err));
+    }
+    if snapshot.instances.is_empty() {
+        eprintln!("No harness instances configured.");
+        return;
+    }
+    for inst in &snapshot.instances {
+        print_instance(inst);
+    }
+}
+
+/// `crowbar-agent harnesses`: list configured harness instances with their state.
+pub fn harnesses(lever: &mut Connection) -> Result<Ended> {
+    let reply = lever.request(&ClientRequest::Instances)?;
+    if refused(&reply).is_some() {
+        return Ok(Ended::Failed);
+    }
+    let Reply::Instances(snapshot) = reply else {
+        return Ok(Ended::Failed);
+    };
+    print_instances_snapshot(&snapshot);
+    Ok(Ended::Done)
+}
+
+/// `crowbar-agent harnesses check [ID]`: re-probe harness instances and print their state.
+pub fn harnesses_check(lever: &mut Connection, instance: Option<&str>) -> Result<Ended> {
+    let reply = lever.request(&ClientRequest::CheckInstances {
+        id: instance.map(str::to_string),
+    })?;
+    if refused(&reply).is_some() {
+        return Ok(Ended::Failed);
+    }
+    let Reply::Instances(snapshot) = reply else {
+        return Ok(Ended::Failed);
+    };
+    print_instances_snapshot(&snapshot);
+    Ok(Ended::Done)
+}
+
+/// Parameters for `crowbar-agent harnesses add`.
+#[derive(Debug, PartialEq)]
+pub struct AddHarnessArgs {
+    pub id: String,
+    pub kind: HarnessKind,
+    pub program: String,
+    pub name: Option<String>,
+    pub accent: Option<String>,
+    pub config_dir: Option<String>,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub enabled: bool,
+}
+
+/// `crowbar-agent harnesses add ...`: add a new harness instance.
+pub fn harnesses_add(lever: &mut Connection, opts: &AddHarnessArgs) -> Result<Ended> {
+    let default_accent = match opts.kind {
+        HarnessKind::OpenCode => "#8a7a6a",
+        HarnessKind::ClaudeCode => "#c97b4b",
+        HarnessKind::Acp => "#5d87a8",
+    };
+    let name = opts.name.clone().unwrap_or_else(|| opts.id.clone());
+    let config = HarnessInstanceConfig {
+        id: opts.id.clone(),
+        kind: opts.kind,
+        name,
+        accent: opts.accent.clone().unwrap_or_else(|| default_accent.to_string()),
+        enabled: opts.enabled,
+        program: opts.program.clone(),
+        config_dir: opts.config_dir.clone(),
+        args: opts.args.clone(),
+        env: opts.env.clone(),
+        sensitive_env: Vec::new(),
+        free_hosted_models: false,
+        models: InstanceModelsConfig::default(),
+        watch_paths: Vec::new(),
+    };
+    let reply = lever.request(&ClientRequest::AddInstance { instance: config })?;
+    if refused(&reply).is_some() {
+        return Ok(Ended::Failed);
+    }
+    let Reply::Instance { instance } = reply else {
+        return Ok(Ended::Failed);
+    };
+    print_instance(&instance);
+    Ok(Ended::Done)
+}
+
+/// Parameters for `crowbar-agent harnesses set`.
+#[derive(Debug, PartialEq)]
+pub struct SetHarnessArgs {
+    pub id: String,
+    pub name: Option<String>,
+    pub accent: Option<String>,
+    pub enabled: Option<bool>,
+    pub program: Option<String>,
+    pub config_dir: Option<Option<String>>,
+    pub args: Option<Vec<String>>,
+    pub env_set: BTreeMap<String, String>,
+    pub env_unset: Vec<String>,
+}
+
+/// `crowbar-agent harnesses set <id> ...`: update an existing harness instance.
+pub fn harnesses_set(lever: &mut Connection, opts: &SetHarnessArgs) -> Result<Ended> {
+    let reply = lever.request(&ClientRequest::Instances)?;
+    if refused(&reply).is_some() {
+        return Ok(Ended::Failed);
+    }
+    let Reply::Instances(snapshot) = reply else {
+        return Ok(Ended::Failed);
+    };
+    let Some(existing) = snapshot.instances.iter().find(|i| i.config.id == opts.id) else {
+        eprintln!("crowbar-agent: No harness instance named {}.", plain(&opts.id));
+        return Ok(Ended::Failed);
+    };
+    let mut cfg = existing.config.clone();
+    if let Some(ref name) = opts.name {
+        cfg.name = name.clone();
+    }
+    if let Some(ref accent) = opts.accent {
+        cfg.accent = accent.clone();
+    }
+    if let Some(enabled) = opts.enabled {
+        cfg.enabled = enabled;
+    }
+    if let Some(ref program) = opts.program {
+        cfg.program = program.clone();
+    }
+    if let Some(ref dir) = opts.config_dir {
+        cfg.config_dir = dir.clone();
+    }
+    if let Some(ref args) = opts.args {
+        cfg.args = args.clone();
+    }
+    for (k, v) in &opts.env_set {
+        cfg.env.insert(k.clone(), v.clone());
+    }
+    for k in &opts.env_unset {
+        cfg.env.remove(k);
+    }
+    let updated = lever.request(&ClientRequest::UpdateInstance { instance: cfg })?;
+    if refused(&updated).is_some() {
+        return Ok(Ended::Failed);
+    }
+    let Reply::Instance { instance } = updated else {
+        return Ok(Ended::Failed);
+    };
+    print_instance(&instance);
+    Ok(Ended::Done)
+}
+
+/// `crowbar-agent harnesses remove <id>`: remove a custom harness instance.
+pub fn harnesses_remove(lever: &mut Connection, id: &str) -> Result<Ended> {
+    let reply = lever.request(&ClientRequest::RemoveInstance { id: id.to_string() })?;
+    if refused(&reply).is_some() {
+        return Ok(Ended::Failed);
+    }
+    if !matches!(reply, Reply::Ok) {
+        return Ok(Ended::Failed);
+    }
+    eprintln!("Removed harness instance {}.", plain(id));
+    Ok(Ended::Done)
+}
+
+/// `crowbar-agent harnesses reset <id>`: reset a built-in harness instance to defaults.
+pub fn harnesses_reset(lever: &mut Connection, id: &str) -> Result<Ended> {
+    let reply = lever.request(&ClientRequest::ResetInstance { id: id.to_string() })?;
+    if refused(&reply).is_some() {
+        return Ok(Ended::Failed);
+    }
+    let Reply::Instance { instance } = reply else {
+        return Ok(Ended::Failed);
+    };
+    print_instance(&instance);
+    Ok(Ended::Done)
+}
+
+/// `crowbar-agent default-start [...]`: show or set how new threads start.
+pub fn default_start(lever: &mut Connection, update: Option<NewThreadStart>) -> Result<Ended> {
+    let (nt, lp) = match update {
+        None => {
+            let reply = lever.request(&ClientRequest::Instances)?;
+            if refused(&reply).is_some() {
+                return Ok(Ended::Failed);
+            }
+            let Reply::Instances(snapshot) = reply else {
+                return Ok(Ended::Failed);
+            };
+            (snapshot.new_thread, Some(snapshot.last_pick))
+        }
+        Some(new_thread) => {
+            let reply = lever.request(&ClientRequest::SetNewThread { new_thread })?;
+            if refused(&reply).is_some() {
+                return Ok(Ended::Failed);
+            }
+            let Reply::NewThread { new_thread } = reply else {
+                return Ok(Ended::Failed);
+            };
+            (new_thread, None)
+        }
+    };
+    let mut parts = Vec::new();
+    if let Some(ref inst) = nt.instance {
+        parts.push(format!("harness={}", plain(inst)));
+    }
+    if let Some(ref model) = nt.model {
+        parts.push(format!("model={}", plain(model)));
+    }
+    if let Some(ref effort) = nt.effort {
+        parts.push(format!("effort={}", plain(effort)));
+    }
+    if let Some(ref mode) = nt.mode {
+        parts.push(format!("mode={}", mode_name(mode)));
+    }
+    if parts.is_empty() {
+        println!("New threads follow your last pick.");
+    } else {
+        println!("New threads start with: {}.", parts.join(", "));
+    }
+    if let Some(lp) = lp {
+        let mut lp_parts = Vec::new();
+        if let Some(ref inst) = lp.instance {
+            lp_parts.push(format!("harness={}", plain(inst)));
+        }
+        if let Some(ref model) = lp.model {
+            lp_parts.push(format!("model={}", plain(model)));
+        }
+        if let Some(ref effort) = lp.effort {
+            lp_parts.push(format!("effort={}", plain(effort)));
+        }
+        if !lp_parts.is_empty() {
+            println!("Last pick: {}.", lp_parts.join(", "));
+        }
+    }
     Ok(Ended::Done)
 }
 

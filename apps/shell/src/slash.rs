@@ -67,7 +67,7 @@ impl Own {
             Own::Effort => "Pick how hard the Model thinks",
             Own::Mode => "Pick how much the Agent asks before it acts",
             Own::DefaultMode => "Pick the mode new threads start in",
-            Own::FreeModels => "Turn OpenCode's free hosted Models on or off",
+            Own::FreeModels => "Turn free hosted Models on or off",
             Own::SignIn => "Sign in to a Model provider in a terminal",
             Own::New => "Start a new thread",
             Own::Threads => "Go to the list of threads",
@@ -380,7 +380,7 @@ fn commands(query: &str, state: &AgentState) -> Menu {
             own.name().to_string(),
         ));
     }
-    let harness = state.harnesses.first().cloned().unwrap_or_else(|| "Harness".into());
+    let harness = state.active_harness_name().to_string();
     for command in state.harness_commands() {
         // A command of the drawer's own keeps its name.
         if Own::named(&command.name).is_some() {
@@ -609,7 +609,9 @@ fn modes(query: &str, state: &AgentState, starting: bool) -> Menu {
 }
 
 fn free_models(query: &str, state: &AgentState) -> Menu {
-    let mut menu = Menu::of(MenuKind::FreeModels, "OpenCode free hosted Models");
+    let harness = state.active_harness_name();
+    let heading = format!("{harness} free hosted Models");
+    let mut menu = Menu::of(MenuKind::FreeModels, &heading);
     if let Some(why) = Own::FreeModels.refusal(state) {
         menu.note = Some(why);
         return menu;
@@ -618,7 +620,7 @@ fn free_models(query: &str, state: &AgentState) -> Menu {
         choice(
             "on",
             "On".into(),
-            "Use OpenCode's free hosted Models (requests go to OpenCode's makers)".into(),
+            format!("Use {harness}'s free hosted Models (requests go to {harness}'s makers)"),
             state.free_hosted_models,
             Run::SetFreeModels(true),
         ),
@@ -723,6 +725,8 @@ mod tests {
             name: name.into(),
             provider: Some(provider.into()),
             provider_name: Some(provider.to_uppercase()),
+            starred: false,
+            added: false,
         }
     }
 

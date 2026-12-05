@@ -4,9 +4,9 @@
 use serde::Serialize;
 
 use super::types::{
-    AgentEvent, CommandInfo, EffortInfo, Mark, ModeInfo, ModelInfo, RequestState, RequestView, ResumedThread, RootSign,
-    StatusInfo, Subagent, SubagentMessage, SubagentState, ThreadSummary, Turn, TurnState, WaitWire, calm_turn_error,
-    request_view, share_request_view, unix_now,
+    AgentEvent, CommandInfo, EffortInfo, LastPick, Mark, ModeInfo, ModelInfo, NewThreadStart, RequestState,
+    RequestView, ResumedThread, RootSign, StatusInfo, Subagent, SubagentMessage, SubagentState, ThreadSummary, Turn,
+    TurnState, WaitWire, calm_turn_error, request_view, share_request_view, unix_now,
 };
 use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance};
 
@@ -24,6 +24,17 @@ pub struct AgentState {
     pub lever_version: Option<String>,
     pub harness_started: bool,
     pub harnesses: Vec<String>,
+    /// Active thread's harness instance ID and display name, as Lever records them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_instance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_harness_name: Option<String>,
+    /// Configured starting choices for new threads, from Lever.
+    #[serde(default)]
+    pub new_thread: NewThreadStart,
+    /// Error from Lever's harness settings file, if unreadable or invalid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_error: Option<String>,
     pub free_hosted_models: bool,
     /// Whether the person has chosen a Model source (free hosted Models or a
     /// signed-in/configured provider).
@@ -166,6 +177,16 @@ impl AgentState {
             list_view: true,
             ..Default::default()
         }
+    }
+
+    /// The harness name to show for the active thread, or the first enabled
+    /// harness when no thread is open.
+    pub fn active_harness_name(&self) -> &str {
+        self.thread_harness_name
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.harnesses.first().map(String::as_str).filter(|s| !s.is_empty()))
+            .unwrap_or("the harness")
     }
 
     /// Whether any subagent of the drawer's thread is still working.
@@ -713,6 +734,23 @@ impl AgentState {
         };
     }
 
+    fn apply_new_thread_defaults(&mut self, new_thread: &NewThreadStart, last_pick: &LastPick) {
+        self.new_thread = new_thread.clone();
+        if let Some(ref mode) = new_thread.mode {
+            self.default_mode = Some(mode.clone());
+        }
+        // Lever owns the persisted starting pick: explicit new_thread start
+        // wins over last_pick; either populates the drawer's starting Model and
+        // effort when present.
+        if let Some(ref model) = new_thread.model {
+            self.last_model = Some(model.clone());
+            self.last_effort = new_thread.effort.clone();
+        } else if let Some(ref model) = last_pick.model {
+            self.last_model = Some(model.clone());
+            self.last_effort = last_pick.effort.clone();
+        }
+    }
+
     fn apply_status(&mut self, status: StatusInfo) -> bool {
         let no_harness = status.harnesses.is_empty();
         let lever_version = Some(status.lever_version);
@@ -722,6 +760,8 @@ impl AgentState {
             || self.free_hosted_models != status.free_hosted_models
             || self.models_chosen != status.models_chosen
             || self.no_harness != no_harness
+            || self.new_thread != status.new_thread
+            || self.settings_error != status.settings_error
             || (status.default_mode.is_some() && self.default_mode != status.default_mode);
         let free_changed = self.free_hosted_models != status.free_hosted_models;
         let harness_came_up = !self.harness_started && status.harness_started && self.models.is_empty();
@@ -734,6 +774,8 @@ impl AgentState {
         self.free_hosted_models = status.free_hosted_models;
         self.models_chosen = status.models_chosen;
         self.no_harness = no_harness;
+        self.settings_error = status.settings_error;
+        self.apply_new_thread_defaults(&status.new_thread, &status.last_pick);
         if free_changed || harness_came_up {
             self.offer_known = false;
             self.modes_error = None;
@@ -761,6 +803,8 @@ impl AgentState {
         }
         self.thread = Some(resumed.thread);
         self.cwd = (!resumed.cwd.is_empty()).then_some(resumed.cwd);
+        self.thread_instance = resumed.instance;
+        self.thread_harness_name = resumed.harness_name;
         self.model = resumed.model;
         self.effort = resumed.effort;
         self.mode = resumed.mode;
@@ -805,6 +849,8 @@ impl AgentState {
         self.thread = None;
         self.title = None;
         self.cwd = None;
+        self.thread_instance = None;
+        self.thread_harness_name = None;
         self.model = None;
         self.effort = None;
         self.mode = None;
@@ -871,6 +917,12 @@ impl AgentState {
                     }
                     if selected.model.is_some() {
                         self.model = selected.model.clone();
+                    }
+                    if selected.instance.is_some() {
+                        self.thread_instance = selected.instance.clone();
+                    }
+                    if selected.harness_name.is_some() {
+                        self.thread_harness_name = selected.harness_name.clone();
                     }
                 }
                 self.threads = threads;
@@ -1559,6 +1611,29 @@ impl AgentState {
                 }
                 self.thread_mark = self.mark_after_turn_ends(drawer_up, false);
                 true
+            }
+            AgentEvent::Instances(snapshot) => {
+                let enabled_names: Vec<String> = snapshot
+                    .instances
+                    .iter()
+                    .filter(|i| i.config.enabled)
+                    .map(|i| i.config.name.clone())
+                    .collect();
+                let no_harness = enabled_names.is_empty();
+                let changed = self.harnesses != enabled_names
+                    || self.no_harness != no_harness
+                    || self.new_thread != snapshot.new_thread
+                    || self.settings_error != snapshot.settings_error;
+                self.harnesses = enabled_names;
+                self.no_harness = no_harness;
+                self.settings_error = snapshot.settings_error;
+                self.apply_new_thread_defaults(&snapshot.new_thread, &snapshot.last_pick);
+                if let Some(ref tid) = self.thread_instance
+                    && let Some(inst) = snapshot.instances.iter().find(|i| i.config.id == *tid)
+                {
+                    self.thread_harness_name = Some(inst.config.name.clone());
+                }
+                changed
             }
             AgentEvent::Error { code, message, request } => {
                 // Request-correlated `answer-share` errors intentionally return

@@ -36,6 +36,7 @@ struct ParsedSend<'a> {
     text: &'a str,
     requested_thread: Option<&'a str>,
     requested_cwd: Option<&'a str>,
+    requested_instance: Option<&'a str>,
     requested_model: Option<&'a str>,
     requested_mode: Option<&'a str>,
     requested_effort: Option<&'a str>,
@@ -45,6 +46,8 @@ struct ParsedSend<'a> {
 /// Resolved target thread state ready to begin a new turn.
 struct SendTarget {
     thread_id: String,
+    instance_id: String,
+    harness_name: String,
     cwd: String,
     existing_session_id: Option<String>,
     desired_model: Option<String>,
@@ -176,6 +179,14 @@ impl Service {
             "commands" => self.handle_commands(value, log),
             "efforts" => self.handle_efforts(peer_id, value, log),
             "set-effort" => self.handle_set_effort(value, log),
+            "instances" => self.handle_instances(peer_id),
+            "check-instances" => self.handle_check_instances(peer_id, value),
+            "add-instance" if is_person => self.handle_add_instance(value, log),
+            "update-instance" if is_person => self.handle_update_instance(value, log),
+            "remove-instance" if is_person => self.handle_remove_instance(value, log),
+            "reset-instance" if is_person => self.handle_reset_instance(value, log),
+            "set-new-thread" if is_person => self.handle_set_new_thread(value, log),
+            "set-last-pick" => self.handle_set_last_pick(value, log),
             "terminal-text" if is_person => self.handle_terminal_text(value),
             // Only the shell's account reaches the surface socket.
             "notified" if !is_person => self.handle_notified(value, log),
@@ -212,21 +223,20 @@ impl Service {
     }
 
     fn handle_status(&self) -> RequestOutcome {
-        let harnesses: Vec<Value> = self
-            .harness_config
-            .iter()
-            .map(|cfg| json!({ "id": cfg.id, "name": cfg.name }))
-            .collect();
+        let status = crowbar_ipc::protocol::StatusInfo {
+            lever_version: LEVER_VERSION.to_string(),
+            harness_started: !self.harnesses.is_empty(),
+            harnesses: self.enabled_harness_infos(),
+            free_hosted_models: self.free_hosted_models(),
+            models_chosen: self.models_chosen(),
+            default_mode: Some(self.default_mode()),
+            new_thread: self.new_thread_start().clone(),
+            last_pick: self.last_pick().clone(),
+            settings_path: None,
+            settings_error: self.instances.settings.error().map(str::to_string),
+        };
         RequestOutcome {
-            reply: Some(json!({
-                "reply": "status",
-                "version": LEVER_VERSION,
-                "harness_started": !self.harnesses.is_empty(),
-                "harnesses": harnesses,
-                "free_hosted_models": self.free_hosted_models(),
-                "models_chosen": self.models_chosen(),
-                "default_mode": self.default_mode(),
-            })),
+            reply: Some(super::wire::to_wire(&crowbar_ipc::protocol::Reply::Status(status))),
             subscribe: None,
             broadcasts: Vec::new(),
         }
@@ -256,7 +266,17 @@ impl Service {
                 RequestOutcome {
                     reply: Some(json!({
                         "reply": "list",
-                        "threads": threads.iter().filter(|t| watch || archived || !t.archived).map(thread_summary_json).collect::<Vec<_>>(),
+                        "threads": threads
+                            .iter()
+                            .filter(|t| watch || archived || !t.archived)
+                            .map(|t| {
+                                let name = self.resolve_thread_harness_name(
+                                    t.harness_instance.as_deref(),
+                                    t.harness_name.as_deref(),
+                                );
+                                thread_summary_json(t, name)
+                            })
+                            .collect::<Vec<_>>(),
                     })),
                     subscribe: watch.then(|| THREAD_LIST_SUBSCRIPTION.into()),
                     broadcasts: Vec::new(),
@@ -292,7 +312,7 @@ impl Service {
             && let Some(session_id) = meta.harness_session_id.as_deref().filter(|s| !s.is_empty())
         {
             if let Err((code, msg)) = self.ensure_history_load(thread_id, session_id, &meta.cwd, log) {
-                return error_outcome(code, &msg);
+                return error_outcome(&code, &msg);
             }
             self.discovery.pending_resumes.push((peer_id, thread_id.to_string()));
             return RequestOutcome {
@@ -327,8 +347,10 @@ impl Service {
                         turn.share_requests.push(waiting.record.clone());
                     }
                 }
+                let name = self
+                    .resolve_thread_harness_name(record.harness_instance.as_deref(), record.harness_name.as_deref());
                 RequestOutcome {
-                    reply: Some(thread_record_json(&record)),
+                    reply: Some(thread_record_json(&record, name)),
                     subscribe: Some(thread_id.to_string()),
                     broadcasts: Vec::new(),
                 }
@@ -364,6 +386,16 @@ impl Service {
             Some(Value::String(s)) if Path::new(s).is_absolute() => Some(s.as_str()),
             _ => return Err(error_outcome("invalid-request", "Expected cwd to be an absolute path.")),
         };
+        let requested_instance = match value.get("instance") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if !s.trim().is_empty() => Some(s.as_str()),
+            _ => {
+                return Err(error_outcome(
+                    "invalid-request",
+                    "Expected instance to be a non-empty string or null.",
+                ));
+            }
+        };
         let requested_model = match value.get("model") {
             None | Some(Value::Null) => None,
             Some(Value::String(s)) if !s.trim().is_empty() => Some(s.as_str()),
@@ -377,7 +409,9 @@ impl Service {
         let requested_mode = match value.get("mode") {
             None | Some(Value::Null) => None,
             Some(Value::String(s)) => {
-                self.check_mode(s)?;
+                if !crate::harness::is_mode(s) {
+                    return Err(error_outcome("invalid-mode", &format!("There is no mode {s}.")));
+                }
                 Some(s.as_str())
             }
             _ => {
@@ -402,6 +436,7 @@ impl Service {
             text,
             requested_thread,
             requested_cwd,
+            requested_instance,
             requested_model,
             requested_mode,
             requested_effort,
@@ -425,22 +460,61 @@ impl Service {
             .requested_thread
             .and_then(|tid| self.turns.harness_turn_to_take_over(tid));
         let Some(tid) = parsed.requested_thread else {
+            let instance_id = match parsed.requested_instance {
+                Some(id) => id.to_string(),
+                None => match self.default_instance_id() {
+                    Some(id) => id,
+                    None => return Err(error_outcome("no-harness", "No harness is available.")),
+                },
+            };
+            let inst = self.resolve_runnable_instance(&instance_id, false, None)?;
+            if let Some(m) = parsed.requested_mode {
+                self.check_mode(Some(&instance_id), m)?;
+            }
+            let nt = self.new_thread_start().clone();
+            let lp = self.last_pick().clone();
+            let nt_matches_instance = nt.instance.is_none() || nt.instance.as_deref() == Some(&instance_id);
+            let desired_model = parsed
+                .requested_model
+                .map(str::to_string)
+                .or_else(|| nt_matches_instance.then(|| nt.model.clone()).flatten())
+                .or_else(|| {
+                    (lp.instance.as_deref() == Some(&instance_id))
+                        .then(|| lp.model.clone())
+                        .flatten()
+                });
+            let desired_effort = parsed
+                .requested_effort
+                .map(str::to_string)
+                .or_else(|| {
+                    (nt_matches_instance && (nt.model.is_none() || nt.model == desired_model))
+                        .then(|| nt.effort.clone())
+                        .flatten()
+                })
+                .or_else(|| {
+                    (lp.instance.as_deref() == Some(&instance_id) && lp.model == desired_model && nt.model.is_none())
+                        .then(|| lp.effort.clone())
+                        .flatten()
+                });
             let tid = pre_thread_id.unwrap_or_else(|| format!("t-{}", sys::random_hex(6)));
             let cwd = parsed.requested_cwd.map(str::to_string).unwrap_or_else(default_cwd);
             let mode = parsed
                 .requested_mode
                 .map(str::to_string)
                 .unwrap_or_else(|| self.default_mode());
+            let effort_changed = desired_effort.is_some();
             return Ok(SendTarget {
                 thread_id: tid,
+                instance_id,
+                harness_name: inst.name,
                 cwd,
                 existing_session_id: None,
-                desired_model: parsed.requested_model.map(str::to_string),
-                desired_effort: parsed.requested_effort.map(str::to_string),
+                desired_model,
+                desired_effort,
                 mode,
                 new_thread: true,
                 mode_changed: false,
-                effort_changed: parsed.requested_effort.is_some(),
+                effort_changed,
                 needs_handoff: false,
                 woken: None,
             });
@@ -452,6 +526,22 @@ impl Service {
             Err(err) => return Err(error_outcome("storage-error", &err)),
         };
 
+        let Some(instance_id) = self.resolve_thread_instance(&meta) else {
+            return Err(error_outcome("no-harness", "No harness is available."));
+        };
+        if let Some(req_inst) = parsed.requested_instance
+            && req_inst != instance_id
+        {
+            return Err(error_outcome(
+                "unsupported",
+                "Moving a thread to another harness is not supported yet.",
+            ));
+        }
+        let inst = self.resolve_runnable_instance(&instance_id, true, meta.harness_name.as_deref())?;
+        if let Some(m) = parsed.requested_mode {
+            self.check_mode(Some(&instance_id), m)?;
+        }
+
         // If a client sends directly to an unopened discovered thread before
         // calling `resume`, load its history into Lever's record first so the
         // new message becomes turn N+1.
@@ -460,7 +550,7 @@ impl Service {
             && let Some(session_id) = meta.harness_session_id.as_deref().filter(|s| !s.is_empty())
         {
             if let Err((code, msg)) = self.ensure_history_load(tid, session_id, &meta.cwd, log) {
-                return Err(error_outcome(code, &msg));
+                return Err(error_outcome(&code, &msg));
             }
             self.discovery.pending_sends.push(PendingSend {
                 peer_id,
@@ -553,14 +643,16 @@ impl Service {
             .is_some_and(|e| meta.effort.as_deref() != Some(e));
         let model = parsed.requested_model.map(str::to_string).or(meta.model).or_else(|| {
             self.catalog
-                .model_catalog
-                .as_ref()
+                .instance(&instance_id)
+                .and_then(|c| c.model_catalog.as_ref())
                 .and_then(|c| c.default_model.clone())
         });
         let effort = parsed.requested_effort.map(str::to_string).or(meta.effort);
         let mode = parsed.requested_mode.map(str::to_string).unwrap_or(meta.mode);
         Ok(SendTarget {
             thread_id: tid.to_string(),
+            instance_id,
+            harness_name: inst.name,
             cwd: meta.cwd,
             existing_session_id: meta.harness_session_id,
             desired_model: model,
@@ -615,23 +707,6 @@ impl Service {
             Ok(p) => p,
             Err(outcome) => return outcome,
         };
-        let Some(harness_name) = self.harness_config.as_ref().map(|c| c.name.clone()) else {
-            return error_outcome("no-harness", "No harness is available.");
-        };
-        if self.any_env_stale() {
-            return error_outcome(
-                "working",
-                "Lever is restarting the harness after the free hosted Models setting changed; try again when active turns finish.",
-            );
-        }
-        if self
-            .catalog
-            .model_catalog
-            .as_ref()
-            .is_some_and(|c| c.supported && c.models.is_empty())
-        {
-            return error_outcome("no-model", NO_MODEL_MESSAGE);
-        }
 
         // A thread whose last turn has ended, with that end still to be
         // saved, is not working, and is not free either: the record must
@@ -659,8 +734,28 @@ impl Service {
             Ok(target) => target,
             Err(outcome) => return outcome,
         };
+        if self.any_env_stale_for(&target.instance_id) {
+            return error_outcome(
+                "working",
+                "Lever is restarting the harness after its settings changed; try again when active turns finish.",
+            );
+        }
+        if self
+            .catalog
+            .instance(&target.instance_id)
+            .and_then(|c| c.model_catalog.as_ref())
+            .is_some_and(|c| {
+                c.supported
+                    && c.models.is_empty()
+                    && self
+                        .instance_config(&target.instance_id)
+                        .is_none_or(|i| i.models.added.is_empty())
+            })
+        {
+            return error_outcome("no-model", NO_MODEL_MESSAGE);
+        }
         if let Some(effort) = parsed.requested_effort
-            && let Err(outcome) = self.check_effort(target.desired_model.as_deref(), effort)
+            && let Err(outcome) = self.check_effort(Some(&target.instance_id), target.desired_model.as_deref(), effort)
         {
             return outcome;
         }
@@ -705,7 +800,8 @@ impl Service {
         let thread = target.new_thread.then_some(NewThread {
             title: &title,
             cwd: &target.cwd,
-            harness_name: Some(harness_name.as_str()),
+            harness_instance: Some(target.instance_id.as_str()),
+            harness_name: Some(target.harness_name.as_str()),
             mode: &target.mode,
         });
         let mut broadcasts = Vec::new();
@@ -763,7 +859,22 @@ impl Service {
         // Where the thread's Model turns out not to offer it, the thread
         // takes the effort the harness has it at.
         if target.effort_changed {
-            broadcasts.extend(self.save_effort(&target.thread_id, parsed.requested_effort, log));
+            broadcasts.extend(self.save_effort(&target.thread_id, target.desired_effort.as_deref(), log));
+        }
+        if target.new_thread {
+            self.update_last_pick(
+                Some(&target.instance_id),
+                target.desired_model.as_deref(),
+                target.desired_effort.as_deref().map(Some),
+                log,
+            );
+        } else if parsed.requested_model.is_some() || parsed.requested_effort.is_some() {
+            self.update_last_pick(
+                Some(&target.instance_id),
+                parsed.requested_model,
+                parsed.requested_effort.map(Some),
+                log,
+            );
         }
         broadcasts.push(Broadcast {
             thread_id: target.thread_id.clone(),
@@ -820,7 +931,7 @@ impl Service {
         );
 
         // Ensure this thread's own harness process is running, then dispatch session/prompt.
-        if let Err(err) = self.ensure_harness(thread_key, log) {
+        if let Err(err) = self.ensure_harness(thread_key, &target.instance_id, log) {
             broadcasts.extend(self.fail_turn(&target.thread_id, turn, &err, log));
             return RequestOutcome {
                 reply: Some(json!({ "reply": "sent", "thread": target.thread_id, "turn": turn })),

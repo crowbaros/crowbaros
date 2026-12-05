@@ -94,21 +94,21 @@ fn surface_socket_can_toggle_free_models_and_model_switch_preserves_default() {
     assert_eq!(read_frame(&mut surface).unwrap()["reply"], "activity");
     write_frame(&mut surface, &json!({ "op": "set-free-models", "enabled": true })).unwrap();
     assert_eq!(
-        read_frame(&mut surface).unwrap(),
-        json!({ "reply": "free-models", "enabled": true, "models_chosen": true })
+        read_until(&mut surface, |f| f["reply"] == "free-models"),
+        json!({ "reply": "free-models", "instance": "opencode", "enabled": true, "models_chosen": true })
     );
     assert_eq!(
-        read_frame(&mut surface).unwrap(),
-        json!({ "event": "free-models", "enabled": true, "models_chosen": true })
+        read_until(&mut surface, |f| f["event"] == "free-models"),
+        json!({ "event": "free-models", "instance": "opencode", "enabled": true, "models_chosen": true })
     );
     write_frame(&mut surface, &json!({ "op": "set-free-models", "enabled": false })).unwrap();
     assert_eq!(
-        read_frame(&mut surface).unwrap(),
-        json!({ "reply": "free-models", "enabled": false, "models_chosen": false })
+        read_until(&mut surface, |f| f["reply"] == "free-models"),
+        json!({ "reply": "free-models", "instance": "opencode", "enabled": false, "models_chosen": false })
     );
     assert_eq!(
-        read_frame(&mut surface).unwrap(),
-        json!({ "event": "free-models", "enabled": false, "models_chosen": false })
+        read_until(&mut surface, |f| f["event"] == "free-models"),
+        json!({ "event": "free-models", "instance": "opencode", "enabled": false, "models_chosen": false })
     );
 
     // Person socket can read models, switch one thread's Model, and `models` still reports stub/stub-1 as default.
@@ -187,7 +187,7 @@ fn free_models_off_while_working_refuses_new_sends_until_harness_restarts() {
     write_frame(&mut p2, &json!({ "op": "set-free-models", "enabled": false })).unwrap();
     assert_eq!(
         read_frame(&mut p2).unwrap(),
-        json!({ "reply": "free-models", "enabled": false, "models_chosen": false })
+        json!({ "reply": "free-models", "instance": "opencode", "enabled": false, "models_chosen": false })
     );
 
     // A new send and models query must be refused while the stale harness is still winding down.
@@ -2169,7 +2169,7 @@ fn a_models_effort_levels_are_read_from_the_harness_and_kept() {
     let levels = ask_lever(&mut peer, json!({ "op": "efforts", "model": "other/stub-3" }));
     assert_eq!(
         levels,
-        json!({ "reply": "efforts", "model": "other/stub-3", "efforts": [
+        json!({ "reply": "efforts", "instance": "opencode", "model": "other/stub-3", "efforts": [
             { "id": "low", "name": "Low" },
             { "id": "default", "name": "Default" }
         ]})
@@ -2537,13 +2537,19 @@ fn the_harness_s_commands_are_kept_for_each_thread_and_a_command_is_sent_as_a_me
     // tells who watches what the harness names.
     ask_lever(&mut peer, json!({ "op": "watch" }));
     let unknown = ask_lever(&mut peer, json!({ "op": "commands" }));
-    assert_eq!(unknown, json!({ "reply": "commands", "known": false, "commands": [] }));
+    assert_eq!(
+        unknown,
+        json!({ "reply": "commands", "instance": "opencode", "known": false, "commands": [] })
+    );
     let told = read_until(&mut peer, |f| f["event"] == "commands");
-    assert_eq!(told, json!({ "event": "commands", "commands": commands }));
+    assert_eq!(
+        told,
+        json!({ "event": "commands", "instance": "opencode", "commands": commands })
+    );
     let known = ask_lever(&mut peer, json!({ "op": "commands" }));
     assert_eq!(
         known,
-        json!({ "reply": "commands", "known": true, "commands": commands })
+        json!({ "reply": "commands", "instance": "opencode", "known": true, "commands": commands })
     );
 
     // A command is a message that begins with `/` and its name, sent as it
@@ -2555,7 +2561,7 @@ fn the_harness_s_commands_are_kept_for_each_thread_and_a_command_is_sent_as_a_me
     let of_thread = ask_lever(&mut peer, json!({ "op": "commands", "thread": thread }));
     assert_eq!(
         of_thread,
-        json!({ "reply": "commands", "known": true, "thread": thread, "commands": commands })
+        json!({ "reply": "commands", "instance": "opencode", "known": true, "thread": thread, "commands": commands })
     );
     let record = resume(&mut peer, &thread);
     assert_eq!(record["turns"][0]["message"], "/review the last commit");
@@ -2584,7 +2590,7 @@ fn a_threads_commands_come_as_an_event_to_who_watches_it() {
     let told = read_until(&mut peer, |f| f["event"] == "commands");
     assert_eq!(
         told,
-        json!({ "event": "commands", "thread": thread, "commands": commands })
+        json!({ "event": "commands", "instance": "opencode", "thread": thread, "commands": commands })
     );
     // They are no part of the thread's record: nothing of them is a note.
     let events = turn_events(&mut peer, &thread, turn);

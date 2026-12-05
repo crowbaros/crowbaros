@@ -32,7 +32,12 @@ pub fn login() -> ExitCode {
     if code == ExitCode::SUCCESS
         && let Ok(mut lever) = Connection::connect()
     {
-        let _ = lever.request(&ClientRequest::Models { refresh: true });
+        let _ = lever.request(&ClientRequest::CheckInstances { id: None });
+        let _ = lever.request(&ClientRequest::Models {
+            instance: None,
+            refresh: true,
+            include_hidden: false,
+        });
     }
     code
 }
@@ -41,8 +46,13 @@ pub fn login() -> ExitCode {
 /// available. When OpenCode's free hosted Models are off and no provider is
 /// signed in, offers the choice on a terminal: enable free hosted Models, or
 /// sign in. Non-interactive (piped) input is never read as a choice.
-pub fn ensure_model_choice(lever: &mut Connection, interactive: bool) -> Result<Option<Ended>> {
-    let reply = lever.request(&ClientRequest::Models { refresh: false })?;
+pub fn ensure_model_choice(lever: &mut Connection, instance: Option<&str>, interactive: bool) -> Result<Option<Ended>> {
+    let inst_owned = instance.map(str::to_string);
+    let reply = lever.request(&ClientRequest::Models {
+        instance: inst_owned.clone(),
+        refresh: false,
+        include_hidden: false,
+    })?;
     if refused(&reply).is_some() {
         return Ok(Some(Ended::Failed));
     }
@@ -84,12 +94,19 @@ pub fn ensure_model_choice(lever: &mut Connection, interactive: bool) -> Result<
 
     match choice.trim() {
         "1" => {
-            let reply = lever.request(&ClientRequest::SetFreeModels { enabled: true })?;
+            let reply = lever.request(&ClientRequest::SetFreeModels {
+                instance: inst_owned.clone(),
+                enabled: true,
+            })?;
             if refused(&reply).is_some() {
                 return Ok(Some(Ended::Failed));
             }
             eprintln!("Enabled OpenCode's free hosted Models.");
-            let refreshed = lever.request(&ClientRequest::Models { refresh: true })?;
+            let refreshed = lever.request(&ClientRequest::Models {
+                instance: inst_owned.clone(),
+                refresh: true,
+                include_hidden: false,
+            })?;
             if refused(&refreshed).is_some() {
                 return Ok(Some(Ended::Failed));
             }
@@ -108,7 +125,11 @@ pub fn ensure_model_choice(lever: &mut Connection, interactive: bool) -> Result<
             if code != ExitCode::SUCCESS {
                 return Ok(Some(Ended::Failed));
             }
-            let refreshed = lever.request(&ClientRequest::Models { refresh: true })?;
+            let refreshed = lever.request(&ClientRequest::Models {
+                instance: inst_owned,
+                refresh: true,
+                include_hidden: false,
+            })?;
             if refused(&refreshed).is_some() {
                 return Ok(Some(Ended::Failed));
             }

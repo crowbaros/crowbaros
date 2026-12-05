@@ -11,9 +11,17 @@ impl Store {
     pub(super) fn create_thread(&self, id: &str, thread: &NewThread<'_>, now: i64) -> Result<(), String> {
         self.conn
             .execute(
-                "INSERT INTO threads (id, title, cwd, harness_name, mode, created_at, updated_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-                params![id, thread.title, thread.cwd, thread.harness_name, thread.mode, now],
+                "INSERT INTO threads (id, title, cwd, harness_instance, harness_name, mode, created_at, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                params![
+                    id,
+                    thread.title,
+                    thread.cwd,
+                    thread.harness_instance,
+                    thread.harness_name,
+                    thread.mode,
+                    now
+                ],
             )
             .map_err(|e| format!("could not create thread: {e}"))?;
         Ok(())
@@ -26,13 +34,15 @@ impl Store {
             Option<String>,
             Option<String>,
             Option<String>,
+            Option<String>,
+            Option<String>,
             bool,
             bool,
         );
         let row: Option<Row> = self
             .conn
             .query_row(
-                "SELECT cwd, harness_session_id, model, mode, effort, needs_history, needs_handoff FROM threads WHERE id = ?1",
+                "SELECT cwd, harness_instance, harness_name, harness_session_id, model, mode, effort, needs_history, needs_handoff FROM threads WHERE id = ?1",
                 params![thread_id],
                 |r| {
                     Ok((
@@ -43,12 +53,25 @@ impl Store {
                         r.get(4)?,
                         r.get(5)?,
                         r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
                     ))
                 },
             )
             .optional()
             .map_err(|e| format!("could not query thread: {e}"))?;
-        let Some((cwd, harness_session_id, model, mode, effort, needs_history, needs_handoff)) = row else {
+        let Some((
+            cwd,
+            harness_instance,
+            harness_name,
+            harness_session_id,
+            model,
+            mode,
+            effort,
+            needs_history,
+            needs_handoff,
+        )) = row
+        else {
             return Ok(None);
         };
         let latest_turn: Option<u64> = self
@@ -75,6 +98,8 @@ impl Store {
             .map(|n| n as u64);
         Ok(Some(ThreadMeta {
             cwd,
+            harness_instance,
+            harness_name,
             harness_session_id,
             model,
             effort,
@@ -292,6 +317,7 @@ impl Store {
         id: &str,
         title: &str,
         cwd: &str,
+        harness_instance: Option<&str>,
         harness_name: Option<&str>,
         harness_session_id: &str,
         mode: &str,
@@ -302,12 +328,13 @@ impl Store {
         self.all_or_none("create discovered thread", || {
             self.conn
                 .execute(
-                    "INSERT INTO threads (id, title, cwd, harness_name, harness_session_id, mode, needs_history, created_at, updated_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8)",
+                    "INSERT INTO threads (id, title, cwd, harness_instance, harness_name, harness_session_id, mode, needs_history, created_at, updated_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?9)",
                     params![
                         id,
                         safe_title.as_ref(),
                         cwd,
+                        harness_instance,
                         harness_name,
                         harness_session_id,
                         mode,
@@ -610,7 +637,8 @@ impl Store {
                         EXISTS (SELECT 1 FROM requests WHERE thread_id = t.id AND state = 'waiting'), \
                         t.mode, t.archived, t.effort, \
                         EXISTS (SELECT 1 FROM subagents WHERE thread_id = t.id AND state = 'working'), \
-                        (SELECT COUNT(*) FROM subagents WHERE thread_id = t.id) \
+                        (SELECT COUNT(*) FROM subagents WHERE thread_id = t.id), \
+                        t.harness_instance, t.harness_name \
                  FROM threads t \
                  ORDER BY t.updated_at DESC, t.rowid DESC",
             )
@@ -626,6 +654,8 @@ impl Store {
                     id: r.get(0)?,
                     title: r.get(1)?,
                     cwd: r.get(2)?,
+                    harness_instance: r.get(14)?,
+                    harness_name: r.get(15)?,
                     model: r.get(3)?,
                     effort: r.get(11)?,
                     started: r.get(4)?,
@@ -707,6 +737,8 @@ impl Store {
             String,
             Option<String>,
             Option<String>,
+            Option<String>,
+            Option<String>,
             i64,
             i64,
             Option<String>,
@@ -714,7 +746,7 @@ impl Store {
         let row: Option<Row> = self
             .conn
             .query_row(
-                "SELECT id, title, cwd, model, mode, created_at, updated_at, effort FROM threads WHERE id = ?1",
+                "SELECT id, title, cwd, harness_instance, harness_name, model, mode, created_at, updated_at, effort FROM threads WHERE id = ?1",
                 params![thread_id],
                 |r| {
                     Ok((
@@ -726,12 +758,14 @@ impl Store {
                         r.get(5)?,
                         r.get(6)?,
                         r.get(7)?,
+                        r.get(8)?,
+                        r.get(9)?,
                     ))
                 },
             )
             .optional()
             .map_err(|e| format!("could not query thread: {e}"))?;
-        let Some((id, title, cwd, model, mode, started, updated, effort)) = row else {
+        let Some((id, title, cwd, harness_instance, harness_name, model, mode, started, updated, effort)) = row else {
             return Ok(None);
         };
 
@@ -909,6 +943,8 @@ impl Store {
             id,
             title,
             cwd,
+            harness_instance,
+            harness_name,
             model,
             effort,
             mode: mode.unwrap_or_else(|| STARTING_MODE.to_string()),

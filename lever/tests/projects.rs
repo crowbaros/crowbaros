@@ -1843,6 +1843,25 @@ fn mcp_make_project_works_with_relative_and_long_state_directories() {
             }),
         );
 
+        let settings_path = dir.0.join("lever-settings.json");
+        std::fs::write(
+            &settings_path,
+            serde_json::to_vec(&json!({
+                "version": 1,
+                "instances": [{
+                    "id": "opencode",
+                    "kind": "opencode",
+                    "name": "Stub",
+                    "accent": "#8a7a6a",
+                    "enabled": true,
+                    "program": STUB_BIN,
+                    "args": ["--script", script.to_str().unwrap()],
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
         let mut cmd = Command::new(BIN);
         cmd.current_dir(&launch_dir)
             .args([
@@ -1856,14 +1875,8 @@ fn mcp_make_project_works_with_relative_and_long_state_directories() {
                 person.to_str().unwrap(),
                 "--person-uid",
                 &uid.to_string(),
-                "--harness",
-                STUB_BIN,
-                "--harness-name",
-                "Stub",
-                "--harness-arg",
-                "--script",
-                "--harness-arg",
-                script.to_str().unwrap(),
+                "--settings",
+                settings_path.to_str().unwrap(),
             ])
             .env("HOME", &home)
             .env("XDG_CONFIG_HOME", home.join(".config"))

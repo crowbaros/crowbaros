@@ -1,0 +1,873 @@
+//! Harness instance management: settings file loading/watching, instance
+//! probing, per-instance resolution and refusals, last-pick persistence, and
+//! Lever's instance-management wire operations (ADR 0062).
+
+use super::wire::{ACTIVITY, Broadcast, Effects, PeerReply, RequestOutcome, error_outcome, store_failed, to_wire};
+use super::{HarnessKey, Service};
+use crate::harness::{HarnessConfig, ModelCatalog};
+use crate::log::{Event, Log};
+use crate::probe::{InstanceProber, ProbeResult, ProbeRunner};
+use crate::settings::{self, LeverSettings, ReloadOutcome, SettingsManager};
+use crate::store::ThreadMeta;
+use crowbar_ipc::protocol::{
+    HarnessInfo, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceState, InstancesSnapshot, LastPick,
+    ModelInfo, NewThreadStart, Reply as WireReply,
+};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::os::fd::RawFd;
+
+/// Static prober used by `Service::new` in-process tests where fake harnesses
+/// do not correspond to real executable files on disk.
+pub(super) struct StaticReadyProber;
+
+impl InstanceProber for StaticReadyProber {
+    fn probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
+        if !instance.enabled {
+            return ProbeResult {
+                installed: true,
+                state: InstanceState::Off,
+                version: None,
+                signed_in_as: None,
+                state_detail: None,
+            };
+        }
+        let state = match instance.kind {
+            HarnessKind::Acp => InstanceState::Ready,
+            HarnessKind::OpenCode | HarnessKind::ClaudeCode => InstanceState::SignedIn,
+        };
+        ProbeResult {
+            installed: true,
+            state,
+            version: Some("2.4.1".to_string()),
+            signed_in_as: None,
+            state_detail: None,
+        }
+    }
+}
+
+/// Coordinates Lever's harness instance settings, background version/sign-in
+/// probing, and persisted `last_pick`.
+pub(super) struct InstanceCoordinator {
+    pub(super) settings: SettingsManager,
+    pub(super) probe_runner: Option<ProbeRunner>,
+    pub(super) probed: HashMap<String, ProbeResult>,
+    /// Peers waiting for an `instances` or `check-instances` reply once the
+    /// probe generation `>= target_gen` finishes.
+    pub(super) pending_checks: Vec<(u64, u64)>,
+    /// Most recent probe generation completed.
+    pub(super) completed_gen: u64,
+    /// Latest probe generation requested.
+    pub(super) requested_gen: u64,
+    /// Last harness instance, Model, and effort picked by the person.
+    pub(super) last_pick: LastPick,
+    /// Whether this service builds per-instance discoverers dynamically from
+    /// settings (true in production and settings-file runs; false when a test
+    /// injects a single fake discoverer via `Service::new`).
+    pub(super) dynamic_discovery: bool,
+}
+
+impl InstanceCoordinator {
+    pub(super) fn new(
+        settings: SettingsManager,
+        prober: Box<dyn InstanceProber>,
+        last_pick: LastPick,
+        dynamic_discovery: bool,
+        run_initial_probe: bool,
+    ) -> Self {
+        let mut probed = HashMap::new();
+        for inst in &settings.settings().instances {
+            probed.insert(inst.id.clone(), prober.quick_probe(inst));
+        }
+        let mut probe_runner = ProbeRunner::new(prober).ok();
+        let mut requested_gen = 0;
+        if run_initial_probe
+            && let Some(runner) = probe_runner.as_mut()
+            && !settings.settings().instances.is_empty()
+        {
+            requested_gen = runner.request_probe(settings.settings().instances.clone());
+        }
+        Self {
+            settings,
+            probe_runner,
+            probed,
+            pending_checks: Vec::new(),
+            completed_gen: 0,
+            requested_gen,
+            last_pick,
+            dynamic_discovery,
+        }
+    }
+
+    pub(super) fn on_peer_gone(&mut self, peer_id: u64) {
+        self.pending_checks.retain(|(p, _)| *p != peer_id);
+    }
+}
+
+impl Service {
+    /// Pollable `inotify` descriptor watching `~/.config/crowbaros/lever.json`.
+    pub fn settings_watcher_fd(&self) -> Option<RawFd> {
+        self.instances.settings.watcher_fd()
+    }
+
+    /// Pollable self-pipe descriptor woken when a background instance probe finishes.
+    pub fn probe_fd(&self) -> Option<RawFd> {
+        self.instances.probe_runner.as_ref().map(ProbeRunner::fd)
+    }
+
+    /// Re-reads Lever's settings file when `inotify` reports a change and
+    /// applies any changes without stopping active turns.
+    pub fn on_settings_changed(&mut self, log: &mut Log) -> Effects {
+        let prev = self.instances.settings.settings().clone();
+        match self.instances.settings.on_watcher_readable() {
+            ReloadOutcome::Unchanged => Effects::default(),
+            ReloadOutcome::Updated => {
+                let _ = log.write(Event::Harness, "reloaded harness settings from file");
+                self.apply_settings_diff(&prev, log)
+            }
+            ReloadOutcome::Error(err) => {
+                let _ = log.write(Event::Error, &format!("settings reload failed: {err}"));
+                Effects {
+                    broadcasts: vec![self.instances_broadcast()],
+                    replies: Vec::new(),
+                }
+            }
+        }
+    }
+
+    /// Collects completed background probe results, updates instance states,
+    /// answers any waiting `instances` / `check-instances` peers, and
+    /// broadcasts the updated snapshot.
+    pub fn on_probe_ready(&mut self, log: &mut Log) -> Effects {
+        let Some(batch) = self.instances.probe_runner.as_mut().and_then(ProbeRunner::take_result) else {
+            return Effects::default();
+        };
+        let mut changed = false;
+        let current_ids: Vec<String> = self
+            .instances
+            .settings
+            .settings()
+            .instances
+            .iter()
+            .map(|i| i.id.clone())
+            .collect();
+        for (id, res) in batch.results {
+            if current_ids.iter().any(|cur| cur == &id) {
+                if self.instances.probed.get(&id) != Some(&res) {
+                    changed = true;
+                }
+                self.instances.probed.insert(id, res);
+            }
+        }
+        self.instances.completed_gen = self.instances.completed_gen.max(batch.generation);
+        let mut replies = Vec::new();
+        let mut remaining = Vec::new();
+        let snapshot = self.instances_snapshot();
+        let reply_msg = to_wire(&WireReply::Instances(snapshot.clone()));
+        for (peer_id, target_gen) in std::mem::take(&mut self.instances.pending_checks) {
+            if self.instances.completed_gen >= target_gen {
+                replies.push(PeerReply {
+                    peer_id,
+                    message: reply_msg.clone(),
+                    subscribe: None,
+                });
+            } else {
+                remaining.push((peer_id, target_gen));
+            }
+        }
+        self.instances.pending_checks = remaining;
+        let broadcasts = if changed {
+            let _ = log.write(Event::Harness, "updated harness instance states");
+            vec![Broadcast {
+                thread_id: ACTIVITY.to_string(),
+                message: to_wire(&crowbar_ipc::protocol::Event::Instances(snapshot)),
+            }]
+        } else {
+            Vec::new()
+        };
+        Effects { broadcasts, replies }
+    }
+
+    /// Applies differences between `prev` and the newly active settings:
+    /// idle harnesses with changed launch settings (or removed/disabled
+    /// instances) stop right away, active turns keep running and mark their
+    /// slot `env_stale`, discovery reconciles, and a fresh state probe starts.
+    pub(super) fn apply_settings_diff(&mut self, prev: &LeverSettings, log: &mut Log) -> Effects {
+        let next = self.instances.settings.settings().clone();
+        let mut stale_ids: Vec<String> = Vec::new();
+
+        for old in &prev.instances {
+            match next.instance(&old.id) {
+                None => {
+                    stale_ids.push(old.id.clone());
+                    self.instances.probed.remove(&old.id);
+                    self.catalog.remove_instance(&old.id);
+                }
+                Some(new_inst) => {
+                    if !new_inst.enabled || !settings::launch_settings_equal(old, new_inst) {
+                        stale_ids.push(old.id.clone());
+                        self.catalog.clear_instance_catalog(&old.id);
+                    }
+                }
+            }
+        }
+
+        // Refresh quick probe state for every current instance and kick off a
+        // full background probe.
+        let mut new_probed = HashMap::new();
+        for inst in &next.instances {
+            let prev_same = prev
+                .instance(&inst.id)
+                .is_some_and(|old| old.enabled == inst.enabled && settings::launch_settings_equal(old, inst));
+            if prev_same && let Some(existing) = self.instances.probed.get(&inst.id) {
+                new_probed.insert(inst.id.clone(), existing.clone());
+            } else if let Some(runner) = self.instances.probe_runner.as_ref() {
+                new_probed.insert(inst.id.clone(), runner.quick_probe(inst));
+            }
+        }
+        self.instances.probed = new_probed;
+        if let Some(runner) = self.instances.probe_runner.as_mut() {
+            self.instances.requested_gen = runner.request_probe(next.instances.clone());
+        }
+
+        // Stop idle slots for affected instances; mark active ones stale so
+        // no turn in flight is interrupted (ADR 0062).
+        let keys: Vec<HarnessKey> = self.harnesses.keys().cloned().collect();
+        for key in keys {
+            let affects = self
+                .harnesses
+                .get(&key)
+                .is_some_and(|slot| stale_ids.iter().any(|id| id == &slot.instance_id));
+            if !affects {
+                continue;
+            }
+            if !self.slot_has_active_work(&key) {
+                self.stop_harness_slot(&key, "after harness settings changed", log);
+            } else if let Some(slot) = self.harnesses.get_mut(&key) {
+                slot.env_stale = true;
+            }
+        }
+
+        if self.instances.dynamic_discovery {
+            self.reconcile_discovery();
+        }
+
+        Effects {
+            broadcasts: vec![self.instances_broadcast()],
+            replies: Vec::new(),
+        }
+    }
+
+    pub(super) fn instances_broadcast(&self) -> Broadcast {
+        Broadcast {
+            thread_id: ACTIVITY.to_string(),
+            message: to_wire(&crowbar_ipc::protocol::Event::Instances(self.instances_snapshot())),
+        }
+    }
+
+    /// Builds the wire status of one instance from its config + latest probe.
+    pub(super) fn instance_status(&self, inst: &HarnessInstanceConfig) -> HarnessInstanceStatus {
+        let probe = self
+            .instances
+            .probed
+            .get(&inst.id)
+            .cloned()
+            .unwrap_or(if !inst.enabled {
+                ProbeResult {
+                    installed: false,
+                    state: InstanceState::Off,
+                    version: None,
+                    signed_in_as: None,
+                    state_detail: None,
+                }
+            } else {
+                ProbeResult {
+                    installed: true,
+                    state: match inst.kind {
+                        HarnessKind::Acp => InstanceState::Ready,
+                        HarnessKind::OpenCode | HarnessKind::ClaudeCode => InstanceState::NotSignedIn,
+                    },
+                    version: None,
+                    signed_in_as: None,
+                    state_detail: None,
+                }
+            });
+        let mut state = probe.state;
+        // If we have already seen non-empty Models from a live OpenCode session
+        // (with free hosted Models off), reflect it as signed in even if the
+        // DB/config check didn't see credentials yet.
+        if inst.kind == HarnessKind::OpenCode
+            && state == InstanceState::NotSignedIn
+            && self.instance_provider_models_seen(&inst.id)
+        {
+            state = InstanceState::SignedIn;
+        }
+        HarnessInstanceStatus {
+            config: inst.clone(),
+            builtin: settings::is_builtin(&inst.id),
+            state,
+            version: probe.version,
+            signed_in_as: probe.signed_in_as,
+            state_detail: probe.state_detail,
+        }
+    }
+
+    /// Full snapshot returned by `instances`, `check-instances`, and `Event::Instances`.
+    pub(super) fn instances_snapshot(&self) -> InstancesSnapshot {
+        let settings = self.instances.settings.settings();
+        let instances = settings
+            .instances
+            .iter()
+            .map(|inst| self.instance_status(inst))
+            .collect();
+        InstancesSnapshot {
+            instances,
+            new_thread: settings.new_thread.clone(),
+            last_pick: self.instances.last_pick.clone(),
+            settings_path: self.instances.settings.path_string(),
+            settings_error: self.instances.settings.error().map(str::to_string),
+        }
+    }
+
+    /// Enabled instances formatted as `HarnessInfo` entries for `status`.
+    pub(super) fn enabled_harness_infos(&self) -> Vec<HarnessInfo> {
+        self.instances
+            .settings
+            .settings()
+            .enabled_instances()
+            .map(|inst| {
+                let st = self.instance_status(inst);
+                HarnessInfo {
+                    id: inst.id.clone(),
+                    name: inst.name.clone(),
+                    kind: Some(inst.kind),
+                    accent: (!inst.accent.is_empty()).then(|| inst.accent.clone()),
+                    state: Some(st.state),
+                }
+            })
+            .collect()
+    }
+
+    pub(super) fn instance_config(&self, id: &str) -> Option<&HarnessInstanceConfig> {
+        self.instances.settings.settings().instance(id)
+    }
+
+    pub(super) fn harness_config_for(&self, id: &str) -> Option<HarnessConfig> {
+        self.instance_config(id).map(settings::to_harness_config)
+    }
+
+    /// Returns the ID of the default instance when a client omits `instance`.
+    /// Preference order:
+    /// 1. Configured `new_thread.instance` (if set; validated by caller).
+    /// 2. `last_pick.instance` (if still present and enabled).
+    /// 3. First enabled instance in settings.
+    pub(super) fn default_instance_id(&self) -> Option<String> {
+        let settings = self.instances.settings.settings();
+        if let Some(id) = settings.new_thread.instance.as_deref() {
+            return Some(id.to_string());
+        }
+        if let Some(id) = self.instances.last_pick.instance.as_deref()
+            && settings.instance(id).is_some_and(|i| i.enabled)
+        {
+            return Some(id.to_string());
+        }
+        settings.enabled_instances().next().map(|i| i.id.clone())
+    }
+
+    /// Resolves the target OpenCode instance for `set-free-models` when no
+    /// `instance` is specified.
+    pub(super) fn default_opencode_instance_id(&self) -> Option<String> {
+        let settings = self.instances.settings.settings();
+        if settings
+            .instance(settings::OPENCODE_INSTANCE_ID)
+            .is_some_and(|i| i.kind == HarnessKind::OpenCode)
+        {
+            return Some(settings::OPENCODE_INSTANCE_ID.to_string());
+        }
+        settings
+            .instances
+            .iter()
+            .find(|i| i.kind == HarnessKind::OpenCode && i.enabled)
+            .or_else(|| settings.instances.iter().find(|i| i.kind == HarnessKind::OpenCode))
+            .map(|i| i.id.clone())
+    }
+
+    /// Resolves an instance ID that is ready to run a harness process, or
+    /// returns a clear refusal explaining why it cannot run.
+    pub(super) fn resolve_runnable_instance(
+        &self,
+        id: &str,
+        for_existing_thread: bool,
+        recorded_name: Option<&str>,
+    ) -> Result<HarnessInstanceConfig, RequestOutcome> {
+        let Some(inst) = self.instance_config(id) else {
+            if for_existing_thread {
+                let label = recorded_name.unwrap_or(id);
+                return Err(error_outcome(
+                    "instance-removed",
+                    &format!("This thread's harness '{label}' was removed."),
+                ));
+            }
+            return Err(error_outcome(
+                "no-instance",
+                &format!("There is no harness instance '{id}'."),
+            ));
+        };
+        if !inst.enabled {
+            let msg = if for_existing_thread {
+                format!("This thread's harness '{}' is switched off.", inst.name)
+            } else {
+                format!("Harness instance '{}' is switched off.", inst.name)
+            };
+            return Err(error_outcome("instance-off", &msg));
+        }
+        let st = self.instance_status(inst);
+        match st.state {
+            InstanceState::NotInstalled => {
+                return Err(error_outcome(
+                    "not-installed",
+                    &format!("Harness instance '{}' is not installed ({}).", inst.name, inst.program),
+                ));
+            }
+            InstanceState::UnsupportedVersion => {
+                let detail = st
+                    .state_detail
+                    .unwrap_or_else(|| format!("Harness instance '{}' is an unsupported version.", inst.name));
+                return Err(error_outcome("unsupported-version", &detail));
+            }
+            InstanceState::Locked => {
+                return Err(error_outcome(
+                    "locked",
+                    &format!(
+                        "Harness instance '{}' is locked until the keyring is unlocked.",
+                        inst.name
+                    ),
+                ));
+            }
+            InstanceState::Off => {
+                return Err(error_outcome(
+                    "instance-off",
+                    &format!("Harness instance '{}' is switched off.", inst.name),
+                ));
+            }
+            InstanceState::NotSignedIn | InstanceState::SignedIn | InstanceState::Ready => {}
+        }
+        if inst.kind == HarnessKind::ClaudeCode {
+            return Err(error_outcome(
+                "unsupported",
+                &format!("Harness '{}' (Claude Code) is not supported yet.", inst.name),
+            ));
+        }
+        Ok(inst.clone())
+    }
+
+    /// Resolves which harness instance ID owns an existing thread, including
+    /// legacy threads recorded before `harness_instance` existed.
+    pub(super) fn resolve_thread_instance(&self, meta: &ThreadMeta) -> Option<String> {
+        if let Some(id) = meta.harness_instance.as_deref().filter(|s| !s.is_empty()) {
+            return Some(id.to_string());
+        }
+        let settings = self.instances.settings.settings();
+        if let Some(name) = meta.harness_name.as_deref()
+            && let Some(found) = settings.instances.iter().find(|i| i.name.eq_ignore_ascii_case(name))
+        {
+            return Some(found.id.clone());
+        }
+        if settings.instance(settings::OPENCODE_INSTANCE_ID).is_some() {
+            return Some(settings::OPENCODE_INSTANCE_ID.to_string());
+        }
+        self.default_instance_id()
+    }
+
+    /// Resolves the display name of a thread's harness instance (preferring
+    /// the current instance's name if present, else the recorded name).
+    pub(super) fn resolve_thread_harness_name(
+        &self,
+        instance_id: Option<&str>,
+        stored_name: Option<&str>,
+    ) -> Option<String> {
+        if let Some(id) = instance_id
+            && let Some(inst) = self.instance_config(id)
+        {
+            return Some(inst.name.clone());
+        }
+        stored_name
+            .map(str::to_string)
+            .or_else(|| instance_id.map(str::to_string))
+    }
+
+    /// Resolves which instance a query op (`models`, `efforts`, `commands`)
+    /// targets: explicit `instance` field, else default instance.
+    pub(super) fn resolve_query_instance(
+        &self,
+        requested: Option<&str>,
+    ) -> Result<HarnessInstanceConfig, RequestOutcome> {
+        if let Some(id) = requested {
+            return self.resolve_runnable_instance(id, false, None);
+        }
+        let Some(id) = self.default_instance_id() else {
+            return Err(error_outcome("no-harness", "No harness is available."));
+        };
+        self.resolve_runnable_instance(&id, false, None)
+    }
+
+    /// Persists the person's last pick (instance, model, effort) to SQLite.
+    pub(super) fn update_last_pick(
+        &mut self,
+        instance: Option<&str>,
+        model: Option<&str>,
+        effort: Option<Option<&str>>,
+        log: &mut Log,
+    ) {
+        let mut next = self.instances.last_pick.clone();
+        if let Some(inst) = instance
+            && next.instance.as_deref() != Some(inst)
+        {
+            next.instance = Some(inst.to_string());
+            next.model = None;
+            next.effort = None;
+        }
+        if let Some(m) = model
+            && next.model.as_deref() != Some(m)
+        {
+            next.model = Some(m.to_string());
+            next.effort = None;
+        }
+        if let Some(e) = effort {
+            next.effort = e.map(str::to_string);
+        }
+        if next != self.instances.last_pick {
+            self.instances.last_pick = next.clone();
+            if let Err(err) = self.store.set_last_pick(&next) {
+                store_failed(log, &err);
+            }
+        }
+    }
+
+    pub(super) fn last_pick(&self) -> &LastPick {
+        &self.instances.last_pick
+    }
+
+    pub(super) fn new_thread_start(&self) -> &NewThreadStart {
+        &self.instances.settings.settings().new_thread
+    }
+
+    /// Applies an instance's Model customizations (added Models, hidden
+    /// filter, starred flag, and custom ordering) to a raw harness catalog.
+    pub(super) fn customized_models_for(
+        &self,
+        instance_id: &str,
+        catalog: &ModelCatalog,
+        include_hidden: bool,
+    ) -> Vec<ModelInfo> {
+        let cfg = self.instance_config(instance_id).map(|i| &i.models);
+        let mut models: Vec<ModelInfo> = catalog
+            .models
+            .iter()
+            .map(|m| ModelInfo {
+                id: m.id.clone(),
+                name: m.name.clone(),
+                provider: m.provider.as_ref().map(|(id, _)| id.clone()),
+                provider_name: m.provider.as_ref().map(|(_, name)| name.clone()),
+                starred: false,
+                added: false,
+            })
+            .collect();
+        let Some(cfg) = cfg else {
+            return models;
+        };
+        for added in &cfg.added {
+            if !models.iter().any(|m| m.id == added.id) {
+                models.push(ModelInfo {
+                    id: added.id.clone(),
+                    name: added.name.clone(),
+                    provider: added.provider.clone(),
+                    provider_name: added.provider_name.clone(),
+                    starred: false,
+                    added: true,
+                });
+            }
+        }
+        if !include_hidden && !cfg.hidden.is_empty() {
+            models.retain(|m| !cfg.hidden.iter().any(|h| h == &m.id));
+        }
+        for m in &mut models {
+            if cfg.starred.iter().any(|s| s == &m.id) {
+                m.starred = true;
+            }
+        }
+        if !cfg.order.is_empty() {
+            let mut ordered = Vec::with_capacity(models.len());
+            for id in &cfg.order {
+                if let Some(pos) = models.iter().position(|m| &m.id == id) {
+                    ordered.push(models.remove(pos));
+                }
+            }
+            ordered.extend(models);
+            models = ordered;
+        }
+        models
+    }
+
+    // ---- Wire operations ----
+
+    pub(super) fn handle_instances(&mut self, peer_id: u64) -> RequestOutcome {
+        // If an initial or reload probe is currently in flight, defer the
+        // reply until it lands so callers immediately see accurate versions.
+        if self.instances.probe_runner.as_ref().is_some_and(ProbeRunner::in_flight)
+            && self.instances.completed_gen < self.instances.requested_gen
+        {
+            self.instances
+                .pending_checks
+                .push((peer_id, self.instances.requested_gen));
+            return RequestOutcome {
+                reply: None,
+                subscribe: None,
+                broadcasts: Vec::new(),
+            };
+        }
+        RequestOutcome {
+            reply: Some(to_wire(&WireReply::Instances(self.instances_snapshot()))),
+            subscribe: None,
+            broadcasts: Vec::new(),
+        }
+    }
+
+    pub(super) fn handle_check_instances(&mut self, peer_id: u64, value: &Value) -> RequestOutcome {
+        let target_id = match value.get("id") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if !s.trim().is_empty() => Some(s.as_str()),
+            _ => return error_outcome("invalid-request", "Expected id to be a non-empty string or null."),
+        };
+        let to_probe: Vec<HarnessInstanceConfig> = match target_id {
+            Some(id) => match self.instance_config(id) {
+                Some(inst) => vec![inst.clone()],
+                None => return error_outcome("no-instance", &format!("There is no harness instance '{id}'.")),
+            },
+            None => self.instances.settings.settings().instances.clone(),
+        };
+        if let Some(runner) = self.instances.probe_runner.as_mut() {
+            let generation = runner.request_probe(to_probe);
+            self.instances.requested_gen = generation;
+            self.instances.pending_checks.push((peer_id, generation));
+            return RequestOutcome {
+                reply: None,
+                subscribe: None,
+                broadcasts: Vec::new(),
+            };
+        }
+        RequestOutcome {
+            reply: Some(to_wire(&WireReply::Instances(self.instances_snapshot()))),
+            subscribe: None,
+            broadcasts: Vec::new(),
+        }
+    }
+
+    pub(super) fn handle_add_instance(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
+        let Some(raw) = value.get("instance") else {
+            return error_outcome("invalid-request", "Expected an instance object.");
+        };
+        let inst: HarnessInstanceConfig = match serde_json::from_value(raw.clone()) {
+            Ok(i) => settings::normalize_instance(i),
+            Err(e) => return error_outcome("invalid-request", &format!("Invalid harness instance: {e}")),
+        };
+        if let Err(err) = settings::validate_instance(&inst) {
+            return error_outcome("invalid-request", &err);
+        }
+        let prev = self.instances.settings.settings().clone();
+        if prev.instance(&inst.id).is_some() {
+            return error_outcome(
+                "already-exists",
+                &format!("A harness instance with ID '{}' already exists.", inst.id),
+            );
+        }
+        let id = inst.id.clone();
+        let mut next = prev.clone();
+        next.instances.push(inst);
+        if let Err(err) = self.instances.settings.save(next) {
+            return error_outcome("storage-error", &err);
+        }
+        let _ = log.write(Event::Harness, &format!("added harness instance '{id}'"));
+        let effects = self.apply_settings_diff(&prev, log);
+        let status = self
+            .instance_config(&id)
+            .map(|c| self.instance_status(c))
+            .expect("newly added instance exists");
+        RequestOutcome {
+            reply: Some(to_wire(&WireReply::Instance { instance: status })),
+            subscribe: None,
+            broadcasts: effects.broadcasts,
+        }
+    }
+
+    pub(super) fn handle_update_instance(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
+        let Some(raw) = value.get("instance") else {
+            return error_outcome("invalid-request", "Expected an instance object.");
+        };
+        let inst: HarnessInstanceConfig = match serde_json::from_value(raw.clone()) {
+            Ok(i) => settings::normalize_instance(i),
+            Err(e) => return error_outcome("invalid-request", &format!("Invalid harness instance: {e}")),
+        };
+        if let Err(err) = settings::validate_instance(&inst) {
+            return error_outcome("invalid-request", &err);
+        }
+        let prev = self.instances.settings.settings().clone();
+        let Some(pos) = prev.instances.iter().position(|i| i.id == inst.id) else {
+            return error_outcome("no-instance", &format!("There is no harness instance '{}'.", inst.id));
+        };
+        if settings::is_builtin(&inst.id) && prev.instances[pos].kind != inst.kind {
+            return error_outcome(
+                "invalid-request",
+                &format!("Cannot change the kind of built-in harness instance '{}'.", inst.id),
+            );
+        }
+        let id = inst.id.clone();
+        let mut next = prev.clone();
+        next.instances[pos] = inst;
+        if let Err(err) = self.instances.settings.save(next) {
+            return error_outcome("storage-error", &err);
+        }
+        let _ = log.write(Event::Harness, &format!("updated harness instance '{id}'"));
+        let effects = self.apply_settings_diff(&prev, log);
+        let status = self
+            .instance_config(&id)
+            .map(|c| self.instance_status(c))
+            .expect("updated instance exists");
+        RequestOutcome {
+            reply: Some(to_wire(&WireReply::Instance { instance: status })),
+            subscribe: None,
+            broadcasts: effects.broadcasts,
+        }
+    }
+
+    pub(super) fn handle_remove_instance(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
+        let Some(id) = value.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+            return error_outcome("invalid-request", "Expected a non-empty string id field.");
+        };
+        if settings::is_builtin(id) {
+            return error_outcome(
+                "refused",
+                "Built-in harness instances cannot be removed. Switch it off or reset it instead.",
+            );
+        }
+        let prev = self.instances.settings.settings().clone();
+        let Some(pos) = prev.instances.iter().position(|i| i.id == id) else {
+            return error_outcome("no-instance", &format!("There is no harness instance '{id}'."));
+        };
+        let mut next = prev.clone();
+        next.instances.remove(pos);
+        if next.new_thread.instance.as_deref() == Some(id) {
+            next.new_thread.instance = None;
+            next.new_thread.model = None;
+            next.new_thread.effort = None;
+        }
+        if let Err(err) = self.instances.settings.save(next) {
+            return error_outcome("storage-error", &err);
+        }
+        let _ = log.write(Event::Harness, &format!("removed harness instance '{id}'"));
+        let effects = self.apply_settings_diff(&prev, log);
+        RequestOutcome {
+            reply: Some(json!({ "reply": "ok" })),
+            subscribe: None,
+            broadcasts: effects.broadcasts,
+        }
+    }
+
+    pub(super) fn handle_reset_instance(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
+        let Some(id) = value.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+            return error_outcome("invalid-request", "Expected a non-empty string id field.");
+        };
+        let Some(default_cfg) = settings::builtin_default(id) else {
+            return error_outcome(
+                "invalid-request",
+                &format!("Only built-in harness instances can be reset ('{id}' is not built in)."),
+            );
+        };
+        let prev = self.instances.settings.settings().clone();
+        let mut next = prev.clone();
+        if let Some(pos) = next.instances.iter().position(|i| i.id == id) {
+            next.instances[pos] = default_cfg;
+        } else {
+            next.instances.push(default_cfg);
+        }
+        if let Err(err) = self.instances.settings.save(next) {
+            return error_outcome("storage-error", &err);
+        }
+        let _ = log.write(Event::Harness, &format!("reset built-in harness instance '{id}'"));
+        let effects = self.apply_settings_diff(&prev, log);
+        let status = self
+            .instance_config(id)
+            .map(|c| self.instance_status(c))
+            .expect("reset built-in instance exists");
+        RequestOutcome {
+            reply: Some(to_wire(&WireReply::Instance { instance: status })),
+            subscribe: None,
+            broadcasts: effects.broadcasts,
+        }
+    }
+
+    pub(super) fn handle_set_new_thread(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
+        let Some(raw) = value.get("new_thread") else {
+            return error_outcome("invalid-request", "Expected a new_thread object.");
+        };
+        let mut nt: NewThreadStart = match serde_json::from_value(raw.clone()) {
+            Ok(v) => v,
+            Err(e) => return error_outcome("invalid-request", &format!("Invalid new_thread settings: {e}")),
+        };
+        nt.instance = nt.instance.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        nt.model = nt.model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        nt.effort = nt.effort.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        nt.mode = nt.mode.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        if let Err(err) = settings::validate_new_thread(&nt) {
+            return error_outcome("invalid-request", &err);
+        }
+        let prev = self.instances.settings.settings().clone();
+        if let Some(ref inst_id) = nt.instance
+            && prev.instance(inst_id).is_none()
+        {
+            return error_outcome("no-instance", &format!("There is no harness instance '{inst_id}'."));
+        }
+        let mut next = prev.clone();
+        next.new_thread = nt.clone();
+        if let Err(err) = self.instances.settings.save(next) {
+            return error_outcome("storage-error", &err);
+        }
+        if let Some(ref mode) = nt.mode
+            && let Err(err) = self.store.set_default_mode(mode)
+        {
+            store_failed(log, &err);
+        }
+        let _ = log.write(Event::Harness, "updated new-thread start settings");
+        RequestOutcome {
+            reply: Some(to_wire(&WireReply::NewThread { new_thread: nt })),
+            subscribe: None,
+            broadcasts: vec![self.instances_broadcast()],
+        }
+    }
+
+    pub(super) fn handle_set_last_pick(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
+        let Some(raw) = value.get("last_pick") else {
+            return error_outcome("invalid-request", "Expected a last_pick object.");
+        };
+        let mut pick: LastPick = match serde_json::from_value(raw.clone()) {
+            Ok(v) => v,
+            Err(e) => return error_outcome("invalid-request", &format!("Invalid last_pick: {e}")),
+        };
+        pick.instance = pick.instance.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        pick.model = pick.model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        pick.effort = pick.effort.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        if pick.model.is_none() {
+            pick.effort = None;
+        }
+        if let Err(err) = self.store.set_last_pick(&pick) {
+            store_failed(log, &err);
+            return error_outcome("storage-error", &err);
+        }
+        self.instances.last_pick = pick.clone();
+        RequestOutcome {
+            reply: Some(to_wire(&WireReply::LastPick { last_pick: pick })),
+            subscribe: None,
+            broadcasts: Vec::new(),
+        }
+    }
+}

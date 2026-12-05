@@ -409,6 +409,8 @@ mod tests {
             id: "t-test".to_string(),
             title: "Test".to_string(),
             cwd: "/home/person/Projects/demo".to_string(),
+            harness_instance: None,
+            harness_name: None,
             model: None,
             effort: None,
             mode: "ask-first".to_string(),

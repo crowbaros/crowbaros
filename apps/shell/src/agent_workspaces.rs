@@ -374,6 +374,8 @@ mod tests {
             thread: thread.into(),
             title: title.into(),
             cwd: String::new(),
+            instance: None,
+            harness_name: None,
             model: None,
             effort: None,
             mode: None,

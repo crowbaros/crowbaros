@@ -348,6 +348,7 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
             "t-ext1",
             "Thread",
             "/tmp/work",
+            Some("opencode"),
             Some("OpenCode"),
             "ses-ext-1",
             STARTING_MODE,
@@ -413,6 +414,7 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
             "t-ext2",
             "Thread",
             "/tmp",
+            Some("opencode"),
             Some("OpenCode"),
             "ses-ext-2",
             "ask-first",
@@ -453,7 +455,17 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
         Some("2026-01-01T00:00:00.100Z")
     );
     store
-        .create_discovered_thread("t-quiet", "Thread", "/tmp", None, "ses-quiet", "ask-first", 90, 96)
+        .create_discovered_thread(
+            "t-quiet",
+            "Thread",
+            "/tmp",
+            None,
+            None,
+            "ses-quiet",
+            "ask-first",
+            90,
+            96,
+        )
         .unwrap();
     store.remember_ignored_session("ses-quiet-2", "subagent", 97).unwrap();
     assert!(store.quiet_sessions().unwrap().is_empty());
@@ -469,7 +481,17 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
         .unwrap();
     assert!(
         store
-            .create_discovered_thread("t-quiet-3", "Thread", "/tmp", None, "ses-quiet-3", "ask-first", 90, 96)
+            .create_discovered_thread(
+                "t-quiet-3",
+                "Thread",
+                "/tmp",
+                None,
+                None,
+                "ses-quiet-3",
+                "ask-first",
+                90,
+                96
+            )
             .is_err()
     );
     assert!(
@@ -514,6 +536,7 @@ fn retired_sessions_respect_deletion_and_reassignment() {
     let new_thread = NewThread {
         title: "Move me",
         cwd: "/home/p",
+        harness_instance: Some("stub-1"),
         harness_name: Some("stub"),
         mode: "ask-first",
     };
@@ -550,6 +573,7 @@ fn retired_sessions_respect_deletion_and_reassignment() {
     let other_thread = NewThread {
         title: "Other",
         cwd: "/home/p",
+        harness_instance: Some("stub-1"),
         harness_name: Some("stub"),
         mode: "ask-first",
     };
@@ -588,6 +612,7 @@ fn store_redacts_base64_png_payloads_on_live_acts_and_history_import() {
             "t-imp",
             "Thread",
             "/tmp/work",
+            Some("opencode"),
             Some("OpenCode"),
             "ses-imp-1",
             STARTING_MODE,
@@ -808,6 +833,7 @@ fn sqlite_redacts_json_escaped_wrapped_pngs_in_notes_and_harness_titles() {
             Some(NewThread {
                 title: "notes",
                 cwd: "/tmp",
+                harness_instance: Some("opencode"),
                 harness_name: Some("OpenCode"),
                 mode: "ask-first",
             }),
@@ -911,6 +937,7 @@ fn sqlite_redacts_json_escaped_wrapped_pngs_in_notes_and_harness_titles() {
             "t-r3-imp",
             "Thread",
             "/tmp",
+            Some("opencode"),
             Some("OpenCode"),
             "hs-ext-r3",
             STARTING_MODE,
@@ -974,6 +1001,7 @@ fn sqlite_redacts_json_escaped_wrapped_pngs_in_notes_and_harness_titles() {
             "t-r3-disc",
             &format!("disc-title {png_lit_escaped}"),
             "/tmp",
+            Some("opencode"),
             Some("OpenCode"),
             "hs-disc-r3",
             STARTING_MODE,

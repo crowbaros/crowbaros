@@ -222,12 +222,16 @@ def lever_status_ok(answer):
         status = json.loads(answer.split(" ", 2)[2])
     except ValueError:
         return False
+    harnesses = status.get("harnesses")
     return (isinstance(status, dict)
             and status.get("reply") == "status"
             and isinstance(status.get("version"), str) and bool(status["version"])
             and status.get("harness_started") is False
             and status.get("free_hosted_models") is False
-            and status.get("harnesses") == [{"id": "harness-1", "name": "OpenCode"}])
+            and isinstance(harnesses, list) and len(harnesses) == 1
+            and isinstance(harnesses[0], dict)
+            and harnesses[0].get("id") == "opencode"
+            and harnesses[0].get("name") == "OpenCode")
 
 
 def lever_answers_surface(out):

@@ -831,7 +831,7 @@ impl TurnTracker {
                     || self.has_pending_steer(tid)
                     || has_delete
             }
-            HarnessKey::Probe => has_delete,
+            HarnessKey::Probe(_) => has_delete,
         }
     }
 
@@ -1329,8 +1329,12 @@ impl Service {
                 if waiting_for_model {
                     // Keep the thread locked until the in-flight `session/set_config_option`
                     // RPC settles so the next turn does not race it on the live session.
+                    let instance_id = self
+                        .slot_instance_id(&HarnessKey::Thread(thread_id.to_string()))
+                        .unwrap_or_default();
                     self.catalog.pending_set_models.push(PendingSetModel {
                         peer_id: None,
+                        instance_id,
                         thread_id: thread_id.to_string(),
                         model: desired_model,
                         in_flight_on_session: true,
@@ -1819,12 +1823,18 @@ impl Service {
                         .modes_in_flight
                         .push((thread_id.to_string(), Instant::now()));
                 }
-                TurnDispatch::WaitingForModel => self.catalog.pending_set_models.push(PendingSetModel {
-                    peer_id: None,
-                    thread_id: thread_id.to_string(),
-                    model: active.desired_model.clone().unwrap_or_default(),
-                    in_flight_on_session: true,
-                }),
+                TurnDispatch::WaitingForModel => {
+                    let instance_id = self
+                        .slot_instance_id(&HarnessKey::Thread(thread_id.to_string()))
+                        .unwrap_or_default();
+                    self.catalog.pending_set_models.push(PendingSetModel {
+                        peer_id: None,
+                        instance_id,
+                        thread_id: thread_id.to_string(),
+                        model: active.desired_model.clone().unwrap_or_default(),
+                        in_flight_on_session: true,
+                    });
+                }
                 _ => {}
             }
             broadcasts.extend(self.end_turn(thread_id, turn, "failed", Some(NOT_SENT_MESSAGE), log));

@@ -13,11 +13,12 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  key TEXT PRIMARY KEY,\n\
                  value TEXT NOT NULL\n\
              );\n\
-             INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '12');\n\
+             INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '13');\n\
              CREATE TABLE IF NOT EXISTS threads (\n\
                  id TEXT PRIMARY KEY,\n\
                  title TEXT NOT NULL,\n\
                  cwd TEXT NOT NULL,\n\
+                 harness_instance TEXT,\n\
                  harness_name TEXT,\n\
                  harness_session_id TEXT,\n\
                  model TEXT,\n\
@@ -189,6 +190,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(conn, "turns", "shares", "TEXT")?;
     ensure_column(conn, "steers", "shares", "TEXT")?;
     ensure_column(conn, "threads", "waits_stopped", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(conn, "threads", "harness_instance", "TEXT")?;
 
     // Any turn or subagent left working by a Lever that ended abruptly is
     // interrupted, and a request that waited went with the harness that asked it.

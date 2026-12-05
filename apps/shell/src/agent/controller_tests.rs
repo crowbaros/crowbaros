@@ -18,11 +18,14 @@ fn status(free_hosted_models: bool, models_chosen: bool) -> StatusInfo {
         free_hosted_models,
         models_chosen,
         default_mode: Some("ask-first".into()),
+        new_thread: Default::default(),
+        last_pick: Default::default(),
+        settings_error: None,
     }
 }
 
 fn connected_controller() -> AgentController {
-    let mut ctrl = AgentController::new(true, None, None);
+    let mut ctrl = AgentController::new(true);
     let _ = ctrl.handle_event(AgentEvent::Connected {
         status: status(true, true),
         resumed: None,
@@ -34,6 +37,7 @@ fn connected_controller() -> AgentController {
 
 fn sample_offer() -> Offer {
     Offer {
+        instance: None,
         supported: true,
         modes: vec![
             ModeInfo {
@@ -51,18 +55,24 @@ fn sample_offer() -> Offer {
                 name: "Small".into(),
                 provider: Some("acme".into()),
                 provider_name: Some("Acme".into()),
+                starred: false,
+                added: false,
             },
             ModelInfo {
                 id: "acme/large".into(),
                 name: "Large".into(),
                 provider: Some("acme".into()),
                 provider_name: Some("Acme".into()),
+                starred: false,
+                added: false,
             },
             ModelInfo {
                 id: "beta/pro".into(),
                 name: "Pro".into(),
                 provider: Some("beta".into()),
                 provider_name: Some("Beta".into()),
+                starred: false,
+                added: false,
             },
         ],
         default_model: Some("acme/small".into()),
@@ -79,9 +89,12 @@ fn has_command(effects: &[AgentEffect], pred: impl Fn(&AgentCommand) -> bool) ->
 
 #[test]
 fn send_and_reconcile_draft_clears_exact_and_keeps_typed_ahead_suffix() {
-    let mut ctrl = AgentController::new(true, Some("acme/large".into()), Some("high".into()));
+    let mut ctrl = AgentController::new(true);
+    let mut st = status(true, true);
+    st.last_pick.model = Some("acme/large".into());
+    st.last_pick.effort = Some("high".into());
     let _ = ctrl.handle_event(AgentEvent::Connected {
-        status: status(true, true),
+        status: st,
         resumed: None,
         preserved_thread: None,
         resume_error: None,
@@ -152,7 +165,7 @@ fn disconnect_clears_in_flight_submitted_so_later_draft_is_not_wiped() {
 
 #[test]
 fn onboarding_focuses_surface_handles_sign_in_and_moves_focus_to_composer_when_ready() {
-    let mut ctrl = AgentController::new(true, None, None);
+    let mut ctrl = AgentController::new(true);
     let _ = ctrl.handle_event(AgentEvent::Connected {
         status: status(false, false),
         resumed: None,
@@ -196,7 +209,7 @@ fn onboarding_focuses_surface_handles_sign_in_and_moves_focus_to_composer_when_r
 fn slash_menu_fetch_guards_retry_on_catalog_epoch_and_model_pick_chains_into_effort() {
     // Start with a cold harness (`harness_started: false`) so `/model ` drives
     // the on-demand FetchModes request instead of eager startup prefetch.
-    let mut ctrl = AgentController::new(true, None, None);
+    let mut ctrl = AgentController::new(true);
     let _ = ctrl.handle_event(AgentEvent::Connected {
         status: StatusInfo {
             lever_version: "0.2.0".into(),
@@ -205,6 +218,9 @@ fn slash_menu_fetch_guards_retry_on_catalog_epoch_and_model_pick_chains_into_eff
             free_hosted_models: true,
             models_chosen: true,
             default_mode: Some("ask-first".into()),
+            new_thread: Default::default(),
+            last_pick: Default::default(),
+            settings_error: None,
         },
         resumed: None,
         preserved_thread: None,
@@ -274,10 +290,14 @@ fn slash_menu_fetch_guards_retry_on_catalog_epoch_and_model_pick_chains_into_eff
     // Edit draft to filter for "large" and pick it via TakeMenuRow.
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("/model large".into()));
     let effects = ctrl.handle_intent(AgentIntent::TakeMenuRow);
-    assert!(effects.contains(&AgentEffect::SavePicks {
-        model: Some("acme/large".into()),
-        effort: None,
-    }));
+    assert!(has_command(&effects, |cmd| matches!(
+        cmd,
+        AgentCommand::SetLastPick {
+            model: Some(m),
+            effort: None,
+            ..
+        } if m == "acme/large"
+    )));
     assert!(has_command(&effects, |cmd| matches!(
         cmd,
         AgentCommand::FetchEfforts { model } if model == "acme/large"
@@ -517,6 +537,8 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
                 thread: "t-1".into(),
                 title: "First".into(),
                 cwd: "/home/person".into(),
+                instance: None,
+                harness_name: None,
                 model: None,
                 effort: None,
                 mode: None,
@@ -533,6 +555,8 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
                 thread: "t-2".into(),
                 title: "Second".into(),
                 cwd: "/home/person".into(),
+                instance: None,
+                harness_name: None,
                 model: None,
                 effort: None,
                 mode: None,
@@ -559,6 +583,8 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
         thread: "t-1".into(),
         title: "First".into(),
         cwd: "/home/person".into(),
+        instance: None,
+        harness_name: None,
         model: None,
         effort: None,
         mode: None,
@@ -577,6 +603,8 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
         thread: "t-2".into(),
         title: "Second".into(),
         cwd: "/home/person".into(),
+        instance: None,
+        harness_name: None,
         model: None,
         effort: None,
         mode: None,
@@ -649,6 +677,8 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
         thread: "t-1".into(),
         title: "First".into(),
         cwd: "/home/person".into(),
+        instance: None,
+        harness_name: None,
         model: None,
         effort: None,
         mode: None,
@@ -786,6 +816,8 @@ fn run_coalesces_composer_text_reconciles_blocked_actions_and_preserves_menu_cli
         thread: "t-1".into(),
         title: "First".into(),
         cwd: "/home/person".into(),
+        instance: None,
+        harness_name: None,
         model: None,
         effort: None,
         mode: None,
@@ -812,6 +844,8 @@ fn run_coalesces_composer_text_reconciles_blocked_actions_and_preserves_menu_cli
         thread: "t-1".into(),
         title: "First".into(),
         cwd: "/home/person".into(),
+        instance: None,
+        harness_name: None,
         model: None,
         effort: None,
         mode: None,
@@ -869,7 +903,7 @@ fn closed_drawer_ignores_catalog_fetches_on_status_change() {
 
 #[test]
 fn sign_in_completion_returns_keyboard_focus_to_open_drawer() {
-    let mut ctrl = AgentController::new(true, None, None);
+    let mut ctrl = AgentController::new(true);
     let _ = ctrl.handle_event(AgentEvent::Connected {
         status: status(false, false),
         resumed: None,
@@ -883,6 +917,7 @@ fn sign_in_completion_returns_keyboard_focus_to_open_drawer() {
     assert!(launch.contains(&AgentEffect::LaunchSignIn));
 
     let completed = ctrl.handle_event(AgentEvent::Offer(Offer {
+        instance: None,
         free_hosted_models: false,
         ..sample_offer()
     }));
@@ -1272,6 +1307,8 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
         thread: "t-clip".into(),
         title: "Clipboard".into(),
         cwd: "/home/person".into(),
+        instance: None,
+        harness_name: None,
         model: None,
         effort: None,
         mode: Some("ask-first".into()),
@@ -1892,6 +1929,8 @@ fn inline_visual_share_card_grants_exact_window_or_display_target() {
         thread: "t-cap".into(),
         title: "Capture".into(),
         cwd: "/home/person".into(),
+        instance: None,
+        harness_name: None,
         model: None,
         effort: None,
         mode: Some("ask-first".into()),
@@ -2203,6 +2242,8 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
         thread: "t-busy".into(),
         title: "Busy".into(),
         cwd: "/home/person".into(),
+        instance: None,
+        harness_name: None,
         model: None,
         effort: None,
         mode: Some("ask-first".into()),
@@ -3173,6 +3214,8 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
         title: "Work in terminal".into(),
         working: true,
         cwd: "/home/crowbar".into(),
+        instance: None,
+        harness_name: None,
         turns: vec![Turn {
             turn: 1,
             message: "open terminal".into(),
@@ -3404,6 +3447,8 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
         title: "Edit notes".into(),
         working: false,
         cwd: "/home/crowbar".into(),
+        instance: None,
+        harness_name: None,
         turns: Vec::new(),
         model: None,
         effort: None,
@@ -3600,6 +3645,8 @@ fn the_threads_root_allowance_control_acts_on_the_thread_in_front() {
         thread: "t-1".into(),
         title: "Install the tools".into(),
         cwd: "/home/person".into(),
+        instance: None,
+        harness_name: None,
         model: None,
         effort: None,
         mode: None,

@@ -1,0 +1,798 @@
+//! End-to-end subprocess tests for Lever's harness instances settings file,
+//! live watching, probing, multi-instance concurrency, refusals, and restart
+//! persistence (ADR 0062 / issue #628).
+
+mod common;
+
+use common::*;
+use serde_json::{Value, json};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+fn wait_for_instances(peer: &mut std::os::unix::net::UnixStream, mut pred: impl FnMut(&Value) -> bool) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        write_frame(peer, &json!({ "op": "instances" })).unwrap();
+        let reply = read_frame(peer).unwrap();
+        assert_eq!(reply["reply"], "instances", "{reply}");
+        if pred(&reply) {
+            return reply;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for instances state: {reply}"
+        );
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+fn find_instance<'a>(reply: &'a Value, id: &str) -> &'a Value {
+    reply["instances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == id)
+        .unwrap_or_else(|| panic!("instance {id:?} missing from {reply}"))
+}
+
+fn write_atomic(path: &Path, body: &[u8]) {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, body).unwrap();
+    std::fs::rename(&tmp, path).unwrap();
+}
+
+#[test]
+fn no_settings_file_uses_fresh_install_defaults_and_protects_builtins() {
+    let dir = TempDir::new();
+    let settings_path = dir.0.join("cfg/crowbaros/lever.json");
+    assert!(!settings_path.exists());
+
+    let extra = vec!["--settings".into(), settings_path.to_str().unwrap().into()];
+    let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
+    let mut person = handshake(&lever.person);
+
+    write_frame(&mut person, &json!({ "op": "instances" })).unwrap();
+    let insts = read_frame(&mut person).unwrap();
+    assert_eq!(insts["reply"], "instances", "{insts}");
+    assert!(insts.get("settings_error").is_none(), "{insts}");
+
+    let oc = find_instance(&insts, "opencode");
+    assert_eq!(oc["kind"], "opencode");
+    assert_eq!(oc["name"], "OpenCode");
+    assert_eq!(oc["enabled"], true);
+    assert_eq!(oc["program"], "/usr/local/bin/opencode");
+    assert_eq!(oc["args"], json!(["acp"]));
+    assert_eq!(oc["builtin"], true);
+
+    let cc = find_instance(&insts, "claude-code");
+    assert_eq!(cc["kind"], "claude-code");
+    assert_eq!(cc["name"], "Claude Code");
+    assert_eq!(cc["enabled"], false);
+    assert_eq!(cc["program"], "~/.local/bin/claude");
+    assert_eq!(cc["state"], "off");
+    assert_eq!(cc["builtin"], true);
+
+    // Status exposes only enabled instances.
+    write_frame(&mut person, &json!({ "op": "status" })).unwrap();
+    let status = read_frame(&mut person).unwrap();
+    assert_eq!(status["reply"], "status");
+    assert_eq!(status["harnesses"].as_array().unwrap().len(), 1, "{status}");
+    assert_eq!(status["harnesses"][0]["id"], "opencode");
+
+    // Built-in instances cannot be removed.
+    for id in ["opencode", "claude-code"] {
+        write_frame(&mut person, &json!({ "op": "remove-instance", "id": id })).unwrap();
+        let err = read_frame(&mut person).unwrap();
+        assert_eq!(err["reply"], "error", "{err}");
+        assert_eq!(err["code"], "refused", "{err}");
+    }
+
+    // Built-in instance can be switched off and edited (writing a 0600 file),
+    // and then reset back to its built-in defaults.
+    let mut edited = oc.clone();
+    edited["enabled"] = json!(false);
+    edited["name"] = json!("Renamed OpenCode");
+    write_frame(&mut person, &json!({ "op": "update-instance", "instance": edited })).unwrap();
+    let updated = read_frame(&mut person).unwrap();
+    assert_eq!(updated["reply"], "instance", "{updated}");
+    let oc_after = &updated["instance"];
+    assert_eq!(oc_after["enabled"], false);
+    assert_eq!(oc_after["name"], "Renamed OpenCode");
+    assert_eq!(oc_after["state"], "off");
+    let mode = std::fs::metadata(&settings_path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "settings file must be private (0600)");
+
+    write_frame(&mut person, &json!({ "op": "reset-instance", "id": "opencode" })).unwrap();
+    let reset = read_frame(&mut person).unwrap();
+    assert_eq!(reset["reply"], "instance", "{reset}");
+    let oc_reset = &reset["instance"];
+    assert_eq!(oc_reset["enabled"], true);
+    assert_eq!(oc_reset["name"], "OpenCode");
+    assert_eq!(oc_reset["program"], "/usr/local/bin/opencode");
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn two_instances_run_concurrent_threads_with_own_catalogs_and_persist_across_restart() {
+    let dir = TempDir::new();
+    let script_a = dir.0.join("script-a.json");
+    let script_b = dir.0.join("script-b.json");
+    std::fs::write(
+        &script_a,
+        serde_json::to_vec(&json!({
+            "modes": true,
+            "models": [{ "id": "work/alpha-1", "name": "Alpha One", "efforts": ["low", "high"] }],
+            "default_model": "work/alpha-1",
+            "commands": [{ "name": "work-cmd", "description": "Work command" }],
+            "turns": [
+                {
+                    "steps": [
+                        { "kind": "ask", "id": "c-1", "title": "Wait for B", "raw_input": { "command": "echo hold" } },
+                        { "kind": "text", "text": "answer from work" }
+                    ]
+                }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        &script_b,
+        serde_json::to_vec(&json!({
+            "models": [{ "id": "acp/beta-1", "name": "Beta One", "efforts": ["fast"] }],
+            "default_model": "acp/beta-1",
+            "commands": [{ "name": "acp-cmd", "description": "ACP command" }],
+            "turns": [
+                { "steps": [{ "kind": "text", "text": "answer from acp" }] },
+                { "steps": [{ "kind": "text", "text": "second answer from acp" }] }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let settings_path = dir.0.join("lever.json");
+    let cfg = json!({
+        "version": 1,
+        "instances": [
+            {
+                "id": "oc-work",
+                "kind": "opencode",
+                "name": "Work OpenCode",
+                "accent": "#8a7a6a",
+                "enabled": true,
+                "program": STUB_BIN,
+                "config_dir": dir.0.join("oc-work-cfg").to_str().unwrap(),
+                "args": ["--script", script_a.to_str().unwrap()],
+            },
+            {
+                "id": "custom-acp",
+                "kind": "acp",
+                "name": "Custom ACP",
+                "accent": "#5d87a8",
+                "enabled": true,
+                "program": STUB_BIN,
+                "args": ["--script", script_b.to_str().unwrap()],
+            }
+        ]
+    });
+    write_atomic(&settings_path, &serde_json::to_vec_pretty(&cfg).unwrap());
+
+    let extra = vec!["--settings".into(), settings_path.to_str().unwrap().into()];
+    let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
+    let mut p1 = handshake(&lever.person);
+    let mut p2 = handshake(&lever.person);
+
+    // Per-instance models, efforts, and commands catalogs stay distinct.
+    write_frame(&mut p1, &json!({ "op": "models", "instance": "oc-work" })).unwrap();
+    let m_work = read_frame(&mut p1).unwrap();
+    assert_eq!(m_work["reply"], "models", "{m_work}");
+    assert_eq!(m_work["instance"], "oc-work");
+    assert_eq!(m_work["models"][0]["id"], "work/alpha-1");
+
+    write_frame(&mut p1, &json!({ "op": "models", "instance": "custom-acp" })).unwrap();
+    let m_acp = read_frame(&mut p1).unwrap();
+    assert_eq!(m_acp["reply"], "models", "{m_acp}");
+    assert_eq!(m_acp["instance"], "custom-acp");
+    assert_eq!(m_acp["models"][0]["id"], "acp/beta-1");
+
+    write_frame(
+        &mut p1,
+        &json!({ "op": "efforts", "instance": "oc-work", "model": "work/alpha-1" }),
+    )
+    .unwrap();
+    let e_work = read_frame(&mut p1).unwrap();
+    assert_eq!(e_work["reply"], "efforts");
+    assert_eq!(e_work["instance"], "oc-work");
+    assert!(
+        e_work["efforts"].as_array().unwrap().iter().any(|e| e["id"] == "high"),
+        "{e_work}"
+    );
+
+    write_frame(
+        &mut p1,
+        &json!({ "op": "efforts", "instance": "custom-acp", "model": "acp/beta-1" }),
+    )
+    .unwrap();
+    let e_acp = read_frame(&mut p1).unwrap();
+    assert_eq!(e_acp["reply"], "efforts");
+    assert_eq!(e_acp["instance"], "custom-acp");
+    assert!(
+        e_acp["efforts"].as_array().unwrap().iter().any(|e| e["id"] == "fast"),
+        "{e_acp}"
+    );
+
+    // Start a turn on oc-work that pauses on a permission request.
+    write_frame(
+        &mut p1,
+        &json!({ "op": "send", "thread": null, "instance": "oc-work", "text": "hold on work" }),
+    )
+    .unwrap();
+    let sent_a = read_frame(&mut p1).unwrap();
+    assert_eq!(sent_a["reply"], "sent", "{sent_a}");
+    let tid_a = sent_a["thread"].as_str().unwrap().to_string();
+    let req_ev = read_until(&mut p1, |ev| ev["event"] == "request");
+    let req_id = req_ev["request"].as_str().unwrap().to_string();
+
+    // While oc-work is mid-turn, start and complete a full turn on custom-acp concurrently!
+    write_frame(
+        &mut p2,
+        &json!({ "op": "send", "thread": null, "instance": "custom-acp", "text": "hello acp" }),
+    )
+    .unwrap();
+    let sent_b = read_frame(&mut p2).unwrap();
+    assert_eq!(sent_b["reply"], "sent", "{sent_b}");
+    let tid_b = sent_b["thread"].as_str().unwrap().to_string();
+    let evs_b = turn_events(&mut p2, &tid_b, 1);
+    assert_eq!(text_of(&evs_b), "answer from acp");
+
+    // Now answer oc-work's request and finish its turn cleanly.
+    write_frame(
+        &mut p1,
+        &json!({ "op": "answer", "thread": tid_a, "request": req_id, "answer": "once" }),
+    )
+    .unwrap();
+    let ans_reply = read_frame(&mut p1).unwrap();
+    assert_eq!(ans_reply["reply"], "ok", "{ans_reply}");
+    let evs_a = turn_events(&mut p1, &tid_a, 1);
+    assert_eq!(text_of(&evs_a), "answer from work");
+
+    // Both list and resume record each thread's instance and harness_name.
+    write_frame(&mut p1, &json!({ "op": "list" })).unwrap();
+    let listed = read_frame(&mut p1).unwrap();
+    let threads = listed["threads"].as_array().unwrap();
+    let sum_a = threads.iter().find(|t| t["thread"] == tid_a).unwrap();
+    let sum_b = threads.iter().find(|t| t["thread"] == tid_b).unwrap();
+    assert_eq!(sum_a["instance"], "oc-work");
+    assert_eq!(sum_a["harness_name"], "Work OpenCode");
+    assert_eq!(sum_b["instance"], "custom-acp");
+    assert_eq!(sum_b["harness_name"], "Custom ACP");
+
+    // Restart Lever and verify thread instance persistence and routing.
+    drop(p1);
+    drop(p2);
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+
+    let mut lever2 = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
+    let mut p = handshake(&lever2.person);
+    let rec_a = resume(&mut p, &tid_a);
+    assert_eq!(rec_a["instance"], "oc-work");
+    assert_eq!(rec_a["harness_name"], "Work OpenCode");
+    let rec_b = resume(&mut p, &tid_b);
+    assert_eq!(rec_b["instance"], "custom-acp");
+    assert_eq!(rec_b["harness_name"], "Custom ACP");
+
+    // Sending turn 2 on tid_b without naming an instance routes to custom-acp
+    // (a fresh stub process starts at script_b's turn 0, distinct from oc-work).
+    let (_, t2) = send(&mut p, Some(&tid_b), "turn two");
+    assert_eq!(t2, 2);
+    let evs_b2 = turn_events(&mut p, &tid_b, 2);
+    assert_eq!(text_of(&evs_b2), "answer from acp");
+
+    lever2.signal(libc::SIGTERM);
+    assert_eq!(lever2.wait().code(), Some(0));
+}
+
+#[test]
+fn live_file_change_applies_to_next_process_without_stopping_turn_and_bad_file_keeps_last_good() {
+    let dir = TempDir::new();
+    let script_v1 = dir.0.join("script-v1.json");
+    let script_v2 = dir.0.join("script-v2.json");
+    let script_beta = dir.0.join("script-beta.json");
+    std::fs::write(
+        &script_beta,
+        serde_json::to_vec(&json!({
+            "turns": [
+                { "steps": [{ "kind": "text", "text": "from-beta" }] }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        &script_v1,
+        serde_json::to_vec(&json!({
+            "modes": true,
+            "turns": [
+                {
+                    "steps": [
+                        { "kind": "ask", "id": "c-reload", "title": "Hold while reloading", "raw_input": { "command": "echo wait" } },
+                        { "kind": "text", "text": "from-v1" }
+                    ]
+                }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        &script_v2,
+        serde_json::to_vec(&json!({
+            "modes": true,
+            "turns": [
+                { "steps": [{ "kind": "text", "text": "from-v2" }] }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let settings_path = dir.0.join("lever.json");
+    let v1_cfg = json!({
+        "version": 1,
+        "instances": [{
+            "id": "alpha",
+            "kind": "opencode",
+            "name": "Alpha",
+            "accent": "#5d87a8",
+            "enabled": true,
+            "program": STUB_BIN,
+            "config_dir": dir.0.join("alpha-cfg").to_str().unwrap(),
+            "args": ["--script", script_v1.to_str().unwrap()],
+        }]
+    });
+    write_atomic(&settings_path, &serde_json::to_vec_pretty(&v1_cfg).unwrap());
+
+    let extra = vec!["--settings".into(), settings_path.to_str().unwrap().into()];
+    let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
+    let mut p1 = handshake(&lever.person);
+    let mut p2 = handshake(&lever.person);
+
+    // Start turn 1 on alpha (pauses at ask step).
+    let (tid, t1) = send(&mut p1, None, "turn one");
+    assert_eq!(t1, 1);
+    let req_ev = read_until(&mut p1, |ev| ev["event"] == "request");
+    let req_id = req_ev["request"].as_str().unwrap().to_string();
+
+    // Update lever.json on disk while turn 1 is active: change alpha's script to v2 and add beta.
+    let v2_cfg = json!({
+        "version": 1,
+        "instances": [
+            {
+                "id": "alpha",
+                "kind": "opencode",
+                "name": "Alpha v2",
+                "accent": "#5d87a8",
+                "enabled": true,
+                "program": STUB_BIN,
+                "config_dir": dir.0.join("alpha-cfg").to_str().unwrap(),
+                "args": ["--script", script_v2.to_str().unwrap()],
+            },
+            {
+                "id": "beta",
+                "kind": "acp",
+                "name": "Beta",
+                "accent": "#6a8a5d",
+                "enabled": true,
+                "program": STUB_BIN,
+                "args": ["--script", script_beta.to_str().unwrap()],
+            }
+        ]
+    });
+    write_atomic(&settings_path, &serde_json::to_vec_pretty(&v2_cfg).unwrap());
+
+    // Lever watches the file and applies the change without restart.
+    let reloaded = wait_for_instances(&mut p2, |reply| {
+        reply["instances"].as_array().is_some_and(|arr| {
+            arr.iter().any(|i| i["id"] == "alpha" && i["name"] == "Alpha v2") && arr.iter().any(|i| i["id"] == "beta")
+        })
+    });
+    assert!(reloaded.get("settings_error").is_none(), "{reloaded}");
+
+    // Active turn 1 was NOT stopped by the reload — answering the ask finishes it on v1.
+    write_frame(
+        &mut p1,
+        &json!({ "op": "answer", "thread": tid, "request": req_id, "answer": "once" }),
+    )
+    .unwrap();
+    assert_eq!(read_frame(&mut p1).unwrap()["reply"], "ok");
+    let evs1 = turn_events(&mut p1, &tid, 1);
+    assert_eq!(text_of(&evs1), "from-v1");
+
+    // Next turn on alpha starts a new process with the new v2 settings!
+    let (_, t2) = send(&mut p1, Some(&tid), "turn two");
+    assert_eq!(t2, 2);
+    let evs2 = turn_events(&mut p1, &tid, 2);
+    assert_eq!(text_of(&evs2), "from-v2");
+
+    // Overwrite lever.json with invalid JSON: last good settings stay in place
+    // and Lever reports why in `instances` and `status`.
+    write_atomic(&settings_path, b"{ not valid json");
+    let bad = wait_for_instances(&mut p2, |reply| {
+        reply.get("settings_error").and_then(Value::as_str).is_some()
+    });
+    assert!(
+        bad["instances"].as_array().unwrap().iter().any(|i| i["id"] == "alpha"),
+        "last good instances must remain after bad file: {bad}"
+    );
+    write_frame(&mut p2, &json!({ "op": "status" })).unwrap();
+    let st = read_frame(&mut p2).unwrap();
+    assert!(st.get("settings_error").and_then(Value::as_str).is_some(), "{st}");
+
+    // Even while the file on disk is bad, the last good instance still runs turns.
+    let (tid_beta, _) = send_on(&mut p2, "beta", "still works");
+    let evs_beta = turn_events(&mut p2, &tid_beta, 1);
+    assert_eq!(text_of(&evs_beta), "from-beta");
+
+    // Fixing the file clears `settings_error`.
+    write_atomic(&settings_path, &serde_json::to_vec_pretty(&v2_cfg).unwrap());
+    let fixed = wait_for_instances(&mut p2, |reply| reply.get("settings_error").is_none());
+    assert!(fixed.get("settings_error").is_none(), "{fixed}");
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+fn send_on(peer: &mut std::os::unix::net::UnixStream, instance: &str, text: &str) -> (String, u64) {
+    write_frame(
+        peer,
+        &json!({ "op": "send", "thread": null, "instance": instance, "text": text }),
+    )
+    .unwrap();
+    let reply = read_frame(peer).unwrap();
+    assert_eq!(reply["reply"], "sent", "{reply}");
+    (
+        reply["thread"].as_str().unwrap().to_string(),
+        reply["turn"].as_u64().unwrap(),
+    )
+}
+
+#[test]
+fn refusals_for_off_removed_not_installed_unsupported_version_and_missing_instances() {
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({ "turns": [{ "steps": [{ "kind": "text", "text": "ok" }] }] }),
+    );
+    let settings_path = dir.0.join("lever.json");
+    let cfg = json!({
+        "version": 1,
+        "instances": [
+            {
+                "id": "alpha",
+                "kind": "acp",
+                "name": "Alpha",
+                "accent": "#5d87a8",
+                "enabled": true,
+                "program": STUB_BIN,
+                "args": ["--script", script.to_str().unwrap()],
+            },
+            {
+                "id": "missing",
+                "kind": "acp",
+                "name": "Missing",
+                "accent": "#5d87a8",
+                "enabled": true,
+                "program": dir.0.join("does-not-exist").to_str().unwrap(),
+            },
+            {
+                "id": "old-oc",
+                "kind": "opencode",
+                "name": "Old OpenCode",
+                "accent": "#8a7a6a",
+                "enabled": true,
+                "program": STUB_BIN,
+                "config_dir": dir.0.join("old-oc-cfg").to_str().unwrap(),
+                "args": ["--script", script.to_str().unwrap()],
+                "env": { "STUB_VERSION": "1.5.0" },
+            },
+            {
+                "id": "claude-code",
+                "kind": "claude-code",
+                "name": "Claude Code",
+                "accent": "#c97b4b",
+                "enabled": true,
+                "program": STUB_BIN,
+                "env": { "STUB_VERSION": "2.1.0" },
+            }
+        ]
+    });
+    write_atomic(&settings_path, &serde_json::to_vec_pretty(&cfg).unwrap());
+
+    let extra = vec!["--settings".into(), settings_path.to_str().unwrap().into()];
+    let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
+    let mut person = handshake(&lever.person);
+
+    // Wait for background version probe to detect old-oc as unsupported-version.
+    let probed = wait_for_instances(&mut person, |reply| {
+        find_instance(reply, "old-oc")["state"] == "unsupported-version"
+            && find_instance(reply, "missing")["state"] == "not-installed"
+            && find_instance(reply, "alpha")["state"] == "ready"
+    });
+    assert_eq!(find_instance(&probed, "old-oc")["version"], "1.5.0");
+
+    // 1. not-installed refusal.
+    write_frame(
+        &mut person,
+        &json!({ "op": "send", "thread": null, "instance": "missing", "text": "hi" }),
+    )
+    .unwrap();
+    let err = read_frame(&mut person).unwrap();
+    assert_eq!(err["reply"], "error");
+    assert_eq!(err["code"], "not-installed", "{err}");
+
+    // 2. unsupported-version refusal.
+    write_frame(
+        &mut person,
+        &json!({ "op": "send", "thread": null, "instance": "old-oc", "text": "hi" }),
+    )
+    .unwrap();
+    let err = read_frame(&mut person).unwrap();
+    assert_eq!(err["reply"], "error");
+    assert_eq!(err["code"], "unsupported-version", "{err}");
+
+    // 3. nonexistent instance refusal.
+    write_frame(
+        &mut person,
+        &json!({ "op": "send", "thread": null, "instance": "ghost", "text": "hi" }),
+    )
+    .unwrap();
+    let err = read_frame(&mut person).unwrap();
+    assert_eq!(err["reply"], "error");
+    assert_eq!(err["code"], "no-instance", "{err}");
+
+    // 4. claude-code (adapter lands in #633) refusal.
+    write_frame(
+        &mut person,
+        &json!({ "op": "send", "thread": null, "instance": "claude-code", "text": "hi" }),
+    )
+    .unwrap();
+    let err = read_frame(&mut person).unwrap();
+    assert_eq!(err["reply"], "error");
+    assert_eq!(err["code"], "unsupported", "{err}");
+
+    // 5. Create a thread on alpha, then switch alpha off -> refused with instance-off,
+    //    while thread stays in list and remains readable.
+    let (tid, _) = send_on(&mut person, "alpha", "hello alpha");
+    let evs = turn_events(&mut person, &tid, 1);
+    assert_eq!(text_of(&evs), "ok");
+
+    let mut alpha_off = find_instance(&probed, "alpha").clone();
+    alpha_off["enabled"] = json!(false);
+    write_frame(&mut person, &json!({ "op": "update-instance", "instance": alpha_off })).unwrap();
+    assert_eq!(read_frame(&mut person).unwrap()["reply"], "instance");
+
+    write_frame(&mut person, &json!({ "op": "send", "thread": tid, "text": "more" })).unwrap();
+    let err = read_frame(&mut person).unwrap();
+    assert_eq!(err["reply"], "error");
+    assert_eq!(err["code"], "instance-off", "{err}");
+    let rec = resume(&mut person, &tid);
+    assert_eq!(rec["turns"][0]["answer"], "ok");
+
+    // 6. Remove alpha -> refused with instance-removed, while thread STILL stays readable.
+    write_frame(&mut person, &json!({ "op": "remove-instance", "id": "alpha" })).unwrap();
+    assert_eq!(read_frame(&mut person).unwrap()["reply"], "ok");
+
+    write_frame(&mut person, &json!({ "op": "send", "thread": tid, "text": "more" })).unwrap();
+    let err = read_frame(&mut person).unwrap();
+    assert_eq!(err["reply"], "error");
+    assert_eq!(err["code"], "instance-removed", "{err}");
+    let rec2 = resume(&mut person, &tid);
+    assert_eq!(rec2["turns"][0]["answer"], "ok");
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn new_thread_uses_configured_start_or_persisted_last_pick_across_restart() {
+    let dir = TempDir::new();
+    let s1 = dir.0.join("s1.json");
+    let s2 = dir.0.join("s2.json");
+    std::fs::write(
+        &s1,
+        serde_json::to_vec(&json!({
+            "models": [{ "id": "one/m1", "name": "One" }],
+            "default_model": "one/m1",
+            "modes": true,
+            "turns": [{ "steps": [{ "kind": "text", "text": "from-one" }] }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        &s2,
+        serde_json::to_vec(&json!({
+            "models": [{ "id": "two/m2", "name": "Two", "efforts": ["high"] }],
+            "default_model": "two/m2",
+            "turns": [{ "steps": [{ "kind": "text", "text": "from-two" }] }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let settings_path = dir.0.join("lever.json");
+    let cfg = json!({
+        "version": 1,
+        "instances": [
+            {
+                "id": "one",
+                "kind": "opencode",
+                "name": "One",
+                "accent": "#8a7a6a",
+                "enabled": true,
+                "program": STUB_BIN,
+                "config_dir": dir.0.join("one-cfg").to_str().unwrap(),
+                "args": ["--script", s1.to_str().unwrap()],
+            },
+            {
+                "id": "two",
+                "kind": "acp",
+                "name": "Two",
+                "accent": "#5d87a8",
+                "enabled": true,
+                "program": STUB_BIN,
+                "args": ["--script", s2.to_str().unwrap()],
+            }
+        ]
+    });
+    write_atomic(&settings_path, &serde_json::to_vec_pretty(&cfg).unwrap());
+    let extra = vec!["--settings".into(), settings_path.to_str().unwrap().into()];
+
+    // Run 1: record last_pick = two / two/m2 / high, then restart.
+    {
+        let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
+        let mut person = handshake(&lever.person);
+        write_frame(
+            &mut person,
+            &json!({
+                "op": "set-last-pick",
+                "last_pick": { "instance": "two", "model": "two/m2", "effort": "high" }
+            }),
+        )
+        .unwrap();
+        let reply = read_frame(&mut person).unwrap();
+        assert_eq!(reply["reply"], "last-pick", "{reply}");
+        lever.signal(libc::SIGTERM);
+        assert_eq!(lever.wait().code(), Some(0));
+    }
+
+    // Run 2: new thread with no explicit instance uses persisted last_pick ("two").
+    {
+        let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
+        let mut person = handshake(&lever.person);
+        write_frame(&mut person, &json!({ "op": "status" })).unwrap();
+        let st = read_frame(&mut person).unwrap();
+        assert_eq!(st["last_pick"]["instance"], "two");
+        assert_eq!(st["last_pick"]["model"], "two/m2");
+        assert_eq!(st["last_pick"]["effort"], "high");
+
+        let (tid, _) = send(&mut person, None, "use last pick");
+        let evs = turn_events(&mut person, &tid, 1);
+        assert_eq!(text_of(&evs), "from-two");
+        let rec = resume(&mut person, &tid);
+        assert_eq!(rec["instance"], "two");
+
+        // Now configure explicit new_thread start = "one" / "one/m1" / "full-access".
+        write_frame(
+            &mut person,
+            &json!({
+                "op": "set-new-thread",
+                "new_thread": { "instance": "one", "model": "one/m1", "mode": "full-access" }
+            }),
+        )
+        .unwrap();
+        assert_eq!(read_frame(&mut person).unwrap()["reply"], "new-thread");
+        lever.signal(libc::SIGTERM);
+        assert_eq!(lever.wait().code(), Some(0));
+    }
+
+    // Run 3: configured new_thread overrides last_pick across restart.
+    {
+        let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
+        let mut person = handshake(&lever.person);
+        let (tid, _) = send(&mut person, None, "use configured start");
+        let evs = turn_events(&mut person, &tid, 1);
+        assert_eq!(text_of(&evs), "from-one");
+        let rec = resume(&mut person, &tid);
+        assert_eq!(rec["instance"], "one");
+        assert_eq!(rec["mode"], "full-access");
+        lever.signal(libc::SIGTERM);
+        assert_eq!(lever.wait().code(), Some(0));
+    }
+}
+
+#[test]
+fn second_opencode_instance_isolates_config_and_xdg_directories() {
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({ "turns": [{ "steps": [{ "kind": "text", "text": "isolated" }] }] }),
+    );
+    let dump_a = dir.0.join("env-a.txt");
+    let dump_b = dir.0.join("env-b.txt");
+    let wrapper = dir.0.join("oc-wrapper.sh");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'opencode v2.4.1'; exit 0; fi\nprintf 'CFG=%s\\nDATA=%s\\nSTATE=%s\\nCACHE=%s\\n' \"$OPENCODE_CONFIG_DIR\" \"$XDG_DATA_HOME\" \"$XDG_STATE_HOME\" \"$XDG_CACHE_HOME\" > \"$ENV_DUMP_FILE\"\nexec \"{STUB_BIN}\" \"$@\"\n"
+        ),
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&wrapper).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&wrapper, perms).unwrap();
+
+    let cfg_a = dir.0.join("oc-personal");
+    let cfg_b = dir.0.join("oc-work");
+    let settings_path = dir.0.join("lever.json");
+    let cfg = json!({
+        "version": 1,
+        "instances": [
+            {
+                "id": "oc-personal",
+                "kind": "opencode",
+                "name": "Personal OpenCode",
+                "accent": "#8a7a6a",
+                "enabled": true,
+                "program": wrapper.to_str().unwrap(),
+                "config_dir": cfg_a.to_str().unwrap(),
+                "args": ["--script", script.to_str().unwrap()],
+                "env": { "ENV_DUMP_FILE": dump_a.to_str().unwrap() },
+            },
+            {
+                "id": "oc-work",
+                "kind": "opencode",
+                "name": "Work OpenCode",
+                "accent": "#5d87a8",
+                "enabled": true,
+                "program": wrapper.to_str().unwrap(),
+                "config_dir": cfg_b.to_str().unwrap(),
+                "args": ["--script", script.to_str().unwrap()],
+                "env": { "ENV_DUMP_FILE": dump_b.to_str().unwrap() },
+            }
+        ]
+    });
+    write_atomic(&settings_path, &serde_json::to_vec_pretty(&cfg).unwrap());
+    let extra = vec!["--settings".into(), settings_path.to_str().unwrap().into()];
+
+    let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
+    let mut person = handshake(&lever.person);
+
+    let (t_a, _) = send_on(&mut person, "oc-personal", "hello personal");
+    assert_eq!(text_of(&turn_events(&mut person, &t_a, 1)), "isolated");
+    let (t_b, _) = send_on(&mut person, "oc-work", "hello work");
+    assert_eq!(text_of(&turn_events(&mut person, &t_b, 1)), "isolated");
+
+    let env_a = std::fs::read_to_string(&dump_a).unwrap();
+    let env_b = std::fs::read_to_string(&dump_b).unwrap();
+    assert!(env_a.contains(&format!("CFG={}", cfg_a.display())), "{env_a}");
+    assert!(env_a.contains(&format!("DATA={}/data", cfg_a.display())), "{env_a}");
+    assert!(env_a.contains(&format!("STATE={}/state", cfg_a.display())), "{env_a}");
+    assert!(env_a.contains(&format!("CACHE={}/cache", cfg_a.display())), "{env_a}");
+    assert!(env_b.contains(&format!("CFG={}", cfg_b.display())), "{env_b}");
+    assert!(env_b.contains(&format!("DATA={}/data", cfg_b.display())), "{env_b}");
+    assert!(env_b.contains(&format!("STATE={}/state", cfg_b.display())), "{env_b}");
+    assert!(env_b.contains(&format!("CACHE={}/cache", cfg_b.display())), "{env_b}");
+    assert_ne!(env_a, env_b);
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}

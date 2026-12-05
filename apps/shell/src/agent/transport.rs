@@ -15,7 +15,7 @@ use std::{
 
 use super::types::{AgentCommand, AgentEvent, LeverMessage, ResumedThread, StatusInfo, calm_turn_error};
 use super::wire::{
-    MAX_FRAME, SURFACE_VERSION, decode_lever_message, encode_frame, frame_error_to_anyhow, opt_str, read_lever_message,
+    MAX_FRAME, SURFACE_VERSION, decode_lever_message, encode_frame, frame_error_to_anyhow, read_lever_message,
 };
 use crate::events::{Event, Sender};
 
@@ -56,43 +56,6 @@ impl CommandSender {
     pub fn stop_turn(&self, thread: String, turn: Option<u64>) {
         self.dispatch(AgentCommand::Stop { thread, turn });
     }
-}
-
-/// Where the Model and effort the person last picked are kept: beside the
-/// active thread, in the shell's runtime directory.
-fn picks_path() -> Option<PathBuf> {
-    default_thread_state_path().map(|path| path.with_file_name("last-picks"))
-}
-
-/// The Model and effort the person last picked, as the shell last saved them.
-pub fn load_picks() -> (Option<String>, Option<String>) {
-    read_picks(picks_path().as_deref())
-}
-
-pub(super) fn read_picks(path: Option<&Path>) -> (Option<String>, Option<String>) {
-    let Some(value) = path
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-    else {
-        return (None, None);
-    };
-    let model = opt_str(&value, "model").filter(|m| !m.trim().is_empty());
-    let effort = model.as_ref().and_then(|_| opt_str(&value, "effort"));
-    (model, effort)
-}
-
-/// Keeps the Model and effort the person last picked, so a new thread starts
-/// with them after the shell restarts.
-pub fn save_picks(model: Option<&str>, effort: Option<&str>) {
-    write_picks(picks_path().as_deref(), model, effort);
-}
-
-pub(super) fn write_picks(path: Option<&Path>, model: Option<&str>, effort: Option<&str>) {
-    let Some(path) = path else {
-        return;
-    };
-    let body = serde_json::json!({ "model": model, "effort": effort }).to_string();
-    let _ = crowbar_fs::write_private_atomic(path, body.as_bytes());
 }
 
 fn default_thread_state_path() -> Option<PathBuf> {
@@ -203,6 +166,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::Unqueue { .. } => "unqueue",
                 AgentCommand::SetMode { .. } => "set-mode",
                 AgentCommand::SetDefaultMode { .. } => "set-default-mode",
+                AgentCommand::SetLastPick { .. } => "set-last-pick",
                 AgentCommand::SetFreeModels { .. } => "set-free-models",
                 AgentCommand::FetchModes { .. } => "models",
                 AgentCommand::RefreshStatus => "status",
@@ -242,6 +206,7 @@ pub(super) fn start_with_stream_clone(
                     thread,
                     text,
                     cwd: None,
+                    instance: None,
                     mode,
                     model,
                     effort,
@@ -249,8 +214,8 @@ pub(super) fn start_with_stream_clone(
                 },
                 AgentCommand::SetModel { thread, model } => ClientRequest::SetModel { thread, model },
                 AgentCommand::SetEffort { thread, effort } => ClientRequest::SetEffort { thread, effort },
-                AgentCommand::FetchEfforts { model } => ClientRequest::Efforts { model },
-                AgentCommand::FetchCommands { thread } => ClientRequest::Commands { thread },
+                AgentCommand::FetchEfforts { model } => ClientRequest::Efforts { instance: None, model },
+                AgentCommand::FetchCommands { thread } => ClientRequest::Commands { thread, instance: None },
                 AgentCommand::Answer {
                     thread,
                     request,
@@ -272,8 +237,26 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::Unqueue { thread, queued } => ClientRequest::Unqueue { thread, queued },
                 AgentCommand::SetMode { thread, mode } => ClientRequest::SetMode { thread, mode },
                 AgentCommand::SetDefaultMode { mode } => ClientRequest::SetDefaultMode { mode },
-                AgentCommand::SetFreeModels { enabled } => ClientRequest::SetFreeModels { enabled },
-                AgentCommand::FetchModes { refresh } => ClientRequest::Models { refresh },
+                AgentCommand::SetLastPick {
+                    instance,
+                    model,
+                    effort,
+                } => ClientRequest::SetLastPick {
+                    last_pick: crowbar_ipc::protocol::LastPick {
+                        instance,
+                        model,
+                        effort,
+                    },
+                },
+                AgentCommand::SetFreeModels { enabled } => ClientRequest::SetFreeModels {
+                    instance: None,
+                    enabled,
+                },
+                AgentCommand::FetchModes { refresh } => ClientRequest::Models {
+                    instance: None,
+                    refresh,
+                    include_hidden: false,
+                },
                 AgentCommand::Stop { thread, turn } => ClientRequest::Stop { thread, turn },
                 AgentCommand::StopAll => ClientRequest::StopAll,
                 AgentCommand::RefreshStatus => ClientRequest::Status,
@@ -307,26 +290,26 @@ pub(super) fn start_with_stream_clone(
                 };
                 match op {
                     "send" | "resume" | "lifecycle" | "make-project" | "list-dirs" => {
-                        let _ = events_for_cmds.send(Event::Agent(AgentEvent::Error {
+                        let _ = events_for_cmds.send(Event::Agent(Box::new(AgentEvent::Error {
                             code: "disconnected".into(),
                             message: "The Agent is not reachable right now.".into(),
                             request: None,
-                        }));
+                        })));
                     }
                     "stop" => {
-                        let _ = events_for_cmds.send(Event::Agent(AgentEvent::Error {
+                        let _ = events_for_cmds.send(Event::Agent(Box::new(AgentEvent::Error {
                             code: "disconnected".into(),
                             message: "Could not send Stop — the Agent is not reachable right now.".into(),
                             request: None,
-                        }));
+                        })));
                     }
                     "answer" | "answer-share" | "set-mode" | "set-default-mode" | "set-free-models" | "models"
                     | "set-model" | "set-effort" | "efforts" | "end-wait" => {
-                        let _ = events_for_cmds.send(Event::Agent(AgentEvent::Error {
+                        let _ = events_for_cmds.send(Event::Agent(Box::new(AgentEvent::Error {
                             code: "disconnected".into(),
                             message: "The Agent is not reachable right now.".into(),
                             request: share_request,
-                        }));
+                        })));
                     }
                     _ => {}
                 }
@@ -391,12 +374,12 @@ pub(super) fn start_with_stream_clone(
                     }
                     log::info!("SHELL agent-socket connected=true");
                     if events
-                        .send(Event::Agent(AgentEvent::Connected {
+                        .send(Event::Agent(Box::new(AgentEvent::Connected {
                             status,
                             resumed,
                             preserved_thread,
                             resume_error,
-                        }))
+                        })))
                         .is_err()
                     {
                         break;
@@ -470,7 +453,7 @@ pub(super) fn start_with_stream_clone(
                                         }
                                         _ => {}
                                     }
-                                    if events.send(Event::Agent(event)).is_err() {
+                                    if events.send(Event::Agent(Box::new(event))).is_err() {
                                         return;
                                     }
                                 }
@@ -485,7 +468,7 @@ pub(super) fn start_with_stream_clone(
                     if let Ok(mut guard) = writer.lock() {
                         *guard = None;
                     }
-                    if events.send(Event::Agent(AgentEvent::Disconnected)).is_err() {
+                    if events.send(Event::Agent(Box::new(AgentEvent::Disconnected))).is_err() {
                         break;
                     }
                 }
