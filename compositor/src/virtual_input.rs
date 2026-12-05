@@ -151,6 +151,9 @@ struct Queue {
     waiting: bool,
     /// The op in flight is a motion's glide.
     gliding: bool,
+    /// A motion was dropped at the bound: where the pointer is is unknown
+    /// until the next motion is queued, so presses are dropped till then.
+    pointer_lost: bool,
     timer: Option<TimerId>,
 }
 
@@ -691,6 +694,7 @@ impl State {
                         events: VecDeque::new(),
                         waiting: false,
                         gliding: false,
+                        pointer_lost: false,
                         timer: None,
                     },
                 );
@@ -709,10 +713,20 @@ impl State {
             },
             (_, event) => event,
         };
+        if queue.pointer_lost && matches!(event, VirtualEvent::Button { pressed: true, .. }) {
+            self.virtual_input.dropped += 1;
+            return false;
+        }
         if queue.events.len() >= MAX_QUEUED_VIRTUAL_EVENTS && !event.is_release() {
+            if matches!(event, VirtualEvent::Motion(_)) {
+                queue.pointer_lost = true;
+            }
             self.virtual_input.dropped += 1;
             self.refuse_give_keyboard(&event, "busy", "too many virtual events are waiting");
             return false;
+        }
+        if matches!(event, VirtualEvent::Motion(_)) {
+            queue.pointer_lost = false;
         }
         queue.events.push_back(event);
         self.run_virtual_queue(id);
@@ -730,7 +744,9 @@ impl State {
                 return;
             }
             let Some(event) = queue.events.pop_front() else {
-                self.virtual_input.queues.remove(&id);
+                if !queue.pointer_lost {
+                    self.virtual_input.queues.remove(&id);
+                }
                 return;
             };
             let thread = queue.thread.clone();

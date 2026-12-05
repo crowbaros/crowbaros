@@ -3642,7 +3642,24 @@ impl State {
             // The app made a drag-and-drop of the press: the refused
             // release ends it, as the stop and the lock do.
             self.cancel_agent_drag(thread);
-        } else if let Some(client_id) = self.surfaces.get(&window).map(|s| s.client) {
+            return;
+        }
+        let Some(client_id) = self.surfaces.get(&window).map(|s| s.client) else {
+            return;
+        };
+        // Only while the thread's pointer is still in that window: once the
+        // app's pointer has left it, the leave let go of the button, and a
+        // release now would reach whatever window has the pointer.
+        let still_in = self
+            .agent_input
+            .client_pointer_focus
+            .get(&client_id)
+            .is_some_and(|(surface, holder)| {
+                let root = self.root_of(*surface);
+                self.toplevel_of(root).unwrap_or(root) == window
+                    && matches!(holder, FocusHolder::Agent(t) if t == thread)
+            });
+        if still_in {
             self.send_agent_pointer_button(thread, client_id, button, false);
         }
     }
@@ -3701,6 +3718,11 @@ impl State {
         );
         match key.key {
             Some((evdev, pressed)) => {
+                // The device's modifiers go with each key, so one change of
+                // them that was dropped is put right by the next key.
+                let serial = self.next_serial();
+                self.agent_input.record_serial(serial, thread);
+                self.send_keyboard_modifiers(target.client_id, serial, key.modifiers);
                 self.send_raw_agent_key(thread, target.client_id, evdev, pressed);
                 if let Some(st) = self.agent_input.threads.get_mut(thread) {
                     if pressed {

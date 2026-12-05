@@ -807,7 +807,10 @@ on the shell's or the person's apps' socket), Fulcrum offers:
   refused for any other reason is let go all the same. A press is held only
   once it is queued, so a release of a press that was dropped is dropped too.
   A key past `KEY_MAX`, or a button other than `BTN_LEFT` to `BTN_TASK`, is
-  dropped as it comes. Closing a thread's socket drops what waits in its
+  dropped as it comes. A motion dropped at the bound leaves the pointer's
+  place unknown, so presses are dropped until the next motion is queued, and
+  each key carries its device's modifiers, so a change of them that was
+  dropped is put right by the next key. Closing a thread's socket drops what waits in its
   queue and lets go of every key and button the thread holds down.
   - **Keys** go to the window with the thread's Agent's keyboard: the one
     `give_keyboard`, a wlr handle's `activate`, or a virtual pointer's press

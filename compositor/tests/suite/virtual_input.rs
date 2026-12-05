@@ -1692,6 +1692,7 @@ fn a_press_dropped_at_the_queues_bound_brings_no_release_past_it() {
     let mut hands = Hands::connect(&socket.path);
     assert_eq!(hands.give_keyboard(&desk.work_id), None);
     let keyboard = hands.keyboard();
+    let dropped = desk.compositor.with(|state| state.virtual_events_dropped());
     // Paced in a window on screen, taps fill the queue and then pass it.
     for _ in 0..12 {
         for _ in 0..50 {
@@ -1701,6 +1702,10 @@ fn a_press_dropped_at_the_queues_bound_brings_no_release_past_it() {
         hands.client.roundtrip().unwrap();
     }
     let waiting = desk.compositor.with(|state| state.virtual_events_waiting());
+    assert!(
+        desk.compositor.with(|state| state.virtual_events_dropped()) > dropped,
+        "the queue never reached its bound"
+    );
     // The release of the one key a queued press holds may pass the bound;
     // nothing else does.
     assert!(
@@ -1818,6 +1823,7 @@ fn a_windowless_pointers_drag_stays_in_the_window_it_was_pressed_in() {
     let events = pointer_until(&mut desk.work, "button");
     let names: Vec<&str> = events.iter().map(|e| e.name).collect();
     assert!(!names.contains(&"leave"), "the drag left Work: {names:?}");
+    assert!(names.contains(&"motion"), "the drag did not move in Work: {names:?}");
     assert!(names.contains(&"button"), "{names:?}");
     let theirs: Vec<&str> = other.take_pointer_events().unwrap().iter().map(|e| e.name).collect();
     assert!(theirs.is_empty(), "the drag went to Other: {theirs:?}");
@@ -1934,4 +1940,162 @@ fn a_refused_release_ends_the_drag_and_drop_the_app_made_of_the_press() {
             .any(|e| e.object == source.0 && e.name == "cancelled"),
         "the drag-and-drop was left going"
     );
+}
+
+/// Waits until no virtual event waits in any queue, for up to fifteen
+/// seconds.
+fn drained(compositor: &Compositor) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while compositor.with(|state| state.virtual_events_waiting()) > 0 {
+        assert!(Instant::now() < deadline, "the queue did not drain");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Fills the thread's queue with taps paced in a window on screen.
+fn fill_queue(hands: &mut Hands, keyboard: u32) {
+    for _ in 0..6 {
+        for _ in 0..50 {
+            hands.key(keyboard, KEY_ALPHA, true);
+            hands.key(keyboard, KEY_ALPHA, false);
+        }
+        hands.client.roundtrip().unwrap();
+    }
+}
+
+#[test]
+fn a_move_dropped_at_the_queues_bound_leaves_no_click_for_the_window_before() {
+    let mut desk = desk();
+    let (_, other_id) = two_shared(&mut desk);
+    let _ = other_id;
+    let ctx = context(&mut desk.lever);
+    let work = ctx.window_by_title("Work").unwrap().clone();
+    let other = ctx.window_by_title("Other").unwrap().clone();
+    let display = ctx.displays.values().next().unwrap().clone();
+    let socket = desk.lever.create_thread_socket("t-v").unwrap();
+    let mut hands = Hands::connect(&socket.path);
+    let output = hands.client.bind("wl_output", 4).unwrap();
+    hands.client.roundtrip().unwrap();
+    let pointer = hands.pointer(Some(output));
+    let extent = (display.width as u32, display.height as u32);
+    let at = |x: i32, y: i32| ((x - display.x) as u32, (y - display.y) as u32);
+    hands.move_to(pointer, at(work.x + 15, work.y + 15), extent);
+    pointer_until(&mut desk.work, "enter");
+    assert_eq!(hands.give_keyboard(&desk.work_id), None);
+    let keyboard = hands.keyboard();
+    fill_queue(&mut hands, keyboard);
+    // The move is dropped at the bound; the click comes once there is room.
+    hands.move_to(
+        pointer,
+        at(other.x + other.width - 15, other.y + other.height - 15),
+        extent,
+    );
+    std::thread::sleep(Duration::from_millis(150));
+    desk.work.take_pointer_events().unwrap();
+    hands.click(pointer);
+    drained(&desk.compositor);
+    assert_eq!(
+        buttons(&mut desk.work),
+        0,
+        "the click went to the window the pointer had left"
+    );
+}
+
+#[test]
+fn a_change_of_modifiers_dropped_at_the_bound_is_put_right_by_the_next_key() {
+    let mut desk = desk();
+    grant_use(&desk.compositor, &mut desk.control, "t-v", &desk.work_id);
+    let socket = desk.lever.create_thread_socket("t-v").unwrap();
+    let mut hands = Hands::connect(&socket.path);
+    assert_eq!(hands.give_keyboard(&desk.work_id), None);
+    let keyboard = hands.keyboard();
+    let modifiers = |hands: &mut Hands, depressed: u32| {
+        hands
+            .client
+            .request(
+                keyboard,
+                zwp_virtual_keyboard_v1::Request::Modifiers {
+                    mods_depressed: depressed,
+                    mods_latched: 0,
+                    mods_locked: 0,
+                    group: 0,
+                },
+            )
+            .unwrap();
+        hands.client.roundtrip().unwrap();
+    };
+    // Shift, then taps that fill the queue, then Shift let go: dropped.
+    modifiers(&mut hands, 1);
+    fill_queue(&mut hands, keyboard);
+    modifiers(&mut hands, 0);
+    drained(&desk.compositor);
+    desk.work.take_keys().unwrap();
+    hands.tap(keyboard, KEY_ESC);
+    keys_until(&mut desk.work, |_| true);
+    std::thread::sleep(Duration::from_millis(100));
+    desk.work.roundtrip().unwrap();
+    let last = desk
+        .work
+        .events
+        .iter()
+        .rev()
+        .find(|e| e.interface == "wl_keyboard" && e.name == "modifiers")
+        .and_then(|e| match e.args.get(1) {
+            Some(Arg::Uint(depressed)) => Some(*depressed),
+            _ => None,
+        });
+    assert_eq!(last, Some(0), "the window still reads keys with Shift held");
+}
+
+#[test]
+fn a_refused_release_never_reaches_another_threads_window_of_the_same_app() {
+    let mut desk = desk();
+    let mut app = desk.compositor.app();
+    app.listen_to_pointer().unwrap();
+    let first = app.open_toplevel("First", "tool", (300, 200), 0xff30_5050).unwrap();
+    app.open_toplevel("Second", "tool", (300, 200), 0xff50_3050).unwrap();
+    let ctx = context(&mut desk.lever);
+    let a = ctx.window_by_title("First").unwrap().clone();
+    let b = ctx.window_by_title("Second").unwrap().clone();
+    let display = ctx.displays.values().next().unwrap().clone();
+    grant_use(&desk.compositor, &mut desk.control, "t-a", &a.id);
+    grant_use(&desk.compositor, &mut desk.control, "t-b", &b.id);
+    let inside =
+        |w: &ContextWindow, (x, y): (i32, i32)| x >= w.x && y >= w.y && x < w.x + w.width && y < w.y + w.height;
+    // Right in First, above where Second covers it, and outside First once
+    // it shrinks.
+    let on_a = (a.x + a.width - 10, a.y + 10);
+    let on_b = (b.x + b.width - 10, b.y + b.height - 10);
+    assert!(
+        !inside(&b, on_a) && !inside(&a, on_b),
+        "the windows overlap: {a:?} {b:?}"
+    );
+    let extent = (display.width as u32, display.height as u32);
+    let at = |(x, y): (i32, i32)| ((x - display.x) as u32, (y - display.y) as u32);
+    let socket_a = desk.lever.create_thread_socket("t-a").unwrap();
+    let socket_b = desk.lever.create_thread_socket("t-b").unwrap();
+    let mut hands_a = Hands::connect(&socket_a.path);
+    let mut hands_b = Hands::connect(&socket_b.path);
+    let output_a = hands_a.client.bind("wl_output", 4).unwrap();
+    let output_b = hands_b.client.bind("wl_output", 4).unwrap();
+    hands_a.client.roundtrip().unwrap();
+    hands_b.client.roundtrip().unwrap();
+    let pointer_a = hands_a.pointer(Some(output_a));
+    let pointer_b = hands_b.pointer(Some(output_b));
+
+    hands_a.move_to(pointer_a, at(on_a), extent);
+    hands_a.button(pointer_a, true);
+    pointer_until(&mut app, "button");
+    // The other thread's pointer comes into Second, of the same app.
+    hands_b.move_to(pointer_b, at(on_b), extent);
+    pointer_until(&mut app, "enter");
+    settle();
+    app.take_pointer_events().unwrap();
+    // First shrinks, so the release is refused.
+    let small = app.shm_buffer((100, 80), 0xff30_5050).unwrap();
+    app.show(first.surface, Some(&small)).unwrap();
+    settle();
+    hands_a.button(pointer_a, false);
+    settle();
+    assert_eq!(buttons(&mut app), 0, "the release reached the other thread's window");
 }
