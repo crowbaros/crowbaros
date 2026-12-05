@@ -58,6 +58,9 @@ struct Monitor {
     busy: bool,
     /// A service act waits for the person's yes or runs: one at a time.
     service_busy: bool,
+    /// Each row's service, as last drawn: a click acts on the one the person
+    /// saw there, even if the list changed since.
+    service_rows: Vec<String>,
     focus: FocusHandle,
     controls: FocusPool<Control>,
     _search: Subscription,
@@ -126,6 +129,7 @@ impl Monitor {
             confirmation: None,
             busy: false,
             service_busy: false,
+            service_rows: Vec::new(),
             focus,
             controls: FocusPool::new(),
             _search: search,
@@ -304,13 +308,6 @@ impl Monitor {
         })
         .detach();
     }
-    fn listed_services(&self) -> Vec<service_actions::Service> {
-        self.snapshot
-            .as_ref()
-            .and_then(|s| s.details.services.as_ref().ok())
-            .cloned()
-            .unwrap_or_default()
-    }
     /// Starts, stops, or restarts one service through its action. The root
     /// helper raises Fulcrum's ask; Monitor waits off the UI thread and says
     /// how it went.
@@ -318,13 +315,17 @@ impl Monitor {
         if self.service_busy {
             return;
         }
-        let Some(service) = self.listed_services().into_iter().nth(row) else {
+        let Some(name) = self.service_rows.get(row).cloned() else {
             return;
         };
-        if !service_actions::offered(&service, act) {
+        let service = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.details.services.as_ref().ok())
+            .and_then(|list| list.iter().find(|s| s.name == name));
+        if !service.is_some_and(|s| service_actions::offered(s, act)) {
             return;
         }
-        let name = service.name;
         self.service_busy = true;
         self.message = service_actions::waiting(act, &name);
         cx.spawn(async move |this, cx| {
@@ -689,6 +690,7 @@ impl Monitor {
                 )
             }
             Some(Ok(services)) => {
+                self.service_rows = services.iter().map(|s| s.name.clone()).collect();
                 for (row, service) in services.iter().enumerate() {
                     list = list.child(self.service_row(row, service, w, cx));
                 }
