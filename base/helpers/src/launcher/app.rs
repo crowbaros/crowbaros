@@ -1,7 +1,7 @@
 //! App launch helpers: desktop entry validation, app environment, `as-app`,
 //! and process launching in a new session.
 
-use super::session_bus;
+use super::{accessibility_bus, session_bus};
 use crate::sys::{self, Account};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -77,7 +77,8 @@ pub fn app_path(person: &Account) -> String {
 }
 
 /// What a login gives the person, and what the desktop adds, with the
-/// session bus the launcher keeps for them.
+/// session bus the launcher keeps for them, and what tells an app to offer
+/// the tree of its controls on the accessibility bus.
 pub fn app_environment(person: &Account, locale: &str) -> Vec<(String, String)> {
     let home = person.dir.display();
     let shell = if person.shell.is_empty() {
@@ -105,6 +106,11 @@ pub fn app_environment(person: &Account, locale: &str) -> Vec<(String, String)> 
         ("RUST_LOG", "info".into()),
     ]
     .into_iter()
+    .chain(
+        accessibility_bus::ENVIRONMENT
+            .into_iter()
+            .map(|(name, value)| (name, value.to_string())),
+    )
     .map(|(name, value)| (name.to_string(), value))
     .collect()
 }

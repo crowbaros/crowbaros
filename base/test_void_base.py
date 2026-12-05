@@ -527,7 +527,8 @@ class Desktop(BuildFixture):
         image.build(lab_account=True)
         _, lab = self.image_step()
         self.assertEqual(lab['LAB_PACKAGES'].split(),
-                         ['python3', 'wl-clipboard', 'libadwaita-demo', 'squashfs-tools'])
+                         ['python3', 'wl-clipboard', 'libadwaita-demo', 'squashfs-tools',
+                      'python3-gobject', 'gtk4', 'python3-pyqt6-gui', 'python3-pyqt6-widgets', 'qt6-wayland-client'])
         self.assertEqual(lab['APPIMAGE_RUNTIME'], '/appimage-runtime')
         self.assertEqual(lab['XBPS'], '/xbps-static/usr/bin')
         self.assertTrue(lab['STUB_MODEL'].endswith('lab/void/stub_model.py'))
@@ -1374,6 +1375,47 @@ class SessionBusChecks(unittest.TestCase):
         for label in ('root', 'shell', 'compositor'):
             self.assertFalse(ok(good.replace(f'{label} 0', f'{label} 1')), label)
         self.assertFalse(ok(good.replace('person 1', 'person 0')))
+
+    def test_the_accessibility_bus_answers_the_person_from_the_launcher_and_apps_are_told_to_offer_trees(self):
+        command, ok, as_person = self.check(
+            "the launcher's accessibility bus answers the person, and apps are told to offer their trees")
+        self.assertFalse(as_person)
+        self.assertIn('org.a11y.Bus.GetAddress', command)
+        self.assertIn(boot_checks.A11Y_LAUNCHER, command)
+        uid = self.UID
+        good = '\n'.join([
+            f"address ('unix:path=/run/user/{uid}/at-spi/bus,guid=2754527bdda913bf',)",
+            'person 1', 'root 1', 'shell 0', 'compositor 0',
+            f'process {uid} {uid} {uid} {uid}',
+            f'parent {boot_checks.LAUNCHER_PROGRAM}',
+            'ready 1',
+            f'env DBUS_SESSION_BUS_ADDRESS={self.ADDRESS}',
+            'env QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1',
+            'env ACCESSIBILITY_ENABLED=1',
+        ]) + '\n'
+        self.assertTrue(ok(good))
+        for before, after in (('person 1', 'person 0'), ('shell 0', 'shell 1'), ('compositor 0', 'compositor 1'),
+                              (f'address (\'unix:path=/run/user/{uid}/at-spi/bus', "address ('unix:path=/tmp/x"),
+                              (f'process {uid} {uid} {uid} {uid}', 'process 0 0 0 0'),
+                              (f'parent {boot_checks.LAUNCHER_PROGRAM}', 'parent /usr/bin/dbus-daemon'),
+                              ('ready 1', 'ready 0'),
+                              ('env QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1\n', ''),
+                              ('env ACCESSIBILITY_ENABLED=1\n', ''),
+                              (f'env DBUS_SESSION_BUS_ADDRESS={self.ADDRESS}\n', '')):
+            self.assertFalse(ok(good.replace(before, after)), before)
+        self.assertFalse(ok(''))
+
+    def test_the_accessibility_bus_answers_again_after_the_session_bus_is_killed(self):
+        names = [name for name, *_ in boot_checks.CHECKS]
+        again = 'the accessibility bus answers again once the bus under it is started again'
+        self.assertEqual(names.index(again),
+                         names.index('the launcher starts the session bus again after a kill, and logs it') + 2)
+        _, ok, _ = self.check(again)
+        good = f"address ('unix:path=/run/user/{self.UID}/at-spi/bus,guid=ab',)\nperson 1\nlauncher 900\n"
+        self.assertTrue(ok(good))
+        for before, after in (('person 1', 'person 0'), ('launcher 900', 'launcher '),
+                              (f'/run/user/{self.UID}/at-spi/bus', '/tmp/other')):
+            self.assertFalse(ok(good.replace(before, after)), before)
 
     def test_the_bus_checks_come_after_what_may_use_it_and_the_kill_comes_last(self):
         names = [name for name, *_ in boot_checks.CHECKS]
