@@ -901,8 +901,8 @@ def run_tree_checks(ev, qmp):
         ev.check("with no share, a read is refused as not shared",
                  unshared.get("reason") == "not_shared", json.dumps(unshared))
 
-        ev.run(f"pkill -f '[c]rowbar-probe agent-surface' || true; "
-               f"({AS_SHELL} crowbar-probe agent-surface >/tmp/tree-surface.out 2>&1 &); true")
+        ev.run("pkill -f '[c]rowbar-probe agent-surface' || true")
+        ev.run(f"rm -f /tmp/tree-surface.out; ({AS_SHELL} crowbar-probe agent-surface >/tmp/tree-surface.out 2>&1 &); true")
         wait_for(ev, "shell agent surface",
                  lambda: "agent surface mapped" in vm.ssh("cat /tmp/tree-surface.out 2>/dev/null", check=False).stdout)
         granted = []

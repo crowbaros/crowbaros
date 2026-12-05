@@ -207,16 +207,28 @@ pub fn match_frame<B: Bus>(bus: &mut B, watch: &Watch) -> Result<(NodeKey, RawNo
     ))
 }
 
+/// The most a toolkit's own decoration adds to a window: a title bar and a
+/// border.
+const DECORATION_SLACK: i32 = 64;
+
 /// How to move a place in the toolkit's window coordinates into the
-/// window's own: GTK 4 and Qt 6 place controls from the window's corner,
-/// and a toolkit that draws a shadow, as Chromium does, from its surface's.
+/// window's own. GTK 4 places controls from the window's corner. A toolkit
+/// that draws a shadow, as Chromium does, places them from its surface's. A
+/// toolkit that draws its own title bar and border round its content, as Qt 6
+/// does with no decoration from the compositor, places them from the
+/// content's corner, which sits inside an even border, under the title bar:
+/// on Base, Qt's 400 by 300 content sat in a 406 by 333 window.
 pub fn frame_offset(frame: (i32, i32, i32, i32), watch: &Watch) -> (i32, i32) {
     let (fx, fy, fw, fh) = frame;
     let window = (watch.geometry.2, watch.geometry.3);
+    let (dw, dh) = (window.0 - fw, window.1 - fh);
     if near((fw, fh), window) {
         (-fx, -fy)
     } else if near((fw, fh), watch.surface) && watch.surface != window {
         (-fx - watch.geometry.0, -fy - watch.geometry.1)
+    } else if (0..=DECORATION_SLACK).contains(&dw) && (dw / 2..=DECORATION_SLACK).contains(&dh) {
+        let border = dw / 2;
+        (-fx + border, -fy + dh - border)
     } else {
         (-fx, -fy)
     }
@@ -618,6 +630,14 @@ pub(crate) mod tests {
         let button = nodes.iter().find(|n| n.role == "button").unwrap();
         assert_eq!((button.x, button.y), (20, 69));
         assert_eq!(frame_offset((0, 0, 400, 300), &watch("0x1", 1, "", (400, 300))), (0, 0));
+        // Qt 6 decorating its own window, as on Base: a 3 px border and a
+        // 30 px title bar round its 400 by 300 content.
+        assert_eq!(
+            frame_offset((0, 0, 400, 300), &watch("0x1", 1, "", (406, 333))),
+            (3, 30)
+        );
+        // A frame far from the window's size is left where it says.
+        assert_eq!(frame_offset((0, 0, 100, 100), &watch("0x1", 1, "", (406, 333))), (0, 0));
     }
 
     #[test]

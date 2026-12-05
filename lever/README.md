@@ -949,7 +949,9 @@ accessibility bus that Base keeps beside the session bus (#530).
   bound; maps AT-SPI's roles, states, and acts into AccessKit's vocabulary
   ([`vocab.rs`](src/tree/vocab.rs)); maps each place into the window's own
   logical coordinates, taking away the shadow a toolkit such as Chromium
-  places its controls from; and gives Fulcrum the tree, and then only what
+  places its controls from, and adding the border and title bar a toolkit
+  that decorates its own window, as Qt 6 does, places its content inside;
+  and gives Fulcrum the tree, and then only what
   changed, after AT-SPI's object events settle for 150 ms, or every 5 s for
   a change no event told. A window whose app is not on the bus, as `foot` and
   CrowbarOS's own apps are not yet, is given as unavailable, with the reason.
