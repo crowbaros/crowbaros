@@ -518,7 +518,11 @@ ACP today:
     goes. One wait watches at most 1024 folders, and Lever at most 8192 for
     every wait; a wait on more, or one Lever cannot watch all of, as when the
     account's limit on watches is reached, is refused, and a wait on too many
-    is asked for a narrower `path`. Lever reads at most 256 KiB of
+    is asked for a narrower `path`. A folder the person's account may not
+    read is not watched, and refuses nothing. A wait on a folder that is not
+    there yet watches the folder it would be in, and the folder itself, and
+    all in it, once it is made. A wait on a file whose folder is removed or
+    swapped hears the file `removed`. Lever reads at most 256 KiB of
     changes each time it wakes.
   All in-turn waits run asynchronously on Lever's `poll(2)` loop (event waits
   capped at 180 s, default 30 s, bounded to 64 buffered events per kind/thread
@@ -722,7 +726,8 @@ ACP today:
     watches them again, and what changed while Lever was not running is not
     known. When the folder a wait watches goes, as a build folder removed
     and made again, the wait comes, `removed`, and Lever watches the folder
-    again at once, and every 5 s until it can; when its thread moves to
+    again at once (the folder it would be in, until it is made again), and
+    every 5 s until it can; when its thread moves to
     another project, Lever watches the same `path` under the new folder. What
     changed while it was not watched is not known. What changes while the
     turn a file wait started still works adds nothing to that wait: the turn
