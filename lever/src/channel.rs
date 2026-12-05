@@ -27,6 +27,7 @@ pub trait RequestDispatcher {
         &mut self,
         peer_id: u64,
         channel: Channel,
+        pid: Option<u32>,
         request: &Value,
         log: &mut Log,
     ) -> DispatchResult<Self::Broadcast>;
@@ -57,6 +58,8 @@ pub struct Channel {
 
 pub struct Peer {
     id: u64,
+    /// The process that connected, as the kernel saw it then.
+    pid: Option<u32>,
     stream: UnixStream,
     channel: Channel,
     reader: FrameDecoder,
@@ -94,8 +97,13 @@ pub struct Peer {
 
 impl Peer {
     pub fn new(id: u64, stream: UnixStream, channel: Channel) -> Self {
+        let pid = crowbar_ipc::peer_cred(&stream)
+            .ok()
+            .map(|cred| cred.pid)
+            .filter(|pid| *pid != 0);
         Self {
             id,
+            pid,
             stream,
             channel,
             reader: FrameDecoder::new(DEFAULT_MAX_FRAME),
@@ -413,7 +421,7 @@ impl Peer {
             return;
         };
 
-        let outcome = service.dispatch_request(self.id, self.channel, &value, log);
+        let outcome = service.dispatch_request(self.id, self.channel, self.pid, &value, log);
         if let Some(thread_id) = outcome.subscribe {
             self.subscriptions.insert(thread_id);
         }
@@ -442,6 +450,7 @@ mod tests {
             &mut self,
             _peer_id: u64,
             _channel: Channel,
+            _pid: Option<u32>,
             request: &Value,
             _log: &mut Log,
         ) -> DispatchResult<String> {

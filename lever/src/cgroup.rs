@@ -208,6 +208,33 @@ impl CgroupManager {
         None
     }
 
+    /// The thread a running process belongs to: by its control group, or,
+    /// for a thread whose harness could not be placed in one, by its POSIX
+    /// process group.
+    pub fn thread_id_for_pid(&self, pid: u32) -> Option<String> {
+        if let Some(tid) = self.pid_cgroup_owner(pid) {
+            return Some(tid);
+        }
+        let pgrp = sys::process_group(pid)?;
+        let proc_start = sys::start_time(pid)?;
+        // As for an orphan: the group's leader is the harness that started
+        // then, and the group's other processes started after it.
+        self.fallback_groups
+            .iter()
+            .find(|(_, groups)| {
+                groups.iter().any(|&(pgid, started)| {
+                    started != 0
+                        && pgid == pgrp
+                        && if pid == pgid {
+                            proc_start == started
+                        } else {
+                            proc_start >= started
+                        }
+                })
+            })
+            .map(|(tid, _)| tid.clone())
+    }
+
     /// Returns the thread ID that owns `pid` according to control groups, if
     /// `pid` is placed in any `threads/<tid>` control group under `self.root_dir`.
     fn pid_cgroup_owner(&self, pid: u32) -> Option<String> {

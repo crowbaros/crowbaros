@@ -64,10 +64,11 @@ impl RequestDispatcher for Service {
         &mut self,
         peer_id: u64,
         channel: Channel,
+        pid: Option<u32>,
         request: &Value,
         log: &mut Log,
     ) -> DispatchResult<Broadcast> {
-        let outcome = self.handle_request(peer_id, channel.is_person, channel.is_tool, request, log);
+        let outcome = self.handle_request_from(peer_id, channel.is_person, channel.is_tool, pid, request, log);
         DispatchResult {
             reply: outcome.reply,
             subscribe: outcome.subscribe,
@@ -85,7 +86,23 @@ impl Service {
         value: &Value,
         log: &mut Log,
     ) -> RequestOutcome {
+        self.handle_request_from(peer_id, is_person, is_tool, None, value, log)
+    }
+
+    /// Handles a request from the process `pid`, when Lever knows which
+    /// process sent it (`SO_PEERCRED`).
+    pub fn handle_request_from(
+        &mut self,
+        peer_id: u64,
+        is_person: bool,
+        is_tool: bool,
+        pid: Option<u32>,
+        value: &Value,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        self.request_pid = pid;
         let mut outcome = self.handle_op(peer_id, is_person, is_tool, value, log);
+        self.request_pid = None;
         outcome.broadcasts.extend(self.drain_queues(log));
         // An answer can free a prompt that waited on it.
         outcome.broadcasts.extend(self.send_held_prompts(log));
@@ -137,7 +154,18 @@ impl Service {
             "archive" | "delete" => self.handle_lifecycle(peer_id, op, value, log),
             "make-project" => self.handle_make_project(value, log),
             "list-dirs" => self.handle_list_dirs(value),
-            "send" => self.send_message(peer_id, is_person, value, false, log),
+            "send" => {
+                let outcome = self.send_message(peer_id, is_person, value, false, log);
+                // The person's next message lifts the hold a Stop put on the
+                // thread's waits; one from inside a thread does not (ADR 0058).
+                if self.request_from_thread() {
+                    outcome
+                } else {
+                    self.lift_holds_on_message(outcome, log)
+                }
+            }
+            "waits" => self.handle_waits(value, log),
+            "end-wait" => self.handle_end_wait(value, log),
             "unqueue" => self.handle_unqueue(value, log),
             "resume" => self.handle_resume(peer_id, value, log),
             "stop" => self.handle_stop(value, log),
@@ -151,6 +179,27 @@ impl Service {
             "terminal-text" if is_person => self.handle_terminal_text(value),
             _ => error_outcome("unsupported", "This request is not supported."),
         }
+    }
+
+    /// Whether the request in hand came from inside a thread's control group:
+    /// from the Agent, not the person.
+    pub(super) fn request_from_thread(&self) -> bool {
+        self.request_pid
+            .is_some_and(|pid| self.cgroups.thread_id_for_pid(pid).is_some())
+    }
+
+    /// Lifts the hold on the waits of the thread a message went to, once it
+    /// went: as a turn, into one, or behind one.
+    pub(super) fn lift_holds_on_message(&mut self, mut outcome: RequestOutcome, log: &mut Log) -> RequestOutcome {
+        let went = outcome.reply.as_ref().and_then(|reply| {
+            matches!(reply["reply"].as_str(), Some("sent" | "steered" | "queued"))
+                .then(|| reply["thread"].as_str().map(str::to_string))
+                .flatten()
+        });
+        if let Some(thread) = went {
+            outcome.broadcasts.extend(self.lift_waits(&thread, log));
+        }
+        outcome
     }
 
     fn handle_status(&self) -> RequestOutcome {
@@ -410,6 +459,7 @@ impl Service {
                 thread_id: tid.to_string(),
                 value: value.clone(),
                 stopped: false,
+                from_thread: self.request_from_thread(),
             });
             return Err(RequestOutcome {
                 reply: None,

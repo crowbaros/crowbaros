@@ -42,6 +42,7 @@ impl Service {
                 self.cancel_terminal_reads(|r| r.thread_id == thread, "This thread was archived.", true);
                 broadcasts.extend(self.cancel_waits(|t, _, _| t == thread, "This thread was archived.", true));
                 self.waits.drop_thread(thread);
+                broadcasts.extend(self.end_thread_waits(thread, log));
                 self.captures.cancel_for_thread(thread, "This thread was archived.");
                 self.cleanup_thread_shares(thread);
                 // Archiving a thread ends its harness (if running) and every
@@ -142,8 +143,11 @@ impl Service {
     }
 
     fn delete_record(&mut self, thread: &str, warning: Option<&str>, log: &mut Log) -> RequestOutcome {
+        let ended_waits = self.end_thread_waits(thread, log);
         if let Err(e) = self.store.delete_thread(thread, unix_now()) {
-            return error_outcome("storage-error", &e);
+            let mut outcome = error_outcome("storage-error", &e);
+            outcome.broadcasts = ended_waits;
+            return outcome;
         }
         self.turns.subagent_threads.remove(thread);
         self.turns.held_stops.remove(thread);
@@ -161,7 +165,8 @@ impl Service {
         let ended = self.end_thread_processes(thread, "on thread delete", log);
         self.pending_peer_replies.extend(ended.replies);
         self.catalog.thread_commands.remove(thread);
-        let mut broadcasts = ended.broadcasts;
+        let mut broadcasts = ended_waits;
+        broadcasts.extend(ended.broadcasts);
         broadcasts.push(Broadcast {
             thread_id: thread.into(),
             message: json!({"event":"deleted", "thread":thread}),

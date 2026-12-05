@@ -53,6 +53,12 @@ pub const TOOL_WAIT: &str = "wait";
 pub const TOOL_ZOOM: &str = "zoom";
 /// The Fulcrum-guarded MCP tool that reads a shared `foot` terminal window as plain text.
 pub const TOOL_READ_TERMINAL: &str = "read_terminal";
+/// The MCP tool that sets a wait that outlasts the turn, or a schedule (ADR 0052).
+pub const TOOL_SET_WAIT: &str = "set_wait";
+/// The read-only MCP tool that lists the calling thread's waits that outlast their turn.
+pub const TOOL_LIST_WAITS: &str = "list_waits";
+/// The MCP tool that ends one of the calling thread's waits that outlast their turn.
+pub const TOOL_END_WAIT: &str = "end_wait";
 
 /// Environment variable holding Lever's private tool Unix socket path.
 pub const ENV_MCP_SOCKET: &str = "CROWBAR_MCP_SOCKET";
@@ -526,6 +532,72 @@ pub fn tool_definitions() -> Value {
             },
             "annotations": {
                 "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        },
+        {
+            "name": TOOL_SET_WAIT,
+            "description": "Set a wait that outlasts this turn, so this thread's next turn starts when something happens on the machine, instead of looking again and again. The turn it starts is told which event it was. 'on' is one of: 'window_opened' or 'window_closed' (with 'app_id', 'title' substring, or window 'id', as in desktop_context; 'repeat': true to come each time), 'process_exited' (with the 'pid' of a process in this thread's own control group, as a background build you started), or 'time' (a schedule: 'at' an RFC 3339 time with its offset, or 'in_minutes', for once; 'every_minutes', at least 5, for again and again, starting 'at' or one interval from now). A thread has at most 8 waits, and a wait starts at most one turn a minute and 12 an hour: one that comes more often is held. A Stop by the person holds every wait until their next message. To wait within this turn, use 'wait' instead. Returns the wait's ID; end it with end_wait.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "on": {
+                        "type": "string",
+                        "enum": ["window_opened", "window_closed", "process_exited", "time"],
+                        "description": "What to wait for."
+                    },
+                    "id": { "type": "string", "description": "Window ID (e.g. '0x5') from desktop_context, for a window wait." },
+                    "app_id": { "type": "string", "description": "App ID of the window (exact, case-insensitive), for a window wait." },
+                    "title": { "type": "string", "description": "Part of the window's title (case-insensitive), for a window wait." },
+                    "repeat": { "type": "boolean", "description": "For a window wait: come each time, not once (default false)." },
+                    "pid": { "type": "integer", "minimum": 1, "description": "Process ID in this thread's control group, for 'process_exited'." },
+                    "at": {
+                        "type": ["string", "integer"],
+                        "description": "For 'time': when, as an RFC 3339 time with its offset (e.g. '2026-12-05T09:00:00+01:00') or seconds since 1970."
+                    },
+                    "in_minutes": { "type": "number", "exclusiveMinimum": 0, "description": "For 'time': this many minutes from now." },
+                    "every_minutes": { "type": "integer", "minimum": 5, "description": "For 'time': again and again, this many minutes apart (at least 5)." }
+                },
+                "required": ["on"],
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false
+            }
+        },
+        {
+            "name": TOOL_LIST_WAITS,
+            "description": "List this thread's waits that outlast their turn: each wait's ID, what it waits on, whether it repeats, whether it is held (by the person's Stop, or for coming too often), and when a schedule next comes.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        },
+        {
+            "name": TOOL_END_WAIT,
+            "description": "End one of this thread's waits that outlast their turn, by its ID from set_wait or list_waits.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wait": { "type": "string", "description": "The wait's ID, 'w-...'." }
+                },
+                "required": ["wait"],
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": false,
                 "destructiveHint": false,
                 "idempotentHint": true,
                 "openWorldHint": false

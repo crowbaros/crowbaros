@@ -665,6 +665,29 @@ impl Service {
                 };
                 self.handle_mcp_read_terminal(peer_id, &thread_id, turn, subagent_id, id, scope)
             }
+            mcp::TOOL_SET_WAIT | mcp::TOOL_LIST_WAITS | mcp::TOOL_END_WAIT => {
+                // A wait belongs to the thread, whichever of its sessions sets it.
+                if is_subagent {
+                    let live_sub = caller_session_id.as_deref().is_some_and(|sid| {
+                        self.turns
+                            .working_subagents
+                            .values()
+                            .any(|s| s.harness_session_id == sid && s.stop_asked.is_none())
+                    });
+                    if !live_sub {
+                        return mcp_error("Could not identify an active subagent for this tool call.");
+                    }
+                } else if let Err(msg) = require_active_main_turn(
+                    "The person stopped this thread. No wait is set until their next message.",
+                ) {
+                    return mcp_error(&msg);
+                }
+                match tool {
+                    mcp::TOOL_SET_WAIT => self.handle_mcp_set_wait(&thread_id, arguments, log),
+                    mcp::TOOL_LIST_WAITS => self.handle_mcp_list_waits(&thread_id, log),
+                    _ => self.handle_mcp_end_wait(&thread_id, arguments, log),
+                }
+            }
             other => {
                 super::refresh_actions_catalog(&mut self.actions, &mut self.harnesses);
                 let Some(action) = self.actions.get(other).cloned() else {

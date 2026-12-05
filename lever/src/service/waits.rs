@@ -117,7 +117,7 @@ impl EventMatcher {
         matches!(self, Self::ProcessExited { pid: None, .. })
     }
 
-    fn matches_window_event(&self, ev: &WindowEvent) -> bool {
+    pub(super) fn matches_window_event(&self, ev: &WindowEvent) -> bool {
         match (self, ev) {
             (Self::WindowOpened { id, app_id, title }, WindowEvent::Opened(win))
             | (Self::WindowClosed { id, app_id, title }, WindowEvent::Closed(win)) => {
@@ -543,6 +543,42 @@ pub(super) struct WaitCoordinator {
 }
 
 impl WaitCoordinator {
+    /// The sequence number the next event gets, less one: an event that comes
+    /// after now has a higher one.
+    pub(super) fn current_seq(&self) -> u64 {
+        self.next_seq
+    }
+
+    /// The window events seen for `thread_id` after `seq`, oldest first, with
+    /// their sequence numbers. In-turn waits taking them takes nothing here.
+    pub(super) fn window_events_after(&self, thread_id: &str, seq: u64) -> Vec<(u64, WindowEvent)> {
+        self.thread_window_events
+            .get(thread_id)
+            .map(|buf| {
+                buf.iter()
+                    .filter(|ev| ev.seq > seq)
+                    .map(|ev| (ev.seq, ev.event.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The exit Lever saw of `pid`, when it was the process that started at
+    /// `start_time`.
+    pub(super) fn seen_exit(&self, thread_id: &str, pid: u32, start_time: Option<u64>) -> Option<SequencedProcessEvent> {
+        self.process_events.get(thread_id)?.iter().rev().find(|ev| {
+            ev.pid == pid
+                && match (ev.start_time, start_time) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => true,
+                }
+        }).cloned()
+    }
+
+    pub(super) fn has_thread_watcher(&self, thread_id: &str) -> bool {
+        self.thread_watchers.contains_key(thread_id)
+    }
+
     fn alloc_seq(&mut self) -> u64 {
         self.next_seq += 1;
         self.next_seq
@@ -1046,7 +1082,7 @@ fn is_mcp_bridge_process(pid: u32, command: Option<&str>) -> bool {
     command == Some("crowbar-lever")
 }
 
-fn format_window_event_json(ev: &WindowEvent) -> Value {
+pub(super) fn format_window_event_json(ev: &WindowEvent) -> Value {
     let (kind, win) = match ev {
         WindowEvent::Opened(w) => ("window_opened", w),
         WindowEvent::Closed(w) => ("window_closed", w),
@@ -1063,7 +1099,7 @@ fn format_window_event_json(ev: &WindowEvent) -> Value {
     })
 }
 
-fn format_process_event_json(ev: &SequencedProcessEvent) -> Value {
+pub(super) fn format_process_event_json(ev: &SequencedProcessEvent) -> Value {
     let signal_name = ev.status.signal.and_then(sys::signal_label);
     let mut proc_obj = json!({
         "pid": ev.pid,
@@ -1133,7 +1169,9 @@ impl Service {
     /// Returns all pollable descriptors held by active waits, active draw waits,
     /// and per-thread `crowbar_agent_context_v1` watchers.
     pub fn wait_poll_fds(&self) -> Vec<RawFd> {
-        self.waits.poll_fds()
+        let mut fds = self.waits.poll_fds();
+        fds.extend(self.later.poll_fds());
+        fds
     }
 
     /// Best-effort primes `thread_id`'s per-thread `crowbar_agent_context_v1`
@@ -1456,7 +1494,7 @@ impl Service {
     /// Ensures a per-thread `ThreadContextWatcher` is connected to `thread_id`'s
     /// Wayland socket. Window waits fail closed whenever this scoped watcher
     /// cannot be established so a thread never receives manager-only events.
-    fn ensure_thread_context_watcher(&mut self, thread_id: &str) -> Result<(), String> {
+    pub(super) fn ensure_thread_context_watcher(&mut self, thread_id: &str) -> Result<(), String> {
         self.ensure_thread_context_watcher_with_timeout(thread_id, THREAD_CONTEXT_CONNECT_TIMEOUT)
     }
 
@@ -1847,7 +1885,7 @@ impl Service {
         }
     }
 
-    fn drain_thread_watchers(&mut self) {
+    pub(super) fn drain_thread_watchers(&mut self) {
         let tids: Vec<String> = self.waits.thread_watchers.keys().cloned().collect();
         for tid in tids {
             let result = self

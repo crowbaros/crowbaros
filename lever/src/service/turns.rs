@@ -1142,6 +1142,8 @@ impl Service {
         for tid in &threads {
             broadcasts.extend(self.stop_thread(tid, None, log));
         }
+        // The global Stop holds every thread's waits, working or not (ADR 0058).
+        broadcasts.extend(self.hold_waits_for_stop(None, log));
         RequestOutcome {
             reply: Some(json!({ "reply": "ok", "stopped": threads })),
             subscribe: None,
@@ -1214,6 +1216,8 @@ impl Service {
         // the ones before it, and what the harness has yet to say it took:
         // nothing runs after the person said stop.
         broadcasts.extend(self.drop_queued(thread_id, None, log));
+        // It holds the thread's waits, and keeps them (ADR 0058).
+        broadcasts.extend(self.hold_waits_for_stop(Some(thread_id), log));
         for pending in &mut self.turns.pending_steers {
             if pending.thread_id == thread_id {
                 pending.stopped = true;

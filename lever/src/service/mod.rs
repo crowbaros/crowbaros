@@ -7,6 +7,7 @@ mod catalog;
 mod discovery;
 mod events;
 mod journal;
+mod later;
 mod lifecycle;
 mod mcp_tools;
 mod ops;
@@ -175,6 +176,10 @@ pub struct Service {
     terminal_reads: terminal::TerminalReadTracker,
     /// In-turn event gathering and active `wait` tool calls (ADR 0052, #590).
     waits: waits::WaitCoordinator,
+    /// Waits that outlast their turn, and schedules (ADR 0052, ADR 0058, #592).
+    later: later::LaterWaits,
+    /// The process that sent the request in hand, when Lever knows it.
+    request_pid: Option<u32>,
 }
 
 impl Service {
@@ -229,6 +234,8 @@ impl Service {
             share_request_timeout: shares::SHARE_REQUEST_TIMEOUT,
             terminal_reads: terminal::TerminalReadTracker::default(),
             waits: waits::WaitCoordinator::default(),
+            later: later::LaterWaits::default(),
+            request_pid: None,
         }
     }
 
@@ -574,6 +581,7 @@ impl Service {
         let share_timeout = self.next_share_request_timeout();
         let terminal_timeout = self.terminal_reads.next_timeout();
         let wait_timeout = self.waits.next_timeout();
+        let later_timeout = self.later_next_timeout();
         let capture_expiry = self.next_capture_expiry();
         let fulcrum_reconnect = self.next_fulcrum_reconnect();
         match [
@@ -585,6 +593,7 @@ impl Service {
             share_timeout,
             terminal_timeout,
             wait_timeout,
+            later_timeout,
             capture_expiry,
             fulcrum_reconnect,
         ]
@@ -665,6 +674,7 @@ impl Service {
         effects.broadcasts.extend(expired_shares);
         effects.broadcasts.extend(expired_terminal);
         effects.extend(wait_effects);
+        effects.broadcasts.extend(self.run_later_waits(log));
         effects.broadcasts.extend(self.send_held_prompts(log));
         // A turn the harness began that it has said nothing in since the
         // person stopped it, with nothing of it still working, has stopped:
