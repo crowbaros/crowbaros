@@ -645,9 +645,13 @@ gives a caller that is not the shell the actions on windows and workspaces
   a console, or over SSH while the desktop runs. Where `--thread-cgroups`
   names the control group of Lever's threads (`/crowbar-lever/threads` in
   Base, as `/proc/<pid>/cgroup` names it), Fulcrum reads the control group of
-  each peer when it connects, as the root helper does, and holds a peer in
-  `<that group>/<thread ID>` to that thread's rules. A peer whose control
-  group cannot be read is held to a thread's rules too.
+  each peer, by the process ID the kernel reports, when it connects, and holds
+  a peer in `<that group>/<thread ID>` to that thread's rules. A peer whose
+  control group cannot be read is held to a thread's rules too. As with the
+  root helper, this tells the Agent's mistakes from the person's acts and is
+  no wall: a thread's process runs as the person and could move itself out of
+  its group, and where Lever could not place a thread in a group of its own,
+  its processes count as the person's here.
 
 No app and not the shell is offered the global, and Lever's manager
 connection is not. The shell arranges windows over [its control
@@ -685,8 +689,9 @@ Agent's pointer or a thread's virtual keyboard. While the person types, a
 thread's request that would change where their keys go is refused `typing`,
 with the message "the person is typing, and this would move their keyboard".
 That is `focus_window` on a window without the keyboard, `show_workspace` of
-another workspace while a window has the keyboard, and `move_window` or
-`close_window` of the window with the keyboard. While the launcher, the
+another workspace while a window has the keyboard, `move_window` of the
+window with the keyboard, and `close_window` of any window, since the app may answer a close with a window
+of its own that takes the keyboard. While the launcher, the
 Agent's surface, or an ask holds the keyboard, the window the keys go back to
 when it lets go counts as having it. A request that leaves the
 keyboard where it is goes ahead. The person's own call, on the person's

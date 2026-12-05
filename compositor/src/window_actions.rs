@@ -20,6 +20,8 @@
 //!   chords, the confirm chord, media keys) and the pointer do not count. A
 //!   thread's request that would change where the person's keys go is then
 //!   refused `typing`; one that leaves the keyboard where it is goes ahead.
+//!   A close always may move it, since the app may answer with a window of
+//!   its own.
 //!   The person's own call is their own hand, and is never refused for it.
 
 use std::{
@@ -282,7 +284,9 @@ impl State {
                 keyboard.contains(&window) && self.workspace_of(window) != Some(workspace)
             }
             Action::Focus(window) => self.seat.keyboard_focus.map(|focus| self.root_of(focus)) != Some(window),
-            Action::Close(window) => keyboard.contains(&window),
+            // A close is the app's to answer, and its answer may be a window
+            // of its own that takes the keyboard, as "Save changes?" does.
+            Action::Close(_) => true,
         }
     }
 

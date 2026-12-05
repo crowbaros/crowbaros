@@ -15,7 +15,7 @@ use fulcrum_wire::protocol::{
     crowbar_windows_v1::crowbar_windows_op_v1::reason,
     wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::{
         anchor::{BOTTOM, LEFT, RIGHT, TOP},
-        keyboard_interactivity::{EXCLUSIVE, ON_DEMAND},
+        keyboard_interactivity::{EXCLUSIVE, NONE, ON_DEMAND},
     },
 };
 
@@ -235,6 +235,10 @@ fn a_thread_never_moves_the_keyboard_while_the_person_types() {
     app.roundtrip().unwrap();
     assert!(app.take_event(two.toplevel, "close").is_none());
 
+    // A close may open a window of the app's own that takes the keyboard,
+    // so a thread's close waits for quiet even where the window has none.
+    assert_eq!(thread.close_window(&one_id).unwrap().name(), "typing");
+
     // What leaves the keyboard where it is goes ahead.
     assert_eq!(thread.move_window(&one_id, 3).unwrap(), Answer::Done);
     assert_eq!(thread.focus_window(&two_id).unwrap(), Answer::Done);
@@ -453,4 +457,66 @@ fn a_thread_never_hides_the_window_the_keys_go_back_to_while_the_person_types_in
     assert_eq!(window(&mut person, "one").workspace, 1);
     app.roundtrip().unwrap();
     assert!(app.take_event(one.toplevel, "close").is_none());
+}
+
+#[test]
+fn no_surface_but_an_apps_window_is_in_reach() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut shell = compositor.shell();
+    for (namespace, layer, anchor, size) in [
+        ("crowbaros-bar", 2, TOP | LEFT | RIGHT, (0, 24)),
+        (AGENT_NAMESPACE, OVERLAY, TOP | BOTTOM | RIGHT, (400, 0)),
+        ("crowbaros-launcher", OVERLAY, TOP | LEFT, (300, 200)),
+    ] {
+        shell
+            .open_layer(
+                LayerRequest {
+                    layer,
+                    namespace,
+                    size,
+                    anchor,
+                    exclusive_zone: 0,
+                    keyboard: NONE,
+                },
+                0xff30_3030,
+            )
+            .unwrap();
+    }
+    let _agent = shell
+        .open_toplevel("Agent", AGENT_APP_ID, (300, 300), 0xff10_2030)
+        .unwrap();
+    // The lock screen, drawn while the desktop is locked, stays after it.
+    compositor.with(|state| state.lock("test"));
+    shell
+        .open_layer(
+            LayerRequest {
+                layer: OVERLAY,
+                namespace: "crowbaros-lock",
+                size: (0, 0),
+                anchor: TOP | BOTTOM | LEFT | RIGHT,
+                exclusive_zone: -1,
+                keyboard: EXCLUSIVE,
+            },
+            0xff00_0000,
+        )
+        .unwrap();
+    shell.roundtrip().unwrap();
+    assert_eq!(reply(&mut control, r#"{"op":"unlock"}"#), r#"{"reply":"ok"}"#);
+    let mut app = compositor.app();
+    let _one = app.open_toplevel("one", "foot", (200, 120), 0xff20_4080).unwrap();
+    app.roundtrip().unwrap();
+
+    let mut person = person(&compositor);
+    let apps: Vec<String> = listed(&mut person).1.into_iter().map(|window| window.id).collect();
+    assert_eq!(apps.len(), 1, "{apps:?}");
+    for number in 1..0x100 {
+        let id = format!("0x{number:x}");
+        let answer = person.move_window(&id, 1).unwrap();
+        if apps.contains(&id) {
+            assert_eq!(answer, Answer::Done, "{id}");
+        } else {
+            assert_eq!(answer.name(), "not_found", "{id} was in reach: {answer:?}");
+        }
+    }
 }
