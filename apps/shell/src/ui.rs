@@ -36,6 +36,7 @@ impl AssetSource for Assets {
             "terminal" => include_bytes!("../assets/terminal.svg"),
             "palette" => include_bytes!("../assets/palette.svg"),
             "settings" => include_bytes!("../assets/settings.svg"),
+            "gear" => include_bytes!("../assets/gear.svg"),
             "lock" => include_bytes!("../assets/lock.svg"),
             "application" => include_bytes!("../assets/application.svg"),
             "display" => include_bytes!("../assets/display.svg"),

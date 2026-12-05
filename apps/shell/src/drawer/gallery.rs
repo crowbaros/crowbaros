@@ -54,7 +54,7 @@ impl Render for Nothing {
 }
 
 /// The scenes, by name.
-pub const SCENES: [&str; 27] = [
+pub const SCENES: [&str; 28] = [
     "thread",
     "request",
     "share",
@@ -71,6 +71,7 @@ pub const SCENES: [&str; 27] = [
     "commands",
     "models",
     "picker",
+    "picker-instances",
     "trouble",
     "failed",
     "offline",
@@ -1585,6 +1586,110 @@ fn scene(name: &str) -> Scene {
             },
             then: vec![Then::Picker],
         },
+        "picker-instances" => Scene {
+            events: {
+                use crowbar_ipc::protocol::{
+                    HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
+                    InstancesSnapshot,
+                };
+                vec![
+                    connected(None),
+                    home(),
+                    threads("working"),
+                    AgentEvent::Instances(InstancesSnapshot {
+                        instances: vec![
+                            HarnessInstanceStatus {
+                                config: HarnessInstanceConfig {
+                                    id: "opencode".into(),
+                                    kind: HarnessKind::OpenCode,
+                                    name: "OpenCode".into(),
+                                    accent: "#6e9cd8".into(),
+                                    enabled: true,
+                                    program: "/usr/local/bin/opencode".into(),
+                                    config_dir: None,
+                                    args: vec!["acp".into()],
+                                    env: Default::default(),
+                                    sensitive_env: Vec::new(),
+                                    free_hosted_models: true,
+                                    models: InstanceModelsConfig::default(),
+                                    watch_paths: Vec::new(),
+                                },
+                                builtin: true,
+                                state: InstanceState::SignedIn,
+                                version: Some("1.4.2".into()),
+                                signed_in_as: Some("Zen".into()),
+                                state_detail: None,
+                            },
+                            HarnessInstanceStatus {
+                                config: HarnessInstanceConfig {
+                                    id: "acp-local".into(),
+                                    kind: HarnessKind::Acp,
+                                    name: "Local ACP".into(),
+                                    accent: "#74b49b".into(),
+                                    enabled: true,
+                                    program: "/usr/local/bin/local-acp".into(),
+                                    config_dir: None,
+                                    args: Vec::new(),
+                                    env: Default::default(),
+                                    sensitive_env: Vec::new(),
+                                    free_hosted_models: false,
+                                    models: InstanceModelsConfig::default(),
+                                    watch_paths: Vec::new(),
+                                },
+                                builtin: false,
+                                state: InstanceState::SignedIn,
+                                version: Some("0.9.1".into()),
+                                signed_in_as: None,
+                                state_detail: None,
+                            },
+                        ],
+                        new_thread: Default::default(),
+                        last_pick: Default::default(),
+                        settings_path: None,
+                        settings_error: None,
+                    }),
+                    AgentEvent::Offer(Offer {
+                        instance: Some("opencode".into()),
+                        supported: true,
+                        models: vec![
+                            model("zen/big-pickle", "Big Pickle", "zen", "OpenCode Zen"),
+                            model(
+                                "anthropic/claude-sonnet-5-5",
+                                "Claude Sonnet 5.5",
+                                "anthropic",
+                                "Anthropic",
+                            ),
+                        ],
+                        default_model: Some("zen/big-pickle".into()),
+                        free_hosted_models: true,
+                        modes: ["ask-first", "full-access", "plan"]
+                            .into_iter()
+                            .map(|id| ModeInfo {
+                                id: id.into(),
+                                name: String::new(),
+                            })
+                            .collect(),
+                        steering: true,
+                    }),
+                    AgentEvent::Offer(Offer {
+                        instance: Some("acp-local".into()),
+                        supported: true,
+                        models: vec![model("local/coder-14b", "Coder 14B", "local", "Local")],
+                        default_model: Some("local/coder-14b".into()),
+                        free_hosted_models: false,
+                        modes: ["ask-first", "full-access"]
+                            .into_iter()
+                            .map(|id| ModeInfo {
+                                id: id.into(),
+                                name: String::new(),
+                            })
+                            .collect(),
+                        steering: true,
+                    }),
+                ]
+            },
+            then: vec![action(ThreadAction::New), Then::Picker],
+        },
         "trouble" => Scene {
             events: with(trouble_thread()),
             then: vec![action(ThreadAction::Subagent("sub-1".into()))],
@@ -1904,6 +2009,7 @@ mod tests {
                 "offline" => assert!(!state.connected, "{name}"),
                 "commands" | "models" => assert!(controller.menu().is_some(), "{name}"),
                 "picker" => assert_eq!(state.shown_mode().as_deref(), Some("full-access"), "{name}"),
+                "picker-instances" => assert_eq!(state.enabled_instances().len(), 2, "{name}"),
                 "project" | "project-name" | "project-folder" => {
                     assert!(controller.project_form_open(), "{name}")
                 }

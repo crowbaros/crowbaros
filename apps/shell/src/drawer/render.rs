@@ -4291,7 +4291,7 @@ fn settings_control(id: &'static str, p: Palette) -> Stateful<Div> {
         .font_weight(FontWeight::MEDIUM)
         .text_color(rgb(p.muted))
         .hover(move |s| s.bg(rgb(p.surface)).text_color(rgb(p.text)))
-        .child(icon("settings", p.muted, 13.))
+        .child(icon("gear", p.muted, 13.))
         .child("Lever Settings")
 }
 
@@ -5581,7 +5581,7 @@ impl AgentSurface {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(p.muted))
                     .hover(move |s| s.bg(rgb(style::hover_fill(p))).text_color(rgb(p.text)))
-                    .child(icon("settings", p.muted, 14.))
+                    .child(icon("gear", p.muted, 14.))
                     .child("Lever Settings")
                     .child(tracked(&self.frame, "open-lever-settings".into(), false))
                     .on_click(cx.listener(|this, _, w, cx| {
