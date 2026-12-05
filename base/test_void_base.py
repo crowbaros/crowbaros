@@ -2535,6 +2535,46 @@ class CrowbarActionsChecks(unittest.TestCase):
                 'input_schema': {'type': 'object'},
                 'output_schema': {'type': 'object'},
             },
+            {
+                'thing': 'windows',
+                'act': 'list',
+                'mutates': False,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'workspaces',
+                'act': 'show',
+                'mutates': True,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'windows',
+                'act': 'move',
+                'mutates': True,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'windows',
+                'act': 'focus',
+                'mutates': True,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'windows',
+                'act': 'close',
+                'mutates': True,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
         ],
     }
 
@@ -2568,6 +2608,23 @@ class CrowbarActionsChecks(unittest.TestCase):
         }
         self.assertFalse(ok('path /usr/local/bin/crowbar\n' + json.dumps(mutating_get) + '\n'))
         self.assertFalse(ok(''))
+
+    def test_boot_check_needs_the_actions_on_windows_and_workspaces(self):
+        _, ok, _ = self.checks[self.NAME]
+        actions = self.GOOD_CATALOG['actions']
+        for name in [('windows', 'list'), ('workspaces', 'show'), ('windows', 'move'),
+                     ('windows', 'focus'), ('windows', 'close')]:
+            without = {'schema_version': 1,
+                       'actions': [a for a in actions if (a['thing'], a['act']) != name]}
+            self.assertFalse(ok('path /usr/local/bin/crowbar\n' + json.dumps(without) + '\n'), name)
+        rooted = {'schema_version': 1,
+                  'actions': [dict(a, needs_root=True) if (a['thing'], a['act']) == ('windows', 'move') else a
+                              for a in actions]}
+        self.assertFalse(ok('path /usr/local/bin/crowbar\n' + json.dumps(rooted) + '\n'))
+        listing_mutates = {'schema_version': 1,
+                           'actions': [dict(a, mutates=True) if (a['thing'], a['act']) == ('windows', 'list') else a
+                                       for a in actions]}
+        self.assertFalse(ok('path /usr/local/bin/crowbar\n' + json.dumps(listing_mutates) + '\n'))
 
     def test_boot_check_validates_crowbar_apps_start_and_cgroup_isolation(self):
         name = "crowbar apps list and start run an app through the launcher outside a thread's control group"
