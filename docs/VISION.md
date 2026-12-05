@@ -48,7 +48,8 @@ help or by hand.
 | Base | Void Linux, with runit and xbps, kept small |
 | Compositor | Ours: a Wayland compositor named [Fulcrum](../compositor/README.md), written from the ground up with Smithay as its reference ([ADR 0015](adr/0015-our-own-compositor-on-smithay.md), [ADR 0028](adr/0028-the-compositor-is-written-from-the-ground-up.md), [ADR 0031](adr/0031-the-compositor-is-built-in-this-repository-again.md)) |
 | Shell | The bar, launcher, dock, and wallpaper, from Jason Alexander's [design system](../DESIGN.md) and [shell](../apps/shell/README.md) |
-| Default apps | A handful. [Studio Settings](../apps/studio-settings/README.md) is the first, and [Files](../apps/files/README.md), our own file manager, the second. [Editor](../apps/editor/README.md) opens text, Markdown, and configuration files. [Monitor](../apps/monitor/README.md) shows resource use, processes, services, and storage. [Theme Studio](../apps/theme-studio/README.md) creates and switches desktop themes |
+| CrowbarOS apps | [Studio Settings](../apps/studio-settings/README.md) configures the desktop and hardware. [Files](../apps/files/README.md) manages files and archives, [Editor](../apps/editor/README.md) edits text, and [Viewer](../apps/viewer/README.md) opens images and PDFs. [Monitor](../apps/monitor/README.md) shows resource use, processes, and services. [Calculator](../apps/calc/README.md) does arithmetic, [Packages](../apps/software/README.md) manages Void software, and [Theme Studio](../apps/theme-studio/README.md) creates and switches themes |
+| Upstream apps | Chromium browses the web, `foot` opens a terminal, and `mpv` plays video and audio |
 | The Agent | Running from boot, one gesture away: Lever, the service that drives the harnesses, Lever Settings, where the person sets them up, and one harness, OpenCode, so the Agent works before the person installs another |
 
 Nothing else is installed.
@@ -206,8 +207,6 @@ Agent's reach makes a real risk, a new record decides what to do about it.
   ([ADR 0036](adr/0036-lever-drives-the-harnesses-a-person-has-and-crowbaros-builds-none.md)).
 - **Life without a model.** What does the desktop do when no model is
   reachable?
-- **The default apps.** Files is our own. A terminal, a browser, a text
-  editor? Which, and whose?
 - **What the Agent remembers.** Whether one memory serves every harness,
   where it lives, and who may read it.
 - **The accessibility interface.** Base runs the accessibility bus, and the
