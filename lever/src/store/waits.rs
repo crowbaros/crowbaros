@@ -19,7 +19,7 @@ pub struct WaitRecord {
     pub what: String,
     /// Whether it waits again after its turn starts.
     pub repeat: bool,
-    /// Why it is held, when it is: `stop` or `too-often`.
+    /// Why it is held, when it is: `stop`, `too-often`, or `passed`.
     pub held: Option<String>,
     pub held_at: Option<i64>,
     pub lifted_at: Option<i64>,

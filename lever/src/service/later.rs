@@ -775,6 +775,8 @@ impl Service {
             && !self.turns.has_waiting_request(thread_id)
             && !self.turns.has_working_subagent(thread_id)
             && !self.discovery.is_loading_history(thread_id)
+            // A message of the person's whose capture is being taken goes first.
+            && !self.captures.has_work_for_thread(thread_id)
     }
 
     /// Starts the turn of each wait that came whose thread is free.
@@ -1190,7 +1192,7 @@ impl Service {
 
     /// The person's next message to a thread lifts the hold on its waits.
     /// A wait for once whose time passed, or whose process ended, while it
-    /// was held, ends: what came then starts no turn.
+    /// was held stays held as `passed`: what came then starts no turn.
     pub(super) fn lift_waits(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
         self.load_later_waits(log);
         self.later.stopped.remove(thread_id);

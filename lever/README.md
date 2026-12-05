@@ -662,8 +662,12 @@ ACP today:
   where control groups are not there, goes as any message does, and lifts no
   hold, so a thread cannot undo the person's Stop. So does one whose sender is
   gone, or whose process ID another process has now: Lever cannot tell it
-  from a thread's. Where control groups are not there, a thread's process that
-  leaves its process group (`setsid`) is not told from the person's. No wait
+  from a thread's. A thread's process that leaves its control group, as one
+  started with `systemd-run --user` or one that moves itself into another
+  group the person's account may write to, is not told from the person's,
+  and neither, where control groups are not there, is one that leaves its
+  process group (`setsid`): control groups are lifecycle here, not a
+  boundary against the person's own account. No wait
   is set after a Stop, until that message. A hold is kept in the database,
   and outlasts a restart.
 - **A Stop the harness does not carry out is carried out by Lever.** Lever
