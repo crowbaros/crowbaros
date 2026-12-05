@@ -145,6 +145,16 @@ class Changes(unittest.TestCase):
         self.assertEqual(self.needs(base=self.first, head=head),
                          {'code': 'true', 'compositor': 'true', 'boot': 'true'})
 
+    def test_a_protocol_runs_the_rust_jobs_of_its_clients(self):
+        # Lever and crowbar-actions build fulcrum-wire, whose code is
+        # generated from compositor/protocols/: a change there runs every
+        # Rust job, theirs with it.
+        head = self.commit({'compositor/protocols/crowbar-windows-v1.xml': '<protocol/>\n'})
+        self.assertEqual(self.needs(base=self.first, head=head),
+                         {'code': 'true', 'compositor': 'true', 'boot': 'true'})
+        matrix = next(line for line in WORKFLOW.read_text().splitlines() if 'project: [lever' in line)
+        self.assertIn('libs/crowbar-actions', matrix)
+
     def test_base_needs_the_code_jobs_and_the_boot(self):
         head = self.commit({'base/host/image.sh': 'set -eu\n'})
         self.assertEqual(self.needs(base=self.first, head=head),
