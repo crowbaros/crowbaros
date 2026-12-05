@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 import rootfs
@@ -121,35 +122,38 @@ def rust_toolchain():
     the Rust that GPUI needs, so the build root takes this one and links with
     Void's gcc. It is installed once for each pin, beside the archive.
 
-    Only the archive and the installed toolchain are kept. The unpacked
-    installer, which holds documentation and tools the build never uses, is
-    deleted once the toolchain is in place."""
+    Only the archive and the installed toolchain are kept. Each install
+    unpacks the archive in a directory of its own and removes it after, so
+    builds that share the cache never remove what another is reading."""
     name = rootfs.CFG["rust_url"].rsplit("/", 1)[1].removesuffix(".tar.xz")
     toolchain = rootfs.CACHE / f"rust-{rootfs.CFG['rust_sha256']}-toolchain"
-    if (toolchain / "bin/cargo").exists():
+    whole = lambda: all((toolchain / "bin" / tool).exists() for tool in ("cargo", "rustc"))
+    if whole():
         return toolchain
-    unpacked = rootfs.pinned("rust", rootfs.CFG["rust_url"], rootfs.CFG["rust_sha256"],
-                             f"{name}/install.sh")
-    # Installed beside its place and moved there whole, so an install that
-    # stops partway is never taken for the toolchain.
-    installing = Path(tempfile.mkdtemp(prefix=toolchain.name + ".", dir=rootfs.CACHE))
-    try:
-        rootfs.run("bash", unpacked / name / "install.sh", f"--prefix={installing}",
-                   "--components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu",
-                   "--disable-ldconfig")
-        # A toolchain directory without its cargo, as a cache restored in part
-        # leaves it, is made again.
-        if toolchain.exists() and not (toolchain / "bin/cargo").exists():
-            shutil.rmtree(toolchain)
+    archive = rootfs.pinned_file(rootfs.CFG["rust_url"], rootfs.CFG["rust_sha256"])
+    with tempfile.TemporaryDirectory(prefix=toolchain.name + ".unpacked.", dir=rootfs.CACHE) as unpacked:
+        with tarfile.open(archive) as tar:
+            tar.extractall(unpacked, filter="data")
+        # Installed beside its place and moved there whole, so an install that
+        # stops partway is never taken for the toolchain.
+        installing = Path(tempfile.mkdtemp(prefix=toolchain.name + ".", dir=rootfs.CACHE))
         try:
-            installing.rename(toolchain)
-        except OSError:
-            # Another build installed the same pin first.
-            if not (toolchain / "bin/cargo").exists():
-                raise
-    finally:
-        shutil.rmtree(installing, ignore_errors=True)
-    shutil.rmtree(unpacked, ignore_errors=True)
+            installing.chmod(0o755)
+            rootfs.run("bash", Path(unpacked) / name / "install.sh", f"--prefix={installing}",
+                       "--components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu",
+                       "--disable-ldconfig")
+            # A toolchain left without its cargo or rustc, as a cache restored
+            # in part leaves it, is made again.
+            if toolchain.exists() and not whole():
+                shutil.rmtree(toolchain)
+            try:
+                installing.rename(toolchain)
+            except OSError:
+                # Another build installed the same pin first.
+                if not whole():
+                    raise
+        finally:
+            shutil.rmtree(installing, ignore_errors=True)
     return toolchain
 
 

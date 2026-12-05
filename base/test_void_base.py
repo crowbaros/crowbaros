@@ -228,6 +228,34 @@ class RootfsTrust(unittest.TestCase):
         self.assertFalse(build_root.with_name('buildroot.done').exists())
 
 
+class RootFits(unittest.TestCase):
+    """A root filesystem that grew past its partition stops the build, so no
+    image is written that cannot boot."""
+
+    def fits(self, size, gib):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / 'root.img'
+            with open(root, 'wb') as out:
+                out.truncate(size)
+            return subprocess.run(['sh', rootfs.HERE / 'host/root-fits.sh', root, str(gib)],
+                                  capture_output=True, text=True)
+
+    def test_a_root_as_large_as_its_partition_fits(self):
+        self.assertEqual(self.fits(10 << 30, 10).returncode, 0)
+
+    def test_a_root_larger_than_its_partition_stops_the_build(self):
+        # As mkfs.btrfs left it: 8.18 GiB for an 8 GiB partition.
+        result = self.fits(8788115456, 8)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('raise root_gib', result.stderr)
+
+    def test_the_image_step_checks_the_root_before_it_writes_the_disk(self):
+        script = (rootfs.HERE / 'host/image.sh').read_text()
+        check = script.index('base/host/root-fits.sh" "$WORK/root.img" "$ROOT_GIB"')
+        self.assertLess(script.index('mkfs.btrfs -q -f -L'), check)
+        self.assertLess(check, script.index('dd if="$WORK/root.img" of="$OUT"'))
+
+
 class PinFixture(unittest.TestCase):
     """A cache of the test's own, and a curl that serves what each address is given."""
 
@@ -278,6 +306,7 @@ class RustToolchain(PinFixture):
             prefix = Path(next(a for a in command if a.startswith('--prefix=')).split('=', 1)[1])
             (prefix / 'bin').mkdir(parents=True)
             (prefix / 'bin/cargo').write_text('cargo')
+            (prefix / 'bin/rustc').write_text('rustc')
             self.installs.append(command)
 
         p = patch.object(rootfs, 'run', run)
@@ -308,6 +337,9 @@ class RustToolchain(PinFixture):
         self.serve(b'#!/bin/bash\n')
         half = self.cache / f"rust-{rootfs.CFG['rust_sha256']}-toolchain"
         (half / 'lib').mkdir(parents=True)
+        # A cargo without its rustc is not a toolchain either.
+        (half / 'bin').mkdir()
+        (half / 'bin/cargo').write_text('cargo')
         toolchain = image.rust_toolchain()
         self.assertEqual(toolchain, half)
         self.assertTrue((toolchain / 'bin/cargo').exists())

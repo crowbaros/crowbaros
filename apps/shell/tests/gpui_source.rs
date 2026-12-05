@@ -34,7 +34,19 @@ fn between<'a>(text: &'a str, start: &str, end: &str) -> &'a str {
 /// crate (rust-lang/rust#127909). No app of ours may build it.
 #[test]
 fn no_app_builds_proc_macro_error2() {
-    for app in ["Cargo.lock", "../files/Cargo.lock", "../studio-settings/Cargo.lock"] {
+    for app in [
+        "Cargo.lock",
+        "../files/Cargo.lock",
+        "../studio-settings/Cargo.lock",
+        "../editor/Cargo.lock",
+        "../monitor/Cargo.lock",
+        "../viewer/Cargo.lock",
+        "../calc/Cargo.lock",
+        "../software/Cargo.lock",
+        "../theme-studio/Cargo.lock",
+        "../gpui-probe/Cargo.lock",
+        "../../libs/crowbar-ui/Cargo.lock",
+    ] {
         let lock = read(&shell().join(app));
         assert!(
             !lock.contains("name = \"proc-macro-error2\""),
@@ -103,6 +115,24 @@ fn files_clipboard_and_drag_reach_the_app() {
     assert!(set.contains("self.revision += 1;"));
     let offer = between(&clipboard, "    pub fn set_offer(", "\n    }\n");
     assert!(offer.contains("self.revision += 1;"));
+    // The Linux platform reaches Wayland's clipboard for both, where the
+    // platform's defaults would answer 0 and nothing.
+    let platform = source("gpui_linux/src/linux/platform.rs");
+    assert!(platform.contains("self.connection.borrow().clipboard_revision()"));
+    assert!(platform.contains("self.connection.borrow().open_clipboard_mime(mime)"));
+    let connection = source("gpui_linux/src/linux/display_connection.rs");
+    assert!(connection.contains("DisplayConnection::Wayland(connection) => connection.clipboard_revision(),"));
+    assert!(connection.contains("DisplayConnection::Wayland(connection) => connection.open_clipboard_mime(mime),"));
+    let client = source("gpui_linux/src/linux/wayland/client.rs");
+    assert!(client.contains("self.0.borrow().clipboard.revision"));
+    assert!(client.contains("self.0.borrow().clipboard.open_clipboard_mime(mime)"));
+    let open = between(
+        &clipboard,
+        "    pub fn open_clipboard_mime(&self, mime: &str)",
+        "\n    }\n",
+    );
+    assert!(open.contains("data::bytes_for_mime("));
+    assert!(open.contains("offer.inner.receive(mime.to_owned(), writer.as_fd());"));
 }
 
 /// A drag's late events belong to its own source: an earlier drag that

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT AND Apache-2.0
-//! Shared single-line GPUI 0.2.2 text input backed by [`TextBuffer`], with clipboard,
+//! Shared single-line GPUI text input backed by [`TextBuffer`], with clipboard,
 //! IME composition, grapheme-cluster navigation, optional masking, best-effort secret
 //! zeroization, and configurable [`TextInputStyle`] (bordered form field or bare inline input).
 //!
@@ -60,7 +60,7 @@ pub enum TextInputStyle {
     Bare,
 }
 
-/// Single-line GPUI 0.2.2 text input supporting IME composition, clipboard
+/// Single-line GPUI text input supporting IME composition, clipboard
 /// paste, cursor/selection movement, masked password entry, and Field/Bare chrome.
 pub struct TextInput {
     pub palette: UiPalette,

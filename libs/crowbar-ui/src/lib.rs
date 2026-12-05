@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Shared CrowbarOS GPUI 0.2.2 UI library: typography, live theme following,
+//! Shared CrowbarOS GPUI UI library: typography, live theme following,
 //! text editing (`TextBuffer` / `TextInput`), `DraftGuard`, `FocusPool`,
 //! optional `gpui-component` theme synchronization, and standard primitives matching `DESIGN.md`.
 

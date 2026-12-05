@@ -87,9 +87,12 @@ def archive(root, name, sha, version):
         if hashlib.sha256(data).hexdigest() != sha:
             raise SystemExit(f"{name} {version}: the download did not match its checksum")
         handle, part = tempfile.mkstemp(prefix=kept.name + ".", dir=cache)
-        with os.fdopen(handle, "wb") as out:
-            out.write(data)
-        Path(part).replace(kept)
+        try:
+            with os.fdopen(handle, "wb") as out:
+                out.write(data)
+            Path(part).replace(kept)
+        finally:
+            Path(part).unlink(missing_ok=True)
     if hashlib.sha256(kept.read_bytes()).hexdigest() != sha:
         kept.unlink()
         raise SystemExit(f"{name} {version}: the kept archive did not match its checksum; it was removed")

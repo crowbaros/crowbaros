@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Standard themed CrowbarOS GPUI 0.2.2 UI primitives following `DESIGN.md`.
+//! Standard themed CrowbarOS GPUI UI primitives following `DESIGN.md`.
 
 use crate::{
     RADIUS_CARD, RADIUS_CONTROL, RADIUS_PREVIEW, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL,

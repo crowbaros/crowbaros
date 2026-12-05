@@ -102,7 +102,7 @@
   "root_label": "crowbaros-root",
   "esp_label": "CROWBAROS",
   "esp_mib": 64,
-  "root_gib": 8,
+  "root_gib": 10,
   "disk_gib": 12,
   "memory_mib": 4096,
   "vcpus": 4,
