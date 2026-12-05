@@ -476,7 +476,7 @@ fn an_in_turn_wait_on_a_file_hears_only_what_changes_once_it_waits() {
             "turns": [
                 came_turn(),
                 // A wait that outlasts the turn keeps the project watched.
-                { "match": "set", "steps": [ set_wait_step("c1", json!({ "on": "file_changed", "path": "src" }), "SET") ] },
+                { "match": "set", "steps": [ set_wait_step("c1", json!({ "on": "file_changed" }), "SET") ] },
                 { "match": "late", "steps": [
                     { "kind": "spawn", "pid_file": dir.0.join("pid").to_str().unwrap(),
                       "command": format!("echo x > '{}'", early.display()) },
