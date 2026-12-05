@@ -470,8 +470,10 @@ ACP today:
     while runit wants it up, or when it runs as a new process: runit starts a
     service that ended again at once, so the next report shows only the new
     process, and a restart the person asked for looks the same. A service
-    taken down on purpose (`sv down`) neither starts nor fails. So an event
-    comes up to five seconds late. Lever watches the report's folder with
+    taken down on purpose (`sv down`) neither starts nor fails, while one
+    that ended and runs its `finish` failed. A report `sv status` was cut
+    short in leaves out services; Lever keeps what the last said of them, so
+    none seems to start again. So an event comes up to five seconds late. Lever watches the report's folder with
     `inotify` while any turn works, so a wait in a turn hears what changed
     since the turn began, and while a wait on a service is set; otherwise not
     at all. Where Lever was not given the report, or cannot watch it, the
@@ -499,9 +501,13 @@ ACP today:
     under its own project folder: Lever never follows a symbolic link, when
     it walks the folder or when it watches one, so a link in the project to a
     folder outside it is not entered; a `path` that leaves the folder, or
-    goes through a link, is refused; a folder moved out of the project is no
-    longer watched; and an event for a thread whose project moved since its
-    wait was set is dropped. A thread whose folder is the person's home, or
+    goes through a link, is refused, and is checked again whenever Lever
+    watches it again; before it passes an event on, the folder it came from
+    must still be the same folder its path names, through no link, so a
+    folder moved out of the project, by itself or with a parent, is no longer
+    watched, and every folder is looked at again when the kernel's queue
+    overflowed; and an event for a thread whose project moved since its wait
+    was set is dropped. A thread whose folder is the person's home, or
     `/`, has no project, and its wait on a file is refused: it makes one
     first, with `make_project`. A whole project's wait does not go into
     `.git`; a wait whose `path` is in `.git` does. One wait watches at most
@@ -708,8 +714,10 @@ ACP today:
     time; otherwise once. Lever reads the service report while such a wait
     is set, and watches a wait's files between turns. After a restart it
     watches them again, and what changed while Lever was not running is not
-    known; where it cannot watch them, as when the folder is gone, it tries
-    again every 30 s.
+    known. When the folder a wait watches goes, as a build folder removed
+    and made again, or its thread moves to another project, Lever watches
+    the folder under the thread's project folder again at once, and every
+    5 s until it can; what changed in between is not known.
   - `time`: a schedule. `at` (an RFC 3339 time with its offset, or seconds
     since 1970) or `in_minutes` for once; `every_minutes` for again and
     again, from `at`, or one interval from now. A time that passed while Lever
