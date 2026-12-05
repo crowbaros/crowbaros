@@ -253,6 +253,39 @@ impl Hands {
         self.client.roundtrip().unwrap();
     }
 
+    /// Asks to give a window the thread's Agent's keyboard and does not wait:
+    /// the op's object.
+    fn give_keyboard_later(&mut self, window: &str) -> u32 {
+        let id = self.client.new_id(crowbar_agent_op_v1::NAME);
+        self.client
+            .request(
+                self.ops,
+                crowbar_agent_ops_v1::Request::GiveKeyboard {
+                    id,
+                    window_id: window.to_string(),
+                },
+            )
+            .unwrap();
+        id.0
+    }
+
+    fn button(&mut self, pointer: u32, pressed: bool) {
+        self.client
+            .request(
+                pointer,
+                zwlr_virtual_pointer_v1::Request::Button {
+                    time: 0,
+                    button: BTN_LEFT,
+                    state: u32::from(pressed),
+                },
+            )
+            .unwrap();
+        self.client
+            .request(pointer, zwlr_virtual_pointer_v1::Request::Frame)
+            .unwrap();
+        self.client.roundtrip().unwrap();
+    }
+
     /// Gives a window the thread's Agent's keyboard: `None` when done, or
     /// the reason it was refused.
     fn give_keyboard(&mut self, window: &str) -> Option<u32> {
@@ -1379,4 +1412,236 @@ fn giving_the_keyboard_enters_the_window_with_the_first_key_not_before() {
     hands.tap(keyboard, KEY_ALPHA);
     let keys = keys_until(&mut desk.work, |keys| presses(keys, KEY_ALPHA) > 0);
     assert!(matches!(keys.first(), Some(KeyEvent::Enter { .. })), "{keys:?}");
+}
+
+fn buttons(app: &mut Client) -> usize {
+    app.take_pointer_events()
+        .unwrap()
+        .iter()
+        .filter(|e| e.name == "button")
+        .count()
+}
+
+#[test]
+fn a_windowless_pointer_moves_in_the_window_a_queued_give_keyboard_chose() {
+    let mut desk = desk();
+    let (mut other, other_id) = two_shared(&mut desk);
+    let socket = desk.lever.create_thread_socket("t-v").unwrap();
+    let mut hands = Hands::connect(&socket.path);
+    assert_eq!(hands.give_keyboard(&desk.work_id), None);
+    let keyboard = hands.keyboard();
+    let pointer = hands.pointer(None);
+    desk.work.take_pointer_events().unwrap();
+    other.take_pointer_events().unwrap();
+    // Keys paced in Work hold the queue while the rest is sent.
+    for _ in 0..3 {
+        hands.key(keyboard, KEY_ALPHA, true);
+        hands.key(keyboard, KEY_ALPHA, false);
+    }
+    hands.give_keyboard_later(&other_id);
+    hands.move_to(pointer, (1, 1), (2, 2));
+    hands.click(pointer);
+    pointer_until(&mut other, "button");
+    settle();
+    assert_eq!(
+        buttons(&mut desk.work),
+        0,
+        "the click went to the window the keyboard left"
+    );
+}
+
+#[test]
+fn a_drag_past_the_windows_edge_is_let_go_in_the_window() {
+    let mut desk = desk();
+    grant_use(&desk.compositor, &mut desk.control, "t-v", &desk.work_id);
+    let ctx = context(&mut desk.lever);
+    let work = ctx.window_by_title("Work").unwrap().clone();
+    let display = ctx.displays.values().next().unwrap().clone();
+    let socket = desk.lever.create_thread_socket("t-v").unwrap();
+    let mut hands = Hands::connect(&socket.path);
+    let output = hands.client.bind("wl_output", 4).unwrap();
+    hands.client.roundtrip().unwrap();
+    let pointer = hands.pointer(Some(output));
+    let extent = (display.width as u32, display.height as u32);
+    hands.move_to(
+        pointer,
+        ((work.x + 15 - display.x) as u32, (work.y + 15 - display.y) as u32),
+        extent,
+    );
+    hands.button(pointer, true);
+    pointer_until(&mut desk.work, "button");
+    // Far past Work's edge, to the display's corner.
+    hands.move_to(pointer, (extent.0 - 1, extent.1 - 1), extent);
+    hands.button(pointer, false);
+    let events = pointer_until(&mut desk.work, "button");
+    let released = events
+        .iter()
+        .any(|e| e.name == "button" && matches!(e.args.last(), Some(Arg::Uint(state)) if *state == 0));
+    assert!(released, "Work was left holding the button");
+}
+
+#[test]
+fn a_glide_refused_partway_leaves_no_click_where_it_stopped() {
+    let mut desk = desk();
+    let mut shrinking = desk.compositor.app();
+    shrinking.listen_to_pointer().unwrap();
+    let window = shrinking
+        .open_toplevel("Shrinking", "tool", (400, 300), 0xff30_5050)
+        .unwrap();
+    let id = context(&mut desk.lever)
+        .window_by_title("Shrinking")
+        .unwrap()
+        .id
+        .clone();
+    grant_use(&desk.compositor, &mut desk.control, "t-v", &id);
+    let ctx = context(&mut desk.lever);
+    let w = ctx.window_by_title("Shrinking").unwrap().clone();
+    let display = ctx.displays.values().next().unwrap().clone();
+    let socket = desk.lever.create_thread_socket("t-v").unwrap();
+    let mut hands = Hands::connect(&socket.path);
+    let output = hands.client.bind("wl_output", 4).unwrap();
+    hands.client.roundtrip().unwrap();
+    let pointer = hands.pointer(Some(output));
+    let extent = (display.width as u32, display.height as u32);
+    let at = |x: i32, y: i32| ((x - display.x) as u32, (y - display.y) as u32);
+    hands.move_to(pointer, at(w.x + 10, w.y + 10), extent);
+    pointer_until(&mut shrinking, "enter");
+    settle();
+    shrinking.take_pointer_events().unwrap();
+
+    // A long glide to the far corner, a click queued behind it, and the
+    // window shrinks under the glide, so its end is refused.
+    hands.move_to(pointer, at(w.x + w.width - 10, w.y + w.height - 10), extent);
+    hands.click(pointer);
+    let small = shrinking.shm_buffer((100, 80), 0xff30_5050).unwrap();
+    shrinking.show(window.surface, Some(&small)).unwrap();
+    settle();
+    settle();
+    assert_eq!(buttons(&mut shrinking), 0, "a click was made where the glide stopped");
+}
+
+#[test]
+fn a_virtual_key_release_passes_the_descriptor_reserve() {
+    let mut desk = desk();
+    grant_use(&desk.compositor, &mut desk.control, "t-v", &desk.work_id);
+    let socket = desk.lever.create_thread_socket("t-v").unwrap();
+    let mut hands = Hands::connect(&socket.path);
+    assert_eq!(hands.give_keyboard(&desk.work_id), None);
+    let keyboard = hands.keyboard();
+    hands.key(keyboard, KEY_ALPHA, true);
+    hands.client.roundtrip().unwrap();
+    keys_until(&mut desk.work, |keys| presses(keys, KEY_ALPHA) > 0);
+    // Fulcrum is down to its reserve for the shell.
+    desk.compositor.with(|state| {
+        let held = state.descriptors_held();
+        state.set_descriptor_limit(held + 10);
+    });
+    hands.key(keyboard, KEY_ALPHA, false);
+    hands.client.roundtrip().unwrap();
+    let keys = keys_until(&mut desk.work, |keys| {
+        keys.iter().any(|e| {
+            matches!(
+                e,
+                KeyEvent::Key {
+                    key: KEY_ALPHA,
+                    pressed: false
+                }
+            )
+        })
+    });
+    assert!(
+        keys.iter().any(|e| matches!(
+            e,
+            KeyEvent::Key {
+                key: KEY_ALPHA,
+                pressed: false
+            }
+        )),
+        "the release was refused for a descriptor it needs none of: {keys:?}"
+    );
+}
+
+#[test]
+fn releases_with_no_press_take_no_room_in_the_queue() {
+    let mut desk = desk();
+    grant_use(&desk.compositor, &mut desk.control, "t-v", &desk.work_id);
+    let socket = desk.lever.create_thread_socket("t-v").unwrap();
+    let mut hands = Hands::connect(&socket.path);
+    assert_eq!(hands.give_keyboard(&desk.work_id), None);
+    let keyboard = hands.keyboard();
+    // A paced press holds the queue while the releases come.
+    hands.key(keyboard, KEY_ALPHA, true);
+    hands.key(keyboard, KEY_ALPHA, false);
+    hands.key(keyboard, KEY_ALPHA, true);
+    // More than the queue's bound of 512.
+    for _ in 0..6 {
+        for _ in 0..100 {
+            hands.key(keyboard, KEY_ESC, false);
+        }
+        hands.client.roundtrip().unwrap();
+    }
+    hands.client.roundtrip().unwrap();
+    let waiting = desk.compositor.with(|state| state.virtual_events_waiting());
+    assert!(waiting <= 2, "{waiting} events wait in the queue");
+    hands.key(keyboard, KEY_ALPHA, false);
+}
+
+#[test]
+fn a_give_keyboard_destroyed_while_it_waits_does_nothing() {
+    let mut desk = desk();
+    let (mut other, other_id) = two_shared(&mut desk);
+    let socket = desk.lever.create_thread_socket("t-v").unwrap();
+    let mut hands = Hands::connect(&socket.path);
+    assert_eq!(hands.give_keyboard(&desk.work_id), None);
+    let keyboard = hands.keyboard();
+    for _ in 0..3 {
+        hands.key(keyboard, KEY_ALPHA, true);
+        hands.key(keyboard, KEY_ALPHA, false);
+    }
+    let op = hands.give_keyboard_later(&other_id);
+    hands.client.request(op, crowbar_agent_op_v1::Request::Destroy).unwrap();
+    hands.client.roundtrip().unwrap();
+    keys_until(&mut desk.work, |keys| presses(keys, KEY_ALPHA) >= 3);
+    desk.work.take_keys().unwrap();
+    hands.tap(keyboard, KEY_ALPHA);
+    let keys = keys_until(&mut desk.work, |keys| presses(keys, KEY_ALPHA) > 0);
+    assert_eq!(
+        presses(&keys, KEY_ALPHA),
+        1,
+        "the keyboard moved for a cancelled op: {keys:?}"
+    );
+    assert_eq!(presses(&other.take_keys().unwrap(), KEY_ALPHA), 0);
+}
+
+#[test]
+fn closing_the_threads_socket_ends_a_glide_in_flight() {
+    let mut desk = desk();
+    grant_use(&desk.compositor, &mut desk.control, "t-v", &desk.work_id);
+    let ctx = context(&mut desk.lever);
+    let work = ctx.window_by_title("Work").unwrap().clone();
+    let display = ctx.displays.values().next().unwrap().clone();
+    let socket = desk.lever.create_thread_socket("t-v").unwrap();
+    let mut hands = Hands::connect(&socket.path);
+    let output = hands.client.bind("wl_output", 4).unwrap();
+    hands.client.roundtrip().unwrap();
+    let pointer = hands.pointer(Some(output));
+    let extent = (display.width as u32, display.height as u32);
+    let at = |x: i32, y: i32| ((x - display.x) as u32, (y - display.y) as u32);
+    hands.move_to(pointer, at(work.x + 10, work.y + 10), extent);
+    pointer_until(&mut desk.work, "enter");
+    settle();
+    hands.move_to(pointer, at(work.x + work.width - 10, work.y + work.height - 10), extent);
+    desk.lever.destroy_thread_socket(&socket).unwrap();
+    desk.lever.roundtrip().unwrap();
+    desk.work.take_pointer_events().unwrap();
+    settle();
+    let after: Vec<&str> = desk
+        .work
+        .take_pointer_events()
+        .unwrap()
+        .iter()
+        .map(|e| e.name)
+        .filter(|name| *name == "motion")
+        .collect();
+    assert!(after.is_empty(), "the glide went on after the socket closed: {after:?}");
 }

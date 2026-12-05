@@ -1661,6 +1661,7 @@ impl State {
     /// Cancels one pending Wayland `crowbar_agent_op_v1` object when destroyed by its client.
     pub(crate) fn cancel_wayland_op(&mut self, client_id: ClientId, object_id: u32) {
         let wanted = AgentOpReplyTarget::Wayland { client_id, object_id };
+        self.forget_queued_give_keyboard(|reply| *reply == wanted);
         let paced_ids: Vec<u64> = self
             .agent_input
             .pending_paced
@@ -1692,6 +1693,9 @@ impl State {
 
     /// Cancels all pending Wayland ops owned by `client_id` on client disconnect.
     pub(crate) fn cancel_wayland_ops_for_client(&mut self, client_id: ClientId) {
+        self.forget_queued_give_keyboard(
+            |reply| matches!(reply, AgentOpReplyTarget::Wayland { client_id: cid, .. } if *cid == client_id),
+        );
         let paced_ids: Vec<u64> = self
             .agent_input
             .pending_paced
@@ -3587,6 +3591,16 @@ impl State {
         self.captures.force_reconcile = true;
     }
 
+    /// Ends the glides of these virtual event queues, when their thread's
+    /// socket closes.
+    pub(crate) fn cancel_virtual_paced_ops(&mut self, queues: &[u64]) {
+        self.cancel_pending_paced_ops(
+            |p| matches!(p.target.reply, AgentOpReplyTarget::Virtual { queue } if queues.contains(&queue)),
+            "unavailable",
+            "thread socket is closed",
+        );
+    }
+
     /// Lets go of every key and button the thread's Agent's pointer holds
     /// down, in every window.
     pub(crate) fn release_everything_agent_holds(&mut self, thread: &str) {
@@ -3624,7 +3638,8 @@ impl State {
                 return Some(Err(("invalid_request", "that key is not held in this window".into())));
             }
         }
-        if self.may_hold_descriptor(target.client_id).is_err() {
+        let sends_keymap = self.agent_input.client_keymap.get(&target.client_id).map(|k| k.id) != Some(key.keymap.id);
+        if sends_keymap && self.may_hold_descriptor(target.client_id).is_err() {
             return Some(Err((
                 "unavailable",
                 "target window client has not read the descriptors it was sent".into(),

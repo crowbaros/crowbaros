@@ -68,8 +68,24 @@ pub(crate) type VirtualDeviceId = u64;
 enum PointerAt {
     /// On the desktop, for a pointer made with an output.
     Desktop(f64, f64),
-    /// In a window's own logical coordinates, for a pointer made with none.
-    Window(SurfaceId, f64, f64),
+    /// Moved by this much within the window with the thread's Agent's
+    /// keyboard, for a pointer made with none.
+    WindowBy(f64, f64),
+    /// At this fraction of that window's width and height.
+    WindowAt(f64, f64),
+}
+
+impl PointerAt {
+    /// The one motion that does what `self` and then `next` do, where there
+    /// is one: a motion still waiting is passed by the next.
+    fn then(self, next: PointerAt) -> Option<PointerAt> {
+        match (self, next) {
+            (PointerAt::Desktop(..), PointerAt::Desktop(..)) => Some(next),
+            (PointerAt::WindowBy(..) | PointerAt::WindowAt(..), PointerAt::WindowAt(..)) => Some(next),
+            (PointerAt::WindowBy(ax, ay), PointerAt::WindowBy(bx, by)) => Some(PointerAt::WindowBy(ax + bx, ay + by)),
+            _ => None,
+        }
+    }
 }
 
 struct VirtualKeyboard {
@@ -131,6 +147,8 @@ struct Queue {
     events: VecDeque<VirtualEvent>,
     /// An op is in flight, or the pace holds the next key.
     waiting: bool,
+    /// The op in flight is a motion's glide.
+    gliding: bool,
     timer: Option<TimerId>,
 }
 
@@ -164,6 +182,12 @@ impl State {
     #[doc(hidden)]
     pub fn virtual_events_dropped(&self) -> u64 {
         self.virtual_input.dropped
+    }
+
+    /// How many virtual events wait in every thread's queue.
+    #[doc(hidden)]
+    pub fn virtual_events_waiting(&self) -> usize {
+        self.virtual_input.queues.values().map(|q| q.events.len()).sum()
     }
 
     fn thread_socket_of(&self, client_id: ClientId) -> Option<u64> {
@@ -265,8 +289,12 @@ impl State {
                     if !keyboard.pressed.contains(&key) {
                         keyboard.pressed.push(key);
                     }
-                } else {
+                } else if keyboard.pressed.contains(&key) {
                     keyboard.pressed.retain(|held| *held != key);
+                } else {
+                    // A release with no press undoes nothing.
+                    self.virtual_input.dropped += 1;
+                    return Ok(());
                 }
                 let (socket, modifiers) = (keyboard.thread_socket, keyboard.modifiers);
                 self.enqueue_virtual(
@@ -420,8 +448,12 @@ impl State {
                     if !pointer.pressed.contains(&button) {
                         pointer.pressed.push(button);
                     }
-                } else {
+                } else if pointer.pressed.contains(&button) {
                     pointer.pressed.retain(|held| *held != button);
+                } else {
+                    // A release with no press undoes nothing.
+                    self.virtual_input.dropped += 1;
+                    return Ok(());
                 }
                 let socket = pointer.thread_socket;
                 self.enqueue_virtual(socket, VirtualEvent::Button { button, pressed });
@@ -517,8 +549,7 @@ impl State {
     }
 
     /// The window that has the thread's Agent's keyboard, with its size.
-    fn virtual_keyboard_window(&self, thread_socket: u64) -> Option<(SurfaceId, (i32, i32))> {
-        let thread = self.thread_id_for_socket(thread_socket)?;
+    fn virtual_keyboard_window(&self, thread: &str) -> Option<(SurfaceId, (i32, i32))> {
         let surface = self.agent_input.threads.get(thread)?.keyboard_window?;
         let window = self.windows.iter().find(|w| w.surface == surface)?;
         let rect = self.window_rect(window);
@@ -542,28 +573,9 @@ impl State {
                     clamp_into(y + dy, rect.y, rect.height),
                 ))
             }
-            None => {
-                let (window, (width, height)) = self.virtual_keyboard_window(pointer.thread_socket)?;
-                let (x, y) = match pointer.at {
-                    Some(PointerAt::Window(at, x, y)) if at == window => (x, y),
-                    _ => {
-                        let thread = self.thread_id_for_socket(pointer.thread_socket)?;
-                        self.agent_input
-                            .threads
-                            .get(thread)
-                            .filter(|st| st.pointer_window == Some(window))
-                            .and_then(|st| st.pointer_pos)
-                            .map_or((f64::from(width) / 2.0, f64::from(height) / 2.0), |(x, y)| {
-                                (f64::from(x), f64::from(y))
-                            })
-                    }
-                };
-                Some(PointerAt::Window(
-                    window,
-                    clamp_into(x + dx, 0, width),
-                    clamp_into(y + dy, 0, height),
-                ))
-            }
+            // Within the window with the Agent's keyboard, found when the
+            // event runs, so a `give_keyboard` queued before it counts.
+            None => Some(PointerAt::WindowBy(dx, dy)),
         }
     }
 
@@ -578,7 +590,6 @@ impl State {
         }
         let fx = (f64::from(x) / f64::from(x_extent)).clamp(0.0, 1.0);
         let fy = (f64::from(y) / f64::from(y_extent)).clamp(0.0, 1.0);
-        let pointer = self.virtual_input.pointers.get(&device)?;
         match self.virtual_pointer_output(device) {
             Some(rect) => {
                 let rect = rect?;
@@ -587,14 +598,7 @@ impl State {
                     clamp_into(f64::from(rect.y) + fy * f64::from(rect.height), rect.y, rect.height),
                 ))
             }
-            None => {
-                let (window, (width, height)) = self.virtual_keyboard_window(pointer.thread_socket)?;
-                Some(PointerAt::Window(
-                    window,
-                    clamp_into(fx * f64::from(width), 0, width),
-                    clamp_into(fy * f64::from(height), 0, height),
-                ))
-            }
+            None => Some(PointerAt::WindowAt(fx, fy)),
         }
     }
 
@@ -664,6 +668,7 @@ impl State {
                         thread,
                         events: VecDeque::new(),
                         waiting: false,
+                        gliding: false,
                         timer: None,
                     },
                 );
@@ -672,11 +677,16 @@ impl State {
         };
         let queue = self.virtual_input.queues.get_mut(&id).expect("made above");
         // A motion that has not run yet is passed by the next.
-        if let VirtualEvent::Motion(_) = event
-            && matches!(queue.events.back(), Some(VirtualEvent::Motion(_)))
-        {
-            queue.events.pop_back();
-        }
+        let event = match (queue.events.back(), event) {
+            (Some(VirtualEvent::Motion(before)), VirtualEvent::Motion(next)) => match before.then(next) {
+                Some(both) => {
+                    queue.events.pop_back();
+                    VirtualEvent::Motion(both)
+                }
+                None => VirtualEvent::Motion(next),
+            },
+            (_, event) => event,
+        };
         if queue.events.len() >= MAX_QUEUED_VIRTUAL_EVENTS && !event.is_release() {
             self.virtual_input.dropped += 1;
             self.refuse_give_keyboard(&event, "busy", "too many virtual events are waiting");
@@ -701,10 +711,12 @@ impl State {
                 return;
             };
             let thread = queue.thread.clone();
+            let motion = matches!(event, VirtualEvent::Motion(_));
             match self.run_virtual_event(id, &thread, event) {
                 Ran::InFlight => {
                     if let Some(queue) = self.virtual_input.queues.get_mut(&id) {
                         queue.waiting = true;
+                        queue.gliding = motion;
                     }
                     return;
                 }
@@ -727,6 +739,18 @@ impl State {
     pub(crate) fn virtual_op_finished(&mut self, id: u64, done: bool) {
         if !done {
             self.virtual_input.dropped += 1;
+        }
+        let Some(queue) = self.virtual_input.queues.get_mut(&id) else {
+            return;
+        };
+        let refused_glide = queue.gliding && !done;
+        queue.gliding = false;
+        if refused_glide {
+            // A glide refused partway leaves the pointer in no window, so the
+            // click after it is not made where the glide stopped.
+            let thread = queue.thread.clone();
+            let from = self.agent_input.threads.get(&thread).and_then(|st| st.pointer_window);
+            self.virtual_pointer_in_no_window(&thread, from);
         }
         let Some(queue) = self.virtual_input.queues.get_mut(&id) else {
             return;
@@ -791,7 +815,23 @@ impl State {
                 }
                 result
             }
-            VirtualEvent::Motion(PointerAt::Window(window, x, y)) => {
+            VirtualEvent::Motion(at @ (PointerAt::WindowBy(..) | PointerAt::WindowAt(..))) => {
+                let Some((window, (width, height))) = self.virtual_keyboard_window(thread) else {
+                    return self.virtual_dropped("not_found", "no window has the thread's Agent's keyboard");
+                };
+                let (x, y) = match at {
+                    PointerAt::WindowAt(fx, fy) => (fx * f64::from(width), fy * f64::from(height)),
+                    PointerAt::WindowBy(dx, dy) => {
+                        let (x, y) = pointer_pos
+                            .filter(|_| pointer_window == Some(window))
+                            .map_or((f64::from(width) / 2.0, f64::from(height) / 2.0), |(x, y)| {
+                                (f64::from(x), f64::from(y))
+                            });
+                        (x + dx, y + dy)
+                    }
+                    PointerAt::Desktop(..) => unreachable!("matched above"),
+                };
+                let (x, y) = (clamp_into(x, 0, width), clamp_into(y, 0, height));
                 self.leave_virtual_pointer(thread, pointer_window, Some(window));
                 let result = self.agent_input_pointer_move_op(reply, thread, &window_id(window), x as i32, y as i32, 0);
                 if matches!(result, Some(Err(_))) {
@@ -814,7 +854,12 @@ impl State {
                 else {
                     return self.virtual_dropped("not_found", "window closed");
                 };
-                let local = ((x.floor() as i32) - rect.x, (y.floor() as i32) - rect.y);
+                let mut local = ((x.floor() as i32) - rect.x, (y.floor() as i32) - rect.y);
+                if grabbed.is_some() {
+                    // A drag past the window's edge stays at its edge, as the
+                    // window's grab of the pointer would keep it.
+                    local = (local.0.clamp(0, rect.width - 1), local.1.clamp(0, rect.height - 1));
+                }
                 let result = self.agent_input_pointer_move_op(reply, thread, &window_id(window), local.0, local.1, 0);
                 // A move that was refused leaves the pointer nowhere, so the
                 // click after it lands in no window, not the one it left.
@@ -824,7 +869,15 @@ impl State {
                 result
             }
             VirtualEvent::Button { button, pressed } => {
-                let Some(window) = pointer_window else {
+                // A release goes to the window its press went to.
+                let pressed_in = self
+                    .agent_input
+                    .threads
+                    .get(thread)
+                    .and_then(|st| st.held_buttons.iter().find(|&&(_, held)| held == button))
+                    .map(|&(window, _)| window);
+                let target = if pressed { pointer_window } else { pressed_in };
+                let Some(window) = target else {
                     return self.virtual_dropped("not_found", "the Agent's pointer is in no window");
                 };
                 if !BUTTONS.contains(&button) {
@@ -887,15 +940,27 @@ impl State {
             .filter(|(_, q)| q.thread == thread)
             .map(|(id, _)| *id)
             .collect();
-        for id in queues {
-            if let Some(queue) = self.virtual_input.queues.remove(&id) {
+        for id in &queues {
+            if let Some(queue) = self.virtual_input.queues.remove(id) {
                 if let Some(timer) = queue.timer {
                     self.event_loop.cancel_timer(timer);
                 }
                 self.virtual_input.dropped += queue.events.len() as u64;
             }
         }
+        self.cancel_virtual_paced_ops(&queues);
         self.release_everything_agent_holds(&thread);
+    }
+
+    /// A `give_keyboard` whose answer is no longer wanted: its op was
+    /// destroyed, or its client went. It is taken from the queue and does
+    /// nothing.
+    pub(crate) fn forget_queued_give_keyboard(&mut self, wanted: impl Fn(&AgentOpReplyTarget) -> bool) {
+        for queue in self.virtual_input.queues.values_mut() {
+            queue.events.retain(
+                |event| !matches!(event, VirtualEvent::GiveKeyboard { reply: Some(reply), .. } if wanted(reply)),
+            );
+        }
     }
 
     /// The descriptors the virtual keyboards' keymaps hold, each counted once.
@@ -906,6 +971,12 @@ impl State {
             .values()
             .filter_map(|k| k.keymap.as_ref().map(|keymap| keymap.id))
             .chain(self.agent_input.client_keymap.values().map(|keymap| keymap.id))
+            .chain(self.virtual_input.queues.values().flat_map(|q| {
+                q.events.iter().filter_map(|event| match event {
+                    VirtualEvent::Key(key) => Some(key.keymap.id),
+                    _ => None,
+                })
+            }))
             .collect();
         ids.sort_unstable();
         ids.dedup();
