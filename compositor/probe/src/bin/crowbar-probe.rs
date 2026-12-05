@@ -18,8 +18,10 @@ Each connects as any client does: WAYLAND_DISPLAY names the socket, by path or
 by a name in XDG_RUNTIME_DIR.
 
   globals            List the globals this client is offered.
-  keylog [TITLE]     Open a window and print every keyboard event it gets.
-  inputlog [TITLE]   Open a window and print every keyboard and pointer button event it gets.
+  keylog [TITLE] [--app-id ID]
+                     Open a window and print every keyboard event it gets.
+  inputlog [TITLE] [--app-id ID]
+                     Open a window and print every keyboard and pointer button event it gets.
   layer              Try to create a layer surface and say what happened.
   agent-surface      Open a crowbaros-agent overlay surface and stay mapped until closed.
   agent-driver WAYLAND_SOCK CTL_SOCK
@@ -49,8 +51,8 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("globals") => globals(),
-        Some("keylog") => keylog(args.get(1).map(String::as_str).unwrap_or("crowbar-probe keylog")),
-        Some("inputlog") => inputlog(args.get(1).map(String::as_str).unwrap_or("crowbar-probe inputlog")),
+        Some("keylog") => run_log(&args[1..], "crowbar-probe keylog", false),
+        Some("inputlog") => run_log(&args[1..], "crowbar-probe inputlog", true),
         Some("layer") => layer(),
         Some("agent-surface") => agent_surface(),
         Some("agent-driver") if args.len() == 3 => {
@@ -90,22 +92,40 @@ fn globals() -> Result<(), Error> {
     Ok(())
 }
 
-fn keylog(title: &str) -> Result<(), Error> {
-    log_window_input(title, false)
+fn run_log(args: &[String], default_title: &str, with_pointer: bool) -> Result<(), Error> {
+    let (title, app_id) = parse_log_args(args, default_title)?;
+    log_window_input(&title, &app_id, with_pointer)
 }
 
-fn inputlog(title: &str) -> Result<(), Error> {
-    log_window_input(title, true)
+fn parse_log_args(args: &[String], default_title: &str) -> Result<(String, String), Error> {
+    let mut title: Option<String> = None;
+    let mut app_id = "org.crowbaros.Probe".to_string();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--app-id" {
+            let Some(val) = args.get(i + 1) else {
+                return Err("--app-id requires a value".into());
+            };
+            app_id = val.clone();
+            i += 2;
+        } else if title.is_none() {
+            title = Some(args[i].clone());
+            i += 1;
+        } else {
+            return Err(format!("unexpected argument {}", args[i]).into());
+        }
+    }
+    Ok((title.unwrap_or_else(|| default_title.to_string()), app_id))
 }
 
-fn log_window_input(title: &str, with_pointer: bool) -> Result<(), Error> {
+fn log_window_input(title: &str, app_id: &str, with_pointer: bool) -> Result<(), Error> {
     let start = Instant::now();
     let mut client = client()?;
     client.listen_to_keyboard()?;
     if with_pointer {
         client.listen_to_pointer()?;
     }
-    let _window = client.open_toplevel(title, "org.crowbaros.Probe", (480, 320), 0xff1e_6f8c)?;
+    let _window = client.open_toplevel(title, app_id, (480, 320), 0xff1e_6f8c)?;
     let mut out = std::io::stdout();
     writeln!(out, "{:8.3} window mapped", start.elapsed().as_secs_f64())?;
     out.flush()?;

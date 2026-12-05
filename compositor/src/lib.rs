@@ -87,7 +87,7 @@ pub use state::State;
 pub use surface::MAX_SUBSURFACE_DEPTH;
 pub use virtual_input::MAX_QUEUED_VIRTUAL_EVENTS;
 pub use window_actions::{TYPING_QUIET, thread_of_cgroup};
-pub use windows::{BACKGROUND, NEW_WINDOW_OFFSET};
+pub use windows::{BACKGROUND, LEVER_SETTINGS_APP_ID, NEW_WINDOW_OFFSET};
 #[doc(hidden)]
 pub use xcursor::file_for_tests as xcursor_file_for_tests;
 pub use xdg::ToplevelRequests;
