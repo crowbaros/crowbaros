@@ -4718,6 +4718,14 @@ fn the_surface_keeps_every_wait_and_follows_each_change_until_lever_is_out_of_re
     assert_eq!(state.waits_note("t-1").as_deref(), Some("2 waits held"));
     assert!(state.apply(
         AgentEvent::WaitChanged {
+            ended: false,
+            wait: a_wait("w-3", "t-1", Some("passed")),
+        },
+        true
+    ));
+    assert_eq!(state.waits_note("t-1").as_deref(), Some("2 waits, 1 held"));
+    assert!(state.apply(
+        AgentEvent::WaitChanged {
             ended: true,
             wait: a_wait("w-1", "t-1", Some("stop")),
         },

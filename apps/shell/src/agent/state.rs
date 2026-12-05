@@ -199,7 +199,11 @@ impl AgentState {
         if waits.is_empty() {
             return None;
         }
-        let held = waits.iter().filter(|w| w.held.is_some()).count();
+        // A wait that passed while held is not held: it will not come.
+        let held = waits
+            .iter()
+            .filter(|w| w.held.as_deref().is_some_and(|h| h != "passed"))
+            .count();
         let count = match waits.len() {
             1 => "1 wait".to_string(),
             n => format!("{n} waits"),
