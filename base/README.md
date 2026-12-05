@@ -300,9 +300,10 @@ says. Nothing in the desktop runs as root to start an app.
   Software, power (`power restart`, `power off`, `power sleep`), snapshot
   (`snapshots create`, `snapshots restore`), and service (`services start`,
   `services stop`, `services restart`) acts, from the person or a thread,
-  run only on the person's yes at Fulcrum's ask. It never stops or restarts
-  a service Base keeps up: the desktop's own and what they stand on, listed
-  in [its README](helpers/README.md#the-services-base-keeps-up).
+  run only on the person's yes at Fulcrum's ask. Its `services stop` and
+  `services restart` refuse a service Base keeps up: the desktop's own and
+  what they stand on, listed in
+  [its README](helpers/README.md#the-services-base-keeps-up).
 - The person's secret store is `gnome-keyring`, with `libsecret` and its
   `secret-tool`
   ([ADR 0041](../docs/adr/0041-base-gives-every-app-a-session-bus-a-secret-store-notifications-and-a-portal.md)),

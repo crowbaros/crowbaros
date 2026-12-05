@@ -19,7 +19,8 @@ action ([`crowbar-actions`](../../libs/crowbar-actions/README.md#services)),
 which reads the report Base publishes every five seconds, and refuses one
 older than 20 seconds. Each service shows its state and how long it has been
 in it, with Start, Stop, and Restart: Start for one that is not running, Stop
-and Restart for one that is. Each calls `services start`, `services stop`, or
+and Restart for one that is, and Stop as well for one runit keeps trying to
+bring up, so a service that keeps failing can be stopped. Each calls `services start`, `services stop`, or
 `services restart`, the same action the person runs at a terminal and the
 Agent calls. The root helper shows the exact act at Fulcrum's ask and runs
 `sv` only on the person's yes, with no terminal and no password. While one

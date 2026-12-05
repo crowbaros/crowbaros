@@ -315,17 +315,15 @@ impl Monitor {
         if self.service_busy {
             return;
         }
-        let Some(name) = self.service_rows.get(row).cloned() else {
-            return;
-        };
-        let service = self
+        let listed = self
             .snapshot
             .as_ref()
             .and_then(|s| s.details.services.as_ref().ok())
-            .and_then(|list| list.iter().find(|s| s.name == name));
-        if !service.is_some_and(|s| service_actions::offered(s, act)) {
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let Some(name) = service_actions::clicked(&self.service_rows, listed, row, act).map(|s| s.name.clone()) else {
             return;
-        }
+        };
         self.service_busy = true;
         self.message = service_actions::waiting(act, &name);
         cx.spawn(async move |this, cx| {

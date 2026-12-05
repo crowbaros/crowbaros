@@ -17,16 +17,33 @@ pub fn read() -> Result<Vec<Service>, String> {
 }
 
 /// Whether `act` makes sense for `service` now, and is not one Base refuses:
-/// start one that is not running, and stop or restart one that runs and is
-/// not kept up.
+/// start one that is not running; stop one that runs, or that runit is still
+/// trying to bring up (a service that keeps failing reads `down` or `finish`
+/// and `want up` between tries); restart one that runs. Never stop or
+/// restart one Base keeps up.
 pub fn offered(service: &Service, act: ServiceAct) -> bool {
     let running = service.state == ServiceState::Run;
+    let allowed = || crowbar_actions::services::refusal(act, &service.name).is_none();
     match act {
         ServiceAct::Start => !running,
-        ServiceAct::Stop | ServiceAct::Restart => {
-            running && crowbar_actions::services::refusal(act, &service.name).is_none()
+        ServiceAct::Stop => {
+            let retrying = service.want.as_deref() == Some("up") || service.state == ServiceState::Finish;
+            (running || retrying) && allowed()
         }
+        ServiceAct::Restart => running && allowed(),
     }
+}
+
+/// The service a click on `row` acts on: the one drawn in that row, as the
+/// person saw it, and only while it is still listed and the act is still
+/// offered. A list that changed between drawing and the click never turns a
+/// click on one service into an act on its neighbour.
+pub fn clicked<'a>(drawn: &[String], listed: &'a [Service], row: usize, act: ServiceAct) -> Option<&'a Service> {
+    let name = drawn.get(row)?;
+    listed
+        .iter()
+        .find(|service| &service.name == name)
+        .filter(|service| offered(service, act))
 }
 
 /// The button's label for `act`.
@@ -92,7 +109,7 @@ mod tests {
             state,
             pid: (state == ServiceState::Run).then_some(42),
             seconds: Some(10),
-            normally_up: true,
+            normally_up: Some(true),
             paused: false,
             want: None,
             kept_up: crowbar_ipc_kept_up(name),
@@ -101,7 +118,7 @@ mod tests {
     }
 
     fn crowbar_ipc_kept_up(name: &str) -> Option<String> {
-        crowbar_actions::services::parse_report(&format!("run: /var/service/{name}: (pid 1) 1s"))
+        crowbar_actions::services::parse_report(&format!("run: /var/service/{name}: (pid 1) 1s\n"))
             .pop()
             .and_then(|s| s.kept_up)
     }
@@ -112,12 +129,43 @@ mod tests {
         assert!(!offered(&running, ServiceAct::Start));
         assert!(offered(&running, ServiceAct::Stop));
         assert!(offered(&running, ServiceAct::Restart));
-        for state in [ServiceState::Down, ServiceState::Finish, ServiceState::Unknown] {
+        for state in [ServiceState::Down, ServiceState::Unknown] {
             let down = service("sshd", state);
             assert!(offered(&down, ServiceAct::Start), "{state:?}");
             assert!(!offered(&down, ServiceAct::Stop), "{state:?}");
             assert!(!offered(&down, ServiceAct::Restart), "{state:?}");
         }
+    }
+
+    #[test]
+    fn a_service_that_keeps_failing_offers_stop() {
+        let mut flapping = service("sshd", ServiceState::Down);
+        flapping.want = Some("up".into());
+        assert!(offered(&flapping, ServiceAct::Stop));
+        assert!(offered(&flapping, ServiceAct::Start));
+        assert!(!offered(&flapping, ServiceAct::Restart));
+        let finishing = service("sshd", ServiceState::Finish);
+        assert!(offered(&finishing, ServiceAct::Stop));
+        let mut lever = service("crowbar-lever", ServiceState::Down);
+        lever.want = Some("up".into());
+        assert!(!offered(&lever, ServiceAct::Stop));
+    }
+
+    #[test]
+    fn a_click_acts_on_the_service_drawn_in_its_row() {
+        let drawn: Vec<String> = ["crowbar-pipewire", "sshd"].map(String::from).to_vec();
+        // A service appears above them after the list was drawn.
+        let listed = vec![
+            service("bluetoothd", ServiceState::Run),
+            service("crowbar-pipewire", ServiceState::Run),
+            service("sshd", ServiceState::Run),
+        ];
+        let target = clicked(&drawn, &listed, 1, ServiceAct::Stop).unwrap();
+        assert_eq!(target.name, "sshd");
+        // One that has gone, or whose act is no longer offered, is not acted on.
+        assert!(clicked(&drawn, &listed[..2], 1, ServiceAct::Stop).is_none());
+        assert!(clicked(&drawn, &listed, 1, ServiceAct::Start).is_none());
+        assert!(clicked(&drawn, &listed, 5, ServiceAct::Stop).is_none());
     }
 
     #[test]

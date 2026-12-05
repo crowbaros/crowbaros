@@ -238,15 +238,17 @@ seconds.
 `{"name": "<service>"}` to Base's root helper, which shows the exact act,
 `sv` command included, at Fulcrum's ask and runs it only on a yes. `sv`'s
 output streams back as it comes. A service name is 1 to 64 letters, digits,
-dots, hyphens, underscores, or `@`, starting with a letter or digit; a name
+dots, hyphens, underscores, or `@`, starting with a letter, digit, or
+underscore; a name
 that is not enabled is `invalid-input` at the root helper, before any ask.
 
 Base keeps the desktop's services and what they stand on up
 (`crowbar_ipc::root_helper::KEPT_UP_SERVICES`, listed in
 [the root helper's README](../../base/helpers/README.md#the-services-base-keeps-up)).
-Each may be started, never stopped or restarted. The library refuses that
-`permission-denied`, with what the service is, before it connects, and the
-root helper refuses it again on its own. `services list` marks each in
+Each may be started, and `services stop` and `services restart` refuse it.
+The library refuses that `permission-denied`, with what the service is,
+before it connects, and the root helper refuses it again on its own, which
+covers Lever's calls straight to the root helper. `services list` marks each in
 `kept_up`, and every service action's description names them, so a thread
 sees the rule before it calls.
 

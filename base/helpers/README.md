@@ -165,7 +165,7 @@ are settled here:
      and no terminal.
    - **Service acts:** `{"thing":"services","act":"start"|"stop"|"restart","args":{"name":"<service>"}}`.
      The name is 1 to 64 letters, digits, dots, hyphens, underscores, or
-     `@`, starting with a letter or digit, and must be a directory in
+     `@`, starting with a letter, digit, or underscore, and must be a directory in
      `/var/service`; anything else is `invalid-input` before any ask. The
      ask shows the action, the service, what it does, and the command,
      `/usr/bin/sv <start|stop|restart> /var/service/<service>`. `sv` waits
@@ -175,9 +175,9 @@ are settled here:
 
 ### The services Base keeps up
 
-Base needs these up for the desktop to work, so the root helper never stops
-or restarts them, for the person or for a thread, and in no batch. Each may be
-started, so one that is down can be brought back. The refusal is
+Base needs these up for the desktop to work, so the root helper refuses
+`services stop` and `services restart` for them, from the person or a thread,
+alone or in a batch. `services start` may bring one that is down back. The refusal is
 `permission-denied`, says what the service is, and comes before any ask; the
 audit line reads `refused:kept_up`. The list is
 `crowbar_ipc::root_helper::KEPT_UP_SERVICES`, which `crowbar` and Monitor read
@@ -198,8 +198,12 @@ as well.
 
 Sound (`crowbar-pipewire`), the network (`dhcpcd`, `iwd`), Bluetooth, SSH,
 the system's log, the consoles' gettys, and `crowbar-ctrl-alt-del` may be
-stopped and restarted behind the ask. Root at a console still runs `sv` on
-any of them.
+stopped and restarted behind the ask.
+
+The guard is on the `services` actions. An explicit root command, such as
+`sv stop /var/service/crowbar-compositor` sent as `argv`, is not one of them:
+the ask shows it as the command it is, and it runs on a yes, as any explicit
+command does. Root at a console still runs `sv` on any service.
 
 The launcher also serves Viewer's fixed `wallpaper.rgba` preference through
 `wallpaper_info` (revision and dimensions) and `wallpaper_data` (pixels for

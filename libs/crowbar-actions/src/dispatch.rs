@@ -477,7 +477,14 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                 let mut lines = vec![
                     format!("{}: {}", s.name, printable(&services::describe_state(&s))),
                     format!("pid: {}", s.pid.map_or_else(|| "none".to_string(), |p| p.to_string())),
-                    format!("at boot: {}", if s.normally_up { "up" } else { "down" }),
+                    format!(
+                        "at boot: {}",
+                        match s.normally_up {
+                            Some(true) => "up",
+                            Some(false) => "down",
+                            None => "unknown",
+                        }
+                    ),
                 ];
                 if let Some(what) = &s.kept_up {
                     lines.push(format!(

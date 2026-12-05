@@ -593,7 +593,7 @@ fn parse_service_name(args: &Value, act: &str) -> Result<String, (RootErrorCode,
         .ok_or_else(|| invalid(format!("Action 'services {act}' requires a 'name' string.")))?;
     if !is_valid_service_name(name) {
         return Err(invalid(format!(
-            "Invalid service name '{}': use 1 to 64 letters, digits, dots, hyphens, underscores, or '@', starting with a letter or digit.",
+            "Invalid service name '{}': use 1 to 64 letters, digits, dots, hyphens, underscores, or '@', starting with a letter, digit, or underscore.",
             name.escape_default()
         )));
     }

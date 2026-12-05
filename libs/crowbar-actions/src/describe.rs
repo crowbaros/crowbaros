@@ -803,7 +803,7 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
                 act: id.act().to_string(),
                 summary: summary.to_string(),
                 description: format!(
-                    "{what} via Base's root helper behind Fulcrum's ask, with no password and no terminal. Fails if the service does not reach its new state within seven seconds. {}",
+                    "{what} via Base's root helper behind Fulcrum's ask, with no password and no terminal. Fails if the service does not reach its new state within seven seconds; runit goes on trying, so services show says where it got. {}",
                     kept_up_note()
                 ),
                 mutates: true,
@@ -1011,7 +1011,7 @@ fn service_name_input_schema(description: &str) -> Value {
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 64,
-                "pattern": "^[A-Za-z0-9][A-Za-z0-9._@-]*$",
+                "pattern": "^[A-Za-z0-9_][A-Za-z0-9._@-]*$",
                 "description": description
             }
         },
@@ -1032,7 +1032,10 @@ fn service_schema() -> Value {
             },
             "pid": { "type": ["integer", "null"], "minimum": 0, "description": "Its process, while it runs." },
             "seconds": { "type": ["integer", "null"], "minimum": 0, "description": "How long it has been in this state." },
-            "normally_up": { "type": "boolean", "description": "Whether runit starts it at boot." },
+            "normally_up": {
+                "type": ["boolean", "null"],
+                "description": "Whether runit starts it at boot, or null when the report does not say."
+            },
             "paused": { "type": "boolean", "description": "Whether it is paused." },
             "want": {
                 "type": ["string", "null"],

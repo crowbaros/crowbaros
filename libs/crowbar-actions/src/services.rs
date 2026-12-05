@@ -95,8 +95,9 @@ pub struct Service {
     pub pid: Option<u32>,
     /// How long it has been in this state.
     pub seconds: Option<u64>,
-    /// Whether runit starts it at boot (no `down` file).
-    pub normally_up: bool,
+    /// Whether runit starts it at boot (no `down` file), or `None` when the
+    /// report does not say, as for an unknown state.
+    pub normally_up: Option<bool>,
     /// Whether it is paused (`sv pause`).
     pub paused: bool,
     /// Whether runit has been told to bring it up or down and it has not yet.
@@ -217,7 +218,7 @@ fn check_name(name: &str) -> Result<(), ActionError> {
         Ok(())
     } else {
         Err(ActionError::invalid_input(format!(
-            "Invalid service name '{}': use 1 to 64 letters, digits, dots, hyphens, underscores, or '@', starting with a letter or digit.",
+            "Invalid service name '{}': use 1 to 64 letters, digits, dots, hyphens, underscores, or '@', starting with a letter, digit, or underscore.",
             name.escape_default()
         )))
     }
@@ -267,10 +268,15 @@ fn read_report(path: &Path) -> Result<(String, Duration), ActionError> {
 /// `down: /var/service/x: 5s, normally up, want up`, or
 /// `fail: /var/service/x: unable to change to service directory: ...`. What a
 /// service's log service is doing is left out. A line that names no service
-/// is passed over.
+/// in `/var/service` is passed over, and so is a last line with no newline,
+/// which Base's publisher cut at its size limit.
 pub fn parse_report(text: &str) -> Vec<Service> {
     let mut services: Vec<Service> = Vec::new();
-    for line in text.lines() {
+    let whole = match text.rfind('\n') {
+        Some(end) => &text[..end],
+        None => "",
+    };
+    for line in whole.lines() {
         let Some(service) = parse_line(line) else {
             continue;
         };
@@ -288,11 +294,8 @@ fn parse_line(line: &str) -> Option<Service> {
         Some((path, rest)) => (path, rest),
         None => (rest.strip_suffix(':').unwrap_or(rest), ""),
     };
-    // A service in Base's directory, or one named alone; never another path.
-    let name = path
-        .strip_prefix(SERVICE_DIR)
-        .and_then(|rest| rest.strip_prefix('/'))
-        .unwrap_or(path);
+    // A service in Base's directory; never another path.
+    let name = path.strip_prefix(SERVICE_DIR)?.strip_prefix('/')?;
     if !is_valid_service_name(name) {
         return None;
     }
@@ -307,7 +310,7 @@ fn parse_line(line: &str) -> Option<Service> {
                 state: ServiceState::Unknown,
                 pid: None,
                 seconds: None,
-                normally_up: true,
+                normally_up: None,
                 paused: false,
                 want: None,
                 kept_up,
@@ -349,7 +352,7 @@ fn parse_line(line: &str) -> Option<Service> {
         state,
         pid,
         seconds,
-        normally_up,
+        normally_up: Some(normally_up),
         paused,
         want,
         kept_up,
@@ -389,8 +392,8 @@ pub fn describe_state(service: &Service) -> String {
         text.push_str(", paused");
     }
     match (service.state, service.normally_up) {
-        (ServiceState::Run, false) => text.push_str(", normally down"),
-        (ServiceState::Down | ServiceState::Finish, true) => text.push_str(", normally up"),
+        (ServiceState::Run, Some(false)) => text.push_str(", normally down"),
+        (ServiceState::Down | ServiceState::Finish, Some(true)) => text.push_str(", normally up"),
         _ => {}
     }
     if let Some(want) = &service.want {
@@ -474,24 +477,24 @@ run: /var/service/../etc: (pid 1) 1s
         assert_eq!(compositor.state, ServiceState::Run);
         assert_eq!(compositor.pid, Some(702));
         assert_eq!(compositor.seconds, Some(3725));
-        assert!(compositor.normally_up);
+        assert_eq!(compositor.normally_up, Some(true));
         assert!(compositor.kept_up.as_deref().unwrap().contains("Fulcrum"));
         assert_eq!(describe_state(compositor), "running 1h 2m");
 
         let pipewire = by_name(&services, "crowbar-pipewire");
-        assert!(!pipewire.normally_up);
+        assert_eq!(pipewire.normally_up, Some(false));
         assert_eq!(pipewire.kept_up, None);
         assert_eq!(describe_state(pipewire), "running 50s, normally down");
 
         let sshd = by_name(&services, "sshd");
         assert_eq!(sshd.state, ServiceState::Down);
         assert_eq!(sshd.pid, None);
-        assert!(sshd.normally_up);
+        assert_eq!(sshd.normally_up, Some(true));
         assert_eq!(sshd.want.as_deref(), Some("up"));
         assert_eq!(describe_state(sshd), "down 12s, normally up, want up");
 
         let tty = by_name(&services, "agetty-tty3");
-        assert!(!tty.normally_up);
+        assert_eq!(tty.normally_up, Some(false));
         assert_eq!(describe_state(tty), "down 4s");
 
         let socklog = by_name(&services, "socklog-unix");
@@ -503,8 +506,24 @@ run: /var/service/../etc: (pid 1) 1s
 
         let broken = by_name(&services, "broken");
         assert_eq!(broken.state, ServiceState::Unknown);
+        assert_eq!(broken.normally_up, None);
         assert!(describe_state(broken).starts_with("fail: unable to change"));
         assert_eq!(by_name(&services, "odd").state, ServiceState::Unknown);
+    }
+
+    #[test]
+    fn a_line_outside_var_service_and_a_last_line_cut_short_are_passed_over() {
+        let services = parse_report(
+            "run: /var/service/sshd: (pid 9) 5s\n\
+             run: sshd-bare: (pid 3) 1s\n\
+             error: stray: words from sv's stderr\n\
+             run: /etc/sv/dbus: (pid 4) 1s\n\
+             run: /var/service/_worker: (pid 5) 2s\n\
+             run: /var/service/ssh",
+        );
+        let names: Vec<&str> = services.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["_worker", "sshd"]);
+        assert!(parse_report("run: /var/service/sshd: (pid 9) 5s").is_empty());
     }
 
     #[test]

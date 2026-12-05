@@ -86,11 +86,12 @@ pub fn is_valid_snapshot_label(label: &str) -> bool {
 pub const SERVICE_DIR: &str = "/var/service";
 
 /// Validates a runit service name: 1 to 64 ASCII letters, digits, dots,
-/// hyphens, underscores, or `@`, starting with a letter or digit, so a name can
-/// never be a path, leave [`SERVICE_DIR`], or read as an option.
+/// hyphens, underscores, or `@`, starting with a letter, digit, or
+/// underscore, so a name can never be a path, leave [`SERVICE_DIR`], be one
+/// runit passes over (a leading dot), or read as an option.
 pub fn is_valid_service_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
-        && name.as_bytes()[0].is_ascii_alphanumeric()
+        && (name.as_bytes()[0].is_ascii_alphanumeric() || name.as_bytes()[0] == b'_')
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-@".contains(&b))
 }
 
@@ -557,6 +558,7 @@ mod tests {
             "agetty-tty1",
             "getty@tty1",
             "a.b_c",
+            "_worker",
             &"a".repeat(64),
         ] {
             assert!(is_valid_service_name(good), "{good:?} should be accepted");
@@ -568,7 +570,6 @@ mod tests {
             "../sshd",
             "/var/service/sshd",
             "-r",
-            "_x",
             ".hidden",
             "a b",
             "a/b",
