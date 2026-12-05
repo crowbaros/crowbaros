@@ -119,7 +119,7 @@ pub const KEPT_UP_SERVICES: &[(&str, &str)] = &[
     ("crowbar-lever", "Lever, which every thread runs in"),
     (
         "crowbar-monitor-status",
-        "the service report that `services list` and Monitor read",
+        "the service report that Monitor and the services list action read",
     ),
     (
         "seatd",
