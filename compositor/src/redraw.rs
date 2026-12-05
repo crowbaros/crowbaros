@@ -308,10 +308,11 @@ impl State {
                 .any(|window| window.workspace == workspace && window.thread.is_some());
         }
         !self.workspace_is_showing(workspace)
-            || self
-                .windows
-                .iter()
-                .any(|window| window.workspace == workspace && self.is_window_offscreen_active(window.surface))
+            || self.windows.iter().any(|window| {
+                window.workspace == workspace
+                    && (self.is_window_offscreen_active(window.surface)
+                        || (self.offscreen_one_shot.contains(&window.surface) && !self.window_is_shown(window.surface)))
+            })
     }
 
     /// Queues an off-screen frame pass for a hidden workspace that has active

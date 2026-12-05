@@ -389,6 +389,12 @@ impl State {
         if self.locked() || !self.windows.iter().any(|window| window.surface == surface) {
             return;
         }
+        // A window that opens where no display shows it, as under a visit
+        // to an Agent's workspace, does not take the keys the person is
+        // typing into what they see; it wants attention instead.
+        if !self.window_is_shown(surface) {
+            return;
+        }
         let takes = match self.xdg.get(&surface).and_then(|xdg| xdg.toplevel.parent) {
             // A thread's window opens in its Agent's workspace and never
             // takes the person's keyboard (`agent_workspaces.rs`).

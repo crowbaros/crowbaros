@@ -483,7 +483,7 @@ impl State {
                 );
             }
         }
-        if paint_cursors && self.workspace_is_showing(window.workspace) {
+        if paint_cursors && !self.locked() && self.window_is_shown(surface) {
             elements.extend(self.window_cursor_elements(rect));
         }
         let scale_120 = self

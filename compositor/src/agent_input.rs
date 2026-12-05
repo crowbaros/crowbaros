@@ -422,7 +422,7 @@ impl State {
         let showing: Vec<&crate::windows::Window> = self
             .windows
             .iter()
-            .filter(|w| self.workspace_is_showing(w.workspace))
+            .filter(|w| self.window_is_shown(w.surface))
             .collect();
         let Some(pos) = showing.iter().position(|w| w.surface == surface) else {
             return true;
@@ -1749,8 +1749,8 @@ impl State {
         if let Some(owner) = self.agent_input.window_owner.get(&surface).cloned()
             && owner != thread
         {
-            let owner_still_authorized =
-                !matches!(self.authorize_window_use(&owner, surface), UseAuthorization::Denied);
+            let owner_still_authorized = !self.locked_for(&owner, surface)
+                && !matches!(self.authorize_window_use(&owner, surface), UseAuthorization::Denied);
             if owner_still_authorized {
                 return Err(("in_use", "another thread is currently using this window".into()));
             }
