@@ -12,6 +12,7 @@ build, so writing the same source again would rebuild GPUI for nothing. A
 source that differs from what the script made, as when someone has edited
 it, is made again."""
 import hashlib
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -72,15 +73,26 @@ def tree(directory):
 
 
 def archive(root, name, sha, version):
-    """The crate's archive in the cache, downloaded once and checked every time."""
+    """The crate's archive in the cache, downloaded once and checked every time.
+
+    A download is written to a file of its own and kept only once it matches,
+    so one that stops partway is never kept. A kept archive that no longer
+    matches is removed, so the next run downloads it again."""
     cache = root / ".upstream-cache"
     cache.mkdir(exist_ok=True)
     kept = cache / f"{name}-{version}.crate"
     if not kept.exists():
         with urllib.request.urlopen(url(name, version), timeout=60) as response:
-            kept.write_bytes(response.read())
+            data = response.read()
+        if hashlib.sha256(data).hexdigest() != sha:
+            raise SystemExit(f"{name} {version}: the download did not match its checksum")
+        handle, part = tempfile.mkstemp(prefix=kept.name + ".", dir=cache)
+        with os.fdopen(handle, "wb") as out:
+            out.write(data)
+        Path(part).replace(kept)
     if hashlib.sha256(kept.read_bytes()).hexdigest() != sha:
-        raise SystemExit(f"{name} {version}: archive checksum mismatch")
+        kept.unlink()
+        raise SystemExit(f"{name} {version}: the kept archive did not match its checksum; it was removed")
     return kept
 
 

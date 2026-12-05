@@ -127,7 +127,7 @@ index ed77695..c7eec96 100644
  }
  
 diff --git a/gpui_linux/src/linux/wayland/client.rs b/gpui_linux/src/linux/wayland/client.rs
-index 184df58..a4834b6 100644
+index 184df58..6d9adf0 100644
 --- a/gpui_linux/src/linux/wayland/client.rs
 +++ b/gpui_linux/src/linux/wayland/client.rs
 @@ -1510,6 +1510,17 @@ impl WaylandConnection {
@@ -148,8 +148,40 @@ index 184df58..a4834b6 100644
      pub(crate) fn active_window(&self) -> Option<AnyWindowHandle> {
          self.0
              .borrow_mut()
+@@ -3042,7 +3053,13 @@ impl Dispatch<wl_data_source::WlDataSource, DataSourceKind> for WaylandClientSta
+                 data_source.destroy();
+             }
+             (DataSourceKind::Drag, wl_data_source::Event::Send { fd, .. }) => {
+-                let Some(external_drag) = state.external_drag.as_ref() else {
++                // CrowbarOS: only the drag in progress sends its list. A source
++                // left from an earlier drag has none to send.
++                let Some(external_drag) = state
++                    .external_drag
++                    .as_ref()
++                    .filter(|drag| drag.source == *data_source)
++                else {
+                     return;
+                 };
+                 let bytes = external_drag.bytes.clone();
+@@ -3052,6 +3069,16 @@ impl Dispatch<wl_data_source::WlDataSource, DataSourceKind> for WaylandClientSta
+                 DataSourceKind::Drag,
+                 wl_data_source::Event::DndFinished | wl_data_source::Event::Cancelled,
+             ) => {
++                // CrowbarOS: an earlier drag's source ending leaves the drag in
++                // progress as it is.
++                if state
++                    .external_drag
++                    .as_ref()
++                    .is_none_or(|drag| drag.source != *data_source)
++                {
++                    data_source.destroy();
++                    return;
++                }
+                 let Some(external_drag) = state.external_drag.take() else {
+                     return;
+                 };
 diff --git a/gpui_linux/src/linux/wayland/clipboard.rs b/gpui_linux/src/linux/wayland/clipboard.rs
-index 8e5713d..486232b 100644
+index 8e5713d..78ca7af 100644
 --- a/gpui_linux/src/linux/wayland/clipboard.rs
 +++ b/gpui_linux/src/linux/wayland/clipboard.rs
 @@ -30,6 +30,9 @@ pub(crate) struct Clipboard {
@@ -219,6 +251,24 @@ index 8e5713d..486232b 100644
      pub fn read(&mut self) -> Option<ClipboardItem> {
          let offer = self.current_offer.as_ref()?;
          if let Some(cached) = self.cached_read.clone() {
+@@ -237,6 +269,17 @@ impl Clipboard {
+     }
+ 
+     pub fn send_bytes(&self, fd: OwnedFd, bytes: Vec<u8>) {
++        // CrowbarOS: the receiver may hand over a blocking pipe. Writing to it
++        // here, on the event loop, must wait for room and not hold the loop.
++        // SAFETY: fcntl reads and sets the status flags of a descriptor this
++        // function owns.
++        unsafe {
++            let raw = fd.as_raw_fd();
++            let flags = libc::fcntl(raw, libc::F_GETFL);
++            if flags != -1 {
++                libc::fcntl(raw, libc::F_SETFL, flags | libc::O_NONBLOCK);
++            }
++        }
+         let mut written = 0;
+         self.loop_handle
+             .insert_source(
 diff --git a/gpui_linux/src/linux/wayland/clipboard/data.rs b/gpui_linux/src/linux/wayland/clipboard/data.rs
 index 9ba3231..15188e0 100644
 --- a/gpui_linux/src/linux/wayland/clipboard/data.rs

@@ -105,6 +105,45 @@ fn files_clipboard_and_drag_reach_the_app() {
     assert!(offer.contains("self.revision += 1;"));
 }
 
+/// A drag's late events belong to its own source: an earlier drag that
+/// finishes after Files starts another neither sends the new drag's list nor
+/// ends it.
+#[test]
+fn an_earlier_drags_source_leaves_the_drag_in_progress_alone() {
+    let client = source("gpui_linux/src/linux/wayland/client.rs");
+    let send = between(
+        &client,
+        "            (DataSourceKind::Drag, wl_data_source::Event::Send { fd, .. }) => {",
+        "            }\n",
+    );
+    assert!(send.contains(".filter(|drag| drag.source == *data_source)"));
+    let end = between(
+        &client,
+        "wl_data_source::Event::DndFinished | wl_data_source::Event::Cancelled,",
+        "external_drag.window.handle_input(input);",
+    );
+    let (check, take) = end
+        .split_once("state.external_drag.take()")
+        .expect("the drag in progress is taken when it ends");
+    assert!(check.contains(".is_none_or(|drag| drag.source != *data_source)"));
+    assert!(check.contains("data_source.destroy();"));
+    assert!(take.contains("external_drag.source.destroy();"));
+}
+
+/// The receiver of a clipboard or drag transfer may hand over a blocking
+/// pipe. The event loop writes to it only once it is non-blocking, so a full
+/// pipe waits for room and does not hold every window.
+#[test]
+fn transfers_never_block_the_event_loop() {
+    let clipboard = source("gpui_linux/src/linux/wayland/clipboard.rs");
+    let send = between(
+        &clipboard,
+        "    pub fn send_bytes(&self, fd: OwnedFd, bytes: Vec<u8>) {",
+        "self.loop_handle",
+    );
+    assert!(send.contains("libc::fcntl(raw, libc::F_SETFL, flags | libc::O_NONBLOCK)"));
+}
+
 /// Source is optional in the Wayland protocol. Axis + Frame must reach the
 /// tested selector, and both representations must be consumed once per frame.
 #[test]

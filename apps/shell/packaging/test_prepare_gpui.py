@@ -95,6 +95,8 @@ class Prepare(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.prepare()
         self.assertFalse((self.root / "gpui-source").exists())
+        # It is removed, so the next run downloads it again.
+        self.assertFalse((self.root / ".upstream-cache/gpui-pre-linux-0.1.0.crate").exists())
 
     def test_refuses_a_directory_it_did_not_make(self):
         (self.root / "gpui-source").mkdir()

@@ -125,6 +125,14 @@ held now, with upstream's Wayland drag source, which builds the URI list and
 offers Copy and Move. Ordinary text and image reads use GPUI's own clipboard
 reader.
 
+Two fixes to upstream's transfers come with it. Upstream keeps one drag, so
+an earlier drag whose target finished late ended the drag in progress, and
+could send it its own list. Now only the drag in progress sends its list or
+ends, and an earlier drag's source is only destroyed. And the event loop wrote
+each transfer to the receiver's pipe as the receiver handed it over, blocking
+or not, so a slow receiver of a long list could hold every window; the pipe is
+now made non-blocking first.
+
 ### server-decorations: a window keeps the decorations it asked for
 
 Fulcrum offers no decoration protocol, and draws each window's frame itself.
