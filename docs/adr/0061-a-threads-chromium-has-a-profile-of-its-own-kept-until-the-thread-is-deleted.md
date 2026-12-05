@@ -35,6 +35,6 @@ These are the facts as seen on December 5, 2026, in a lab guest on Base's image,
 - Every thread that starts Chromium keeps a profile on disk until it is deleted, with what Chromium caches.
 - Chromium encrypts a thread's sign-ins with a key it keeps in the person's keyring, as it does the person's.
 - A thread that somehow has no socket of its own starts its Chromium, with the flag, on the person's socket, as any window it opens would be.
-- `CROWBAR_THREAD_ID` is no wall. A program of a thread can clear it, and a program of the person's can set it. What a share holds against is unchanged: an Agent that is mistaken, not a program set on getting round it.
+- `CROWBAR_THREAD_ID` is no wall. A program of a thread can clear it, and a program of the person's can set it. A thread that names a profile of its own choosing with `--user-data-dir` gets that one, as Chromium takes the last it is given. What a share holds against is unchanged: an Agent that is mistaken, not a program set on getting round it.
 - A Chromium a thread starts never ends the person's: they never share a profile.
 - Lever gains `--thread-files`, a directory with one directory for each thread's own files.

@@ -9,6 +9,8 @@
 # --force-renderer-accessibility, so each page's content is in its tree
 # (ADR 0047). The person's own Chromium gets neither: the flag slows every
 # page.
+# A --user-data-dir the caller passes comes later and wins, as Chromium
+# takes the last: the thread's ID is no wall (ADR 0061).
 export GOOGLE_API_KEY="no"
 export GOOGLE_DEFAULT_CLIENT_ID="no"
 export GOOGLE_DEFAULT_CLIENT_SECRET="no"

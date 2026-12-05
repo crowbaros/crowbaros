@@ -2455,7 +2455,14 @@ def _agent_chromium_tree(stub):
     s.key('meta_l', 'spc')
     s.wait('drawer opens for the Chromium check', lambda: s.agent_view()['drawer_up'])
     s.key('ctrl', 'n')
-    s.wait('new thread opens for the Chromium check', lambda: not s.agent_view()['state']['list_view'])
+    s.wait('new thread opens for the Chromium check',
+           lambda: (v := s.agent_view()) and not v['state']['list_view'] and v['state']['thread'] is None)
+    # New threads are in Full access since /default-mode above: this one asks.
+    s.type('/mode ask-first')
+    s.key('ret')
+    s.wait('new thread set to Ask first for the Chromium check',
+           lambda: s.agent_view()['state'].get('pending_mode') == 'ask-first'
+           or s.agent_view()['state'].get('mode') == 'ask-first')
     s.type('please chromium-open')
     s.key('ret')
     request = s.wait('the thread asks before it starts Chromium',
