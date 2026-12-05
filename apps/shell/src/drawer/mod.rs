@@ -48,6 +48,9 @@ use crate::{
 };
 
 pub const AGENT_HEADER_HEIGHT: f32 = 52.;
+/// How wide the floating mark over a fullscreen window may grow: YOLO mode's
+/// state, the mark, and its Stop.
+const MARK_OVERLAY_WIDTH: f32 = 248.;
 
 /// What the summon gesture, Super+Space, does (ADR 0035).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -186,6 +189,9 @@ pub fn sync_agent_view(model: &Entity<Model>, cx: &App) {
         if !view.state.mark_shows_stop() {
             view.mark_stop = None;
         }
+        if !view.state.yolo_mode {
+            view.mark_yolo = None;
+        }
         if !view.drawer_up {
             view.controls.clear();
             view.drawer_output = None;
@@ -206,6 +212,16 @@ pub fn stop_all_from_mark(model: &Entity<Model>, cx: &mut App) {
     }
 }
 
+/// Turns YOLO mode off when the person clicks the YOLO state on the mark,
+/// in the bar or over a fullscreen window.
+pub fn yolo_off_from_mark(model: &Entity<Model>, cx: &mut App) {
+    log::info!("SHELL agent-mark yolo-off=true");
+    let effects = model.update(cx, |m, _| m.agent.handle_intent(AgentIntent::SwitchYoloMode(false)));
+    if apply_effects_from_app(model, effects, cx) {
+        cx.refresh_windows();
+    }
+}
+
 /// Opens, moves, or removes the floating fullscreen mark overlay to match
 /// whether a fullscreen window is covering the bar while the mark is active.
 pub fn sync_mark_overlay(model: &Entity<Model>, cx: &mut App) -> bool {
@@ -219,7 +235,8 @@ pub fn sync_mark_overlay(model: &Entity<Model>, cx: &mut App) -> bool {
         } else {
             m.agent.state().mark
         };
-        let want = fullscreen_mark_overlay_output(effective_mark, &m.snapshot, drawer_shows);
+        let want =
+            fullscreen_mark_overlay_output(effective_mark, m.agent.state().root_sign(), &m.snapshot, drawer_shows);
         let existing = m.mark_overlay.as_ref().map(|(_, out)| out.clone());
         (want, existing, effective_mark)
     };
@@ -237,7 +254,7 @@ pub fn sync_mark_overlay(model: &Entity<Model>, cx: &mut App) -> bool {
                     "mark",
                     Layer::Overlay,
                     Anchor::TOP | Anchor::RIGHT,
-                    176.,
+                    MARK_OVERLAY_WIDTH,
                     28.,
                     Some(-1.),
                     Some((px(8.), px(12.), px(0.), px(0.))),
@@ -285,6 +302,7 @@ enum ShellEffect {
         command: agent::types::AgentCommand,
     },
     StopAgentHands,
+    Root(agent::RootOp),
     AnswerShareWithGrant {
         grant: Option<agent::ShareGrant>,
         thread: String,
@@ -355,6 +373,7 @@ fn classify_effect(effect: AgentEffect) -> RoutedEffect {
             RoutedEffect::Shell(Box::new(ShellEffect::ResumeAndSend { grants, command }))
         }
         AgentEffect::StopAgentHands => RoutedEffect::Shell(Box::new(ShellEffect::StopAgentHands)),
+        AgentEffect::Root(op) => RoutedEffect::Shell(Box::new(ShellEffect::Root(op))),
         AgentEffect::AnswerShareWithGrant {
             grant,
             thread,
@@ -538,6 +557,34 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
                 if let Err(err) = compositor.revoke_share(&thread, kind.as_deref(), target.as_deref(), token.as_deref())
                 {
                     log::warn!("Revoke share failed: {err}");
+                }
+            });
+            false
+        }
+        ShellEffect::Root(op) => {
+            let (compositor, tx) = {
+                let m = model.read(cx);
+                (m.compositor.clone(), m.tx.clone())
+            };
+            // On the share worker, so a press's ask never overtakes a grant
+            // made with an earlier one.
+            enqueue_share_work(move || {
+                let (result, what) = match &op {
+                    agent::RootOp::AskYoloMode => (compositor.ask_yolo_mode(), "ask for YOLO mode"),
+                    agent::RootOp::YoloModeOff => (compositor.yolo_mode_off(), "turn YOLO mode off"),
+                    agent::RootOp::AskRootAllowance(thread) => (
+                        compositor.ask_root_allowance(thread),
+                        "ask to let this thread act as root",
+                    ),
+                    agent::RootOp::EndRootAllowance(thread) => (
+                        compositor.end_root_allowance(thread),
+                        "end this thread's root allowance",
+                    ),
+                };
+                log::info!("SHELL root op={op:?} ok={}", result.is_ok());
+                if let Err(err) = result {
+                    log::warn!("Could not {what}: {err}");
+                    let _ = tx.send(crate::events::Event::RootAskFailed(format!("Could not {what}: {err}")));
                 }
             });
             false
@@ -1682,6 +1729,10 @@ mod tests {
                 next: Mark::Working,
             }),
             RoutedEffect::Shell(b) if matches!(*b, ShellEffect::LogMarkChange { .. })
+        ));
+        assert!(matches!(
+            classify_effect(AgentEffect::Root(crate::agent::RootOp::AskYoloMode)),
+            RoutedEffect::Shell(b) if *b == ShellEffect::Root(crate::agent::RootOp::AskYoloMode)
         ));
         assert!(matches!(
             classify_effect(AgentEffect::Focus(FocusTarget::Composer)),

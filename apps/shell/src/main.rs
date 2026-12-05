@@ -141,6 +141,23 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                     refresh = true;
                 }
             }
+            Event::RootState(root) => {
+                let effects = model.update(cx, |m, _| {
+                    m.agent.handle_intent(AgentIntent::RootState {
+                        yolo: root.yolo,
+                        allowances: root.allowances,
+                    })
+                });
+                if drawer::apply_effects_from_app(model, effects, cx) {
+                    refresh = true;
+                }
+            }
+            Event::RootAskFailed(message) => {
+                let effects = model.update(cx, |m, _| m.agent.handle_intent(AgentIntent::RootAskFailed(message)));
+                if drawer::apply_effects_from_app(model, effects, cx) {
+                    refresh = true;
+                }
+            }
             Event::SharesChanged(shares) => {
                 let effects = model.update(cx, |m, _| {
                     m.agent.handle_intent(AgentIntent::SharesState {

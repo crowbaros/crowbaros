@@ -53,6 +53,11 @@ pub enum Event {
     /// The threads whose asks to act as root wait over the Agent's surface,
     /// from Fulcrum's `asks` event.
     AsksWaiting(Vec<String>),
+    /// YOLO mode and the threads' root allowances, from Fulcrum's `root`
+    /// event.
+    RootState(crate::compositor::RootState),
+    /// Fulcrum raised no ask for YOLO mode or a root allowance.
+    RootAskFailed(String),
     /// Fulcrum served a clipboard or primary selection read for a thread.
     ShareTake(crate::compositor::ShareTake),
     /// The brief take highlight on the bar mark finished.

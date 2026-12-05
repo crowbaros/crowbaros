@@ -4,7 +4,7 @@
 use serde::Serialize;
 
 use super::types::{
-    AgentEvent, CommandInfo, EffortInfo, Mark, ModeInfo, ModelInfo, RequestState, RequestView, ResumedThread,
+    AgentEvent, CommandInfo, EffortInfo, Mark, ModeInfo, ModelInfo, RequestState, RequestView, ResumedThread, RootSign,
     StatusInfo, Subagent, SubagentMessage, SubagentState, ThreadSummary, Turn, TurnState, WaitWire, calm_turn_error,
     request_view, share_request_view, unix_now,
 };
@@ -103,6 +103,12 @@ pub struct AgentState {
     /// from Fulcrum's `asks` event. Fulcrum draws each; the mark shows them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ask_threads: Vec<String>,
+    /// Whether YOLO mode is on, from Fulcrum's `root` event (ADR 0054).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub yolo_mode: bool,
+    /// The threads that hold a root allowance, from Fulcrum's `root` event.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub root_allowances: Vec<String>,
     /// Active Fulcrum Allowances across all threads (`shares_changed` / `list_shares`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub active_allowances: Vec<ShareAllowance>,
@@ -387,6 +393,34 @@ impl AgentState {
         self.hands_stopped = stopped;
         self.refresh_mark();
         changed || self.mark != before_mark
+    }
+
+    /// Sets YOLO mode and the threads' root allowances as Fulcrum holds
+    /// them. Returns whether anything changed.
+    pub fn set_root_state(&mut self, yolo: bool, allowances: Vec<String>) -> bool {
+        let changed = self.yolo_mode != yolo || self.root_allowances != allowances;
+        self.yolo_mode = yolo;
+        self.root_allowances = allowances;
+        changed
+    }
+
+    /// Whether the thread in front holds a root allowance.
+    pub fn thread_has_root_allowance(&self) -> bool {
+        self.thread
+            .as_ref()
+            .is_some_and(|thread| self.root_allowances.contains(thread))
+    }
+
+    /// What the mark shows of root, beside its state: YOLO mode, or that
+    /// some thread holds a root allowance.
+    pub fn root_sign(&self) -> Option<RootSign> {
+        if self.yolo_mode {
+            Some(RootSign::Yolo)
+        } else if !self.root_allowances.is_empty() {
+            Some(RootSign::Allowance)
+        } else {
+            None
+        }
     }
 
     /// Sets the threads whose asks wait over the Agent's surface. Returns

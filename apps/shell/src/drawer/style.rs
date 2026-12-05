@@ -216,8 +216,8 @@ pub(crate) fn ago(now: i64, then: i64) -> String {
 
 /// The small label that says what an icon's control does.
 pub(crate) struct Tip {
-    label: SharedString,
-    palette: Palette,
+    pub(crate) label: SharedString,
+    pub(crate) palette: Palette,
 }
 
 impl Tip {
