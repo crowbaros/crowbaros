@@ -520,8 +520,10 @@ ACP today:
     account's limit on watches is reached, is refused, and a wait on too many
     is asked for a narrower `path`. A folder the person's account may not
     read is not watched, and refuses nothing. A wait on a folder that is not
-    there yet watches the folder it would be in, and the folder itself, and
-    all in it, once it is made. A wait on a file whose folder is removed or
+    there yet watches the folder it would be in, which must be there, and
+    the folder itself, and all in it, once it is made; one made holding more
+    than 1024 folders is told as `created` and then not watched, as any wait
+    on more. A wait on a file whose folder is removed or
     swapped hears the file `removed`. Lever reads at most 256 KiB of
     changes each time it wakes.
   All in-turn waits run asynchronously on Lever's `poll(2)` loop (event waits

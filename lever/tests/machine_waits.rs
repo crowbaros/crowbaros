@@ -726,6 +726,8 @@ fn a_wait_on_a_file_hears_its_folder_swapped_and_a_folder_it_cannot_read_refuses
     let mut peer = handshake(&lever.person);
     let (tid, turn) = send_in(&mut peer, None, "set", &mine);
     let events = turn_events(&mut peer, &tid, turn);
+    // Readable again before any assertion, so the test leaves nothing behind.
+    std::fs::set_permissions(mine.join("locked"), std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(tool_result(&events, "FILE=")["wait"].is_string(), "{events:?}");
     assert_eq!(tool_result(&events, "WHOLE=")["timed_out"], true, "{events:?}");
     std::fs::rename(mine.join("out"), mine.join("out.old")).unwrap();
@@ -733,7 +735,6 @@ fn a_wait_on_a_file_hears_its_folder_swapped_and_a_folder_it_cannot_read_refuses
     let message = next_wait_turn(&mut peer, &tid);
     let text = message["text"].as_str().unwrap();
     assert!(text.contains(r#""path":"out/app","change":"removed""#), "{text}");
-    std::fs::set_permissions(mine.join("locked"), std::fs::Permissions::from_mode(0o755)).unwrap();
     lever.kill_and_wait();
 }
 

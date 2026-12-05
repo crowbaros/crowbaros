@@ -356,6 +356,8 @@ impl Service {
         } else if self.waits.machine.report.is_some() {
             self.waits.machine.report = None;
             self.waits.machine.last_report = None;
+            // The next turn reads it again at once.
+            self.waits.machine.report_tried = None;
         }
     }
 
@@ -418,7 +420,7 @@ impl Service {
         // Checked again each time, as after a restart: what was a folder
         // when the wait was set may be a link now.
         project_path(&root, rel)?;
-        let (dir, recursive) = scope_dir(&root, rel);
+        let (dir, mut recursive) = scope_dir(&root, rel);
         let present = std::fs::symlink_metadata(root.join(rel.unwrap_or(""))).is_ok();
         let machine = &mut self.waits.machine;
         if machine.files.is_none() {
@@ -426,6 +428,15 @@ impl Service {
         }
         let files = machine.files.as_mut().expect("made above");
         files.add_scope(owner, &dir, recursive)?;
+        if !recursive {
+            // A folder made at the path between the look and the watch on
+            // the folder it is in brings no event: look again.
+            let (again, folder) = scope_dir(&root, rel);
+            if folder {
+                files.add_scope(owner, &again, true)?;
+                recursive = true;
+            }
+        }
         machine.scopes.insert(
             owner.to_string(),
             FileScope {
@@ -540,7 +551,7 @@ impl Service {
         // be in. When the folder is made, Lever watches it, and all in it.
         let mut made: Vec<(String, String, String)> = Vec::new();
         for (ev, owners) in &changed {
-            if ev.change != FileChange::Created || !std::fs::symlink_metadata(&ev.path).is_ok_and(|m| m.is_dir()) {
+            if ev.change != FileChange::Created {
                 continue;
             }
             for owner in owners {
@@ -549,6 +560,7 @@ impl Service {
                     && let Some(want) = &scope.want
                     && scope.root.join(want) == ev.path
                     && !made.iter().any(|(o, _, _)| o == owner)
+                    && std::fs::symlink_metadata(&ev.path).is_ok_and(|m| m.is_dir())
                 {
                     // Once per wait, however often the batch made it.
                     made.push((owner.clone(), scope.thread_id.clone(), want.clone()));
