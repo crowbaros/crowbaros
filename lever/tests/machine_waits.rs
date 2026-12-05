@@ -659,9 +659,13 @@ fn a_repeating_wait_on_a_folder_hears_what_is_written_in_it_once_it_is_made_agai
     // Made again only after Lever first tried to watch it again.
     std::thread::sleep(Duration::from_millis(500));
     std::fs::create_dir(mine.join("out")).unwrap();
-    // Lever tries again within 5 s; then a write inside it is heard. Within
-    // the minute, the wait is held for coming too often: it heard it.
+    // Lever tries again within 5 s, and watches the folder itself, not the
+    // one it is in: making it was not heard.
     std::thread::sleep(Duration::from_millis(5600));
+    let waits = ask_lever(&mut handshake(&lever.person), json!({ "op": "waits" }));
+    assert!(waits["waits"][0].get("held").is_none_or(Value::is_null), "{waits}");
+    // A write inside it is heard. Within the minute, the wait is held for
+    // coming too often: so it heard it.
     std::fs::write(mine.join("out/app"), "x").unwrap();
     wait_until("the wait to hear the write", || {
         let waits = ask_lever(&mut handshake(&lever.person), json!({ "op": "waits" }));
