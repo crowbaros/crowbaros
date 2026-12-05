@@ -59,7 +59,10 @@ print(hashlib.sha256(p.stdout).hexdigest())
 
     before = files()
     opened('sysrq')
+    offset = len(session.shell_log())
     session.key('esc')
+    session.wait('Escape closes the overlay without a pointer click',
+                 lambda: 'SHELL screenshot open=false' in session.shell_log()[offset:])
     session.wait('Escape restores Calculator focus', focused)
     session.check('cancelling creates no screenshot', files() == before)
 
