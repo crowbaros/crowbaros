@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: MIT
-//! The General page: whether the Agent's surface opens docked or popped out,
-//! its width, Lever's version, and the path of the settings file.
+//! The General page: two quiet grouped lists — Agent's surface (segmented
+//! Docked/Window toggle + width select) and Lever (version + settings file).
 
-use crate::drawer_place::{MAX_FRACTION, MIN_FRACTION, WIDTH_PRESETS, WIDTH_STEP};
+use crate::drawer_place::WIDTH_PRESETS;
 use crate::state::LeverSettingsState;
-use crate::view::LeverSettingsView;
-use crate::view::widgets::{choice_chip, compact_button, disconnected_banner, key_value_info_row};
-use crowbar_ui::{
-    ButtonVariant, FONT_MONO, TEXT_SUPPORTING, TEXT_TECHNICAL, TEXT_TITLE, UiPalette, card, divider, section_header,
+use crate::view::widgets::{
+    disconnected_notice, hairline, mono_value, select_option, select_trigger, settings_group, settings_row,
 };
+use crate::view::{Dropdown, LeverSettingsView};
+use crowbar_ui::{RADIUS_CONTROL, TEXT_SECTION, UiPalette};
 use gpui::{Context, FontWeight, IntoElement, Window, div, prelude::*, px, rgb};
 
 pub fn render_general(
-    _view: &LeverSettingsView,
+    view: &LeverSettingsView,
     state: &LeverSettingsState,
     palette: UiPalette,
     _window: &mut Window,
@@ -21,8 +21,135 @@ pub fn render_general(
     let enabled = state.connected;
     let place = state.drawer_place;
     let width_pct = place.width_percent();
-    let can_narrow = enabled && place.effective_fraction() > MIN_FRACTION + 0.005;
-    let can_widen = enabled && place.effective_fraction() < MAX_FRACTION - 0.005;
+    let open = view.open_dropdown;
+
+    let width_label = WIDTH_PRESETS
+        .iter()
+        .find(|(_, preset)| place.preset_matches(*preset))
+        .map(|(label, _)| (*label).to_string())
+        .unwrap_or_else(|| format!("Custom ({width_pct}%)"));
+
+    let open_as_label = if place.popped {
+        "Popped-out window"
+    } else {
+        "Docked drawer"
+    };
+
+    let mut surface_group = settings_group(palette).child(settings_row(
+        "Open as",
+        Some("Show the Agent's surface as a docked drawer or a window of its own."),
+        select_trigger(
+            "general-surface-select",
+            "How the Agent's surface opens",
+            open_as_label,
+            open == Some(Dropdown::GeneralSurface),
+            enabled,
+            palette,
+            cx.listener(|this, _, _, cx| {
+                this.toggle_dropdown(Dropdown::GeneralSurface);
+                cx.notify();
+            }),
+        ),
+        palette,
+    ));
+
+    if open == Some(Dropdown::GeneralSurface) && enabled {
+        let menu = div()
+            .min_w(px(200.0))
+            .p(px(4.0))
+            .rounded(px(RADIUS_CONTROL))
+            .bg(rgb(palette.canvas))
+            .border_1()
+            .border_color(rgb(palette.line))
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(select_option(
+                "general-surface-docked",
+                "Docked drawer",
+                !place.popped,
+                palette,
+                cx.listener(|this, _, _, cx| {
+                    this.open_dropdown = None;
+                    this.state.set_drawer_popped(false, this.backend.as_ref());
+                    cx.notify();
+                }),
+            ))
+            .child(select_option(
+                "general-surface-popped",
+                "Popped-out window",
+                place.popped,
+                palette,
+                cx.listener(|this, _, _, cx| {
+                    this.open_dropdown = None;
+                    this.state.set_drawer_popped(true, this.backend.as_ref());
+                    cx.notify();
+                }),
+            ));
+        surface_group = surface_group.child(
+            div()
+                .w_full()
+                .px(px(16.0))
+                .pb(px(12.0))
+                .flex()
+                .justify_end()
+                .child(menu),
+        );
+    }
+
+    surface_group = surface_group.child(hairline(palette)).child(settings_row(
+        "Drawer width",
+        Some("How much of the display the docked drawer takes."),
+        select_trigger(
+            "general-width-select",
+            "Agent's surface drawer width",
+            width_label,
+            open == Some(Dropdown::GeneralWidth),
+            enabled,
+            palette,
+            cx.listener(|this, _, _, cx| {
+                this.toggle_dropdown(Dropdown::GeneralWidth);
+                cx.notify();
+            }),
+        ),
+        palette,
+    ));
+
+    if open == Some(Dropdown::GeneralWidth) && enabled {
+        let mut menu = div()
+            .min_w(px(200.0))
+            .p(px(4.0))
+            .rounded(px(RADIUS_CONTROL))
+            .bg(rgb(palette.canvas))
+            .border_1()
+            .border_color(rgb(palette.line))
+            .flex()
+            .flex_col()
+            .gap(px(2.0));
+        for (idx, (label, preset)) in WIDTH_PRESETS.iter().enumerate() {
+            let preset_val = *preset;
+            menu = menu.child(select_option(
+                format!("general-width-opt-{idx}"),
+                *label,
+                place.preset_matches(preset_val),
+                palette,
+                cx.listener(move |this, _, _, cx| {
+                    this.open_dropdown = None;
+                    this.state.set_drawer_fraction(preset_val, this.backend.as_ref());
+                    cx.notify();
+                }),
+            ));
+        }
+        surface_group = surface_group.child(
+            div()
+                .w_full()
+                .px(px(16.0))
+                .pb(px(12.0))
+                .flex()
+                .justify_end()
+                .child(menu),
+        );
+    }
 
     let version = state
         .lever_version
@@ -35,32 +162,29 @@ pub fn render_general(
         .filter(|p| !p.is_empty())
         .unwrap_or("~/.config/crowbaros/lever.json");
 
+    let lever_group = settings_group(palette)
+        .child(settings_row(
+            "Version",
+            None,
+            mono_value(version.to_string(), palette),
+            palette,
+        ))
+        .child(hairline(palette))
+        .child(settings_row(
+            "Settings file",
+            Some("Watched live; edits apply without a restart."),
+            mono_value(settings_path.to_string(), palette),
+            palette,
+        ));
+
     div()
         .w_full()
+        .max_w(px(680.0))
         .flex()
         .flex_col()
         .gap(px(20.0))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(TEXT_TITLE))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(palette.text))
-                        .child("General"),
-                )
-                .child(
-                    div()
-                        .text_size(px(TEXT_SUPPORTING))
-                        .text_color(rgb(palette.muted))
-                        .child("How the Agent's surface opens, and where Lever keeps its settings."),
-                ),
-        )
         .when(!state.connected, |d| {
-            d.child(disconnected_banner(
+            d.child(disconnected_notice(
                 state
                     .connection_error
                     .as_deref()
@@ -69,135 +193,31 @@ pub fn render_general(
             ))
         })
         .child(
-            card(palette)
-                .child(section_header(
-                    "Agent's surface",
-                    Some("Applies to the Agent's drawer and its popped-out window."),
-                    palette,
-                ))
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
                 .child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .text_size(px(TEXT_SUPPORTING))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(palette.text))
-                                .child("Open as"),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap(px(8.0))
-                                .child(choice_chip(
-                                    "general-surface-docked",
-                                    "Docked drawer",
-                                    palette,
-                                    !place.popped,
-                                    enabled,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.state.set_drawer_popped(false, this.backend.as_ref());
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(choice_chip(
-                                    "general-surface-popped",
-                                    "Popped-out window",
-                                    palette,
-                                    place.popped,
-                                    enabled,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.state.set_drawer_popped(true, this.backend.as_ref());
-                                        cx.notify();
-                                    }),
-                                )),
-                        ),
+                        .text_size(px(TEXT_SECTION))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(palette.text))
+                        .child("Agent's surface"),
                 )
-                .child(divider(palette))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_size(px(TEXT_SUPPORTING))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(palette.text))
-                                        .child("Drawer width"),
-                                )
-                                .child(
-                                    div()
-                                        .font_family(FONT_MONO)
-                                        .text_size(px(TEXT_TECHNICAL))
-                                        .text_color(rgb(palette.muted))
-                                        .child(if place.fraction.is_none() {
-                                            format!("{width_pct}% of display (default)")
-                                        } else {
-                                            format!("{width_pct}% of display")
-                                        }),
-                                ),
-                        )
-                        .child({
-                            let mut row = div().flex().flex_wrap().items_center().gap(px(8.0));
-                            for (idx, (label, preset)) in WIDTH_PRESETS.iter().enumerate() {
-                                let preset_val = *preset;
-                                row = row.child(choice_chip(
-                                    format!("general-width-preset-{idx}"),
-                                    *label,
-                                    palette,
-                                    place.preset_matches(preset_val),
-                                    enabled,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.state.set_drawer_fraction(preset_val, this.backend.as_ref());
-                                        cx.notify();
-                                    }),
-                                ));
-                            }
-                            row = row
-                                .child(compact_button(
-                                    "general-width-narrower",
-                                    "−4%",
-                                    palette,
-                                    ButtonVariant::Secondary,
-                                    can_narrow,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.state.step_drawer_width(-WIDTH_STEP, this.backend.as_ref());
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(compact_button(
-                                    "general-width-wider",
-                                    "+4%",
-                                    palette,
-                                    ButtonVariant::Secondary,
-                                    can_widen,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.state.step_drawer_width(WIDTH_STEP, this.backend.as_ref());
-                                        cx.notify();
-                                    }),
-                                ));
-                            row
-                        }),
-                ),
+                .child(surface_group),
         )
         .child(
-            card(palette)
-                .child(section_header(
-                    "Lever",
-                    Some("Changes written directly to the settings file take effect without a restart."),
-                    palette,
-                ))
-                .child(key_value_info_row("Lever version", version, true, palette))
-                .child(divider(palette))
-                .child(key_value_info_row("Settings file", settings_path, true, palette)),
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_size(px(TEXT_SECTION))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(palette.text))
+                        .child("Lever"),
+                )
+                .child(lever_group),
         )
 }

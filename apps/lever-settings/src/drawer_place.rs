@@ -12,6 +12,7 @@ const MAX_DRAWER_BYTES: u64 = 64 * 1024;
 
 pub const MIN_FRACTION: f64 = 0.20;
 pub const MAX_FRACTION: f64 = 0.65;
+#[allow(dead_code)]
 pub const WIDTH_STEP: f64 = 0.04;
 pub const DEFAULT_FRACTION: f64 = 1.0 / 3.0;
 

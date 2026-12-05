@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! Root GPUI view for Lever Settings: fixed titlebar, 3-page sidebar,
-//! scrolling page body, inline error band, status footer / inline confirm bar,
-//! live Lever watcher, theme watcher, and keyboard / Escape handling.
+//! Root GPUI view for Lever Settings: quiet breadcrumb titlebar, flat sidebar,
+//! single-surface pages, inline error band, and conditional confirm/status bar.
 
 pub mod general;
 pub mod harnesses;
@@ -11,45 +10,54 @@ pub mod widgets;
 use crate::backend::{LeverBackend, LiveEvent};
 use crate::state::{LeverSettingsState, PageId, PendingConfirm};
 use crowbar_ui::{
-    ButtonVariant, FONT_UI, RADIUS_CONTROL, SIDEBAR_WIDTH, TEXT_BODY, TEXT_SUPPORTING, TextInput, TextInputEvent,
-    UiPalette, confirm_bar, sidebar, status_footer, titlebar, watch_user_palette,
+    FONT_UI, SIDEBAR_WIDTH, TEXT_BODY, TEXT_SUPPORTING, TextInput, TextInputEvent, UiPalette, watch_user_palette,
 };
 use gpui::{
     Context, Entity, FocusHandle, FontWeight, IntoElement, Role, Subscription, Window, actions, div, prelude::*, px,
     rgb,
 };
 use std::sync::Arc;
-use widgets::page_button;
+use widgets::{ghost_action, subtle_button};
 
 actions!(lever_settings, [Next, Previous, Escape, Quit]);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dropdown {
+    ThreadsHarness,
+    ThreadsModel,
+    ThreadsEffort,
+    ThreadsMode,
+    GeneralSurface,
+    GeneralWidth,
+}
 
 pub struct LeverSettingsView {
     pub state: LeverSettingsState,
     pub backend: Arc<dyn LeverBackend>,
     pub palette: UiPalette,
+    pub open_dropdown: Option<Dropdown>,
+    pub color_picker_open: bool,
+    pub adding_env: bool,
+    pub adding_model: bool,
     root_focus: FocusHandle,
-    close_focus: FocusHandle,
     sidebar_focus: [FocusHandle; PageId::ALL.len()],
-    confirm_cancel_focus: FocusHandle,
-    confirm_ok_focus: FocusHandle,
     // Detail inputs
     pub name_input: Entity<TextInput>,
     pub accent_input: Entity<TextInput>,
     pub program_input: Entity<TextInput>,
     pub config_dir_input: Entity<TextInput>,
-    pub new_arg_input: Entity<TextInput>,
+    pub args_input: Entity<TextInput>,
     pub new_env_key_input: Entity<TextInput>,
     pub new_env_val_input: Entity<TextInput>,
     pub new_model_id_input: Entity<TextInput>,
     pub new_model_name_input: Entity<TextInput>,
-    pub new_model_provider_input: Entity<TextInput>,
     // Add-wizard inputs
     pub wiz_name_input: Entity<TextInput>,
     pub wiz_id_input: Entity<TextInput>,
     pub wiz_accent_input: Entity<TextInput>,
     pub wiz_program_input: Entity<TextInput>,
     pub wiz_config_dir_input: Entity<TextInput>,
-    pub wiz_new_arg_input: Entity<TextInput>,
+    pub wiz_args_input: Entity<TextInput>,
     pub wiz_new_env_key_input: Entity<TextInput>,
     pub wiz_new_env_val_input: Entity<TextInput>,
     _subscriptions: Vec<Subscription>,
@@ -63,11 +71,22 @@ fn make_input(
     cx: &mut Context<LeverSettingsView>,
 ) -> Entity<TextInput> {
     cx.new(|cx| {
-        let mut input = TextInput::new(placeholder, max_len, cx).with_submit_cancel_keys(false);
+        let mut input = TextInput::new(placeholder, max_len, cx)
+            .with_submit_cancel_keys(false)
+            .with_inner_height(30.0)
+            .with_inner_padding(8.0);
         input.set_monospace(mono);
         input.set_palette(palette);
         input
     })
+}
+
+fn format_args(args: &[String]) -> String {
+    args.join(" ")
+}
+
+fn parse_args(raw: &str) -> Vec<String> {
+    raw.split_whitespace().map(str::to_string).collect()
 }
 
 impl LeverSettingsView {
@@ -85,33 +104,29 @@ impl LeverSettingsView {
             cx.notify();
         });
         let root_focus = cx.focus_handle();
-        let close_focus = cx.focus_handle().tab_stop(true);
         let sidebar_focus = [
             cx.focus_handle().tab_stop(true),
             cx.focus_handle().tab_stop(true),
             cx.focus_handle().tab_stop(true),
         ];
-        let confirm_cancel_focus = cx.focus_handle().tab_stop(true);
-        let confirm_ok_focus = cx.focus_handle().tab_stop(true);
 
         let name_input = make_input("Harness name", 80, false, palette, cx);
         let accent_input = make_input("#49D7E8", 16, true, palette, cx);
         let program_input = make_input("/usr/local/bin/opencode", 512, true, palette, cx);
-        let config_dir_input = make_input("Default config folder", 512, true, palette, cx);
-        let new_arg_input = make_input("Argument (e.g. acp)", 256, true, palette, cx);
-        let new_env_key_input = make_input("KEY", 128, true, palette, cx);
+        let config_dir_input = make_input("Default folder", 512, true, palette, cx);
+        let args_input = make_input("e.g. acp", 512, true, palette, cx);
+        let new_env_key_input = make_input("VARIABLE_NAME", 128, true, palette, cx);
         let new_env_val_input = make_input("Value", 512, true, palette, cx);
         let new_model_id_input = make_input("provider/model-id", 160, true, palette, cx);
         let new_model_name_input = make_input("Display name", 120, false, palette, cx);
-        let new_model_provider_input = make_input("Provider", 80, false, palette, cx);
 
         let wiz_name_input = make_input("e.g. Claude Work", 80, false, palette, cx);
         let wiz_id_input = make_input("e.g. claude-work", 64, true, palette, cx);
         let wiz_accent_input = make_input("#49D7E8", 16, true, palette, cx);
         let wiz_program_input = make_input("/usr/local/bin/opencode", 512, true, palette, cx);
         let wiz_config_dir_input = make_input("~/.config/crowbaros/harnesses/work", 512, true, palette, cx);
-        let wiz_new_arg_input = make_input("Argument", 256, true, palette, cx);
-        let wiz_new_env_key_input = make_input("KEY", 128, true, palette, cx);
+        let wiz_args_input = make_input("e.g. acp", 512, true, palette, cx);
+        let wiz_new_env_key_input = make_input("VARIABLE_NAME", 128, true, palette, cx);
         let wiz_new_env_val_input = make_input("Value", 512, true, palette, cx);
 
         let mut subs = Vec::new();
@@ -120,6 +135,7 @@ impl LeverSettingsView {
             accent_input.clone(),
             program_input.clone(),
             config_dir_input.clone(),
+            args_input.clone(),
         ] {
             subs.push(cx.subscribe(&entity, |this, _, ev: &TextInputEvent, cx| {
                 if matches!(ev, TextInputEvent::Changed) {
@@ -163,6 +179,7 @@ impl LeverSettingsView {
             wiz_accent_input.clone(),
             wiz_program_input.clone(),
             wiz_config_dir_input.clone(),
+            wiz_args_input.clone(),
         ] {
             subs.push(cx.subscribe(&entity, |this, _, ev: &TextInputEvent, cx| {
                 if matches!(ev, TextInputEvent::Changed) {
@@ -172,7 +189,6 @@ impl LeverSettingsView {
             }));
         }
 
-        // Watch Lever live events & drawer.json changes.
         if let Some(rx) = live_rx {
             cx.spawn(async move |this, cx| {
                 while let Ok(event) = rx.recv().await {
@@ -189,6 +205,7 @@ impl LeverSettingsView {
                             }
                             LiveEvent::Disconnected(msg) => {
                                 this.state.apply_disconnected(msg);
+                                this.open_dropdown = None;
                                 this.sync_input_disabled(cx);
                             }
                             LiveEvent::Instances(snapshot) => {
@@ -216,27 +233,27 @@ impl LeverSettingsView {
             state: initial_state,
             backend,
             palette,
+            open_dropdown: None,
+            color_picker_open: false,
+            adding_env: false,
+            adding_model: false,
             root_focus,
-            close_focus,
             sidebar_focus,
-            confirm_cancel_focus,
-            confirm_ok_focus,
             name_input,
             accent_input,
             program_input,
             config_dir_input,
-            new_arg_input,
+            args_input,
             new_env_key_input,
             new_env_val_input,
             new_model_id_input,
             new_model_name_input,
-            new_model_provider_input,
             wiz_name_input,
             wiz_id_input,
             wiz_accent_input,
             wiz_program_input,
             wiz_config_dir_input,
-            wiz_new_arg_input,
+            wiz_args_input,
             wiz_new_env_key_input,
             wiz_new_env_val_input,
             _subscriptions: subs,
@@ -248,24 +265,40 @@ impl LeverSettingsView {
         view
     }
 
-    fn all_inputs(&self) -> [&Entity<TextInput>; 18] {
+    pub fn toggle_dropdown(&mut self, which: Dropdown) {
+        if self.open_dropdown == Some(which) {
+            self.open_dropdown = None;
+        } else {
+            self.open_dropdown = Some(which);
+        }
+    }
+
+    pub fn open_add_wizard(&mut self, cx: &mut Context<Self>) {
+        self.open_dropdown = None;
+        self.color_picker_open = false;
+        self.adding_env = false;
+        self.adding_model = false;
+        self.state.start_add_wizard();
+        self.sync_wizard_inputs(cx);
+    }
+
+    fn all_inputs(&self) -> [&Entity<TextInput>; 17] {
         [
             &self.name_input,
             &self.accent_input,
             &self.program_input,
             &self.config_dir_input,
-            &self.new_arg_input,
+            &self.args_input,
             &self.new_env_key_input,
             &self.new_env_val_input,
             &self.new_model_id_input,
             &self.new_model_name_input,
-            &self.new_model_provider_input,
             &self.wiz_name_input,
             &self.wiz_id_input,
             &self.wiz_accent_input,
             &self.wiz_program_input,
             &self.wiz_config_dir_input,
-            &self.wiz_new_arg_input,
+            &self.wiz_args_input,
             &self.wiz_new_env_key_input,
             &self.wiz_new_env_val_input,
         ]
@@ -297,6 +330,7 @@ impl LeverSettingsView {
             let accent = d.accent.clone();
             let program = d.program.clone();
             let config_dir = d.config_dir.clone();
+            let args = format_args(&d.args);
             self.name_input.update(cx, |i, cx| {
                 if i.text() != name {
                     i.set_text(name, cx);
@@ -317,6 +351,11 @@ impl LeverSettingsView {
                     i.set_text(config_dir, cx);
                 }
             });
+            self.args_input.update(cx, |i, cx| {
+                if i.text() != args {
+                    i.set_text(args, cx);
+                }
+            });
         }
     }
 
@@ -325,11 +364,13 @@ impl LeverSettingsView {
         let accent = self.accent_input.read(cx).text().to_string();
         let program = self.program_input.read(cx).text().to_string();
         let config_dir = self.config_dir_input.read(cx).text().to_string();
+        let args = parse_args(self.args_input.read(cx).text());
         if let Some(d) = self.state.draft.as_mut() {
             d.name = name;
             d.accent = accent;
             d.program = program;
             d.config_dir = config_dir;
+            d.args = args;
         }
     }
 
@@ -340,6 +381,7 @@ impl LeverSettingsView {
             let accent = w.accent.clone();
             let program = w.program.clone();
             let config_dir = w.config_dir.clone();
+            let args = format_args(&w.args);
             self.wiz_name_input.update(cx, |i, cx| {
                 if i.text() != name {
                     i.set_text(name, cx);
@@ -365,6 +407,11 @@ impl LeverSettingsView {
                     i.set_text(config_dir, cx);
                 }
             });
+            self.wiz_args_input.update(cx, |i, cx| {
+                if i.text() != args {
+                    i.set_text(args, cx);
+                }
+            });
         }
     }
 
@@ -372,10 +419,12 @@ impl LeverSettingsView {
         let accent = self.wiz_accent_input.read(cx).text().to_string();
         let program = self.wiz_program_input.read(cx).text().to_string();
         let config_dir = self.wiz_config_dir_input.read(cx).text().to_string();
+        let args = parse_args(self.wiz_args_input.read(cx).text());
         if let Some(w) = self.state.add_wizard.as_mut() {
             w.accent = accent;
             w.program = program;
             w.config_dir = config_dir;
+            w.args = args;
         }
     }
 
@@ -388,6 +437,14 @@ impl LeverSettingsView {
     }
 
     fn on_escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_dropdown.take().is_some()
+            || std::mem::take(&mut self.color_picker_open)
+            || std::mem::take(&mut self.adding_env)
+            || std::mem::take(&mut self.adding_model)
+        {
+            cx.notify();
+            return;
+        }
         if self.state.handle_escape() {
             window.remove_window();
             cx.quit();
@@ -401,12 +458,22 @@ impl LeverSettingsView {
         cx.quit();
     }
 
-    fn render_sidebar(&self, palette: UiPalette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut nav = sidebar(SIDEBAR_WIDTH, palette);
+    fn render_sidebar(&self, palette: UiPalette, _window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut nav = div()
+            .w(px(SIDEBAR_WIDTH))
+            .flex_none()
+            .h_full()
+            .bg(rgb(palette.surface))
+            .border_r_1()
+            .border_color(rgb(palette.line))
+            .p(px(12.0))
+            .flex()
+            .flex_col()
+            .gap(px(2.0));
+
         for (idx, page) in PageId::ALL.iter().copied().enumerate() {
             let active = self.state.page == page;
             let focus = self.sidebar_focus[idx].clone();
-            let focused = focus.is_focused(window);
             let label = page.label();
             nav = nav.child(
                 div()
@@ -416,35 +483,22 @@ impl LeverSettingsView {
                     .aria_label(label)
                     .aria_selected(active)
                     .w_full()
-                    .h(px(36.0))
-                    .px(px(12.0))
-                    .rounded(px(RADIUS_CONTROL))
-                    .bg(rgb(if active {
-                        palette.surface_elevated
-                    } else {
-                        palette.surface
-                    }))
-                    .border_2()
-                    .border_color(rgb(if focused {
-                        palette.focus
-                    } else if active {
-                        palette.line
-                    } else {
-                        palette.surface
-                    }))
-                    .when(focused, |d| d.border_dashed())
+                    .h(px(34.0))
+                    .px(px(10.0))
+                    .rounded(px(8.0))
+                    .when(active, |d| d.bg(rgb(palette.surface_elevated)))
+                    .when(!active, |d| {
+                        d.hover(move |s| s.bg(rgb(palette.surface_elevated)).opacity(0.7))
+                    })
                     .flex()
                     .items_center()
                     .text_size(px(TEXT_BODY))
-                    .font_weight(if active {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::NORMAL
-                    })
+                    .font_weight(if active { FontWeight::MEDIUM } else { FontWeight::NORMAL })
                     .text_color(rgb(if active { palette.text } else { palette.muted }))
                     .cursor_pointer()
-                    .hover(|s| s.opacity(0.88))
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_dropdown = None;
+                        this.color_picker_open = false;
                         this.state.set_page(page, this.backend.as_ref());
                         this.sync_detail_inputs(cx);
                         cx.notify();
@@ -466,9 +520,9 @@ impl LeverSettingsView {
         Some(
             div()
                 .w_full()
-                .px(px(24.0))
-                .py(px(10.0))
-                .bg(rgb(palette.surface_elevated))
+                .px(px(20.0))
+                .py(px(8.0))
+                .bg(rgb(palette.surface))
                 .border_t_1()
                 .border_color(rgb(palette.danger))
                 .flex()
@@ -484,12 +538,12 @@ impl LeverSettingsView {
                         .child(label),
                 )
                 .when(dismissible, |d| {
-                    d.child(widgets::compact_button(
+                    d.child(ghost_action(
                         "error-band-dismiss",
                         "Dismiss",
-                        palette,
-                        ButtonVariant::Ghost,
+                        false,
                         true,
+                        palette,
                         cx.listener(|this, _, _, cx| {
                             this.state.refusal_error = None;
                             cx.notify();
@@ -499,91 +553,141 @@ impl LeverSettingsView {
         )
     }
 
-    fn render_footer(&self, palette: UiPalette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_bottom_bar(&self, palette: UiPalette, cx: &mut Context<Self>) -> Option<gpui::Div> {
         if let Some(confirm) = self.state.confirm.as_ref() {
-            let (message, action_label, variant) = match confirm {
+            let (message, action_label, danger) = match confirm {
                 PendingConfirm::RemoveInstance { name, .. } => (
                     format!("Remove harness '{name}'? Existing threads stay readable."),
                     "Remove",
-                    ButtonVariant::Danger,
-                ),
-                PendingConfirm::ResetInstance { name, .. } => (
-                    format!("Reset '{name}' back to its default settings?"),
-                    "Reset",
-                    ButtonVariant::Primary,
-                ),
-            };
-            let cancel_view = cx.entity().downgrade();
-            let ok_view = cx.entity().downgrade();
-            return confirm_bar(
-                message,
-                palette,
-                page_button(
-                    "confirm-cancel",
-                    self.confirm_cancel_focus.clone(),
-                    "Cancel",
-                    palette,
-                    window,
-                    ButtonVariant::Secondary,
                     true,
-                    move |_, cx| {
-                        let _ = cancel_view.update(cx, |this, cx| {
-                            this.state.cancel_confirm();
-                            cx.notify();
-                        });
-                    },
                 ),
-                page_button(
-                    "confirm-accept",
-                    self.confirm_ok_focus.clone(),
-                    action_label,
-                    palette,
-                    window,
-                    variant,
-                    self.state.connected,
-                    move |_, cx| {
-                        let _ = ok_view.update(cx, |this, cx| {
-                            if this.state.execute_confirm(this.backend.as_ref()) {
-                                this.sync_detail_inputs(cx);
-                            }
-                            cx.notify();
-                        });
-                    },
-                ),
+                PendingConfirm::ResetInstance { name, .. } => {
+                    (format!("Reset '{name}' back to its default settings?"), "Reset", false)
+                }
+            };
+            return Some(
+                div()
+                    .w_full()
+                    .px(px(20.0))
+                    .py(px(10.0))
+                    .bg(rgb(palette.surface))
+                    .border_t_1()
+                    .border_color(rgb(palette.line))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .text_size(px(TEXT_SUPPORTING))
+                            .text_color(rgb(palette.text))
+                            .child(message),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(ghost_action(
+                                "confirm-cancel",
+                                "Cancel",
+                                false,
+                                true,
+                                palette,
+                                cx.listener(|this, _, _, cx| {
+                                    this.state.cancel_confirm();
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(subtle_button(
+                                "confirm-accept",
+                                action_label,
+                                !danger,
+                                danger,
+                                self.state.connected,
+                                palette,
+                                cx.listener(|this, _, _, cx| {
+                                    if this.state.execute_confirm(this.backend.as_ref()) {
+                                        this.sync_detail_inputs(cx);
+                                    }
+                                    cx.notify();
+                                }),
+                            )),
+                    ),
             );
         }
 
-        let status_text = if !self.state.connected {
-            "Lever stopped · read-only".to_string()
-        } else if let Some(notice) = self.state.notice.as_deref() {
-            notice.to_string()
-        } else {
-            "Changes save to Lever and apply without a restart. Press Esc to close.".to_string()
-        };
-
-        status_footer(status_text, palette)
+        self.state.notice.as_deref().map(|notice| {
+            div()
+                .w_full()
+                .px(px(20.0))
+                .py(px(8.0))
+                .bg(rgb(palette.canvas))
+                .border_t_1()
+                .border_color(rgb(palette.line))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(TEXT_SUPPORTING))
+                        .text_color(rgb(palette.muted))
+                        .child(notice.to_string()),
+                )
+        })
     }
 }
 
 impl Render for LeverSettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
-        let close_view = cx.entity().downgrade();
-        let close_btn = page_button(
-            "titlebar-close",
-            self.close_focus.clone(),
-            "Close",
-            palette,
-            window,
-            ButtonVariant::Secondary,
-            true,
-            move |w, cx| {
-                let _ = close_view.update(cx, |this, cx| this.on_quit(&Quit, w, cx));
-            },
-        )
-        .h(px(30.0))
-        .px(px(12.0));
+        let page_title = self.state.page.label();
 
+        // Quiet breadcrumb titlebar matching T3 Code ("Lever Settings / Harnesses" + subtle ×)
+        let topbar = div()
+            .w_full()
+            .h(px(44.0))
+            .flex_none()
+            .px(px(16.0))
+            .bg(rgb(palette.canvas))
+            .border_b_1()
+            .border_color(rgb(palette.line))
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .on_mouse_down(gpui::MouseButton::Left, |_, w, _| w.start_window_move())
+                    .child(
+                        div()
+                            .text_size(px(TEXT_BODY))
+                            .text_color(rgb(palette.muted))
+                            .child("Lever Settings"),
+                    )
+                    .child(div().text_size(px(TEXT_BODY)).text_color(rgb(palette.line)).child("/"))
+                    .child(
+                        div()
+                            .text_size(px(TEXT_BODY))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(palette.text))
+                            .child(page_title),
+                    ),
+            )
+            .child(ghost_action(
+                "titlebar-close",
+                "×",
+                false,
+                true,
+                palette,
+                cx.listener(|this, _, w, cx| this.on_quit(&Quit, w, cx)),
+            ));
+
+        let is_harnesses = self.state.page == PageId::Harnesses;
         let page_content: gpui::AnyElement = match self.state.page {
             PageId::Harnesses => harnesses::render_harnesses(self, &self.state, palette, window, cx).into_any_element(),
             PageId::Threads => threads::render_threads(self, &self.state, palette, window, cx).into_any_element(),
@@ -604,7 +708,7 @@ impl Render for LeverSettingsView {
             .font_family(FONT_UI)
             .flex()
             .flex_col()
-            .child(titlebar("Lever Settings", close_btn, palette))
+            .child(topbar)
             .child(
                 div()
                     .flex_1()
@@ -612,7 +716,15 @@ impl Render for LeverSettingsView {
                     .w_full()
                     .flex()
                     .child(self.render_sidebar(palette, window, cx))
-                    .child(
+                    .child(if is_harnesses {
+                        div()
+                            .id("lever-settings-harnesses-host")
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .p(px(20.0))
+                            .child(page_content)
+                    } else {
                         div()
                             .id("lever-settings-scroll")
                             .flex_1()
@@ -620,10 +732,10 @@ impl Render for LeverSettingsView {
                             .h_full()
                             .overflow_y_scroll()
                             .p(px(24.0))
-                            .child(page_content),
-                    ),
+                            .child(page_content)
+                    }),
             )
             .when_some(self.render_error_band(palette, cx), |d, band| d.child(band))
-            .child(self.render_footer(palette, window, cx))
+            .when_some(self.render_bottom_bar(palette, cx), |d, bar| d.child(bar))
     }
 }

@@ -1056,6 +1056,7 @@ impl LeverSettingsState {
         self.save_drawer_place(next, backend)
     }
 
+    #[allow(dead_code)]
     pub fn step_drawer_width(&mut self, delta: f64, backend: &dyn LeverBackend) -> bool {
         if !self.require_connected() {
             return false;
