@@ -8,6 +8,7 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location("prepare_gpui", Path(__file__).with_name("prepare-gpui.py"))
 prepare_gpui = importlib.util.module_from_spec(spec)
@@ -97,6 +98,24 @@ class Prepare(unittest.TestCase):
         self.assertFalse((self.root / "gpui-source").exists())
         # It is removed, so the next run downloads it again.
         self.assertFalse((self.root / ".upstream-cache/gpui-pre-linux-0.1.0.crate").exists())
+
+    def test_keeps_no_download_that_does_not_match(self):
+        (self.root / ".upstream-cache/gpui-pre-linux-0.1.0.crate").unlink()
+
+        class Response(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+        with mock.patch.object(prepare_gpui.urllib.request, "urlopen",
+                               lambda *_, **__: Response(b"a truncated download")):
+            with self.assertRaises(SystemExit):
+                self.prepare()
+        self.assertEqual(sorted(p.name for p in (self.root / ".upstream-cache").iterdir()),
+                         ["gpui-pre-0.1.0.crate"])
+        self.assertFalse((self.root / "gpui-source").exists())
 
     def test_refuses_a_directory_it_did_not_make(self):
         (self.root / "gpui-source").mkdir()

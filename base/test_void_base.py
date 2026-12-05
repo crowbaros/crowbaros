@@ -333,7 +333,7 @@ class RustToolchain(PinFixture):
         self.assertIn(toolchain.name, kept)
         self.assertTrue(any(name.endswith('.tar.xz') for name in kept), kept)
 
-    def test_a_toolchain_left_without_its_cargo_is_installed_again(self):
+    def test_a_toolchain_left_without_its_rustc_is_installed_again(self):
         self.serve(b'#!/bin/bash\n')
         half = self.cache / f"rust-{rootfs.CFG['rust_sha256']}-toolchain"
         (half / 'lib').mkdir(parents=True)
@@ -344,6 +344,15 @@ class RustToolchain(PinFixture):
         self.assertEqual(toolchain, half)
         self.assertTrue((toolchain / 'bin/cargo').exists())
         self.assertFalse((toolchain / 'lib').exists())
+
+    def test_a_toolchain_left_without_its_cargo_is_installed_again(self):
+        self.serve(b'#!/bin/bash\n')
+        half = self.cache / f"rust-{rootfs.CFG['rust_sha256']}-toolchain"
+        (half / 'bin').mkdir(parents=True)
+        (half / 'bin/rustc').write_text('rustc')
+        toolchain = image.rust_toolchain()
+        self.assertTrue((toolchain / 'bin/cargo').exists())
+        self.assertEqual(len(self.installs), 1)
 
     def test_an_archive_that_is_not_the_pinned_one_is_refused(self):
         self.serve(b'#!/bin/bash\n')
