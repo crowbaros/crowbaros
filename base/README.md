@@ -209,7 +209,12 @@ reports, and removes it and leaves its data, that it finds Void carries
 `ripgrep`, and that it refuses to run as root, that the person runs an
 AppImage made in the guest with the lab's pinned AppImage runtime, its
 squashfs mounted through FUSE with the setuid `fusermount` and unmounted
-after, with no password asked (`checks/appimage_check.sh`), that the image
+after, with no password asked (`checks/appimage_check.sh`), that over SSH,
+with a terminal, the person's `crowbar snapshots create` shows the act and
+takes their password, says a wrong one is wrong with nothing echoed, and runs
+on the right one, while with no terminal it is `unavailable` and runs
+nothing, and that the root helper's log says it ran on the password and no
+log holds the wrong one typed (`checks/root_helper_password_check.sh`), that the image
 holds no retired Harness, no Node.js, and no `crowbar-agent` service, and that
 the kernel logged nothing critical.
 
@@ -277,9 +282,10 @@ says. Nothing in the desktop runs as root to start an app.
   rule takes none (`desktop/sudoers`): no program running as the person
   restarts, powers off, or sleeps the machine without an ask. On the desktop,
   Quick Settings and `crowbar power restart`, `power off`, and `power sleep`
-  go to the root helper behind Fulcrum's ask. At a console or over SSH,
-  `reboot` and `poweroff` in `/usr/local/bin` run Void's own through `sudo`,
-  which takes the person's password.
+  go to the root helper behind Fulcrum's ask, and at a console or over SSH
+  the same `crowbar` commands take the person's password. There, `reboot`
+  and `poweroff` in `/usr/local/bin` run Void's own through `sudo`, which
+  takes it too.
 - `crowbar-ctrl-alt-del` is a root service. The
   compositor reads the keyboard itself, so the kernel never sees
   Ctrl+Alt+Del. The compositor says it at a socket only its group may reach,
@@ -299,11 +305,15 @@ says. Nothing in the desktop runs as root to start an app.
   and serves read-only root queries (`snapshots list`, `status`) with no ask.
   Software, power (`power restart`, `power off`, `power sleep`), snapshot
   (`snapshots create`, `snapshots restore`), and service (`services start`,
-  `services stop`, `services restart`) acts, from the person or a thread,
-  run only on the person's yes at Fulcrum's ask. Its `services stop` and
-  `services restart` refuse a service Base keeps up: the desktop's own and
+  `services stop`, `services restart`) acts, and a thread's explicit
+  commands, run only on the person's yes at Fulcrum's ask. Its `services stop`
+  and `services restart` refuse a service Base keeps up: the desktop's own and
   what they stand on, listed in
-  [its README](helpers/README.md#the-services-base-keeps-up).
+  [its README](helpers/README.md#the-services-base-keeps-up). The person's own
+  act from a text console or over SSH, as the caller's login user ID shows,
+  or with Fulcrum away, takes their password at the terminal instead, checked
+  against `/etc/shadow`, three tries at most; a thread's never does
+  ([its README](helpers/README.md#the-root-helper-crowbar-root-helper)).
 - The person's secret store is `gnome-keyring`, with `libsecret` and its
   `secret-tool`
   ([ADR 0041](../docs/adr/0041-base-gives-every-app-a-session-bus-a-secret-store-notifications-and-a-portal.md)),

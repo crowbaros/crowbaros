@@ -1,0 +1,39 @@
+loginuid 1003
+This act as root takes your password:
+  action: software install
+  packages: tree
+  command: /usr/bin/xbps-install -y -- tree
+Password for crowbar: 
+Wrong password.
+Password for crowbar: 
+1 package will be downloaded:
+
+  tree-2.3.2_1 
+1 package will be installed:
+
+  tree-2.3.2_1 
+
+Size to download:               49KB
+Size required on disk:         114KB
+Space available on disk:      7356MB
+
+
+[*] Downloading packages
+tree-2.3.2_1.x86_64.xbps.sig2: [512B 100%] 33MB/s ETA: 00m00s
+tree-2.3.2_1.x86_64.xbps.sig2: 512B [avg rate: 33MB/s]
+tree-2.3.2_1.x86_64.xbps: [48KB 8%] 163MB/s ETA: 00m00s
+tree-2.3.2_1.x86_64.xbps: 48KB [avg rate: 1972MB/s]
+tree-2.3.2_1: verifying RSA signature...
+
+[*] Collecting package files
+tree-2.3.2_1: collecting files...
+
+[*] Unpacking packages
+tree-2.3.2_1: unpacking ...
+
+[*] Configuring unpacked packages
+tree-2.3.2_1: configuring ...
+tree-2.3.2_1: installed successfully.
+
+1 downloaded, 1 installed, 0 updated, 1 configured, 0 removed, 0 on hold.
+Installed: tree

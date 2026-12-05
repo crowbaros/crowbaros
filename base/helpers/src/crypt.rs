@@ -1,8 +1,11 @@
 //! Password hashing through libcrypt (libxcrypt), as /etc/shadow keeps it.
 //!
 //! The reentrant calls, `crypt_rn` and `crypt_gensalt_rn`, keep their work in
-//! buffers of ours rather than libcrypt's static ones.
+//! buffers of ours rather than libcrypt's static ones. The password, as
+//! libcrypt is given it, and libcrypt's work on it are each in a
+//! [`Secret`], zeroed once the hash is made.
 
+use crowbar_ipc::secret::Secret;
 use std::ffi::{CStr, CString, c_char, c_int, c_ulong, c_void};
 
 #[link(name = "crypt")]
@@ -24,18 +27,30 @@ const CRYPT_DATA: usize = 64 << 10;
 /// libxcrypt's CRYPT_GENSALT_OUTPUT_SIZE.
 const GENSALT_OUTPUT: usize = 192;
 
+/// The password, ended in NUL as libcrypt takes it, in a [`Secret`]. None
+/// when it holds a NUL.
+fn phrase(password: &[u8]) -> Option<Secret> {
+    if password.contains(&0) {
+        return None;
+    }
+    let mut phrase = Secret::with_capacity(password.len() + 1);
+    phrase.extend_from_slice(password);
+    phrase.push(0);
+    Some(phrase)
+}
+
 /// The password hashed with `setting`, which is a salt or a whole stored
 /// hash. None when libcrypt fails, or the password or setting holds a NUL.
-pub fn crypt(password: &str, setting: &[u8]) -> Option<Vec<u8>> {
-    let phrase = CString::new(password).ok()?;
+pub fn crypt(password: &[u8], setting: &[u8]) -> Option<Vec<u8>> {
+    let phrase = phrase(password)?;
     let setting = CString::new(setting).ok()?;
-    let mut data = vec![0u8; CRYPT_DATA];
+    let mut data = Secret::zeroed(CRYPT_DATA);
     // SAFETY: both strings end in NUL, and `data` is as large as we say.
     let out = unsafe {
         crypt_rn(
-            phrase.as_ptr(),
+            phrase.as_bytes().as_ptr().cast(),
             setting.as_ptr(),
-            data.as_mut_ptr().cast(),
+            data.as_mut_slice().as_mut_ptr().cast(),
             CRYPT_DATA as c_int,
         )
     };
@@ -44,14 +59,14 @@ pub fn crypt(password: &str, setting: &[u8]) -> Option<Vec<u8>> {
     }
     // SAFETY: on success `out` is a NUL-ended string inside `data`.
     let hashed = unsafe { CStr::from_ptr(out) }.to_bytes().to_vec();
-    data.fill(0);
+    // `phrase` and `data` are zeroed as they drop here.
     // libcrypt's failure token starts with `*`; no hash does.
     (!hashed.starts_with(b"*")).then_some(hashed)
 }
 
 /// A new SHA-512 hash of the password, with a fresh salt, as /etc/shadow
 /// takes it.
-pub fn hash(password: &str) -> Option<Vec<u8>> {
+pub fn hash(password: &[u8]) -> Option<Vec<u8>> {
     let mut salt = [0u8; GENSALT_OUTPUT];
     // SAFETY: the prefix ends in NUL; with no random bytes given, libcrypt
     // draws its own; `salt` is as large as we say.
@@ -73,7 +88,7 @@ pub fn hash(password: &str) -> Option<Vec<u8>> {
 }
 
 /// Whether the password hashes to `stored`, compared in constant time.
-pub fn matches(password: &str, stored: &[u8]) -> bool {
+pub fn matches(password: &[u8], stored: &[u8]) -> bool {
     crypt(password, stored).is_some_and(|computed| same(&computed, stored))
 }
 
@@ -88,10 +103,19 @@ mod tests {
 
     #[test]
     fn a_hash_matches_its_password_and_no_other() {
-        let stored = hash("crowbar").unwrap();
+        let stored = hash(b"crowbar").unwrap();
         assert!(stored.starts_with(b"$6$"));
-        assert!(matches("crowbar", &stored));
-        assert!(!matches("wrong", &stored));
-        assert!(!matches("", &stored));
+        assert!(matches(b"crowbar", &stored));
+        assert!(!matches(b"wrong", &stored));
+        assert!(!matches(b"", &stored));
+        assert!(!matches(b"crow\0bar", &stored));
+    }
+
+    #[test]
+    fn the_password_libcrypt_is_given_is_held_in_a_secret_that_ends_in_nul() {
+        let phrase = phrase(b"test-only-pw").unwrap();
+        assert_eq!(phrase.as_bytes(), b"test-only-pw\0");
+        assert_eq!(phrase.capacity(), phrase.len(), "it never grows, so it is never copied");
+        assert!(super::phrase(b"a\0b").is_none());
     }
 }

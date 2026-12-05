@@ -278,6 +278,24 @@ fn the_persons_no_reaches_the_harness_as_a_refusal() {
 }
 
 #[test]
+fn a_threads_act_never_gives_a_password_and_hangs_up_when_asked_for_one() {
+    let dir = TempDir::new();
+    let root = FakeRootHelper::spawn(&dir.0.join("root.sock"), |_| Answer::Password);
+    let (mut svc, handle, mut log) = service(&dir.0, &root.path);
+    let turn = working_turn(&mut svc, &handle, &mut log);
+    assert!(call(&mut svc, &mut log, &turn, "run_as_root", json!({ "argv": ["true"] })).is_none());
+    let answer = answer_of_call(&mut svc, &mut log);
+    assert_eq!(answer["ok"], false, "{answer}");
+    let text = answer["text"].as_str().unwrap();
+    assert!(text.contains("password") && text.contains("Nothing ran"), "{text}");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while root.withdrawn.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "Lever never hung up");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
 fn a_stop_withdraws_the_threads_waiting_act_as_root() {
     let dir = TempDir::new();
     let (_hold_tx, hold_rx) = mpsc::channel();

@@ -76,7 +76,7 @@ impl Drop for Password {
 
 /// Whether the password matches the stored hash. A locked or empty field
 /// matches nothing: `!`, `*`, or nothing at all.
-pub fn password_matches(password: &str, stored: Option<&[u8]>) -> bool {
+pub fn password_matches(password: &[u8], stored: Option<&[u8]>) -> bool {
     match stored {
         Some(stored) if !stored.is_empty() && !stored.starts_with(b"!") && !stored.starts_with(b"*") => {
             crypt::matches(password, stored)
@@ -129,7 +129,7 @@ pub fn answer(
         Err(error) => return (request::refusal(error), None),
     };
     if password.as_str().chars().count() > MAX_PASSWORD
-        || !password_matches(password.as_str(), authority.stored_hash().as_deref())
+        || !password_matches(password.as_str().as_bytes(), authority.stored_hash().as_deref())
     {
         authority.pause();
         return (request::refusal("Wrong password"), None);
@@ -292,7 +292,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
         }
         [op] if op == "lock" => tell_compositor(Path::new(COMPOSITOR), "lock"),
         [op, password] if op == "hash" => {
-            let hashed = crypt::hash(password).ok_or("libcrypt made no hash")?;
+            let hashed = crypt::hash(password.as_bytes()).ok_or("libcrypt made no hash")?;
             println!("{}", String::from_utf8_lossy(&hashed));
             Ok(())
         }
@@ -327,7 +327,7 @@ mod tests {
     impl Fake {
         fn new(password: &str) -> Fake {
             Fake {
-                stored: crypt::hash(password),
+                stored: crypt::hash(password.as_bytes()),
                 told: vec![],
                 pauses: 0,
                 sleep: Default::default(),
@@ -538,11 +538,11 @@ mod tests {
 
     #[test]
     fn a_locked_or_empty_account_matches_nothing() {
-        let stored = crypt::hash("crowbar").unwrap();
+        let stored = crypt::hash(b"crowbar").unwrap();
         let locked = [b"!".as_slice(), &stored].concat();
         for stored in [Some(locked), Some(b"*".to_vec()), Some(vec![]), None] {
-            assert!(!password_matches("crowbar", stored.as_deref()), "{stored:?}");
-            assert!(!password_matches("", stored.as_deref()), "{stored:?}");
+            assert!(!password_matches(b"crowbar", stored.as_deref()), "{stored:?}");
+            assert!(!password_matches(b"", stored.as_deref()), "{stored:?}");
         }
     }
 

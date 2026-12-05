@@ -25,7 +25,14 @@
 //! Fulcrum is not there yet, or goes away while the ask waits, the helper
 //! connects again and sends the ask again, for as long as the thread's caller
 //! stays connected. A thread's act never falls back to a password.
+//!
+//! Off the desktop the person's own act takes their password instead
+//! (`root_password`): when the caller came from a login, a text console or
+//! SSH, as its login user ID says, or when Fulcrum is not there, the helper
+//! asks the caller for the person's password and checks it with libcrypt
+//! against `/etc/shadow`. No ask appears on the local display for it.
 
+use crate::root_password::{self, PasswordWord, Taken, Taking};
 use crate::snapshots::{self, Change};
 use crate::sys;
 use crowbar_ipc::cgroup::{
@@ -35,12 +42,13 @@ use crowbar_ipc::cgroup::{
 use crowbar_ipc::frames::{self, FrameError, FramedStream};
 use crowbar_ipc::peer::{PeerCred, peer_cred};
 use crowbar_ipc::root_helper::{
-    CallerIdentity, DEFAULT_SOCKET_PATH, FulcrumAskDecision, FulcrumAskReply, FulcrumAskRequest, MAX_REPLY_FRAME,
-    MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootErrorCode, RootReply, RootRequest, SERVICE_DIR,
-    is_valid_service_name, is_valid_snapshot_label, is_valid_xbps_package_name, resolve_fulcrum_ask_socket_path,
-    service_act_refusal,
+    CallerIdentity, DEFAULT_SOCKET_PATH, FulcrumAskDecision, FulcrumAskReply, FulcrumAskRequest, MAX_PASSWORD_FRAME,
+    MAX_REPLY_FRAME, MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootErrorCode, RootReply, RootRequest,
+    SERVICE_DIR, is_valid_service_name, is_valid_snapshot_label, is_valid_xbps_package_name, password_from_frame,
+    resolve_fulcrum_ask_socket_path, service_act_refusal,
 };
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::io::{self, Read};
 #[cfg(test)]
 use std::os::unix::net::UnixListener;
@@ -855,6 +863,15 @@ pub struct AuditEvent {
 pub trait Backend: Send + Sync {
     /// Classifies the peer process's control group under Lever's subtree.
     fn peer_cgroup(&self, socket: &UnixStream, pid: u32) -> io::Result<CgroupCaller>;
+    /// Whether the peer process came from a login, a text console or SSH,
+    /// by its login user ID: off the desktop.
+    fn peer_logged_in(&self, socket: &UnixStream, pid: u32) -> io::Result<bool>;
+    /// The person's account name, which the password prompt names.
+    fn person_account(&self) -> String;
+    /// Whether `password` is the person's, by `/etc/shadow`.
+    fn person_password_matches(&self, password: &[u8]) -> bool;
+    /// The wait after a wrong password.
+    fn wrong_password_pause(&self);
     /// Whether `<cgroup-dir>/threads` exists on disk (thread cgroups active).
     fn threads_dir_exists(&self) -> bool;
     /// Lists read-only system snapshots as JSON.
@@ -886,6 +903,7 @@ pub trait Backend: Send + Sync {
 
 struct SystemBackend {
     thread_acts: AtomicUsize,
+    person_account: String,
     cgroup_dir: PathBuf,
     lever_subtree: String,
     fulcrum_socket: PathBuf,
@@ -894,6 +912,23 @@ struct SystemBackend {
 impl Backend for SystemBackend {
     fn peer_cgroup(&self, socket: &UnixStream, pid: u32) -> io::Result<CgroupCaller> {
         caller_for_peer_under(socket, pid, &self.lever_subtree)
+    }
+
+    fn peer_logged_in(&self, socket: &UnixStream, pid: u32) -> io::Result<bool> {
+        crowbar_ipc::login::peer_login_uid(socket, pid).map(|uid| uid.is_some())
+    }
+
+    fn person_account(&self) -> String {
+        self.person_account.clone()
+    }
+
+    fn person_password_matches(&self, password: &[u8]) -> bool {
+        std::fs::read("/etc/shadow")
+            .is_ok_and(|shadow| root_password::matches_shadow(&shadow, &self.person_account, password))
+    }
+
+    fn wrong_password_pause(&self) {
+        std::thread::sleep(root_password::WRONG_PAUSE);
     }
 
     fn threads_dir_exists(&self) -> bool {
@@ -1358,7 +1393,7 @@ pub fn attribute_caller(
             },
             None => CallerIdentity::Person,
         }),
-        CgroupCaller::Other => {
+        CgroupCaller::Other | CgroupCaller::UnderLever => {
             if !threads_dir_exists && let Some(tid) = parse_tag()? {
                 return Ok(CallerIdentity::Thread {
                     thread_id: tid.to_string(),
@@ -1367,6 +1402,21 @@ pub fn attribute_caller(
             Ok(CallerIdentity::Person)
         }
     }
+}
+
+/// What the root helper knows of a caller beyond who it is, and how it takes
+/// the person's password from it off the desktop.
+pub struct CallerLink<'a> {
+    /// Whether the caller came from a login, a text console or SSH.
+    pub off_desktop: bool,
+    /// Whether the caller is outside Lever's control group subtree
+    /// altogether. Only such a caller is ever asked for the person's
+    /// password: one inside it is the Agent's side, whatever it is
+    /// attributed to.
+    pub outside_lever: bool,
+    /// Sends the caller [`RootReply::Password`] for this exact act, saying
+    /// whether the last password was wrong, and takes its answer.
+    pub take_password: &'a mut dyn FnMut(&str, bool) -> Taken,
 }
 
 /// Handles one parsed, authenticated, and attributed request, streaming any
@@ -1379,6 +1429,7 @@ pub fn handle_request(
     caller_closed: &dyn Fn() -> bool,
     backend: &dyn Backend,
     emit_output: &mut dyn FnMut(Option<OutputStream>, &str),
+    link: &mut CallerLink,
 ) -> (RootReply, String, String) {
     match request {
         RootRequest::Status { .. } => (
@@ -1441,6 +1492,7 @@ pub fn handle_request(
                     caller_closed,
                     backend,
                     emit_output,
+                    link,
                 )
             }
         },
@@ -1476,8 +1528,67 @@ pub fn handle_request(
                 caller_closed,
                 backend,
                 emit_output,
+                link,
             )
         }
+    }
+}
+
+/// How the word for an act came: Fulcrum's answer, or the person's password.
+enum Word {
+    Fulcrum(AskOutcome),
+    Password(Taking),
+}
+
+/// Takes the person's password from the caller for `canonical`, checked
+/// against `/etc/shadow`, a few tries at most.
+fn take_password_word(canonical: &str, backend: &dyn Backend, link: &mut CallerLink) -> Taking {
+    let take = &mut *link.take_password;
+    root_password::take_word(
+        &mut |wrong| take(canonical, wrong),
+        &|password| backend.person_password_matches(password),
+        &|| backend.wrong_password_pause(),
+    )
+}
+
+/// The word for `canonical`. A thread's comes from Fulcrum alone, waiting
+/// through its restart, and never from a password. The person's comes from
+/// their password when they act from a login, a text console or SSH, and
+/// from Fulcrum's ask on the desktop, or from their password when Fulcrum is
+/// not there to ask (ADR 0054).
+fn word_for(
+    canonical: &str,
+    op: &str,
+    caller: &CallerIdentity,
+    caller_closed: &dyn Fn() -> bool,
+    backend: &dyn Backend,
+    link: &mut CallerLink,
+) -> Word {
+    // A thread's act, and any act from inside Lever's subtree, never takes
+    // a password.
+    let person = matches!(caller, CallerIdentity::Person) && link.outside_lever;
+    if person && link.off_desktop {
+        return Word::Password(take_password_word(canonical, backend, link));
+    }
+    let ask_once = || backend.ask_fulcrum(caller_closed, canonical, caller);
+    let on_retry = |detail: &str| {
+        // Once a second at most, so a long wait leaves a trace and no flood.
+        static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
+            *last = Some(Instant::now());
+            println!(
+                "ROOT_HELPER caller={} op={op} waiting=fulcrum detail={}",
+                caller.audit_label(),
+                sanitize_token(detail)
+            );
+        }
+    };
+    match ask_fulcrum_waiting_for_thread(&ask_once, caller_closed, caller, on_retry) {
+        AskOutcome::FulcrumUnavailable(detail) if person && !is_protocol_refusal(&detail) => {
+            Word::Password(take_password_word(canonical, backend, link))
+        }
+        outcome => Word::Fulcrum(outcome),
     }
 }
 
@@ -1487,6 +1598,7 @@ fn execute_plan_behind_ask(
     caller_closed: &dyn Fn() -> bool,
     backend: &dyn Backend,
     emit_output: &mut dyn FnMut(Option<OutputStream>, &str),
+    link: &mut CallerLink,
 ) -> (RootReply, String, String) {
     let op = plan.audit_op();
     let canonical = plan.canonical_act_text();
@@ -1503,74 +1615,103 @@ fn execute_plan_behind_ask(
             "error:act_too_long".to_string(),
         );
     }
-    let ask_once = || backend.ask_fulcrum(caller_closed, &canonical, caller);
-    let on_retry = |detail: &str| {
-        // Once a second at most, so a long wait leaves a trace and no flood.
-        static LAST: Mutex<Option<Instant>> = Mutex::new(None);
-        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-        if last.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
-            *last = Some(Instant::now());
-            println!(
-                "ROOT_HELPER caller={} op={op} waiting=fulcrum detail={}",
-                caller.audit_label(),
-                sanitize_token(detail)
-            );
-        }
+    let word = word_for(&canonical, &op, caller, caller_closed, backend, link);
+    let taking = match &word {
+        Word::Password(taking) => Some(*taking),
+        Word::Fulcrum(_) => None,
     };
-    match ask_fulcrum_waiting_for_thread(&ask_once, caller_closed, caller, on_retry) {
-        AskOutcome::Approved => {}
-        AskOutcome::Refused => {
-            return (
-                RootReply::Error {
-                    code: RootErrorCode::PermissionDenied,
-                    message: "Refused at Fulcrum's ask.".into(),
-                },
-                op,
-                "refused:person_no".to_string(),
-            );
+    let refusal = |code: RootErrorCode, message: &str, outcome: &str| {
+        Some((
+            RootReply::Error {
+                code,
+                message: message.into(),
+            },
+            outcome.to_string(),
+        ))
+    };
+    let refused = match word {
+        Word::Fulcrum(AskOutcome::Approved)
+        | Word::Password(Taking {
+            word: PasswordWord::Right,
+            ..
+        }) => None,
+        Word::Password(taking) => {
+            let (code, message) = match taking.word {
+                PasswordWord::Wrong => (
+                    RootErrorCode::PermissionDenied,
+                    format!(
+                        "Wrong password, {} times. Nothing ran.",
+                        crowbar_ipc::root_helper::PASSWORD_TRIES
+                    ),
+                ),
+                PasswordWord::Gone => (
+                    RootErrorCode::Unavailable,
+                    "Caller disconnected before giving the password; nothing ran.".to_string(),
+                ),
+                PasswordWord::TimedOut => (
+                    RootErrorCode::Unavailable,
+                    format!(
+                        "No password came within {} minutes; nothing ran.",
+                        root_password::PASSWORD_TIMEOUT.as_secs() / 60
+                    ),
+                ),
+                PasswordWord::Malformed => (
+                    RootErrorCode::InvalidInput,
+                    "The caller answered with something other than a password frame; nothing ran.".to_string(),
+                ),
+                PasswordWord::Right => unreachable!("a right password runs the act"),
+            };
+            refusal(code, &message, &taking.outcome(false))
         }
-        AskOutcome::Stopped => {
-            return (
-                RootReply::Error {
-                    code: RootErrorCode::PermissionDenied,
-                    message: "Stopped at Fulcrum's ask: the person stopped the Agent.".into(),
-                },
-                op,
-                "refused:stopped".to_string(),
-            );
-        }
-        AskOutcome::CallerDisconnected => {
-            return (
-                RootReply::Error {
-                    code: RootErrorCode::Unavailable,
-                    message: "Caller disconnected before confirmation.".into(),
-                },
-                op,
-                "cancelled:caller_disconnected".to_string(),
-            );
-        }
-        AskOutcome::MismatchedAct => {
-            return (
-                RootReply::Error {
-                    code: RootErrorCode::PermissionDenied,
-                    message: "Refused: Fulcrum's confirmation did not match the exact requested act.".into(),
-                },
-                op,
-                "refused:act_mismatch".to_string(),
-            );
-        }
-        AskOutcome::FulcrumUnavailable(detail) => {
-            return (
-                RootReply::Error {
-                    code: RootErrorCode::Unavailable,
-                    message: format!("Could not confirm act with Fulcrum: {detail}"),
-                },
-                op,
-                "refused:fulcrum_unavailable".to_string(),
-            );
-        }
+        Word::Fulcrum(AskOutcome::Refused) => refusal(
+            RootErrorCode::PermissionDenied,
+            "Refused at Fulcrum's ask.",
+            "refused:person_no",
+        ),
+        Word::Fulcrum(AskOutcome::Stopped) => refusal(
+            RootErrorCode::PermissionDenied,
+            "Stopped at Fulcrum's ask: the person stopped the Agent.",
+            "refused:stopped",
+        ),
+        Word::Fulcrum(AskOutcome::CallerDisconnected) => refusal(
+            RootErrorCode::Unavailable,
+            "Caller disconnected before confirmation.",
+            "cancelled:caller_disconnected",
+        ),
+        Word::Fulcrum(AskOutcome::MismatchedAct) => refusal(
+            RootErrorCode::PermissionDenied,
+            "Refused: Fulcrum's confirmation did not match the exact requested act.",
+            "refused:act_mismatch",
+        ),
+        Word::Fulcrum(AskOutcome::FulcrumUnavailable(detail)) => refusal(
+            RootErrorCode::Unavailable,
+            &format!("Could not confirm act with Fulcrum: {detail}"),
+            "refused:fulcrum_unavailable",
+        ),
+    };
+    if let Some((reply, outcome)) = refused {
+        return (reply, op, outcome);
     }
+    let (reply, op, outcome) = run_approved_plan(plan, op, caller_closed, backend, emit_output);
+    // The audit line says which word let it run, and the wrong passwords
+    // before it, whether the act then went well or not.
+    let outcome = match taking {
+        Some(taking) if outcome == "ok" => taking.outcome(true),
+        Some(taking) if taking.wrong > 0 => format!("{outcome}:password:wrong={}", taking.wrong),
+        Some(_) => format!("{outcome}:password"),
+        None => outcome,
+    };
+    (reply, op, outcome)
+}
 
+/// Carries out a plan the person said yes to, one act or batch at a time.
+fn run_approved_plan(
+    plan: ResolvedPlan,
+    op: String,
+    caller_closed: &dyn Fn() -> bool,
+    backend: &dyn Backend,
+    emit_output: &mut dyn FnMut(Option<OutputStream>, &str),
+) -> (RootReply, String, String) {
     let _running = ACT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     // The caller learns the act no longer waits on the ask: Lever then keeps
     // it no more, so a restart never asks for it again.
@@ -1667,6 +1808,20 @@ pub fn serve_connection(stream: UnixStream, cred: PeerCred, expected_uid: u32, b
                 caller: None,
                 op: "connect".to_string(),
                 outcome: "refused:cgroup_unreadable".to_string(),
+            });
+            return;
+        }
+    };
+    // Off the desktop: the caller came from a login, a text console or SSH.
+    let off_desktop = match backend.peer_logged_in(&stream, cred.pid) {
+        Ok(logged_in) => logged_in,
+        Err(_) => {
+            backend.record(AuditEvent {
+                uid: cred.uid,
+                pid: cred.pid,
+                caller: None,
+                op: "connect".to_string(),
+                outcome: "refused:login_unreadable".to_string(),
             });
             return;
         }
@@ -1790,6 +1945,8 @@ pub fn serve_connection(stream: UnixStream, cred: PeerCred, expected_uid: u32, b
     };
 
     let caller_closed = || probe_stream.as_ref().is_some_and(FramedStream::is_peer_closed);
+    // Output and the password prompt both go to the caller on this stream.
+    let framed = RefCell::new(framed);
     let mut client_broken = false;
     let mut emit_output = |stream: Option<OutputStream>, text: &str| {
         if client_broken {
@@ -1805,6 +1962,7 @@ pub fn serve_connection(stream: UnixStream, cred: PeerCred, expected_uid: u32, b
             },
         };
         if framed
+            .borrow_mut()
             .write_frame_before(&frame, Instant::now() + REPLY_TIMEOUT)
             .is_err()
         {
@@ -1813,7 +1971,40 @@ pub fn serve_connection(stream: UnixStream, cred: PeerCred, expected_uid: u32, b
             client_broken = true;
         }
     };
-    let (reply, op, outcome) = handle_request(request, caller.clone(), &caller_closed, backend, &mut emit_output);
+    let account = backend.person_account();
+    let mut take_password = |act: &str, wrong: bool| -> Taken {
+        let mut framed = framed.borrow_mut();
+        let ask = RootReply::Password {
+            act: act.to_string(),
+            account: account.clone(),
+            wrong,
+        };
+        if framed.write_frame_before(&ask, Instant::now() + REPLY_TIMEOUT).is_err() {
+            return Taken::Gone;
+        }
+        // The frame is read straight into a buffer zeroed when it drops, and
+        // the password out of it into another: neither is ever logged.
+        match framed.read_secret_frame_before(MAX_PASSWORD_FRAME, Instant::now() + root_password::PASSWORD_TIMEOUT) {
+            Ok(frame) => password_from_frame(frame.as_bytes()).map_or(Taken::Malformed, Taken::Password),
+            Err(FrameError::TimedOut) => Taken::TimedOut,
+            Err(FrameError::TooLong { .. }) => Taken::Malformed,
+            Err(FrameError::Io(e)) if e.kind() == io::ErrorKind::InvalidData => Taken::Malformed,
+            Err(_) => Taken::Gone,
+        }
+    };
+    let mut link = CallerLink {
+        off_desktop,
+        outside_lever: matches!(cgroup, CgroupCaller::Other),
+        take_password: &mut take_password,
+    };
+    let (reply, op, outcome) = handle_request(
+        request,
+        caller.clone(),
+        &caller_closed,
+        backend,
+        &mut emit_output,
+        &mut link,
+    );
     backend.record(AuditEvent {
         uid: cred.uid,
         pid: cred.pid,
@@ -1822,7 +2013,9 @@ pub fn serve_connection(stream: UnixStream, cred: PeerCred, expected_uid: u32, b
         outcome,
     });
     if !client_broken {
-        let _ = framed.write_frame_before(&reply, Instant::now() + REPLY_TIMEOUT);
+        let _ = framed
+            .borrow_mut()
+            .write_frame_before(&reply, Instant::now() + REPLY_TIMEOUT);
     }
 }
 
@@ -1917,6 +2110,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
     let listener = sys::listen_as(&cfg.socket, sys::uid(), person.gid).map_err(|e| e.to_string())?;
     let backend: Arc<dyn Backend> = Arc::new(SystemBackend {
         thread_acts: AtomicUsize::new(0),
+        person_account: person.name.clone(),
         cgroup_dir: cfg.cgroup_dir,
         lever_subtree: cfg.lever_subtree,
         fulcrum_socket: cfg.fulcrum_socket.clone(),
@@ -2016,10 +2210,21 @@ mod tests {
         act_takes: Duration,
         /// Who each ask to Fulcrum was marked as, in order.
         asked_as: Mutex<Vec<CallerIdentity>>,
+        /// Each act's exact text as Fulcrum was asked it.
+        asked_acts: Mutex<Vec<String>>,
         thread_acts: AtomicUsize,
         /// The services enabled in the stand-in's `/var/service`.
         services: Vec<&'static str>,
+        /// Whether the caller came from a login: off the desktop.
+        logged_in: bool,
+        /// The person's password hash, as `/etc/shadow` would hold it.
+        stored_hash: Vec<u8>,
+        /// How many wrong passwords were paused after.
+        password_pauses: AtomicUsize,
     }
+
+    /// The person's password in these tests alone.
+    const TEST_PASSWORD: &[u8] = b"test-only-pw";
 
     impl FakeBackend {
         fn new(cgroup_proc_text: &str) -> Self {
@@ -2045,12 +2250,16 @@ mod tests {
                 fail_on_act: None,
                 act_takes: Duration::ZERO,
                 asked_as: Mutex::new(Vec::new()),
+                asked_acts: Mutex::new(Vec::new()),
                 thread_acts: AtomicUsize::new(0),
                 services: crowbar_ipc::root_helper::KEPT_UP_SERVICES
                     .iter()
                     .map(|(name, _)| *name)
                     .chain(["crowbar-pipewire", "sshd", "dhcpcd"])
                     .collect(),
+                logged_in: false,
+                stored_hash: crate::crypt::hash(TEST_PASSWORD).unwrap(),
+                password_pauses: AtomicUsize::new(0),
             }
         }
 
@@ -2071,6 +2280,22 @@ mod tests {
         fn peer_cgroup(&self, _socket: &UnixStream, _pid: u32) -> io::Result<CgroupCaller> {
             // Exercise #555's real `/proc/<pid>/cgroup` parser on the simulated cgroup text.
             Ok(caller_from_proc_cgroup(&self.cgroup_proc_text))
+        }
+
+        fn peer_logged_in(&self, _socket: &UnixStream, _pid: u32) -> io::Result<bool> {
+            Ok(self.logged_in)
+        }
+
+        fn person_account(&self) -> String {
+            "crowbar".into()
+        }
+
+        fn person_password_matches(&self, password: &[u8]) -> bool {
+            crate::unlock::password_matches(password, Some(&self.stored_hash))
+        }
+
+        fn wrong_password_pause(&self) {
+            self.password_pauses.fetch_add(1, Ordering::Relaxed);
         }
 
         fn threads_dir_exists(&self) -> bool {
@@ -2097,6 +2322,7 @@ mod tests {
             caller: &CallerIdentity,
         ) -> AskOutcome {
             self.asked_as.lock().unwrap().push(caller.clone());
+            self.asked_acts.lock().unwrap().push(canonical_act.to_string());
             if let Some(socket) = &self.fulcrum_socket {
                 ask_fulcrum_on_socket(socket, caller_closed, canonical_act, caller)
             } else {
@@ -2782,7 +3008,9 @@ mod tests {
         ));
         assert!(backend_no.executed().is_empty(), "a no must run nothing");
 
-        // 2. Lost Fulcrum connection (EOF after ask) -> runs nothing.
+        // 2. Lost Fulcrum connection (EOF after ask) -> runs nothing. Fulcrum
+        // is gone, so the person's act takes their password instead, and a
+        // caller that gives none runs nothing.
         let (sock_drop, fulcrum_drop) = spawn_mock_fulcrum(|framed, _req| {
             drop(framed);
         });
@@ -2791,13 +3019,7 @@ mod tests {
         let (outputs, reply) = exchange_stream(cred, PERSON_UID, &backend_drop, req.clone()).unwrap();
         fulcrum_drop.join().unwrap();
         assert!(outputs.is_empty());
-        assert!(matches!(
-            reply,
-            RootReply::Error {
-                code: RootErrorCode::Unavailable,
-                ..
-            }
-        ));
+        assert!(matches!(reply, RootReply::Password { .. }), "{reply:?}");
         assert!(
             backend_drop.executed().is_empty(),
             "a lost Fulcrum connection must run nothing"
@@ -3337,18 +3559,13 @@ mod tests {
         let sock = TempSocket::new("away");
         let mut person = FakeBackend::new("0::/user.slice/user-1003.slice\n");
         person.fulcrum_socket = Some(sock.0.clone());
+        // With Fulcrum away, the person's own act takes their password
+        // instead; a caller with no terminal hangs up, and nothing runs.
         let (_, reply) = exchange_stream(thread_cred(), PERSON_UID, &person, install_request("jq", None)).unwrap();
-        assert!(
-            matches!(
-                &reply,
-                RootReply::Error {
-                    code: RootErrorCode::Unavailable,
-                    ..
-                }
-            ),
-            "{reply:?}"
-        );
+        assert!(matches!(&reply, RootReply::Password { wrong: false, .. }), "{reply:?}");
         assert_eq!(person.asked_as(), vec![CallerIdentity::Person]);
+        assert!(person.executed().is_empty());
+        assert_eq!(person.events()[0].outcome, "cancelled:caller_disconnected_at_password");
 
         // A thread's ask waits for Fulcrum, never for a password, and ends
         // when the thread's caller goes (as a Stop makes it go).
@@ -3371,6 +3588,388 @@ mod tests {
         assert!(started.elapsed() >= Duration::from_millis(500));
         assert!(thread.executed().is_empty());
         assert_eq!(thread.events()[0].outcome, "cancelled:caller_disconnected");
+    }
+
+    /// What a caller answers when the root helper takes the password.
+    enum Answer {
+        Password(&'static [u8]),
+        /// A frame that is not a password frame.
+        Frame(&'static [u8]),
+        HangUp,
+    }
+
+    /// Plays `crowbar` at a terminal: sends `req` as `cred`, answers each
+    /// password prompt with the next of `answers`, and returns every frame
+    /// the root helper sent it.
+    fn at_terminal(backend: &FakeBackend, cred: PeerCred, req: RootRequest, answers: Vec<Answer>) -> Vec<RootReply> {
+        let (client_stream, server_stream) = UnixStream::pair().unwrap();
+        let client = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut framed = FramedStream::from_stream(client_stream, MAX_REPLY_FRAME);
+            framed.handshake_before(PROTOCOL_VERSION, deadline).unwrap();
+            framed.write_frame_before(&req, deadline).unwrap();
+            let mut answers = answers.into_iter();
+            let mut frames = Vec::new();
+            while let Ok(frame) = framed.read_frame_before::<RootReply>(deadline) {
+                let prompt = matches!(frame, RootReply::Password { .. });
+                frames.push(frame);
+                if !prompt {
+                    continue;
+                }
+                match answers.next() {
+                    Some(Answer::Password(password)) => {
+                        let frame = crowbar_ipc::root_helper::password_frame(password).unwrap();
+                        framed.write_secret_frame_before(frame.as_bytes(), deadline).unwrap();
+                    }
+                    Some(Answer::Frame(bytes)) => framed.write_secret_frame_before(bytes, deadline).unwrap(),
+                    Some(Answer::HangUp) | None => break,
+                }
+            }
+            frames
+        });
+        serve_connection(server_stream, cred, PERSON_UID, backend);
+        client.join().unwrap()
+    }
+
+    fn person_cred() -> PeerCred {
+        PeerCred {
+            pid: 7002,
+            uid: PERSON_UID,
+            gid: PERSON_UID,
+        }
+    }
+
+    fn prompts(frames: &[RootReply]) -> Vec<bool> {
+        frames
+            .iter()
+            .filter_map(|frame| match frame {
+                RootReply::Password { wrong, .. } => Some(*wrong),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn off_the_desktop_the_persons_act_takes_their_password_and_raises_no_ask() {
+        let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
+        backend.logged_in = true;
+        // Fulcrum would say yes, were it asked: it must not be.
+        backend.ask_outcome = AskOutcome::Approved;
+        let frames = at_terminal(
+            &backend,
+            person_cred(),
+            install_request("tree", None),
+            vec![Answer::Password(b"wrong-guess"), Answer::Password(TEST_PASSWORD)],
+        );
+        assert!(backend.asked_as().is_empty(), "no ask on the local display");
+        assert_eq!(prompts(&frames), vec![false, true]);
+        let RootReply::Password { act, account, .. } = &frames[0] else {
+            panic!("{frames:?}");
+        };
+        assert_eq!(account, "crowbar");
+        assert_eq!(
+            act,
+            "action: software install\npackages: tree\ncommand: /usr/bin/xbps-install -y -- tree"
+        );
+        assert_eq!(frames[2], RootReply::Running, "{frames:?}");
+        assert!(matches!(frames.last(), Some(RootReply::Ok { .. })), "{frames:?}");
+        assert_eq!(
+            backend.executed(),
+            vec![ResolvedAct::SoftwareInstall {
+                packages: vec!["tree".into()],
+                sync: false,
+            }]
+        );
+        assert_eq!(backend.password_pauses.load(Ordering::Relaxed), 1);
+        assert_eq!(backend.events()[0].outcome, "ok:password:wrong=1");
+    }
+
+    #[test]
+    fn an_act_that_fails_after_the_password_still_logs_the_password_and_the_wrong_tries() {
+        let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
+        backend.logged_in = true;
+        backend.fail_on_act = Some(0);
+        let frames = at_terminal(
+            &backend,
+            person_cred(),
+            install_request("tree", None),
+            vec![Answer::Password(b"wrong-guess"), Answer::Password(TEST_PASSWORD)],
+        );
+        assert!(matches!(frames.last(), Some(RootReply::Error { .. })), "{frames:?}");
+        assert_eq!(backend.executed().len(), 1);
+        assert_eq!(backend.events()[0].outcome, "error:io-error:password:wrong=1");
+    }
+
+    #[test]
+    fn three_wrong_passwords_refuse_the_act_and_nothing_runs() {
+        let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
+        backend.logged_in = true;
+        let frames = at_terminal(
+            &backend,
+            person_cred(),
+            install_request("tree", None),
+            vec![
+                Answer::Password(b"guess-1"),
+                Answer::Password(b"guess-2"),
+                Answer::Password(b"guess-3"),
+                Answer::Password(TEST_PASSWORD),
+            ],
+        );
+        assert_eq!(prompts(&frames), vec![false, true, true], "three tries and no more");
+        assert!(
+            matches!(
+                frames.last(),
+                Some(RootReply::Error { code: RootErrorCode::PermissionDenied, message }) if message == "Wrong password, 3 times. Nothing ran."
+            ),
+            "{frames:?}"
+        );
+        assert!(backend.executed().is_empty());
+        assert_eq!(backend.password_pauses.load(Ordering::Relaxed), 3);
+        assert_eq!(backend.events()[0].outcome, "refused:wrong_password");
+    }
+
+    #[test]
+    fn a_caller_that_hangs_up_or_answers_with_no_password_frame_runs_nothing() {
+        let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
+        backend.logged_in = true;
+        let frames = at_terminal(
+            &backend,
+            person_cred(),
+            install_request("tree", None),
+            vec![Answer::Password(b"guess-1"), Answer::HangUp],
+        );
+        assert_eq!(prompts(&frames), vec![false, true]);
+        assert!(backend.executed().is_empty());
+        assert_eq!(
+            backend.events()[0].outcome,
+            "cancelled:caller_disconnected_at_password:wrong=1",
+            "a guess before a hang-up is counted"
+        );
+
+        let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
+        backend.logged_in = true;
+        let frames = at_terminal(
+            &backend,
+            person_cred(),
+            install_request("tree", None),
+            vec![Answer::HangUp],
+        );
+        assert_eq!(prompts(&frames), vec![false]);
+        assert!(backend.executed().is_empty());
+        assert_eq!(backend.password_pauses.load(Ordering::Relaxed), 0);
+        assert_eq!(backend.events()[0].outcome, "cancelled:caller_disconnected_at_password");
+
+        let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
+        backend.logged_in = true;
+        let frames = at_terminal(
+            &backend,
+            person_cred(),
+            install_request("tree", None),
+            vec![Answer::Frame(br#"{"op":"password","password":"test-only-pw"}"#)],
+        );
+        assert!(
+            matches!(
+                frames.last(),
+                Some(RootReply::Error {
+                    code: RootErrorCode::InvalidInput,
+                    ..
+                })
+            ),
+            "{frames:?}"
+        );
+        assert!(backend.executed().is_empty());
+        assert_eq!(backend.events()[0].outcome, "error:not_a_password_frame");
+    }
+
+    #[test]
+    fn on_the_desktop_the_persons_act_raises_fulcrums_ask_and_takes_no_password() {
+        let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
+        backend.ask_outcome = AskOutcome::Approved;
+        let frames = at_terminal(
+            &backend,
+            person_cred(),
+            install_request("tree", None),
+            vec![Answer::Password(TEST_PASSWORD)],
+        );
+        assert!(prompts(&frames).is_empty(), "{frames:?}");
+        assert_eq!(backend.asked_as(), vec![CallerIdentity::Person]);
+        assert!(matches!(frames.last(), Some(RootReply::Ok { .. })), "{frames:?}");
+        assert_eq!(backend.events()[0].outcome, "ok");
+
+        // A no stays a no: it never turns into a password prompt.
+        let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
+        backend.ask_outcome = AskOutcome::Refused;
+        let frames = at_terminal(
+            &backend,
+            person_cred(),
+            install_request("tree", None),
+            vec![Answer::Password(TEST_PASSWORD)],
+        );
+        assert!(prompts(&frames).is_empty(), "{frames:?}");
+        assert!(backend.executed().is_empty());
+
+        // Fulcrum there but refusing to show the ask is not Fulcrum away.
+        let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
+        backend.ask_outcome = AskOutcome::FulcrumUnavailable("No root-owned system font to draw the ask".into());
+        let frames = at_terminal(
+            &backend,
+            person_cred(),
+            install_request("tree", None),
+            vec![Answer::Password(TEST_PASSWORD)],
+        );
+        assert!(prompts(&frames).is_empty(), "{frames:?}");
+        assert!(backend.executed().is_empty());
+    }
+
+    #[test]
+    fn with_fulcrum_away_the_persons_act_on_the_desktop_takes_their_password() {
+        let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
+        backend.ask_outcome =
+            AskOutcome::FulcrumUnavailable("Fulcrum ask socket unavailable: No such file or directory".into());
+        let frames = at_terminal(
+            &backend,
+            person_cred(),
+            install_request("tree", None),
+            vec![Answer::Password(TEST_PASSWORD)],
+        );
+        assert_eq!(backend.asked_as(), vec![CallerIdentity::Person]);
+        assert_eq!(prompts(&frames), vec![false]);
+        assert!(matches!(frames.last(), Some(RootReply::Ok { .. })), "{frames:?}");
+        assert_eq!(backend.executed().len(), 1);
+        assert_eq!(backend.events()[0].outcome, "ok:password");
+    }
+
+    #[test]
+    fn a_threads_act_never_falls_back_to_a_password() {
+        // Off the desktop, with Fulcrum away: the thread's ask waits for
+        // Fulcrum and never asks for a password, whatever its caller answers.
+        let mut backend = FakeBackend::new("0::/crowbar-lever/threads/t-0123456789ab\n");
+        backend.logged_in = true;
+        backend.ask_outcome =
+            AskOutcome::FulcrumUnavailable("Fulcrum ask socket unavailable: No such file or directory".into());
+        let (client_stream, server_stream) = UnixStream::pair().unwrap();
+        let client = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut framed = FramedStream::from_stream(client_stream, MAX_REPLY_FRAME);
+            framed.handshake_before(PROTOCOL_VERSION, deadline).unwrap();
+            framed
+                .write_frame_before(&install_request("tree", None), deadline)
+                .unwrap();
+            let waited = framed.read_frame_before::<RootReply>(Instant::now() + Duration::from_millis(700));
+            assert!(matches!(waited, Err(FrameError::TimedOut)), "{waited:?}");
+        });
+        serve_connection(server_stream, thread_cred(), PERSON_UID, &backend);
+        client.join().unwrap();
+        assert!(
+            backend.asked_as().len() >= 2,
+            "it asked Fulcrum again, and only Fulcrum"
+        );
+        assert!(
+            backend
+                .asked_as()
+                .iter()
+                .all(|caller| matches!(caller, CallerIdentity::Thread { .. }))
+        );
+        assert!(backend.executed().is_empty());
+        assert_eq!(backend.password_pauses.load(Ordering::Relaxed), 0);
+        assert_eq!(backend.events()[0].outcome, "cancelled:caller_disconnected");
+
+        // Fulcrum's yes alone runs a thread's act, off the desktop too.
+        let mut backend = FakeBackend::new("0::/crowbar-lever/threads/t-0123456789ab\n");
+        backend.logged_in = true;
+        backend.ask_outcome = AskOutcome::Approved;
+        let frames = at_terminal(
+            &backend,
+            thread_cred(),
+            install_request("tree", None),
+            vec![Answer::Password(TEST_PASSWORD)],
+        );
+        assert!(prompts(&frames).is_empty(), "{frames:?}");
+        assert!(matches!(frames.last(), Some(RootReply::Ok { .. })), "{frames:?}");
+        assert_eq!(backend.events()[0].outcome, "ok");
+    }
+
+    #[test]
+    fn a_caller_inside_levers_subtree_but_in_no_threads_group_never_takes_a_password() {
+        // A group a thread made beside its own, and one whose name is no
+        // thread's: attributed to the person for routing, as before, but
+        // the Agent's side, so off the desktop and with Fulcrum away it
+        // still never takes a password.
+        for cgroup in [
+            "0::/crowbar-lever/made-by-a-thread\n",
+            "0::/crowbar-lever/threads/not.a.thread\n",
+        ] {
+            let mut backend = FakeBackend::new(cgroup);
+            backend.logged_in = true;
+            backend.ask_outcome =
+                AskOutcome::FulcrumUnavailable("Fulcrum ask socket unavailable: No such file or directory".into());
+            let frames = at_terminal(
+                &backend,
+                person_cred(),
+                install_request("tree", None),
+                vec![Answer::Password(TEST_PASSWORD)],
+            );
+            assert!(prompts(&frames).is_empty(), "{cgroup}: {frames:?}");
+            assert_eq!(backend.asked_as(), vec![CallerIdentity::Person], "{cgroup}");
+            assert!(backend.executed().is_empty(), "{cgroup}");
+            assert!(
+                matches!(
+                    frames.last(),
+                    Some(RootReply::Error {
+                        code: RootErrorCode::Unavailable,
+                        ..
+                    })
+                ),
+                "{cgroup}: {frames:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_password_reaches_no_log_no_reply_and_not_fulcrum() {
+        const MARKER: &[u8] = b"marker-pw-7f3a";
+        let marker_hex: String = MARKER.iter().map(|b| format!("{b:02x}")).collect();
+        let leaks = |backend: &FakeBackend, frames: &[RootReply]| {
+            let mut seen = format!("{frames:?}{:?}", backend.events());
+            for act in backend.asked_acts.lock().unwrap().iter() {
+                seen.push_str(act);
+            }
+            for event in backend.events() {
+                seen.push_str(&event.op);
+                seen.push_str(&event.outcome);
+            }
+            seen.contains(std::str::from_utf8(MARKER).unwrap()) || seen.contains(&marker_hex)
+        };
+
+        // Wrong, then a frame that is no password frame, holding it as text.
+        let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
+        backend.logged_in = true;
+        let frames = at_terminal(
+            &backend,
+            person_cred(),
+            install_request("tree", None),
+            vec![
+                Answer::Password(MARKER),
+                Answer::Frame(br#"{"op":"password","password":"marker-pw-7f3a"}"#),
+            ],
+        );
+        assert!(!frames.is_empty());
+        assert!(!leaks(&backend, &frames), "{frames:?} {:?}", backend.events());
+
+        // Fulcrum away, then the right password and a run: Fulcrum was asked
+        // the act, and nothing of the password.
+        let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
+        backend.stored_hash = crate::crypt::hash(MARKER).unwrap();
+        backend.ask_outcome =
+            AskOutcome::FulcrumUnavailable("Fulcrum ask socket unavailable: No such file or directory".into());
+        let frames = at_terminal(
+            &backend,
+            person_cred(),
+            install_request("tree", None),
+            vec![Answer::Password(b"wrong-guess"), Answer::Password(MARKER)],
+        );
+        assert!(matches!(frames.last(), Some(RootReply::Ok { .. })), "{frames:?}");
+        assert!(!leaks(&backend, &frames), "{frames:?} {:?}", backend.events());
     }
 
     #[test]
