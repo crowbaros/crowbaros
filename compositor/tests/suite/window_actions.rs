@@ -14,8 +14,8 @@ use crowbar_probe::LayerRequest;
 use fulcrum_wire::protocol::{
     crowbar_windows_v1::crowbar_windows_op_v1::reason,
     wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::{
-        anchor::{BOTTOM, RIGHT, TOP},
-        keyboard_interactivity::ON_DEMAND,
+        anchor::{BOTTOM, LEFT, RIGHT, TOP},
+        keyboard_interactivity::{EXCLUSIVE, ON_DEMAND},
     },
 };
 
@@ -404,4 +404,53 @@ fn a_threads_process_on_the_persons_actions_socket_is_held_to_that_threads_rules
     // A connection made before Fulcrum knew where threads live is the person's.
     assert_eq!(before.focus_window(&one_id).unwrap(), Answer::Done);
     compositor.key(KEY_A, false);
+}
+
+#[test]
+fn a_thread_never_hides_the_window_the_keys_go_back_to_while_the_person_types_in_a_layer() {
+    let compositor = Compositor::start();
+    compositor.with(|state| state.set_typing_quiet(QUIET));
+    let mut app = compositor.app();
+    let one = app.open_toplevel("one", "foot", (200, 120), 0xff20_4080).unwrap();
+    app.roundtrip().unwrap();
+    let mut person = person(&compositor);
+    let one_id = id_of(&mut person, "one");
+    assert!(window(&mut person, "one").focused);
+
+    // The launcher takes the keyboard, and the person types into it. When it
+    // goes, the keys go back to one.
+    let mut shell = compositor.shell();
+    shell.listen_to_keyboard().unwrap();
+    let _launcher = shell
+        .open_layer(
+            LayerRequest {
+                layer: OVERLAY,
+                namespace: "crowbaros-launcher",
+                size: (400, 300),
+                anchor: TOP | LEFT,
+                exclusive_zone: 0,
+                keyboard: EXCLUSIVE,
+            },
+            0xff30_3030,
+        )
+        .unwrap();
+    shell.roundtrip().unwrap();
+    assert!(!window(&mut person, "one").focused, "the launcher has the keyboard");
+    compositor.key(KEY_A, true);
+    compositor.key(KEY_A, false);
+
+    let mut lever = compositor.lever_wayland();
+    let socket = lever.create_thread_socket("t-1").unwrap();
+    let mut thread = WindowsClient::connect(&socket.path).unwrap();
+    for answer in [
+        thread.show_workspace(2).unwrap(),
+        thread.move_window(&one_id, 2).unwrap(),
+        thread.close_window(&one_id).unwrap(),
+    ] {
+        assert_eq!(answer.name(), "typing", "{answer:?}");
+    }
+    assert_eq!(workspace(&compositor), 1);
+    assert_eq!(window(&mut person, "one").workspace, 1);
+    app.roundtrip().unwrap();
+    assert!(app.take_event(one.toplevel, "close").is_none());
 }

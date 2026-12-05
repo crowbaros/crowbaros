@@ -646,7 +646,8 @@ gives a caller that is not the shell the actions on windows and workspaces
   names the control group of Lever's threads (`/crowbar-lever/threads` in
   Base, as `/proc/<pid>/cgroup` names it), Fulcrum reads the control group of
   each peer when it connects, as the root helper does, and holds a peer in
-  `<that group>/<thread ID>` to that thread's rules.
+  `<that group>/<thread ID>` to that thread's rules. A peer whose control
+  group cannot be read is held to a thread's rules too.
 
 No app and not the shell is offered the global, and Lever's manager
 connection is not. The shell arranges windows over [its control
@@ -685,7 +686,9 @@ thread's request that would change where their keys go is refused `typing`,
 with the message "the person is typing, and this would move their keyboard".
 That is `focus_window` on a window without the keyboard, `show_workspace` of
 another workspace while a window has the keyboard, and `move_window` or
-`close_window` of the window with the keyboard. A request that leaves the
+`close_window` of the window with the keyboard. While the launcher, the
+Agent's surface, or an ask holds the keyboard, the window the keys go back to
+when it lets go counts as having it. A request that leaves the
 keyboard where it is goes ahead. The person's own call, on the person's
 actions socket from outside every thread's control group, is their own hand
 and is never refused for typing.

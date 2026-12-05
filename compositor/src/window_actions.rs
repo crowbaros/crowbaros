@@ -148,6 +148,20 @@ pub fn thread_of_cgroup(cgroup_file: &str, threads: &str) -> Option<String> {
     (!thread.is_empty()).then(|| thread.to_string())
 }
 
+/// The thread a caller on the person's actions socket acts for, from its
+/// `/proc/<pid>/cgroup` file. A caller whose control group cannot be read is
+/// held to a thread's rules, so that a failed read never gives a thread the
+/// person's hand.
+fn attribute(cgroup_file: Option<&str>, threads: &str) -> Option<String> {
+    match cgroup_file {
+        Some(file) => thread_of_cgroup(file, threads),
+        None => Some(UNATTRIBUTED.to_string()),
+    }
+}
+
+/// What a caller whose control group could not be read is called.
+const UNATTRIBUTED: &str = "(unattributed)";
+
 impl State {
     /// Says where Lever's threads' control groups are, as
     /// `/proc/<pid>/cgroup` names them, so that a thread's process on the
@@ -210,27 +224,39 @@ impl State {
         let Some(client) = self.clients.get_mut(&client_id) else {
             return;
         };
-        let Some(pid) = client.pid else {
-            return;
-        };
-        let Ok(file) = std::fs::read_to_string(format!("/proc/{pid}/cgroup")) else {
-            return;
-        };
-        client.acting_thread = thread_of_cgroup(&file, &threads);
+        let file = client
+            .pid
+            .and_then(|pid| std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok());
+        client.acting_thread = attribute(file.as_deref(), &threads);
         if let Some(thread) = &client.acting_thread {
-            log::info!("person's actions socket: pid {pid} acts for thread {thread}");
+            log::info!("person's actions socket: pid {:?} acts for thread {thread}", client.pid);
         }
     }
 
     /// The window that has the person's keyboard, or whose popup has it.
     fn keyboard_window(&self) -> Option<SurfaceId> {
-        let focus = self.seat.keyboard_focus?;
+        self.window_of_focus(self.seat.keyboard_focus?)
+    }
+
+    /// The window a keyboard focus is in, itself or through a popup.
+    fn window_of_focus(&self, focus: SurfaceId) -> Option<SurfaceId> {
         let root = self.root_of(focus);
         if self.windows.iter().any(|window| window.surface == root) {
             return Some(root);
         }
         self.toplevel_of(root)
             .filter(|toplevel| self.windows.iter().any(|window| window.surface == *toplevel))
+    }
+
+    /// The windows the person's keys go to: the one that has the keyboard
+    /// now, and the one they go back to when the launcher, the Agent's
+    /// surface, or an ask lets go of it.
+    fn keyboard_windows(&self) -> Vec<SurfaceId> {
+        [self.seat.keyboard_focus, self.seat.desktop_keyboard_focus]
+            .into_iter()
+            .flatten()
+            .filter_map(|focus| self.window_of_focus(focus))
+            .collect()
     }
 
     /// Whether a window may be reached by an action: an app's window,
@@ -247,14 +273,16 @@ impl State {
 
     /// Whether an action would change where the person's keys go.
     fn moves_keyboard(&self, action: &Action) -> bool {
-        let keyboard = self.keyboard_window();
+        let keyboard = self.keyboard_windows();
         match *action {
             Action::Show(workspace) => {
-                workspace != self.workspace && keyboard.is_some_and(|window| self.workspace_of(window).is_some())
+                workspace != self.workspace && keyboard.iter().any(|window| self.workspace_of(*window).is_some())
             }
-            Action::Move(window, workspace) => keyboard == Some(window) && self.workspace_of(window) != Some(workspace),
+            Action::Move(window, workspace) => {
+                keyboard.contains(&window) && self.workspace_of(window) != Some(workspace)
+            }
             Action::Focus(window) => self.seat.keyboard_focus.map(|focus| self.root_of(focus)) != Some(window),
-            Action::Close(window) => keyboard == Some(window),
+            Action::Close(window) => keyboard.contains(&window),
         }
     }
 
@@ -442,6 +470,17 @@ mod tests {
         assert_eq!(thread_of_cgroup("0::/user.slice\n", threads), None);
         assert_eq!(thread_of_cgroup("1:name=x:/crowbar-lever/threads/t-1\n", threads), None);
         assert_eq!(thread_of_cgroup("0::/crowbar-lever/threads/t-1\n", ""), None);
+    }
+
+    #[test]
+    fn a_caller_whose_control_group_cannot_be_read_is_held_to_a_threads_rules() {
+        let threads = "/crowbar-lever/threads";
+        assert_eq!(attribute(None, threads).as_deref(), Some(UNATTRIBUTED));
+        assert_eq!(attribute(Some("0::/user.slice\n"), threads), None);
+        assert_eq!(
+            attribute(Some("0::/crowbar-lever/threads/t-1\n"), threads).as_deref(),
+            Some("t-1")
+        );
     }
 
     #[test]
