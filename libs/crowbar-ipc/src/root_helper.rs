@@ -200,10 +200,24 @@ pub enum OutputStream {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "reply", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RootReply {
-    Status { version: u32, caller: CallerIdentity },
-    Output { stream: OutputStream, text: String },
-    Ok { result: Value },
-    Error { code: RootErrorCode, message: String },
+    Status {
+        version: u32,
+        caller: CallerIdentity,
+    },
+    /// The person said yes, and the act begins now: sent once, before any
+    /// output, so a caller knows the act is no longer waiting on the ask.
+    Running,
+    Output {
+        stream: OutputStream,
+        text: String,
+    },
+    Ok {
+        result: Value,
+    },
+    Error {
+        code: RootErrorCode,
+        message: String,
+    },
 }
 
 /// Decision returned by Fulcrum on its root-only ask socket (ADR 0054).
@@ -214,12 +228,52 @@ pub enum FulcrumAskDecision {
     No,
 }
 
+/// `caller` of a [`FulcrumAskRequest::Ask`] for the person's own program: its
+/// ask draws at once as a centered overlay on the active display.
+pub const FULCRUM_CALLER_PERSON: &str = "person";
+
+/// `caller` of a [`FulcrumAskRequest::Ask`] for a Lever thread, named in
+/// `thread`: its ask draws only over the Agent's surface, never brings the
+/// surface up, and shows in the mark (ADR 0054).
+pub const FULCRUM_CALLER_THREAD: &str = "thread";
+
 /// Request sent by `crowbar-root-helper` to Fulcrum over `--root-helper-socket`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FulcrumAskRequest {
-    Ask { id: String, caller: String, act: String },
-    Cancel { id: String },
+    Ask {
+        id: String,
+        /// [`FULCRUM_CALLER_PERSON`] or [`FULCRUM_CALLER_THREAD`].
+        caller: String,
+        /// The thread's ID, present exactly when `caller` is
+        /// [`FULCRUM_CALLER_THREAD`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<String>,
+        act: String,
+    },
+    Cancel {
+        id: String,
+    },
+}
+
+impl FulcrumAskRequest {
+    /// The ask Fulcrum is sent for `caller`, with the exact canonical `act`.
+    pub fn ask_for(id: String, caller: &CallerIdentity, act: String) -> Self {
+        match caller {
+            CallerIdentity::Person => Self::Ask {
+                id,
+                caller: FULCRUM_CALLER_PERSON.to_string(),
+                thread: None,
+                act,
+            },
+            CallerIdentity::Thread { thread_id } => Self::Ask {
+                id,
+                caller: FULCRUM_CALLER_THREAD.to_string(),
+                thread: Some(thread_id.clone()),
+                act,
+            },
+        }
+    }
 }
 
 /// Reply sent by Fulcrum to `crowbar-root-helper` over `--root-helper-socket`.
@@ -371,6 +425,8 @@ mod tests {
 
     #[test]
     fn output_and_fulcrum_ask_frames_round_trip_and_validate_package_names() {
+        let running: RootReply = serde_json::from_value(serde_json::json!({"reply": "running"})).unwrap();
+        assert_eq!(running, RootReply::Running);
         let out = RootReply::Output {
             stream: OutputStream::Stdout,
             text: "Installing ripgrep...\n".into(),
@@ -378,13 +434,30 @@ mod tests {
         let decoded: RootReply = serde_json::from_slice(&serde_json::to_vec(&out).unwrap()).unwrap();
         assert_eq!(decoded, out);
 
-        let ask = FulcrumAskRequest::Ask {
-            id: "ask-1".into(),
-            caller: "person".into(),
-            act: "action: software install\npackages: ripgrep".into(),
-        };
-        let decoded_ask: FulcrumAskRequest = serde_json::from_slice(&serde_json::to_vec(&ask).unwrap()).unwrap();
+        let ask = FulcrumAskRequest::ask_for(
+            "ask-1".into(),
+            &CallerIdentity::Person,
+            "action: software install\npackages: ripgrep".into(),
+        );
+        let encoded = serde_json::to_value(&ask).unwrap();
+        assert_eq!(
+            encoded,
+            json!({"op": "ask", "id": "ask-1", "caller": "person", "act": "action: software install\npackages: ripgrep"})
+        );
+        let decoded_ask: FulcrumAskRequest = serde_json::from_value(encoded).unwrap();
         assert_eq!(decoded_ask, ask);
+
+        let thread_ask = FulcrumAskRequest::ask_for(
+            "ask-2".into(),
+            &CallerIdentity::Thread {
+                thread_id: "t-0123456789ab".into(),
+            },
+            "command: /usr/bin/true\nin: /".into(),
+        );
+        assert_eq!(
+            serde_json::to_value(&thread_ask).unwrap(),
+            json!({"op": "ask", "id": "ask-2", "caller": "thread", "thread": "t-0123456789ab", "act": "command: /usr/bin/true\nin: /"})
+        );
 
         let reply = FulcrumAskReply::Ask {
             id: "ask-1".into(),

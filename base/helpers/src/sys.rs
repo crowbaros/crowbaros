@@ -238,6 +238,18 @@ pub fn ctrl_alt_del_to_init() {
     unsafe { libc::kill(1, libc::SIGINT) };
 }
 
+/// Kills every process in the process group `leader` leads.
+pub fn kill_process_group(leader: u32) {
+    let Ok(pgid) = i32::try_from(leader) else {
+        return;
+    };
+    if pgid <= 1 {
+        return;
+    }
+    // SAFETY: a plain system call, to the group a child of ours leads.
+    unsafe { libc::kill(-pgid, libc::SIGKILL) };
+}
+
 /// Lets a descriptor pass to the program this process becomes.
 pub fn keep_across_exec(fd: &impl AsRawFd) -> io::Result<()> {
     // SAFETY: F_SETFD on a descriptor we hold.

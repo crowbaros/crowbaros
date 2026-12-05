@@ -235,7 +235,14 @@ impl State {
 
     /// Whether the keyboard is in the Agent's surface.
     fn agent_has_keyboard(&self) -> bool {
-        let focus = self.seat.keyboard_focus.map(|focus| self.root_of(focus));
+        // A thread's ask over the surface holds the keyboard for it: the
+        // surface still counts as where the keyboard is.
+        let focus = if self.ask_is_threads() && self.ask_takes_keyboard() {
+            self.seat.desktop_keyboard_focus
+        } else {
+            self.seat.keyboard_focus
+        };
+        let focus = focus.map(|focus| self.root_of(focus));
         focus.is_some() && focus == self.agent_surface()
     }
 

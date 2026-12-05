@@ -95,6 +95,8 @@ pub(crate) struct ControlConnection {
     /// The active allowances, turn uses, active uses, active capture streams JSON,
     /// and global stop flag last sent as a `shares_changed` event.
     told_shares: (String, String, String, String, bool),
+    /// The threads whose asks wait, last sent as an `asks` event.
+    told_asks: Option<Vec<String>>,
     /// What it is sent while its `lock` waits for the displays to show the
     /// session locked, from that `lock`'s reply on, and the timer that ends
     /// the wait (see `lock.rs`).
@@ -215,6 +217,8 @@ impl State {
                         "[]".to_string(),
                         false,
                     ),
+                    // A shell that connects with no ask waiting is told of none.
+                    told_asks: Some(Vec::new()),
                     held: None,
                 },
             );
@@ -398,6 +402,27 @@ impl State {
             .filter(|(_, connection)| connection.hears_events() && connection.told_shares != shares_key)
             .map(|(id, _)| *id)
             .collect();
+        let asks = self.ask_waiting_threads();
+        let ask_ids: Vec<u64> = self
+            .controls
+            .connections
+            .iter()
+            .filter(|(_, connection)| connection.hears_events() && connection.told_asks.as_ref() != Some(&asks))
+            .map(|(id, _)| *id)
+            .collect();
+        if !ask_ids.is_empty() {
+            let threads: Vec<String> = asks.iter().map(|thread| quote(thread)).collect();
+            let event = format!(r#"{{"event":"asks","threads":[{}]}}"#, threads.join(","));
+            for id in ask_ids {
+                self.send_control(id, &event);
+                if let Some(connection) = self.controls.connections.get_mut(&id) {
+                    connection.told_asks = Some(asks.clone());
+                }
+                if !self.flush_control(id) {
+                    self.close_control(id);
+                }
+            }
+        }
         if !share_ids.is_empty() {
             let (ref allowances, ref turn_uses, ref active_uses, ref active_streams, stopped) = shares_key;
             let event = format!(

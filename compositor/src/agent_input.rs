@@ -991,6 +991,8 @@ impl State {
     pub(crate) fn stop_all_agent_input(&mut self) {
         let was_stopped = self.agent_input.global_stop;
         self.agent_input.global_stop = true;
+        // A Stop refuses every thread's ask, shown or waiting (ADR 0054).
+        self.refuse_thread_asks("stopped");
         self.cancel_pending_paced_ops(|_| true, "stopped", "the person stopped the Agent's hands");
         let drag_threads: Vec<String> = self
             .agent_input

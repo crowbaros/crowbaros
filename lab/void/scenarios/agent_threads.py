@@ -31,6 +31,17 @@ def _default_stub_script(tmp, home, foot_id=None, non_foot_id=None):
                 ),
             },
             {
+                # A thread's act as root (#566): held until the check has
+                # put the drawer away, so the ask comes with it down.
+                'match': 'root-install',
+                'tool_call': {
+                    'name': 'crowbar_software_install',
+                    'arguments': {'packages': ['tree']},
+                },
+                'hold_until': f'{tmp}/root-install-go',
+                'after_tool': 'ROOT_INSTALL_DONE {tool_output}',
+            },
+            {
                 'match': 'run-cmd',
                 'tool_call': {
                     'name': 'shell',
@@ -838,6 +849,56 @@ def _ask_first_and_requests(stub):
     )
     stub.empty_the_box()
     return thread_id
+
+
+def _thread_act_as_root(stub):
+    """A thread installs a package behind an ask over the Agent's surface
+    (ADR 0054, #566): the ask never brings the drawer up, the mark shows it
+    waiting, and the person's confirm chord, through QEMU, lets it run."""
+    s = stub.session
+    s.run('xbps-remove -y tree >/dev/null 2>&1 || true', timeout=60)
+    asks_before = s.count("a thread's ask waits")
+    if not s.agent_view()['drawer_up']:
+        s.key('meta_l', 'spc')
+        s.wait('drawer opens for the act as root', lambda: s.agent_view()['drawer_up'])
+    s.key('ctrl', 'n')
+    s.wait('new thread composer opens for the act as root', lambda: not s.agent_view()['state']['list_view'])
+    s.type('please root-install')
+    s.key('ret')
+    s.key('meta_l', 'spc')
+    s.wait('drawer put away before the act as root asks', lambda: not s.agent_view()['drawer_up'])
+    s.run(f'touch {stub.tmp}/root-install-go')
+    s.wait("Fulcrum holds the thread's ask", lambda: s.count("a thread's ask waits") > asks_before, timeout=60)
+    time.sleep(1)
+    s.capture('19r-mark-waiting-thread-ask')
+    away = s.agent_view()
+    s.check(
+        "a thread's ask to act as root waits with the drawer down, never bringing it up, and the mark shows it",
+        not away['drawer_up'] and away['state']['mark'] == 'waiting'
+        and s.guest.ssh('xbps-query tree', check=False).returncode != 0,
+        json.dumps(away['state']['mark']),
+    )
+    s.key('meta_l', 'spc')
+    s.wait('drawer opens on the waiting ask', lambda: s.agent_view()['drawer_up'])
+    # The ask counts a yes only after half a second shown, unchanged.
+    time.sleep(1.5)
+    s.capture('19s-thread-ask-over-drawer')
+    s.key('ctrl', 'alt', 'ret')
+    done = s.wait(
+        'the act as root runs on the yes and the turn ends with its result',
+        lambda: (v := s.agent_view()) and v['state']['turns']
+        and v['state']['turns'][-1]['state']['kind'] == 'done'
+        and 'ROOT_INSTALL_DONE' in v['state']['turns'][-1].get('answer', '') and v,
+        timeout=240,
+    )
+    s.capture('19t-thread-act-as-root-done')
+    answer = done['state']['turns'][-1]['answer']
+    s.check(
+        "the confirm chord, through QEMU, answers the thread's ask, and the package is installed",
+        'The person said yes' in answer and s.guest.ssh('xbps-query tree', check=False).returncode == 0,
+        answer[:400],
+    )
+    s.run('xbps-remove -y tree >/dev/null 2>&1 || true', timeout=60)
 
 
 def _slash_commands_model_and_effort(stub):
@@ -2338,6 +2399,7 @@ def agent_drawer_thread(session):
     with StubModelSession(session) as stub:
         _first_summon_and_sign_in(stub)
         thread_id = _ask_first_and_requests(stub)
+        _thread_act_as_root(stub)
         _slash_commands_model_and_effort(stub)
         _background_mark_stop_and_errors(stub, thread_id)
         _opencode_isolation(stub)

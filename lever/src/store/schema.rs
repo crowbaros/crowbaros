@@ -132,6 +132,14 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  state TEXT NOT NULL,\n\
                  created_at INTEGER NOT NULL\n\
              );\n\
+             CREATE TABLE IF NOT EXISTS root_asks (\n\
+                 id TEXT PRIMARY KEY,\n\
+                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,\n\
+                 turn_number INTEGER NOT NULL,\n\
+                 request TEXT NOT NULL,\n\
+                 title TEXT NOT NULL,\n\
+                 created_at INTEGER NOT NULL\n\
+             );\n\
              CREATE TABLE IF NOT EXISTS subagent_acts (\n\
                  id TEXT PRIMARY KEY,\n\
                  subagent_id TEXT NOT NULL REFERENCES subagents(id) ON DELETE CASCADE,\n\

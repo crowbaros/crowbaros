@@ -12,6 +12,17 @@
 //! scrolling ask, its end — has been shown unchanged and uncovered for
 //! [`ASK_DWELL`] (500 ms). `Escape` or the No button refuses immediately.
 //! Nothing from the Agent's pointer, virtual input, or any client counts.
+//!
+//! Placement splits by who asked. The person's own ask draws at once as a
+//! centered overlay on the active display and takes every input until it is
+//! answered. A thread's ask draws only over the Agent's surface, while that
+//! surface shows: it never brings the surface up, and waits, with the shell
+//! told of it for the mark (`asks` event), until the person opens it. It
+//! takes the pointer only over the Agent's surface, and the keyboard only
+//! when the surface had it; the confirm chord answers it from anywhere. A
+//! person's ask that comes while a thread's shows goes first, and the
+//! thread's waits again behind it, its half second afresh. A Stop refuses
+//! every thread's waiting ask.
 
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
@@ -54,14 +65,26 @@ pub const MAX_ASK_FRAME: usize = 256 * 1024;
 pub const MAX_ASK_PENDING: usize = 2 * 1024 * 1024;
 /// Maximum concurrent root helper connections.
 pub const MAX_ROOT_CONNECTIONS: usize = 16;
-/// Maximum asks waiting behind the one shown, across every connection.
+/// Maximum of the person's own asks waiting behind the one shown, across
+/// every connection.
 pub const MAX_QUEUED_ASKS: usize = 64;
+/// Maximum threads' asks waiting for the Agent's surface or behind the one
+/// shown, apart from the person's.
+pub const MAX_QUEUED_THREAD_ASKS: usize = 32;
 /// Maximum length of an ask identifier.
 const MAX_ID_BYTES: usize = 128;
 /// Maximum length of the canonical act text in one ask.
 const MAX_ACT_BYTES: usize = 128 * 1024;
 /// Logical scroll step per keyboard arrow or wheel tick.
 const SCROLL_STEP_LOGICAL: i32 = 36;
+/// The hint under the act until its end has been scrolled into view.
+const HINT_SCROLL: &str = "Scroll to the bottom to review the entire act before confirming.";
+/// The hint during the half-second wait.
+const HINT_WAIT: &str = "Review the exact act above. Yes enables after half a second.";
+/// The hint once a yes counts.
+const HINT_READY: &str = "Press Ctrl+Alt+Enter or click Yes to allow. Press Escape or click No to refuse.";
+/// The logical height of one line of the hint.
+const HINT_LINE: i32 = 15;
 /// Evdev button code for the left pointer button.
 const BTN_LEFT: u32 = 0x110;
 
@@ -121,6 +144,8 @@ const ASK_YES_READY_TEXT: u32 = 0xffff_ffff;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AskTestState {
     pub id: String,
+    /// The thread that asked, or `None` for the person's own ask.
+    pub thread: Option<String>,
     pub act: String,
     pub ready: bool,
     pub scrollable: bool,
@@ -131,11 +156,23 @@ pub struct AskTestState {
     pub no_rect: Rect,
     pub act_box_rect: Rect,
     pub output: Option<u64>,
+    /// The desktop rectangle the ask darkens and draws in: the whole display
+    /// for the person's ask, the Agent's surface for a thread's.
+    pub region: Rect,
+    /// Where the hint under the act is laid out, every line of it.
+    pub hint_rect: Rect,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum AskCaller {
     Person,
+    Thread(String),
+}
+
+impl AskCaller {
+    fn is_thread(&self) -> bool {
+        matches!(self, Self::Thread(_))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,6 +181,26 @@ struct AskOutputInfo {
     origin: (i32, i32),
     logical_size: (i32, i32),
     scale_120: u32,
+    /// Where the ask darkens and draws, in the display's own coordinates.
+    region: Rect,
+}
+
+/// The least of the Agent's surface, on its display, a thread's ask shows
+/// in: the narrowest card the layout makes (240), and the height of its
+/// header, an act box, a hint of two lines, and the buttons, with margins.
+const MIN_THREAD_REGION: (i32, i32) = (240, 300);
+
+/// Longest thread ID Fulcrum takes in an ask.
+const MAX_THREAD_ID_BYTES: usize = 64;
+
+/// Whether `thread` is a thread ID as Lever makes them: ASCII letters,
+/// digits, `-` and `_`.
+fn is_valid_thread_id(thread: &str) -> bool {
+    !thread.is_empty()
+        && thread.len() <= MAX_THREAD_ID_BYTES
+        && thread
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -211,6 +268,8 @@ struct ActiveAsk {
     output_origin: (i32, i32),
     output_logical_size: (i32, i32),
     scale_120: u32,
+    /// Where the ask darkens and draws, in output-local logical coordinates.
+    region_local: Rect,
     /// Card rectangle in output-local logical coordinates.
     card_rect_local: Rect,
     /// Card rectangle in desktop logical coordinates.
@@ -218,6 +277,8 @@ struct ActiveAsk {
     yes_rect_desktop: Rect,
     no_rect_desktop: Rect,
     act_box_desktop: Rect,
+    /// The hint's height in logical pixels, every line of it.
+    hint_height: i32,
     scrollbar_rect_desktop: Option<Rect>,
     /// Cached shaped canonical act (rebuilt only on act text or display layout change).
     shaped_act: Option<crate::text::ShapedText>,
@@ -234,7 +295,11 @@ pub(crate) struct Asks {
     next_conn: u64,
     next_serial: u64,
     active: Option<ActiveAsk>,
+    /// The person's asks waiting behind the one shown.
     queue: VecDeque<PendingAsk>,
+    /// Threads' asks waiting for the Agent's surface to show, or behind the
+    /// one shown.
+    thread_queue: VecDeque<PendingAsk>,
     /// True while no display shows the ask though the desktop is unlocked:
     /// another virtual terminal is showing. The wait stops and starts afresh.
     covered: bool,
@@ -415,16 +480,28 @@ impl State {
         };
         match op {
             "ask" => {
-                if let Err(err) = only(&["id", "caller", "act"], &request) {
+                if let Err(err) = only(&["id", "caller", "thread", "act"], &request) {
                     return Some(error_reply(&err));
                 }
                 let id = match request.get("id") {
                     Some(Value::String(s)) if !s.is_empty() && s.len() <= MAX_ID_BYTES => s.clone(),
                     _ => return Some(error_reply("ask requires a non-empty string id")),
                 };
-                let caller = match request.get("caller") {
-                    Some(Value::String(s)) if s == "person" => AskCaller::Person,
-                    _ => return Some(error_reply("ask requires caller \"person\"")),
+                let caller = match (request.get("caller"), request.get("thread")) {
+                    (Some(Value::String(s)), None) if s == "person" => AskCaller::Person,
+                    (Some(Value::String(s)), Some(Value::String(thread))) if s == "thread" => {
+                        if !is_valid_thread_id(thread) {
+                            return Some(error_reply("ask names no valid thread"));
+                        }
+                        AskCaller::Thread(thread.clone())
+                    }
+                    (Some(Value::String(s)), _) if s == "thread" => {
+                        return Some(error_reply("a thread's ask names its thread"));
+                    }
+                    (Some(Value::String(s)), _) if s == "person" => {
+                        return Some(error_reply("the person's ask names no thread"));
+                    }
+                    _ => return Some(error_reply("ask requires caller \"person\" or \"thread\"")),
                 };
                 let act = match request.get("act") {
                     Some(Value::String(s)) if !s.is_empty() && s.len() <= MAX_ACT_BYTES => s.clone(),
@@ -438,8 +515,20 @@ impl State {
                 if !self.asks.fonts().has_fonts() {
                     return Some(decision_reply(&id, "no", Some("no-trusted-fonts"), &act));
                 }
-                if self.asks.active.is_some() && self.asks.queue.len() >= MAX_QUEUED_ASKS {
+                // Threads' asks have a bound of their own, so however many
+                // wait for the Agent's surface, the person's own ask has room.
+                let full = if caller.is_thread() {
+                    self.asks.thread_queue.len() >= MAX_QUEUED_THREAD_ASKS
+                } else {
+                    self.asks.queue.len() >= MAX_QUEUED_ASKS
+                };
+                if full {
                     return Some(error_reply("too many asks are waiting"));
+                }
+                // While the person has the Agent stopped, a thread asks for
+                // nothing: its ask is refused as the waiting ones were.
+                if caller.is_thread() && self.agent_input.global_stop {
+                    return Some(decision_reply(&id, "no", Some("stopped"), &act));
                 }
                 let pending = PendingAsk {
                     conn_id,
@@ -447,11 +536,18 @@ impl State {
                     act,
                     caller,
                 };
-                if self.asks.active.is_none() {
-                    self.activate_ask(pending);
+                if pending.caller.is_thread() {
+                    log::info!("a thread's ask waits id={}", pending.id);
+                    self.asks.thread_queue.push_back(pending);
                 } else {
+                    // The person's ask draws at once: a thread's that shows
+                    // waits again behind it.
+                    if self.asks.active.as_ref().is_some_and(|a| a.caller.is_thread()) {
+                        self.demote_active_thread_ask();
+                    }
                     self.asks.queue.push_back(pending);
                 }
+                self.ask_pick_next();
                 // Reply is deferred until the person answers yes or no.
                 None
             }
@@ -485,7 +581,13 @@ impl State {
                     self.queue_redraw_all();
                     return Some(ok_reply());
                 }
-                if let Some(queued) = self.asks.queue.iter_mut().find(|q| q.conn_id == conn_id && q.id == id) {
+                if let Some(queued) = self
+                    .asks
+                    .queue
+                    .iter_mut()
+                    .chain(self.asks.thread_queue.iter_mut())
+                    .find(|q| q.conn_id == conn_id && q.id == id)
+                {
                     queued.act = act;
                     return Some(ok_reply());
                 }
@@ -514,7 +616,12 @@ impl State {
             .active
             .as_ref()
             .is_some_and(|a| a.conn_id == conn_id && a.id == id)
-            || self.asks.queue.iter().any(|q| q.conn_id == conn_id && q.id == id)
+            || self
+                .asks
+                .queue
+                .iter()
+                .chain(self.asks.thread_queue.iter())
+                .any(|q| q.conn_id == conn_id && q.id == id)
     }
 
     fn cancel_ask(&mut self, conn_id: u64, id: &str) -> bool {
@@ -527,9 +634,10 @@ impl State {
             self.dismiss_active_ask();
             return true;
         }
-        let before = self.asks.queue.len();
+        let before = self.asks.queue.len() + self.asks.thread_queue.len();
         self.asks.queue.retain(|q| !(q.conn_id == conn_id && q.id == id));
-        self.asks.queue.len() != before
+        self.asks.thread_queue.retain(|q| !(q.conn_id == conn_id && q.id == id));
+        self.asks.queue.len() + self.asks.thread_queue.len() != before
     }
 
     fn send_root_helper(&mut self, id: u64, message: &str) {
@@ -574,6 +682,7 @@ impl State {
             log::info!("root helper disconnected id={id}");
         }
         self.asks.queue.retain(|q| q.conn_id != id);
+        self.asks.thread_queue.retain(|q| q.conn_id != id);
         if self.asks.active.as_ref().is_some_and(|a| a.conn_id == id) {
             self.dismiss_active_ask();
         }
@@ -601,21 +710,34 @@ impl State {
             output_origin: (0, 0),
             output_logical_size: (0, 0),
             scale_120: crate::output::SCALE_ONE,
+            region_local: Rect::default(),
             card_rect_local: Rect::default(),
             card_rect_desktop: Rect::default(),
             yes_rect_desktop: Rect::default(),
             no_rect_desktop: Rect::default(),
             act_box_desktop: Rect::default(),
+            hint_height: HINT_LINE,
             scrollbar_rect_desktop: None,
             shaped_act: None,
             chrome: None,
             cached_image: None,
             serial,
         });
-        if !self.locked() {
-            self.input_taken_by_ask();
-        }
+        let thread = self.asks.active.as_ref().is_some_and(|a| a.caller.is_thread());
         self.rebuild_active_ask_layout_and_render();
+        if !self.locked() {
+            if thread {
+                // A thread's ask takes the keyboard only from the Agent's
+                // surface, and the pointer only over it.
+                self.refresh_keyboard_focus();
+                if self.ask_takes_pointer() {
+                    self.leave_pointer_focus();
+                    self.reset_cursor();
+                }
+            } else {
+                self.input_taken_by_ask();
+            }
+        }
         self.reconcile_ask_dwell();
         self.queue_redraw_all();
     }
@@ -623,12 +745,117 @@ impl State {
     fn dismiss_active_ask(&mut self) {
         self.reset_active_ask_dwell();
         self.asks.active = None;
-        if let Some(next) = self.asks.queue.pop_front() {
-            self.activate_ask(next);
-        } else {
+        self.ask_pick_next();
+        if self.asks.active.is_none() {
             self.refresh_keyboard_focus();
             self.refresh_pointer_focus();
             self.queue_redraw_all();
+        }
+    }
+
+    /// Shows the next ask when none shows: the person's first, then a
+    /// thread's, if the Agent's surface shows to draw it over.
+    fn ask_pick_next(&mut self) {
+        if self.asks.active.is_some() {
+            return;
+        }
+        if let Some(next) = self.asks.queue.pop_front() {
+            self.activate_ask(next);
+            return;
+        }
+        if !self.asks.thread_queue.is_empty() && self.thread_ask_output_info().is_some() {
+            let next = self.asks.thread_queue.pop_front().expect("a thread's ask waits");
+            self.activate_ask(next);
+        }
+    }
+
+    /// The thread's ask that shows goes back to wait, first in line, without
+    /// an answer: the Agent's surface went away, or the person's own ask came.
+    fn demote_active_thread_ask(&mut self) {
+        if !self.asks.active.as_ref().is_some_and(|a| a.caller.is_thread()) {
+            return;
+        }
+        self.reset_active_ask_dwell();
+        let Some(active) = self.asks.active.take() else {
+            return;
+        };
+        self.asks.thread_queue.push_front(PendingAsk {
+            conn_id: active.conn_id,
+            id: active.id,
+            act: active.act,
+            caller: active.caller,
+        });
+        self.refresh_keyboard_focus();
+        self.refresh_pointer_focus();
+        self.queue_redraw_all();
+    }
+
+    /// Follows the Agent's surface for a thread's ask, once a turn before the
+    /// displays draw: shows a waiting one when the surface shows, sends the
+    /// one that shows back to wait when the surface goes, and lays it out
+    /// again, with its half second afresh, when the surface moves or resizes.
+    pub(crate) fn ask_track_agent_surface(&mut self) {
+        match self.asks.active.as_ref() {
+            Some(active) if active.caller.is_thread() => {
+                let Some(info) = self.active_ask_output_info() else {
+                    self.demote_active_thread_ask();
+                    self.ask_pick_next();
+                    return;
+                };
+                let moved = active.output_number != Some(info.number)
+                    || active.output_origin != info.origin
+                    || active.output_logical_size != info.logical_size
+                    || active.scale_120 != info.scale_120
+                    || active.region_local != info.region;
+                if moved {
+                    self.reset_active_ask_dwell();
+                    self.rebuild_active_ask_layout_and_render();
+                    self.reconcile_ask_dwell();
+                    self.queue_redraw_all();
+                }
+            }
+            Some(_) => {}
+            None => self.ask_pick_next(),
+        }
+    }
+
+    /// The thread IDs whose asks wait or show, in order, each once: what the
+    /// shell shows in the mark.
+    pub(crate) fn ask_waiting_threads(&self) -> Vec<String> {
+        let mut threads: Vec<String> = Vec::new();
+        let active = self.asks.active.as_ref().map(|a| &a.caller);
+        for caller in active
+            .into_iter()
+            .chain(self.asks.thread_queue.iter().map(|q| &q.caller))
+        {
+            if let AskCaller::Thread(thread) = caller
+                && !threads.contains(thread)
+            {
+                threads.push(thread.clone());
+            }
+        }
+        threads
+    }
+
+    /// A Stop: every thread's ask, shown or waiting, is answered `no`.
+    pub(crate) fn refuse_thread_asks(&mut self, reason: &str) {
+        let waiting: Vec<PendingAsk> = self.asks.thread_queue.drain(..).collect();
+        for ask in waiting {
+            let reply = decision_reply(&ask.id, "no", Some(reason), &ask.act);
+            self.send_root_helper(ask.conn_id, &reply);
+            if !self.flush_root_helper(ask.conn_id) {
+                self.close_root_helper(ask.conn_id);
+            }
+        }
+        if let Some(active) = self.asks.active.as_ref().filter(|a| a.caller.is_thread()) {
+            let conn_id = active.conn_id;
+            let reply = decision_reply(&active.id, "no", Some(reason), &active.act);
+            self.send_root_helper(conn_id, &reply);
+            if !self.flush_root_helper(conn_id) {
+                self.close_root_helper(conn_id);
+                return;
+            }
+            self.dismiss_active_ask();
         }
     }
 
@@ -786,9 +1013,84 @@ impl State {
         self.queue_redraw_all();
     }
 
-    /// Whether an ask is open on the unlocked desktop, taking its input.
-    pub(crate) fn ask_active_unlocked(&self) -> bool {
-        self.asks.active.is_some() && !self.locked()
+    /// Whether an ask can be answered now: the person's, open on the
+    /// unlocked desktop, or a thread's, shown over the Agent's surface.
+    pub(crate) fn ask_live(&self) -> bool {
+        if self.locked() {
+            return false;
+        }
+        match self.asks.active.as_ref() {
+            Some(active) if active.caller.is_thread() => !self.asks.covered && active.output_number.is_some(),
+            Some(_) => true,
+            None => false,
+        }
+    }
+
+    /// Whether the ask has the keyboard: the person's always, a thread's
+    /// while the Agent's surface is where the keyboard is on the desktop.
+    pub(crate) fn ask_takes_keyboard(&self) -> bool {
+        if !self.ask_live() {
+            return false;
+        }
+        match self.asks.active.as_ref() {
+            Some(active) if active.caller.is_thread() => {
+                // A shell layer that holds the keyboard, as the launcher,
+                // keeps it.
+                if self.exclusive_layer_keyboard_focus().is_some() {
+                    return false;
+                }
+                let agent = self.agent_surface();
+                agent.is_some() && self.seat.desktop_keyboard_focus.map(|focus| self.root_of(focus)) == agent
+            }
+            Some(_) => true,
+            None => false,
+        }
+    }
+
+    /// Whether the ask has the pointer: the person's always, a thread's
+    /// while the pointer is over the Agent's surface, or a press began on it.
+    pub(crate) fn ask_takes_pointer(&self) -> bool {
+        if !self.ask_live() {
+            return false;
+        }
+        match self.asks.active.as_ref() {
+            Some(active) if active.caller.is_thread() => {
+                let region = Rect::new(
+                    active.output_origin.0 + active.region_local.x,
+                    active.output_origin.1 + active.region_local.y,
+                    active.region_local.width,
+                    active.region_local.height,
+                );
+                let (px, py) = (self.pointer.0.floor() as i32, self.pointer.1.floor() as i32);
+                // A press, move, resize, or drag that began elsewhere keeps
+                // the pointer until it ends, over the ask or not.
+                let busy = self.grab.is_some() || self.data.drag.is_some() || !self.seat.buttons.is_empty();
+                active.pressed.is_some() || active.dragging_scrollbar || (rect_contains(region, px, py) && !busy)
+            }
+            Some(_) => true,
+            None => false,
+        }
+    }
+
+    /// The Agent's surface takes the keyboard, as a click on it would give
+    /// it: a thread's ask over it then has the keyboard.
+    pub(crate) fn ask_give_agent_surface_the_keyboard(&mut self) {
+        let Some(agent) = self.agent_surface() else {
+            return;
+        };
+        if self.seat.desktop_keyboard_focus.map(|focus| self.root_of(focus)) == Some(agent) {
+            return;
+        }
+        if self.is_agent_window(agent) {
+            self.focus_window(agent);
+        } else {
+            self.set_keyboard_focus(Some(agent));
+        }
+    }
+
+    /// Whether the ask that shows is a thread's.
+    pub(crate) fn ask_is_threads(&self) -> bool {
+        self.asks.active.as_ref().is_some_and(|a| a.caller.is_thread())
     }
 
     /// Whether the active ask has met every condition for a real yes at `now`.
@@ -824,7 +1126,11 @@ impl State {
         if self.asks.active.is_some() {
             // An ask that arrived while the desktop was locked takes its
             // input here, as one that arrives unlocked does when it appears.
-            self.input_taken_by_ask();
+            if self.ask_is_threads() {
+                self.refresh_keyboard_focus();
+            } else {
+                self.input_taken_by_ask();
+            }
             self.rebuild_active_ask_layout_and_render();
             self.reconcile_ask_dwell();
             self.queue_redraw_all();
@@ -843,6 +1149,7 @@ impl State {
                     || active.output_origin != info.origin
                     || active.output_logical_size != info.logical_size
                     || active.scale_120 != info.scale_120
+                    || active.region_local != info.region
             }
             None => active.output_number.is_some(),
         };
@@ -877,7 +1184,7 @@ impl State {
 
     /// Refuses the active ask immediately (real human Escape or No click).
     pub(crate) fn ask_refuse(&mut self) -> bool {
-        if !self.ask_active_unlocked() {
+        if !self.ask_live() {
             return false;
         }
         let Some(active) = self.asks.active.as_ref() else {
@@ -896,7 +1203,7 @@ impl State {
 
     /// Scrolls the active ask's act viewport by `delta` logical pixels.
     pub(crate) fn ask_scroll_by(&mut self, delta: i32) {
-        if !self.ask_active_unlocked() || delta == 0 {
+        if !self.ask_live() || delta == 0 {
             return;
         }
         let Some(active) = self.asks.active.as_mut() else {
@@ -917,7 +1224,7 @@ impl State {
 
     /// Jumps the active ask's scroll offset directly to `target` logical pixels.
     pub(crate) fn ask_scroll_to(&mut self, target: i32) {
-        if !self.ask_active_unlocked() {
+        if !self.ask_live() {
             return;
         }
         let Some(active) = self.asks.active.as_mut() else {
@@ -958,7 +1265,7 @@ impl State {
 
     /// Handles real human pointer motion while an ask is active.
     pub(crate) fn ask_pointer_motion(&mut self) {
-        if !self.ask_active_unlocked() {
+        if !self.ask_live() {
             return;
         }
         let (px, py) = (self.pointer.0.floor() as i32, self.pointer.1.floor() as i32);
@@ -994,7 +1301,7 @@ impl State {
 
     /// Handles a real human pointer button event while an ask is active.
     pub(crate) fn ask_pointer_button(&mut self, button: u32, pressed: bool) {
-        if !self.ask_active_unlocked() || button != BTN_LEFT {
+        if !self.ask_live() || button != BTN_LEFT {
             return;
         }
         let (px, py) = (self.pointer.0.floor() as i32, self.pointer.1.floor() as i32);
@@ -1060,7 +1367,7 @@ impl State {
 
     /// Handles a real human pointer wheel event while an ask is active.
     pub(crate) fn ask_pointer_axis(&mut self, vertical: f64) {
-        if !self.ask_active_unlocked() || vertical == 0.0 {
+        if !self.ask_live() || vertical == 0.0 {
             return;
         }
         let sign = if self.seat.input.natural_scroll { -1.0 } else { 1.0 };
@@ -1088,20 +1395,105 @@ impl State {
         }
     }
 
-    /// Returns display geometry for the active display where a person's ask
-    /// should draw.
+    /// Where a thread's ask draws: the Agent's surface, while it shows on
+    /// the workspace that shows, as its display and its rectangle on the
+    /// desktop. `None` while the surface is away.
+    fn thread_ask_region(&self) -> Option<(u64, Rect)> {
+        if self.locked() || !self.is_agent_surface_visible() {
+            return None;
+        }
+        let agent = self.agent_surface()?;
+        let (output, rect) = if let Some(layer) = self.layer_of(agent) {
+            // A shell layer drawn above the drawer, as the launcher, that
+            // covers any of it keeps the ask waiting, as a window would.
+            let index = self.layers.iter().position(|l| l.surface == agent)?;
+            let covered = self.mapped_layers().any(|other| {
+                let other_index = self.layers.iter().position(|l| l.surface == other.surface);
+                other.surface != agent
+                    && other.output == layer.output
+                    && (other.layer() > layer.layer()
+                        || (other.layer() == layer.layer() && other_index.is_some_and(|i| i > index)))
+                    && other.rect.overlaps(&layer.rect)
+            });
+            if covered {
+                return None;
+            }
+            (layer.output, layer.rect)
+        } else {
+            let index = self.windows.iter().position(|w| w.surface == agent)?;
+            let rect = self.window_rect(&self.windows[index]);
+            let output = self.output_of_window(agent)?;
+            // A popped-out Agent's surface that another window covers, even
+            // in part, does not show the ask: drawn there, it would be over
+            // the person's work. The windows are bottom to top.
+            let covered_by_window = self.windows[index + 1..]
+                .iter()
+                .any(|w| w.workspace == self.workspace && self.window_rect(w).overlaps(&rect));
+            // Nor does one an OVERLAY shell layer on its display covers, as
+            // the launcher: the bar and the dock (TOP) frame the desktop and
+            // hold nothing back. The mark's floating overlay shows the ask
+            // waiting, and never holds it back either.
+            let covered_by_layer = self.mapped_layers().any(|layer| {
+                layer.output == output
+                    && layer.namespace != crate::agent::MARK_NAMESPACE
+                    && layer.layer()
+                        == fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_shell_v1::layer::OVERLAY
+                    && layer.rect.overlaps(&rect)
+            });
+            if covered_by_window || covered_by_layer {
+                return None;
+            }
+            (output, rect)
+        };
+        (rect.width > 0 && rect.height > 0).then_some((output, rect))
+    }
+
+    /// Where a thread's ask draws, on the display of the Agent's surface, or
+    /// `None` while the surface is away, covered, or shows too little of
+    /// itself for the card.
+    fn thread_ask_output_info(&self) -> Option<AskOutputInfo> {
+        let (number, rect) = self.thread_ask_region()?;
+        let output = self.outputs.iter().find(|o| o.number == number)?;
+        let (ox, oy) = output.position;
+        let (ow, oh) = output.logical_size();
+        // The part of the surface on its display, in that display's terms.
+        let x0 = (rect.x - ox).clamp(0, ow);
+        let y0 = (rect.y - oy).clamp(0, oh);
+        let x1 = (rect.x + rect.width - ox).clamp(0, ow);
+        let y1 = (rect.y + rect.height - oy).clamp(0, oh);
+        // Too little of the surface on its display for the whole card,
+        // the act, and its buttons: the ask waits for more.
+        if x1 - x0 < MIN_THREAD_REGION.0 || y1 - y0 < MIN_THREAD_REGION.1 {
+            return None;
+        }
+        Some(AskOutputInfo {
+            number,
+            origin: output.position,
+            logical_size: output.logical_size(),
+            scale_120: output.scale_120,
+            region: Rect::new(x0, y0, x1 - x0, y1 - y0),
+        })
+    }
+
+    /// Returns display geometry for where the active ask draws: the active
+    /// display for the person's, the Agent's surface for a thread's.
     fn active_ask_output_info(&self) -> Option<AskOutputInfo> {
+        if self.ask_is_threads() {
+            return self.thread_ask_output_info();
+        }
         let (px, py) = (self.pointer.0.floor() as i32, self.pointer.1.floor() as i32);
         let output = self
             .outputs
             .iter()
             .find(|o| rect_contains(o.rect(), px, py))
             .or_else(|| self.outputs.first())?;
+        let (width, height) = output.logical_size();
         Some(AskOutputInfo {
             number: output.number,
             origin: output.position,
-            logical_size: output.logical_size(),
+            logical_size: (width, height),
             scale_120: output.scale_120,
+            region: Rect::new(0, 0, width, height),
         })
     }
 
@@ -1115,8 +1507,7 @@ impl State {
         if active.output_number != Some(output_number) {
             return None;
         }
-        let scrim = Rect::new(0, 0, active.output_logical_size.0, active.output_logical_size.1);
-        Some((scrim, active.card_rect_local, active.serial))
+        Some((active.region_local, active.card_rect_local, active.serial))
     }
 
     /// Returns the current rendered physical-pixel card image for CPU/GLES drawing.
@@ -1138,16 +1529,20 @@ impl State {
             active.cached_image = None;
             return;
         };
-        let (output_number, origin, logical_size, scale_120) =
-            (info.number, info.origin, info.logical_size, info.scale_120);
+        let (output_number, origin, logical_size, scale_120, region) =
+            (info.number, info.origin, info.logical_size, info.scale_120, info.region);
         active.output_number = Some(output_number);
         active.output_origin = origin;
         active.output_logical_size = logical_size;
         active.scale_120 = scale_120;
+        active.region_local = region;
 
-        let margin = 24;
-        let max_card_w = (logical_size.0 - margin * 2).max(240).min(logical_size.0.max(1));
-        let max_card_h = (logical_size.1 - margin * 2).max(200).min(logical_size.1.max(1));
+        // The person's ask keeps a wide margin from the display's edge; a
+        // thread's fits the Agent's surface, which is narrower.
+        let margin = if active.caller.is_thread() { 12 } else { 24 };
+        let (region_w, region_h) = (region.width, region.height);
+        let max_card_w = (region_w - margin * 2).max(240).min(region_w.max(1));
+        let max_card_h = (region_h - margin * 2).max(200).min(region_h.max(1));
         let card_w = 580.min(max_card_w);
 
         let scale = f32::from(scale_120 as u16) / 120.0;
@@ -1156,7 +1551,29 @@ impl State {
         let act_pad_y = 10;
         let scrollbar_w = 12;
         let header_h = 68; // 4px stripe + 16px top pad + title + subtitle + gap
-        let footer_h = 84; // hint line + button row + bottom pad
+        // The hint may wrap on a narrow card, as over the Agent's surface:
+        // the footer grows by every line past the first, so no line of it
+        // goes under the buttons.
+        let hint_h = {
+            let fonts = self.asks.fonts.get_or_insert_with(TrustedFonts::load_system);
+            let width = ((card_w - pad_x * 2) as f32 * scale).max(1.0);
+            [HINT_SCROLL, HINT_WAIT, HINT_READY]
+                .iter()
+                .map(|hint| {
+                    let shaped = fonts.shape(
+                        hint,
+                        (11.5 * scale).max(9.0),
+                        (HINT_LINE as f32 * scale).max(12.0),
+                        width,
+                        false,
+                        Weight::NORMAL,
+                    );
+                    ((shaped.height as f32) / scale).ceil() as i32
+                })
+                .max()
+                .unwrap_or(HINT_LINE)
+        };
+        let footer_h = 84 + (hint_h - HINT_LINE).max(0); // hint + button row + bottom pad
 
         let inner_w_no_bar = (card_w - pad_x * 2 - act_pad_x * 2).max(120);
         let inner_w_with_bar = (inner_w_no_bar - scrollbar_w).max(100);
@@ -1196,8 +1613,8 @@ impl State {
         };
 
         let card_h = (header_h + act_box_h + footer_h).min(max_card_h);
-        let local_x = ((logical_size.0 - card_w) / 2).max(0);
-        let local_y = ((logical_size.1 - card_h) / 2).max(0);
+        let local_x = region.x + ((region_w - card_w) / 2).max(0);
+        let local_y = region.y + ((region_h - card_h) / 2).max(0);
         let card_local = Rect::new(local_x, local_y, card_w, card_h);
         let card_desktop = Rect::new(origin.0 + local_x, origin.1 + local_y, card_w, card_h);
 
@@ -1229,9 +1646,11 @@ impl State {
         let pad_x_px = px(pad_x);
         let no_w_px = px(no_w);
         let yes_w_px = px(yes_w);
-        let subtitle_str = match active.caller {
-            AskCaller::Person => "Requested by your desktop",
+        let subtitle = match &active.caller {
+            AskCaller::Person => "Requested by your desktop".to_string(),
+            AskCaller::Thread(thread) => format!("Requested by the Agent, in thread {thread}"),
         };
+        let subtitle_str = subtitle.as_str();
         let chrome = AskChrome {
             title: fonts.shape(
                 "Confirm root action",
@@ -1250,7 +1669,7 @@ impl State {
                 Weight::SEMIBOLD,
             ),
             hint_scroll: fonts.shape(
-                "Scroll to the bottom to review the entire act before confirming.",
+                HINT_SCROLL,
                 (11.5 * scale).max(9.0),
                 (15.0 * scale).max(12.0),
                 (card_w_px - pad_x_px * 2) as f32,
@@ -1258,7 +1677,7 @@ impl State {
                 Weight::NORMAL,
             ),
             hint_wait: fonts.shape(
-                "Review the exact act above. Yes enables after half a second.",
+                HINT_WAIT,
                 (11.5 * scale).max(9.0),
                 (15.0 * scale).max(12.0),
                 (card_w_px - pad_x_px * 2) as f32,
@@ -1266,7 +1685,7 @@ impl State {
                 Weight::NORMAL,
             ),
             hint_ready: fonts.shape(
-                "Press Ctrl+Alt+Enter or click Yes to allow. Press Escape or click No to refuse.",
+                HINT_READY,
                 (11.5 * scale).max(9.0),
                 (15.0 * scale).max(12.0),
                 (card_w_px - pad_x_px * 2) as f32,
@@ -1313,6 +1732,7 @@ impl State {
         active.card_rect_local = card_local;
         active.card_rect_desktop = card_desktop;
         active.act_box_desktop = act_box_desktop;
+        active.hint_height = hint_h;
         active.scrollbar_rect_desktop = scrollbar_desktop;
         active.shaped_act = Some(shaped_act);
         active.chrome = Some(chrome);
@@ -1470,7 +1890,7 @@ impl State {
                 &mut image,
                 hint_shaped,
                 (pad_x, hint_y),
-                Rect::new(pad_x, hint_y, card_w - pad_x * 2, px(24)),
+                Rect::new(pad_x, hint_y, card_w - pad_x * 2, hint_shaped.height.max(px(24))),
                 0,
                 ASK_HINT_TEXT,
             );
@@ -1544,6 +1964,10 @@ impl State {
         let active = self.asks.active.as_ref()?;
         Some(AskTestState {
             id: active.id.clone(),
+            thread: match &active.caller {
+                AskCaller::Person => None,
+                AskCaller::Thread(thread) => Some(thread.clone()),
+            },
             act: active.act.clone(),
             ready: active.ready && self.ask_is_ready(Instant::now()),
             scrollable: active.max_scroll > 0,
@@ -1554,7 +1978,25 @@ impl State {
             no_rect: active.no_rect_desktop,
             act_box_rect: active.act_box_desktop,
             output: active.output_number,
+            region: Rect::new(
+                active.output_origin.0 + active.region_local.x,
+                active.output_origin.1 + active.region_local.y,
+                active.region_local.width,
+                active.region_local.height,
+            ),
+            hint_rect: Rect::new(
+                active.card_rect_desktop.x + 20,
+                active.act_box_desktop.y + active.act_box_desktop.height + 10,
+                active.card_rect_desktop.width - 40,
+                active.hint_height,
+            ),
         })
+    }
+
+    /// The thread IDs whose asks wait or show, for tests.
+    #[doc(hidden)]
+    pub fn ask_waiting_threads_for_tests(&self) -> Vec<String> {
+        self.ask_waiting_threads()
     }
 
     /// The ask is covered while no display shows it though the desktop is

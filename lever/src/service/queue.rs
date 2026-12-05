@@ -338,7 +338,7 @@ impl Service {
     /// Keeps a message behind `turn`, tells who watches the thread, and
     /// answers `peer_id` with `queued`.
     #[allow(clippy::too_many_arguments)]
-    fn queue(
+    pub(super) fn queue(
         &mut self,
         peer_id: Option<u64>,
         thread_id: &str,

@@ -457,7 +457,7 @@ impl State {
     }
 
     /// Whether the Agent's surface is mapped and visible on the current workspace.
-    fn is_agent_surface_visible(&self) -> bool {
+    pub(crate) fn is_agent_surface_visible(&self) -> bool {
         let Some(agent) = self.agent_surface() else {
             return false;
         };
@@ -520,6 +520,7 @@ impl State {
         if !self.is_agent_surface_visible() {
             self.shares.clear_human_input();
         }
+        self.ask_track_agent_surface();
     }
 
     /// The display name and workspace of `surface` for `use_display` checks.

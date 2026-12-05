@@ -688,6 +688,38 @@ impl Service {
                     _ => self.handle_mcp_end_wait(&thread_id, arguments, log),
                 }
             }
+            mcp::TOOL_RUN_AS_ROOT | mcp::TOOL_RUN_AS_ROOT_IN_ORDER => {
+                let turn = if is_subagent {
+                    let Some(sub_turn) = caller_session_id.as_deref().and_then(|sid| {
+                        self.turns
+                            .working_subagents
+                            .values()
+                            .find(|s| s.harness_session_id == sid && s.stop_asked.is_none())
+                            .map(|s| s.turn)
+                    }) else {
+                        return mcp_error("Could not identify an active subagent for this tool call.");
+                    };
+                    sub_turn
+                } else {
+                    if let Err(msg) = require_active_main_turn("This turn was stopped.") {
+                        return mcp_error(&msg);
+                    }
+                    self.turns
+                        .working_turns
+                        .get(&thread_id)
+                        .map(|active| active.turn)
+                        .unwrap_or(1)
+                };
+                let acts = if tool == mcp::TOOL_RUN_AS_ROOT {
+                    super::root_asks::parse_command(arguments).map(|act| vec![act])
+                } else {
+                    super::root_asks::parse_list(arguments)
+                };
+                match acts {
+                    Ok(acts) => self.begin_root_ask(peer_id, &thread_id, turn, acts, log),
+                    Err(msg) => mcp_error(&msg),
+                }
+            }
             other => {
                 super::refresh_actions_catalog(&mut self.actions, &mut self.harnesses);
                 let Some(action) = self.actions.get(other).cloned() else {
@@ -705,6 +737,33 @@ impl Service {
                     }
                 } else if let Err(msg) = require_active_main_turn("This turn was stopped.") {
                     return mcp_error(&msg);
+                }
+                // An action that changes the system as root waits on the
+                // person's ask over the Agent's surface (ADR 0054, #566).
+                if action.needs_root && action.mutates {
+                    let args = match arguments {
+                        Value::Null => json!({}),
+                        Value::Object(_) => arguments.clone(),
+                        _ => return mcp_error(&format!("{} arguments must be a JSON object.", action.tool_name)),
+                    };
+                    let turn = caller_session_id
+                        .as_deref()
+                        .filter(|_| is_subagent)
+                        .and_then(|sid| {
+                            self.turns
+                                .working_subagents
+                                .values()
+                                .find(|s| s.harness_session_id == sid)
+                                .map(|s| s.turn)
+                        })
+                        .or_else(|| self.turns.working_turns.get(&thread_id).map(|active| active.turn))
+                        .unwrap_or(1);
+                    let act = crowbar_ipc::root_helper::RootAct::Action {
+                        thing: action.thing.clone(),
+                        act: action.act.clone(),
+                        args,
+                    };
+                    return self.begin_root_ask(peer_id, &thread_id, turn, vec![act], log);
                 }
                 let cgroup_dir = self.cgroups.prepare_thread_group(&thread_id, log);
                 // Every action runs with the thread's own Wayland socket, so

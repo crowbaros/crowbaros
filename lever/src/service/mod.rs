@@ -13,6 +13,7 @@ mod mcp_tools;
 mod ops;
 mod queue;
 mod requests;
+mod root_asks;
 mod shares;
 mod subagents;
 mod terminal;
@@ -180,6 +181,8 @@ pub struct Service {
     later: later::LaterWaits,
     /// The process that sent the request in hand, when Lever knows it.
     request_peer: Option<crate::channel::PeerProcess>,
+    /// A thread's acts as root waiting on the person's ask (ADR 0054, #566).
+    root_asks: root_asks::RootAskCoordinator,
 }
 
 impl Service {
@@ -236,6 +239,7 @@ impl Service {
             waits: waits::WaitCoordinator::default(),
             later: later::LaterWaits::default(),
             request_peer: None,
+            root_asks: root_asks::RootAskCoordinator::default(),
         }
     }
 
@@ -582,6 +586,7 @@ impl Service {
         let terminal_timeout = self.terminal_reads.next_timeout();
         let wait_timeout = self.waits.next_timeout();
         let later_timeout = self.later_next_timeout();
+        let root_ask_timeout = self.root_asks.next_timeout();
         let capture_expiry = self.next_capture_expiry();
         let fulcrum_reconnect = self.next_fulcrum_reconnect();
         match [
@@ -594,6 +599,7 @@ impl Service {
             terminal_timeout,
             wait_timeout,
             later_timeout,
+            root_ask_timeout,
             capture_expiry,
             fulcrum_reconnect,
         ]
@@ -615,6 +621,7 @@ impl Service {
         if self.terminal_reads.has_work_for_turn(tid, active.turn)
             || self.captures.has_work_for_turn(tid, active.turn)
             || self.waits.has_work_for_turn(tid, active.turn)
+            || self.root_asks.has_work_for_turn(tid, active.turn)
         {
             return None;
         }
@@ -667,6 +674,8 @@ impl Service {
         let expired_shares = self.expire_waiting_shares();
         let expired_terminal = self.expire_terminal_reads();
         let wait_effects = self.process_waits();
+        let root_effects = self.process_root_asks(log);
+        effects.extend(root_effects);
         effects
             .broadcasts
             .extend(std::mem::take(&mut self.pending_peer_broadcasts));

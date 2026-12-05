@@ -7,6 +7,7 @@
 //! real SQLite.
 
 mod records;
+mod root_asks;
 mod schema;
 mod subagents;
 mod threads;
@@ -17,6 +18,7 @@ mod waits;
 mod tests;
 
 pub use records::*;
+pub use root_asks::RootAskRecord;
 pub use waits::WaitRecord;
 
 use crate::harness::STARTING_MODE;

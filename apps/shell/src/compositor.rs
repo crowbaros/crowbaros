@@ -324,6 +324,10 @@ pub(crate) fn shell_event(message: &serde_json::Value) -> Option<Event> {
             Ok(allowances) => Some(Event::SharesChanged(allowances)),
             Err(e) => unread("shares_changed", &e),
         },
+        "asks" => match serde_json::from_value::<Vec<String>>(message["threads"].clone()) {
+            Ok(threads) => Some(Event::AsksWaiting(threads)),
+            Err(e) => unread("asks", &e),
+        },
         "share_take" => match serde_json::from_value::<ShareTake>(message.clone()) {
             Ok(take) => Some(Event::ShareTake(take)),
             Err(e) => unread("share_take", &e),
@@ -1955,5 +1959,17 @@ mod tests {
             shell_event(&serde_json::json!({"event": "stop_agent"})),
             Some(Event::StopAgent)
         ));
+    }
+
+    #[test]
+    fn asks_event_names_the_threads_whose_asks_wait() {
+        match shell_event(&serde_json::json!({"event": "asks", "threads": ["t-1", "t-2"]})) {
+            Some(Event::AsksWaiting(threads)) => assert_eq!(threads, vec!["t-1".to_string(), "t-2".into()]),
+            other => panic!("expected Event::AsksWaiting, got {other:?}"),
+        }
+        match shell_event(&serde_json::json!({"event": "asks", "threads": []})) {
+            Some(Event::AsksWaiting(threads)) => assert!(threads.is_empty()),
+            other => panic!("expected Event::AsksWaiting, got {other:?}"),
+        }
     }
 }

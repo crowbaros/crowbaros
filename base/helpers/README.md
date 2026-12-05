@@ -6,7 +6,7 @@ for each helper, and the binary takes the helper from the name it runs by:
 
 | Command | Runs as | What it does |
 | --- | --- | --- |
-| `crowbar-root-helper` | root | Base's root helper ([ADR 0054](../../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md)). Listens on `/run/crowbar-root-helper/socket` in a `0750` `root:<person_group>` directory, checks every caller's user ID with `SO_PEERCRED` against the person's account (`1003`) alone (refusing `crowbar-shell`, root, and every other account before reading a byte), attributes each caller to a Lever thread or the person's own program via its control group (`crowbar_ipc::cgroup`), runs read-only root queries (`snapshots list`, `status`) with no ask, and for the person's own `software install`, `software remove`, `software update`, `power restart`, `power off`, `power sleep`, `snapshots create`, and `snapshots restore` acts (and batches of them), sends the exact canonical act, with what it does, to Fulcrum's root-only ask socket (`--fulcrum-socket /run/crowbar-trusted/root-helper/compositor`), carries it out only on Fulcrum's matching `yes` (XBPS, or Void's `reboot`, `poweroff`, or `zzz`, or the snapshot change itself), and streams any output straight back to the caller. One confirmed act or batch runs at a time, so the machine never restarts partway through a package transaction. |
+| `crowbar-root-helper` | root | Base's root helper ([ADR 0054](../../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md)). Listens on `/run/crowbar-root-helper/socket` in a `0750` `root:<person_group>` directory, checks every caller's user ID with `SO_PEERCRED` against the person's account (`1003`) alone (refusing `crowbar-shell`, root, and every other account before reading a byte), attributes each caller to a Lever thread or the person's own program via its control group (`crowbar_ipc::cgroup`), runs read-only root queries (`snapshots list`, `status`) with no ask, and for `software install`, `software remove`, `software update`, `power restart`, `power off`, `power sleep`, `snapshots create`, and `snapshots restore` acts, an explicit root command (`argv` and a working directory), and ordered lists of them, from the person or a thread, sends the exact canonical act, with what it does, to Fulcrum's root-only ask socket (`--fulcrum-socket /run/crowbar-trusted/root-helper/compositor`) marked as the person's or that thread's, carries it out only on Fulcrum's matching `yes` (XBPS, or Void's `reboot`, `poweroff`, or `zzz`, or the snapshot change itself), and streams any output straight back to the caller. One confirmed act or batch runs at a time, so the machine never restarts partway through a package transaction. A thread's ask waits through Fulcrum's restart. |
 | `crowbar-snapshots` | root | Verifies the permanent home and reads or stages snapshots in Base's private Btrfs store. On the desktop, `crowbar-root-helper` lists, makes, and restores system snapshots with this same code, behind Fulcrum's ask for a change. At a console, `sudo crowbar-snapshots create LABEL` or `rollback LABEL` asks the person to type `yes` at the terminal first. |
 | `crowbar-unlock` | root | The compositor's unlock authority ([ADR 0032](../../docs/adr/0032-fulcrum-serves-the-shell-and-the-persons-apps.md)). It takes the person's password from the shell's user ID alone, checks it against `/etc/shadow` through libcrypt, and only then tells the compositor to unlock. A wrong password costs a pause, and it hears one attempt at a time. Once it has answered, the password that matched unlocks the person's keyring ([ADR 0041](../../docs/adr/0041-base-gives-every-app-a-session-bus-a-secret-store-notifications-and-a-portal.md)): `gnome-keyring-daemon --replace --unlock`, run as the person in the apps' environment, gets it on its standard input alone, and the helper logs whether the keyring unlocked, never the password. That runs on a thread of its own, one at a time, so the next unlock is answered at once; one that comes while the keyring is still being unlocked skips it. Locking leaves the keyring as it is. `crowbar-unlock lock` locks, as zzz's suspend hook does; `crowbar-unlock hash PASSWORD` prints a hash for `/etc/shadow`, as the image build sets the lab's password |
 | `crowbar-launcher` | root, then the person | Binds the shell's launcher socket (`/run/crowbar-launch/socket`), becomes the person's account with its groups, starts the person's session bus at `/run/user/1003/bus` and starts it again whenever it exits or stops answering, binds the person's private launch socket at `/run/user/1003/crowbar-launcher/socket`, and starts desktop entries with `gio launch` (with optional file or link arguments). On the shell's socket, takes requests from the shell's user ID alone: launching apps, reading the person's saved appearance, Input, and Power preferences from fixed filenames with bounded size and ownership checks, reading and saving where the person left the Agent's surface (`drawer.json`: the drawer's width as a part of its display's, and whether the surface is a window, the only two values the shell may say), quick controls (the power words `suspend`, `reboot`, and `poweroff` become `power sleep`, `power restart`, and `power off`, which it asks the root helper for as the person, on a thread of its own, so the shell stays off the root helper's socket), and the person's launcher entries with the icons launcher entries name, drawn into bounded pixels. On the person's socket (`0700` directory, `0600` socket), takes only `launch` requests from the person's user ID alone so `crowbar apps start` starts an app as the person's app outside any Lever thread's control group. `crowbar-launcher as-app PROGRAM [ARGS]` runs a program as the launcher starts an app, with the same environment and in the person's home; it changes no account, and only the person's may run it. Every app, and the bus itself, gets the bus's address |
@@ -97,6 +97,10 @@ are settled here:
    - **Helper -> client (`RootReply`, tagged by `"reply"`, unknown fields rejected):**
      - `{"reply":"status","version":1,"caller":{"kind":"person"}}` (or
        `{"kind":"thread","thread_id":"..."}`).
+     - `{"reply":"running"}` — sent once, after Fulcrum's `yes` and just
+       before the act begins (and only if the caller is still there): the
+       act no longer waits on the ask. Lever then keeps it no more, so a
+       restart never asks for it again.
      - `{"reply":"output","stream":"stdout"|"stderr","text":"..."}` — zero or
        more streaming output frames emitted directly from the running root
        command to the caller before the terminal reply (never routed through
@@ -107,24 +111,57 @@ are settled here:
        `unavailable`, `permission-denied`, `corrupt-state`, `io-error`,
        `internal`).
    - **Fulcrum ask check (`--fulcrum-socket`, ADR 0054):** for a system-changing
-     act from the person's own program (`software install`, `software remove`,
-     `software update`, `power restart`, `power off`, `power sleep`,
-     `snapshots create`, `snapshots restore`, or a batch of them), the helper
-     builds the exact canonical act string (the exact argv it will run, with
-     no shell, or for a snapshot change its label and what it does), connects to Fulcrum's root-only ask socket
+     act (`software install`, `software remove`, `software update`,
+     `power restart`, `power off`, `power sleep`, `snapshots create`,
+     `snapshots restore`, an explicit command, or a batch of them), the
+     helper builds the exact canonical act string (the exact argv it will
+     run, with no shell, or for a snapshot change its label and what it
+     does), connects to Fulcrum's root-only ask socket
      (`/run/crowbar-trusted/root-helper/compositor`, or
-     `CROWBAR_FULCRUM_ASK_SOCKET` in tests), sends `ask`, and cancels the ask if
+     `CROWBAR_FULCRUM_ASK_SOCKET` in tests), sends `ask` with `"caller":"person"`
+     or `"caller":"thread","thread":"<thread_id>"`, and cancels the ask if
      the caller disconnects while waiting. The helper runs the act only if
      Fulcrum answers `yes` with the exact same `id` and `act` bytes; a `no`, a
-     dropped Fulcrum connection, or any mismatch runs nothing. Batches execute
-     in order and stop at the first failure.
+     dropped Fulcrum connection, or any mismatch runs nothing. A `no` with
+     `"reason":"stopped"` (a Stop) is answered `Stopped at Fulcrum's ask`
+     rather than `Refused at Fulcrum's ask`. An act confirmed while another
+     runs waits for it, and runs only if its caller is still there then. Batches execute
+     in order and stop at the first failure, saying which
+     (`Batch failed at act 2 of 3: ...`).
+   - **A thread's ask waits:** Fulcrum draws it over the Agent's surface, so
+     it may wait long. If Fulcrum is not there when a thread asks, or its
+     connection drops while the ask waits, the helper connects again every
+     250 ms and sends the same act again, for as long as the thread's caller
+     stays connected; Fulcrum shows it afresh, with its half-second wait from
+     the start. The person's own ask ends instead, with `unavailable`. A
+     thread's act never falls back to a password.
+   - **Explicit root commands:** `argv` holds 1 to 256 words of at most
+     4096 bytes, none with a NUL byte. The program is an absolute path, or a
+     name found in `/usr/local/sbin`, `/usr/local/bin`, `/usr/sbin`,
+     `/usr/bin`, `/sbin`, or `/bin`, and the ask shows the path it was found
+     at. `cwd` is an absolute path. An absolute program or `cwd` need not be
+     there before the ask, since an earlier step of a list may make it; the
+     step fails if it is not there when it runs. The ask shows each word,
+     quoted where it holds anything but plain characters, so the person sees
+     where each argument begins and ends; a word with a control character or
+     a backslash is written `$'...'` with each escaped, so no argument can
+     break a line of the ask or pose as another field of it. The command runs as root in `cwd`
+     with a plain environment (`PATH`, `HOME=/root`, `LANG=C.UTF-8`) and
+     nothing of the caller's, in a process group of its own, and fails on a
+     non-zero exit status. If its caller goes while it runs (a Stop), the
+     command and all it began are ended; a software, power, or snapshot act
+     finishes. In a list, a Stop lets the act under way end so, and no later
+     act starts. Its output is read for at most 2 seconds after it exits, so a
+     child left holding its output open cannot keep the act lock.
+   - **Room for the person:** threads' acts may hold at most 8 of the 16
+     connections at once, waiting on their asks or running, so the person's
+     own asks always have room.
    - **Current policy and remaining slices:** `status` and read-only
      `snapshots list` run with no ask (using a shared flock so concurrent
      listings do not conflict with each other while conflicting with writes).
-     The person's own software, power, and snapshot acts run behind Fulcrum's
-     ask with no password and no terminal. Thread-attributed writes, explicit
-     commands, and remaining root actions stay refused with
-     `permission-denied` until their slices (#566, #568) land.
+     Software, power, and snapshot acts and explicit commands, from the
+     person or a thread, run behind Fulcrum's ask with no password and no
+     terminal.
 
 The launcher also serves Viewer's fixed `wallpaper.rgba` preference through
 `wallpaper_info` (revision and dimensions) and `wallpaper_data` (pixels for

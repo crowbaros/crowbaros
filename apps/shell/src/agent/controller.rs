@@ -279,6 +279,9 @@ pub enum AgentIntent {
         active_streams: Vec<ActiveCaptureStream>,
         stopped: bool,
     },
+    /// The threads whose asks wait over the Agent's surface, from Fulcrum:
+    /// the mark shows them as waiting for the person.
+    AsksWaiting(Vec<String>),
     /// Live `share_take` highlight turned on or off for the bar mark.
     ShareTakeHighlight(bool),
     /// Fulcrum desktop snapshot / display list changed (for Window/Display Share picker & auto-clear).
@@ -1519,6 +1522,16 @@ impl AgentController {
                 stopped,
             } => {
                 self.apply_shares_state(allowances, active_uses, active_streams, stopped, &mut effects);
+            }
+            AgentIntent::AsksWaiting(threads) => {
+                if self.state.set_ask_threads(threads) {
+                    effects.push(AgentEffect::SyncMarkOverlay);
+                    effects.push(AgentEffect::NotifyMarkOverlay);
+                    effects.push(AgentEffect::RefreshWindows);
+                    if self.drawer_up {
+                        effects.push(AgentEffect::NotifyDrawer);
+                    }
+                }
             }
             AgentIntent::ShareTakeHighlight(highlight) => {
                 if self.state.set_take_highlight(highlight) {

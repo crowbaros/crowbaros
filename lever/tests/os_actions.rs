@@ -5,6 +5,7 @@
 
 mod common;
 
+use common::fake_root_helper::{FakeRootHelper, result_of};
 use common::{BIN, RunningLever, STUB_BIN, TempDir, handshake, read_frame, read_until, write_frame, write_script};
 use serde_json::{Value, json};
 use std::fs;
@@ -577,7 +578,7 @@ fn four_kind_actions_avoid_double_prompt_and_pass_thread_id_end_to_end() {
                         "kind": "mcp_call",
                         "id": "c_inst",
                         "tool": "software_install",
-                        "arguments": { "name": "ripgrep" },
+                        "arguments": { "packages": ["ripgrep"] },
                         "reply": "{mcp_result}"
                     }]
                 },
@@ -610,6 +611,9 @@ fn four_kind_actions_avoid_double_prompt_and_pass_thread_id_end_to_end() {
         "--harness-arg".into(),
         env_out.to_str().unwrap().into(),
     ];
+    // An action that changes the system as root reaches the root helper
+    // from Lever, tagged as the thread's (#566).
+    let root = FakeRootHelper::always_yes(&dir.0.join("root-helper.sock"));
     // Seed a stray CROWBAR_THREAD_ID in Lever's own environment to prove
     // `crowbar describe` and Probe harnesses strip it.
     let mut lever = RunningLever::start_with_env(
@@ -620,6 +624,7 @@ fn four_kind_actions_avoid_double_prompt_and_pass_thread_id_end_to_end() {
         &[
             ("CROWBAR_BIN", crowbar_bin.to_str().unwrap()),
             ("CROWBAR_THREAD_ID", "stale-outer-thread"),
+            ("CROWBAR_ROOT_HELPER_SOCKET", root.path.to_str().unwrap()),
         ],
     );
     let mut client = handshake(&lever.person);
@@ -665,7 +670,8 @@ fn four_kind_actions_avoid_double_prompt_and_pass_thread_id_end_to_end() {
             !saw_request,
             "prompt '{prompt}' must run without a harness permission request in Ask first"
         );
-        let payload: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("bad JSON '{text}': {e}"));
+        // crowbar answers with JSON; an act as root with what it did.
+        let payload: Value = serde_json::from_str(&text).unwrap_or_else(|_| result_of(&text));
         (tid, payload)
     };
 
@@ -685,12 +691,18 @@ fn four_kind_actions_avoid_double_prompt_and_pass_thread_id_end_to_end() {
     assert_eq!(out_snap["thread"], tid_a);
     assert_eq!(out_snap["leak"], "NONE");
 
-    // 3. Mutating needing root (`software_install`): allowed in Ask first (no double-prompt),
-    //    receives thread A's ID.
+    // 3. Mutating needing root (`software_install`): allowed in Ask first (no double-prompt:
+    //    Fulcrum asks), and reaches the root helper tagged with thread A's ID, not crowbar.
+    let calls_before_root = fs::read_to_string(&call_log).unwrap().lines().count();
     let (_, out_inst_a) = run_no_request(&mut client, Some(&tid_a), "call-root-mutating");
     assert_eq!(out_inst_a["action"], "software_install");
     assert_eq!(out_inst_a["thread"], tid_a);
     assert_eq!(out_inst_a["leak"], "NONE");
+    assert_eq!(
+        fs::read_to_string(&call_log).unwrap().lines().count(),
+        calls_before_root
+    );
+    assert_eq!(root.requests()[0]["act"]["args"], json!({ "packages": ["ripgrep"] }));
 
     // 4. Non-root mutating (`appearance_set`): still asks in Ask first; rejecting skips crowbar,
     //    approving runs crowbar with thread A's ID.
@@ -769,7 +781,7 @@ fn person_opencode_rules_override_default_allow_on_root_actions() {
                         "kind": "mcp_call",
                         "id": "c_inst",
                         "tool": "software_install",
-                        "arguments": { "name": "ripgrep" },
+                        "arguments": { "packages": ["ripgrep"] },
                         "reply": "{mcp_result}"
                     }]
                 },
@@ -798,6 +810,7 @@ fn person_opencode_rules_override_default_allow_on_root_actions() {
         "--harness-arg".into(),
         script.to_str().unwrap().into(),
     ];
+    let root = FakeRootHelper::always_yes(&dir.0.join("root-helper.sock"));
     let mut lever = RunningLever::start_with_env(
         &dir.0,
         uid,
@@ -809,6 +822,7 @@ fn person_opencode_rules_override_default_allow_on_root_actions() {
                 "OPENCODE_CONFIG_CONTENT",
                 r#"{"permission":{"crowbar_software_install":"ask","crowbar_snapshots_list":"deny"}}"#,
             ),
+            ("CROWBAR_ROOT_HELPER_SOCKET", root.path.to_str().unwrap()),
         ],
     );
     let mut client = handshake(&lever.person);
@@ -835,12 +849,12 @@ fn person_opencode_rules_override_default_allow_on_root_actions() {
             break;
         }
     }
-    let out_inst: Value = serde_json::from_str(&inst_text).unwrap();
+    let out_inst: Value = result_of(&inst_text);
     assert_eq!(out_inst["action"], "software_install");
     assert_eq!(out_inst["thread"], tid);
 
     // Person denied `crowbar_snapshots_list`: denied without calling crowbar.
-    let calls_before_deny = fs::read_to_string(&call_log).unwrap().lines().count();
+    let calls_before_deny = fs::read_to_string(&call_log).unwrap_or_default().lines().count();
     write_frame(
         &mut client,
         &json!({ "op": "send", "thread": tid, "text": "list-snaps" }),
@@ -859,7 +873,7 @@ fn person_opencode_rules_override_default_allow_on_root_actions() {
     }
     assert!(!saw_request, "denied tool must not raise a permission request");
     assert_eq!(
-        fs::read_to_string(&call_log).unwrap().lines().count(),
+        fs::read_to_string(&call_log).unwrap_or_default().lines().count(),
         calls_before_deny,
         "denied snapshots_list must not invoke crowbar"
     );
@@ -961,9 +975,9 @@ fn crowbar_tool_call_runs_in_threads_real_cgroup_v2_when_delegated() {
                     "match": "install-pkg",
                     "steps": [{
                         "kind": "mcp_call",
-                        "id": "c_inst",
-                        "tool": "software_install",
-                        "arguments": { "name": "ripgrep" },
+                        "id": "c_snap",
+                        "tool": "snapshots_list",
+                        "arguments": {},
                         "reply": "{mcp_result}"
                     }]
                 }
@@ -1080,8 +1094,10 @@ fn crowbar_tool_call_runs_in_threads_real_cgroup_v2_when_delegated() {
         }
     }
     assert!(!saw_request, "root action must not double-prompt in Ask first");
+    // A root query runs crowbar in the thread's control group, where the
+    // root helper reads which thread asked.
     let out: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(out["action"], "software_install");
+    assert_eq!(out["action"], "snapshots_list");
     assert_eq!(out["thread"], tid);
     let cg_path = out["cgroup"].as_str().unwrap();
     let expected_suffix = format!("/threads/{tid}");
@@ -1146,6 +1162,8 @@ fn subagent_os_action_mcp_call_passes_owning_threads_id() {
         DEFAULT_DISCOVERY_DEBOUNCE,
     );
     svc.set_crowbar_bin_for_test(crowbar_bin);
+    let root = FakeRootHelper::always_yes(&dir.0.join("root-helper.sock"));
+    svc.set_root_helper_socket(root.path.clone());
 
     let sent = svc.handle_request(1, true, false, &json!({ "op": "send", "text": "hello" }), &mut log);
     let tid = sent.reply.unwrap()["thread"].as_str().unwrap().to_string();
@@ -1189,8 +1207,8 @@ fn subagent_os_action_mcp_call_passes_owning_threads_id() {
     });
     svc.on_harness_readable(&mut log);
 
-    // Subagent calls a `needs_root` OS action via `_meta`: crowbar must receive
-    // the owning parent thread's ID, not the subagent's session ID.
+    // Subagent calls a `needs_root` OS action via `_meta`: the root helper must
+    // receive the owning parent thread's ID, not the subagent's session ID.
     let sub_call = svc.handle_request(
         99,
         false,
@@ -1201,13 +1219,23 @@ fn subagent_os_action_mcp_call_passes_owning_threads_id() {
             "session": session_tok,
             "meta_session": "s-sub",
             "tool": "software_install",
-            "arguments": { "name": "ripgrep" }
+            "arguments": { "packages": ["ripgrep"] }
         }),
         &mut log,
     );
-    let reply = sub_call.reply.unwrap();
+    // The reply waits for the person's answer, and comes on a later wake.
+    assert!(sub_call.reply.is_none(), "an act as root waits for the person");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let reply = loop {
+        let woke = svc.on_wake(&mut log);
+        if let Some(reply) = woke.replies.into_iter().find(|r| r.peer_id == 99) {
+            break reply.message;
+        }
+        assert!(Instant::now() < deadline, "the act as root was never answered");
+        std::thread::sleep(Duration::from_millis(10));
+    };
     assert_eq!(reply["ok"], true, "{reply}");
-    let out: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
+    let out: Value = result_of(reply["text"].as_str().unwrap());
     assert_eq!(out["action"], "software_install");
     assert_eq!(out["thread"], tid);
     assert_eq!(out["leak"], "NONE");

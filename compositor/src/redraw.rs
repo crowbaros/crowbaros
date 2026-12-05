@@ -130,6 +130,8 @@ impl State {
     /// Runs the draws queued in this turn. The event loop calls it once a
     /// turn, after every event was handled.
     pub(crate) fn run_due_draws(&mut self) {
+        // A thread's ask follows the Agent's surface before anything draws.
+        self.ask_track_agent_surface();
         for number in std::mem::take(&mut self.draws_due) {
             self.draw(number);
         }
