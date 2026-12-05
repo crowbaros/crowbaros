@@ -716,7 +716,8 @@ fn a_wait_on_a_file_hears_its_folder_swapped_and_a_folder_it_cannot_read_refuses
             came_turn(),
             { "match": "set", "steps": [
                 set_wait_step("c1", json!({ "on": "file_changed", "path": "out/app" }), "FILE"),
-                set_wait_step("c2", json!({ "on": "file_changed", "path": "nothing-here" }), "WHOLE")
+                // The whole project, with a folder in it the account cannot read.
+                wait_step("c2", json!({ "on": "file_changed", "timeout_ms": 0 }), "WHOLE")
             ] }
         ] }),
     );
@@ -725,7 +726,7 @@ fn a_wait_on_a_file_hears_its_folder_swapped_and_a_folder_it_cannot_read_refuses
     let (tid, turn) = send_in(&mut peer, None, "set", &mine);
     let events = turn_events(&mut peer, &tid, turn);
     assert!(tool_result(&events, "FILE=")["wait"].is_string(), "{events:?}");
-    assert!(tool_result(&events, "WHOLE=")["wait"].is_string(), "{events:?}");
+    assert_eq!(tool_result(&events, "WHOLE=")["timed_out"], true, "{events:?}");
     std::fs::rename(mine.join("out"), mine.join("out.old")).unwrap();
     std::fs::create_dir(mine.join("out")).unwrap();
     let message = next_wait_turn(&mut peer, &tid);
