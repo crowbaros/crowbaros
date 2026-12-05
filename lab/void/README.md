@@ -223,6 +223,15 @@ service/kernel diagnostics, screenshots, and the failed disk in that run's
 directory. The desktop's accounts and services are described in
 [Base's README](../../base/README.md#the-desktops-accounts).
 
+`desktop_check.py --only default-apps` unlocks the desktop and exercises Packages
+and playback from Files. Packages searches a local XBPS repository with a
+single fixture, previews an install, update and removal, and confirms each
+through Fulcrum. The check reads the installed version and payload after each
+transaction and restores the guest's repository configuration. Files opens
+a WAV and a WebM by double-click. The check reads mpv's selected track,
+filename and advancing playback position over its IPC socket. The host needs
+`ffmpeg` to generate the media. Both scenarios also run in the full suite.
+
 `desktop_check.py --only portal` boots the same image, unlocks, and runs the
 portal's scenario alone, in place of Base's boot checks and the rest
 ([ADR 0041](../../docs/adr/0041-base-gives-every-app-a-session-bus-a-secret-store-notifications-and-a-portal.md)).
