@@ -193,7 +193,7 @@ impl Service {
 
     /// Lifts the hold on the waits of the thread a message went to, once
     /// Lever took it: as a turn, into one, or behind one. One whose reply
-    /// waits on a capture it carries lifts it when its turn begins.
+    /// waits on a capture it carries lifts it once it goes with the capture.
     pub(super) fn lift_holds_on_message(
         &mut self,
         mut outcome: RequestOutcome,
@@ -205,8 +205,8 @@ impl Service {
                 .then(|| reply["thread"].as_str().map(str::to_string))
                 .flatten(),
             None => {
-                // Its reply waits on a capture it carries: the hold lifts when
-                // its turn begins, and not if it never does.
+                // Its reply waits on a capture it carries: the hold lifts once
+                // it goes, and not if it never does.
                 if let Some(thread) = value["thread"].as_str() {
                     self.later.lift_on_begin.insert(thread.to_string());
                 }
@@ -744,14 +744,6 @@ impl Service {
         ) {
             Ok(turn) => {
                 self.turns.held_stops.remove(&target.thread_id);
-                // The person's message whose reply waited on a capture.
-                if peer_id != 0
-                    && !from_queue
-                    && !self.request_from_thread()
-                    && self.later.lift_on_begin.remove(&target.thread_id)
-                {
-                    broadcasts.extend(self.lift_waits(&target.thread_id, log));
-                }
                 turn
             }
             Err(err) => {

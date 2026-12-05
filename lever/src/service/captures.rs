@@ -1106,9 +1106,11 @@ impl Service {
                         // Drop any cached baselines established earlier in this batch
                         // because the message and its attached images were never sent.
                         self.drop_thread_capture_sessions(&thread_id);
+                        // It never went: it lifts no hold (ADR 0058).
+                        self.later.lift_on_begin.remove(&thread_id);
                         err_outcome
                     } else {
-                        let out = self.send_message_with_shares_and_thread(
+                        let mut out = self.send_message_with_shares_and_thread(
                             peer_id,
                             is_person,
                             &value,
@@ -1123,6 +1125,11 @@ impl Service {
                             .is_some_and(|r| r.get("reply").and_then(Value::as_str) == Some("error"))
                         {
                             self.drop_thread_capture_sessions(&thread_id);
+                        }
+                        // The person's message went, with its capture: it lifts
+                        // the hold a Stop put on the thread's waits (ADR 0058).
+                        if self.later.lift_on_begin.remove(&thread_id) {
+                            out = self.lift_holds_on_message(out, &value, log);
                         }
                         out
                     };

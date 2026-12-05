@@ -107,7 +107,8 @@ pub(super) struct LaterWaits {
     /// on one, even by a subagent the Stop left working.
     stopped: HashSet<String>,
     /// Threads with a message of the person's whose reply waits on a capture
-    /// it carries: the hold on their waits lifts when its turn begins.
+    /// it carries: the hold on their waits lifts once it goes, and not if its
+    /// capture fails or a Stop comes first.
     pub(super) lift_on_begin: HashSet<String>,
 }
 
