@@ -263,9 +263,8 @@ pub fn match_frame<B: Bus>(bus: &mut B, watch: &Watch) -> Result<NodeKey, String
             watch.title
         ));
     }
-    // The size counts even for one frame: a sibling window of the process
-    // that is not on the bus yet could have the same title. A window whose
-    // place could not be read cannot be ruled out.
+    // Of the frames titled alike, the window's is the one of its size; one
+    // whose place could not be read cannot be ruled out.
     if titled.iter().any(|(_, f)| f.extents.is_none()) {
         return Err(unread());
     }
