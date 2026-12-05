@@ -820,8 +820,13 @@ def check_lever_settings_centred(ev, qmp):
             ev.run("pkill -f '[c]rowbar-probe keylog Lever Settings'; true", check=False)
 
     # crowbar-probe keylog opens a 480x320 toplevel.
-    open_and_measure("Virtual-1", 400, 300, (1280 - 480) // 2, (960 - 320) // 2)
-    open_and_measure("Virtual-2", 1280 + 500, 300, 1280 + (1024 - 480) // 2, (768 - 320) // 2)
+    try:
+        open_and_measure("Virtual-1", 400, 300, (1280 - 480) // 2, (960 - 320) // 2)
+        open_and_measure("Virtual-2", 1280 + 500, 300, 1280 + (1024 - 480) // 2, (768 - 320) // 2)
+    finally:
+        # Leave the pointer back on Virtual-1 for subsequent checks.
+        qmp.pointer(400 / (1280 + 1024), 300 / 960)
+        time.sleep(0.2)
 
 
 # Lever's tree bridge alone (`crowbar-lever tree-driver`), and how an app the

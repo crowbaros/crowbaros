@@ -5,10 +5,11 @@
 use crate::drawer_place::WIDTH_PRESETS;
 use crate::state::LeverSettingsState;
 use crate::view::widgets::{
-    disconnected_notice, hairline, mono_value, select_option, select_trigger, settings_group, settings_row,
+    disconnected_notice, dropdown_box, dropdown_wrap, hairline, mono_value, select_option, select_trigger,
+    settings_group, settings_row,
 };
 use crate::view::{Dropdown, LeverSettingsView};
-use crowbar_ui::{RADIUS_CONTROL, TEXT_SECTION, UiPalette};
+use crowbar_ui::{TEXT_SECTION, UiPalette};
 use gpui::{Context, FontWeight, IntoElement, Window, div, prelude::*, px, rgb};
 
 pub fn render_general(
@@ -54,16 +55,7 @@ pub fn render_general(
     ));
 
     if open == Some(Dropdown::GeneralSurface) && enabled {
-        let menu = div()
-            .min_w(px(200.0))
-            .p(px(4.0))
-            .rounded(px(RADIUS_CONTROL))
-            .bg(rgb(palette.canvas))
-            .border_1()
-            .border_color(rgb(palette.line))
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
+        let menu = dropdown_box(palette)
             .child(select_option(
                 "general-surface-docked",
                 "Docked drawer",
@@ -86,15 +78,7 @@ pub fn render_general(
                     cx.notify();
                 }),
             ));
-        surface_group = surface_group.child(
-            div()
-                .w_full()
-                .px(px(16.0))
-                .pb(px(12.0))
-                .flex()
-                .justify_end()
-                .child(menu),
-        );
+        surface_group = surface_group.child(dropdown_wrap(menu));
     }
 
     surface_group = surface_group.child(hairline(palette)).child(settings_row(
@@ -116,16 +100,7 @@ pub fn render_general(
     ));
 
     if open == Some(Dropdown::GeneralWidth) && enabled {
-        let mut menu = div()
-            .min_w(px(200.0))
-            .p(px(4.0))
-            .rounded(px(RADIUS_CONTROL))
-            .bg(rgb(palette.canvas))
-            .border_1()
-            .border_color(rgb(palette.line))
-            .flex()
-            .flex_col()
-            .gap(px(2.0));
+        let mut menu = dropdown_box(palette);
         for (idx, (label, preset)) in WIDTH_PRESETS.iter().enumerate() {
             let preset_val = *preset;
             menu = menu.child(select_option(
@@ -140,15 +115,7 @@ pub fn render_general(
                 }),
             ));
         }
-        surface_group = surface_group.child(
-            div()
-                .w_full()
-                .px(px(16.0))
-                .pb(px(12.0))
-                .flex()
-                .justify_end()
-                .child(menu),
-        );
+        surface_group = surface_group.child(dropdown_wrap(menu));
     }
 
     let version = state

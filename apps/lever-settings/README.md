@@ -2,8 +2,7 @@
 
 Lever Settings (`crowbaros-lever-settings`, `app_id = "com.crowbaros.LeverSettings"`)
 is the Rust/GPUI window where the person sets up Lever's harness instances, new
-threads, and the Agent's surface ([ADR 0062](../../docs/adr/0062-lever-holds-instances-of-several-harnesses-and-starts-each-on-demand.md),
-[ADR 0064](../../docs/adr/0064-the-agent-surface-opens-lever-settings-for-the-person-to-set-up-harnesses.md)).
+threads, and the Agent's surface ([ADR 0062](../../docs/adr/0062-the-person-sets-up-their-harnesses-in-lever-settings-and-may-have-several-of-one.md)).
 
 ## Build and run on Void
 
@@ -27,7 +26,7 @@ crowbaros-lever-settings --page harnesses   # or threads, general
 crowbaros-lever-settings crowbar-lever-settings://harnesses
 ```
 
-For design work without a live Lever daemon, build with `--features gallery`:
+For design work without a live Lever service, build with `--features gallery`:
 
 ```sh
 cargo run --locked --features gallery -- --gallery harnesses
@@ -40,7 +39,7 @@ Its scenes are `harnesses`, `add-step-1`, `add-step-2`, `add-step-3`, `threads`,
 
 Lever Settings runs as the person's account, opens centred on the display the
 pointer is on (Fulcrum places `com.crowbaros.LeverSettings` centred), and talks
-directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/agent.sock`).
+directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person`).
 
 - **Harnesses**: lists each harness instance (icon, name, version, state,
   switch), inspects the chosen instance (state, name and accent colour, program

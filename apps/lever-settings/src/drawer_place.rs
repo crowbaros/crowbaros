@@ -10,10 +10,6 @@ use std::time::SystemTime;
 const DRAWER_FILE: &str = "drawer.json";
 const MAX_DRAWER_BYTES: u64 = 64 * 1024;
 
-pub const MIN_FRACTION: f64 = 0.20;
-pub const MAX_FRACTION: f64 = 0.65;
-#[allow(dead_code)]
-pub const WIDTH_STEP: f64 = 0.04;
 pub const DEFAULT_FRACTION: f64 = 1.0 / 3.0;
 
 pub const WIDTH_PRESETS: &[(&str, Option<f64>)] = &[
@@ -40,15 +36,6 @@ impl DrawerPlace {
 
     pub fn width_percent(&self) -> u32 {
         (self.effective_fraction() * 100.0).round() as u32
-    }
-
-    pub fn stepped_width(&self, delta: f64) -> Self {
-        let next = (self.effective_fraction() + delta).clamp(MIN_FRACTION, MAX_FRACTION);
-        let rounded = (next * 100.0).round() / 100.0;
-        Self {
-            fraction: Some(rounded),
-            popped: self.popped,
-        }
     }
 
     pub fn preset_matches(&self, preset: Option<f64>) -> bool {
@@ -125,20 +112,5 @@ mod tests {
         std::fs::write(&path, b"{not json").unwrap();
         assert_eq!(read_drawer_place_at(&path), DrawerPlace::default());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
-    }
-
-    #[test]
-    fn stepped_width_clamps_to_bounds() {
-        let narrow = DrawerPlace {
-            fraction: Some(MIN_FRACTION),
-            popped: false,
-        };
-        assert_eq!(narrow.stepped_width(-WIDTH_STEP).fraction, Some(MIN_FRACTION));
-
-        let wide = DrawerPlace {
-            fraction: Some(MAX_FRACTION),
-            popped: false,
-        };
-        assert_eq!(wide.stepped_width(WIDTH_STEP).fraction, Some(MAX_FRACTION));
     }
 }

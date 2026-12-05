@@ -4,11 +4,12 @@
 
 use crate::state::{LeverSettingsState, STARTING_MODES};
 use crate::view::widgets::{
-    disconnected_notice, hairline, select_option, select_trigger, settings_group, settings_row,
+    disconnected_notice, dropdown_box, dropdown_wrap, hairline, select_option, select_trigger, settings_group,
+    settings_row,
 };
 use crate::view::{Dropdown, LeverSettingsView};
-use crowbar_ui::{RADIUS_CONTROL, TEXT_SECTION, TEXT_SUPPORTING, UiPalette};
-use gpui::{Context, Div, FontWeight, IntoElement, Window, div, prelude::*, px, rgb};
+use crowbar_ui::{TEXT_SECTION, TEXT_SUPPORTING, UiPalette};
+use gpui::{Context, FontWeight, IntoElement, Window, div, prelude::*, px, rgb};
 
 pub fn render_threads(
     view: &LeverSettingsView,
@@ -334,28 +335,4 @@ pub fn render_threads(
                         .child(last_pick_note),
                 ),
         )
-}
-
-fn dropdown_box(palette: UiPalette) -> Div {
-    div()
-        .min_w(px(220.0))
-        .max_w(px(340.0))
-        .p(px(4.0))
-        .rounded(px(RADIUS_CONTROL))
-        .bg(rgb(palette.canvas))
-        .border_1()
-        .border_color(rgb(palette.line))
-        .flex()
-        .flex_col()
-        .gap(px(2.0))
-}
-
-fn dropdown_wrap(menu: Div) -> Div {
-    div()
-        .w_full()
-        .px(px(16.0))
-        .pb(px(12.0))
-        .flex()
-        .justify_end()
-        .child(menu)
 }

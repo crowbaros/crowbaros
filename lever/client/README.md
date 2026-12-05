@@ -47,7 +47,7 @@ crowbar-agent free-models [--harness ID] [on|off]
 crowbar-agent default-mode [MODE]      # show or set the mode new threads start in
 crowbar-agent default-start [--harness ID] [--model M] [--effort E] [--mode MODE] [--clear]
                                        # show or set how new threads start
-crowbar-agent login                    # sign in to a provider with OpenCode
+crowbar-agent login [--harness ID]       # sign in to a harness instance in the terminal
 crowbar-agent status                   # Lever's status, what works, and what waits
 ```
 
@@ -64,9 +64,11 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   interactively with no Models available offers the choice: enable OpenCode's
   free hosted Models, or run `opencode auth login`. `crowbar-agent free-models
   on|off` changes that choice later.
-- **Sign-in stays with OpenCode.** `crowbar-agent login` runs `opencode auth
-  login` directly in the terminal and, on success, asks Lever to refresh its
-  Models. Lever holds no credential and relays none.
+- **Sign-in stays with the harness.** `crowbar-agent login [--harness ID]` runs
+  the chosen harness instance's own sign-in command (OpenCode or Claude Code)
+  with that instance's config folder directly in the terminal, then asks Lever
+  to re-check instances and refresh Models. Lever holds no credential and relays
+  none.
 - **Listing and selecting Models.** `crowbar-agent models` lists the Models the
   harness offers, marking the default. `--model M` sets a thread's Model (alone
   with `--resume ID`, or alongside a message).

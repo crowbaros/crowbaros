@@ -304,6 +304,15 @@ pub enum PendingConfirm {
     ResetInstance { id: String, name: String },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedModel {
+    pub id: String,
+    pub name: String,
+    pub added: bool,
+    pub starred: bool,
+    pub hidden: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct LeverSettingsState {
     pub page: PageId,
@@ -411,10 +420,62 @@ impl LeverSettingsState {
         }
     }
 
-    pub fn apply_offer(&mut self, offer: Offer) {
+    pub fn apply_offer(&mut self, mut offer: Offer) {
         if let Some(id) = offer.instance.clone() {
+            // Lever's `Event::Models` broadcasts omit hidden Models; preserve
+            // any previously known hidden Models so they remain visible and
+            // unhideable in Lever Settings.
+            if let Some(inst) = self.instance(&id)
+                && let Some(prev) = self.offers.get(&id)
+            {
+                let hidden = &inst.config.models.hidden;
+                for m in &prev.models {
+                    if hidden.iter().any(|h| h == &m.id) && !offer.models.iter().any(|cur| cur.id == m.id) {
+                        offer.models.push(m.clone());
+                    }
+                }
+            }
             self.offers.insert(id, offer);
         }
+    }
+
+    /// Computes the live Model list for `id`, reflecting external changes in
+    /// `inst.config.models` (order, starred, hidden, added/removed) immediately.
+    pub fn resolved_models_for(&self, id: &str) -> Vec<ResolvedModel> {
+        let Some(inst) = self.instance(id) else {
+            return Vec::new();
+        };
+        let cfg = &inst.config.models;
+        let mut rows: Vec<ResolvedModel> = Vec::new();
+        if let Some(offer) = self.offers.get(id) {
+            for m in &offer.models {
+                if m.added && !cfg.added.iter().any(|a| a.id == m.id) {
+                    continue;
+                }
+                rows.push(ResolvedModel {
+                    id: m.id.clone(),
+                    name: m.name.clone(),
+                    added: cfg.added.iter().any(|a| a.id == m.id),
+                    starred: cfg.starred.iter().any(|s| s == &m.id),
+                    hidden: cfg.hidden.iter().any(|h| h == &m.id),
+                });
+            }
+        }
+        for a in &cfg.added {
+            if !rows.iter().any(|r| r.id == a.id) {
+                rows.push(ResolvedModel {
+                    id: a.id.clone(),
+                    name: a.name.clone(),
+                    added: true,
+                    starred: cfg.starred.iter().any(|s| s == &a.id),
+                    hidden: cfg.hidden.iter().any(|h| h == &a.id),
+                });
+            }
+        }
+        if !cfg.order.is_empty() {
+            rows.sort_by_key(|r| cfg.order.iter().position(|o| o == &r.id).unwrap_or(usize::MAX));
+        }
+        rows
     }
 
     pub fn apply_drawer_place(&mut self, place: DrawerPlace) {
@@ -659,7 +720,6 @@ impl LeverSettingsState {
         instance_id: &str,
         model_id: &str,
         name: &str,
-        provider: &str,
         backend: &dyn LeverBackend,
     ) -> bool {
         if !self.require_connected() {
@@ -675,15 +735,11 @@ impl LeverSettingsState {
         } else {
             name.trim().to_string()
         };
-        let prov = {
-            let p = provider.trim();
-            if p.is_empty() { None } else { Some(p.to_string()) }
-        };
         let added = AddedModel {
             id: id.to_string(),
             name: display,
-            provider: prov.clone(),
-            provider_name: prov,
+            provider: None,
+            provider_name: None,
         };
         self.mutate_models(instance_id, backend, |models| {
             models.added.retain(|m| m.id != added.id);
@@ -1053,15 +1109,6 @@ impl LeverSettingsState {
             popped: self.drawer_place.popped,
             fraction,
         };
-        self.save_drawer_place(next, backend)
-    }
-
-    #[allow(dead_code)]
-    pub fn step_drawer_width(&mut self, delta: f64, backend: &dyn LeverBackend) -> bool {
-        if !self.require_connected() {
-            return false;
-        }
-        let next = self.drawer_place.stepped_width(delta);
         self.save_drawer_place(next, backend)
     }
 
@@ -1558,7 +1605,7 @@ mod tests {
             state.instance("opencode").unwrap().config.models.order[0],
             "anthropic/claude-sonnet"
         );
-        assert!(state.add_custom_model("opencode", "local/qwen", "Local Qwen", "Ollama", &backend));
+        assert!(state.add_custom_model("opencode", "local/qwen", "Local Qwen", &backend));
         assert_eq!(state.instance("opencode").unwrap().config.models.added.len(), 1);
         assert!(state.remove_custom_model("opencode", "local/qwen", &backend));
         assert!(state.instance("opencode").unwrap().config.models.added.is_empty());
@@ -1647,13 +1694,49 @@ mod tests {
         state.set_page(PageId::General, &backend);
         assert!(state.set_drawer_popped(true, &backend));
         assert!(state.set_drawer_fraction(Some(0.48), &backend));
-        assert!(state.step_drawer_width(-0.04, &backend));
         assert_eq!(
             backend.read_drawer_place(),
             DrawerPlace {
                 popped: true,
-                fraction: Some(0.44),
+                fraction: Some(0.48),
             }
+        );
+    }
+
+    #[test]
+    fn external_model_config_changes_and_filtered_broadcasts_sync_live() {
+        let backend = FakeBackend::with_defaults();
+        let mut state = LeverSettingsState::new(PageId::Harnesses);
+        state.load_initial(&backend);
+        assert!(state.toggle_model_starred("opencode", "openai/gpt-5", &backend));
+        assert!(state.toggle_model_hidden("opencode", "anthropic/claude-sonnet", &backend));
+        assert!(state.add_custom_model("opencode", "local/qwen", "Local Qwen", &backend));
+
+        // Simulate an external broadcast of Event::Models (which omits hidden models).
+        let mut filtered = backend.models("opencode", false, false).unwrap();
+        filtered.models.retain(|m| m.id != "anthropic/claude-sonnet");
+        state.apply_offer(filtered);
+        let rows = state.resolved_models_for("opencode");
+        assert!(
+            rows.iter().any(|r| r.id == "anthropic/claude-sonnet" && r.hidden),
+            "hidden Model must remain visible in Lever Settings after broadcast: {rows:?}"
+        );
+
+        // Simulate editing lever.json externally: reorder, unstar, and remove added model.
+        let mut snap = backend.instances().unwrap();
+        let oc = snap.instances.iter_mut().find(|i| i.config.id == "opencode").unwrap();
+        oc.config.models.starred.clear();
+        oc.config.models.added.clear();
+        oc.config.models.order = vec!["anthropic/claude-sonnet".into(), "openai/gpt-5".into()];
+        state.apply_snapshot(snap);
+
+        let updated = state.resolved_models_for("opencode");
+        assert_eq!(updated[0].id, "anthropic/claude-sonnet");
+        assert_eq!(updated[1].id, "openai/gpt-5");
+        assert!(updated.iter().all(|r| !r.starred), "external unstar must reflect live");
+        assert!(
+            !updated.iter().any(|r| r.id == "local/qwen"),
+            "externally removed added Model must disappear live"
         );
     }
 

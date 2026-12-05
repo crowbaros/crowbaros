@@ -6,7 +6,8 @@
 use crate::state::{ACCENT_SWATCHES, AddHarnessWizard, AddStep, LeverSettingsState, parse_hex_color};
 use crate::view::LeverSettingsView;
 use crate::view::widgets::{
-    accent_u32, disconnected_notice, ghost_action, hairline, harness_icon, status_line, subtle_button, switch,
+    accent_u32, disconnected_notice, ghost_action, ghost_icon_action, hairline, harness_icon, status_line,
+    subtle_button, switch,
 };
 use crowbar_ipc::protocol::{HarnessInstanceStatus, HarnessKind, InstanceState};
 use crowbar_ui::{
@@ -50,9 +51,10 @@ pub fn render_harnesses(
                                 .text_color(rgb(palette.text))
                                 .child("Harnesses"),
                         )
-                        .child(ghost_action(
+                        .child(ghost_icon_action(
                             "harnesses-add-top",
                             "+",
+                            "Add harness",
                             false,
                             connected,
                             palette,
@@ -366,9 +368,10 @@ fn render_instance_detail(
                         )
                     })
                     .child(if inst.builtin {
-                        ghost_action(
+                        ghost_icon_action(
                             format!("harness-reset-{id}"),
                             "↺",
+                            format!("Reset {} to defaults", inst.config.name),
                             false,
                             connected,
                             palette,
@@ -656,9 +659,10 @@ fn render_instance_detail(
                         .text_color(rgb(palette.text))
                         .child(format!("{k}={v}")),
                 )
-                .child(ghost_action(
+                .child(ghost_icon_action(
                     format!("detail-rm-env-{idx}"),
                     "×",
+                    format!("Remove environment variable {k}"),
                     false,
                     connected,
                     palette,
@@ -767,41 +771,7 @@ fn render_models_section(
 ) -> Div {
     let connected = state.connected;
     let id = inst.config.id.clone();
-    let offer = state.offers.get(&id);
-    let hidden = &inst.config.models.hidden;
-    let starred = &inst.config.models.starred;
-
-    struct Row {
-        id: String,
-        name: String,
-        added: bool,
-        starred: bool,
-        hidden: bool,
-    }
-
-    let mut rows: Vec<Row> = Vec::new();
-    if let Some(offer) = offer {
-        for m in &offer.models {
-            rows.push(Row {
-                id: m.id.clone(),
-                name: m.name.clone(),
-                added: m.added || inst.config.models.added.iter().any(|a| a.id == m.id),
-                starred: m.starred || starred.iter().any(|s| s == &m.id),
-                hidden: hidden.iter().any(|h| h == &m.id),
-            });
-        }
-    }
-    for a in &inst.config.models.added {
-        if !rows.iter().any(|r| r.id == a.id) {
-            rows.push(Row {
-                id: a.id.clone(),
-                name: a.name.clone(),
-                added: true,
-                starred: starred.iter().any(|s| s == &a.id),
-                hidden: hidden.iter().any(|h| h == &a.id),
-            });
-        }
-    }
+    let rows = state.resolved_models_for(&id);
 
     let hidden_count = rows.iter().filter(|r| r.hidden).count();
     let total = rows.len();
@@ -834,9 +804,9 @@ fn render_models_section(
                                 .text_size(px(TEXT_SUPPORTING))
                                 .text_color(rgb(palette.muted))
                                 .child(if hidden_count > 0 {
-                                    format!("{total} models · {hidden_count} hidden")
+                                    format!("{total} Models · {hidden_count} hidden")
                                 } else {
-                                    format!("{total} models")
+                                    format!("{total} Models")
                                 }),
                         )
                     }),
@@ -859,7 +829,7 @@ fn render_models_section(
                     ))
                     .child(ghost_action(
                         "models-toggle-add",
-                        if view.adding_model { "Cancel" } else { "+ Add model" },
+                        if view.adding_model { "Cancel" } else { "+ Add Model" },
                         false,
                         connected,
                         palette,
@@ -892,10 +862,7 @@ fn render_models_section(
                     cx.listener(move |this, _, _, cx| {
                         let mid = this.new_model_id_input.update(cx, |i, cx| i.take_text(cx));
                         let name = this.new_model_name_input.update(cx, |i, cx| i.take_text(cx));
-                        if this
-                            .state
-                            .add_custom_model(&id_add, &mid, &name, "", this.backend.as_ref())
-                        {
+                        if this.state.add_custom_model(&id_add, &mid, &name, this.backend.as_ref()) {
                             this.adding_model = false;
                         }
                         cx.notify();
@@ -911,7 +878,7 @@ fn render_models_section(
                 .py(px(8.0))
                 .text_size(px(TEXT_SUPPORTING))
                 .text_color(rgb(palette.muted))
-                .child("No Models listed yet. Sign in, switch free hosted Models on, or add a model."),
+                .child("No Models listed yet. Sign in, switch free hosted Models on, or add a Model."),
         );
     }
 
@@ -949,7 +916,11 @@ fn render_models_section(
                             div()
                                 .id(format!("model-star-{idx}"))
                                 .role(Role::Button)
-                                .aria_label(if row.starred { "Unstar model" } else { "Star model" })
+                                .aria_label(if row.starred {
+                                    format!("Unstar Model {mid}")
+                                } else {
+                                    format!("Star Model {mid}")
+                                })
                                 .flex_none()
                                 .px(px(2.0))
                                 .text_size(px(13.0))
@@ -986,9 +957,10 @@ fn render_models_section(
                         .flex()
                         .items_center()
                         .gap(px(4.0))
-                        .child(ghost_action(
+                        .child(ghost_icon_action(
                             format!("model-up-{idx}"),
                             "↑",
+                            format!("Move Model {mid} up"),
                             false,
                             connected && idx > 0,
                             palette,
@@ -997,9 +969,10 @@ fn render_models_section(
                                 cx.notify();
                             }),
                         ))
-                        .child(ghost_action(
+                        .child(ghost_icon_action(
                             format!("model-down-{idx}"),
                             "↓",
+                            format!("Move Model {mid} down"),
                             false,
                             connected && idx + 1 < total,
                             palette,
@@ -1009,9 +982,10 @@ fn render_models_section(
                             }),
                         ))
                         .when(row.added, |d| {
-                            d.child(ghost_action(
+                            d.child(ghost_icon_action(
                                 format!("model-rm-{idx}"),
                                 "×",
+                                format!("Remove added Model {mid}"),
                                 true,
                                 connected,
                                 palette,
@@ -1023,7 +997,7 @@ fn render_models_section(
                         })
                         .child(switch(
                             format!("model-vis-{idx}"),
-                            format!("Show model {}", mid_hide),
+                            format!("Show Model {}", mid_hide),
                             !row.hidden,
                             connected,
                             palette,
@@ -1135,9 +1109,10 @@ fn render_add_wizard(
                                 .child("Add another harness instance or an Agent Client Protocol command."),
                         ),
                 )
-                .child(ghost_action(
+                .child(ghost_icon_action(
                     "add-wizard-close",
                     "×",
+                    "Close Add harness",
                     false,
                     true,
                     palette,
@@ -1160,7 +1135,7 @@ fn render_add_wizard(
                 (
                     HarnessKind::ClaudeCode,
                     "Claude Code",
-                    "Another Claude Code instance with its own config folder and account.",
+                    "Another Claude Code instance with its own config folder and sign-in.",
                 ),
                 (
                     HarnessKind::Acp,
@@ -1294,9 +1269,10 @@ fn render_add_wizard(
                                 .text_color(rgb(palette.text))
                                 .child(format!("{k}={v}")),
                         )
-                        .child(ghost_action(
+                        .child(ghost_icon_action(
                             format!("wiz-rm-env-{idx}"),
                             "×",
+                            format!("Remove environment variable {k}"),
                             false,
                             connected,
                             palette,

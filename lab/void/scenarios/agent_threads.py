@@ -1065,10 +1065,11 @@ def _slash_commands_model_and_effort(stub):
     time.sleep(0.4)
     s.capture('20c-drawer-model-picker')
     s.check(
-        "the Model picker opens on the thread's Model, with each provider on the rail",
+        "the Model picker opens on the thread's Model, with each provider on the rail and a Lever Settings link",
         stub.listed(picker).get('provider') == 'stub'
         and stub.listed(picker).get('highlighted') == 'choice:stub/stub-1'
         and bool(stub.control(picker, 'provider:stub'))
+        and bool(stub.control(picker, 'picker-settings'))
         and {(m['id'], m['name'], m.get('provider')) for m in picker['state']['models']}
         == {('stub/stub-1', 'Stub One', 'stub'), ('spare/spare-1', 'Spare One', 'spare')},
         json.dumps({'list': stub.listed(picker), 'models': picker['state']['models']}),

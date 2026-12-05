@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Fixed-fixture gallery scenes for capturing each Lever Settings page and
-//! state without a live Lever daemon. Built only with `--features gallery`.
+//! state without a live Lever service. Built only with `--features gallery`.
 
 use crate::backend::{BackendError, LeverBackend};
 use crate::drawer_place::DrawerPlace;

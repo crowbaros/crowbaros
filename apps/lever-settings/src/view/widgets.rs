@@ -203,11 +203,25 @@ pub fn ghost_action(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
     let label = label.into();
+    ghost_icon_action(id, label.clone(), label, danger, enabled, palette, on_click)
+}
+
+/// Quiet borderless ghost action with an explicit AccessKit `aria_label` (used
+/// for icon/glyph-only controls like `×`, `+`, `↺`, `↑`, `↓`).
+pub fn ghost_icon_action(
+    id: impl Into<SharedString>,
+    glyph: impl Into<SharedString>,
+    aria_label: impl Into<SharedString>,
+    danger: bool,
+    enabled: bool,
+    palette: UiPalette,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> Stateful<Div> {
     let fg = if danger { palette.danger } else { palette.muted };
     div()
         .id(id.into())
         .role(Role::Button)
-        .aria_label(label.clone())
+        .aria_label(aria_label.into())
         .h(px(28.0))
         .px(px(8.0))
         .rounded(px(6.0))
@@ -229,7 +243,33 @@ pub fn ghost_action(
                 on_click(ev, w, cx);
             }
         })
-        .child(label)
+        .child(glyph.into())
+}
+
+/// Container for an inline dropdown menu below a `select_trigger`.
+pub fn dropdown_box(palette: UiPalette) -> Div {
+    div()
+        .min_w(px(220.0))
+        .max_w(px(340.0))
+        .p(px(4.0))
+        .rounded(px(RADIUS_CONTROL))
+        .bg(rgb(palette.canvas))
+        .border_1()
+        .border_color(rgb(palette.line))
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+}
+
+/// Right-aligned wrapper that places an inline `dropdown_box` beneath a row.
+pub fn dropdown_wrap(menu: Div) -> Div {
+    div()
+        .w_full()
+        .px(px(16.0))
+        .pb(px(12.0))
+        .flex()
+        .justify_end()
+        .child(menu)
 }
 
 /// Subtle bordered control reserved for primary or explicit confirmation actions.

@@ -17,7 +17,7 @@ use gpui::{
     rgb,
 };
 use std::sync::Arc;
-use widgets::{ghost_action, subtle_button};
+use widgets::{ghost_action, ghost_icon_action, subtle_button};
 
 actions!(lever_settings, [Next, Previous, Escape, Quit]);
 
@@ -210,6 +210,10 @@ impl LeverSettingsView {
                             }
                             LiveEvent::Instances(snapshot) => {
                                 this.state.apply_snapshot(*snapshot);
+                                this.state.preload_selected_models(this.backend.as_ref());
+                                if this.state.page == PageId::Threads {
+                                    this.state.preload_threads_data(this.backend.as_ref());
+                                }
                                 this.sync_detail_inputs(cx);
                             }
                             LiveEvent::Models(offer) => {
@@ -458,7 +462,7 @@ impl LeverSettingsView {
         cx.quit();
     }
 
-    fn render_sidebar(&self, palette: UiPalette, _window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_sidebar(&self, palette: UiPalette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut nav = div()
             .w(px(SIDEBAR_WIDTH))
             .flex_none()
@@ -474,6 +478,7 @@ impl LeverSettingsView {
         for (idx, page) in PageId::ALL.iter().copied().enumerate() {
             let active = self.state.page == page;
             let focus = self.sidebar_focus[idx].clone();
+            let focused = focus.is_focused(window);
             let label = page.label();
             nav = nav.child(
                 div()
@@ -486,6 +491,12 @@ impl LeverSettingsView {
                     .h(px(34.0))
                     .px(px(10.0))
                     .rounded(px(8.0))
+                    .border_1()
+                    .border_color(if focused {
+                        rgb(palette.focus)
+                    } else {
+                        gpui::transparent_black().into()
+                    })
                     .when(active, |d| d.bg(rgb(palette.surface_elevated)))
                     .when(!active, |d| {
                         d.hover(move |s| s.bg(rgb(palette.surface_elevated)).opacity(0.7))
@@ -678,9 +689,10 @@ impl Render for LeverSettingsView {
                             .child(page_title),
                     ),
             )
-            .child(ghost_action(
+            .child(ghost_icon_action(
                 "titlebar-close",
                 "×",
+                "Close Lever Settings",
                 false,
                 true,
                 palette,
