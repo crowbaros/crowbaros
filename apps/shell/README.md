@@ -29,7 +29,8 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
 ```
 
 Its scenes are `thread`, `request`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `empty`, `first-run`, `commands`,
-`models`, `picker`, `trouble`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `delete`, and `long`.
+`models`, `picker`, `trouble`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `delete`, `long`,
+`waits`, and `waits-list`.
 
 GPUI 0.2.2 uses the existing verified layer-shell backport, a patch with
 which a still window commits nothing, and one with which a destroyed window
@@ -357,6 +358,19 @@ historical behavior evidence, not a current Fedora workflow.
   terminal's working directory. Summoning returns to the view left behind.
   Opening a record reads Lever's history without starting its harness. Tab and
   Shift+Tab move among controls; Enter activates the focused control.
+- A thread's waits that outlast their turn, and its schedules, are listed
+  just above the message box, under **Waiting for**
+  ([ADR 0052](../../docs/adr/0052-a-thread-waits-on-what-happens-on-the-machine.md),
+  [ADR 0058](../../docs/adr/0058-a-stop-holds-every-wait-until-the-persons-next-message-and-the-waits-are-kept.md)).
+  Each says what it waits on (a time for once in the person's own time), and
+  how it stands: when a schedule next comes, once or each time, how many
+  turns it has started, that it came and its turn starts when the thread is
+  free, or that it is held, by a Stop until the person's next message or for
+  coming too often. **End** ends it at once. The thread list says, on each
+  thread's status line, how many waits it has and how many are held. The
+  shell asks Lever for every wait when it connects, and follows each change.
+  A turn a wait started shows what came, with a clock, where the person's
+  message would be, and offers no **Send again**.
 - A thread's newest turn that failed offers **Send again**, which sends its
   message as the thread's next, as long as a message can be sent and the
   message box is empty. While Lever cannot be reached, a working turn shows
