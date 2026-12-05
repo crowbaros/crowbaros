@@ -8,7 +8,7 @@ use crate::ui::{
 };
 use anyhow::{Context as _, Result, ensure};
 use crowbaros_shell::capture::{FrozenOutput, Selection};
-use gpui::{layer_shell::*, prelude::*, *};
+use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -85,7 +85,7 @@ pub fn start(model: &Entity<Model>, cx: &mut App) {
     let owner = model.clone();
     let task = cx.spawn(async move |cx| {
         let result = work.await;
-        let _ = cx.update(|cx| {
+        cx.update(|cx| {
             owner.update(cx, |m, _| m.pending_screenshot = None);
             if owner.read(cx).snapshot.locked || owner.read(cx).active_popover.is_some() {
                 return;
@@ -133,7 +133,7 @@ fn open(model: &Entity<Model>, frame: Frame, cx: &mut App) -> Result<()> {
         ),
         move |w, cx| {
             let focus = cx.focus_handle();
-            w.focus(&focus);
+            w.focus(&focus, cx);
             cx.new(|_| Overlay {
                 model: owner,
                 frame,
@@ -487,7 +487,7 @@ fn notice(model: &Entity<Model>, name: Option<String>, cx: &mut App) {
     let model = model.clone();
     cx.spawn(async move |cx| {
         cx.background_executor().timer(Duration::from_secs(5)).await;
-        let _ = cx.update(|cx| {
+        cx.update(|cx| {
             if model.read(cx).screenshot_notice == Some(view) {
                 close_notice(&model, cx)
             }
