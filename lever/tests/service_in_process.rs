@@ -4469,6 +4469,7 @@ impl FakeShareFulcrum {
                                         pid: if window_id == "0x3" { 4242 } else { 5151 },
                                         window_id,
                                         title: win["title"].as_str().unwrap_or("").to_string(),
+                                        alike: 1,
                                         x: 0,
                                         y: 0,
                                         width,

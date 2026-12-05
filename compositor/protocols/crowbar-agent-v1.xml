@@ -633,11 +633,15 @@
         the geometry's size, and surface_width and surface_height the
         surface's, all logical: a toolkit that places controls from the
         surface's corner, as one with a drawn shadow may, is mapped by the
-        bridge to the window's own coordinates.
+        bridge to the window's own coordinates. alike is how many of the
+        process's windows, this one among them, have this title: shared or
+        not, so the bridge can tell when one it cannot see yet could be the
+        tree it finds.
       </description>
       <arg name="window_id" type="string"/>
       <arg name="pid" type="uint"/>
       <arg name="title" type="string"/>
+      <arg name="alike" type="uint"/>
       <arg name="x" type="int"/>
       <arg name="y" type="int"/>
       <arg name="width" type="int"/>

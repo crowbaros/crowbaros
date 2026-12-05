@@ -29,6 +29,7 @@ pub enum BridgeEvent {
         window_id: String,
         pid: u32,
         title: String,
+        alike: u32,
         geometry: (i32, i32, i32, i32),
         surface: (i32, i32),
     },

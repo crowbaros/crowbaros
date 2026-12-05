@@ -601,7 +601,8 @@ Fulcrum listens for Lever's persistent Wayland manager connection (accepting
   from the accessibility bus. At most one is bound. Fulcrum sends `watch`
   for a window from a thread's first `read_tree` of it, while a share lets
   some thread see it and the desktop is unlocked, naming the process that owns
-  the window (its Wayland peer's PID), its title, its geometry's corner and
+  the window (its Wayland peer's PID), its title, how many of that process's
+  windows have the title (shared or not), its geometry's corner and
   size within its surface, and the surface's size; it sends `watch` again when
   any of these change, and `unwatch` when no share lets any thread see the
   window, the window closes, the desktop locks, or no thread has read it for

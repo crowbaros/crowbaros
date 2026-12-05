@@ -944,8 +944,9 @@ accessibility bus that Base keeps beside the session bus (#530).
   (`org.a11y.Bus.GetAddress`) when Fulcrum first asks for a tree, connecting
   again when that bus goes, and letting it go when nothing is watched. It
   matches the window among its process's windows on the bus by title and by
-  size, even when only one is on the bus, since a sibling of the window could
-  be one that has not come onto the bus yet, reading no more of each
+  size, afresh on each read, and only once as many of the process's windows
+  with that title are on the bus as Fulcrum counts, since one not there yet
+  could be the window, reading no more of each
   candidate than its name, size, and children; it matches again when the
   window's title changes. It says it cannot tell when that does not settle
   it, or when a window of the process cannot be read: it never guesses

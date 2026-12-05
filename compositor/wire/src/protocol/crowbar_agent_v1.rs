@@ -1297,7 +1297,7 @@ pub mod crowbar_agent_tree_bridge_v1 {
     pub const NAME: &str = "crowbar_agent_tree_bridge_v1";
     pub const VERSION: u32 = 1;
 
-    pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "update", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_tree_update_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "unavailable", since: 1, destructor: false, args: &[ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "message", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, ], events: &[MessageInfo { name: "watch", since: 1, destructor: false, args: &[ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "pid", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "title", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "width", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "height", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "surface_width", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "surface_height", kind: ArgKind::Int, nullable: false, interface: None }, ] }, MessageInfo { name: "unwatch", since: 1, destructor: false, args: &[ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ] }, ] };
+    pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "update", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_tree_update_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "unavailable", since: 1, destructor: false, args: &[ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "message", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, ], events: &[MessageInfo { name: "watch", since: 1, destructor: false, args: &[ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "pid", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "title", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "alike", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "width", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "height", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "surface_width", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "surface_height", kind: ArgKind::Int, nullable: false, interface: None }, ] }, MessageInfo { name: "unwatch", since: 1, destructor: false, args: &[ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ] }, ] };
 
     /// Every request of this interface, by opcode.
     #[derive(Debug)]
@@ -1375,6 +1375,7 @@ pub mod crowbar_agent_tree_bridge_v1 {
             window_id: String,
             pid: u32,
             title: String,
+            alike: u32,
             x: i32,
             y: i32,
             width: i32,
@@ -1402,6 +1403,7 @@ pub mod crowbar_agent_tree_bridge_v1 {
                     window_id: args.string()?,
                     pid: args.uint()?,
                     title: args.string()?,
+                    alike: args.uint()?,
                     x: args.int()?,
                     y: args.int()?,
                     width: args.int()?,
@@ -1420,10 +1422,11 @@ pub mod crowbar_agent_tree_bridge_v1 {
 
         pub fn encode(self, out: &mut ArgWriter) {
             match self {
-                Self::Watch { window_id, pid, title, x, y, width, height, surface_width, surface_height } => {
+                Self::Watch { window_id, pid, title, alike, x, y, width, height, surface_width, surface_height } => {
                     out.string(&window_id);
                     out.uint(pid);
                     out.string(&title);
+                    out.uint(alike);
                     out.int(x);
                     out.int(y);
                     out.int(width);

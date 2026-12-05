@@ -101,6 +101,9 @@ pub struct Watch {
     pub window_id: String,
     pub pid: u32,
     pub title: String,
+    /// How many of the process's windows have this title, this one among
+    /// them, as Fulcrum counts them, shared or not.
+    pub alike: u32,
     /// The window's geometry within its surface: corner and size.
     pub geometry: (i32, i32, i32, i32),
     pub surface: (i32, i32),
@@ -221,8 +224,8 @@ fn fits(frame: (i32, i32), watch: &Watch) -> bool {
 }
 
 /// Finds the frame on the bus that is this window: one of its process's,
-/// with its title, and, when the process has more than one window, with its
-/// size. When a frame of the process cannot be read, it cannot be ruled out,
+/// with its title and its size, once as many of the process's frames have the
+/// title as Fulcrum counts windows with it. When a frame of the process cannot be read, it cannot be ruled out,
 /// so none is chosen.
 pub fn match_frame<B: Bus>(bus: &mut B, watch: &Watch) -> Result<NodeKey, String> {
     let apps = bus.apps()?;
@@ -246,6 +249,14 @@ pub fn match_frame<B: Bus>(bus: &mut B, watch: &Watch) -> Result<NodeKey, String
         }
     }
     let titled: Vec<_> = frames.into_iter().filter(|(_, f)| f.name == watch.title).collect();
+    // A window of the process with this title that is not on the bus yet
+    // could be this one: none is chosen until every one is there.
+    if titled.len() < watch.alike as usize {
+        return Err(format!(
+            "Not every window of the app titled {:?} is on the accessibility bus yet, so Lever cannot tell which tree is this window's. Use a capture, or read again.",
+            watch.title
+        ));
+    }
     if titled.is_empty() {
         return Err(format!(
             "No window of the app on the accessibility bus is titled {:?}, so Lever cannot tell which tree is this window's. Use a capture.",
@@ -408,41 +419,19 @@ impl<B: Bus> BridgeCore<B> {
     /// Reads one watched window's tree and gives what changed, or says why
     /// there is none.
     fn read(&mut self, window_id: &str) -> Option<Output> {
-        let (watch, cached) = self
-            .windows
-            .get(window_id)
-            .map(|w| (w.watch.clone(), w.frame.clone()))?;
-        // A frame matched before is this window's only while it keeps the
-        // window's title.
-        let cached = cached.filter(|frame| self.bus.summary(frame).is_ok_and(|f| f.name == watch.title));
-        let frame = match cached {
-            Some(frame) => frame,
-            None => match match_frame(&mut self.bus, &watch) {
-                Ok(key) => key,
-                Err(message) => return self.unavailable(window_id, message),
-            },
+        let watch = self.windows.get(window_id)?.watch.clone();
+        // Matched afresh each read: what was this window's frame stops being
+        // so when a sibling of the same title and size comes onto the bus.
+        let frame = match match_frame(&mut self.bus, &watch) {
+            Ok(key) => key,
+            Err(message) => return self.unavailable(window_id, message),
         };
-        let mut walked_frame = frame.clone();
-        let walked = self.walk(window_id, &frame, &watch);
-        let (nodes, focus) = match walked {
+        let (nodes, focus) = match self.walk(window_id, &frame, &watch) {
             Ok(tree) => tree,
-            Err(_) => {
-                // The frame went: match again once.
-                match match_frame(&mut self.bus, &watch) {
-                    Ok(key) if key != frame => match self.walk(window_id, &key, &watch) {
-                        Ok(tree) => {
-                            walked_frame = key;
-                            tree
-                        }
-                        Err(message) => return self.unavailable(window_id, message),
-                    },
-                    Ok(_) => return self.unavailable(window_id, "The window's tree went from the bus.".into()),
-                    Err(message) => return self.unavailable(window_id, message),
-                }
-            }
+            Err(_) => return self.unavailable(window_id, "The window's tree went from the bus.".into()),
         };
         let window = self.windows.get_mut(window_id)?;
-        window.frame = Some(walked_frame);
+        window.frame = Some(frame);
         let first = window.sent.is_empty() || window.unavailable.is_some();
         window.unavailable = None;
         let removes: Vec<u32> = window
@@ -690,6 +679,7 @@ pub(crate) mod tests {
             window_id: id.into(),
             pid,
             title: title.into(),
+            alike: 1,
             geometry: (0, 0, size.0, size.1),
             surface: size,
         }
@@ -744,6 +734,7 @@ pub(crate) mod tests {
             window_id: "0x4".into(),
             pid: 800,
             title: "page - Chromium".into(),
+            alike: 1,
             geometry: (10, 10, 1030, 920),
             surface: (1050, 940),
         });
@@ -1025,6 +1016,7 @@ pub(crate) mod tests {
             window_id: "0x1".into(),
             pid: 1,
             title: String::new(),
+            alike: 1,
             geometry: (i32::MAX, i32::MIN, i32::MAX, 300),
             surface: (i32::MIN, i32::MAX),
         };
@@ -1063,6 +1055,29 @@ pub(crate) mod tests {
         assert!(
             matches!(&next[..], [Output::Give { replace: true, nodes, .. }] if nodes.len() == 3),
             "{next:?}"
+        );
+    }
+
+    #[test]
+    fn no_tree_is_chosen_while_a_window_titled_alike_is_not_on_the_bus() {
+        // Two windows of the process titled "Notes", the same size; only the
+        // one not shared is on the bus.
+        let mut bus = FakeBus::default();
+        bus.gtk_window(":1.5", 700, "/w2", "Notes", (400, 300));
+        let mut bridge = BridgeCore::new(bus);
+        let mut shared = watch("0x1", 700, "Notes", (400, 300));
+        shared.alike = 2;
+        let outputs = bridge.watch(shared);
+        assert!(
+            matches!(&outputs[..], [Output::Unavailable { message, .. }] if message.contains("Not every window")),
+            "{outputs:?}"
+        );
+        // Both are on the bus, alike in title and size: still none.
+        bridge.bus.gtk_window(":1.5", 700, "/w1", "Notes", (400, 300));
+        let outputs = bridge.refresh(None);
+        assert!(
+            matches!(&outputs[..], [Output::Unavailable { message, .. }] if message.contains("of this size")),
+            "{outputs:?}"
         );
     }
 }

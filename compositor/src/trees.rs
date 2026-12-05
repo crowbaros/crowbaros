@@ -121,6 +121,8 @@ fn valid_role(role: &str) -> bool {
 struct Watch {
     pid: u32,
     title: String,
+    /// How many of the process's windows have the title, this one included.
+    alike: u32,
     geometry: (i32, i32, i32, i32),
     surface: (i32, i32),
 }
@@ -341,9 +343,31 @@ impl State {
             .get(&surface)
             .map(|xdg| cap(&xdg.toplevel.title, TREE_NAME_BYTES))
             .unwrap_or_default();
+        let alike = if pid == 0 {
+            1
+        } else {
+            self.windows
+                .iter()
+                .filter(|w| !self.is_agent_window(w.surface))
+                .filter(|w| {
+                    self.surfaces
+                        .get(&w.surface)
+                        .and_then(|s| self.clients.get(&s.client))
+                        .and_then(|c| c.pid)
+                        == Some(pid)
+                })
+                .filter(|w| {
+                    self.xdg
+                        .get(&w.surface)
+                        .is_some_and(|x| cap(&x.toplevel.title, TREE_NAME_BYTES) == title)
+                })
+                .count()
+                .max(1) as u32
+        };
         Watch {
             pid,
             title,
+            alike,
             geometry: (geometry.x, geometry.y, geometry.width, geometry.height),
             surface: surface_size,
         }
@@ -360,6 +384,7 @@ impl State {
                     window_id: window_id(surface),
                     pid: watch.pid,
                     title: watch.title.clone(),
+                    alike: watch.alike,
                     x: watch.geometry.0,
                     y: watch.geometry.1,
                     width: watch.geometry.2,
@@ -407,7 +432,7 @@ impl State {
             self.event_loop.cancel_timer(timer);
         }
         for staged in self.trees.staged.values_mut() {
-            if staged.surface == Some(surface) {
+            if staged.surface == Some(surface) && !staged.dropped {
                 staged.drop_for("Fulcrum is not watching that window");
             }
         }
@@ -655,10 +680,11 @@ impl State {
                 // A new change for a window supersedes one the bridge left
                 // open for it, as after a send that did not go whole.
                 for ((c, _), staged) in self.trees.staged.iter_mut() {
-                    if *c == client_id && staged.surface == surface {
+                    if *c == client_id && staged.surface == surface && !staged.dropped {
                         staged.drop_for("a newer change to the window superseded it");
                     }
                 }
+                let watched = surface.is_some_and(|s| self.trees.windows.contains_key(&s));
                 let open = self
                     .trees
                     .staged
@@ -669,6 +695,13 @@ impl State {
                     Some((
                         crowbar_agent_tree_update_v1::reason::INVALID_REQUEST,
                         "no such window".into(),
+                    ))
+                } else if !watched {
+                    // Begun for a window no longer watched: never applied, even
+                    // when the window is watched again before its commit.
+                    Some((
+                        crowbar_agent_tree_update_v1::reason::NOT_WATCHED,
+                        "Fulcrum is not watching that window".into(),
                     ))
                 } else if open >= CLIENT_TREE_UPDATES {
                     Some((
@@ -1076,6 +1109,7 @@ impl Watch {
     fn hash_into(&self, h: &mut impl Hasher) {
         self.pid.hash(h);
         self.title.hash(h);
+        self.alike.hash(h);
         self.geometry.hash(h);
         self.surface.hash(h);
     }
@@ -1164,6 +1198,7 @@ mod tests {
             told: Watch {
                 pid: 0,
                 title: String::new(),
+                alike: 1,
                 geometry: (0, 0, 0, 0),
                 surface: (0, 0),
             },

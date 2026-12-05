@@ -276,6 +276,7 @@ mod tests {
             window_id: id.into(),
             pid: 700,
             title: "Notes".into(),
+            alike: 1,
             geometry: (0, 0, 400, 300),
             surface: (400, 300),
         }

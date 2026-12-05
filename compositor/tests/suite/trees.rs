@@ -186,6 +186,7 @@ fn a_read_under_a_window_share_is_given_the_tree_and_then_each_change() {
             window_id,
             pid,
             title,
+            alike,
             geometry,
             surface,
         },
@@ -197,6 +198,7 @@ fn a_read_under_a_window_share_is_given_the_tree_and_then_each_change() {
     // The process that owns the window: this test's, whose thread runs the app.
     assert_eq!(*pid, std::process::id());
     assert_eq!(title, "Notes");
+    assert_eq!(*alike, 1);
     assert_eq!(*geometry, (0, 0, 300, 200));
     assert_eq!(*surface, (300, 200));
     // The reader waits until the bridge gives the tree.
@@ -413,21 +415,30 @@ fn the_bridge_hears_each_windows_process_title_and_geometry_and_their_changes() 
                 window_id,
                 pid,
                 title,
+                alike,
                 geometry,
                 ..
-            } => Some((window_id.clone(), *pid, title.clone(), *geometry)),
+            } => Some((window_id.clone(), *pid, title.clone(), *alike, *geometry)),
             _ => None,
         })
         .collect();
-    // One process, one title, two sizes: what the bridge matches a tree by.
+    // One process, one title, two windows of it titled alike, two sizes:
+    // what the bridge matches a tree by.
     assert_eq!(
         watches,
         vec![
-            (w.id.clone(), std::process::id(), "Notes".to_string(), (0, 0, 300, 200)),
+            (
+                w.id.clone(),
+                std::process::id(),
+                "Notes".to_string(),
+                2,
+                (0, 0, 300, 200)
+            ),
             (
                 second_id.clone(),
                 std::process::id(),
                 "Notes".to_string(),
+                2,
                 (0, 0, 200, 150)
             ),
         ]
@@ -697,4 +708,36 @@ fn changes_the_bridge_left_open_for_a_window_never_block_its_next() {
         w.lever.commit_tree_update(first).unwrap(),
         UpdateOutcome::Refused(r, m) if r == crowbar_agent_tree_update_v1::reason::NOT_WATCHED && m.contains("superseded")
     ));
+}
+
+#[test]
+fn a_change_begun_for_a_window_no_longer_watched_is_never_applied_to_a_new_watch() {
+    let mut w = world();
+    w.compositor
+        .with(|s| s.set_tree_timeouts_for_test(Duration::from_secs(5), Duration::from_millis(100)));
+    grant(&w.compositor, &mut w.control, "window", &w.id);
+    let read = w.reader.read(&w.id).unwrap();
+    w.lever.give_tree(&w.id, &small_tree(), &[], 0).unwrap();
+    w.reader.take(read, SHORT).unwrap();
+    // A change left open, then the window goes unwatched, and a late change
+    // is begun for it.
+    let mut stale = small_tree()[1].clone();
+    stale.name = "Stale".into();
+    let open = w.lever.abandon_tree_update(&w.id, &stale).unwrap();
+    w.reader.stop(read).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let id = w.id.clone();
+    assert!(!w.compositor.with(move |s| s.tree_is_watched(&id)));
+    let late = w.lever.abandon_tree_update(&w.id, &stale).unwrap();
+    // Watched again: neither is applied to the new tree.
+    let again = w.reader.read(&w.id).unwrap();
+    for update in [open, late] {
+        assert!(matches!(
+            w.lever.commit_tree_update(update).unwrap(),
+            UpdateOutcome::Refused(r, _) if r == crowbar_agent_tree_update_v1::reason::NOT_WATCHED
+        ));
+    }
+    w.lever.give_tree_with(&w.id, &small_tree(), &[], 0, true).unwrap();
+    let tree = nodes(&w.reader.take(again, SHORT).unwrap());
+    assert!(tree.iter().all(|n| n.name != "Stale"), "{tree:?}");
 }
