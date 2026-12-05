@@ -842,17 +842,19 @@ pub fn repl(
         if line.trim().is_empty() {
             continue;
         }
-        let chosen_instance = pending_instance.take();
-        let chosen = pending_model.take();
-        let mode = pending_mode.take();
         last = turn(
             lever,
             &mut thread,
-            chosen_instance.as_deref(),
-            chosen.as_deref(),
-            mode.as_deref(),
+            pending_instance.as_deref(),
+            pending_model.as_deref(),
+            pending_mode.as_deref(),
             &line,
             &mut subagents,
         )?;
+        if thread.is_some() {
+            pending_instance = None;
+            pending_model = None;
+            pending_mode = None;
+        }
     }
 }

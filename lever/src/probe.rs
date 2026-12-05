@@ -111,7 +111,8 @@ fn probe_instance(instance: &HarnessInstanceConfig, run_version: bool) -> ProbeR
         };
     };
 
-    let version = if run_version {
+    let should_probe_version = run_version && (instance.kind != HarnessKind::Acp || instance.args.is_empty());
+    let version = if should_probe_version {
         probe_program_version(&program_path, &env)
     } else {
         None
@@ -238,25 +239,32 @@ fn probe_program_version(program: &Path, env: &[(String, String)]) -> Option<Str
             }
         }
     };
-    let mut stdout = worker.child().stdout.take();
-    let mut stderr = worker.child().stderr.take();
-    let status = worker.finish(VERSION_TIMEOUT)?;
-    if !status.success() {
+    let stdout = worker.child().stdout.take();
+    let stderr = worker.child().stderr.take();
+    let (status, out_text, err_text) = std::thread::scope(|scope| {
+        let out_handle = scope.spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(s) = stdout {
+                let _ = s.take(MAX_VERSION_BYTES as u64).read_to_end(&mut buf);
+            }
+            String::from_utf8_lossy(&buf).into_owned()
+        });
+        let err_handle = scope.spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(s) = stderr {
+                let _ = s.take(MAX_VERSION_BYTES as u64).read_to_end(&mut buf);
+            }
+            String::from_utf8_lossy(&buf).into_owned()
+        });
+        let status = worker.finish(VERSION_TIMEOUT);
+        let out_text = out_handle.join().unwrap_or_default();
+        let err_text = err_handle.join().unwrap_or_default();
+        (status, out_text, err_text)
+    });
+    if !status.is_some_and(|s| s.success()) {
         return None;
     }
-    let mut out = String::new();
-    if let Some(ref mut s) = stdout {
-        let mut buf = Vec::new();
-        let _ = s.take(MAX_VERSION_BYTES as u64).read_to_end(&mut buf);
-        out.push_str(&String::from_utf8_lossy(&buf));
-    }
-    if out.trim().is_empty()
-        && let Some(ref mut s) = stderr
-    {
-        let mut buf = Vec::new();
-        let _ = s.take(MAX_VERSION_BYTES as u64).read_to_end(&mut buf);
-        out.push_str(&String::from_utf8_lossy(&buf));
-    }
+    let out = if out_text.trim().is_empty() { err_text } else { out_text };
     extract_version_string(&out)
 }
 
@@ -453,7 +461,18 @@ impl ProbeRunner {
         self.next_gen = self.next_gen.wrapping_add(1).max(1);
         let generation = self.next_gen;
         if self.in_flight_gen.is_some() {
-            self.queued = Some(instances);
+            match self.queued.as_mut() {
+                Some(existing) => {
+                    for inst in instances {
+                        if let Some(pos) = existing.iter().position(|e| e.id == inst.id) {
+                            existing[pos] = inst;
+                        } else {
+                            existing.push(inst);
+                        }
+                    }
+                }
+                None => self.queued = Some(instances),
+            }
             return generation;
         }
         self.spawn_batch(generation, instances);
@@ -486,7 +505,19 @@ impl ProbeRunner {
                 }
             });
         if spawned.is_err() {
-            self.in_flight_gen = None;
+            // Wake the poll loop with an empty batch so callers waiting on
+            // `generation` are never stranded if thread creation fails.
+            if let Ok(mut guard) = self.pending.lock() {
+                *guard = Some(ProbeBatch {
+                    generation,
+                    results: HashMap::new(),
+                });
+            }
+            let byte = 1u8;
+            // SAFETY: writing one byte to an owned non-blocking pipe descriptor.
+            unsafe {
+                let _ = libc::write(self.write_fd.as_raw_fd(), (&raw const byte).cast(), 1);
+            }
         }
     }
 
@@ -578,5 +609,70 @@ mod tests {
         assert_eq!(res.version.as_deref(), Some("0.3.2"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn queued_probe_requests_merge_by_instance_id_instead_of_dropping_earlier_instances() {
+        struct SlowProber(Arc<std::sync::Barrier>);
+        impl InstanceProber for SlowProber {
+            fn probe(&self, _instance: &HarnessInstanceConfig) -> ProbeResult {
+                self.0.wait();
+                ProbeResult {
+                    installed: true,
+                    state: InstanceState::Ready,
+                    version: None,
+                    signed_in_as: None,
+                    state_detail: None,
+                }
+            }
+        }
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let mut runner = ProbeRunner::new(Box::new(SlowProber(Arc::clone(&barrier)))).unwrap();
+        let a = HarnessInstanceConfig {
+            id: "a".into(),
+            ..settings::builtin_opencode()
+        };
+        let b = HarnessInstanceConfig {
+            id: "b".into(),
+            ..settings::builtin_opencode()
+        };
+        let c = HarnessInstanceConfig {
+            id: "c".into(),
+            ..settings::builtin_opencode()
+        };
+
+        let _g1 = runner.request_probe(vec![a.clone()]);
+        // While g1 is blocked in SlowProber, queue [a, b] and then [c]; all three must run.
+        let _g2 = runner.request_probe(vec![a.clone(), b.clone()]);
+        let g3 = runner.request_probe(vec![c.clone()]);
+        assert_eq!(runner.queued.as_ref().map(Vec::len), Some(3));
+
+        // Release g1, take g1 (which starts the merged batch), then release the 3 probes in the merged batch.
+        barrier.wait();
+        let mut got1 = None;
+        for _ in 0..100 {
+            if let Some(batch) = runner.take_result() {
+                got1 = Some(batch);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(got1.is_some());
+        for _ in 0..3 {
+            barrier.wait();
+        }
+        let mut got2 = None;
+        for _ in 0..100 {
+            if let Some(batch) = runner.take_result() {
+                got2 = Some(batch);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let batch = got2.expect("merged queued batch finished");
+        assert_eq!(batch.generation, g3);
+        assert!(batch.results.contains_key("a"));
+        assert!(batch.results.contains_key("b"));
+        assert!(batch.results.contains_key("c"));
     }
 }

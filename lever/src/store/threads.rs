@@ -3,11 +3,24 @@
 use super::Store;
 use super::records::*;
 use crate::harness::{STARTING_MODE, SessionHistory};
+use crate::settings::OPENCODE_INSTANCE_ID;
 use crate::sys;
 use rusqlite::{OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
 
 impl Store {
+    fn thread_instance_scope(&self, thread_id: &str) -> Result<String, String> {
+        let inst: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(harness_instance, ?2) FROM threads WHERE id = ?1",
+                params![thread_id, OPENCODE_INSTANCE_ID],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("could not read thread harness instance: {e}"))?;
+        Ok(inst.unwrap_or_else(|| OPENCODE_INSTANCE_ID.to_string()))
+    }
     pub(super) fn create_thread(&self, id: &str, thread: &NewThread<'_>, now: i64) -> Result<(), String> {
         self.conn
             .execute(
@@ -125,6 +138,7 @@ impl Store {
         now: i64,
     ) -> Result<(), String> {
         self.all_or_none("move thread to project", || {
+            let instance_id = self.thread_instance_scope(thread_id)?;
             self.conn
                 .execute(
                     "UPDATE threads SET cwd = ?1, harness_session_id = NULL, needs_handoff = ?2, updated_at = ?3 \
@@ -135,13 +149,13 @@ impl Store {
             if let Some(sid) = old_session_id.filter(|s| !s.is_empty()) {
                 self.conn
                     .execute(
-                        "INSERT INTO ignored_sessions (harness_session_id, reason, created_at, thread_id) \
-                         VALUES (?1, 'moved', ?2, ?3) \
-                         ON CONFLICT(harness_session_id) DO UPDATE SET reason = excluded.reason, thread_id = excluded.thread_id",
-                        params![sid, now, thread_id],
+                        "INSERT INTO ignored_sessions (harness_instance, harness_session_id, reason, created_at, thread_id) \
+                         VALUES (?1, ?2, 'moved', ?3, ?4) \
+                         ON CONFLICT(harness_instance, harness_session_id) DO UPDATE SET reason = excluded.reason, thread_id = excluded.thread_id",
+                        params![instance_id, sid, now, thread_id],
                     )
                     .map_err(|e| format!("could not record moved session: {e}"))?;
-                self.forget_quiet_session(sid)?;
+                self.forget_quiet_session(&instance_id, sid)?;
             }
             Ok(())
         })
@@ -150,22 +164,26 @@ impl Store {
     /// Returns harness session IDs previously retired by `thread_id` (e.g.
     /// before moving to a project folder) so deleting the thread also asks the
     /// harness to delete those transcripts. Excludes any session ID currently
-    /// owned by a live thread in `threads`.
+    /// owned by a live thread in the same harness instance.
     pub fn retired_sessions_for_thread(&self, thread_id: &str) -> Result<Vec<String>, String> {
+        let instance_id = self.thread_instance_scope(thread_id)?;
         let mut stmt = self
             .conn
             .prepare(
                 "SELECT harness_session_id FROM ignored_sessions \
-                 WHERE thread_id = ?1 AND harness_session_id <> '' \
+                 WHERE thread_id = ?1 AND harness_instance = ?2 AND harness_session_id <> '' \
                  AND harness_session_id NOT IN ( \
                      SELECT harness_session_id FROM threads \
-                     WHERE harness_session_id IS NOT NULL AND harness_session_id <> '' \
+                     WHERE COALESCE(harness_instance, ?3) = ?2 \
+                       AND harness_session_id IS NOT NULL AND harness_session_id <> '' \
                  ) \
                  ORDER BY created_at ASC",
             )
             .map_err(|e| format!("could not prepare retired sessions query: {e}"))?;
         let rows = stmt
-            .query_map(params![thread_id], |r| r.get::<_, String>(0))
+            .query_map(params![thread_id, instance_id, OPENCODE_INSTANCE_ID], |r| {
+                r.get::<_, String>(0)
+            })
             .map_err(|e| format!("could not query retired sessions: {e}"))?;
         rows.collect::<Result<_, _>>()
             .map_err(|e| format!("could not read retired sessions: {e}"))
@@ -179,6 +197,7 @@ impl Store {
             return Ok(());
         }
         self.all_or_none("mark deleted session", || {
+            let instance_id = self.thread_instance_scope(thread_id)?;
             self.conn
                 .execute(
                     "UPDATE threads SET harness_session_id = NULL WHERE id = ?1 AND harness_session_id = ?2",
@@ -187,13 +206,13 @@ impl Store {
                 .map_err(|e| format!("could not clear deleted session id: {e}"))?;
             self.conn
                 .execute(
-                    "INSERT INTO ignored_sessions (harness_session_id, reason, created_at, thread_id) \
-                     VALUES (?1, 'deleted', ?2, NULL) \
-                     ON CONFLICT(harness_session_id) DO UPDATE SET reason = 'deleted', thread_id = NULL",
-                    params![session_id, now],
+                    "INSERT INTO ignored_sessions (harness_instance, harness_session_id, reason, created_at, thread_id) \
+                     VALUES (?1, ?2, 'deleted', ?3, NULL) \
+                     ON CONFLICT(harness_instance, harness_session_id) DO UPDATE SET reason = 'deleted', thread_id = NULL",
+                    params![instance_id, session_id, now],
                 )
                 .map_err(|e| format!("could not record deleted session: {e}"))?;
-            self.forget_quiet_session(session_id)?;
+            self.forget_quiet_session(&instance_id, session_id)?;
             Ok(())
         })
     }
@@ -207,18 +226,22 @@ impl Store {
         Ok(())
     }
 
-    /// Returns `(known_thread_sessions, known_subagents_and_ignored)` from the
-    /// database so session discovery skips sessions Lever already owns or has
-    /// already classified as subagents/ignored.
-    pub fn known_harness_sessions(&self) -> Result<(HashSet<String>, HashSet<String>), String> {
+    /// Returns `(known_thread_sessions, known_subagents_and_ignored)` for one
+    /// harness instance so session discovery skips sessions Lever already owns
+    /// or has already classified as subagents/ignored in that instance.
+    pub fn known_harness_sessions(&self, instance_id: &str) -> Result<(HashSet<String>, HashSet<String>), String> {
         let mut owned = HashSet::new();
         {
             let mut stmt = self
                 .conn
-                .prepare("SELECT harness_session_id FROM threads WHERE harness_session_id IS NOT NULL AND harness_session_id <> ''")
+                .prepare(
+                    "SELECT harness_session_id FROM threads \
+                     WHERE COALESCE(harness_instance, ?2) = ?1 \
+                       AND harness_session_id IS NOT NULL AND harness_session_id <> ''",
+                )
                 .map_err(|e| format!("could not prepare known thread sessions query: {e}"))?;
             let rows = stmt
-                .query_map([], |r| r.get::<_, String>(0))
+                .query_map(params![instance_id, OPENCODE_INSTANCE_ID], |r| r.get::<_, String>(0))
                 .map_err(|e| format!("could not query known thread sessions: {e}"))?;
             for row in rows {
                 owned.insert(row.map_err(|e| format!("could not read known thread session: {e}"))?);
@@ -229,13 +252,15 @@ impl Store {
             let mut stmt = self
                 .conn
                 .prepare(
-                    "SELECT harness_session_id FROM subagents WHERE harness_session_id <> '' \
+                    "SELECT s.harness_session_id FROM subagents s \
+                     JOIN threads t ON t.id = s.thread_id \
+                     WHERE COALESCE(t.harness_instance, ?2) = ?1 AND s.harness_session_id <> '' \
                      UNION \
-                     SELECT harness_session_id FROM ignored_sessions",
+                     SELECT harness_session_id FROM ignored_sessions WHERE harness_instance = ?1",
                 )
                 .map_err(|e| format!("could not prepare ignored sessions query: {e}"))?;
             let rows = stmt
-                .query_map([], |r| r.get::<_, String>(0))
+                .query_map(params![instance_id, OPENCODE_INSTANCE_ID], |r| r.get::<_, String>(0))
                 .map_err(|e| format!("could not query ignored sessions: {e}"))?;
             for row in rows {
                 ignored.insert(row.map_err(|e| format!("could not read ignored session: {e}"))?);
@@ -244,25 +269,32 @@ impl Store {
         Ok((owned, ignored))
     }
 
-    /// Sessions a harness's own export found empty or archived, by the
+    /// Sessions a harness instance's own export found empty or archived, by the
     /// `updated` stamp they had then: not looked at again until it changes.
-    pub fn quiet_sessions(&self) -> Result<HashMap<String, String>, String> {
+    pub fn quiet_sessions(&self, instance_id: &str) -> Result<HashMap<String, String>, String> {
         let mut stmt = self
             .conn
-            .prepare("SELECT harness_session_id, stamp FROM quiet_sessions")
+            .prepare("SELECT harness_session_id, stamp FROM quiet_sessions WHERE harness_instance = ?1")
             .map_err(|e| format!("could not read quiet sessions: {e}"))?;
         let rows = stmt
-            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .query_map(params![instance_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
             .map_err(|e| format!("could not read quiet sessions: {e}"))?;
         rows.collect::<Result<_, _>>()
             .map_err(|e| format!("could not read quiet sessions: {e}"))
     }
 
-    pub fn remember_quiet_session(&self, harness_session_id: &str, stamp: &str) -> Result<(), String> {
+    pub fn remember_quiet_session(
+        &self,
+        instance_id: &str,
+        harness_session_id: &str,
+        stamp: &str,
+    ) -> Result<(), String> {
         self.conn
             .execute(
-                "INSERT OR REPLACE INTO quiet_sessions (harness_session_id, stamp) VALUES (?1, ?2)",
-                params![harness_session_id, stamp],
+                "INSERT OR REPLACE INTO quiet_sessions (harness_instance, harness_session_id, stamp) VALUES (?1, ?2, ?3)",
+                params![instance_id, harness_session_id, stamp],
             )
             .map_err(|e| format!("could not record a quiet session: {e}"))?;
         Ok(())
@@ -270,39 +302,47 @@ impl Store {
 
     /// Remembers a harness session ID that must never be listed as a top-level
     /// thread (a subagent session or a deleted session whose copy may remain).
-    pub fn remember_ignored_session(&self, harness_session_id: &str, reason: &str, now: i64) -> Result<(), String> {
+    pub fn remember_ignored_session(
+        &self,
+        instance_id: &str,
+        harness_session_id: &str,
+        reason: &str,
+        now: i64,
+    ) -> Result<(), String> {
         if harness_session_id.is_empty() {
             return Ok(());
         }
         self.conn
             .execute(
-                "INSERT OR IGNORE INTO ignored_sessions (harness_session_id, reason, created_at) VALUES (?1, ?2, ?3)",
-                params![harness_session_id, reason, now],
+                "INSERT OR IGNORE INTO ignored_sessions (harness_instance, harness_session_id, reason, created_at) VALUES (?1, ?2, ?3, ?4)",
+                params![instance_id, harness_session_id, reason, now],
             )
             .map_err(|e| format!("could not record ignored session: {e}"))?;
-        self.forget_quiet_session(harness_session_id)
+        self.forget_quiet_session(instance_id, harness_session_id)
     }
 
-    fn forget_quiet_session(&self, harness_session_id: &str) -> Result<(), String> {
+    fn forget_quiet_session(&self, instance_id: &str, harness_session_id: &str) -> Result<(), String> {
         self.conn
             .execute(
-                "DELETE FROM quiet_sessions WHERE harness_session_id = ?1",
-                params![harness_session_id],
+                "DELETE FROM quiet_sessions WHERE harness_instance = ?1 AND harness_session_id = ?2",
+                params![instance_id, harness_session_id],
             )
             .map_err(|e| format!("could not forget a quiet session: {e}"))?;
         Ok(())
     }
 
-    /// Looks up a thread by its `harness_session_id`, returning
-    /// `(thread_id, title, updated_at, needs_history)` if present.
+    /// Looks up a thread by its `(harness_instance, harness_session_id)`,
+    /// returning `(thread_id, title, updated_at, needs_history)` if present.
     pub fn thread_by_harness_session(
         &self,
+        instance_id: &str,
         harness_session_id: &str,
     ) -> Result<Option<(String, String, i64, bool)>, String> {
         self.conn
             .query_row(
-                "SELECT id, title, updated_at, needs_history FROM threads WHERE harness_session_id = ?1 LIMIT 1",
-                params![harness_session_id],
+                "SELECT id, title, updated_at, needs_history FROM threads \
+                 WHERE COALESCE(harness_instance, ?3) = ?1 AND harness_session_id = ?2 LIMIT 1",
+                params![instance_id, harness_session_id, OPENCODE_INSTANCE_ID],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()
@@ -343,7 +383,10 @@ impl Store {
                     ],
                 )
                 .map_err(|e| format!("could not create discovered thread: {e}"))?;
-            self.forget_quiet_session(harness_session_id)
+            self.forget_quiet_session(
+                harness_instance.unwrap_or(OPENCODE_INSTANCE_ID),
+                harness_session_id,
+            )
         })
     }
 
@@ -572,38 +615,40 @@ impl Store {
     }
 
     /// Records the session the harness gave a thread. A session is one
-    /// thread's alone, so any other thread the record has on this ID loses
-    /// it: the harness has given the ID out again, and what it now holds
-    /// under it is this thread's. That thread's ID is left empty, which says
-    /// it had a session and has none to load.
+    /// thread's alone within its harness instance, so any other thread in the
+    /// same instance on this ID loses it: that harness has given the ID out
+    /// again, and what it now holds under it is this thread's. Other instances
+    /// may independently use the same session ID without colliding.
     pub fn set_harness_session_id(&self, thread_id: &str, session_id: &str) -> Result<(), String> {
         let both = self
             .conn
             .unchecked_transaction()
             .map_err(|e| format!("could not store harness session id: {e}"))?;
+        let instance_id = self.thread_instance_scope(thread_id)?;
         self.conn
             .execute(
-                "UPDATE threads SET harness_session_id = '' WHERE harness_session_id = ?1 AND id <> ?2",
-                params![session_id, thread_id],
+                "UPDATE threads SET harness_session_id = '' \
+                 WHERE harness_session_id = ?1 AND COALESCE(harness_instance, ?3) = ?2 AND id <> ?4",
+                params![session_id, instance_id, OPENCODE_INSTANCE_ID, thread_id],
             )
             .map_err(|e| format!("could not store harness session id: {e}"))?;
         // A reassigned session ID is now live on `thread_id`, so invalidate
-        // any prior retirement/ignored entry for it so deleting an older thread
-        // never deletes this thread's live session.
+        // any prior retirement/ignored entry for it in this instance so
+        // deleting an older thread never deletes this thread's live session.
         self.conn
             .execute(
-                "DELETE FROM ignored_sessions WHERE harness_session_id = ?1",
-                params![session_id],
+                "DELETE FROM ignored_sessions WHERE harness_instance = ?1 AND harness_session_id = ?2",
+                params![instance_id, session_id],
             )
             .map_err(|e| format!("could not store harness session id: {e}"))?;
         // A session this one replaces is Lever's still, and never a thread
         // of its own when a listing finds it.
         self.conn
             .execute(
-                "INSERT OR IGNORE INTO ignored_sessions (harness_session_id, reason, created_at)
-                 SELECT harness_session_id, 'replaced', strftime('%s', 'now') FROM threads
+                "INSERT OR IGNORE INTO ignored_sessions (harness_instance, harness_session_id, reason, created_at)
+                 SELECT COALESCE(harness_instance, ?3), harness_session_id, 'replaced', strftime('%s', 'now') FROM threads
                  WHERE id = ?1 AND harness_session_id IS NOT NULL AND harness_session_id NOT IN ('', ?2)",
-                params![thread_id, session_id],
+                params![thread_id, session_id, OPENCODE_INSTANCE_ID],
             )
             .map_err(|e| format!("could not store harness session id: {e}"))?;
         self.conn
@@ -708,13 +753,14 @@ impl Store {
         self.all_or_none("delete thread", || {
             self.conn
                 .execute(
-                    "INSERT OR IGNORE INTO ignored_sessions (harness_session_id, reason, created_at)
-                     SELECT harness_session_id, 'deleted', ?2 FROM threads
+                    "INSERT OR IGNORE INTO ignored_sessions (harness_instance, harness_session_id, reason, created_at)
+                     SELECT COALESCE(harness_instance, ?3), harness_session_id, 'deleted', ?2 FROM threads
                      WHERE id = ?1 AND harness_session_id IS NOT NULL AND harness_session_id <> ''
                      UNION
-                     SELECT harness_session_id, 'deleted', ?2 FROM subagents
-                     WHERE thread_id = ?1 AND harness_session_id <> ''",
-                    params![thread, now],
+                     SELECT COALESCE(t.harness_instance, ?3), s.harness_session_id, 'deleted', ?2
+                     FROM subagents s JOIN threads t ON t.id = s.thread_id
+                     WHERE s.thread_id = ?1 AND s.harness_session_id <> ''",
+                    params![thread, now, OPENCODE_INSTANCE_ID],
                 )
                 .map_err(|e| format!("could not delete thread: {e}"))?;
             self.conn

@@ -459,7 +459,7 @@ impl Service {
         }
         let mut quiet_failed = false;
         for (sid, stamp) in &found.quiet {
-            if let Err(err) = self.store.remember_quiet_session(sid, stamp) {
+            if let Err(err) = self.store.remember_quiet_session(instance_id, sid, stamp) {
                 store_failed(log, &err);
                 quiet_failed = true;
             }
@@ -531,11 +531,15 @@ impl Service {
             .harnesses
             .iter()
             .find(|(k, s)| {
-                **k == probe_key && s.harness.capabilities().supports_list_sessions && !s.live_list_unanswered
+                **k == probe_key
+                    && !s.env_stale
+                    && s.harness.capabilities().supports_list_sessions
+                    && !s.live_list_unanswered
             })
             .or_else(|| {
                 self.harnesses.iter().find(|(_, s)| {
                     s.instance_id == instance_id
+                        && !s.env_stale
                         && s.harness.capabilities().supports_list_sessions
                         && !s.live_list_unanswered
                 })
@@ -650,8 +654,8 @@ impl Service {
     fn known_sessions_for_discovery(&mut self, instance_id: &str, log: &mut Log) -> Option<KnownSessions> {
         let read = self
             .store
-            .known_harness_sessions()
-            .and_then(|known| Ok((known, self.store.quiet_sessions()?)));
+            .known_harness_sessions(instance_id)
+            .and_then(|known| Ok((known, self.store.quiet_sessions(instance_id)?)));
         let ((mut owned, mut ignored), quiet) = match read {
             Ok(read) => read,
             Err(err) => {
@@ -662,7 +666,7 @@ impl Service {
         if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
             d.read_retry = DISCOVERY_READ_RETRY;
         }
-        for slot in self.harnesses.values() {
+        for slot in self.harnesses.values().filter(|s| s.instance_id == instance_id) {
             for sid in slot.harness.own_session_ids() {
                 owned.insert(sid);
             }
@@ -700,8 +704,8 @@ impl Service {
     ) -> Applied {
         let read = self
             .store
-            .known_harness_sessions()
-            .and_then(|known| Ok((known, self.store.quiet_sessions()?)));
+            .known_harness_sessions(instance_id)
+            .and_then(|known| Ok((known, self.store.quiet_sessions(instance_id)?)));
         let ((known_owned, known_ignored), quiet) = match read {
             Ok(read) => {
                 if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
@@ -720,6 +724,7 @@ impl Service {
         let live_own: HashSet<String> = self
             .harnesses
             .values()
+            .filter(|s| s.instance_id == instance_id)
             .flat_map(|s| s.harness.own_session_ids())
             .collect();
         let harness_name = self.instance_config(instance_id).map(|c| c.name.clone());
@@ -738,7 +743,7 @@ impl Service {
                 continue;
             }
             if session.is_subagent {
-                match self.store.remember_ignored_session(&sid, "subagent", now) {
+                match self.store.remember_ignored_session(instance_id, &sid, "subagent", now) {
                     Ok(()) => settled |= !known_ignored.contains(&sid),
                     Err(err) => {
                         store_failed(log, &err);
@@ -753,7 +758,7 @@ impl Service {
             if live_own.contains(&sid) && !known_owned.contains(&sid) {
                 continue;
             }
-            match self.store.thread_by_harness_session(&sid) {
+            match self.store.thread_by_harness_session(instance_id, &sid) {
                 Ok(Some((tid, cur_title, _cur_updated, needs_history))) => {
                     if needs_history {
                         let updated = session.updated.unwrap_or(now);
@@ -866,7 +871,7 @@ impl Service {
         if self.turns.deleting(thread_id) {
             return Err(("working".to_string(), "This thread is being deleted.".to_string()));
         }
-        if self.any_env_stale_for(&instance_id) {
+        if self.any_free_models_stale_for(&instance_id) {
             return Err((
                 "working".to_string(),
                 "Lever is restarting the harness after its settings changed; try again when active turns finish."
@@ -885,7 +890,7 @@ impl Service {
         if self.thread_harness(thread_id).is_some_and(|h| h.is_initialized())
             && !self.discovery.dispatched_history.contains(thread_id)
         {
-            if self.session_owned_or_loading_elsewhere(thread_id, session_id) {
+            if self.session_owned_or_loading_elsewhere(&instance_id, thread_id, session_id) {
                 self.discovery.loading_history.remove(thread_id);
                 return Err((
                     "harness-error".to_string(),
@@ -915,7 +920,10 @@ impl Service {
         let Some((session_id, cwd)) = self.discovery.loading_history.get(thread_id).cloned() else {
             return Effects::default();
         };
-        if self.session_owned_or_loading_elsewhere(thread_id, &session_id) {
+        let instance_id = self
+            .slot_instance_id(&HarnessKey::Thread(thread_id.to_string()))
+            .unwrap_or_else(|| crate::settings::OPENCODE_INSTANCE_ID.to_string());
+        if self.session_owned_or_loading_elsewhere(&instance_id, thread_id, &session_id) {
             return self.fail_history_load(thread_id, "The harness does not support loading session history.");
         }
         let mcp_servers = self.mcp_servers_for_thread(thread_id);

@@ -96,11 +96,13 @@ impl Service {
         // thread in the harness. Each succeeded delete is persisted in
         // `finish_delete` so a partial failure never retries an already-deleted
         // session.
+        let instance_id = self.resolve_thread_instance(&meta);
+        let scope_instance = instance_id.as_deref().unwrap_or(crate::settings::OPENCODE_INSTANCE_ID);
         let mut sessions: VecDeque<DeleteTarget> = VecDeque::new();
         match self.store.retired_sessions_for_thread(thread) {
             Ok(retired) => {
                 for sid in retired {
-                    let owned_by_other = self.session_owned_by_other(thread, &sid);
+                    let owned_by_other = self.session_owned_by_other(scope_instance, thread, &sid);
                     if !owned_by_other && !sessions.iter().any(|t| t.session_id == sid) {
                         sessions.push_back(DeleteTarget {
                             session_id: sid,
@@ -115,7 +117,7 @@ impl Service {
             }
         }
         if let Some(session) = meta.harness_session_id.as_deref().filter(|s| !s.is_empty()) {
-            let owned_by_other = self.session_owned_by_other(thread, session);
+            let owned_by_other = self.session_owned_by_other(scope_instance, thread, session);
             if !owned_by_other && !sessions.iter().any(|t| t.session_id == session) {
                 sessions.push_back(DeleteTarget {
                     session_id: session.to_string(),
@@ -124,7 +126,6 @@ impl Service {
             }
         }
         if !sessions.is_empty() {
-            let instance_id = self.resolve_thread_instance(&meta);
             let runnable = instance_id.as_deref().filter(|id| {
                 self.resolve_runnable_instance(id, true, meta.harness_name.as_deref())
                     .is_ok()
@@ -312,6 +313,11 @@ impl Service {
         let mut unsupported = Vec::new();
         let mut finished = Vec::new();
         let ready = self.harnesses.get(key).is_some_and(|s| s.harness.is_initialized());
+        let slot_instance = self
+            .harnesses
+            .get(key)
+            .map(|s| s.instance_id.clone())
+            .unwrap_or_else(|| crate::settings::OPENCODE_INSTANCE_ID.to_string());
         if ready {
             let mut to_send: Vec<(usize, String, String)> = Vec::new();
             for (idx, pending) in self.turns.pending_deletes.iter_mut().enumerate() {
@@ -320,8 +326,8 @@ impl Service {
                 }
                 let mut dispatched = false;
                 while let Some(target) = pending.remaining.pop_front() {
-                    // Never delete a session ID that another thread now owns.
-                    if session_owned_by_other_in(&self.harnesses, &pending.thread, &target.session_id) {
+                    // Never delete a session ID that another thread in the same instance now owns.
+                    if session_owned_by_other_in(&self.harnesses, &slot_instance, &pending.thread, &target.session_id) {
                         continue;
                     }
                     let sid = target.session_id.clone();

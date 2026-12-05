@@ -139,6 +139,10 @@ impl Peer {
         self.id
     }
 
+    pub fn is_person(&self) -> bool {
+        self.channel.is_person
+    }
+
     pub fn fd(&self) -> RawFd {
         self.stream.as_raw_fd()
     }

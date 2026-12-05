@@ -256,7 +256,7 @@ impl Service {
         let Some(instance_id) = self.slot_instance_id(key) else {
             return effects;
         };
-        if self.any_env_stale_for(&instance_id) {
+        if self.harnesses.get(key).is_some_and(|s| s.env_stale) || self.any_free_models_stale_for(&instance_id) {
             let msg = "Lever is restarting the harness after its settings changed; try again when active turns finish.";
             if let Some(cat) = self.catalog.by_instance.get_mut(&instance_id) {
                 for (peer_id, _) in cat.pending_models.drain(..) {
@@ -366,15 +366,19 @@ impl Service {
         log: &mut Log,
     ) -> Effects {
         let mut effects = Effects::default();
-        let instance_id = self.slot_instance_id(&HarnessKey::Thread(thread_id.to_string()));
+        let thread_key = HarnessKey::Thread(thread_id.to_string());
+        let instance_id = self.slot_instance_id(&thread_key);
+        let slot_stale = self.harnesses.get(&thread_key).is_some_and(|s| s.env_stale);
         if let Some(cat) = catalog
+            && !slot_stale
             && let Some(ref inst_id) = instance_id
         {
             self.apply_model_catalog(inst_id, cat, false, log, &mut effects);
         }
-        // Across separate per-thread harness processes, ensure no two threads
-        // ever share or steal a live or loading harness session ID.
-        if self.session_owned_or_loading_elsewhere(thread_id, session_id) {
+        // Across separate per-thread harness processes of the same instance,
+        // ensure no two threads ever share or steal a live or loading session ID.
+        let scope_instance = instance_id.as_deref().unwrap_or(crate::settings::OPENCODE_INSTANCE_ID);
+        if self.session_owned_or_loading_elsewhere(scope_instance, thread_id, session_id) {
             if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.forget_session(thread_id);
             }
@@ -791,7 +795,7 @@ impl Service {
                 w
             })
             .unwrap_or_default();
-        if self.any_env_stale_for(&instance_id) {
+        if self.harnesses.get(key).is_some_and(|s| s.env_stale) || self.any_free_models_stale_for(&instance_id) {
             let msg = "Lever is restarting the harness after its settings changed; try again when active turns finish.";
             for peer_id in waiting {
                 effects.replies.push(PeerReply {

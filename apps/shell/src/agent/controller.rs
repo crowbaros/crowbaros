@@ -3021,7 +3021,11 @@ impl AgentController {
                         }));
                     } else {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetLastPick {
-                            instance: self.state.thread_instance.clone(),
+                            instance: self
+                                .state
+                                .thread_instance
+                                .clone()
+                                .or_else(|| self.state.offer_instance.clone()),
                             model: self.state.last_model.clone(),
                             effort: self.state.last_effort.clone(),
                         }));
@@ -3056,7 +3060,11 @@ impl AgentController {
                         }));
                     } else {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetLastPick {
-                            instance: self.state.thread_instance.clone(),
+                            instance: self
+                                .state
+                                .thread_instance
+                                .clone()
+                                .or_else(|| self.state.offer_instance.clone()),
                             model: self.state.last_model.clone(),
                             effort: self.state.last_effort.clone(),
                         }));

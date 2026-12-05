@@ -265,12 +265,11 @@ impl CatalogState {
 
 impl Service {
     pub(super) fn default_mode(&self) -> String {
-        if let Some(mode) = self.new_thread_start().mode.as_deref() {
-            return mode.to_string();
-        }
-        self.store
-            .default_mode()
-            .unwrap_or_else(|_| crate::harness::STARTING_MODE.to_string())
+        self.new_thread_start()
+            .mode
+            .as_deref()
+            .unwrap_or(crate::harness::STARTING_MODE)
+            .to_string()
     }
 
     pub(super) fn free_hosted_models_for(&self, instance_id: &str) -> bool {
@@ -331,7 +330,7 @@ impl Service {
     }
 
     fn update_model_catalog(&mut self, instance_id: &str, mut cat: ModelCatalog, update_default: bool) -> bool {
-        if self.any_env_stale_for(instance_id) {
+        if self.any_free_models_stale_for(instance_id) {
             return false;
         }
         let supports_modes = self
@@ -400,7 +399,7 @@ impl Service {
         };
         let instance_id = inst.id.clone();
 
-        if self.any_env_stale_for(&instance_id) {
+        if self.any_free_models_stale_for(&instance_id) {
             return error_outcome(
                 "working",
                 "Lever is restarting the harness after its settings changed; try again when active turns finish.",
@@ -521,7 +520,7 @@ impl Service {
         let commands_probed = self.catalog.instance(&instance_id).is_some_and(|c| c.commands_probed);
         let probing = self.catalog.instance(&instance_id).is_some_and(|c| c.probe_wanted)
             || self.probe_harness(&instance_id).is_some_and(|h| h.probing_models());
-        if known.is_none() && !commands_probed && !probing && !self.any_env_stale_for(&instance_id) {
+        if known.is_none() && !commands_probed && !probing && !self.any_free_models_stale_for(&instance_id) {
             self.read_what_the_harness_offers(&instance_id, log);
         }
         RequestOutcome {
@@ -550,7 +549,7 @@ impl Service {
         };
         let instance_id = inst.id.clone();
 
-        if self.any_env_stale_for(&instance_id) {
+        if self.any_free_models_stale_for(&instance_id) {
             return error_outcome(
                 "working",
                 "Lever is restarting the harness after its settings changed; try again when active turns finish.",
@@ -727,6 +726,9 @@ impl Service {
     }
 
     pub(super) fn handle_set_free_models(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
+        if let Some(outcome) = self.refuse_if_settings_error() {
+            return outcome;
+        }
         let Some(enabled) = value.get("enabled").and_then(Value::as_bool) else {
             return error_outcome("invalid-request", "Expected a boolean enabled field.");
         };
@@ -800,6 +802,7 @@ impl Service {
                     self.stop_harness_slot(&key, "after free hosted Models setting changed", log);
                 } else if let Some(slot) = self.harnesses.get_mut(&key) {
                     slot.env_stale = true;
+                    slot.free_models_stale = true;
                 }
             }
             let models_chosen = self.models_chosen();
@@ -855,7 +858,7 @@ impl Service {
             Ok(inst) => inst,
             Err(outcome) => return outcome,
         };
-        if self.any_env_stale_for(&instance_id) {
+        if self.any_free_models_stale_for(&instance_id) {
             return error_outcome(
                 "working",
                 "Lever is restarting the harness after its settings changed; try again when active turns finish.",
@@ -1121,6 +1124,9 @@ impl Service {
     }
 
     pub(super) fn handle_set_default_mode(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
+        if let Some(outcome) = self.refuse_if_settings_error() {
+            return outcome;
+        }
         let Some(mode) = value.get("mode").and_then(Value::as_str) else {
             return error_outcome("invalid-request", "Expected a string mode field.");
         };
@@ -1131,19 +1137,20 @@ impl Service {
         if let Err(outcome) = self.check_mode(default_inst.as_deref(), mode) {
             return outcome;
         }
-        if let Err(err) = self.store.set_default_mode(mode) {
-            store_failed(log, &err);
-            return error_outcome("storage-error", &err);
-        }
         let mut next = self.instances.settings.settings().clone();
         next.new_thread.mode = Some(mode.to_string());
         if let Err(err) = self.instances.settings.save(next) {
             store_failed(log, &err);
+            return error_outcome("storage-error", &err);
+        }
+        if let Err(err) = self.store.set_default_mode(mode) {
+            store_failed(log, &err);
+            return error_outcome("storage-error", &err);
         }
         RequestOutcome {
             reply: Some(json!({ "reply": "default-mode", "mode": mode })),
             subscribe: None,
-            broadcasts: Vec::new(),
+            broadcasts: vec![self.instances_broadcast()],
         }
     }
 }

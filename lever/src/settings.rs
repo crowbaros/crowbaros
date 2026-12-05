@@ -327,6 +327,11 @@ pub fn validate_instance(inst: &HarnessInstanceConfig) -> Result<(), String> {
             inst.id
         ));
     }
+    if let Some(builtin) = builtin_default(&inst.id)
+        && inst.kind != builtin.kind
+    {
+        return Err(format!("Built-in harness instance '{}' cannot change kind.", inst.id));
+    }
     let name = inst.name.trim();
     if name.is_empty() || name.chars().count() > 80 || has_control(name) {
         return Err(format!(
@@ -450,11 +455,15 @@ pub fn validate_settings(settings: &LeverSettings) -> Result<(), String> {
     Ok(())
 }
 
-/// Normalizes an instance's fields (trimming whitespace, filling default accent).
+/// Normalizes an instance's fields (trimming whitespace, filling default accent,
+/// and assigning an isolated default config folder to added OpenCode instances).
 pub fn normalize_instance(mut inst: HarnessInstanceConfig) -> HarnessInstanceConfig {
     inst.name = inst.name.trim().to_string();
     inst.program = inst.program.trim().to_string();
     inst.config_dir = inst.config_dir.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    if inst.kind == HarnessKind::OpenCode && inst.id != OPENCODE_INSTANCE_ID && inst.config_dir.is_none() {
+        inst.config_dir = Some(format!("~/.config/crowbaros/harnesses/{}", inst.id));
+    }
     if inst.accent.trim().is_empty() {
         inst.accent = default_accent(inst.kind).to_string();
     } else {
@@ -464,6 +473,18 @@ pub fn normalize_instance(mut inst: HarnessInstanceConfig) -> HarnessInstanceCon
         inst.free_hosted_models = false;
     }
     inst
+}
+
+/// Ensures both built-in harness instances are present in `instances`. A
+/// built-in omitted from a hand-edited settings file is restored disabled so it
+/// can never disappear while respecting the author's intent not to enable it.
+fn ensure_builtins_present(instances: &mut Vec<HarnessInstanceConfig>) {
+    for mut builtin in default_instances() {
+        if !instances.iter().any(|i| i.id == builtin.id) {
+            builtin.enabled = false;
+            instances.push(builtin);
+        }
+    }
 }
 
 /// Outcome of reading Lever's settings file from disk.
@@ -519,6 +540,7 @@ pub fn read_settings_file(path: &Path) -> ReadSettings {
         }
     };
     settings.instances = settings.instances.into_iter().map(normalize_instance).collect();
+    ensure_builtins_present(&mut settings.instances);
     if let Err(e) = validate_settings(&settings) {
         return ReadSettings::Error(format!("Settings file {} is invalid: {e}", path.display()));
     }
@@ -541,6 +563,13 @@ pub fn write_settings_file(path: &Path, settings: &LeverSettings) -> Result<Vec<
 
     let mut bytes = serde_json::to_vec_pretty(settings).map_err(|e| format!("Could not serialize settings: {e}"))?;
     bytes.push(b'\n');
+    if bytes.len() > MAX_SETTINGS_BYTES {
+        return Err(format!(
+            "Settings file {} would exceed {} bytes.",
+            path.display(),
+            MAX_SETTINGS_BYTES
+        ));
+    }
 
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("lever.json");
     let tmp = parent.join(format!(".{name}.{}.{}.tmp", std::process::id(), sys::random_hex(6)));
@@ -692,6 +721,7 @@ impl SettingsManager {
     pub fn save(&mut self, mut next: LeverSettings) -> Result<(), String> {
         next.version = SETTINGS_VERSION;
         next.instances = next.instances.into_iter().map(normalize_instance).collect();
+        ensure_builtins_present(&mut next.instances);
         validate_settings(&next)?;
         if let Some(path) = self.path.as_ref() {
             let raw = write_settings_file(path, &next)?;
@@ -845,6 +875,33 @@ mod tests {
         let mut bad_accent = builtin_opencode();
         bad_accent.accent = "not-a-color".into();
         assert!(validate_instance(&bad_accent).is_err());
+
+        let mut bad_builtin_kind = builtin_opencode();
+        bad_builtin_kind.kind = HarnessKind::Acp;
+        assert!(validate_instance(&bad_builtin_kind).is_err());
+    }
+
+    #[test]
+    fn added_opencode_gets_isolated_default_config_dir_and_omitted_builtins_stay_disabled() {
+        let mut work = builtin_opencode();
+        work.id = "work".into();
+        work.config_dir = None;
+        let normalized = normalize_instance(work);
+        assert_eq!(
+            normalized.config_dir.as_deref(),
+            Some("~/.config/crowbaros/harnesses/work")
+        );
+
+        let dir = temp_dir("builtins");
+        let path = dir.join("lever.json");
+        std::fs::write(&path, r#"{"version": 1, "instances": []}"#).unwrap();
+        let ReadSettings::Loaded(loaded, _) = read_settings_file(&path) else {
+            panic!("expected loaded settings");
+        };
+        assert_eq!(loaded.instances.len(), 2);
+        assert!(!loaded.instance(OPENCODE_INSTANCE_ID).unwrap().enabled);
+        assert!(!loaded.instance(CLAUDE_CODE_INSTANCE_ID).unwrap().enabled);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

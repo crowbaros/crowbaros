@@ -179,8 +179,8 @@ impl Service {
             "commands" => self.handle_commands(value, log),
             "efforts" => self.handle_efforts(peer_id, value, log),
             "set-effort" => self.handle_set_effort(value, log),
-            "instances" => self.handle_instances(peer_id),
-            "check-instances" => self.handle_check_instances(peer_id, value),
+            "instances" => self.handle_instances(peer_id, is_person),
+            "check-instances" => self.handle_check_instances(peer_id, is_person, value),
             "add-instance" if is_person => self.handle_add_instance(value, log),
             "update-instance" if is_person => self.handle_update_instance(value, log),
             "remove-instance" if is_person => self.handle_remove_instance(value, log),
@@ -312,6 +312,12 @@ impl Service {
             && let Some(session_id) = meta.harness_session_id.as_deref().filter(|s| !s.is_empty())
         {
             if let Err((code, msg)) = self.ensure_history_load(thread_id, session_id, &meta.cwd, log) {
+                if matches!(
+                    code.as_str(),
+                    "instance-off" | "instance-removed" | "not-installed" | "unsupported-version" | "locked"
+                ) {
+                    return self.resume_from_store(thread_id);
+                }
                 return error_outcome(&code, &msg);
             }
             self.discovery.pending_resumes.push((peer_id, thread_id.to_string()));
@@ -734,7 +740,7 @@ impl Service {
             Ok(target) => target,
             Err(outcome) => return outcome,
         };
-        if self.any_env_stale_for(&target.instance_id) {
+        if self.any_free_models_stale_for(&target.instance_id) {
             return error_outcome(
                 "working",
                 "Lever is restarting the harness after its settings changed; try again when active turns finish.",

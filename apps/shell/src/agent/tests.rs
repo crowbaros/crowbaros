@@ -3815,6 +3815,58 @@ fn lever_status_supplies_new_thread_defaults_last_pick_and_active_harness_name()
 }
 
 #[test]
+fn instances_snapshot_preserves_local_pick_when_unchanged_and_clears_when_server_clears() {
+    let mut state = AgentState::new(true);
+    let mut st = sample_status(vec!["OpenCode"]);
+    st.new_thread.mode = Some("full-access".into());
+    st.new_thread.model = Some("acme/large".into());
+    st.new_thread.effort = Some("high".into());
+    state.apply(
+        AgentEvent::Connected {
+            status: st,
+            resumed: None,
+            preserved_thread: None,
+            resume_error: None,
+        },
+        true,
+    );
+    assert_eq!(state.default_mode.as_deref(), Some("full-access"));
+    assert_eq!(state.last_model.as_deref(), Some("acme/large"));
+
+    // User picks a different model locally; an unrelated Instances snapshot
+    // carrying the unchanged server defaults must not overwrite the local pick.
+    assert_eq!(state.pick_model("acme/small"), SettingPick::Pending);
+    let unchanged = crowbar_ipc::protocol::InstancesSnapshot {
+        instances: Vec::new(),
+        new_thread: crowbar_ipc::protocol::NewThreadStart {
+            instance: None,
+            model: Some("acme/large".into()),
+            effort: Some("high".into()),
+            mode: Some("full-access".into()),
+        },
+        last_pick: Default::default(),
+        settings_path: None,
+        settings_error: None,
+    };
+    state.apply(AgentEvent::Instances(unchanged), true);
+    assert_eq!(state.last_model.as_deref(), Some("acme/small"));
+
+    // When Lever clears new_thread defaults (and last_pick is empty), the
+    // shell resets default_mode to ask-first and clears last_model/last_effort.
+    let cleared = crowbar_ipc::protocol::InstancesSnapshot {
+        instances: Vec::new(),
+        new_thread: Default::default(),
+        last_pick: Default::default(),
+        settings_path: None,
+        settings_error: None,
+    };
+    assert!(state.apply(AgentEvent::Instances(cleared), true));
+    assert_eq!(state.default_mode.as_deref(), Some("ask-first"));
+    assert_eq!(state.last_model, None);
+    assert_eq!(state.last_effort, None);
+}
+
+#[test]
 fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epoch() {
     let mut state = AgentState::new(true);
     state.connected = true;

@@ -45,6 +45,18 @@ fn write_atomic(path: &Path, body: &[u8]) {
     std::fs::rename(&tmp, path).unwrap();
 }
 
+fn wait_for_request(peer: &mut std::os::unix::net::UnixStream, thread: &str) -> String {
+    peer.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    loop {
+        let f = read_frame(peer).unwrap();
+        assert_ne!(f["event"], "failed", "turn failed while waiting for request: {f}");
+        assert_ne!(f["event"], "done", "turn finished before emitting request: {f}");
+        if f["event"] == "request" && f["thread"] == thread {
+            return f["request"].as_str().unwrap().to_string();
+        }
+    }
+}
+
 #[test]
 fn no_settings_file_uses_fresh_install_defaults_and_protects_builtins() {
     let dir = TempDir::new();
@@ -792,6 +804,420 @@ fn second_opencode_instance_isolates_config_and_xdg_directories() {
     assert!(env_b.contains(&format!("STATE={}/state", cfg_b.display())), "{env_b}");
     assert!(env_b.contains(&format!("CACHE={}/cache", cfg_b.display())), "{env_b}");
     assert_ne!(env_a, env_b);
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn surface_socket_sanitizes_instances_reply_and_broadcast() {
+    let dir = TempDir::new();
+    let settings_path = dir.0.join("lever.json");
+    let cfg = json!({
+        "version": 1,
+        "instances": [
+            {
+                "id": "custom-acp",
+                "kind": "acp",
+                "name": "Secret ACP",
+                "accent": "#49D7E8",
+                "enabled": true,
+                "program": STUB_BIN,
+                "config_dir": "/tmp/private-config",
+                "args": ["--secret-flag"],
+                "env": { "API_TOKEN": "top-secret-token" },
+                "sensitive_env": ["API_TOKEN"],
+                "watch_paths": ["/tmp/private-watch"]
+            }
+        ]
+    });
+    write_atomic(&settings_path, &serde_json::to_vec_pretty(&cfg).unwrap());
+    let extra = vec!["--settings".into(), settings_path.to_str().unwrap().into()];
+    let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
+
+    let mut person = handshake(&lever.person);
+    let mut surface = handshake(&lever.surface);
+
+    // Person sees full config and settings_path.
+    write_frame(&mut person, &json!({ "op": "instances" })).unwrap();
+    let p_reply = read_frame(&mut person).unwrap();
+    assert!(p_reply["settings_path"].is_string(), "{p_reply}");
+    let p_inst = find_instance(&p_reply, "custom-acp");
+    assert_eq!(p_inst["env"]["API_TOKEN"], "top-secret-token");
+    assert_eq!(p_inst["config_dir"], "/tmp/private-config");
+
+    // Surface receives sanitized reply with no secrets, paths, args, or program.
+    write_frame(&mut surface, &json!({ "op": "instances" })).unwrap();
+    let s_reply = read_frame(&mut surface).unwrap();
+    assert!(s_reply.get("settings_path").is_none(), "{s_reply}");
+    let s_inst = find_instance(&s_reply, "custom-acp");
+    assert_eq!(s_inst["name"], "Secret ACP");
+    assert_eq!(s_inst["program"], "");
+    assert!(s_inst.get("config_dir").is_none(), "{s_inst}");
+    assert!(
+        s_inst.get("args").is_none_or(|v| v.as_array().unwrap().is_empty()),
+        "{s_inst}"
+    );
+    assert!(
+        s_inst.get("env").is_none_or(|v| v.as_object().unwrap().is_empty()),
+        "{s_inst}"
+    );
+    assert!(
+        s_inst
+            .get("watch_paths")
+            .is_none_or(|v| v.as_array().unwrap().is_empty()),
+        "{s_inst}"
+    );
+    assert!(s_inst.get("signed_in_as").is_none(), "{s_inst}");
+
+    // Surface watching activity also gets sanitized Event::Instances broadcasts.
+    write_frame(&mut surface, &json!({ "op": "watch" })).unwrap();
+    assert_eq!(read_frame(&mut surface).unwrap()["reply"], "activity");
+
+    let mut edited = p_inst.clone();
+    edited["name"] = json!("Updated Secret ACP");
+    write_frame(&mut person, &json!({ "op": "update-instance", "instance": edited })).unwrap();
+    assert_eq!(read_frame(&mut person).unwrap()["reply"], "instance");
+
+    surface.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let ev = loop {
+        let f = read_frame(&mut surface).unwrap();
+        if f["event"] == "instances" {
+            break f;
+        }
+    };
+    assert!(ev.get("settings_path").is_none(), "{ev}");
+    let ev_inst = find_instance(&ev, "custom-acp");
+    assert_eq!(ev_inst["name"], "Updated Secret ACP");
+    assert_eq!(ev_inst["program"], "");
+    assert!(
+        ev_inst.get("env").is_none_or(|v| v.as_object().unwrap().is_empty()),
+        "{ev_inst}"
+    );
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn clearing_full_access_in_new_thread_starts_next_thread_in_ask_first() {
+    let dir = TempDir::new();
+    let script = dir.0.join("script.json");
+    std::fs::write(
+        &script,
+        serde_json::to_vec(&json!({
+            "modes": true,
+            "turns": [{ "steps": [{ "kind": "text", "text": "ok" }] }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let settings_path = dir.0.join("lever.json");
+    let cfg = json!({
+        "version": 1,
+        "instances": [
+            {
+                "id": "acp-1",
+                "kind": "acp",
+                "name": "ACP 1",
+                "accent": "#49D7E8",
+                "enabled": true,
+                "program": STUB_BIN,
+                "args": ["--script", script.to_str().unwrap()]
+            }
+        ]
+    });
+    write_atomic(&settings_path, &serde_json::to_vec_pretty(&cfg).unwrap());
+    let extra = vec!["--settings".into(), settings_path.to_str().unwrap().into()];
+    let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
+    let mut person = handshake(&lever.person);
+
+    write_frame(&mut person, &json!({ "op": "set-default-mode", "mode": "full-access" })).unwrap();
+    assert_eq!(read_frame(&mut person).unwrap()["reply"], "default-mode");
+
+    // Clear new_thread defaults (leaving mode unset).
+    write_frame(&mut person, &json!({ "op": "set-new-thread", "new_thread": {} })).unwrap();
+    assert_eq!(read_frame(&mut person).unwrap()["reply"], "new-thread");
+
+    write_frame(&mut person, &json!({ "op": "status" })).unwrap();
+    let st = read_frame(&mut person).unwrap();
+    assert_eq!(st["default_mode"], "ask-first", "{st}");
+
+    let (tid, _) = send_on(&mut person, "acp-1", "check mode");
+    let _ = turn_events(&mut person, &tid, 1);
+    write_frame(&mut person, &json!({ "op": "resume", "thread": tid })).unwrap();
+    let resumed = read_frame(&mut person).unwrap();
+    assert_eq!(resumed["mode"], "ask-first", "{resumed}");
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn mid_reload_new_thread_starts_with_new_settings_while_active_thread_finishes() {
+    let dir = TempDir::new();
+    let script = dir.0.join("script.json");
+    std::fs::write(
+        &script,
+        serde_json::to_vec(&json!({
+            "modes": true,
+            "turns": [
+                {
+                    "steps": [
+                        { "kind": "ask", "id": "c-1", "title": "Hold", "raw_input": { "command": "echo hold" } },
+                        { "kind": "text", "text": "done" }
+                    ]
+                }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let seen_file = dir.0.join("seen-tags.txt");
+    let wrapper = dir.0.join("tag-wrapper.sh");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'opencode v2.4.1'; exit 0; fi\necho \"$ENV_TAG\" >> \"{}\"\nexec \"{STUB_BIN}\" \"$@\"\n",
+            seen_file.display()
+        ),
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&wrapper).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&wrapper, perms).unwrap();
+
+    let settings_path = dir.0.join("lever.json");
+    let make_cfg = |tag: &str| {
+        json!({
+            "version": 1,
+            "instances": [
+                {
+                    "id": "oc-1",
+                    "kind": "opencode",
+                    "name": "OC 1",
+                    "accent": "#49D7E8",
+                    "enabled": true,
+                    "program": wrapper.to_str().unwrap(),
+                    "config_dir": dir.0.join("oc-1-cfg").to_str().unwrap(),
+                    "args": ["--script", script.to_str().unwrap()],
+                    "env": { "ENV_TAG": tag }
+                }
+            ]
+        })
+    };
+    write_atomic(&settings_path, &serde_json::to_vec_pretty(&make_cfg("v1")).unwrap());
+    let extra = vec!["--settings".into(), settings_path.to_str().unwrap().into()];
+    let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
+    let mut person_a = handshake(&lever.person);
+    let mut person_b = handshake(&lever.person);
+
+    // Thread 1 pauses at its permission ask on v1.
+    let (t1, _) = send_on(&mut person_a, "oc-1", "first");
+    let req1 = wait_for_request(&mut person_a, &t1);
+
+    // Edit lever.json to v2 while Thread 1 is active.
+    write_atomic(&settings_path, &serde_json::to_vec_pretty(&make_cfg("v2")).unwrap());
+    wait_for_instances(&mut person_b, |r| find_instance(r, "oc-1")["env"]["ENV_TAG"] == "v2");
+
+    // Thread 2 starts immediately on the same instance with v2 (not blocked!).
+    let (t2, _) = send_on(&mut person_b, "oc-1", "second");
+    let req2 = wait_for_request(&mut person_b, &t2);
+    write_frame(
+        &mut person_b,
+        &json!({ "op": "answer", "thread": t2, "request": req2, "answer": "once" }),
+    )
+    .unwrap();
+    assert_eq!(read_frame(&mut person_b).unwrap()["reply"], "ok");
+    assert_eq!(text_of(&turn_events(&mut person_b, &t2, 1)), "done");
+
+    // Thread 1 finishes cleanly on v1.
+    write_frame(
+        &mut person_a,
+        &json!({ "op": "answer", "thread": t1, "request": req1, "answer": "once" }),
+    )
+    .unwrap();
+    assert_eq!(read_frame(&mut person_a).unwrap()["reply"], "ok");
+    assert_eq!(text_of(&turn_events(&mut person_a, &t1, 1)), "done");
+
+    let tags: Vec<String> = std::fs::read_to_string(&seen_file)
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(tags, vec!["v1".to_string(), "v2".to_string()]);
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn disabling_new_thread_instance_falls_through_and_independent_instances_share_session_ids() {
+    let dir = TempDir::new();
+    let script_a = dir.0.join("script-a.json");
+    let script_b = dir.0.join("script-b.json");
+    std::fs::write(
+        &script_a,
+        serde_json::to_vec(&json!({
+            "modes": true,
+            "session_id": "shared-ses-1",
+            "turns": [
+                { "steps": [{ "kind": "ask", "id": "a-1", "title": "Hold A", "raw_input": { "command": "echo a" } }, { "kind": "text", "text": "from-a" }] }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        &script_b,
+        serde_json::to_vec(&json!({
+            "session_id": "shared-ses-1",
+            "turns": [
+                { "steps": [{ "kind": "text", "text": "from-b-1" }] },
+                { "steps": [{ "kind": "text", "text": "from-b-2" }] }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let settings_path = dir.0.join("lever.json");
+    let cfg = json!({
+        "version": 1,
+        "instances": [
+            {
+                "id": "inst-a",
+                "kind": "opencode",
+                "name": "Inst A",
+                "accent": "#49D7E8",
+                "enabled": true,
+                "program": STUB_BIN,
+                "config_dir": dir.0.join("inst-a-cfg").to_str().unwrap(),
+                "args": ["--script", script_a.to_str().unwrap()]
+            },
+            {
+                "id": "inst-b",
+                "kind": "acp",
+                "name": "Inst B",
+                "accent": "#6D8191",
+                "enabled": true,
+                "program": STUB_BIN,
+                "args": ["--script", script_b.to_str().unwrap()]
+            }
+        ],
+        "new_thread": { "instance": "inst-a" }
+    });
+    write_atomic(&settings_path, &serde_json::to_vec_pretty(&cfg).unwrap());
+    let extra = vec!["--settings".into(), settings_path.to_str().unwrap().into()];
+    let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
+    let mut person_a = handshake(&lever.person);
+    let mut person_b = handshake(&lever.person);
+
+    // Start a thread on inst-a (session ID "shared-ses-1") and pause it at ask.
+    let (ta, _) = send_on(&mut person_a, "inst-a", "hi a");
+    let req_a = wait_for_request(&mut person_a, &ta);
+
+    // Concurrently run a thread on inst-b that ALSO returns "shared-ses-1": must succeed!
+    let (tb, _) = send_on(&mut person_b, "inst-b", "hi b");
+    assert_eq!(text_of(&turn_events(&mut person_b, &tb, 1)), "from-b-1");
+
+    // Finish inst-a's turn cleanly.
+    write_frame(
+        &mut person_a,
+        &json!({ "op": "answer", "thread": ta, "request": req_a, "answer": "once" }),
+    )
+    .unwrap();
+    assert_eq!(read_frame(&mut person_a).unwrap()["reply"], "ok");
+    assert_eq!(text_of(&turn_events(&mut person_a, &ta, 1)), "from-a");
+
+    // Delete tb on inst-b so inst-b can issue "shared-ses-1" again on a new thread,
+    // and verify inst-a's thread is untouched.
+    write_frame(&mut person_b, &json!({ "op": "delete", "thread": tb })).unwrap();
+    assert_eq!(read_frame(&mut person_b).unwrap()["reply"], "deleted");
+
+    // Now switch off inst-a (which is new_thread.instance) and send with no explicit instance:
+    // Lever must fall through to enabled inst-b instead of failing with instance-off.
+    write_frame(&mut person_b, &json!({ "op": "instances" })).unwrap();
+    let insts = read_until(&mut person_b, |f| f["reply"] == "instances");
+    let mut inst_a = find_instance(&insts, "inst-a").clone();
+    inst_a["enabled"] = json!(false);
+    write_frame(&mut person_b, &json!({ "op": "update-instance", "instance": inst_a })).unwrap();
+    assert_eq!(
+        read_until(&mut person_b, |f| f["reply"] == "instance")["reply"],
+        "instance"
+    );
+
+    write_frame(&mut person_b, &json!({ "op": "send", "text": "default pick" })).unwrap();
+    let sent = read_until(&mut person_b, |f| f["reply"] == "sent");
+    let tc = sent["thread"].as_str().unwrap().to_string();
+    assert_eq!(text_of(&turn_events(&mut person_b, &tc, 1)), "from-b-1");
+
+    // Also verify ta on inst-a can still be read even while inst-a is switched off.
+    write_frame(&mut person_a, &json!({ "op": "resume", "thread": ta })).unwrap();
+    let resumed_a = read_until(&mut person_a, |f| f["reply"] == "resumed");
+    assert_eq!(resumed_a["instance"], "inst-a");
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn removing_instance_unblocks_pending_models_and_bad_settings_blocks_writes() {
+    let dir = TempDir::new();
+    let script = dir.0.join("slow-models.json");
+    std::fs::write(
+        &script,
+        serde_json::to_vec(&json!({
+            "new_session_delay_ms": 2000,
+            "models": [{ "id": "slow/m1", "name": "Slow M1" }],
+            "default_model": "slow/m1"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let settings_path = dir.0.join("lever.json");
+    let cfg = json!({
+        "version": 1,
+        "instances": [
+            {
+                "id": "slow-acp",
+                "kind": "acp",
+                "name": "Slow ACP",
+                "accent": "#49D7E8",
+                "enabled": true,
+                "program": STUB_BIN,
+                "args": ["--script", script.to_str().unwrap()]
+            }
+        ]
+    });
+    write_atomic(&settings_path, &serde_json::to_vec_pretty(&cfg).unwrap());
+    let extra = vec!["--settings".into(), settings_path.to_str().unwrap().into()];
+    let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
+    let mut waiter = handshake(&lever.person);
+    let mut admin = handshake(&lever.person);
+
+    // Start a slow `models` query on slow-acp, then remove slow-acp before it finishes.
+    write_frame(&mut waiter, &json!({ "op": "models", "instance": "slow-acp" })).unwrap();
+    // Give Lever a moment to start the probe and register the waiter.
+    std::thread::sleep(Duration::from_millis(100));
+    write_frame(&mut admin, &json!({ "op": "remove-instance", "id": "slow-acp" })).unwrap();
+    assert_eq!(read_frame(&mut admin).unwrap()["reply"], "ok");
+
+    waiter.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let err = read_frame(&mut waiter).unwrap();
+    assert_eq!(err["reply"], "error", "{err}");
+    assert_eq!(err["code"], "instance-removed", "{err}");
+
+    // Break lever.json on disk; IPC writes must be refused so Lever does not clobber it.
+    write_atomic(&settings_path, b"{ broken");
+    wait_for_instances(&mut admin, |r| {
+        r.get("settings_error").and_then(Value::as_str).is_some()
+    });
+    write_frame(&mut admin, &json!({ "op": "set-new-thread", "new_thread": {} })).unwrap();
+    let refused = read_frame(&mut admin).unwrap();
+    assert_eq!(refused["reply"], "error", "{refused}");
+    assert_eq!(refused["code"], "settings-error", "{refused}");
+    assert_eq!(std::fs::read(&settings_path).unwrap(), b"{ broken");
 
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));

@@ -1420,9 +1420,16 @@ impl Service {
                 (active.turn, active.cwd.clone(), active.existing_session_id.clone())
             };
             // Never ask this thread's harness to load a session ID that another
-            // running thread's harness currently owns or is loading.
+            // running thread in the same instance currently owns or is loading.
+            let slot_instance = self
+                .slot_instance_id(&HarnessKey::Thread(thread_id.to_string()))
+                .unwrap_or_else(|| crate::settings::OPENCODE_INSTANCE_ID.to_string());
             let effective_existing = match existing_session_id.as_deref() {
-                Some(sid) if !sid.is_empty() && self.session_owned_or_loading_elsewhere(thread_id, sid) => Some(""),
+                Some(sid)
+                    if !sid.is_empty() && self.session_owned_or_loading_elsewhere(&slot_instance, thread_id, sid) =>
+                {
+                    Some("")
+                }
                 other => other,
             };
             let tool_ids = self.store.harness_call_ids(thread_id).ok();

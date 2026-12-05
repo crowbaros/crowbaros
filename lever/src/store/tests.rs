@@ -356,9 +356,11 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
             95,
         )
         .unwrap();
-    store.remember_ignored_session("ses-sub-1", "subagent", 96).unwrap();
+    store
+        .remember_ignored_session("opencode", "ses-sub-1", "subagent", 96)
+        .unwrap();
 
-    let (owned, ignored) = store.known_harness_sessions().unwrap();
+    let (owned, ignored) = store.known_harness_sessions("opencode").unwrap();
     assert!(owned.contains("ses-ext-1"));
     assert!(ignored.contains("ses-sub-1"));
 
@@ -439,19 +441,23 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
     assert_eq!(rec.turns[0].subagents.len(), 1);
     assert_eq!(rec.turns[0].subagents[0].title, "Helper");
 
-    let (_, ignored_after) = store.known_harness_sessions().unwrap();
+    let (_, ignored_after) = store.known_harness_sessions("opencode").unwrap();
     assert!(ignored_after.contains("ses-sub-2"));
 
     // A session found empty is remembered with its stamp, until it is a
     // thread or ignored.
     store
-        .remember_quiet_session("ses-quiet", "2026-01-01T00:00:00.100Z")
+        .remember_quiet_session("opencode", "ses-quiet", "2026-01-01T00:00:00.100Z")
         .unwrap();
     store
-        .remember_quiet_session("ses-quiet-2", "2026-01-01T00:00:00.100Z")
+        .remember_quiet_session("opencode", "ses-quiet-2", "2026-01-01T00:00:00.100Z")
         .unwrap();
     assert_eq!(
-        store.quiet_sessions().unwrap().get("ses-quiet").map(String::as_str),
+        store
+            .quiet_sessions("opencode")
+            .unwrap()
+            .get("ses-quiet")
+            .map(String::as_str),
         Some("2026-01-01T00:00:00.100Z")
     );
     store
@@ -467,11 +473,13 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
             96,
         )
         .unwrap();
-    store.remember_ignored_session("ses-quiet-2", "subagent", 97).unwrap();
-    assert!(store.quiet_sessions().unwrap().is_empty());
+    store
+        .remember_ignored_session("opencode", "ses-quiet-2", "subagent", 97)
+        .unwrap();
+    assert!(store.quiet_sessions("opencode").unwrap().is_empty());
     // A thread and its quiet mark are written together or not at all.
     store
-        .remember_quiet_session("ses-quiet-3", "2026-01-01T00:00:00.100Z")
+        .remember_quiet_session("opencode", "ses-quiet-3", "2026-01-01T00:00:00.100Z")
         .unwrap();
     store
         .conn
@@ -498,12 +506,12 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
         store.thread_meta("t-quiet-3").unwrap().is_none(),
         "half a write was kept"
     );
-    assert!(store.quiet_sessions().unwrap().contains_key("ses-quiet-3"));
+    assert!(store.quiet_sessions("opencode").unwrap().contains_key("ses-quiet-3"));
     store.conn.execute_batch("DROP TRIGGER refused").unwrap();
 
     // A session a new one replaces is never taken for one started by hand.
     store.set_harness_session_id("t-ext1", "ses-ext-1b").unwrap();
-    let (owned, ignored) = store.known_harness_sessions().unwrap();
+    let (owned, ignored) = store.known_harness_sessions("opencode").unwrap();
     assert!(owned.contains("ses-ext-1b"));
     assert!(ignored.contains("ses-ext-1"));
 
@@ -517,7 +525,7 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
         )
         .unwrap();
     store.delete_thread("t-ext1", 110).unwrap();
-    let (owned, ignored) = store.known_harness_sessions().unwrap();
+    let (owned, ignored) = store.known_harness_sessions("opencode").unwrap();
     assert!(!owned.contains("ses-ext-1b"));
     assert!(ignored.contains("ses-ext-1b"));
     assert!(ignored.contains("ses-sub-2"));
@@ -585,7 +593,7 @@ fn retired_sessions_respect_deletion_and_reassignment() {
     // and keeps it ignored as deleted.
     store.mark_session_deleted("t-other", "ses-old-2", 60).unwrap();
     assert_eq!(store.thread_meta("t-other").unwrap().unwrap().harness_session_id, None);
-    let (owned, ignored) = store.known_harness_sessions().unwrap();
+    let (owned, ignored) = store.known_harness_sessions("stub-1").unwrap();
     assert!(!owned.contains("ses-old-2"));
     assert!(ignored.contains("ses-old-2"));
 
@@ -1019,5 +1027,96 @@ fn sqlite_redacts_json_escaped_wrapped_pngs_in_notes_and_harness_titles() {
         !db_bytes.windows(unique_tail.len()).any(|w| w == unique_tail.as_bytes()),
         "SQLite must never store JSON-escaped wrapped PNGs or PNG titles in any table"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn session_ids_are_scoped_per_harness_instance_and_v12_migrates_to_opencode() {
+    let dir = std::env::temp_dir().join(format!("lever-store-scope-{}", crate::sys::random_hex(8)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("lever.db");
+
+    // Seed a v12-shaped database without harness_instance columns.
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO meta (key, value) VALUES ('schema_version', '12');
+             CREATE TABLE threads (
+                 id TEXT PRIMARY KEY, title TEXT NOT NULL, cwd TEXT NOT NULL,
+                 harness_name TEXT, harness_session_id TEXT, model TEXT, mode TEXT,
+                 effort TEXT, needs_history INTEGER NOT NULL DEFAULT 0,
+                 needs_handoff INTEGER NOT NULL DEFAULT 0,
+                 created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+             );
+             INSERT INTO threads (id, title, cwd, harness_name, harness_session_id, created_at, updated_at)
+             VALUES ('t-legacy', 'Old chat', '/tmp', 'OpenCode', 'ses-shared', 1, 1);
+             CREATE TABLE ignored_sessions (
+                 harness_session_id TEXT PRIMARY KEY, reason TEXT NOT NULL,
+                 created_at INTEGER NOT NULL, thread_id TEXT
+             );
+             INSERT INTO ignored_sessions (harness_session_id, reason, created_at)
+             VALUES ('ses-ign', 'deleted', 1);
+             CREATE TABLE quiet_sessions (harness_session_id TEXT PRIMARY KEY, stamp TEXT NOT NULL);
+             INSERT INTO quiet_sessions (harness_session_id, stamp) VALUES ('ses-q', 't0');",
+        )
+        .unwrap();
+    }
+
+    let store = Store::open(&db, 100).unwrap();
+    let legacy = store.thread_meta("t-legacy").unwrap().unwrap();
+    assert_eq!(legacy.harness_instance.as_deref(), Some("opencode"));
+    assert!(store.known_harness_sessions("opencode").unwrap().1.contains("ses-ign"));
+    assert!(store.quiet_sessions("opencode").unwrap().contains_key("ses-q"));
+
+    // A second independent instance using the exact same session ID must not
+    // clear or collide with the first instance's thread or ignored/quiet sets.
+    let second = NewThread {
+        title: "Work chat",
+        cwd: "/tmp",
+        harness_instance: Some("work-acp"),
+        harness_name: Some("Work ACP"),
+        mode: STARTING_MODE,
+    };
+    store.create_thread("t-work", &second, 101).unwrap();
+    store.set_harness_session_id("t-work", "ses-shared").unwrap();
+
+    assert_eq!(
+        store
+            .thread_meta("t-legacy")
+            .unwrap()
+            .unwrap()
+            .harness_session_id
+            .as_deref(),
+        Some("ses-shared"),
+        "other instance must not steal t-legacy's session ID"
+    );
+    assert_eq!(
+        store
+            .thread_meta("t-work")
+            .unwrap()
+            .unwrap()
+            .harness_session_id
+            .as_deref(),
+        Some("ses-shared")
+    );
+    assert_eq!(
+        store
+            .thread_by_harness_session("opencode", "ses-shared")
+            .unwrap()
+            .map(|r| r.0),
+        Some("t-legacy".to_string())
+    );
+    assert_eq!(
+        store
+            .thread_by_harness_session("work-acp", "ses-shared")
+            .unwrap()
+            .map(|r| r.0),
+        Some("t-work".to_string())
+    );
+    assert!(!store.known_harness_sessions("work-acp").unwrap().1.contains("ses-ign"));
+    assert!(!store.quiet_sessions("work-acp").unwrap().contains_key("ses-q"));
+
+    store.close().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }

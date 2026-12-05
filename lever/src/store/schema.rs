@@ -4,6 +4,13 @@ use rusqlite::{Connection, params};
 use std::path::Path;
 
 pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(), String> {
+    let prev_schema_version: Option<u32> = conn
+        .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .ok()
+        .and_then(|v| v.parse().ok());
+
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;\n\
              PRAGMA synchronous = NORMAL;\n\
@@ -30,14 +37,18 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  updated_at INTEGER NOT NULL\n\
              );\n\
              CREATE TABLE IF NOT EXISTS ignored_sessions (\n\
-                 harness_session_id TEXT PRIMARY KEY,\n\
+                 harness_instance TEXT NOT NULL DEFAULT 'opencode',\n\
+                 harness_session_id TEXT NOT NULL,\n\
                  reason TEXT NOT NULL,\n\
                  created_at INTEGER NOT NULL,\n\
-                 thread_id TEXT\n\
+                 thread_id TEXT,\n\
+                 PRIMARY KEY (harness_instance, harness_session_id)\n\
              );\n\
              CREATE TABLE IF NOT EXISTS quiet_sessions (\n\
-                 harness_session_id TEXT PRIMARY KEY,\n\
-                 stamp TEXT NOT NULL\n\
+                 harness_instance TEXT NOT NULL DEFAULT 'opencode',\n\
+                 harness_session_id TEXT NOT NULL,\n\
+                 stamp TEXT NOT NULL,\n\
+                 PRIMARY KEY (harness_instance, harness_session_id)\n\
              );\n\
              CREATE TABLE IF NOT EXISTS turns (\n\
                  id INTEGER PRIMARY KEY AUTOINCREMENT,\n\
@@ -192,6 +203,17 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(conn, "threads", "waits_stopped", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "threads", "harness_instance", "TEXT")?;
 
+    // Upgrading from pre-multi-instance schemas (< 13): existing threads and
+    // session records belonged to the built-in OpenCode instance.
+    if prev_schema_version.is_some_and(|v| v < 13) {
+        conn.execute(
+            "UPDATE threads SET harness_instance = 'opencode' WHERE harness_instance IS NULL",
+            [],
+        )
+        .map_err(|e| format!("could not backfill legacy thread harness_instance: {e}"))?;
+    }
+    migrate_session_tables_to_instance_scope(conn)?;
+
     // Any turn or subagent left working by a Lever that ended abruptly is
     // interrupted, and a request that waited went with the harness that asked it.
     conn.execute(
@@ -214,7 +236,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     Ok(())
 }
 
-fn ensure_column(conn: &Connection, table: &str, column: &str, sql_type: &str) -> Result<(), String> {
+fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, String> {
     let mut stmt = conn
         .prepare(&format!("PRAGMA table_info({table})"))
         .map_err(|e| format!("could not inspect {table} table: {e}"))?;
@@ -223,10 +245,57 @@ fn ensure_column(conn: &Connection, table: &str, column: &str, sql_type: &str) -
         .map_err(|e| format!("could not read {table} schema: {e}"))?;
     for col in cols {
         if col.map_err(|e| format!("could not read column name: {e}"))? == column {
-            return Ok(());
+            return Ok(true);
         }
+    }
+    Ok(false)
+}
+
+fn ensure_column(conn: &Connection, table: &str, column: &str, sql_type: &str) -> Result<(), String> {
+    if table_has_column(conn, table, column)? {
+        return Ok(());
     }
     conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {sql_type}"), [])
         .map_err(|e| format!("could not migrate {table}.{column} column: {e}"))?;
+    Ok(())
+}
+
+fn migrate_session_tables_to_instance_scope(conn: &Connection) -> Result<(), String> {
+    if !table_has_column(conn, "ignored_sessions", "harness_instance")? {
+        conn.execute_batch(
+            "BEGIN IMMEDIATE;\n\
+             CREATE TABLE ignored_sessions_v13 (\n\
+                 harness_instance TEXT NOT NULL DEFAULT 'opencode',\n\
+                 harness_session_id TEXT NOT NULL,\n\
+                 reason TEXT NOT NULL,\n\
+                 created_at INTEGER NOT NULL,\n\
+                 thread_id TEXT,\n\
+                 PRIMARY KEY (harness_instance, harness_session_id)\n\
+             );\n\
+             INSERT INTO ignored_sessions_v13 (harness_instance, harness_session_id, reason, created_at, thread_id)\n\
+             SELECT 'opencode', harness_session_id, reason, created_at, thread_id FROM ignored_sessions;\n\
+             DROP TABLE ignored_sessions;\n\
+             ALTER TABLE ignored_sessions_v13 RENAME TO ignored_sessions;\n\
+             COMMIT;",
+        )
+        .map_err(|e| format!("could not migrate ignored_sessions table: {e}"))?;
+    }
+    if !table_has_column(conn, "quiet_sessions", "harness_instance")? {
+        conn.execute_batch(
+            "BEGIN IMMEDIATE;\n\
+             CREATE TABLE quiet_sessions_v13 (\n\
+                 harness_instance TEXT NOT NULL DEFAULT 'opencode',\n\
+                 harness_session_id TEXT NOT NULL,\n\
+                 stamp TEXT NOT NULL,\n\
+                 PRIMARY KEY (harness_instance, harness_session_id)\n\
+             );\n\
+             INSERT INTO quiet_sessions_v13 (harness_instance, harness_session_id, stamp)\n\
+             SELECT 'opencode', harness_session_id, stamp FROM quiet_sessions;\n\
+             DROP TABLE quiet_sessions;\n\
+             ALTER TABLE quiet_sessions_v13 RENAME TO quiet_sessions;\n\
+             COMMIT;",
+        )
+        .map_err(|e| format!("could not migrate quiet_sessions table: {e}"))?;
+    }
     Ok(())
 }

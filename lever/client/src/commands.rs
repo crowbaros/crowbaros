@@ -644,17 +644,13 @@ pub struct AddHarnessArgs {
 
 /// `crowbar-agent harnesses add ...`: add a new harness instance.
 pub fn harnesses_add(lever: &mut Connection, opts: &AddHarnessArgs) -> Result<Ended> {
-    let default_accent = match opts.kind {
-        HarnessKind::OpenCode => "#8a7a6a",
-        HarnessKind::ClaudeCode => "#c97b4b",
-        HarnessKind::Acp => "#5d87a8",
-    };
     let name = opts.name.clone().unwrap_or_else(|| opts.id.clone());
     let config = HarnessInstanceConfig {
         id: opts.id.clone(),
         kind: opts.kind,
         name,
-        accent: opts.accent.clone().unwrap_or_else(|| default_accent.to_string()),
+        // Empty accent lets Lever fill its canonical per-kind default.
+        accent: opts.accent.clone().unwrap_or_default(),
         enabled: opts.enabled,
         program: opts.program.clone(),
         config_dir: opts.config_dir.clone(),

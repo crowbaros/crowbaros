@@ -2,7 +2,9 @@
 //! probing, per-instance resolution and refusals, last-pick persistence, and
 //! Lever's instance-management wire operations (ADR 0062).
 
-use super::wire::{ACTIVITY, Broadcast, Effects, PeerReply, RequestOutcome, error_outcome, store_failed, to_wire};
+use super::wire::{
+    ACTIVITY, Broadcast, Effects, PeerReply, RequestOutcome, error_json, error_outcome, store_failed, to_wire,
+};
 use super::{HarnessKey, Service};
 use crate::harness::{HarnessConfig, ModelCatalog};
 use crate::log::{Event, Log};
@@ -53,12 +55,15 @@ pub(super) struct InstanceCoordinator {
     pub(super) probe_runner: Option<ProbeRunner>,
     pub(super) probed: HashMap<String, ProbeResult>,
     /// Peers waiting for an `instances` or `check-instances` reply once the
-    /// probe generation `>= target_gen` finishes.
-    pub(super) pending_checks: Vec<(u64, u64)>,
+    /// probe generation `>= target_gen` finishes: `(peer_id, is_person, target_gen)`.
+    pub(super) pending_checks: Vec<(u64, bool, u64)>,
     /// Most recent probe generation completed.
     pub(super) completed_gen: u64,
     /// Latest probe generation requested.
     pub(super) requested_gen: u64,
+    /// Probe generation queued for the latest settings change; older in-flight
+    /// probe batches must not overwrite newer `probed` entries.
+    pub(super) settings_probe_gen: u64,
     /// Last harness instance, Model, and effort picked by the person.
     pub(super) last_pick: LastPick,
     /// Whether this service builds per-instance discoverers dynamically from
@@ -94,14 +99,43 @@ impl InstanceCoordinator {
             pending_checks: Vec::new(),
             completed_gen: 0,
             requested_gen,
+            settings_probe_gen: requested_gen,
             last_pick,
             dynamic_discovery,
         }
     }
 
     pub(super) fn on_peer_gone(&mut self, peer_id: u64) {
-        self.pending_checks.retain(|(p, _)| *p != peer_id);
+        self.pending_checks.retain(|(p, _, _)| *p != peer_id);
     }
+}
+
+/// Strips person-private fields (`program`, `config_dir`, `args`, `env`,
+/// `sensitive_env`, `watch_paths`, `signed_in_as`, `settings_path`) from an
+/// `InstancesSnapshot` before sending it over the surface (`crowbar-shell`)
+/// socket (ADR 0032 / ADR 0062).
+pub fn sanitize_snapshot_for_surface(mut snapshot: InstancesSnapshot) -> InstancesSnapshot {
+    snapshot.settings_path = None;
+    for inst in &mut snapshot.instances {
+        inst.config.program.clear();
+        inst.config.config_dir = None;
+        inst.config.args.clear();
+        inst.config.env.clear();
+        inst.config.sensitive_env.clear();
+        inst.config.watch_paths.clear();
+        inst.signed_in_as = None;
+    }
+    snapshot
+}
+
+/// Sanitizes an `Event::Instances` JSON frame for surface (`!is_person`) peers.
+pub fn sanitize_instances_event_for_surface(msg: &Value) -> Value {
+    let Ok(crowbar_ipc::protocol::Event::Instances(snapshot)) = serde_json::from_value(msg.clone()) else {
+        return msg.clone();
+    };
+    to_wire(&crowbar_ipc::protocol::Event::Instances(sanitize_snapshot_for_surface(
+        snapshot,
+    )))
 }
 
 impl Service {
@@ -143,36 +177,43 @@ impl Service {
             return Effects::default();
         };
         let mut changed = false;
-        let current_ids: Vec<String> = self
-            .instances
-            .settings
-            .settings()
-            .instances
-            .iter()
-            .map(|i| i.id.clone())
-            .collect();
-        for (id, res) in batch.results {
-            if current_ids.iter().any(|cur| cur == &id) {
-                if self.instances.probed.get(&id) != Some(&res) {
-                    changed = true;
+        if batch.generation >= self.instances.settings_probe_gen {
+            let current_ids: Vec<String> = self
+                .instances
+                .settings
+                .settings()
+                .instances
+                .iter()
+                .map(|i| i.id.clone())
+                .collect();
+            for (id, res) in batch.results {
+                if current_ids.iter().any(|cur| cur == &id) {
+                    if self.instances.probed.get(&id) != Some(&res) {
+                        changed = true;
+                    }
+                    self.instances.probed.insert(id, res);
                 }
-                self.instances.probed.insert(id, res);
             }
         }
         self.instances.completed_gen = self.instances.completed_gen.max(batch.generation);
         let mut replies = Vec::new();
         let mut remaining = Vec::new();
         let snapshot = self.instances_snapshot();
-        let reply_msg = to_wire(&WireReply::Instances(snapshot.clone()));
-        for (peer_id, target_gen) in std::mem::take(&mut self.instances.pending_checks) {
+        let person_reply = to_wire(&WireReply::Instances(snapshot.clone()));
+        let surface_reply = to_wire(&WireReply::Instances(sanitize_snapshot_for_surface(snapshot.clone())));
+        for (peer_id, is_person, target_gen) in std::mem::take(&mut self.instances.pending_checks) {
             if self.instances.completed_gen >= target_gen {
                 replies.push(PeerReply {
                     peer_id,
-                    message: reply_msg.clone(),
+                    message: if is_person {
+                        person_reply.clone()
+                    } else {
+                        surface_reply.clone()
+                    },
                     subscribe: None,
                 });
             } else {
-                remaining.push((peer_id, target_gen));
+                remaining.push((peer_id, is_person, target_gen));
             }
         }
         self.instances.pending_checks = remaining;
@@ -195,15 +236,36 @@ impl Service {
     pub(super) fn apply_settings_diff(&mut self, prev: &LeverSettings, log: &mut Log) -> Effects {
         let next = self.instances.settings.settings().clone();
         let mut stale_ids: Vec<String> = Vec::new();
+        let mut replies: Vec<PeerReply> = Vec::new();
 
         for old in &prev.instances {
             match next.instance(&old.id) {
                 None => {
                     stale_ids.push(old.id.clone());
+                    self.drain_instance_catalog_waiters(
+                        &old.id,
+                        "instance-removed",
+                        &format!("Harness instance '{}' was removed.", old.name),
+                        &mut replies,
+                    );
                     self.instances.probed.remove(&old.id);
                     self.catalog.remove_instance(&old.id);
                 }
                 Some(new_inst) => {
+                    if !new_inst.enabled {
+                        self.drain_instance_catalog_waiters(
+                            &old.id,
+                            "instance-off",
+                            &format!("Harness instance '{}' is switched off.", new_inst.name),
+                            &mut replies,
+                        );
+                    }
+                    if !settings::launch_settings_equal(old, new_inst)
+                        && old.kind == HarnessKind::OpenCode
+                        && let Err(err) = self.store.set_instance_provider_models_seen(&old.id, false)
+                    {
+                        store_failed(log, &err);
+                    }
                     if !new_inst.enabled || !settings::launch_settings_equal(old, new_inst) {
                         stale_ids.push(old.id.clone());
                         self.catalog.clear_instance_catalog(&old.id);
@@ -227,7 +289,9 @@ impl Service {
         }
         self.instances.probed = new_probed;
         if let Some(runner) = self.instances.probe_runner.as_mut() {
-            self.instances.requested_gen = runner.request_probe(next.instances.clone());
+            let generation = runner.request_probe(next.instances.clone());
+            self.instances.requested_gen = generation;
+            self.instances.settings_probe_gen = generation;
         }
 
         // Stop idle slots for affected instances; mark active ones stale so
@@ -254,8 +318,55 @@ impl Service {
 
         Effects {
             broadcasts: vec![self.instances_broadcast()],
-            replies: Vec::new(),
+            replies,
         }
+    }
+
+    fn drain_instance_catalog_waiters(
+        &mut self,
+        instance_id: &str,
+        code: &str,
+        message: &str,
+        replies: &mut Vec<PeerReply>,
+    ) {
+        if let Some(cat) = self.catalog.by_instance.get_mut(instance_id) {
+            for (peer_id, _) in cat.pending_models.drain(..) {
+                replies.push(PeerReply {
+                    peer_id,
+                    message: error_json(code, message),
+                    subscribe: None,
+                });
+            }
+            for (peer_id, _) in cat.pending_efforts.drain(..) {
+                replies.push(PeerReply {
+                    peer_id,
+                    message: error_json(code, message),
+                    subscribe: None,
+                });
+            }
+        }
+        let mut remaining = Vec::new();
+        for item in std::mem::take(&mut self.catalog.pending_set_models) {
+            if item.in_flight_on_session || item.instance_id != instance_id {
+                remaining.push(item);
+            } else if let Some(peer_id) = item.peer_id {
+                replies.push(PeerReply {
+                    peer_id,
+                    message: error_json(code, message),
+                    subscribe: None,
+                });
+            }
+        }
+        self.catalog.pending_set_models = remaining;
+    }
+
+    pub(super) fn refuse_if_settings_error(&self) -> Option<RequestOutcome> {
+        self.instances.settings.error().map(|err| {
+            error_outcome(
+                "settings-error",
+                &format!("Fix Lever's settings file before changing settings: {err}"),
+            )
+        })
     }
 
     pub(super) fn instances_broadcast(&self) -> Broadcast {
@@ -358,12 +469,14 @@ impl Service {
 
     /// Returns the ID of the default instance when a client omits `instance`.
     /// Preference order:
-    /// 1. Configured `new_thread.instance` (if set; validated by caller).
+    /// 1. Configured `new_thread.instance` (if present and enabled).
     /// 2. `last_pick.instance` (if still present and enabled).
     /// 3. First enabled instance in settings.
     pub(super) fn default_instance_id(&self) -> Option<String> {
         let settings = self.instances.settings.settings();
-        if let Some(id) = settings.new_thread.instance.as_deref() {
+        if let Some(id) = settings.new_thread.instance.as_deref()
+            && settings.instance(id).is_some_and(|i| i.enabled)
+        {
             return Some(id.to_string());
         }
         if let Some(id) = self.instances.last_pick.instance.as_deref()
@@ -375,12 +488,21 @@ impl Service {
     }
 
     /// Resolves the target OpenCode instance for `set-free-models` when no
-    /// `instance` is specified.
+    /// `instance` is specified: prefers the active default instance if it is an
+    /// enabled OpenCode, else built-in `opencode` if enabled, else any enabled
+    /// OpenCode, else built-in `opencode`, else any OpenCode.
     pub(super) fn default_opencode_instance_id(&self) -> Option<String> {
         let settings = self.instances.settings.settings();
+        if let Some(id) = self.default_instance_id()
+            && settings
+                .instance(&id)
+                .is_some_and(|i| i.enabled && i.kind == HarnessKind::OpenCode)
+        {
+            return Some(id);
+        }
         if settings
             .instance(settings::OPENCODE_INSTANCE_ID)
-            .is_some_and(|i| i.kind == HarnessKind::OpenCode)
+            .is_some_and(|i| i.enabled && i.kind == HarnessKind::OpenCode)
         {
             return Some(settings::OPENCODE_INSTANCE_ID.to_string());
         }
@@ -388,6 +510,11 @@ impl Service {
             .instances
             .iter()
             .find(|i| i.kind == HarnessKind::OpenCode && i.enabled)
+            .or_else(|| {
+                settings
+                    .instance(settings::OPENCODE_INSTANCE_ID)
+                    .filter(|i| i.kind == HarnessKind::OpenCode)
+            })
             .or_else(|| settings.instances.iter().find(|i| i.kind == HarnessKind::OpenCode))
             .map(|i| i.id.clone())
     }
@@ -611,7 +738,7 @@ impl Service {
 
     // ---- Wire operations ----
 
-    pub(super) fn handle_instances(&mut self, peer_id: u64) -> RequestOutcome {
+    pub(super) fn handle_instances(&mut self, peer_id: u64, is_person: bool) -> RequestOutcome {
         // If an initial or reload probe is currently in flight, defer the
         // reply until it lands so callers immediately see accurate versions.
         if self.instances.probe_runner.as_ref().is_some_and(ProbeRunner::in_flight)
@@ -619,21 +746,26 @@ impl Service {
         {
             self.instances
                 .pending_checks
-                .push((peer_id, self.instances.requested_gen));
+                .push((peer_id, is_person, self.instances.requested_gen));
             return RequestOutcome {
                 reply: None,
                 subscribe: None,
                 broadcasts: Vec::new(),
             };
         }
+        let snapshot = if is_person {
+            self.instances_snapshot()
+        } else {
+            sanitize_snapshot_for_surface(self.instances_snapshot())
+        };
         RequestOutcome {
-            reply: Some(to_wire(&WireReply::Instances(self.instances_snapshot()))),
+            reply: Some(to_wire(&WireReply::Instances(snapshot))),
             subscribe: None,
             broadcasts: Vec::new(),
         }
     }
 
-    pub(super) fn handle_check_instances(&mut self, peer_id: u64, value: &Value) -> RequestOutcome {
+    pub(super) fn handle_check_instances(&mut self, peer_id: u64, is_person: bool, value: &Value) -> RequestOutcome {
         let target_id = match value.get("id") {
             None | Some(Value::Null) => None,
             Some(Value::String(s)) if !s.trim().is_empty() => Some(s.as_str()),
@@ -649,21 +781,29 @@ impl Service {
         if let Some(runner) = self.instances.probe_runner.as_mut() {
             let generation = runner.request_probe(to_probe);
             self.instances.requested_gen = generation;
-            self.instances.pending_checks.push((peer_id, generation));
+            self.instances.pending_checks.push((peer_id, is_person, generation));
             return RequestOutcome {
                 reply: None,
                 subscribe: None,
                 broadcasts: Vec::new(),
             };
         }
+        let snapshot = if is_person {
+            self.instances_snapshot()
+        } else {
+            sanitize_snapshot_for_surface(self.instances_snapshot())
+        };
         RequestOutcome {
-            reply: Some(to_wire(&WireReply::Instances(self.instances_snapshot()))),
+            reply: Some(to_wire(&WireReply::Instances(snapshot))),
             subscribe: None,
             broadcasts: Vec::new(),
         }
     }
 
     pub(super) fn handle_add_instance(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
+        if let Some(outcome) = self.refuse_if_settings_error() {
+            return outcome;
+        }
         let Some(raw) = value.get("instance") else {
             return error_outcome("invalid-request", "Expected an instance object.");
         };
@@ -689,6 +829,7 @@ impl Service {
         }
         let _ = log.write(Event::Harness, &format!("added harness instance '{id}'"));
         let effects = self.apply_settings_diff(&prev, log);
+        self.pending_peer_replies.extend(effects.replies);
         let status = self
             .instance_config(&id)
             .map(|c| self.instance_status(c))
@@ -701,6 +842,9 @@ impl Service {
     }
 
     pub(super) fn handle_update_instance(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
+        if let Some(outcome) = self.refuse_if_settings_error() {
+            return outcome;
+        }
         let Some(raw) = value.get("instance") else {
             return error_outcome("invalid-request", "Expected an instance object.");
         };
@@ -729,6 +873,7 @@ impl Service {
         }
         let _ = log.write(Event::Harness, &format!("updated harness instance '{id}'"));
         let effects = self.apply_settings_diff(&prev, log);
+        self.pending_peer_replies.extend(effects.replies);
         let status = self
             .instance_config(&id)
             .map(|c| self.instance_status(c))
@@ -741,6 +886,9 @@ impl Service {
     }
 
     pub(super) fn handle_remove_instance(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
+        if let Some(outcome) = self.refuse_if_settings_error() {
+            return outcome;
+        }
         let Some(id) = value.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
             return error_outcome("invalid-request", "Expected a non-empty string id field.");
         };
@@ -766,6 +914,7 @@ impl Service {
         }
         let _ = log.write(Event::Harness, &format!("removed harness instance '{id}'"));
         let effects = self.apply_settings_diff(&prev, log);
+        self.pending_peer_replies.extend(effects.replies);
         RequestOutcome {
             reply: Some(json!({ "reply": "ok" })),
             subscribe: None,
@@ -774,6 +923,9 @@ impl Service {
     }
 
     pub(super) fn handle_reset_instance(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
+        if let Some(outcome) = self.refuse_if_settings_error() {
+            return outcome;
+        }
         let Some(id) = value.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
             return error_outcome("invalid-request", "Expected a non-empty string id field.");
         };
@@ -795,6 +947,7 @@ impl Service {
         }
         let _ = log.write(Event::Harness, &format!("reset built-in harness instance '{id}'"));
         let effects = self.apply_settings_diff(&prev, log);
+        self.pending_peer_replies.extend(effects.replies);
         let status = self
             .instance_config(id)
             .map(|c| self.instance_status(c))
@@ -807,6 +960,9 @@ impl Service {
     }
 
     pub(super) fn handle_set_new_thread(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
+        if let Some(outcome) = self.refuse_if_settings_error() {
+            return outcome;
+        }
         let Some(raw) = value.get("new_thread") else {
             return error_outcome("invalid-request", "Expected a new_thread object.");
         };
@@ -832,9 +988,8 @@ impl Service {
         if let Err(err) = self.instances.settings.save(next) {
             return error_outcome("storage-error", &err);
         }
-        if let Some(ref mode) = nt.mode
-            && let Err(err) = self.store.set_default_mode(mode)
-        {
+        let effective_mode = nt.mode.as_deref().unwrap_or(crate::harness::STARTING_MODE);
+        if let Err(err) = self.store.set_default_mode(effective_mode) {
             store_failed(log, &err);
         }
         let _ = log.write(Event::Harness, "updated new-thread start settings");
@@ -856,8 +1011,21 @@ impl Service {
         pick.instance = pick.instance.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         pick.model = pick.model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         pick.effort = pick.effort.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        if let Some(ref inst_id) = pick.instance
+            && !settings::is_valid_instance_id(inst_id)
+        {
+            return error_outcome("invalid-request", &format!("Invalid harness instance ID '{inst_id}'."));
+        }
+        if pick.model.as_deref().is_some_and(|m| m.chars().any(char::is_control)) {
+            return error_outcome("invalid-request", "Invalid Model ID.");
+        }
+        if pick.effort.as_deref().is_some_and(|e| e.chars().any(char::is_control)) {
+            return error_outcome("invalid-request", "Invalid effort.");
+        }
         if pick.model.is_none() {
             pick.effort = None;
+        } else if pick.instance.is_none() {
+            pick.instance = self.default_instance_id();
         }
         if let Err(err) = self.store.set_last_pick(&pick) {
             store_failed(log, &err);

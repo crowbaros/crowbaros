@@ -877,9 +877,8 @@ ACP today:
     `~/.local/share/opencode`. A database that is a link is watched where it
     leads as well, as it was when Lever started, even when the file it leads
     to is not there yet, following each link from the folder it is really
-    in. Additional
-    watch directories can be passed with `--harness-watch <dir>` for any ACP
-    harness.
+    in. Additional watch directories can be configured per instance via
+    `watch_paths` in `~/.config/crowbaros/lever.json` for any ACP harness.
   - **Listing without keeping the harness running.** After a short debounce
     (`--discovery-debounce-ms`, default `400` ms, and never more than 2 s after
     the first change while the store keeps changing), a background worker runs
@@ -1122,12 +1121,12 @@ Request:
 Reply:
 
 ```json
-{"reply":"status","version":"0.1.0","harness_started":false,"harnesses":[{"id":"opencode","name":"OpenCode","kind":"opencode","accent":"#8a7a6a","state":"not-signed-in"}],"free_hosted_models":false,"models_chosen":false,"default_mode":"ask-first"}
+{"reply":"status","version":"0.1.0","harness_started":false,"harnesses":[{"id":"opencode","name":"OpenCode","kind":"opencode","accent":"#49D7E8","state":"not-signed-in"}],"free_hosted_models":false,"models_chosen":false,"default_mode":"ask-first"}
 ```
 
 - `version`: Lever's version string.
 - `harness_started`: `true` while any harness child process is running.
-- `harnesses`: enabled harness instances as `{id, name, kind, accent, state, version, signed_in_as}` entries (empty when no harness is enabled).
+- `harnesses`: enabled harness instances as `{id, name, kind, accent, state}` entries (empty when no harness is enabled).
 - `free_hosted_models`: `true` once the person has enabled OpenCode's free
   hosted Models, `false` otherwise.
 - `models_chosen`: `true` when free hosted Models are enabled or Lever has
@@ -1940,10 +1939,13 @@ Pushed to every connection subscribed to `thread`:
   ```
 
 - **`instances`** — to connections that sent `watch`, when harness instances,
-  their probed states, `new_thread`, or `settings_error` change:
+  their probed states, `new_thread`, or `settings_error` change. On the person's
+  socket, `settings_path` and each instance's launch fields (`program`, `args`,
+  `config_dir`, `env`, `watch_paths`, `signed_in_as`) are included; on the
+  surface socket they are omitted:
 
   ```json
-  {"event":"instances","instances":[],"new_thread":{},"last_pick":{},"settings_path":"/home/person/.config/crowbaros/lever.json"}
+  {"event":"instances","instances":[],"new_thread":{},"last_pick":{}}
   ```
 
 - **`done`** — the turn finished normally:

@@ -274,7 +274,12 @@ fn deliver_broadcasts(broadcasts: &[Broadcast], peers: &mut [Peer], keep: &[bool
         let mut queued = false;
         for b in broadcasts {
             if peer.is_subscribed(&b.thread_id) {
-                peer.queue_event(&b.message);
+                if !peer.is_person() && b.message["event"].as_str() == Some("instances") {
+                    let sanitized = service::sanitize_instances_event_for_surface(&b.message);
+                    peer.queue_event(&sanitized);
+                } else {
+                    peer.queue_event(&b.message);
+                }
                 queued = true;
             }
         }
