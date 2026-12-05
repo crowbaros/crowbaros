@@ -101,8 +101,10 @@ pub(super) struct LaterWaits {
 
 impl LaterWaits {
     pub(super) fn poll_fds(&self) -> Vec<RawFd> {
+        // A process that ended stays readable: it is not looked at again.
         self.live
             .values()
+            .filter(|live| !live.came)
             .filter_map(|live| live.pidfd.as_ref().map(PidFd::raw_fd))
             .collect()
     }
@@ -715,7 +717,7 @@ impl Service {
                 return Vec::new();
             }
         };
-        if record.held.is_some() {
+        if record.held.is_some() || self.later.stopped.contains(&record.thread_id) {
             // Nothing runs after the person said stop. A schedule moves on
             // to its next time.
             if let (Some(On::Time { every: Some(every) }), Some(at)) =
@@ -778,7 +780,7 @@ impl Service {
                 self.later.pending.remove(&id);
                 continue;
             };
-            if record.held.is_some() {
+            if record.held.is_some() || self.later.stopped.contains(&record.thread_id) {
                 self.later.pending.remove(&id);
                 continue;
             }
@@ -814,6 +816,28 @@ impl Service {
                     format!("The wait {id} waits again. End it with end_wait when it is no longer needed.")
                 }
             );
+            let mut fired = fired;
+            fired.push(now);
+            let next_at = match (self.later.live.get(&id).map(|l| &l.on), record.next_at) {
+                (Some(On::Time { every: Some(every) }), Some(at)) => Some(next_after(at, *every, now)),
+                _ => None,
+            };
+            // The record is told the event is taken before the turn begins,
+            // so a Lever that stops in between never starts a second turn
+            // for it. A turn that does not begin gives it back.
+            let taken = if ends {
+                self.store.delete_wait(&id).map(|_| None)
+            } else {
+                self.store.note_wait_started_turn(&id, &fired, next_at)
+            };
+            let updated = match taken {
+                Ok(updated) => updated,
+                Err(err) => {
+                    store_failed(log, &err);
+                    self.later.start_retry.insert(id.clone(), Instant::now() + START_RETRY);
+                    continue;
+                }
+            };
             let value = json!({ "op": "send", "thread": record.thread_id, "text": text });
             let outcome = self.send_message(0, true, &value, true, log);
             let sent_turn = outcome
@@ -823,6 +847,14 @@ impl Service {
                 .and_then(|r| r["turn"].as_u64());
             let Some(turn) = sent_turn else {
                 // It keeps its event, and is tried again.
+                let restored = if ends {
+                    self.store.insert_wait(&record)
+                } else {
+                    self.store.restore_wait(&record)
+                };
+                if let Err(err) = restored {
+                    store_failed(log, &err);
+                }
                 self.later.start_retry.insert(id.clone(), Instant::now() + START_RETRY);
                 broadcasts.extend(outcome.broadcasts);
                 continue;
@@ -843,32 +875,19 @@ impl Service {
                 }
                 broadcasts.push(b);
             }
-            let mut fired = fired;
-            fired.push(now);
-            let next_at = match (self.later.live.get(&id).map(|l| &l.on), record.next_at) {
-                (Some(On::Time { every: Some(every) }), Some(at)) => Some(next_after(at, *every, now)),
-                _ => None,
-            };
             if ends {
                 self.later.live.remove(&id);
-                match self.store.delete_wait(&id) {
-                    Ok(_) => broadcasts.push(wait_event(
-                        &WaitRecord {
-                            turns: record.turns + 1,
-                            pending: None,
-                            ..record
-                        },
-                        "ended",
-                        Some("came"),
-                    )),
-                    Err(err) => store_failed(log, &err),
-                }
-            } else {
-                match self.store.note_wait_started_turn(&id, &fired, next_at) {
-                    Ok(Some(updated)) => broadcasts.push(wait_event(&updated, "waiting", None)),
-                    Ok(None) => {}
-                    Err(err) => store_failed(log, &err),
-                }
+                broadcasts.push(wait_event(
+                    &WaitRecord {
+                        turns: record.turns + 1,
+                        pending: None,
+                        ..record
+                    },
+                    "ended",
+                    Some("came"),
+                ));
+            } else if let Some(updated) = updated {
+                broadcasts.push(wait_event(&updated, "waiting", None));
             }
         }
         broadcasts
@@ -1010,14 +1029,22 @@ impl Service {
             };
         };
         match self.store.wait(id) {
-            Ok(Some(record)) if record.thread_id == thread_id => {
-                let broadcasts = self.end_later_wait(record, "ended", log);
-                RequestOutcome {
+            Ok(Some(record)) if record.thread_id == thread_id => match self.end_later_wait(record, "ended", log) {
+                Ok(broadcasts) => RequestOutcome {
                     reply: Some(mcp_result_json(true, format!("The wait {id} has ended."), None)),
                     subscribe: None,
                     broadcasts,
-                }
-            }
+                },
+                Err(err) => RequestOutcome {
+                    reply: Some(mcp_result_json(
+                        false,
+                        format!("Lever could not end the wait: {err}"),
+                        None,
+                    )),
+                    subscribe: None,
+                    broadcasts: Vec::new(),
+                },
+            },
             Ok(_) => RequestOutcome {
                 reply: Some(mcp_result_json(false, format!("This thread has no wait {id}."), None)),
                 subscribe: None,
@@ -1035,18 +1062,21 @@ impl Service {
         }
     }
 
-    fn end_later_wait(&mut self, record: WaitRecord, why: &str, log: &mut Log) -> Vec<Broadcast> {
+    /// Ends a wait: the record first, and Lever stops watching it only once
+    /// the record has let it go.
+    fn end_later_wait(&mut self, record: WaitRecord, why: &str, log: &mut Log) -> Result<Vec<Broadcast>, String> {
+        let ended = self
+            .store
+            .delete_wait(&record.id)
+            .inspect_err(|err| store_failed(log, err))?;
         self.later.live.remove(&record.id);
         self.later.pending.remove(&record.id);
         self.later.start_retry.remove(&record.id);
-        match self.store.delete_wait(&record.id) {
-            Ok(true) => vec![wait_event(&record, "ended", Some(why))],
-            Ok(false) => Vec::new(),
-            Err(err) => {
-                store_failed(log, &err);
-                Vec::new()
-            }
-        }
+        Ok(if ended {
+            vec![wait_event(&record, "ended", Some(why))]
+        } else {
+            Vec::new()
+        })
     }
 
     /// `waits`: every wait, or one thread's. With `watch`, the peer is told of
@@ -1083,10 +1113,13 @@ impl Service {
             return error_outcome("invalid-request", "Expected a non-empty string wait field.");
         };
         match self.store.wait(id) {
-            Ok(Some(record)) => RequestOutcome {
-                reply: Some(json!({ "reply": "ok" })),
-                subscribe: None,
-                broadcasts: self.end_later_wait(record, "ended", log),
+            Ok(Some(record)) => match self.end_later_wait(record, "ended", log) {
+                Ok(broadcasts) => RequestOutcome {
+                    reply: Some(json!({ "reply": "ok" })),
+                    subscribe: None,
+                    broadcasts,
+                },
+                Err(err) => error_outcome("storage-error", &err),
             },
             Ok(None) => error_outcome("no-wait", &format!("There is no wait {id}.")),
             Err(err) => error_outcome("storage-error", &err),
@@ -1097,8 +1130,14 @@ impl Service {
     /// (ADR 0058).
     pub(super) fn hold_waits_for_stop(&mut self, thread_id: Option<&str>, log: &mut Log) -> Vec<Broadcast> {
         self.load_later_waits(log);
-        if let Some(tid) = thread_id {
-            self.later.stopped.insert(tid.to_string());
+        match thread_id {
+            Some(tid) => {
+                self.later.stopped.insert(tid.to_string());
+            }
+            None => {
+                let threads: Vec<String> = self.later.live.values().map(|l| l.thread_id.clone()).collect();
+                self.later.stopped.extend(threads);
+            }
         }
         match self.store.hold_waits(thread_id, HELD_FOR_STOP, unix_now()) {
             Ok(held) => held
@@ -1122,16 +1161,22 @@ impl Service {
         self.load_later_waits(log);
         self.later.stopped.remove(thread_id);
         let now = unix_now();
-        let lifted = match self.store.lift_waits(thread_id, now) {
-            Ok(lifted) => lifted,
+        let held = match self.store.waits(Some(thread_id)) {
+            Ok(waits) => waits.into_iter().filter(|w| w.held.is_some()).collect::<Vec<_>>(),
             Err(err) => {
                 store_failed(log, &err);
                 return Vec::new();
             }
         };
+        if held.is_empty() {
+            return Vec::new();
+        }
         let mut broadcasts = Vec::new();
-        for record in lifted {
-            let gone = match self.later.live.get(&record.id).map(|l| &l.on) {
+        // What passed while they were held is settled while they are still
+        // held, so a Lever that stops in between starts no turn for it.
+        for record in &held {
+            let on = self.later.live.get(&record.id).map(|l| &l.on);
+            let gone = match on {
                 Some(On::Time { every: None }) => record.next_at.is_none_or(|at| at <= now),
                 Some(On::Process { .. }) => self
                     .later
@@ -1141,26 +1186,36 @@ impl Service {
                 _ => false,
             };
             if gone {
-                broadcasts.extend(self.end_later_wait(record, "passed", log));
+                if let Ok(ended) = self.end_later_wait(record.clone(), "passed", log) {
+                    broadcasts.extend(ended);
+                }
                 continue;
             }
-            if let (Some(On::Time { every: Some(every) }), Some(at)) =
-                (self.later.live.get(&record.id).map(|l| &l.on), record.next_at)
+            if let (Some(On::Time { every: Some(every) }), Some(at)) = (on, record.next_at)
                 && at <= now
+                && let Err(err) = self
+                    .store
+                    .set_wait_next_at(&record.id, Some(next_after(at, *every, now)))
             {
-                let next = next_after(at, *every, now);
-                if let Err(err) = self.store.set_wait_next_at(&record.id, Some(next)) {
-                    store_failed(log, &err);
-                }
+                store_failed(log, &err);
             }
-            // Window events that came while it was held are none of its.
-            let seq = self.waits.current_seq();
+        }
+        // Window events Fulcrum sent while they were held are none of theirs,
+        // whether or not Lever has read them yet.
+        self.drain_thread_watchers();
+        let seq = self.waits.current_seq();
+        let lifted = match self.store.lift_waits(thread_id, now) {
+            Ok(lifted) => lifted,
+            Err(err) => {
+                store_failed(log, &err);
+                return broadcasts;
+            }
+        };
+        for record in lifted {
             if let Some(live) = self.later.live.get_mut(&record.id) {
                 live.seen_seq = live.seen_seq.max(seq);
             }
-            if let Ok(Some(record)) = self.store.wait(&record.id) {
-                broadcasts.push(wait_event(&record, "waiting", None));
-            }
+            broadcasts.push(wait_event(&record, "waiting", None));
         }
         broadcasts
     }

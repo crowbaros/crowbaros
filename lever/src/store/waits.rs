@@ -172,9 +172,10 @@ impl Store {
         self.wait(id)
     }
 
-    /// Lifts the hold on every held wait of a thread. The times it started
-    /// turns before are forgotten, so a wait held for coming too often starts
-    /// afresh. Returns the waits it lifted.
+    /// Lifts the hold on every held wait of a thread. A wait held for coming
+    /// too often forgets when it started turns, and starts afresh; one a Stop
+    /// held keeps them, so a Stop and a message do not reset its bounds.
+    /// Returns the waits it lifted.
     pub fn lift_waits(&self, thread_id: &str, now: i64) -> Result<Vec<WaitRecord>, String> {
         self.all_or_none("lift waits", || {
             let held: Vec<WaitRecord> = self
@@ -185,7 +186,8 @@ impl Store {
             for wait in &held {
                 self.conn
                     .execute(
-                        "UPDATE waits SET held = NULL, lifted_at = ?2, fired = '[]' WHERE id = ?1",
+                        "UPDATE waits SET held = NULL, lifted_at = ?2, \
+                         fired = CASE WHEN held = 'too-often' THEN '[]' ELSE fired END WHERE id = ?1",
                         params![wait.id, now],
                     )
                     .map_err(|e| format!("could not lift the wait: {e}"))?;
@@ -202,6 +204,18 @@ impl Store {
         self.conn
             .execute("UPDATE waits SET pending = ?2 WHERE id = ?1", params![id, pending])
             .map_err(|e| format!("could not keep the wait's event: {e}"))?;
+        Ok(())
+    }
+
+    /// Puts back what a wait was, after a turn it was to start did not.
+    pub fn restore_wait(&self, wait: &WaitRecord) -> Result<(), String> {
+        let fired = serde_json::to_string(&wait.fired).unwrap_or_else(|_| "[]".to_string());
+        self.conn
+            .execute(
+                "UPDATE waits SET pending = ?2, fired = ?3, turns = ?4, next_at = ?5 WHERE id = ?1",
+                params![wait.id, wait.pending, fired, wait.turns as i64, wait.next_at],
+            )
+            .map_err(|e| format!("could not put the wait back: {e}"))?;
         Ok(())
     }
 

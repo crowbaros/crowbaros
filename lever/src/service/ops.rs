@@ -161,7 +161,7 @@ impl Service {
                 if self.request_from_thread() {
                     outcome
                 } else {
-                    self.lift_holds_on_message(outcome, log)
+                    self.lift_holds_on_message(outcome, value, log)
                 }
             }
             "waits" => self.handle_waits(value, log),
@@ -184,18 +184,29 @@ impl Service {
     /// Whether the request in hand came from inside a thread's control group:
     /// from the Agent, not the person.
     pub(super) fn request_from_thread(&self) -> bool {
-        self.request_pid
-            .is_some_and(|pid| self.cgroups.thread_id_for_pid(pid).is_some())
+        // A sender that is gone by now cannot be told from a thread's: it
+        // lifts nothing.
+        self.request_pid.is_some_and(|pid| {
+            !std::path::Path::new(&format!("/proc/{pid}")).exists() || self.cgroups.thread_id_for_pid(pid).is_some()
+        })
     }
 
-    /// Lifts the hold on the waits of the thread a message went to, once it
-    /// went: as a turn, into one, or behind one.
-    pub(super) fn lift_holds_on_message(&mut self, mut outcome: RequestOutcome, log: &mut Log) -> RequestOutcome {
-        let went = outcome.reply.as_ref().and_then(|reply| {
-            matches!(reply["reply"].as_str(), Some("sent" | "steered" | "queued"))
+    /// Lifts the hold on the waits of the thread a message went to, once
+    /// Lever took it: as a turn, into one, behind one, or to be answered once
+    /// what it waits on is done (a capture it carries, or the harness taking
+    /// it into a turn).
+    pub(super) fn lift_holds_on_message(
+        &mut self,
+        mut outcome: RequestOutcome,
+        value: &Value,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        let went = match outcome.reply.as_ref() {
+            Some(reply) => matches!(reply["reply"].as_str(), Some("sent" | "steered" | "queued"))
                 .then(|| reply["thread"].as_str().map(str::to_string))
-                .flatten()
-        });
+                .flatten(),
+            None => value["thread"].as_str().map(str::to_string),
+        };
         if let Some(thread) = went {
             outcome.broadcasts.extend(self.lift_waits(&thread, log));
         }

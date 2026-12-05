@@ -669,3 +669,103 @@ fn a_wait_that_came_while_its_thread_works_waits_for_the_turn_to_end_without_spi
 
     lever.kill_and_wait();
 }
+
+#[test]
+fn a_process_that_ends_while_its_wait_is_held_does_not_spin_lever() {
+    let dir = TempDir::new();
+    let pid_file = dir.0.join("sleep.pid");
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "modes": true,
+            "turns": [
+                came_turn(),
+                { "match": "set", "steps": [
+                    { "kind": "spawn", "pid_file": pid_file.to_str().unwrap(), "detach": true },
+                    { "kind": "mcp_call", "id": "c1", "tool": "set_wait", "arguments": { "on": "process_exited" },
+                      "pid_from_file": pid_file.to_str().unwrap(), "reply": "PROC={mcp_result}\n|" }
+                ] },
+                { "match": "hello", "steps": [ { "kind": "text", "text": "Hello." } ] }
+            ]
+        }),
+    );
+    let mut lever = start_lever(&dir.0, &script, None);
+    let (mut watcher, _) = watch_waits(&lever.person);
+    let mut peer = handshake(&lever.person);
+    let (tid, turn1) = send_in(&mut peer, None, "set", "full-access");
+    let proc_wait = tool_result(&turn_events(&mut peer, &tid, turn1), "PROC=");
+    assert!(proc_wait["wait"].is_string(), "{proc_wait}");
+
+    write_frame(&mut peer, &json!({ "op": "stop", "thread": tid })).unwrap();
+    read_until(&mut peer, |f| f.get("reply").is_some());
+    assert_eq!(next_wait_event(&mut watcher, "held")["wait"]["wait"], proc_wait["wait"]);
+
+    // The process ends while its wait is held: no turn, and Lever stays still.
+    let pid: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    std::thread::sleep(Duration::from_millis(300));
+    let before = cpu_ticks(lever.pid());
+    std::thread::sleep(Duration::from_millis(1000));
+    let used = cpu_ticks(lever.pid()) - before;
+    assert!(
+        used < 30,
+        "Lever used {used} ticks of CPU in a second after a held wait's process ended"
+    );
+    assert!(a_turn_begins_within(&mut peer, &tid, 200).is_none());
+
+    // The person's message: the wait it held is over, and ends.
+    let (_, turn) = send_in(&mut peer, Some(&tid), "hello", "full-access");
+    turn_events(&mut peer, &tid, turn);
+    let ended = next_wait_event(&mut watcher, "ended");
+    assert_eq!(ended["why"], "passed");
+    assert!(list_waits(&lever.person).is_empty());
+
+    lever.kill_and_wait();
+}
+
+#[test]
+fn a_stop_and_a_message_do_not_reset_how_often_a_wait_may_start_a_turn() {
+    let dir = TempDir::new();
+    let fulcrum = FakeFulcrum::start(&dir.0, Vec::new());
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "modes": true,
+            "turns": [
+                came_turn(),
+                { "match": "set", "steps": [
+                    set_wait_step("c1", json!({ "on": "window_opened", "app_id": "foot", "repeat": true }), "WIN")
+                ] },
+                { "match": "hello", "steps": [ { "kind": "text", "text": "Hello." } ] }
+            ]
+        }),
+    );
+    let mut lever = start_lever(&dir.0, &script, Some(&fulcrum.socket));
+    let (mut watcher, _) = watch_waits(&lever.person);
+    let mut peer = handshake(&lever.person);
+    let (tid, turn1) = send_in(&mut peer, None, "set", "full-access");
+    let win = tool_result(&turn_events(&mut peer, &tid, turn1), "WIN=");
+    fulcrum.wait_thread_watcher_bound(&tid);
+
+    fulcrum.open_window("0x4", "foot", "one", 1);
+    let message = next_wait_turn(&mut peer, &tid);
+    turn_events(&mut peer, &tid, message["turn"].as_u64().unwrap());
+
+    // A Stop, and the person's message, within the minute.
+    write_frame(&mut peer, &json!({ "op": "stop", "thread": tid })).unwrap();
+    read_until(&mut peer, |f| f.get("reply").is_some());
+    let (_, turn) = send_in(&mut peer, Some(&tid), "hello", "full-access");
+    turn_events(&mut peer, &tid, turn);
+
+    // Another window within the minute: the wait is held for coming too
+    // often, as it would be had nobody stopped it.
+    fulcrum.open_window("0x5", "foot", "two", 1);
+    watcher.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let held = read_until(&mut watcher, |f| {
+        f["event"] == "wait" && f["wait"]["held"] == "too-often"
+    });
+    assert_eq!(held["wait"]["wait"], win["wait"]);
+    assert!(a_turn_begins_within(&mut peer, &tid, 400).is_none());
+
+    lever.kill_and_wait();
+}
