@@ -58,7 +58,7 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent default-mode [MODE]      show or set the mode new threads start in
        crowbar-agent default-start [--harness ID] [--model M] [--effort E] [--mode MODE] [--clear]
                                               show or set how new threads start
-       crowbar-agent login                    sign in to a provider with OpenCode
+       crowbar-agent login [--harness ID]     sign in to a harness instance
        crowbar-agent status                   Lever's status and available harnesses
 
 Modes are ask-first, full-access, and plan. New threads start in ask-first
@@ -155,7 +155,9 @@ enum Command {
         instance: Option<String>,
         enabled: Option<bool>,
     },
-    Login,
+    Login {
+        instance: Option<String>,
+    },
     Status,
     Help,
     Version,
@@ -411,6 +413,26 @@ fn command(args: &[String]) -> Result<Command, String> {
                     model: args[1].clone(),
                 }),
                 _ => Err("efforts takes `[--harness ID]` and a Model ID".to_string()),
+            };
+        }
+        if first == "login" {
+            return match args.len() {
+                1 => Ok(Command::Login { instance: None }),
+                2 => {
+                    if let Some(raw) = args[1].strip_prefix("crowbar-agent-signin://") {
+                        let id = raw.trim().trim_matches('/');
+                        if !id.is_empty() && !id.contains('/') {
+                            return Ok(Command::Login {
+                                instance: Some(id.to_string()),
+                            });
+                        }
+                    }
+                    Err("login takes at most `--harness ID`".to_string())
+                }
+                3 if args[1] == "--harness" && !args[2].trim().is_empty() => Ok(Command::Login {
+                    instance: Some(args[2].clone()),
+                }),
+                _ => Err("login takes at most `--harness ID`".to_string()),
             };
         }
         if first == "free-models" {
@@ -741,8 +763,6 @@ fn command(args: &[String]) -> Result<Command, String> {
         Some("waits") => Err("waits takes nothing else".to_string()),
         Some("end-wait") if words.len() == 2 => Ok(Command::EndWait { wait: words[1].clone() }),
         Some("end-wait") => Err("end-wait takes a wait's ID, as `crowbar-agent waits` shows it".to_string()),
-        Some("login") if words.len() == 1 => Ok(Command::Login),
-        Some("login") => Err("login takes nothing else".to_string()),
         Some("default-mode") if words.len() == 1 => Ok(Command::DefaultMode { mode: None }),
         Some("default-mode") if words.len() == 2 => Ok(Command::DefaultMode {
             mode: Some(words[1].clone()),
@@ -769,7 +789,7 @@ fn main() -> ExitCode {
             println!("crowbar-agent {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
-        Ok(Command::Login) => return onboarding::login(),
+        Ok(Command::Login { instance }) => return onboarding::login(instance.as_deref()),
         Ok(asked) => asked,
         Err(why) => {
             eprintln!("crowbar-agent: {why}\n{USAGE}");
@@ -844,7 +864,7 @@ fn main() -> ExitCode {
         Command::EndWait { wait } => commands::end_wait(&mut lever, wait),
         Command::FreeModels { instance, enabled } => commands::free_models(&mut lever, instance.as_deref(), *enabled),
         Command::Status => commands::status(&mut lever),
-        Command::Login | Command::Help | Command::Version => Ok(Ended::Done),
+        Command::Login { .. } | Command::Help | Command::Version => Ok(Ended::Done),
     };
     match ended {
         Ok(Ended::Done) => ExitCode::SUCCESS,
@@ -1109,7 +1129,19 @@ mod tests {
                 enabled: Some(true)
             })
         );
-        assert_eq!(read(&["login"]), Ok(Command::Login));
+        assert_eq!(read(&["login"]), Ok(Command::Login { instance: None }));
+        assert_eq!(
+            read(&["login", "--harness", "work"]),
+            Ok(Command::Login {
+                instance: Some("work".into())
+            })
+        );
+        assert_eq!(
+            read(&["login", "crowbar-agent-signin://claude-work"]),
+            Ok(Command::Login {
+                instance: Some("claude-work".into())
+            })
+        );
         assert_eq!(read(&["status"]), Ok(Command::Status));
         assert_eq!(read(&["--help"]), Ok(Command::Help));
         assert_eq!(read(&["--version"]), Ok(Command::Version));

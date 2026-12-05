@@ -73,6 +73,32 @@ fn opencode_effective_env(instance: &HarnessInstanceConfig) -> Vec<(String, Stri
     env
 }
 
+fn claude_effective_env(instance: &HarnessInstanceConfig) -> Vec<(String, String)> {
+    let mut env: Vec<(String, String)> = instance.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let has_key = |env: &[(String, String)], key: &str| env.iter().any(|(k, _)| k == key);
+
+    if let Some(raw_dir) = instance.config_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let dir = expand_tilde(raw_dir);
+        if !has_key(&env, "CLAUDE_CONFIG_DIR") {
+            env.push(("CLAUDE_CONFIG_DIR".to_string(), dir.to_string_lossy().into_owned()));
+        }
+    }
+    env
+}
+
+/// Resolves which harness instance `login` should target from Lever's
+/// `InstancesSnapshot`: an explicit `requested` ID matches any configured
+/// instance; otherwise falls back to the active OpenCode instance.
+fn resolve_login_instance<'a>(
+    snapshot: &'a InstancesSnapshot,
+    requested: Option<&str>,
+) -> Option<&'a HarnessInstanceConfig> {
+    if let Some(id) = requested {
+        return snapshot.instances.iter().map(|s| &s.config).find(|c| c.id == id);
+    }
+    resolve_opencode_instance(snapshot, None)
+}
+
 /// Resolves which OpenCode instance `login` or onboarding sign-in should target
 /// from Lever's `InstancesSnapshot`: explicit `requested` ID if given, else
 /// `new_thread.instance` (if enabled OpenCode), else `last_pick.instance` (if
@@ -116,58 +142,106 @@ fn resolve_opencode_instance<'a>(
         .find(|c| c.enabled && c.kind == HarnessKind::OpenCode)
 }
 
-fn fetch_opencode_instance(lever: &mut Connection, requested: Option<&str>) -> Option<HarnessInstanceConfig> {
+fn fetch_login_instance(lever: &mut Connection, requested: Option<&str>) -> Option<HarnessInstanceConfig> {
     let Ok(Reply::Instances(snapshot)) = lever.request(&ClientRequest::Instances) else {
         return None;
     };
-    resolve_opencode_instance(&snapshot, requested).cloned()
+    resolve_login_instance(&snapshot, requested).cloned()
 }
 
-/// Runs OpenCode's own sign-in directly in this terminal against `instance`
-/// (using its configured program and isolated config/XDG environment when
-/// present), or the default `opencode` binary on `PATH` if Lever is not
-/// reachable. Lever holds no credential and relays none.
-fn run_opencode_login(instance: Option<&HarnessInstanceConfig>) -> ExitCode {
-    let mut cmd = match instance {
-        Some(inst) if !inst.program.trim().is_empty() => {
-            let program = expand_tilde(&inst.program);
-            let mut c = Command::new(&program);
-            for (k, v) in opencode_effective_env(inst) {
-                c.env(k, v);
+fn build_sign_in_command(instance: Option<&HarnessInstanceConfig>) -> std::result::Result<Command, String> {
+    match instance {
+        Some(inst) => match inst.kind {
+            HarnessKind::OpenCode => {
+                let program = if inst.program.trim().is_empty() {
+                    PathBuf::from("opencode")
+                } else {
+                    expand_tilde(&inst.program)
+                };
+                let mut c = Command::new(&program);
+                for (k, v) in opencode_effective_env(inst) {
+                    c.env(k, v);
+                }
+                c.args(["auth", "login"]);
+                Ok(c)
             }
-            c
+            HarnessKind::ClaudeCode => {
+                let program = if inst.program.trim().is_empty() {
+                    PathBuf::from("claude")
+                } else {
+                    expand_tilde(&inst.program)
+                };
+                let mut c = Command::new(&program);
+                for (k, v) in claude_effective_env(inst) {
+                    c.env(k, v);
+                }
+                c.args(["auth", "login"]);
+                Ok(c)
+            }
+            HarnessKind::Acp => Err(format!(
+                "Harness '{}' (Agent Client Protocol) has no sign-in flow.",
+                inst.name
+            )),
+        },
+        None => {
+            let mut c = Command::new("opencode");
+            c.args(["auth", "login"]);
+            Ok(c)
         }
-        _ => Command::new("opencode"),
+    }
+}
+
+/// Runs the harness's own sign-in directly in this terminal against `instance`
+/// (using its configured program and isolated config environment when present),
+/// or the default `opencode` binary on `PATH` if Lever is not reachable.
+/// Lever holds no credential and relays none.
+fn run_harness_login(instance: Option<&HarnessInstanceConfig>) -> ExitCode {
+    let mut cmd = match build_sign_in_command(instance) {
+        Ok(c) => c,
+        Err(why) => {
+            eprintln!("crowbar-agent: {why}");
+            return ExitCode::FAILURE;
+        }
     };
-    match cmd.args(["auth", "login"]).status() {
+    let label = instance.map(|i| i.name.as_str()).unwrap_or("opencode");
+    match cmd.status() {
         Ok(status) if status.success() => ExitCode::SUCCESS,
         Ok(status) if status.signal() == Some(libc::SIGINT) => ExitCode::from(130),
         Ok(_) => ExitCode::FAILURE,
         Err(err) => {
-            eprintln!("crowbar-agent: could not run `opencode auth login`: {err}.");
+            eprintln!("crowbar-agent: could not run sign-in for {label}: {err}.");
             ExitCode::FAILURE
         }
     }
 }
 
-/// `crowbar-agent login`: runs OpenCode's own sign-in in this terminal against
-/// the active OpenCode instance (when Lever is reachable), and refreshes its
-/// state and Model list afterwards.
-pub fn login() -> ExitCode {
-    let target = Connection::connect()
-        .ok()
-        .and_then(|mut lever| fetch_opencode_instance(&mut lever, None));
-    let code = run_opencode_login(target.as_ref());
-    if code == ExitCode::SUCCESS
-        && let Ok(mut lever) = Connection::connect()
+/// `crowbar-agent login [--harness ID]`: runs the harness's own sign-in in this
+/// terminal against the named instance (or active OpenCode instance when none
+/// is named), then asks Lever to look again and refreshes Models on success.
+pub fn login(requested: Option<&str>) -> ExitCode {
+    let mut lever_reached = false;
+    let target = Connection::connect().ok().and_then(|mut lever| {
+        lever_reached = true;
+        fetch_login_instance(&mut lever, requested)
+    });
+    if let Some(id) = requested
+        && lever_reached
+        && target.is_none()
     {
+        eprintln!("crowbar-agent: There is no harness instance '{id}'.");
+        return ExitCode::FAILURE;
+    }
+    let code = run_harness_login(target.as_ref());
+    if let Ok(mut lever) = Connection::connect() {
         let target_id = target.as_ref().map(|i| i.id.clone());
         let _ = lever.request(&ClientRequest::CheckInstances { id: target_id.clone() });
-        let _ = lever.request(&ClientRequest::Models {
-            instance: target_id,
-            refresh: true,
-            include_hidden: false,
-        });
+        if code == ExitCode::SUCCESS {
+            let _ = lever.request(&ClientRequest::Models {
+                instance: target_id,
+                refresh: true,
+                include_hidden: false,
+            });
+        }
     }
     code
 }
@@ -249,8 +323,8 @@ pub fn ensure_model_choice(lever: &mut Connection, instance: Option<&str>, inter
             Ok(None)
         }
         "2" => {
-            let target_cfg = fetch_opencode_instance(lever, resolved_instance.as_deref());
-            let code = run_opencode_login(target_cfg.as_ref());
+            let target_cfg = fetch_login_instance(lever, resolved_instance.as_deref());
+            let code = run_harness_login(target_cfg.as_ref());
             if code == ExitCode::from(130) {
                 return Ok(Some(Ended::Stopped));
             }
@@ -278,5 +352,105 @@ pub fn ensure_model_choice(lever: &mut Connection, instance: Option<&str>, inter
             eprintln!("crowbar-agent: No Model chosen. Run `crowbar-agent free-models on` or `crowbar-agent login`.");
             Ok(Some(Ended::Failed))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crowbar_ipc::protocol::{HarnessInstanceStatus, InstanceModelsConfig, InstanceState, LastPick, NewThreadStart};
+    use std::collections::BTreeMap;
+
+    fn sample_instance(id: &str, kind: HarnessKind, config_dir: Option<&str>) -> HarnessInstanceConfig {
+        HarnessInstanceConfig {
+            id: id.into(),
+            kind,
+            name: id.into(),
+            accent: "#49D7E8".into(),
+            enabled: true,
+            program: match kind {
+                HarnessKind::OpenCode => "/usr/local/bin/opencode".into(),
+                HarnessKind::ClaudeCode => "/tmp/claude".into(),
+                HarnessKind::Acp => "/tmp/my-acp".into(),
+            },
+            config_dir: config_dir.map(str::to_string),
+            args: vec![],
+            env: BTreeMap::new(),
+            sensitive_env: vec![],
+            free_hosted_models: false,
+            models: InstanceModelsConfig::default(),
+            watch_paths: vec![],
+        }
+    }
+
+    #[test]
+    fn claude_code_login_sets_config_dir_and_auth_login() {
+        let inst = sample_instance("claude-work", HarnessKind::ClaudeCode, Some("/tmp/claude-work"));
+        let cmd = build_sign_in_command(Some(&inst)).expect("claude command");
+        assert_eq!(cmd.get_program(), "/tmp/claude");
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args, ["auth", "login"]);
+        let envs: Vec<_> = cmd
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_str()?.to_string(), v?.to_str()?.to_string())))
+            .collect();
+        assert!(envs.contains(&("CLAUDE_CONFIG_DIR".into(), "/tmp/claude-work".into())));
+    }
+
+    #[test]
+    fn opencode_login_sets_isolated_xdg_env() {
+        let inst = sample_instance("oc-work", HarnessKind::OpenCode, Some("/tmp/oc-work"));
+        let cmd = build_sign_in_command(Some(&inst)).expect("opencode command");
+        assert_eq!(cmd.get_program(), "/usr/local/bin/opencode");
+        let envs: Vec<_> = cmd
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_str()?.to_string(), v?.to_str()?.to_string())))
+            .collect();
+        assert!(envs.contains(&("OPENCODE_CONFIG_DIR".into(), "/tmp/oc-work".into())));
+        assert!(envs.contains(&("XDG_DATA_HOME".into(), "/tmp/oc-work/data".into())));
+    }
+
+    #[test]
+    fn acp_login_is_refused() {
+        let inst = sample_instance("custom-acp", HarnessKind::Acp, None);
+        let err = build_sign_in_command(Some(&inst)).unwrap_err();
+        assert!(err.contains("no sign-in flow"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn resolve_login_instance_finds_explicit_claude_or_falls_back_to_opencode() {
+        let snap = InstancesSnapshot {
+            instances: vec![
+                HarnessInstanceStatus {
+                    config: sample_instance("opencode", HarnessKind::OpenCode, None),
+                    builtin: true,
+                    state: InstanceState::NotSignedIn,
+                    version: None,
+                    signed_in_as: None,
+                    state_detail: None,
+                },
+                HarnessInstanceStatus {
+                    config: sample_instance("claude-work", HarnessKind::ClaudeCode, Some("/tmp/cw")),
+                    builtin: false,
+                    state: InstanceState::NotSignedIn,
+                    version: None,
+                    signed_in_as: None,
+                    state_detail: None,
+                },
+            ],
+            new_thread: NewThreadStart::default(),
+            last_pick: LastPick::default(),
+            settings_path: None,
+            settings_error: None,
+        };
+        assert_eq!(
+            resolve_login_instance(&snap, Some("claude-work")).map(|i| i.id.as_str()),
+            Some("claude-work")
+        );
+        assert_eq!(resolve_login_instance(&snap, Some("missing")), None);
+        assert_eq!(
+            resolve_login_instance(&snap, None).map(|i| i.id.as_str()),
+            Some("opencode")
+        );
     }
 }
