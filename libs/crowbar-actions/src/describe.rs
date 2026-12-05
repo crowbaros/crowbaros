@@ -46,7 +46,7 @@ pub enum ActionId {
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 17;
+    pub const COUNT: usize = 22;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
