@@ -603,6 +603,24 @@ fn a_wait_on_a_service_is_refused_while_no_one_writes_the_report() {
     let dir = TempDir::new();
     let report = report_path(&dir.0);
     write_report(&report, REPORT_BEFORE);
+    let script = write_script(
+        &dir.0,
+        &json!({ "modes": true, "turns": [
+            // A wait that outlasts the turn keeps Lever watching the report.
+            { "match": "fresh", "steps": [ set_wait_step("c1", json!({ "on": "service_failed", "service": "cups" }), "FRESH") ] },
+            { "match": "stale", "steps": [
+                wait_step("c2", json!({ "on": "service_failed", "timeout_ms": 5000 }), "STALE")
+            ] }
+        ] }),
+    );
+    let project_dir = project(&dir.0, "p");
+    let mut lever = start_lever(&dir.0, &script, &report);
+    let mut peer = handshake(&lever.person);
+    let (tid, turn) = send_in(&mut peer, None, "fresh", &project_dir);
+    let events = turn_events(&mut peer, &tid, turn);
+    assert!(tool_result(&events, "FRESH=")["wait"].is_string(), "{events:?}");
+
+    // No one writes it any more.
     let old = std::time::SystemTime::now() - Duration::from_secs(120);
     std::fs::File::options()
         .write(true)
@@ -610,18 +628,44 @@ fn a_wait_on_a_service_is_refused_while_no_one_writes_the_report() {
         .unwrap()
         .set_modified(old)
         .unwrap();
-    let script = write_script(
-        &dir.0,
-        &json!({ "modes": true, "turns": [{ "match": "services", "steps": [
-            wait_step("c1", json!({ "on": "service_failed", "timeout_ms": 5000 }), "STALE")
-        ] }] }),
-    );
-    let project_dir = project(&dir.0, "p");
-    let mut lever = start_lever(&dir.0, &script, &report);
-    let mut peer = handshake(&lever.person);
-    let (tid, turn) = send_in(&mut peer, None, "services", &project_dir);
+    let (_, turn) = send_in(&mut peer, Some(&tid), "stale", &project_dir);
     let events = turn_events(&mut peer, &tid, turn);
     let said = tool_result(&events, "STALE=");
     assert!(said.as_str().is_some_and(|t| t.contains("last written")), "{said}");
+    lever.kill_and_wait();
+}
+
+#[test]
+fn a_repeating_wait_on_a_folder_hears_what_is_written_in_it_once_it_is_made_again() {
+    let dir = TempDir::new();
+    let report = report_path(&dir.0);
+    let mine = project(&dir.0, "mine");
+    std::fs::create_dir_all(mine.join("out")).unwrap();
+    let script = write_script(
+        &dir.0,
+        &json!({ "modes": true, "turns": [
+            came_turn(),
+            { "match": "set", "steps": [ set_wait_step("c1", json!({ "on": "file_changed", "path": "out", "repeat": true }), "FILE") ] }
+        ] }),
+    );
+    let mut lever = start_lever(&dir.0, &script, &report);
+    let mut peer = handshake(&lever.person);
+    let (tid, turn) = send_in(&mut peer, None, "set", &mine);
+    turn_events(&mut peer, &tid, turn);
+    std::fs::remove_dir(mine.join("out")).unwrap();
+    let message = next_wait_turn(&mut peer, &tid);
+    assert!(message["text"].as_str().unwrap().contains(r#""change":"removed""#));
+    turn_events(&mut peer, &tid, message["turn"].as_u64().unwrap());
+    // Made again only after Lever first tried to watch it again.
+    std::thread::sleep(Duration::from_millis(500));
+    std::fs::create_dir(mine.join("out")).unwrap();
+    // Lever tries again within 5 s; then a write inside it is heard. Within
+    // the minute, the wait is held for coming too often: it heard it.
+    std::thread::sleep(Duration::from_millis(5600));
+    std::fs::write(mine.join("out/app"), "x").unwrap();
+    wait_until("the wait to hear the write", || {
+        let waits = ask_lever(&mut handshake(&lever.person), json!({ "op": "waits" }));
+        waits["waits"][0]["held"] == "too-often"
+    });
     lever.kill_and_wait();
 }

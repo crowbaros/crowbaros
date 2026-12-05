@@ -108,8 +108,9 @@ pub struct Drained {
     /// Each change, with the scopes it is for.
     pub events: Vec<(FileEvent, Vec<String>)>,
     /// Scopes whose own folder is gone, moved, or no longer what its path
-    /// names, with that folder. They are no longer watched.
-    pub lost: Vec<(String, PathBuf)>,
+    /// names, with that folder and whether the scope took all under it.
+    /// They are no longer watched.
+    pub lost: Vec<(String, PathBuf, bool)>,
     /// More changes wait to be read.
     pub more: bool,
 }
@@ -352,14 +353,14 @@ impl ProjectFiles {
 
     /// The scopes whose own folder is no longer watched, taken out, with
     /// their folders.
-    fn take_lost(&mut self) -> Vec<(String, PathBuf)> {
-        let lost: Vec<(String, PathBuf)> = self
+    fn take_lost(&mut self) -> Vec<(String, PathBuf, bool)> {
+        let lost: Vec<(String, PathBuf, bool)> = self
             .scopes
             .iter()
             .filter(|(_, s)| s.root_wd.is_none_or(|wd| !self.dirs.contains_key(&wd)))
-            .map(|(o, s)| (o.clone(), s.dir.clone()))
+            .map(|(o, s)| (o.clone(), s.dir.clone(), s.recursive))
             .collect();
-        for (owner, _) in &lost {
+        for (owner, _, _) in &lost {
             self.remove_scope(owner);
         }
         lost
@@ -541,7 +542,7 @@ mod tests {
                     seen.push((ev.path, ev.change));
                 }
             }
-            lost.extend(drained.lost.into_iter().map(|(owner, _)| owner));
+            lost.extend(drained.lost.into_iter().map(|(owner, _, _)| owner));
             std::thread::sleep(Duration::from_millis(20));
         }
         (seen, lost)

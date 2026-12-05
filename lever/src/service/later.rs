@@ -671,6 +671,42 @@ impl Service {
         }
     }
 
+    /// Reads what changed in the projects before a harness is heard, and
+    /// marks it as taken by each file wait whose turn still works: the
+    /// turn's last write and its end can come in one wake, and the write is
+    /// the turn's own.
+    pub(super) fn mark_own_turn_changes(&mut self) {
+        if self.later.live.values().all(|l| l.started_turn.is_none()) {
+            return;
+        }
+        self.drain_machine_sources();
+        let seq = self.waits.current_seq();
+        let working: HashMap<String, u64> = self
+            .turns
+            .working_turns
+            .iter()
+            .map(|(thread, t)| (thread.clone(), t.turn))
+            .collect();
+        for live in self.later.live.values_mut() {
+            if matches!(live.on, On::Event(EventMatcher::FileChanged { .. }))
+                && live.started_turn.is_some()
+                && working.get(&live.thread_id).copied() == live.started_turn
+            {
+                live.seen_seq = live.seen_seq.max(seq);
+            }
+        }
+    }
+
+    /// The threads with a wait on a file that outlasts its turn.
+    pub(super) fn later_file_threads(&self) -> HashSet<String> {
+        self.later
+            .live
+            .values()
+            .filter(|live| matches!(live.on, On::Event(EventMatcher::FileChanged { .. })))
+            .map(|live| live.thread_id.clone())
+            .collect()
+    }
+
     /// Whether a wait on a service is set.
     pub(super) fn later_has_service_wait(&self) -> bool {
         self.later
@@ -845,7 +881,13 @@ impl Service {
             if self.ensure_thread_context_watcher(&tid).is_ok() {
                 // Events before the watcher was made are none of the wait's.
                 let seq = self.waits.current_seq();
-                for live in self.later.live.values_mut().filter(|l| l.thread_id == tid) {
+                // Its other waits keep what they have not looked at yet.
+                for live in self
+                    .later
+                    .live
+                    .values_mut()
+                    .filter(|l| l.thread_id == tid && matches!(&l.on, On::Event(m) if m.is_window()))
+                {
                     live.seen_seq = live.seen_seq.max(seq);
                 }
             }

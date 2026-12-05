@@ -746,6 +746,15 @@ impl WaitCoordinator {
         self.active.iter().any(|w| w.matcher.is_service())
     }
 
+    /// The threads with an in-turn wait on a file.
+    pub(super) fn file_threads(&self) -> HashSet<String> {
+        self.active
+            .iter()
+            .filter(|w| matches!(w.matcher, EventMatcher::FileChanged { .. }))
+            .map(|w| w.thread_id.clone())
+            .collect()
+    }
+
     /// The scopes of the project files the in-turn waits hold.
     pub(super) fn file_owners(&self) -> HashSet<String> {
         self.active.iter().filter_map(|w| w.file_owner.clone()).collect()

@@ -910,6 +910,8 @@ impl Service {
     }
 
     pub fn on_harness_readable_for(&mut self, key: &HarnessKey, log: &mut Log) -> Effects {
+        // What a turn changed before it ended is its own (#591).
+        self.mark_own_turn_changes();
         let mut effects = self.drain_harness_readable_only(key, log);
         // If the harness process itself already exited while a surviving child
         // still holds stdout open (no EOF), tear down its group before running
