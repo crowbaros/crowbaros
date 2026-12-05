@@ -714,6 +714,8 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "stop",
                 "unqueue",
                 "watch",
+                "waits",
+                "end-wait",
             ]
             .map(str::to_string)
         )
@@ -742,6 +744,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "sent",
                 "status",
                 "steered",
+                "waits",
             ]
             .map(str::to_string)
         )
@@ -772,7 +775,8 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "subagent-act",
                 "subagent-text",
                 "text",
-                "thread-updated"
+                "thread-updated",
+                "wait"
             ]
             .map(str::to_string)
         )
@@ -796,6 +800,13 @@ fn lever_speaks_every_message_documented_in_readme() {
             "steer_refused_for": "Then run the tests",
             "commands": [{ "name": "review", "description": "review changes", "hint": "commit, branch, or pr" }],
             "turns": [
+                {
+                    "match": "Wait later",
+                    "steps": [
+                        { "kind": "mcp_call", "id": "cw", "tool": "set_wait",
+                          "arguments": { "on": "time", "in_minutes": 600 }, "reply": "Set." }
+                    ]
+                },
                 {
                     "match": "Ask",
                     "steps": [
@@ -1089,7 +1100,36 @@ fn lever_speaks_every_message_documented_in_readme() {
         record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
     }
 
-    // Turn 3: stop -> ok + stopped
+    // The thread sets a wait that outlasts its turn: waits + wait, and the
+    // person ends it: end-wait -> ok.
+    write_frame(&mut peer, &json!({ "op": "waits", "watch": true })).unwrap();
+    while !seen_replies.contains_key("waits") {
+        record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
+    }
+    write_frame(
+        &mut peer,
+        &json!({ "op": "send", "thread": thread_id, "text": "Wait later" }),
+    )
+    .unwrap();
+    while !seen_events.contains_key("wait") {
+        record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
+    }
+    loop {
+        let ev = record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
+        if ev["event"] == "done" && ev["thread"] == thread_id {
+            break;
+        }
+    }
+    let wait_id = seen_events["wait"]["wait"]["wait"].clone();
+    write_frame(&mut peer, &json!({ "op": "end-wait", "wait": wait_id })).unwrap();
+    loop {
+        let ev = record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
+        if ev["event"] == "wait" && ev["state"] == "ended" {
+            break;
+        }
+    }
+
+    // Turn 4: stop -> ok + stopped
     write_frame(
         &mut peer,
         &json!({ "op": "send", "thread": thread_id, "text": "Stall" }),
@@ -1132,7 +1172,8 @@ fn lever_speaks_every_message_documented_in_readme() {
             break;
         }
     }
-    write_frame(&mut peer, &json!({ "op": "stop", "thread": thread_id, "turn": 3 })).unwrap();
+    // Turn 4, after the turn that set a wait.
+    write_frame(&mut peer, &json!({ "op": "stop", "thread": thread_id, "turn": 4 })).unwrap();
     while !seen_replies.contains_key("ok") || !seen_events.contains_key("stopped") {
         record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
     }
