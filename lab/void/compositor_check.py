@@ -999,11 +999,125 @@ def run_tree_checks(ev, qmp):
         after = tree(f"read {TREE_THREAD} {qt}")
         ev.check("after unlocking, the share's read works again",
                  bool(find(after, "button", "Qt Press")), brief(after))
+
+        run_thread_chromium_checks(ev, tree, ask_shell_control, nodes_of, find, brief)
     finally:
         tree("quit")
         vm.ssh("pkill -f '[c]rowbar-lever tree-driver'; pkill -f '[t]ree_apps.py'; pkill -f '[t]ree-chromium'; "
+               "pkill -f '[c]rowbaros/threads/'; "
                "pkill -f '[c]rowbar-probe inputlog tree-probe'; true", check=False)
         ev.log("tree driver: " + vm.ssh("cat /tmp/tree-driver.out", check=False).stdout[-2000:])
+
+
+# Base's Chromium wrapper gives a thread's Chromium its own profile here, and
+# the flag that puts each page's content in its tree (ADR 0047, ADR 0061).
+THREAD_PROFILES = f"/home/{PERSON}/.local/state/crowbaros/threads"
+RENDERER_FLAG = "--force-renderer-accessibility"
+
+
+def chromium_page(title):
+    """A page whose content a tree shows: its title, a heading, and a button."""
+    return shlex.quote(f"data:text/html,<title>{title}</title><h1>{title} heading</h1>"
+                       f"<button>{title} button</button>")
+
+
+def run_thread_chromium_checks(ev, tree, ask_shell_control, nodes_of, find, brief):
+    """A Chromium a thread starts, through Base's wrapper with the thread's
+    ID set as Lever sets it, is a process of its own on the thread's socket:
+    its window is the thread's, in its Agent's workspace, and the thread
+    reads the page in its tree with no share. The person's own Chromium runs
+    without the flag before and after, and a start of theirs is never handed
+    to the thread's (ADR 0047, ADR 0061, #545)."""
+    vm = ev.vm
+    ev.log()
+    ev.log("== a Chromium a thread starts has its pages in its tree, and the person's has no flag (#545)")
+
+    def browsers():
+        """Each Chromium browser process, not its renderers or helpers, with its command line."""
+        out = vm.ssh("for p in $(pgrep -x chromium); do c=$(tr '\\0' ' ' </proc/$p/cmdline); "
+                     "case \"$c\" in ''|*--type=*) ;; *) echo \"$p $c\";; esac; done", check=False).stdout
+        ev.log("browsers: " + json.dumps(out.splitlines()))
+        return [line.split(" ", 1)[1] for line in out.splitlines() if " " in line]
+
+    def window(title):
+        return next((w for w in ask_shell_control({"op": "snapshot"}).get("windows", [])
+                     if w.get("title") == f"{title} - Chromium"), None)
+
+    def start(env, command, out, wait=False):
+        run = f"cd /tmp && {AS_LAUNCHED_APP} env {env} {command}"
+        if wait:
+            return ev.run(f"{run} </dev/null 2>&1 | tail -3; true", check=False)
+        return ev.run(f"{run.replace(AS_LAUNCHED_APP, 'setsid -f ' + AS_LAUNCHED_APP, 1)} "
+                      f"</dev/null >{out} 2>&1; true", check=False)
+
+    persons = [c for c in browsers() if "/tmp/tree-chromium " in c]
+    ev.check("before a thread starts one, the person's Chromium runs without the flag",
+             len(persons) == 1 and RENDERER_FLAG not in persons[0], json.dumps(persons))
+
+    sock = tree(f"socket {TREE_THREAD}").get("path", "")
+    on_thread = f"WAYLAND_DISPLAY={shlex.quote(sock)} CROWBAR_THREAD_ID={TREE_THREAD}"
+    profile = f"{THREAD_PROFILES}/{TREE_THREAD}/chromium"
+
+    # Why a thread needs a profile of its own: started with the person's, a
+    # thread's Chromium is handed to the person's running one.
+    said = start(on_thread, "/usr/bin/chromium --ozone-platform=wayland --user-data-dir=/tmp/tree-chromium "
+                 f"{RENDERER_FLAG} {chromium_page('Handed Over')}", "/tmp/handed-over.out", wait=True)
+    handed = wait_for(ev, "the handed-over page", lambda: window("Handed Over"), timeout=20)
+    ev.check("with the person's profile, a thread's start is handed to the person's Chromium: "
+             "the person's window, on their workspace, and no flag",
+             "Opening in existing browser session" in said and bool(handed) and not handed.get("thread")
+             and handed.get("workspace") != 0
+             and all(RENDERER_FLAG not in c for c in browsers() if "/tmp/tree-chromium " in c),
+             json.dumps([said, handed]))
+
+    start(on_thread, f"chromium --password-store=basic {chromium_page('Agent Page')}", "/tmp/thread-chromium.out")
+    agent = wait_for(ev, "the thread's Chromium", lambda: window("Agent Page"), timeout=60)
+    ev.check("a Chromium the thread starts is the thread's window, in its Agent's workspace",
+             bool(agent) and agent.get("thread") == TREE_THREAD and agent.get("workspace") == 0, json.dumps(agent))
+    theirs = [c for c in browsers() if f"--user-data-dir={profile} " in c]
+    ev.check("Base's wrapper starts it as a process of its own, with the thread's profile and the flag",
+             len(theirs) == 1 and RENDERER_FLAG in theirs[0], json.dumps(theirs))
+    kept = ev.run(f"stat -c '%U %a' {profile} {THREAD_PROFILES}", check=False).split("\n")
+    ev.check("the thread's profile is the person's alone",
+             kept[:2] == [f"{PERSON} 700", f"{PERSON} 700"], json.dumps(kept))
+    if agent:
+        def page_read():
+            reply = tree(f"read {TREE_THREAD} {agent['id']}")
+            return reply if find(reply, "button", "Agent Page button") else None
+        page = wait_for(ev, "the page in the thread's tree", page_read, timeout=40)
+        reply = page or tree(f"read {TREE_THREAD} {agent['id']}")
+        ev.log(f"the thread's Chromium: {brief(reply)}")
+        button = find(reply, "button", "Agent Page button")
+        ev.check("the thread reads the page's document, heading, and button in its Chromium's tree, with no share",
+                 bool(page) and bool(find(reply, "document", "Agent Page"))
+                 and any(n["role"] == "heading" and n["name"] == "Agent Page heading" for n in nodes_of(reply))
+                 and button["rect"][2] > 0 and button["rect"][3] > 0, brief(reply))
+
+    said = start(on_thread, f"chromium --password-store=basic {chromium_page('Agent Again')}",
+                 "/tmp/thread-again.out", wait=True)
+    again = wait_for(ev, "the thread's second page", lambda: window("Agent Again"), timeout=20)
+    ev.check("the thread's second start goes to its own Chromium, and its window is the thread's",
+             bool(again) and again.get("thread") == TREE_THREAD
+             and len([c for c in browsers() if f"--user-data-dir={profile} " in c]) == 1,
+             json.dumps([said, again]))
+
+    # The person's own, after: a start handed to their running Chromium, and
+    # a Chromium of theirs started anew.
+    start("", f"chromium --user-data-dir=/tmp/tree-chromium --password-store=basic {chromium_page('Person Again')}",
+          "/tmp/person-again.out", wait=True)
+    start("", f"chromium --user-data-dir=/tmp/tree-chromium-after --password-store=basic {chromium_page('Person After')}",
+          "/tmp/person-after.out")
+    person_again = wait_for(ev, "the person's next page", lambda: window("Person Again"), timeout=20)
+    person_after = wait_for(ev, "the person's new Chromium", lambda: window("Person After"), timeout=60)
+    after = browsers()
+    persons = [c for c in after if f"{THREAD_PROFILES}/" not in c]
+    ev.check("after a thread has started one, the person's Chromium, running and started anew, has no flag "
+             "and its windows are the person's",
+             bool(person_again) and not person_again.get("thread")
+             and bool(person_after) and not person_after.get("thread")
+             and any("/tmp/tree-chromium-after " in c for c in persons)
+             and len(persons) == 2 and all(RENDERER_FLAG not in c for c in persons),
+             json.dumps([person_again, person_after, after]))
 
 
 def check_apps_start(ev):
