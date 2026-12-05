@@ -147,9 +147,16 @@ fn yolo_mode_turns_on_only_through_a_real_yes_and_off_with_one_act() {
     thread::sleep(Duration::from_millis(100));
     assert!(compositor.with(|s| s.ask_test_state()).is_none());
 
-    // It survives a lock.
+    // It survives a lock, and while locked nothing is asked for.
     assert_eq!(control_reply(&mut control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
     assert!(compositor.with(|s| s.root_state()).yolo);
+    for ask in [
+        r#"{"op":"ask_yolo_mode"}"#.to_string(),
+        format!(r#"{{"op":"ask_root_allowance","thread":"{THREAD}"}}"#),
+    ] {
+        let locked = control_reply(&mut control, &ask);
+        assert!(locked.contains("locked"), "{locked}");
+    }
     assert_eq!(control_reply(&mut control, r#"{"op":"unlock"}"#), r#"{"reply":"ok"}"#);
     assert!(compositor.with(|s| s.root_state()).yolo);
 
@@ -355,6 +362,23 @@ fn a_root_allowance_ends_with_its_thread_and_when_lever_goes() {
         compositor.with(|s| s.root_state()).allowances,
         vec![OTHER_THREAD.to_string()]
     );
+    // An ask for one, open when its thread ends, is withdrawn.
+    press_on_drawer(&compositor);
+    assert_eq!(
+        control_reply(
+            &mut control,
+            &format!(r#"{{"op":"ask_root_allowance","thread":"{THREAD}"}}"#)
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    assert_eq!(wait_for_ask(&compositor).id, "root-allowance");
+    lever.revoke_thread_shares(THREAD).unwrap();
+    lever.roundtrip().unwrap();
+    wait_for_no_ask(&compositor);
+    assert_eq!(
+        compositor.with(|s| s.root_state()).allowances,
+        vec![OTHER_THREAD.to_string()]
+    );
 
     // An ask for one that waits when Lever goes is withdrawn, and Lever
     // going ends every allowance.
@@ -491,6 +515,7 @@ fn in_yolo_mode_the_agent_uses_and_captures_any_window_with_no_share_but_nothing
     ));
     assert!(locked.contains(r#""code":"locked""#), "{locked}");
     assert!(t.visible_window_ids().unwrap().is_empty());
+    assert!(t.capture_window(&listed[0]).is_err(), "a capture while locked");
     assert!(compositor.with(|s| s.root_state()).yolo);
     assert_eq!(control_reply(&mut control, r#"{"op":"unlock"}"#), r#"{"reply":"ok"}"#);
 
@@ -503,4 +528,67 @@ fn in_yolo_mode_the_agent_uses_and_captures_any_window_with_no_share_but_nothing
         r#"{{"op":"input_key","thread":"t-yolo","id":"{win_id}","key":"a"}}"#
     ));
     assert!(off.contains(r#""code":"not_shared""#), "{off}");
+}
+
+#[test]
+fn a_root_allowance_lets_a_thread_act_as_root_and_nothing_else() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut agent = WaylandAgentClient::connect(&compositor.agent_wayland_socket());
+    let mut app = compositor.app();
+    app.listen_to_keyboard().unwrap();
+    let _win = app.open_toplevel("Work", "foot", (300, 200), 0xff40_5060).unwrap();
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let win_id = snap
+        .split(r#""id":""#)
+        .nth(1)
+        .and_then(|s| s.split('"').next())
+        .expect("a window")
+        .to_string();
+    let sock = agent.harness.lever.create_thread_socket(THREAD).unwrap();
+    let mut t = crate::common::capture::ThreadWayland::connect(&sock.path).unwrap();
+    let _shell = open_drawer(&compositor);
+    give_root_allowance(&compositor, &mut control, THREAD);
+
+    // Captures and the use of the person's windows keep their own shares.
+    let refused = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"{THREAD}","id":"{win_id}","key":"a"}}"#
+    ));
+    assert!(refused.contains(r#""code":"not_shared""#), "{refused}");
+    assert!(
+        t.visible_window_ids().unwrap().is_empty(),
+        "the thread lists the person's windows"
+    );
+}
+
+#[test]
+fn a_threads_ask_on_a_surface_too_short_for_allow_this_thread_shows_without_it() {
+    use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::{
+        anchor::{RIGHT, TOP},
+        keyboard_interactivity::ON_DEMAND,
+    };
+    let (compositor, socket) = start_with_root_helper(own_uid());
+    let _lever = compositor.lever_wayland();
+    let mut shell = compositor.shell();
+    shell
+        .open_layer(
+            crowbar_probe::LayerRequest {
+                layer: 3,
+                namespace: crowbar_compositor::agent::AGENT_NAMESPACE,
+                size: (400, 320),
+                anchor: TOP | RIGHT,
+                exclusive_zone: -1,
+                keyboard: ON_DEMAND,
+            },
+            0xff10_2030,
+        )
+        .unwrap();
+    shell.roundtrip().unwrap();
+    let mut rh = RootHelperClient::connect(&socket);
+    send_thread_ask(&mut rh, "t-short", THREAD, THREAD_ACT);
+    let shown = wait_for_ask(&compositor);
+    assert_eq!(shown.region.height, 320);
+    assert_eq!(shown.allow_rect, None, "no room for Allow this thread…");
+    assert!(shown.card_rect.y + shown.card_rect.height <= shown.region.y + shown.region.height);
+    assert!(shown.hint_rect.y + shown.hint_rect.height <= shown.yes_rect.y);
 }

@@ -5320,6 +5320,8 @@ impl AgentSurface {
     /// that asks Fulcrum for its ask; on, an amber `Root ✕` that turns it off
     /// at once.
     fn root_allowance_control(&self, state: &agent::AgentState, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        // The thread's ID, as Fulcrum's ask names it.
+        let thread = state.thread.clone().unwrap_or_default();
         if state.thread_has_root_allowance() {
             let amber = yolo_amber(p);
             let ground = style::mix(p.canvas, amber, 0.16);
@@ -5349,7 +5351,7 @@ impl AgentSurface {
                 .child(tracked(&self.frame, "root-allowance".into(), false))
                 .tooltip(move |_, cx| {
                     cx.new(|_| style::Tip {
-                        label: "This thread acts as root with no ask. Click to turn it off.".into(),
+                        label: format!("Thread {thread} acts as root with no ask. Click to end it.").into(),
                         palette: p,
                     })
                     .into()
@@ -5362,7 +5364,7 @@ impl AgentSurface {
         style::icon_button(
             "agent-root-allowance",
             "shield-root",
-            "Let this thread act as root with no ask. Asks for your yes.",
+            format!("Let thread {thread} act as root with no ask"),
             can,
             p,
         )

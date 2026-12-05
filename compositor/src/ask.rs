@@ -190,10 +190,11 @@ struct AskOutputInfo {
 /// The least of the Agent's surface, on its display, a thread's ask shows
 /// in: the narrowest card the layout makes (240), and the height of its
 /// header, an act box, a hint of two lines, and the buttons, with margins.
-const MIN_THREAD_REGION: (i32, i32) = (240, 300 + ALLOW_ROW);
+const MIN_THREAD_REGION: (i32, i32) = (240, 300);
 
 /// The row "Allow this thread…" takes on a thread's ask: its button, and the
-/// room above it.
+/// room above it. Where the Agent's surface is too short for it too, the
+/// card goes without it, and the thread's header still offers the allowance.
 const ALLOW_ROW: i32 = 44;
 const ALLOW_BUTTON_H: i32 = 30;
 
@@ -1677,7 +1678,8 @@ impl State {
         };
         // A thread's ask has "Allow this thread…" in a row of its own, above
         // Yes and No.
-        let allow = active.caller.is_thread() && active.own.is_none();
+        let allow =
+            active.caller.is_thread() && active.own.is_none() && region.height >= MIN_THREAD_REGION.1 + ALLOW_ROW;
         let allow_row = if allow { ALLOW_ROW } else { 0 };
         let footer_h = 84 + (hint_h - HINT_LINE).max(0) + allow_row; // hint + button row + bottom pad
 
