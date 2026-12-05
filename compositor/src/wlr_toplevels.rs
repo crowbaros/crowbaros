@@ -49,6 +49,7 @@ struct Manager {
 }
 
 struct Handle {
+    manager: WlrManagerId,
     client: ClientId,
     object: u32,
     thread_socket: u64,
@@ -68,7 +69,7 @@ pub(crate) struct WlrToplevels {
 
 impl WlrToplevels {
     pub(crate) fn is_empty(&self) -> bool {
-        self.managers.is_empty()
+        self.managers.is_empty() && self.handles.values().all(|h| h.closed)
     }
 
     fn next(&mut self) -> u64 {
@@ -206,6 +207,32 @@ impl State {
         for manager in managers {
             self.reconcile_wlr_toplevel_manager(manager, meta);
         }
+        // A handle outlives a manager the client stopped or destroyed, and
+        // is still told when its window goes from the thread's sight.
+        let orphans: Vec<(WlrHandleId, u64, SurfaceId)> = self
+            .wlr_toplevels
+            .handles
+            .iter()
+            .filter(|(_, h)| !h.closed && !self.wlr_toplevels.managers.contains_key(&h.manager))
+            .map(|(&id, h)| (id, h.thread_socket, h.surface))
+            .collect();
+        for (handle, thread_socket, surface) in orphans {
+            let visible = self.thread_id_for_socket(thread_socket).is_some_and(|thread| {
+                meta.iter()
+                    .find(|m| m.surface == surface)
+                    .is_some_and(|m| self.thread_can_see_meta(thread, m))
+            });
+            if visible {
+                continue;
+            }
+            if let Some(h) = self.wlr_toplevels.handles.get_mut(&handle) {
+                h.closed = true;
+                let (cid, obj) = (h.client, h.object);
+                if let Some(client) = self.clients.get_mut(&cid) {
+                    client.send(obj, zwlr_foreign_toplevel_handle_v1::Event::Closed);
+                }
+            }
+        }
     }
 
     fn reconcile_wlr_toplevel_manager(&mut self, manager_id: WlrManagerId, meta: &[WindowVisMeta]) {
@@ -306,6 +333,7 @@ impl State {
             self.wlr_toplevels.handles.insert(
                 handle,
                 Handle {
+                    manager: manager_id,
                     client: client_id,
                     object,
                     thread_socket,

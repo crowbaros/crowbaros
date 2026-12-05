@@ -964,3 +964,56 @@ fn the_wlr_list_holds_only_windows_the_thread_may_see_and_activate_gives_the_age
         "the person's keyboard did not move"
     );
 }
+
+#[test]
+fn a_wlr_handle_hears_its_window_leave_the_threads_sight_after_its_manager_stops() {
+    let mut desk = desk();
+    grant_use(&desk.compositor, &mut desk.control, "t-v", &desk.work_id);
+    let socket = desk.lever.create_thread_socket("t-v").unwrap();
+    let mut hands = Hands::connect(&socket.path);
+    let manager = hands.client.bind(zwlr_foreign_toplevel_manager_v1::NAME, 3).unwrap();
+    hands.client.roundtrip().unwrap();
+    let handle = hands
+        .client
+        .events
+        .iter()
+        .find(|e| e.object == manager && e.name == "toplevel")
+        .and_then(|e| match e.args.first() {
+            Some(Arg::NewId(id)) => Some(id.0),
+            _ => None,
+        })
+        .expect("Work is listed");
+    hands
+        .client
+        .request(manager, zwlr_foreign_toplevel_manager_v1::Request::Stop)
+        .unwrap();
+    hands.client.roundtrip().unwrap();
+    assert!(
+        hands
+            .client
+            .events
+            .iter()
+            .any(|e| e.object == manager && e.name == "finished")
+    );
+
+    assert_eq!(
+        ask_reply(
+            &mut desk.control,
+            &format!(
+                r#"{{"op":"revoke_share","thread":"t-v","kind":"use_window","target":"{}"}}"#,
+                desk.work_id
+            ),
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    hands.client.roundtrip().unwrap();
+    hands.client.roundtrip().unwrap();
+    assert!(
+        hands
+            .client
+            .events
+            .iter()
+            .any(|e| e.object == handle && e.name == "closed"),
+        "the handle was not told its window left the thread's sight"
+    );
+}

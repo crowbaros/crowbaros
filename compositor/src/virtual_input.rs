@@ -727,6 +727,10 @@ impl State {
                         st.pointer_window = None;
                         st.pointer_pos = None;
                     }
+                    // The drawn pointer goes with it.
+                    if pointer_window.is_some_and(|from| self.window_is_shown(from)) {
+                        self.queue_redraw_all();
+                    }
                     return self.virtual_dropped("not_found", "no window of an app is there");
                 };
                 let Some(rect) = self
