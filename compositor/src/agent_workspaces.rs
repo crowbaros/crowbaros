@@ -288,6 +288,7 @@ impl State {
         }
         log::debug!("agent workspace shown thread={thread} workspace={id} output={output}");
         self.workspace_changed();
+        self.shares_agent_surface_check();
         Ok(())
     }
 
@@ -301,6 +302,7 @@ impl State {
         self.forget_agent_workspace_if_empty(visit.workspace);
         log::debug!("agent workspace left workspace={}", visit.workspace);
         self.workspace_changed();
+        self.shares_agent_surface_check();
         true
     }
 

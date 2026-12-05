@@ -141,8 +141,10 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   window to one of the nine with `crowbar windows move`, as it may any app's
   window (ADR 0057); it takes no keyboard. A window the person drags in an
   Agent's workspace stays in it, its top edge inside and some of it on each
-  side. A share of a display pinned to one of the nine does not cover it
-  while it shows an Agent's workspace. A window of the person's on
+  side. A share of a display is pinned to what that display shows when it is
+  given, one of the nine or an Agent's workspace being visited, and covers
+  the display only while it shows that again; a window in an Agent's
+  workspace is on a display only while the person looks at it there. A window of the person's on
   the display a visit takes is shown nowhere, so it lets go of their keyboard,
   and the Agent's work in it goes on off screen at full speed. An Agent's
   workspace lasts while its thread has a window anywhere, or while the person

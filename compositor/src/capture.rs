@@ -1294,8 +1294,9 @@ impl State {
         match source {
             CaptureSourceKind::Window(surface) if self.thread_owns_window(&thread_id, surface) => {
                 // A thread's own window takes no share, so nothing is spent
-                // and the mark shows no take of the person's.
-                if !now_stream {
+                // and the mark shows no take of the person's. Locked, nothing
+                // shows, so no outline is drawn.
+                if !now_stream && !self.locked() {
                     self.show_capture_outline(CaptureOutlineTarget::Window(surface));
                 }
                 if !self.window_is_shown(surface) {
@@ -1325,7 +1326,7 @@ impl State {
                         &thread_id,
                         &ShareTarget::Display(name.clone()),
                         None,
-                        self.workspace,
+                        self.workspace_on_output(number),
                     );
                     if !now_stream {
                         self.show_capture_outline(CaptureOutlineTarget::Display(name.clone()));

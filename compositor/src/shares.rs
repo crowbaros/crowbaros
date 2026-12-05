@@ -463,8 +463,8 @@ impl State {
         let Some(agent) = self.agent_surface() else {
             return false;
         };
-        if let Some(window) = self.windows.iter().find(|w| w.surface == agent) {
-            return self.workspace_is_showing(window.workspace);
+        if self.windows.iter().any(|w| w.surface == agent) {
+            return self.window_is_shown(agent);
         }
         true
     }
@@ -530,6 +530,13 @@ impl State {
     /// a window sits completely off every display.
     pub(crate) fn window_display_and_workspace_for_use(&self, surface: SurfaceId) -> Option<(String, u32)> {
         let window = self.windows.iter().find(|w| w.surface == surface)?;
+        // A window in an Agent's workspace is on a display only while the
+        // person looks at it there.
+        if crate::agent_workspaces::is_agent_workspace(window.workspace) {
+            let number = self.display_of_window(surface)?;
+            let output = self.outputs.iter().find(|o| o.number == number)?;
+            return Some((output.name.clone(), window.workspace));
+        }
         let rect = self.window_rect(window);
         let output = self
             .outputs

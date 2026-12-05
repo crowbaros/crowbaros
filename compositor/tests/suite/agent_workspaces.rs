@@ -439,6 +439,23 @@ fn the_person_brings_a_threads_window_beside_theirs_and_sends_it_back() {
     let _agents = open_threads_window(&mut harness, "t-agent", "Page");
     let snap = snapshot(&mut control);
     let (mine, page) = (id_of(&snap, "Mine"), id_of(&snap, "Page"));
+    let place = |harness: &mut LeverOpsHarness| {
+        let context = harness.thread("t-agent").refresh_context().unwrap().clone();
+        let window = context.window_by_title("Page").unwrap();
+        (window.x, window.y, window.width, window.height)
+    };
+    let before = place(&mut harness);
+    let started = std::time::Instant::now();
+    let typed = harness
+        .thread("t-agent")
+        .text(&page, "twenty characters ok", 0)
+        .unwrap();
+    assert!(typed.is_done(), "{typed:?}");
+    assert!(
+        started.elapsed() < Duration::from_millis(300),
+        "full speed out of sight: {:?}",
+        started.elapsed()
+    );
 
     // Bring it here: it shows beside the person's, keeps its thread, and
     // does not take the keyboard.
@@ -455,13 +472,24 @@ fn the_person_brings_a_threads_window_beside_theirs_and_sends_it_back() {
     assert!(here.contains(&format!(r#""active":"{mine}""#)), "{here}");
     assert_eq!(compositor.with(|state| state.window_rects()).len(), 2);
     assert!(has_colour(&compositor.screen(0), AGENTS));
+    assert_eq!(place(&mut harness), before, "it keeps the place it had");
 
-    // It stays the thread's to see and use with no share.
+    // It stays the thread's to see and use with no share, and where the
+    // person sees it the Agent types at a pace they can follow.
     let path = harness.sockets["t-agent"].path.clone();
     let mut thread = ThreadWayland::connect(&path).unwrap();
     assert_eq!(thread.visible_window_ids().unwrap(), vec![page.clone()]);
-    let typed = harness.thread("t-agent").text(&page, "ok", 0).unwrap();
+    let started = std::time::Instant::now();
+    let typed = harness
+        .thread("t-agent")
+        .text(&page, "twenty characters ok", 0)
+        .unwrap();
     assert!(typed.is_done(), "{typed:?}");
+    assert!(
+        started.elapsed() >= Duration::from_millis(400),
+        "paced while visible: {:?}",
+        started.elapsed()
+    );
 
     // The person's own window cannot be sent to a thread.
     assert_eq!(
@@ -826,6 +854,15 @@ fn locked_a_capture_of_a_threads_window_shows_no_pointer_of_the_persons() {
 
     let path = harness.sockets["t-agent"].path.clone();
     let mut thread = ThreadWayland::connect(&path).unwrap();
+    thread.capture_window(&page).unwrap();
+    let still = compositor.wait_until_still();
+    thread.capture_window(&page).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        compositor.drawing(),
+        still,
+        "a locked capture of a thread's window redraws no display"
+    );
     let mut session = thread
         .open_window_session_with_options(
             &page,
@@ -988,6 +1025,21 @@ fn a_display_share_pinned_to_a_workspace_does_not_see_a_visit_there() {
         thread.capture_display("TEST-1").is_err(),
         "a share pinned to workspace 1 does not see another thread's Agent's workspace"
     );
+
+    // A capture the person shares once, there, is spent by one capture.
+    compositor.with(|state| {
+        state.handle_key_from(InputSource::Human, 28, true, 3);
+        state.handle_key_from(InputSource::Human, 28, false, 4);
+    });
+    assert_eq!(
+        reply(
+            &mut control,
+            r#"{"op":"grant_share","thread":"t-agent","kind":"display","scope":"once","target":"TEST-1"}"#
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    assert!(thread.capture_display("TEST-1").is_ok());
+    assert!(thread.capture_display("TEST-1").is_err(), "a share for once is spent");
 }
 
 #[test]
@@ -1072,4 +1124,13 @@ fn a_display_shared_during_a_visit_is_pinned_to_what_it_shows() {
     let path = harness.sockets["t-agent"].path.clone();
     let mut thread = ThreadWayland::connect(&path).unwrap();
     assert!(thread.capture_window(&mine).is_err(), "the hidden window is not seen");
+
+    // What the display showed is shared while it shows there, and not once
+    // the person leaves.
+    let theirs = id_of(&snapshot(&mut control), "Theirs");
+    let shown = harness.thread("t-agent").text(&theirs, "y", 0).unwrap();
+    assert!(shown.is_done(), "{shown:?}");
+    reply(&mut control, r#"{"op":"focus_workspace","id":1}"#);
+    let left = harness.thread("t-agent").text(&theirs, "y", 0).unwrap();
+    assert_eq!(left.reason_str(), Some("not_shared"), "{left:?}");
 }
