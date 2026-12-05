@@ -140,6 +140,8 @@ pub enum TimerKey {
     AskProgress(u64),
     /// A window's tree was asked of Lever's bridge, and has not come.
     TreeWait(u64),
+    /// No thread has read a watched window's tree for a while.
+    TreeIdle(u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

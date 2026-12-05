@@ -374,7 +374,10 @@
         use share, or YOLO mode), never while the desktop is locked. Fulcrum
         asks Lever's bridge for the tree when it holds none, sends the whole
         tree followed by done, and then each change followed by done for as
-        long as the share holds. When the read is refused, or the share, the
+        long as the share holds. The first tree a read is sent is a take, as a
+        capture is: it uses up a one-shot share, draws the brief outline, and
+        is told as share_take; a read that only a one-shot share allowed ends
+        after its first done. When the read is refused, or the share, the
         window, or the tree ends, Fulcrum sends refused once and nothing
         after it.
       </description>
@@ -582,7 +585,11 @@
     </event>
 
     <event name="removed">
-      <description summary="a node and everything under it went"/>
+      <description summary="a node went">
+        The node with this ID went. It names one node: a node under it that
+        stays is sent again with its new parent, and one that goes is
+        removed on its own.
+      </description>
       <arg name="id" type="uint"/>
     </event>
 
@@ -706,6 +713,14 @@
     <request name="remove">
       <description summary="remove a node and everything under it"/>
       <arg name="id" type="uint"/>
+    </request>
+
+    <request name="replace">
+      <description summary="this change is the whole tree">
+        Fulcrum drops every node it holds for the window before it applies
+        this change, so the change is the whole tree, as after the bridge
+        lost track of what Fulcrum holds.
+      </description>
     </request>
 
     <request name="commit">

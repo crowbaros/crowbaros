@@ -337,6 +337,18 @@ impl LeverWayland {
         removes: &[u32],
         focus: u32,
     ) -> Result<super::trees::UpdateOutcome, WireFailure> {
+        self.give_tree_with(window_id, nodes, removes, focus, false)
+    }
+
+    /// As `give_tree`, with the change marked as the whole tree when `replace`.
+    pub fn give_tree_with(
+        &mut self,
+        window_id: &str,
+        nodes: &[super::trees::TreeNode],
+        removes: &[u32],
+        focus: u32,
+        replace: bool,
+    ) -> Result<super::trees::UpdateOutcome, WireFailure> {
         let bridge = self
             .bridge_id
             .ok_or(WireFailure::MissingGlobal("tree bridge not bound"))?;
@@ -349,6 +361,9 @@ impl LeverWayland {
             },
         )?;
         self.updates.insert(id, None);
+        if replace {
+            self.raw.send(id, crowbar_agent_tree_update_v1::Request::Replace)?;
+        }
         for remove in removes {
             self.raw
                 .send(id, crowbar_agent_tree_update_v1::Request::Remove { id: *remove })?;

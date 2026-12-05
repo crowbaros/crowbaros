@@ -104,6 +104,8 @@ pub const CLIENT_AGENT_OPS_WATCHERS: usize = 16;
 pub const CLIENT_AGENT_CLIPBOARD_READS: usize = 4;
 /// Live `crowbar_agent_tree_v1` reads one client may hold at once.
 pub const CLIENT_TREE_READS: usize = 16;
+/// Uncommitted `crowbar_agent_tree_update_v1` changes Lever's bridge may hold at once.
+pub const CLIENT_TREE_UPDATES: usize = 8;
 /// The most nodes Fulcrum holds in one window's tree (#530).
 pub const TREE_NODES: usize = 4096;
 /// The most bytes Fulcrum holds in one window's tree: the text of its nodes,

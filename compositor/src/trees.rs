@@ -18,7 +18,12 @@
 //!
 //! A window is watched from the first read of it, only while some thread
 //! may see it, and never while the desktop is locked. When none may, or the
-//! window closes, Fulcrum drops the tree and tells the bridge.
+//! window closes, or no thread has read it for a while, Fulcrum drops the
+//! tree and tells the bridge.
+//!
+//! A read's first tree is a take, as a capture is: it uses up a one-shot
+//! share, draws the brief outline, and is told as `share_take`. A read that
+//! only a one-shot share allowed ends after that first tree.
 
 use std::{
     borrow::Cow,
@@ -37,8 +42,12 @@ use crate::{
     client::{ClientId, ObjectKind, ProtocolError},
     control::{parse_window_id, window_id},
     event_loop::{TimerId, TimerKey},
-    limits::{CLIENT_TREE_READS, TREE_BYTES, TREE_NAME_BYTES, TREE_NODES, TREE_ROLE_BYTES, TREE_VALUE_BYTES},
+    limits::{
+        CLIENT_TREE_READS, CLIENT_TREE_UPDATES, TREE_BYTES, TREE_NAME_BYTES, TREE_NODES, TREE_ROLE_BYTES,
+        TREE_VALUE_BYTES,
+    },
     log,
+    shares::{CaptureOutlineTarget, ShareTarget},
     surface::SurfaceId,
 };
 
@@ -46,6 +55,9 @@ pub(crate) const TREE_BRIDGE_VERSION: u32 = 1;
 /// How long a reader waits for the bridge's first tree of a window before it
 /// is told none came.
 pub const TREE_WAIT: Duration = Duration::from_secs(5);
+/// How long a window no thread is reading stays watched: long enough that an
+/// Agent reading a window again soon finds its tree held.
+pub const TREE_IDLE: Duration = Duration::from_secs(30);
 /// What each node costs against [`TREE_BYTES`], besides its text.
 const NODE_OVERHEAD: usize = 64;
 /// The most `node` and `remove` requests one update may stage.
@@ -131,6 +143,8 @@ pub(crate) struct WindowTree {
     bytes: usize,
     state: TreeState,
     told: Watch,
+    /// Set while no thread reads the window: it is dropped when it runs out.
+    idle: Option<TimerId>,
 }
 
 impl WindowTree {
@@ -174,6 +188,8 @@ struct Staged {
     surface: Option<SurfaceId>,
     nodes: Vec<(u32, Node)>,
     removes: Vec<u32>,
+    /// Whether the change is the whole tree.
+    replace: bool,
     /// Why the change will be refused at commit, once something is wrong.
     fault: Option<(u32, String)>,
 }
@@ -185,6 +201,19 @@ pub(crate) struct Trees {
     staged: HashMap<(ClientId, u32), Staged>,
     bridge: Option<(ClientId, u32)>,
     last_fingerprint: Option<u64>,
+    /// How long a read waits for the bridge, and a window no one reads stays
+    /// watched: [`TREE_WAIT`] and [`TREE_IDLE`], unless a test sets them.
+    timeouts: Option<(Duration, Duration)>,
+}
+
+impl Trees {
+    fn wait(&self) -> Duration {
+        self.timeouts.map_or(TREE_WAIT, |t| t.0)
+    }
+
+    fn idle(&self) -> Duration {
+        self.timeouts.map_or(TREE_IDLE, |t| t.1)
+    }
 }
 
 fn cap(text: &str, max: usize) -> String {
@@ -209,6 +238,17 @@ fn read_reason(code: &str) -> u32 {
 }
 
 impl State {
+    /// Sets how long a read waits for the bridge and how long a window no
+    /// one reads stays watched, for tests.
+    pub fn set_tree_timeouts_for_test(&mut self, wait: Duration, idle: Duration) {
+        self.trees.timeouts = Some((wait, idle));
+    }
+
+    /// Whether Fulcrum holds a tree, or waits for one, for this window.
+    pub fn tree_is_watched(&self, window: &str) -> bool {
+        parse_window_id(window).is_some_and(|s| self.trees.windows.contains_key(&s))
+    }
+
     /// Whether a bridge is bound now. A second is refused while one is.
     pub(crate) fn prepare_tree_bridge(&self, registry: u32) -> Result<(), ProtocolError> {
         if self.trees.bridge.is_some() {
@@ -310,7 +350,7 @@ impl State {
         let told = self.watch_of(surface);
         let timer = self
             .event_loop
-            .set_timer(Instant::now() + TREE_WAIT, TimerKey::TreeWait(surface));
+            .set_timer(Instant::now() + self.trees.wait(), TimerKey::TreeWait(surface));
         self.trees.windows.insert(
             surface,
             WindowTree {
@@ -319,6 +359,7 @@ impl State {
                 bytes: 0,
                 state: TreeState::Waiting(timer),
                 told: told.clone(),
+                idle: None,
             },
         );
         log::debug!("trees: watching window {} of process {}", window_id(surface), told.pid);
@@ -331,6 +372,9 @@ impl State {
             return;
         };
         if let TreeState::Waiting(timer) = tree.state {
+            self.event_loop.cancel_timer(timer);
+        }
+        if let Some(timer) = tree.idle {
             self.event_loop.cancel_timer(timer);
         }
         log::debug!("trees: dropped the tree of window {}", window_id(surface));
@@ -348,7 +392,7 @@ impl State {
 
     /// Refuses one reader, once, and forgets it.
     fn refuse_reader(&mut self, key: (ClientId, u32), code: &str, message: &str) {
-        self.trees.readers.remove(&key);
+        self.forget_reader(key);
         if let Some(client) = self.clients.get_mut(&key.0)
             && client.objects.contains_key(&key.1)
         {
@@ -375,6 +419,40 @@ impl State {
         }
     }
 
+    /// Forgets one reader. When it was its window's last, the window stays
+    /// watched for [`TREE_IDLE`], and is then dropped.
+    fn forget_reader(&mut self, key: (ClientId, u32)) {
+        let Some(reader) = self.trees.readers.remove(&key) else {
+            return;
+        };
+        let surface = reader.surface;
+        if self.trees.readers.values().any(|r| r.surface == surface) {
+            return;
+        }
+        let deadline = Instant::now() + self.trees.idle();
+        let Some(tree) = self.trees.windows.get_mut(&surface) else {
+            return;
+        };
+        if let Some(old) = tree.idle.take() {
+            self.event_loop.cancel_timer(old);
+        }
+        tree.idle = Some(self.event_loop.set_timer(deadline, TimerKey::TreeIdle(surface)));
+    }
+
+    /// No thread has read the window for a while: drop its tree.
+    pub(crate) fn tree_idle_timer(&mut self, surface: SurfaceId) {
+        let Some(tree) = self.trees.windows.get(&surface) else {
+            return;
+        };
+        match tree.idle {
+            Some(timer) if !self.event_loop.timer_is_set(timer) => {}
+            _ => return,
+        }
+        if !self.trees.readers.values().any(|r| r.surface == surface) {
+            self.unwatch_tree(surface);
+        }
+    }
+
     /// Whether `client` has room for about `bytes` more.
     fn reader_has_room(&self, client_id: ClientId, bytes: usize) -> bool {
         self.clients
@@ -382,8 +460,18 @@ impl State {
             .is_some_and(|c| !c.doomed && c.conn.waiting() + bytes <= READER_BACKPRESSURE)
     }
 
-    /// Sends a reader the whole tree, followed by done.
+    /// Sends a reader the whole tree, followed by done. The first a read is
+    /// sent is a take: it uses up a one-shot share, draws the brief outline,
+    /// and is told as `share_take`; a read only a one-shot share allowed then
+    /// ends.
     fn send_whole_tree(&mut self, key: (ClientId, u32), surface: SurfaceId) {
+        let Some((thread, started)) = self.trees.readers.get(&key).map(|r| (r.thread.clone(), r.started)) else {
+            return;
+        };
+        if let Err((code, message)) = self.tree_read_gate(&thread, surface) {
+            self.refuse_reader(key, code, message);
+            return;
+        }
         let Some(tree) = self.trees.windows.get(&surface) else {
             return;
         };
@@ -405,6 +493,21 @@ impl State {
         }
         if let Some(reader) = self.trees.readers.get_mut(&key) {
             reader.started = true;
+        }
+        if started {
+            return;
+        }
+        let disp_ws = self.window_display_and_workspace_for_use(surface);
+        self.shares.consume_capture_once_wayland(
+            &thread,
+            &ShareTarget::Window(surface),
+            disp_ws.as_ref().map(|(d, ws)| (d.as_str(), *ws)),
+            self.workspace,
+        );
+        self.show_capture_outline(CaptureOutlineTarget::Window(surface));
+        self.emit_share_take(&thread, "window", Some(&window_id(surface)));
+        if !self.thread_can_see_window(&thread, surface) {
+            self.refuse_reader(key, "not_shared", "the one-time share was used by this read");
         }
     }
 
@@ -461,6 +564,9 @@ impl State {
             },
         );
         self.watch_tree(surface);
+        if let Some(timer) = self.trees.windows.get_mut(&surface).and_then(|t| t.idle.take()) {
+            self.event_loop.cancel_timer(timer);
+        }
         match &self.trees.windows[&surface].state {
             TreeState::Ready => self.send_whole_tree(key, surface),
             TreeState::Unavailable(message) => {
@@ -474,7 +580,7 @@ impl State {
 
     /// Handles requests on `crowbar_agent_tree_v1`.
     pub(crate) fn agent_tree_request(&mut self, client_id: ClientId, object_id: u32) {
-        self.trees.readers.remove(&(client_id, object_id));
+        self.forget_reader((client_id, object_id));
     }
 
     /// The bridge gave no tree in time.
@@ -512,12 +618,20 @@ impl State {
                     )?;
                 }
                 let surface = parse_window_id(window_id.trim());
-                let fault = surface.is_none().then(|| {
-                    (
+                let open = self.trees.staged.keys().filter(|(c, _)| *c == client_id).count();
+                let fault = if surface.is_none() {
+                    Some((
                         crowbar_agent_tree_update_v1::reason::INVALID_REQUEST,
                         "no such window".into(),
-                    )
-                });
+                    ))
+                } else if open >= CLIENT_TREE_UPDATES {
+                    Some((
+                        crowbar_agent_tree_update_v1::reason::INVALID_REQUEST,
+                        format!("a bridge may have {CLIENT_TREE_UPDATES} changes open at once"),
+                    ))
+                } else {
+                    None
+                };
                 self.trees.staged.insert(
                     (client_id, id.0),
                     Staged {
@@ -637,10 +751,18 @@ impl State {
                 let Some(staged) = self.trees.staged.get_mut(&key) else {
                     return;
                 };
+                if staged.fault.is_some() {
+                    return;
+                }
                 if staged.nodes.len() + staged.removes.len() >= STAGED_OPS {
                     staged.fault = Some((reason::TOO_LARGE, "too many nodes in one change".into()));
                 } else {
                     staged.removes.push(id);
+                }
+            }
+            Request::Replace => {
+                if let Some(staged) = self.trees.staged.get_mut(&key) {
+                    staged.replace = true;
                 }
             }
             Request::Commit { focus } => {
@@ -681,7 +803,16 @@ impl State {
         let Some(tree) = self.trees.windows.get(&surface) else {
             return Err((reason::NOT_WATCHED, "Fulcrum is not watching that window".into()));
         };
-        let mut nodes = tree.nodes.clone();
+        // A lock or a share's end may have come in this turn, before the
+        // watch is dropped at its end.
+        if self.locked() || !self.some_thread_can_see(surface) {
+            return Err((reason::NOT_WATCHED, "no share lets a thread see that window now".into()));
+        }
+        let mut nodes = if staged.replace {
+            HashMap::new()
+        } else {
+            tree.nodes.clone()
+        };
         for id in &staged.removes {
             nodes.remove(id);
         }
@@ -765,11 +896,17 @@ impl State {
             .readers
             .iter()
             .filter(|(_, r)| r.surface == surface)
-            .map(|(k, r)| (*k, r.started))
+            .map(|(k, r)| (*k, r.started, r.thread.clone()))
             .collect();
-        for (key, started) in keys {
+        for (key, started, thread) in keys {
             if !started || !was_ready {
                 self.send_whole_tree(key, surface);
+                continue;
+            }
+            // This reader's share may have ended in this turn while another
+            // thread's still covers the window.
+            if let Err((code, message)) = self.tree_read_gate(&thread, surface) {
+                self.refuse_reader(key, code, message);
                 continue;
             }
             if events.is_empty() && removed.is_empty() && !focus_changed {
@@ -863,7 +1000,16 @@ impl State {
     /// Forgets what a client held: its reads, its staged changes, and, for
     /// Lever's connection, the bridge and every tree.
     pub(crate) fn forget_client_trees(&mut self, client_id: ClientId) {
-        self.trees.readers.retain(|(c, _), _| *c != client_id);
+        let keys: Vec<_> = self
+            .trees
+            .readers
+            .keys()
+            .filter(|(c, _)| *c == client_id)
+            .copied()
+            .collect();
+        for key in keys {
+            self.forget_reader(key);
+        }
         self.trees.staged.retain(|(c, _), _| *c != client_id);
         if self.trees.bridge.is_some_and(|(c, _)| c == client_id) {
             self.tree_bridge_gone();
@@ -966,6 +1112,7 @@ mod tests {
                 geometry: (0, 0, 0, 0),
                 surface: (0, 0),
             },
+            idle: None,
         };
         assert_eq!(tree.in_order(), vec![1, 3, 5, 9]);
     }
