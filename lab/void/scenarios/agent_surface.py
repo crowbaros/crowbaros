@@ -176,11 +176,10 @@ def agent_reached_lever_idle(session):
                         lambda: (v := session.agent_view()) and drawer_reached_lever_idle(v) and v)
     time.sleep(0.5)
     session.capture('18-drawer-lever-idle')
-    session.check('the drawer shows the Agent is reachable, Lever is idle with OpenCode configured, and first summon asks where Models come from',
+    session.check('the drawer shows the Agent is reachable, Lever is idle with OpenCode configured, and first summon offers Lever Settings',
                   drawer_reached_lever_idle(view)
                   and view['state'].get('models_chosen') is False
-                  and any(c['id'] == 'choose-free-models' for c in view.get('controls', []))
-                  and any(c['id'] == 'sign-in' for c in view.get('controls', []))
+                  and any(c['id'] == 'open-lever-settings' for c in view.get('controls', []))
                   and not any(c['id'] == 'send' for c in view.get('controls', []))
                   and 'SHELL agent-socket connected=true' in session.shell_log(),
                   json.dumps(view))

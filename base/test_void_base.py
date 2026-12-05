@@ -2981,6 +2981,16 @@ class CrowbarActionsChecks(unittest.TestCase):
         self.assertIn(('libs/crowbar-actions', 'actions'), image.PROJECTS)
         self.assertEqual(image.PROGRAMS['crowbar'], 'libs/crowbar-actions')
 
+    def test_the_image_builds_and_ships_lever_settings(self):
+        self.assertIn(('apps/lever-settings', ''), image.PROJECTS)
+        self.assertEqual(image.PROGRAMS['crowbaros-lever-settings'], 'apps/lever-settings')
+        desktop = rootfs.HERE.parent / 'apps/lever-settings/packaging/com.crowbaros.LeverSettings.desktop'
+        text = desktop.read_text()
+        self.assertIn('Exec=crowbaros-lever-settings %u', text)
+        self.assertIn('Name=Lever Settings', text)
+        script = (rootfs.HERE / 'host/image.sh').read_text()
+        self.assertIn('apps/lever-settings/packaging/com.crowbaros.LeverSettings.desktop', script)
+
     def test_boot_check_runs_crowbar_describe_as_the_person(self):
         command, ok, as_person = self.checks[self.NAME]
         self.assertEqual(as_person, ['person'])
