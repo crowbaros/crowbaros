@@ -53,6 +53,8 @@ pub const TOOL_WAIT: &str = "wait";
 pub const TOOL_ZOOM: &str = "zoom";
 /// The Fulcrum-guarded MCP tool that reads a shared `foot` terminal window as plain text.
 pub const TOOL_READ_TERMINAL: &str = "read_terminal";
+/// The Fulcrum-guarded MCP tool that reads the tree of a shared window's controls (#530).
+pub const TOOL_READ_TREE: &str = "read_tree";
 /// The MCP tool that sets a wait that outlasts the turn, or a schedule (ADR 0052).
 pub const TOOL_SET_WAIT: &str = "set_wait";
 /// The read-only MCP tool that lists the calling thread's waits that outlast their turn.
@@ -599,6 +601,27 @@ pub fn tool_definitions() -> Value {
             }
         },
         {
+            "name": TOOL_READ_TREE,
+            "description": "Read the controls of an app window as text: each control's role, name, text, state, the acts it takes, and its place, in the same pixel coordinates the pointer tools take (those of the window's capture). Use it to find a button, field, or tab and then click or type there with the pointer tools; this tool takes no act itself. Requires a share that lets the Agent see the window (shared to look at or to use); if not yet shared, pauses on an inline share card in the Agent's surface. GTK and Qt apps give their controls. Chromium started by the person, foot, and CrowbarOS's own apps give none yet: use capture there. Capped at 600 controls.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "description": "Window ID of an open app window from desktop_context (for example '0x5'), never a display name."
+                    }
+                },
+                "required": ["id"],
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        },
+        {
             "name": TOOL_SET_WAIT,
             "description": "Set a wait that outlasts this turn, so this thread's next turn starts when something happens on the machine, instead of looking again and again. The turn it starts is told which event it was. 'on' is one of: 'window_opened' or 'window_closed' (with 'app_id', 'title' substring, or window 'id', as in desktop_context; 'repeat': true to come each time, as for a service, a notification, or a file), 'process_exited' (with the 'pid' of a process in this thread's own control group, as a background build you started), 'service_started' or 'service_failed' (optionally one 'service' by name), 'notification_arrived' (optionally from one 'app'; never its text), 'file_changed' (in this thread's project folder, optionally under 'path'), or 'time' (a schedule: 'at' an RFC 3339 time with its offset, or 'in_minutes', for once; 'every_minutes', at least 5, for again and again, starting 'at' or one interval from now). A thread has at most 8 waits, and a wait starts at most one turn a minute and 12 an hour: one that comes more often is held. A Stop by the person holds every wait until their next message. To wait within this turn, use 'wait' instead. Returns the wait's ID; end it with end_wait.",
             "inputSchema": {
@@ -1016,6 +1039,7 @@ fn call_lever_tool_inner(
             | TOOL_CAPTURE
             | TOOL_ZOOM
             | TOOL_READ_TERMINAL
+            | TOOL_READ_TREE
             | TOOL_WAIT
             | TOOL_RUN_AS_ROOT
             | TOOL_RUN_AS_ROOT_IN_ORDER

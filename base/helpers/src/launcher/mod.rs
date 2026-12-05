@@ -17,8 +17,10 @@
 //! person's apps from a terminal, console, SSH, or Lever thread tool call.
 //!
 //! Before it serves, it starts the person's session bus (ADR 0041), and it
-//! keeps it running.
+//! keeps it running. Beside it, it keeps the person's accessibility bus
+//! running (ADR 0046, ADR 0047).
 
+mod accessibility_bus;
 pub(crate) mod app;
 pub(crate) mod launcher_entries;
 mod person_state;
@@ -347,6 +349,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
     let listener = sys::listen_as(Path::new(SOCKET), 0, shell.gid).map_err(|e| e.to_string())?;
     sys::become_account(&person).map_err(|e| format!("The launcher could not become the person: {e}"))?;
     start_session_bus(&person);
+    start_accessibility_bus(&person);
     let person_listener = listen_person(&person_socket(person.uid))
         .map_err(|e| format!("The launcher could not bind the person socket: {e}"))?;
     let person_for_thread = person.clone();
@@ -387,6 +390,19 @@ fn start_session_bus(person: &Account) {
         .ok();
     std::thread::spawn(move || {
         session_bus::keep_running(first, &mut spawn, &socket, session_bus::TIMING, &mut log, None)
+    });
+}
+
+/// Keeps the person's accessibility bus running, from a thread of its own,
+/// once the session bus it sits on has been started.
+fn start_accessibility_bus(person: &Account) {
+    let socket = accessibility_bus::socket(person.uid);
+    let locale = app::system_locale(Path::new(app::LOCALE));
+    let person = person.clone();
+    std::thread::spawn(move || {
+        let mut spawn = || accessibility_bus::launcher_command(&person, &locale).spawn();
+        let mut log = |line: &str| eprintln!("crowbar-launcher: {line}");
+        accessibility_bus::keep_running(&mut spawn, &socket, accessibility_bus::TIMING, &mut log, None)
     });
 }
 

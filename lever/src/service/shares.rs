@@ -849,6 +849,13 @@ impl Service {
                 }
                 Ok((text, None, audit))
             }
+            mcp::TOOL_READ_TREE => {
+                let Some(window_id) = target else {
+                    return Err(FulcrumError::InvalidRequest("Missing window ID.".to_string()));
+                };
+                let (text, audit) = self.read_tree_tool(thread_id, window_id)?;
+                Ok((text, None, audit))
+            }
             other => Err(FulcrumError::Unavailable(format!("Unknown share tool: {other}"))),
         }
     }
@@ -910,7 +917,7 @@ impl Service {
     ) -> RequestOutcome {
         let kind = match tool {
             mcp::TOOL_READ_SELECTION => "selection",
-            mcp::TOOL_CAPTURE_WINDOW | mcp::TOOL_CAPTURE => "window",
+            mcp::TOOL_CAPTURE_WINDOW | mcp::TOOL_CAPTURE | mcp::TOOL_READ_TREE => "window",
             mcp::TOOL_CAPTURE_DISPLAY => "display",
             _ => "clipboard",
         };
@@ -959,6 +966,12 @@ impl Service {
             | Err(FulcrumError::SteppedIn(msg))
             | Err(FulcrumError::Stopped(msg))
             | Err(FulcrumError::InvalidRequest(msg)) => RequestOutcome {
+                reply: Some(mcp_result_json(false, msg, None)),
+                subscribe: None,
+                broadcasts: Vec::new(),
+            },
+            // A tree that cannot be read says why in its own words.
+            Err(FulcrumError::Unavailable(msg)) if tool == mcp::TOOL_READ_TREE => RequestOutcome {
                 reply: Some(mcp_result_json(false, msg, None)),
                 subscribe: None,
                 broadcasts: Vec::new(),
@@ -1689,9 +1702,14 @@ impl Service {
             | Err(FulcrumError::InvalidRequest(msg))
             | Err(FulcrumError::Unavailable(msg)) => {
                 let waiting = self.turns.waiting_shares.remove(request_id).unwrap();
+                let text = if tool == mcp::TOOL_READ_TREE {
+                    msg.clone()
+                } else {
+                    share_unavailable_message(&kind, &msg)
+                };
                 self.pending_peer_replies.push(PeerReply {
                     peer_id: waiting.peer_id,
-                    message: mcp_result_json(false, share_unavailable_message(&kind, &msg), None),
+                    message: mcp_result_json(false, text, None),
                     subscribe: None,
                 });
                 let mut record = waiting.record;

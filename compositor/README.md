@@ -578,7 +578,8 @@ shows it afresh.
 Where `--agent-wayland-socket` is given ([ADR 0047](../docs/adr/0047-fulcrum-holds-each-windows-tree-and-the-agents-ops-and-frames-share-one-wayland-wire.md)),
 Fulcrum listens for Lever's persistent Wayland manager connection (accepting
 `--apps-uid` alone, at most one live connection, offering
-`crowbar_agent_manager_v1` and `crowbar_agent_context_v1` alone).
+`crowbar_agent_manager_v1`, `crowbar_agent_context_v1`, and
+`crowbar_agent_tree_bridge_v1` alone).
 
 - **`crowbar_agent_manager_v1`**: Lever creates a `crowbar_thread_socket_v1`
   for each active thread, and Fulcrum binds a dedicated Wayland listening
@@ -595,6 +596,34 @@ Fulcrum listens for Lever's persistent Wayland manager connection (accepting
   window by workspace with `display`, `mode`, `rect`, and `attention`,
   excluding the Agent's surface; never window contents), pushed on change and
   on explicit `refresh`.
+
+- **`crowbar_agent_tree_bridge_v1`** (`src/trees.rs`, #530): Lever's bridge
+  from the accessibility bus. At most one is bound. Fulcrum sends `watch`
+  for a window from a thread's first `read_tree` of it, while a share lets
+  some thread see it and the desktop is unlocked, naming the process that owns
+  the window (its Wayland peer's PID), its title, how many of that process's
+  windows have the title (shared or not), its geometry's corner and
+  size within its surface, and the surface's size; it sends `watch` again when
+  any of these change, and `unwatch` when no share lets any thread see the
+  window, the window closes, the desktop locks, or no thread has read it for
+  30 s (`TREE_IDLE`), dropping the tree it held.
+  The bridge gives a tree, and then each change, with
+  `crowbar_agent_tree_update_v1` (`node`, `remove`, and `commit`, applied all
+  or none, answered `applied` or `refused`; `replace` makes a change the
+  whole tree, as after the bridge lost track), or says with `unavailable` why
+  none can be read. A change committed while the desktop is locked, or no
+  share lets a thread see the window, is refused, even in the turn the lock
+  or the share's end came in. The bridge may hold eight open changes; a new
+  change for a window supersedes one left open for it, as unwatching the
+  window does, and the commit of a superseded change is refused; losing the
+  bridge drops every open change. A node carries AccessKit's role name, its name, its value
+  (text), its state and act bits, its parent and order, and its place in the
+  window's own logical coordinates, the ones the input ops take. A tree has
+  one root; what no longer reaches it goes with what it held. Each window's
+  tree is bounded (`limits.rs`): 4,096 nodes and 512 KiB, a role of 48 bytes,
+  a name of 1 KiB, and a value of 2 KiB. A change past the bound is refused,
+  and the tree stays as it was. If the bridge gives no tree within 5 s, the
+  window's readers are told none came.
 
 Every client connecting to a thread's socket is checked against `--apps-uid`
 and tied to that thread's identity. A window such a client opens is the
@@ -730,6 +759,26 @@ on the shell's or the person's apps' socket), Fulcrum offers:
     Raw `image/png` bytes stream directly over the descriptor so Fulcrum links
     no PNG reader or writer (Lever validates, bounds, downscales, and re-encodes
     images on its side).
+  - **Tree reads** (`read_tree`, #530): creates a `crowbar_agent_tree_v1`
+    that is sent the window's whole tree (`node` events, root first) and
+    `done(focus)`, and then each change (`removed` and `node`, then `done`;
+    `removed` names one node) for as long as the read is allowed, checked
+    again for each reader at each change. A change needs a share a take does
+    not use up: a window allowance, a use share, or `YOLO mode`. A read's first tree is a take, as a
+    capture is: it uses up a one-time share, draws the brief outline, and is
+    told as `share_take`; a read only a one-time share allowed ends after its
+    first `done`. It is allowed under any share that
+    lets the thread see the window, the same test as the window list's: a
+    capture share or allowance, a use share, or unlocked `YOLO mode`; a window
+    the thread opened is its own, read with no share and while the desktop is
+    locked too, with no take told and the outline drawn only while unlocked,
+    as its capture is. It is
+    refused, and a live read ended, with `refused(reason, message)`:
+    `not_shared`, `locked` (always, while the desktop is locked), `not_found`,
+    `unavailable` (no bridge, the bridge's reason, or no tree in time),
+    `invalid_request`, or `busy` (16 live reads a client, or more than
+    768 KiB waiting for it). Nothing in this protocol gives an act to an app:
+    a tree carries the acts each control takes, for Milestone 4 (#548).
   - **Spontaneous events**: `share_take`, `hold`, and `stop` keep thread
     clients informed of share consumption, human step-in holds, and global
     Agent stops.
@@ -823,6 +872,7 @@ and is never refused for typing.
 | `src/identity.rs` | Who a client is: the shell, an app, Lever's manager connection, or a client on a thread's socket |
 | `src/policy.rs` | The one place that says which client is offered which global |
 | `src/thread_sockets.rs` | Per-thread Wayland sockets managed by Lever via `crowbar_agent_manager_v1` (ADR 0047) |
+| `src/trees.rs` | Each watched window's tree of controls: Lever's bridge, the bound, and reads on a thread's socket under its shares (ADR 0047, #530) |
 | `src/window_actions.rs` | `crowbar_windows_v1`: the actions on windows and workspaces for a thread and for the person's `crowbar`, the shell's surfaces out of reach, the lock, and the note of the person typing (ADR 0057) |
 | `src/agent_ops.rs` | Wayland `crowbar_agent_context_v1` desktop context push/refresh, `crowbar_agent_ops_v1` input ops, and descriptor-streamed clipboard/selection reads (ADR 0047) |
 | `src/capture.rs` | Thread-scoped `ext_foreign_toplevel_list_v1`, `ext_image_capture_source_v1`, and `ext_image_copy_capture_v1` SHM frame capture (ADR 0047) |

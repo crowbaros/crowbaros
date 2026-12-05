@@ -479,11 +479,12 @@ pub fn escape_untrusted_tag(text: &str, tag: &str) -> String {
     out
 }
 
-/// Strips any Lever-generated `<shared-clipboard>...</shared-clipboard>` or
-/// `<shared-selection>...</shared-selection>` blocks from replayed user
-/// message text so raw clipboard/selection payloads never enter Lever's SQLite
-/// `turns.message` during external session history import. Preserves
-/// whitespace on ordinary streaming chunks when no share fence is present.
+/// Strips any Lever-generated share block (`<shared-clipboard>`,
+/// `<shared-selection>`, `<shared-window>`, `<shared-display>`,
+/// `<shared-terminal>`, or `<shared-tree>`) from replayed message text and
+/// from a tool's output, so what the person shared never enters Lever's
+/// SQLite, whatever title a harness gave the call. Preserves whitespace on
+/// ordinary streaming chunks when no share fence is present.
 pub fn strip_share_fences(text: &str) -> String {
     let mut current = text.to_string();
     let mut stripped_any = false;
@@ -493,6 +494,7 @@ pub fn strip_share_fences(text: &str) -> String {
         "shared-window",
         "shared-display",
         "shared-terminal",
+        "shared-tree",
     ] {
         let open = format!("<{tag}>");
         let close = format!("</{tag}>");
@@ -761,6 +763,9 @@ pub fn share_tool_kind(title: &str) -> Option<&'static str> {
     } else if matches_tool("capture_window")
         || matches_tool("capture")
         || matches_tool("zoom")
+        || matches_tool("read_tree")
+        || lower == "read tree"
+        || lower == "reading tree"
         || lower == "capture window"
         || lower == "capturing window"
     {
@@ -1234,6 +1239,12 @@ mod tests {
             vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]
         );
         assert!(decode_base64("not!valid").is_none());
+    }
+
+    #[test]
+    fn strip_share_fences_removes_a_trees_block() {
+        let tree = "<shared-tree>\n[Controls of window 0x5]\n- button \"TREE_SECRET\"\n</shared-tree>";
+        assert_eq!(strip_share_fences(&format!("{tree}\n\nFound it.")), "Found it.");
     }
 
     #[test]

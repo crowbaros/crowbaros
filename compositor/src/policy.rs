@@ -9,8 +9,8 @@
 //! The shell, the person's apps, and a thread's clients are each offered every
 //! global the compositor has, less a short list. A global the compositor gains
 //! later is offered to them unless it is added to a list here. Lever's manager
-//! connection is offered only `crowbar_agent_manager_v1` and
-//! `crowbar_agent_context_v1`, and the person's actions socket only
+//! connection is offered only `crowbar_agent_manager_v1`,
+//! `crowbar_agent_context_v1`, and `crowbar_agent_tree_bridge_v1`, and the person's actions socket only
 //! `crowbar_windows_v1`.
 //!
 //! A list can name a global the compositor does not create yet.
@@ -36,6 +36,7 @@ pub const APPS_REFUSED: &[&str] = &[
     "crowbar_agent_manager_v1",
     "crowbar_agent_context_v1",
     "crowbar_agent_ops_v1",
+    "crowbar_agent_tree_bridge_v1",
     "crowbar_windows_v1",
 ];
 
@@ -52,6 +53,7 @@ pub const SHELL_REFUSED: &[&str] = &[
     "crowbar_agent_manager_v1",
     "crowbar_agent_context_v1",
     "crowbar_agent_ops_v1",
+    "crowbar_agent_tree_bridge_v1",
     "crowbar_windows_v1",
 ];
 
@@ -65,10 +67,15 @@ pub const THREAD_REFUSED: &[&str] = &[
     "ext_session_lock_manager_v1",
     "wp_security_context_manager_v1",
     "crowbar_agent_manager_v1",
+    "crowbar_agent_tree_bridge_v1",
 ];
 
 /// The globals offered on Lever's own Wayland manager connection.
-pub const LEVER_OFFERED: &[&str] = &["crowbar_agent_manager_v1", "crowbar_agent_context_v1"];
+pub const LEVER_OFFERED: &[&str] = &[
+    "crowbar_agent_manager_v1",
+    "crowbar_agent_context_v1",
+    "crowbar_agent_tree_bridge_v1",
+];
 
 /// The globals offered on the person's actions socket (ADR 0057).
 pub const PERSON_OFFERED: &[&str] = &["crowbar_windows_v1"];
@@ -135,6 +142,14 @@ mod tests {
         assert!(!offers(&Identity::Shell, "crowbar_agent_manager_v1"));
         assert!(!offers(&Identity::Thread(1), "crowbar_agent_manager_v1"));
         assert!(!offers(&Identity::Lever, "wl_compositor"));
+    }
+
+    #[test]
+    fn the_tree_bridge_is_for_levers_connection_alone() {
+        assert!(offers(&Identity::Lever, "crowbar_agent_tree_bridge_v1"));
+        for identity in [Identity::App, Identity::Shell, Identity::Thread(1), Identity::Person] {
+            assert!(!offers(&identity, "crowbar_agent_tree_bridge_v1"), "{identity:?}");
+        }
     }
 
     #[test]

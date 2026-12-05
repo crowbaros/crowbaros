@@ -636,6 +636,13 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
     if let Some(path) = options.services_report {
         service.set_services_report(path);
     }
+    // The tree bridge reads the person's accessibility bus, which Base keeps
+    // beside the session bus (#530). It connects when Fulcrum first asks for
+    // a window's tree.
+    service.set_tree_bus(Box::new(|events| {
+        crowbar_lever::tree::dbus::connect(events)
+            .map(|bus| Box::new(bus) as Box<dyn crowbar_lever::tree::bridge::Bus + Send>)
+    }));
     if let Some(timeout) = options.discovery_timeout {
         service.set_live_list_timeout(timeout);
     }
@@ -656,8 +663,9 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         let discovery_fd = service.discovery_fd();
         let actions_watcher_fd = service.actions_watcher_fd();
         let capture_worker_fd = service.capture_worker_fd();
+        let tree_bridge_fd = service.tree_bridge_fd();
 
-        let mut pollfds = Vec::with_capacity(13 + peers.len() + harness_fds.len() * 2);
+        let mut pollfds = Vec::with_capacity(14 + peers.len() + harness_fds.len() * 2);
         pollfds.push(libc::pollfd {
             fd: signals.fd(),
             events: libc::POLLIN,
@@ -749,6 +757,15 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
             i
         });
         let capture_worker_idx = capture_worker_fd.map(|fd| {
+            let i = pollfds.len();
+            pollfds.push(libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            });
+            i
+        });
+        let tree_bridge_idx = tree_bridge_fd.map(|fd| {
             let i = pollfds.len();
             pollfds.push(libc::pollfd {
                 fd,
@@ -869,6 +886,11 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
             effects.broadcasts.extend(got.broadcasts);
             effects.replies.extend(got.replies);
         }
+        if let Some(i) = tree_bridge_idx
+            && pollfds[i].revents & libc::POLLIN != 0
+        {
+            service.on_tree_bridge_ready();
+        }
         if let Some(i) = capture_worker_idx
             && pollfds[i].revents & libc::POLLIN != 0
         {
@@ -959,6 +981,17 @@ fn main() -> ExitCode {
         };
         if let Err(err) = crowbar_lever::terminal_pipe::run_foot_pipe(scope) {
             eprintln!("crowbar-lever foot-pipe: {err}");
+            return ExitCode::from(1);
+        }
+        return ExitCode::SUCCESS;
+    }
+    if args.first().map(String::as_str) == Some("tree-driver") {
+        let [_, manager, listen] = args.as_slice() else {
+            eprintln!("usage: crowbar-lever tree-driver <fulcrum-agent-socket> <listen-socket>");
+            return ExitCode::from(2);
+        };
+        if let Err(err) = crowbar_lever::tree::driver::run(PathBuf::from(manager), Path::new(listen)) {
+            eprintln!("crowbar-lever tree-driver: {err}");
             return ExitCode::from(1);
         }
         return ExitCode::SUCCESS;

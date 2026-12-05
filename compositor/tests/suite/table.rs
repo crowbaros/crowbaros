@@ -79,14 +79,22 @@ fn lever_and_thread_sockets_offer_only_their_policy_globals() {
     let lever_probe = common::connect(&compositor.agent_wayland_socket()).expect("Lever socket accepts person uid");
     assert_eq!(
         lever_probe.interfaces(),
-        ["crowbar_agent_context_v1", "crowbar_agent_manager_v1"]
+        [
+            "crowbar_agent_context_v1",
+            "crowbar_agent_manager_v1",
+            "crowbar_agent_tree_bridge_v1"
+        ]
     );
     drop(lever_probe);
 
     let mut lever = compositor.lever_wayland();
     assert_eq!(
         lever.globals(),
-        ["crowbar_agent_context_v1", "crowbar_agent_manager_v1"]
+        [
+            "crowbar_agent_context_v1",
+            "crowbar_agent_manager_v1",
+            "crowbar_agent_tree_bridge_v1"
+        ]
     );
 
     let thread_sock = lever.create_thread_socket("t-table").expect("create thread socket");

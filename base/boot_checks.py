@@ -400,6 +400,54 @@ def session_bus_restarted(out):
         and only(lines, "launcher-after") == launcher and only(lines, "logged") == "1"
 
 
+# The person's accessibility bus, which the launcher keeps beside the
+# session bus (ADR 0046, ADR 0047): AT-SPI's bus launcher, which takes
+# `org.a11y.Bus` on the session bus, and the bus it runs. In the guest:
+# `a11y`, the launcher's bus launcher, and `reach ACCOUNT`, which asks the
+# accessibility bus for its names as that account and prints how many times
+# the bus's own name is in the answer.
+A11Y_SOCKET = f"/run/user/{image.PERSON_UID}/at-spi/bus"
+A11Y_LAUNCHER = "/usr/libexec/at-spi-bus-launcher --launch-immediately"
+# What tells Qt and Chromium to offer a tree (base/helpers' accessibility_bus.rs).
+A11Y_ENVIRONMENT = ("QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1", "ACCESSIBILITY_ENABLED=1")
+A11Y_IN_GUEST = (
+    f"a11y() {{ pgrep -x -f '{A11Y_LAUNCHER}'; }}; "
+    f"reach() {{ chpst -u \"$1\" dbus-send --bus=unix:path={A11Y_SOCKET} {LIST_NAMES} 2>&1 | {COUNT_BUS_NAME}; }}; "
+)
+
+
+def accessibility_bus_answers(out):
+    """Whether the launcher, as the person, runs AT-SPI's bus launcher in
+    the apps' environment, which tells Qt and Chromium to offer a tree;
+    whether the session bus gives the person the accessibility bus's address
+    in their runtime directory; and whether that bus answers the person and
+    refuses the shell's account and the compositor's. It answers root too:
+    AT-SPI's own configuration lets root in, as root may go anywhere."""
+    lines = labelled(out)
+    env = set(lines.get("env", []))
+    uid = str(image.PERSON_UID)
+    address = only(lines, "address") or ""
+    ready = only(lines, "ready") or ""
+    return (address.startswith(f"('unix:path={A11Y_SOCKET}")
+            and only(lines, "person") == "1"
+            and only(lines, "root") == "1"
+            and all(only(lines, label) == "0" for label in ("shell", "compositor"))
+            and only(lines, "process") == " ".join([uid] * 4)
+            and only(lines, "parent") == LAUNCHER_PROGRAM
+            and ready.isdigit() and int(ready) >= 1
+            and f"DBUS_SESSION_BUS_ADDRESS={BUS_ADDRESS}" in env
+            and all(setting in env for setting in A11Y_ENVIRONMENT))
+
+
+def accessibility_bus_restarted(out):
+    """Whether, after the session bus was killed and started again, the
+    launcher's accessibility bus answers the person again, and the address
+    the new session bus gives is its."""
+    lines = labelled(out)
+    return ((only(lines, "address") or "").startswith(f"('unix:path={A11Y_SOCKET}")
+            and only(lines, "person") == "1" and bool(only(lines, "launcher")))
+
+
 def logins_find_the_session_bus(out):
     """Whether a login shell as the person (`su -l`) has the bus's address
     and runtime directory and reaches the bus, and one as the shell's account
@@ -1730,6 +1778,20 @@ CHECKS = [
      + "echo \"person $(ask \"$u\")\"; echo \"root $(ask root)\"; "
      "echo \"shell $(ask crowbar-shell)\"; echo \"compositor $(ask crowbar-compositor)\"",
      lambda out: only_the_person_reaches_the_session_bus(out)),
+    # The accessibility bus (ADR 0046, ADR 0047), beside the session bus.
+    # Waits for the launcher to have it answering, for at most 30s.
+    ("the launcher's accessibility bus answers the person, and apps are told to offer their trees",
+     PERSON_IN_GUEST + A11Y_IN_GUEST
+     + wait_in_guest(f"l=$(a11y); [ -n \"$l\" ] && [ \"$(reach \"$u\")\" = 1 ]")
+     + f"echo \"address $(chpst -u \"$u\" gdbus call --address {BUS_ADDRESS} --dest org.a11y.Bus "
+     "--object-path /org/a11y/bus --method org.a11y.Bus.GetAddress 2>&1)\"; "
+     "echo \"person $(reach \"$u\")\"; echo \"root $(reach root)\"; "
+     "echo \"shell $(reach crowbar-shell)\"; echo \"compositor $(reach crowbar-compositor)\"; "
+     "awk '/^Uid:/ {print \"process\", $2, $3, $4, $5}' \"/proc/$l/status\"; "
+     "echo \"parent $(readlink \"/proc/$(awk '/^PPid:/ {print $2}' \"/proc/$l/status\")/exe\")\"; "
+     "echo \"ready $(grep -c 'The accessibility bus answers at' /var/log/crowbar-launcher.log)\"; "
+     "tr '\\0' '\\n' < \"/proc/$l/environ\" | sed 's/^/env /'",
+     lambda out: accessibility_bus_answers(out)),
     # The desktop is locked from boot, so the shell drops what it is sent and
     # logs that: the drop shows the notification crossed. The service starts
     # on this first ask, and reaches the shell before it takes its name, so
@@ -1849,6 +1911,17 @@ CHECKS = [
      "echo \"stopped $(cat /var/log/crowbar-launcher.log /var/log/socklog/*/current 2>/dev/null | "
      "grep -c 'NOTIFY the session bus went: stopping')\"",
      lambda out: notification_service_follows_the_bus(out)),
+    # AT-SPI's bus launcher ends with the session bus it sat on, and the
+    # launcher starts it again: waits for at most 30s.
+    ("the accessibility bus answers again once the bus under it is started again",
+     PERSON_IN_GUEST + A11Y_IN_GUEST
+     + wait_in_guest("l=$(a11y); [ -n \"$l\" ] && [ \"$(reach \"$u\")\" = 1 ] && "
+                     f"chpst -u \"$u\" gdbus call --address {BUS_ADDRESS} --dest org.a11y.Bus "
+                     "--object-path /org/a11y/bus --method org.a11y.Bus.GetAddress >/dev/null 2>&1")
+     + f"echo \"address $(chpst -u \"$u\" gdbus call --address {BUS_ADDRESS} --dest org.a11y.Bus "
+     "--object-path /org/a11y/bus --method org.a11y.Bus.GetAddress 2>&1)\"; "
+     "echo \"person $(reach \"$u\")\"; echo \"launcher $(a11y)\"",
+     lambda out: accessibility_bus_restarted(out)),
     # ADR 0036 retired the Pi Durable Harness and Node.js: fail if the image
     # still carries any Harness files, Node.js, or the `crowbar-agent` service.
     ("the image holds no Harness, no Node.js, and no crowbar-agent service",

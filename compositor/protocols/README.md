@@ -24,7 +24,7 @@ in its `<copyright>` element. `fulcrum-codegen` turns them into
 | `xdg-output-unstable-v1.xml` | wayland-protocols 1.50, `unstable/xdg-output/`. Reports logical output geometry to desktop clients |
 | `wlr-screencopy-unstable-v1.xml` | wlr-protocols, `unstable/`, as distributed with wayland-protocols-wlr 0.3.12. Fulcrum serves version 1 on the shell and apps sockets |
 | `crowbar-windows-v1.xml` | CrowbarOS's own protocol (ADR 0057): the actions on windows and workspaces (`crowbar_windows_v1`), offered on each thread's Wayland socket and on the person's actions socket, never to an app, the shell, or Lever's manager connection |
-| `crowbar-agent-v1.xml` | CrowbarOS's own protocol (ADR 0047): Lever's manager interface (`crowbar_agent_manager_v1`) for per-thread Wayland sockets and thread lifecycle, live desktop context (`crowbar_agent_context_v1`), and per-thread Agent input ops and descriptor-streamed clipboard reads (`crowbar_agent_ops_v1`) |
+| `crowbar-agent-v1.xml` | CrowbarOS's own protocol (ADR 0047): Lever's manager interface (`crowbar_agent_manager_v1`) for per-thread Wayland sockets and thread lifecycle, live desktop context (`crowbar_agent_context_v1`), per-thread Agent input ops, descriptor-streamed clipboard reads, and reads of a window's tree (`crowbar_agent_ops_v1`, `crowbar_agent_tree_v1`), and Lever's bridge that gives Fulcrum each window's tree from the accessibility bus (`crowbar_agent_tree_bridge_v1`, `crowbar_agent_tree_update_v1`) |
 
 Speaking a protocol is not offering it. CrowbarOS's ADR 0032 decides which
 client is offered which global, and a global with no row is offered to

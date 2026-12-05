@@ -9,6 +9,7 @@
 pub mod agent_ops;
 pub mod capture;
 pub mod control;
+pub mod trees;
 pub mod windows;
 
 use std::{

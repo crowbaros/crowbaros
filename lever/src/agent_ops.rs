@@ -84,7 +84,7 @@ pub enum ThreadInputOp<'a> {
     },
 }
 
-fn connect_thread_ops(socket_path: &Path, deadline: Instant) -> Result<(RawWayland, u32), FulcrumError> {
+pub(crate) fn connect_thread_ops(socket_path: &Path, deadline: Instant) -> Result<(RawWayland, u32), FulcrumError> {
     let mut raw = RawWayland::connect(socket_path, deadline).map_err(|e| FulcrumError::Unavailable(e.to_string()))?;
     let sync_id = raw.alloc_id();
     raw.send(
@@ -135,7 +135,7 @@ fn map_clipboard_source(source: Option<&str>) -> Result<u32, FulcrumError> {
     }
 }
 
-fn map_wire_send_error(err: WireError) -> FulcrumError {
+pub(crate) fn map_wire_send_error(err: WireError) -> FulcrumError {
     match err {
         WireError::MessageTooLong => FulcrumError::InvalidRequest(err.to_string()),
         other => FulcrumError::Unavailable(other.to_string()),

@@ -45,6 +45,7 @@ pub(crate) enum GlobalKind {
     AgentManager,
     AgentContext,
     AgentOps,
+    AgentTreeBridge,
     Windows,
     ForeignToplevelList,
     OutputCaptureSourceManager,
@@ -231,6 +232,7 @@ impl State {
             GlobalKind::AgentManager => ObjectKind::AgentManager,
             GlobalKind::AgentContext => ObjectKind::AgentContext,
             GlobalKind::AgentOps => ObjectKind::AgentOps,
+            GlobalKind::AgentTreeBridge => ObjectKind::AgentTreeBridge,
             GlobalKind::Windows => ObjectKind::Windows,
             GlobalKind::ForeignToplevelList => ObjectKind::ForeignToplevelList(0),
             GlobalKind::OutputCaptureSourceManager => ObjectKind::OutputCaptureSourceManager,
@@ -280,6 +282,9 @@ impl State {
                 ),
             });
         }
+        if kind == GlobalKind::AgentTreeBridge {
+            self.prepare_tree_bridge(registry)?;
+        }
         let client = self.clients.get_mut(&client_id).expect("checked above");
         client.create(fulcrum_wire::NewId(id.id), interface, info, id.version, object_kind)?;
         match kind {
@@ -289,6 +294,7 @@ impl State {
             GlobalKind::Presentation => self.presentation_bound(client_id, id.id),
             GlobalKind::AgentContext => self.agent_context_bound(client_id, id.id),
             GlobalKind::AgentOps => self.agent_ops_bound(client_id, id.id),
+            GlobalKind::AgentTreeBridge => self.tree_bridge_bound(client_id, id.id),
             _ => {}
         }
         Ok(())

@@ -3240,6 +3240,97 @@ struct ShareFulcrumState {
     created_thread_sockets: Vec<(usize, u32, String)>,
     /// `(manager_conn_seq, obj_id)` for every explicit `crowbar_thread_socket_v1.destroy`.
     destroyed_thread_sockets: Vec<(usize, u32)>,
+    /// Trees (#530): the bridge's object on the manager connection (0 when
+    /// unbound), the windows whose `watch` waits to be sent, each window's
+    /// tree as the bridge gave it (or why it gave none), the changes it is
+    /// making, and how many reads the thread sockets took.
+    tree_bridge: u32,
+    tree_watch_queue: Vec<String>,
+    trees: std::collections::HashMap<String, Result<(Vec<FakeTreeNode>, u32), String>>,
+    tree_staged: std::collections::HashMap<u32, (String, Vec<FakeTreeNode>, Vec<u32>)>,
+    tree_reads: usize,
+    /// When true, every tree commit is refused; each is counted.
+    refuse_tree_commits: bool,
+    tree_commits: usize,
+}
+
+#[derive(Clone, Debug)]
+struct FakeTreeNode {
+    id: u32,
+    parent: u32,
+    index: u32,
+    role: String,
+    name: String,
+    value: String,
+    states: u32,
+    actions: u32,
+    rect: (i32, i32, i32, i32),
+}
+
+/// Sends a tree reader the tree Fulcrum holds, or why there is none.
+fn send_fake_tree(conn: &mut fulcrum_wire::Connection, object: u32, tree: Result<(Vec<FakeTreeNode>, u32), String>) {
+    use fulcrum_wire::protocol::crowbar_agent_v1::crowbar_agent_tree_v1;
+    match tree {
+        Ok((nodes, focus)) => {
+            for n in nodes {
+                fake_wl_send(
+                    conn,
+                    object,
+                    crowbar_agent_tree_v1::Event::Node {
+                        id: n.id,
+                        parent: n.parent,
+                        index: n.index,
+                        role: n.role,
+                        name: n.name,
+                        value: n.value,
+                        states: n.states,
+                        actions: n.actions,
+                        x: n.rect.0,
+                        y: n.rect.1,
+                        width: n.rect.2,
+                        height: n.rect.3,
+                    },
+                );
+            }
+            fake_wl_send(conn, object, crowbar_agent_tree_v1::Event::Done { focus });
+        }
+        Err(message) => fake_wl_send(
+            conn,
+            object,
+            crowbar_agent_tree_v1::Event::Refused {
+                reason: crowbar_agent_tree_v1::reason::UNAVAILABLE,
+                message,
+            },
+        ),
+    }
+}
+
+/// As `fake_wl_next`, calling `idle` while no message has come.
+fn fake_wl_next_idle(
+    conn: &mut fulcrum_wire::Connection,
+    stop: &std::sync::atomic::AtomicBool,
+    idle: &mut dyn FnMut(&mut fulcrum_wire::Connection),
+) -> Option<fulcrum_wire::Incoming> {
+    use std::os::fd::AsRawFd;
+    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+        if let Ok(Some(msg)) = conn.next_message() {
+            return Some(msg);
+        }
+        match conn.fill() {
+            Ok(0) => {
+                idle(conn);
+                let mut pfd = [libc::pollfd {
+                    fd: conn.stream().as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                }];
+                let _ = crowbar_lever::sys::poll(&mut pfd, 5);
+            }
+            Ok(_) => {}
+            Err(_) => return None,
+        }
+    }
+    None
 }
 
 impl ShareFulcrumState {
@@ -3368,8 +3459,24 @@ fn serve_fake_share_thread_client(
     let mut pools: HashMap<u32, OwnedFd> = HashMap::new();
     let mut buffers: HashMap<u32, u32> = HashMap::new();
     let mut next_server_id = 0xff00_0001u32;
+    // Tree reads waiting on the bridge: (object, window).
+    let pending_trees: std::rc::Rc<std::cell::RefCell<Vec<(u32, String)>>> = std::rc::Rc::default();
+    let tree_state = std::sync::Arc::clone(&state);
+    let waiting_trees = std::rc::Rc::clone(&pending_trees);
+    let mut answer_trees = move |c: &mut Connection| {
+        waiting_trees.borrow_mut().retain(|(obj, window)| {
+            let tree = tree_state.lock().unwrap().trees.get(window).cloned();
+            match tree {
+                Some(tree) => {
+                    send_fake_tree(c, *obj, tree);
+                    false
+                }
+                None => true,
+            }
+        });
+    };
 
-    while let Some(msg) = fake_wl_next(&mut conn, &stop) {
+    while let Some(msg) = fake_wl_next_idle(&mut conn, &stop, &mut answer_trees) {
         let mut reader = ArgReader::new(&msg.body, conn.fds());
         let obj = msg.header.object;
         if obj == 1 {
@@ -4044,6 +4151,43 @@ fn serve_fake_share_thread_client(
                         }
                     }
                 }
+                crowbar_agent_ops_v1::Request::ReadTree { id, window_id } => {
+                    use fulcrum_wire::protocol::crowbar_agent_v1::crowbar_agent_tree_v1;
+                    let (locked, seen, tree) = {
+                        let mut g = state.lock().unwrap();
+                        g.tree_reads += 1;
+                        let seen = g.visual_grants.contains_key(&(
+                            thread_id.to_string(),
+                            "window".to_string(),
+                            window_id.clone(),
+                        )) || g.use_grants.contains_key(&(thread_id.to_string(), window_id.clone()));
+                        (g.locked, seen, g.trees.get(&window_id).cloned())
+                    };
+                    if locked {
+                        fake_wl_send(
+                            &mut conn,
+                            id.0,
+                            crowbar_agent_tree_v1::Event::Refused {
+                                reason: crowbar_agent_tree_v1::reason::LOCKED,
+                                message: "the desktop is locked".into(),
+                            },
+                        );
+                    } else if !seen {
+                        fake_wl_send(
+                            &mut conn,
+                            id.0,
+                            crowbar_agent_tree_v1::Event::Refused {
+                                reason: crowbar_agent_tree_v1::reason::NOT_SHARED,
+                                message: "no share lets this thread see the window".into(),
+                            },
+                        );
+                    } else if let Some(tree) = tree {
+                        send_fake_tree(&mut conn, id.0, tree);
+                    } else {
+                        state.lock().unwrap().tree_watch_queue.push(window_id.clone());
+                        pending_trees.borrow_mut().push((id.0, window_id));
+                    }
+                }
                 crowbar_agent_ops_v1::Request::ReadClipboard { id, kind, source, .. } => {
                     let is_agent = source == crowbar_agent_ops_v1::clipboard_source::AGENT;
                     let is_sel_only = kind == crowbar_agent_ops_v1::clipboard_kind::PRIMARY_SELECTION;
@@ -4264,6 +4408,13 @@ impl FakeShareFulcrum {
             stall_granted_wait: false,
             created_thread_sockets: Vec::new(),
             destroyed_thread_sockets: Vec::new(),
+            tree_bridge: 0,
+            tree_watch_queue: Vec::new(),
+            trees: std::collections::HashMap::new(),
+            tree_staged: std::collections::HashMap::new(),
+            tree_reads: 0,
+            refuse_tree_commits: false,
+            tree_commits: 0,
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let st_wl = Arc::clone(&state);
@@ -4288,7 +4439,48 @@ impl FakeShareFulcrum {
                         let mut context_id = 0u32;
                         let mut prev_displays = std::collections::HashSet::new();
                         let mut prev_windows = std::collections::HashSet::new();
-                        while let Some(msg) = fake_wl_next(&mut conn, &stop_wl) {
+                        let st_idle = Arc::clone(&st_wl);
+                        let mut send_watches = |c: &mut Connection| {
+                            use fulcrum_wire::protocol::crowbar_agent_v1::crowbar_agent_tree_bridge_v1;
+                            let (bridge, queue, snap) = {
+                                let mut g = st_idle.lock().unwrap();
+                                if g.tree_bridge == 0 {
+                                    return;
+                                }
+                                (
+                                    g.tree_bridge,
+                                    std::mem::take(&mut g.tree_watch_queue),
+                                    g.snapshot.clone(),
+                                )
+                            };
+                            for window_id in queue {
+                                let win = snap["windows"]
+                                    .as_array()
+                                    .and_then(|ws| ws.iter().find(|w| w["id"] == window_id.as_str()))
+                                    .cloned()
+                                    .unwrap_or(json!({}));
+                                let width = win["rect"]["width"].as_i64().unwrap_or(0) as i32;
+                                let height = win["rect"]["height"].as_i64().unwrap_or(0) as i32;
+                                fake_wl_send(
+                                    c,
+                                    bridge,
+                                    crowbar_agent_tree_bridge_v1::Event::Watch {
+                                        // "Notes" is the tree tests' GTK app; every other window another process.
+                                        pid: if window_id == "0x3" { 4242 } else { 5151 },
+                                        window_id,
+                                        title: win["title"].as_str().unwrap_or("").to_string(),
+                                        alike: 1,
+                                        x: 0,
+                                        y: 0,
+                                        width,
+                                        height,
+                                        surface_width: width,
+                                        surface_height: height,
+                                    },
+                                );
+                            }
+                        };
+                        while let Some(msg) = fake_wl_next_idle(&mut conn, &stop_wl, &mut send_watches) {
                             let mut reader = ArgReader::new(&msg.body, conn.fds());
                             let obj = msg.header.object;
                             if obj == 1 {
@@ -4314,6 +4506,15 @@ impl FakeShareFulcrum {
                                                     version: 1,
                                                 },
                                             );
+                                            fake_wl_send(
+                                                &mut conn,
+                                                registry_id,
+                                                wl_registry::Event::Global {
+                                                    name: 3,
+                                                    interface: fulcrum_wire::protocol::crowbar_agent_v1::crowbar_agent_tree_bridge_v1::NAME.into(),
+                                                    version: 1,
+                                                },
+                                            );
                                         }
                                         wl_display::Request::Sync { callback } => {
                                             fake_wl_send(
@@ -4330,6 +4531,10 @@ impl FakeShareFulcrum {
                                 {
                                     if id.interface == crowbar_agent_manager_v1::NAME {
                                         manager_id = id.id;
+                                    } else if id.interface
+                                        == fulcrum_wire::protocol::crowbar_agent_v1::crowbar_agent_tree_bridge_v1::NAME
+                                    {
+                                        st_wl.lock().unwrap().tree_bridge = id.id;
                                     } else if id.interface == crowbar_agent_context_v1::NAME {
                                         context_id = id.id;
                                         let snap = st_wl.lock().unwrap().snapshot.clone();
@@ -4437,6 +4642,104 @@ impl FakeShareFulcrum {
                                         &mut prev_displays,
                                         &mut prev_windows,
                                     );
+                                }
+                            } else if obj != 0 && obj == st_wl.lock().unwrap().tree_bridge {
+                                use fulcrum_wire::protocol::crowbar_agent_v1::crowbar_agent_tree_bridge_v1 as bridge;
+                                match bridge::Request::decode(msg.header.opcode, &mut reader) {
+                                    Ok(bridge::Request::Update { id, window_id }) => {
+                                        st_wl
+                                            .lock()
+                                            .unwrap()
+                                            .tree_staged
+                                            .insert(id.0, (window_id, Vec::new(), Vec::new()));
+                                    }
+                                    Ok(bridge::Request::Unavailable { window_id, message }) => {
+                                        st_wl.lock().unwrap().trees.insert(window_id, Err(message));
+                                    }
+                                    _ => {}
+                                }
+                            } else if st_wl.lock().unwrap().tree_staged.contains_key(&obj) {
+                                use fulcrum_wire::protocol::crowbar_agent_v1::crowbar_agent_tree_update_v1 as update;
+                                match update::Request::decode(msg.header.opcode, &mut reader) {
+                                    Ok(update::Request::Node {
+                                        id,
+                                        parent,
+                                        index,
+                                        role,
+                                        name,
+                                        value,
+                                        states,
+                                        actions,
+                                        x,
+                                        y,
+                                        width,
+                                        height,
+                                    }) => {
+                                        let mut g = st_wl.lock().unwrap();
+                                        g.tree_staged.get_mut(&obj).unwrap().1.push(FakeTreeNode {
+                                            id,
+                                            parent,
+                                            index,
+                                            role,
+                                            name,
+                                            value,
+                                            states,
+                                            actions,
+                                            rect: (x, y, width, height),
+                                        });
+                                    }
+                                    Ok(update::Request::Remove { id }) => {
+                                        st_wl.lock().unwrap().tree_staged.get_mut(&obj).unwrap().2.push(id);
+                                    }
+                                    // The whole tree follows: start from nothing.
+                                    Ok(update::Request::Replace) => {
+                                        st_wl
+                                            .lock()
+                                            .unwrap()
+                                            .tree_staged
+                                            .get_mut(&obj)
+                                            .unwrap()
+                                            .2
+                                            .push(u32::MAX);
+                                    }
+                                    Ok(update::Request::Commit { .. })
+                                        if {
+                                            let mut g = st_wl.lock().unwrap();
+                                            g.tree_commits += 1;
+                                            g.refuse_tree_commits
+                                        } =>
+                                    {
+                                        fake_wl_send(
+                                            &mut conn,
+                                            obj,
+                                            update::Event::Refused {
+                                                reason: update::reason::TOO_LARGE,
+                                                message: "refused for the test".into(),
+                                            },
+                                        );
+                                    }
+                                    Ok(update::Request::Commit { focus }) => {
+                                        let nodes = {
+                                            let mut g = st_wl.lock().unwrap();
+                                            let (window, staged, removes) = g.tree_staged.get(&obj).cloned().unwrap();
+                                            let mut nodes = match g.trees.get(&window) {
+                                                Some(Ok((nodes, _))) if !removes.contains(&u32::MAX) => nodes.clone(),
+                                                _ => Vec::new(),
+                                            };
+                                            nodes.retain(|n| {
+                                                !removes.contains(&n.id) && !staged.iter().any(|s| s.id == n.id)
+                                            });
+                                            nodes.extend(staged);
+                                            let count = nodes.len() as u32;
+                                            g.trees.insert(window, Ok((nodes, focus)));
+                                            count
+                                        };
+                                        fake_wl_send(&mut conn, obj, update::Event::Applied { nodes });
+                                    }
+                                    Ok(update::Request::Destroy) => {
+                                        st_wl.lock().unwrap().tree_staged.remove(&obj);
+                                    }
+                                    Err(_) => {}
                                 }
                             } else if let Some((sp, s_stop, jh)) = active_listeners.remove(&obj) {
                                 st_wl.lock().unwrap().destroyed_thread_sockets.push((conn_seq, obj));
@@ -12359,4 +12662,338 @@ fn a_stop_outlasts_a_restart_and_a_thread_sets_no_wait_until_the_persons_message
     let reply = svc.handle_request(9, false, true, &call, &mut log).reply.unwrap();
     assert_eq!(reply["ok"], false, "{reply}");
     assert!(reply["text"].as_str().unwrap().contains("stopped"), "{reply}");
+}
+
+/// A desktop with one GTK-like app window, "Notes", on a display at twice
+/// the pixels, and one of an app not on the accessibility bus.
+fn tree_snapshot() -> serde_json::Value {
+    json!({
+        "reply": "snapshot",
+        "workspace": 1,
+        "active": "0x3",
+        "locked": false,
+        "pointer_display": "DP-2",
+        "windows": [
+            {
+                "id": "0x3",
+                "app_id": "org.example.Notes",
+                "title": "Notes",
+                "workspace": 1,
+                "display": "DP-2",
+                "mode": "floating",
+                "rect": { "x": 100, "y": 100, "width": 400, "height": 300 },
+                "attention": false
+            },
+            {
+                "id": "0x4",
+                "app_id": "foot",
+                "title": "shell",
+                "workspace": 1,
+                "display": "DP-2",
+                "mode": "floating",
+                "rect": { "x": 600, "y": 100, "width": 400, "height": 300 },
+                "attention": false
+            }
+        ],
+        "displays": [
+            { "name": "DP-2", "width": 2560, "height": 1600, "x": 0, "y": 0, "scale": 240 }
+        ]
+    })
+}
+
+/// What the accessibility bus holds in the tree tests: the process the fake
+/// Fulcrum says owns "Notes" (4242), with that window, a button, and a field.
+fn tree_bus() -> crowbar_lever::tree::bridge::StaticBus {
+    use crowbar_lever::tree::{
+        bridge::{RawNode, StaticBus},
+        vocab::{AtspiStates, atspi_state as st},
+    };
+    let key = |path: &str| (":1.5".to_string(), path.to_string());
+    let shown = |more: &[u32]| {
+        let mut bits = vec![st::SHOWING, st::VISIBLE, st::SENSITIVE];
+        bits.extend_from_slice(more);
+        AtspiStates::of(&bits)
+    };
+    let mut bus = StaticBus::default();
+    bus.apps.push((key("/root"), 4242));
+    bus.nodes.insert(
+        key("/root"),
+        RawNode {
+            role: 75,
+            name: "notes".into(),
+            children: vec![key("/w")],
+            ..RawNode::default()
+        },
+    );
+    bus.nodes.insert(
+        key("/w"),
+        RawNode {
+            role: 23,
+            name: "Notes".into(),
+            states: shown(&[]),
+            extents: Some((0, 0, 400, 300)),
+            children: vec![key("/w/save"), key("/w/field")],
+            ..RawNode::default()
+        },
+    );
+    bus.nodes.insert(
+        key("/w/save"),
+        RawNode {
+            role: 43,
+            name: "Save TREE_SECRET_LABEL".into(),
+            states: shown(&[st::FOCUSABLE]),
+            extents: Some((30, 79, 120, 34)),
+            actions: vec!["click".into()],
+            ..RawNode::default()
+        },
+    );
+    bus.nodes.insert(
+        key("/w/field"),
+        RawNode {
+            role: 61,
+            states: shown(&[st::FOCUSABLE, st::EDITABLE]),
+            extents: Some((30, 119, 240, 34)),
+            actions: vec!["activate".into()],
+            text: Some("TREE_SECRET_VALUE".into()),
+            editable_text: true,
+            ..RawNode::default()
+        },
+    );
+    bus
+}
+
+#[test]
+fn read_tree_pauses_on_a_share_card_gives_controls_in_capture_pixels_takes_no_act_and_keeps_text_out_of_sqlite() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.state.lock().unwrap().snapshot = tree_snapshot();
+    let (mut svc, handle, mut log, db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    let bus = tree_bus();
+    svc.set_tree_bus(Box::new(move |_events| {
+        Ok(Box::new(bus.clone()) as Box<dyn crowbar_lever::tree::bridge::Bus + Send>)
+    }));
+
+    let send = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "find Save" }), &mut log);
+    let tid = send.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-tree-1", "ask-first");
+    let (auth, tok) = mcp_credentials(&handle, &tid);
+
+    // 1. With no share, the call pauses on a share card for the window.
+    let call = svc.handle_request(
+        90,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call", "auth": auth, "session": tok,
+            "tool": "read_tree", "arguments": { "id": "0x3" }
+        }),
+        &mut log,
+    );
+    assert!(call.reply.is_none(), "read_tree waits on the share card");
+    let card = call
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "share-request")
+        .expect("inline share card");
+    assert_eq!(card.message["kind"], "window");
+    assert_eq!(card.message["target"], "0x3");
+    let req_id = card.message["request"].as_str().unwrap().to_string();
+
+    // 2. Shared to look at, and answered: the tree, read through Lever's own
+    //    bridge from the bus, in the pixels of a capture at 2x.
+    fulcrum.grant_visual(&tid, "window", "0x3", "allowance");
+    let answered = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "answer-share", "thread": tid, "request": req_id, "answer": "allowance" }),
+        &mut log,
+    );
+    let answered = answered.reply.unwrap();
+    assert_eq!(answered["reply"], "ok", "{answered}");
+    let replies = svc.take_peer_replies();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].peer_id, 90);
+    assert_eq!(replies[0].message["ok"], true, "{}", replies[0].message);
+    let text = replies[0].message["text"].as_str().unwrap().to_string();
+    assert!(
+        text.starts_with("<shared-tree>\n[Controls of window 0x3 (org.example.Notes, \"Notes\")"),
+        "{text}"
+    );
+    assert!(text.contains("pixels of this window's capture (800x600)"), "{text}");
+    assert!(
+        text.contains("- button \"Save TREE_SECRET_LABEL\" [focusable] at 180,192 (60,158 240x68) acts: click"),
+        "{text}"
+    );
+    assert!(
+        text.contains("- text_input = \"TREE_SECRET_VALUE\" [focusable, editable] at 300,272 (60,238 480x68) acts: click, set_value"),
+        "{text}"
+    );
+    assert!(text.contains("This tool takes no act"), "{text}");
+    // Reading took no act in the app.
+    assert!(fulcrum.input_requests().is_empty());
+
+    // 3. The place the tree gave is one the pointer tools take, with no
+    //    capture first: the click lands on the button's center.
+    fulcrum.grant_use(&tid, "0x3", "allowance");
+    let click = svc.handle_request(
+        91,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call", "auth": auth, "session": tok,
+            "tool": "click", "arguments": { "id": "0x3", "x": 180, "y": 192 }
+        }),
+        &mut log,
+    );
+    assert_eq!(click.reply.unwrap()["ok"], true);
+    let reqs = fulcrum.input_requests();
+    assert_eq!(reqs.len(), 1, "{reqs:?}");
+    assert_eq!(
+        (reqs[0]["op"].as_str(), reqs[0]["x"].as_i64(), reqs[0]["y"].as_i64()),
+        (Some("input_click"), Some(90), Some(96))
+    );
+
+    // 4. A window whose app is not on the bus says so, and to capture.
+    fulcrum.grant_visual(&tid, "window", "0x4", "allowance");
+    let foot = svc.handle_request(
+        92,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call", "auth": auth, "session": tok,
+            "tool": "read_tree", "arguments": { "id": "0x4" }
+        }),
+        &mut log,
+    );
+    let foot = foot.reply.expect("answered at once");
+    assert_eq!(foot["ok"], false);
+    let msg = foot["text"].as_str().unwrap();
+    assert!(
+        msg.contains("not on the accessibility bus") && msg.contains("capture"),
+        "{msg}"
+    );
+
+    // 5. The harness's record of the call, echoing the tree, keeps no control
+    //    text in SQLite: only the share's metadata.
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-tree-1".into(),
+        is_new: true,
+        kind: Some("read".into()),
+        title: Some("crowbar_read_tree".into()),
+        state: Some("done".into()),
+        detail: Some(text.clone()),
+    });
+    let _ = svc.on_harness_readable(&mut log);
+    let store = Store::open(&db, 1000).unwrap();
+    let rec = store.get_thread(&tid).unwrap().unwrap();
+    let acts: Vec<_> = rec.turns[0].acts.iter().filter(|a| a.detail.is_some()).collect();
+    let tree_act = acts
+        .iter()
+        .find(|a| a.detail.as_deref().is_some_and(|d| d.contains("text/plain;tree")))
+        .unwrap_or_else(|| panic!("the tree read's act: {acts:?}"));
+    let detail = tree_act.detail.as_deref().unwrap();
+    assert!(
+        !detail.contains("TREE_SECRET"),
+        "control text leaked to the database: {detail}"
+    );
+    for act in &rec.turns[0].acts {
+        assert!(
+            !act.detail.as_deref().unwrap_or("").contains("TREE_SECRET"),
+            "control text leaked to the database: {act:?}"
+        );
+    }
+    let audit: serde_json::Value = serde_json::from_str(detail).unwrap();
+    assert_eq!(audit["target"], "0x3");
+    assert_eq!(audit["app_id"], "org.example.Notes");
+    assert_eq!(audit["mime"], "text/plain;tree;controls=3");
+
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn read_tree_gives_nothing_when_the_desktop_locked_as_the_tree_came() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.state.lock().unwrap().snapshot = tree_snapshot();
+    let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    let bus = tree_bus();
+    svc.set_tree_bus(Box::new(move |_events| {
+        Ok(Box::new(bus.clone()) as Box<dyn crowbar_lever::tree::bridge::Bus + Send>)
+    }));
+    let send = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "find Save" }), &mut log);
+    let tid = send.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-tree-lock", "ask-first");
+    let (auth, tok) = mcp_credentials(&handle, &tid);
+    fulcrum.grant_visual(&tid, "window", "0x3", "allowance");
+    // Fulcrum serves the read, and the desktop is locked by the time Lever
+    // looks again.
+    fulcrum.state.lock().unwrap().snapshot["locked"] = json!(true);
+    let call = svc.handle_request(
+        95,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call", "auth": auth, "session": tok,
+            "tool": "read_tree", "arguments": { "id": "0x3" }
+        }),
+        &mut log,
+    );
+    let reply = call.reply.expect("answered");
+    assert_eq!(reply["ok"], false, "{reply}");
+    let text = reply["text"].as_str().unwrap();
+    assert!(text.contains("locked") && !text.contains("TREE_SECRET"), "{text}");
+    assert_eq!(fulcrum.state.lock().unwrap().tree_reads, 1);
+
+    // A window the thread opened is its own: read while locked too.
+    fulcrum.state.lock().unwrap().snapshot["windows"][0]["thread"] = json!(tid);
+    let own = svc.handle_request(
+        97,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call", "auth": auth, "session": tok,
+            "tool": "read_tree", "arguments": { "id": "0x3" }
+        }),
+        &mut log,
+    );
+    let own = own.reply.expect("answered");
+    assert_eq!(own["ok"], true, "{own}");
+    assert!(own["text"].as_str().unwrap().contains("Save TREE_SECRET_LABEL"));
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn a_whole_tree_fulcrum_refuses_is_not_sent_again_and_again() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.state.lock().unwrap().snapshot = tree_snapshot();
+    fulcrum.state.lock().unwrap().refuse_tree_commits = true;
+    let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    let bus = tree_bus();
+    svc.set_tree_bus(Box::new(move |_events| {
+        Ok(Box::new(bus.clone()) as Box<dyn crowbar_lever::tree::bridge::Bus + Send>)
+    }));
+    let send = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "find Save" }), &mut log);
+    let tid = send.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-tree-refused", "ask-first");
+    let (auth, tok) = mcp_credentials(&handle, &tid);
+    fulcrum.grant_visual(&tid, "window", "0x3", "allowance");
+    // Every whole tree is refused: the read waits its time out, while the
+    // bridge gives the tree again only at its next reread, not in a loop.
+    let call = svc.handle_request(
+        96,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call", "auth": auth, "session": tok,
+            "tool": "read_tree", "arguments": { "id": "0x3" }
+        }),
+        &mut log,
+    );
+    assert_eq!(call.reply.expect("answered")["ok"], false);
+    let commits = fulcrum.state.lock().unwrap().tree_commits;
+    assert!((1..=2).contains(&commits), "{commits} whole trees in the read's 6 s");
+    svc.shutdown(&mut log).unwrap();
 }

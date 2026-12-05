@@ -82,7 +82,7 @@ EVERY_CLIENT = {"wl_compositor", "wl_data_device_manager", "wl_output", "wl_seat
 GPU = {"wp_linux_drm_syncobj_manager_v1", "zwp_linux_dmabuf_v1"}
 APP_ROW = EVERY_CLIENT | GPU
 SHELL_ALONE = {"zwlr_layer_shell_v1"}
-LEVER_ROW = {"crowbar_agent_manager_v1", "crowbar_agent_context_v1"}
+LEVER_ROW = {"crowbar_agent_manager_v1", "crowbar_agent_context_v1", "crowbar_agent_tree_bridge_v1"}
 PERSON_ACTIONS_ROW = {"crowbar_windows_v1"}
 CAPTURE_AND_AGENT = {
     "ext_foreign_toplevel_list_v1",
@@ -92,6 +92,7 @@ CAPTURE_AND_AGENT = {
     "crowbar_agent_manager_v1",
     "crowbar_agent_context_v1",
     "crowbar_agent_ops_v1",
+    "crowbar_agent_tree_bridge_v1",
     "crowbar_windows_v1",
 }
 APPS_REFUSED_EXPECTED = {"zwlr_layer_shell_v1", "ext_session_lock_manager_v1",
@@ -775,8 +776,228 @@ def run_checks(ev, built):
         check_apps_start(ev)
         check_window_actions(ev, qmp)
         run_agent_input_checks(ev, qmp)
+        run_tree_checks(ev, qmp)
     finally:
         qmp.close()
+
+
+# Lever's tree bridge alone (`crowbar-lever tree-driver`), and how an app the
+# person starts is started on Base: by the launcher, in the apps' environment.
+TREE_DRIVER_SOCK = "/tmp/tree-driver.sock"
+AS_LAUNCHED_APP = f"chpst -u {PERSON}:{PERSON} /usr/local/bin/crowbar-launcher as-app"
+TREE_THREAD = "t-tree"
+
+
+def tablet_point(context, rect, node_rect):
+    """Where on QEMU's tablet a control's center is: the window's place on
+    the desktop, the control's place in the window, over every display."""
+    displays = context.get("displays") or [{"x": 0, "y": 0, "width": 1280, "height": 960}]
+    left = min(d["x"] for d in displays)
+    top = min(d["y"] for d in displays)
+    span_w = max(d["x"] + d["width"] for d in displays) - left
+    span_h = max(d["y"] + d["height"] for d in displays) - top
+    x = rect["x"] + node_rect[0] + node_rect[2] // 2
+    y = rect["y"] + node_rect[1] + node_rect[3] // 2
+    return (x - left) / span_w, (y - top) / span_h
+
+
+def run_tree_checks(ev, qmp):
+    """Read the trees of real GTK 4, Qt 6, and Chromium windows through
+    Lever's bridge from the accessibility bus Base starts, on a thread's
+    socket: under a share and not without one, matched to the right window
+    of a process with several, with places a click lands at, each change
+    after one, and never while the desktop is locked (ADR 0047, #530)."""
+    vm = ev.vm
+
+    def ask_shell_control(payload):
+        out = ev.run(f"chpst -u {SHELL}:{SHELL} {guest.ask_fulcrum(CONTROL_SOCKET, payload, timeout=10)}")
+        return json.loads(out.strip())
+
+    def tree(command):
+        code = (
+            "import socket, sys\n"
+            "s = socket.socket(socket.AF_UNIX)\n"
+            "s.settimeout(20)\n"
+            f"s.connect('{TREE_DRIVER_SOCK}')\n"
+            "s.sendall((sys.argv[1] + '\\n').encode())\n"
+            "print(s.makefile('rb').readline().decode().strip())\n"
+        )
+        out = vm.ssh(f"python3 -c {shlex.quote(code)} {shlex.quote(command)}", check=False, timeout=60).stdout
+        try:
+            return json.loads(out.strip())
+        except ValueError:
+            return {"ok": False, "error": out}
+
+    def nodes_of(reply):
+        return reply.get("nodes") or []
+
+    def find(reply, role, name):
+        return next((n for n in nodes_of(reply) if n["role"] == role and n["name"] == name), None)
+
+    def brief(reply):
+        if not reply.get("ok"):
+            return json.dumps(reply)
+        return "; ".join(f"{'  ' * n['depth']}{n['role']} {n['name']!r} {n['value']!r} {n['states']} "
+                         f"{n['actions']} {n['rect']}" for n in nodes_of(reply)[:40])
+
+    def context():
+        return (tree("context").get("context") or {})
+
+    def window_id(title, size=None):
+        for w in context().get("windows", []):
+            if w.get("title") == title and (size is None or (w.get("rect") or {}).get("width") == size[0]):
+                return w["id"]
+        return None
+
+    ev.log()
+    ev.log("== the tree of a shared window's controls, read from the accessibility bus (ADR 0047, #530)")
+    try:
+        ev.run("sv up crowbar-launcher")
+        bus_up = wait_for(ev, "the accessibility bus", lambda: vm.ssh(
+            f"test -S /run/user/{PERSON_UID}/at-spi/bus && pgrep -f 'at-spi-bus-launcher --launch-immediately'",
+            check=False).stdout.strip())
+        ev.check("Base's launcher keeps the person's accessibility bus running beside the session bus", bool(bus_up))
+        a11y_pid = (bus_up or "").split()[0] if bus_up else ""
+        env = ev.run(f"tr '\\0' '\\n' < /proc/{a11y_pid}/environ | grep -E 'ACCESSIBILITY|DBUS_SESSION'",
+                     check=False) if a11y_pid else ""
+        ev.check("the apps' environment tells Qt and Chromium to offer a tree",
+                 "QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1" in env and "ACCESSIBILITY_ENABLED=1" in env, env)
+
+        vm.ssh("cat > /tmp/tree_apps.py", input=(guest.ROOT / "lab/void/tree_apps.py").read_text())
+        ev.run("rm -rf /tmp/tree-chromium /tmp/tree-*.out")
+        for name, command in (
+            ("gtk", "python3 /tmp/tree_apps.py gtk"),
+            ("qt", "env QT_QPA_PLATFORM=wayland python3 /tmp/tree_apps.py qt"),
+            ("chromium", "chromium --ozone-platform=wayland --user-data-dir=/tmp/tree-chromium --no-first-run "
+                         "--no-default-browser-check --password-store=basic "
+                         "'data:text/html,<title>Tree Page</title><button>Page button</button>'"),
+        ):
+            ev.run(f"cd /tmp && setsid -f {AS_LAUNCHED_APP} {command} </dev/null >/tmp/tree-{name}.out 2>&1; true")
+        # A window whose app is not on the bus at all.
+        ev.run(f"({AS_CLIENT} crowbar-probe inputlog tree-probe >/tmp/tree-probe.out 2>&1 &); true")
+        ev.run(f"rm -f {TREE_DRIVER_SOCK}; cd /tmp && setsid -f {AS_LAUNCHED_APP} /usr/local/bin/crowbar-lever "
+               f"tree-driver {AGENT_WAYLAND_SOCKET} {TREE_DRIVER_SOCK} </dev/null >/tmp/tree-driver.out 2>&1; true")
+        driver_up = wait_for(ev, "Lever's tree driver",
+                             lambda: "tree driver ready" in vm.ssh("cat /tmp/tree-driver.out", check=False).stdout)
+        ev.check("Lever's bridge binds the tree bridge on Lever's own connection", bool(driver_up),
+                 vm.ssh("cat /tmp/tree-driver.out", check=False).stdout)
+        if not driver_up:
+            return
+        titles = ("Tree Notes", "Tree Other", "Tree Qt", "Tree Page - Chromium", "tree-probe")
+        shown = wait_for(ev, "the apps' windows", lambda: all(
+            any(w.get("title") == t for w in context().get("windows", [])) for t in titles)
+            and sum(w.get("title") == "Tree Notes" for w in context().get("windows", [])) == 2, timeout=90)
+        ctx = context()
+        ev.log("windows: " + json.dumps([(w["id"], w["app_id"], w["title"], w.get("rect")) for w in ctx.get("windows", [])]))
+        ev.check("the GTK 4, Qt 6, and Chromium windows open", bool(shown))
+        if not shown:
+            return
+        big, small = window_id("Tree Notes", (400, 300)), window_id("Tree Notes", (300, 220))
+        other, qt, page, probe = (window_id(t) for t in ("Tree Other", "Tree Qt", "Tree Page - Chromium", "tree-probe"))
+        socket_reply = tree(f"socket {TREE_THREAD}")
+        ev.check("Lever makes the thread's socket", socket_reply.get("ok"), json.dumps(socket_reply))
+
+        unshared = tree(f"read {TREE_THREAD} {big}")
+        ev.check("with no share, a read is refused as not shared",
+                 unshared.get("reason") == "not_shared", json.dumps(unshared))
+
+        ev.run("pkill -f '[c]rowbar-probe agent-surface' || true")
+        ev.run(f"rm -f /tmp/tree-surface.out; ({AS_SHELL} crowbar-probe agent-surface >/tmp/tree-surface.out 2>&1 &); true")
+        wait_for(ev, "shell agent surface",
+                 lambda: "agent surface mapped" in vm.ssh("cat /tmp/tree-surface.out 2>/dev/null", check=False).stdout)
+        granted = []
+        for target in (big, small, other, qt, page, probe):
+            ask_shell_control({"op": "focus_agent"})
+            time.sleep(0.2)
+            qmp.key("x", True)
+            qmp.key("x", False)
+            time.sleep(0.2)
+            granted.append(ask_shell_control({"op": "grant_share", "thread": TREE_THREAD, "kind": "window",
+                                              "target": target, "scope": "allowance"}))
+        ev.run("pkill -f '[c]rowbar-probe agent-surface' || true")
+        ev.check("the person shares each window to be seen", all(g.get("reply") == "ok" for g in granted),
+                 json.dumps(granted))
+
+        big_tree = tree(f"read {TREE_THREAD} {big}")
+        ev.log(f"GTK 4, big window: {brief(big_tree)}")
+        small_tree = tree(f"read {TREE_THREAD} {small}")
+        ev.log(f"GTK 4, small window: {brief(small_tree)}")
+        other_tree = tree(f"read {TREE_THREAD} {other}")
+        save = find(big_tree, "button", "Save big")
+        entry = next((n for n in nodes_of(big_tree) if n["role"] == "text_input"), None)
+        remember = find(big_tree, "check_box", "Remember")
+        ev.check("GTK 4's tree comes from the bus with AccessKit's roles, states, text, and acts",
+                 bool(save) and "click" in save["actions"] and "focusable" in save["states"]
+                 and bool(entry) and entry["value"] == "Save big text" and "editable" in entry["states"]
+                 and bool(remember) and "checked" in remember["states"], brief(big_tree))
+        ev.check("of one process's two windows titled alike, each read gives that window's tree, told apart by size",
+                 bool(save) and not find(big_tree, "button", "Save small")
+                 and bool(find(small_tree, "button", "Save small")) and not find(small_tree, "button", "Save big")
+                 and bool(find(other_tree, "button", "Other")), brief(small_tree))
+        big_rect = next((w.get("rect") for w in ctx["windows"] if w["id"] == big), None)
+        ev.check("GTK 4's places are in the window's own coordinates, inside the window",
+                 bool(save) and bool(big_rect) and 0 <= save["rect"][0] < big_rect["width"]
+                 and 0 <= save["rect"][1] < big_rect["height"] and save["rect"][2] > 0, json.dumps([save, big_rect]))
+
+        qt_tree = tree(f"read {TREE_THREAD} {qt}")
+        ev.log(f"Qt 6: {brief(qt_tree)}")
+        qt_button = find(qt_tree, "button", "Qt Press")
+        ev.check("Qt 6's tree comes from the bus, with its button's press and its check box checked",
+                 bool(qt_button) and "click" in qt_button["actions"]
+                 and bool(find(qt_tree, "check_box", "Qt check"))
+                 and "checked" in find(qt_tree, "check_box", "Qt check")["states"]
+                 and any(n["role"] == "text_input" and n["value"] == "qt text" for n in nodes_of(qt_tree)),
+                 brief(qt_tree))
+
+        page_tree = tree(f"read {TREE_THREAD} {page}")
+        ev.log(f"the person's Chromium: {brief(page_tree)}")
+        ev.check("the person's Chromium, started without the flag, gives its window and no controls",
+                 page_tree.get("ok") and len(nodes_of(page_tree)) == 1
+                 and nodes_of(page_tree)[0]["role"] == "window", brief(page_tree))
+        probe_tree = tree(f"read {TREE_THREAD} {probe}")
+        ev.check("a window whose app is not on the bus is refused as having no tree, with the reason",
+                 probe_tree.get("reason") == "unavailable" and "not on the accessibility bus" in probe_tree.get("error", ""),
+                 json.dumps(probe_tree))
+
+        # A click at the place the tree gives presses the control: the
+        # person's own, through QEMU, for want of the Agent's pointer here.
+        for wid, node, title, after in ((big, save, "Tree Notes", "Tree Notes saved"),
+                                        (qt, qt_button, "Tree Qt", "Tree Qt pressed")):
+            ctx = context()
+            rect = next((w.get("rect") for w in ctx.get("windows", []) if w["id"] == wid), None)
+            pressed = False
+            if node and rect:
+                ask_shell_control({"op": "focus_window", "id": wid})
+                time.sleep(0.5)
+                qmp.pointer(*tablet_point(ctx, rect, node["rect"]))
+                qmp.click()
+                pressed = wait_for(ev, f"{after}", lambda: any(
+                    w["id"] == wid and w["title"] == after for w in context().get("windows", [])), timeout=10)
+            ev.check(f"a click at the center the tree gives for {node and node['name']!r} presses it ({title})",
+                     bool(pressed), json.dumps([node, rect]))
+
+        changed = wait_for(ev, "the tree's change", lambda: find(tree(f"read {TREE_THREAD} {big}"), "button", "Saved big"),
+                           timeout=15)
+        ev.check("the bridge gives the change: the pressed button's new name, in the renamed window's tree",
+                 bool(changed), brief(tree(f"read {TREE_THREAD} {big}")))
+
+        ask_shell_control({"op": "revoke_share", "thread": TREE_THREAD, "kind": "window", "target": small})
+        revoked = tree(f"read {TREE_THREAD} {small}")
+        ev.check("once its share ends, a window's tree is refused as not shared",
+                 revoked.get("reason") == "not_shared", json.dumps(revoked))
+        lock = ask_shell_control({"op": "lock"})
+        locked = tree(f"read {TREE_THREAD} {qt}")
+        unlock = ask_shell_control({"op": "unlock"})
+        ev.check("while the desktop is locked, a read is refused as locked, share or not",
+                 lock.get("reply") == "ok" and locked.get("reason") == "locked", json.dumps([lock, locked, unlock]))
+        after = tree(f"read {TREE_THREAD} {qt}")
+        ev.check("after unlocking, the share's read works again",
+                 bool(find(after, "button", "Qt Press")), brief(after))
+    finally:
+        tree("quit")
+        vm.ssh("pkill -f '[c]rowbar-lever tree-driver'; pkill -f '[t]ree_apps.py'; pkill -f '[t]ree-chromium'; "
+               "pkill -f '[c]rowbar-probe inputlog tree-probe'; true", check=False)
+        ev.log("tree driver: " + vm.ssh("cat /tmp/tree-driver.out", check=False).stdout[-2000:])
 
 
 def check_apps_start(ev):

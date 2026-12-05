@@ -22,6 +22,7 @@ pub(crate) mod service_report;
 pub mod store;
 pub mod sys;
 pub mod terminal_pipe;
+pub mod tree;
 pub mod version;
 pub mod watcher;
 pub mod wayland;

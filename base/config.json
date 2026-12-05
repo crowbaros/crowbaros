@@ -54,6 +54,7 @@
     "noto-fonts-emoji",
     "xcursor-vanilla-dmz",
     "dbus",
+    "at-spi2-core",
     "glib",
     "pipewire",
     "wireplumber",
@@ -73,7 +74,7 @@
     "libnotify",
     "fuse"
   ],
-  "lab_packages": ["python3", "wl-clipboard", "libadwaita-demo", "squashfs-tools"],
+  "lab_packages": ["python3", "wl-clipboard", "libadwaita-demo", "squashfs-tools", "python3-gobject", "gtk4", "python3-pyqt6-gui", "python3-pyqt6-widgets", "qt6-wayland-client"],
   "build_packages": [
     "base-minimal",
     "gcc",
