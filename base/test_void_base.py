@@ -898,7 +898,11 @@ class RootFillsDisk(unittest.TestCase):
         self.assertTrue(boot_checks.root_fills_disk(self.output(self.DISK, size, size * 512)))
 
     def test_btrfs_rounding_down_to_a_whole_block_passes(self):
-        self.assertTrue(boot_checks.root_fills_disk('25165824\n133120\n25032671\n12816723968\n'))
+        # The partition ends a little short of the disk, and Btrfs rounds its
+        # size down to a whole 4 KiB block.
+        size = self.DISK - self.START - 33
+        filesystem = size * 512 // 4096 * 4096
+        self.assertTrue(boot_checks.root_fills_disk(self.output(self.DISK, size, filesystem)))
 
     def test_a_root_left_at_the_images_size_fails(self):
         self.assertFalse(boot_checks.root_fills_disk(self.output(self.DISK, self.ROOT, self.ROOT * 512)))
