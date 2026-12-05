@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Lever Settings
+Comment=Set up Agent harnesses, new threads, and the Agent's surface
+Exec=crowbaros-lever-settings %u
+Icon=com.crowbaros.LeverSettings
+Terminal=false
+Categories=Settings;DesktopSettings;
+Keywords=Agent;Lever;Harness;Model;OpenCode;Claude;CrowbarOS;
+StartupWMClass=com.crowbaros.LeverSettings

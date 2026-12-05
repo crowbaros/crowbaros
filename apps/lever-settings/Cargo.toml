@@ -1,0 +1,40 @@
+[package]
+name = "crowbaros-lever-settings"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+description = "CrowbarOS Lever Settings — harnesses, new threads, and Agent's surface"
+
+[features]
+default = []
+gallery = []
+
+[dependencies]
+async-channel = "2"
+gpui = { package = "gpui-pre", version = "=0.3.15", default-features = false, features = ["wayland"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", default-features = false, features = ["wayland"] }
+crowbar-actions = { path = "../../libs/crowbar-actions" }
+crowbar-fs = { path = "../../libs/crowbar-fs" }
+crowbar-ipc = { path = "../../libs/crowbar-ipc" }
+crowbar-theme = { path = "../../libs/crowbar-theme" }
+crowbar-ui = { path = "../../libs/crowbar-ui" }
+env_logger = "0.11"
+libc = "0.2"
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 2
+debug = 0
+lto = false
+codegen-units = 16
+
+# The shell's GPUI: gpui-pre 0.3.15 with our patches.
+# apps/shell/packaging/prepare-gpui.py makes it.
+[patch.crates-io]
+gpui-pre = { path = "../shell/gpui-source/gpui" }
+gpui-pre-linux = { path = "../shell/gpui-source/gpui_linux" }
+gpui-pre-wgpu = { path = "../shell/gpui-source/gpui_wgpu" }
