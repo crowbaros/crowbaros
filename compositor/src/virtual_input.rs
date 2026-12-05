@@ -924,15 +924,45 @@ impl State {
     /// every key and button it holds down is let go while the thread can
     /// still be named.
     pub(crate) fn virtual_input_socket_closing(&mut self, thread_socket: u64) {
+        let Some(thread) = self.thread_id_for_socket(thread_socket).map(str::to_string) else {
+            return;
+        };
+        let others_serve_thread = self
+            .thread_sockets
+            .sockets
+            .values()
+            .any(|sock| sock.id != thread_socket && sock.thread_id == thread);
+        if others_serve_thread {
+            // The thread goes on through its other socket: only this
+            // socket's devices go, letting go of what each holds.
+            let keyboards: Vec<VirtualDeviceId> = self
+                .virtual_input
+                .keyboards
+                .iter()
+                .filter(|(_, k)| k.thread_socket == thread_socket)
+                .map(|(id, _)| *id)
+                .collect();
+            for device in keyboards {
+                self.forget_virtual_keyboard(device);
+            }
+            let pointers: Vec<VirtualDeviceId> = self
+                .virtual_input
+                .pointers
+                .iter()
+                .filter(|(_, p)| p.thread_socket == thread_socket)
+                .map(|(id, _)| *id)
+                .collect();
+            for device in pointers {
+                self.forget_virtual_pointer(device);
+            }
+            return;
+        }
         self.virtual_input
             .keyboards
             .retain(|_, k| k.thread_socket != thread_socket);
         self.virtual_input
             .pointers
             .retain(|_, p| p.thread_socket != thread_socket);
-        let Some(thread) = self.thread_id_for_socket(thread_socket).map(str::to_string) else {
-            return;
-        };
         let queues: Vec<u64> = self
             .virtual_input
             .queues
@@ -946,6 +976,10 @@ impl State {
                     self.event_loop.cancel_timer(timer);
                 }
                 self.virtual_input.dropped += queue.events.len() as u64;
+                // Every `give_keyboard` is answered once.
+                for event in &queue.events {
+                    self.refuse_give_keyboard(event, "unavailable", "thread socket is closed");
+                }
             }
         }
         self.cancel_virtual_paced_ops(&queues);

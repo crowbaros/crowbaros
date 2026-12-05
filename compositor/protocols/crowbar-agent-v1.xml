@@ -426,7 +426,11 @@
         on, and a zwlr_virtual_pointer_v1 made with no output moves within it.
         Held to the same rules as the input ops: a use share or the thread's
         own window, one thread to a window, the hold when the person steps
-        in, the lock, and the stop. Fulcrum sends done or refused once.
+        in, the lock, and the stop. It waits its turn behind the thread's
+        queued virtual keyboard and pointer events, so keys sent before it go
+        where they were aimed, and it is refused busy while a paced op runs
+        for the thread. The window is entered with the first key. Destroying
+        the op before it runs cancels it. Fulcrum sends done or refused once.
       </description>
       <arg name="id" type="new_id" interface="crowbar_agent_op_v1"/>
       <arg name="window_id" type="string"/>

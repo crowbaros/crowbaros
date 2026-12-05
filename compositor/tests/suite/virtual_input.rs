@@ -1645,3 +1645,36 @@ fn closing_the_threads_socket_ends_a_glide_in_flight() {
         .collect();
     assert!(after.is_empty(), "the glide went on after the socket closed: {after:?}");
 }
+
+#[test]
+fn closing_one_of_a_threads_two_sockets_leaves_the_others_input_alone() {
+    let mut desk = desk();
+    grant_use(&desk.compositor, &mut desk.control, "t-v", &desk.work_id);
+    let first = desk.lever.create_thread_socket("t-v").unwrap();
+    let second = desk.lever.create_thread_socket("t-v").unwrap();
+    let mut hands = Hands::connect(&first.path);
+    assert_eq!(hands.give_keyboard(&desk.work_id), None);
+    let keyboard = hands.keyboard();
+    hands.key(keyboard, KEY_ALPHA, true);
+    hands.client.roundtrip().unwrap();
+    keys_until(&mut desk.work, |keys| presses(keys, KEY_ALPHA) > 0);
+
+    desk.lever.destroy_thread_socket(&second).unwrap();
+    desk.lever.roundtrip().unwrap();
+    settle();
+    let keys = desk.work.take_keys().unwrap();
+    assert!(
+        !keys.iter().any(|e| matches!(
+            e,
+            KeyEvent::Key {
+                key: KEY_ALPHA,
+                pressed: false
+            }
+        )),
+        "a key held through the other socket was let go: {keys:?}"
+    );
+    hands.key(keyboard, KEY_ALPHA, false);
+    hands.tap(keyboard, KEY_ESC);
+    let keys = keys_until(&mut desk.work, |keys| presses(keys, KEY_ESC) > 0);
+    assert_eq!(presses(&keys, KEY_ESC), 1, "the other socket's keys stopped: {keys:?}");
+}
