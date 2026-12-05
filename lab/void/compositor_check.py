@@ -705,6 +705,7 @@ def run_checks(ev, built):
         ev.run("pkill -x foot; true")
 
         check_apps_start(ev)
+        check_window_actions(ev, qmp)
         run_agent_input_checks(ev, qmp)
     finally:
         qmp.close()
@@ -842,6 +843,105 @@ def check_apps_start(ev):
             lambda: "run:" not in vm.ssh("sv status crowbar-launcher", check=False).stdout,
             timeout=15,
         )
+
+
+def check_window_actions(ev, qmp):
+    """Drive the actions on windows and workspaces with the real `crowbar`
+    command, as the person and as a thread's process on the person's actions
+    socket, and hold a key down on the guest's keyboard to show a thread is
+    refused while the person types (ADR 0057)."""
+    vm = ev.vm
+    ev.log()
+    ev.log("== the actions on windows and workspaces with crowbar windows and workspaces (ADR 0057)")
+    as_person = (f"chpst -u {PERSON}:{PERSON} env HOME=/home/{PERSON} XDG_RUNTIME_DIR=/run/user/{PERSON_UID} "
+                 f"CROWBAR_ACTIONS_SOCKET={PERSON_ACTIONS_SOCKET} /usr/local/bin/crowbar")
+    thread_cg = "/sys/fs/cgroup/crowbar-lever/threads/t-windows001"
+
+    def crowbar(args, in_thread=False):
+        """Runs crowbar as the person, or from inside a thread's control group,
+        and returns its exit status and output."""
+        command = f"{as_person} {args} --json; echo exit=$?"
+        if in_thread:
+            command = f"sh -c 'printf \"%s\\n\" \"$$\" > {thread_cg}/cgroup.procs && exec {command}'"
+        out = ev.run(command + " 2>&1", check=False)
+        status = re.search(r"exit=(\d+)\s*$", out)
+        body = out[:status.start()] if status else out
+        try:
+            reply = json.loads(body.strip().splitlines()[-1]) if body.strip() else {}
+        except ValueError:
+            reply = {}
+        return (int(status.group(1)) if status else -1), reply, out
+
+    def windows():
+        code, reply, _ = crowbar("windows list")
+        if code != 0:
+            return {}, 0
+        return {w.get("app_id"): w for w in reply.get("windows", [])}, reply.get("workspace", 0)
+
+    try:
+        ev.run(f"chpst -u {PERSON}:{PERSON} mkdir -p {thread_cg}")
+        for app_id in ("wa-one", "wa-two"):
+            ev.run(f"({AS_CLIENT} foot --app-id={app_id} sh -c 'sleep 120' >/dev/null 2>&1 &); true")
+            wait_for(ev, app_id, lambda app_id=app_id: f"app_id={app_id}" in ev.compositor_log())
+        listed, shows = windows()
+        one, two = listed.get("wa-one", {}), listed.get("wa-two", {})
+        ev.check("crowbar windows list gives each window's ID, app, workspace, and display, and which has the keyboard",
+                 shows == 1 and one.get("workspace") == 1 and two.get("workspace") == 1
+                 and str(one.get("id", "")).startswith("0x") and one.get("display") in ("Virtual-1", "Virtual-2")
+                 and two.get("focused") is True and one.get("focused") is False,
+                 f"workspace={shows} windows={listed}")
+        one_id, two_id = one.get("id", "0x0"), two.get("id", "0x0")
+
+        code, reply, out = crowbar(f"windows move {one_id} 3")
+        listed, shows = windows()
+        ev.check("crowbar windows move moves a window and leaves the workspace that shows",
+                 code == 0 and reply.get("moved") is True
+                 and listed.get("wa-one", {}).get("workspace") == 3 and shows == 1, out)
+        code, reply, out = crowbar("workspaces show 3")
+        ev.check("crowbar workspaces show shows a workspace",
+                 code == 0 and reply.get("shown") is True and windows()[1] == 3, out)
+        code, reply, out = crowbar(f"windows focus {two_id}")
+        listed, shows = windows()
+        ev.check("crowbar windows focus shows the window's workspace and gives it the keyboard",
+                 code == 0 and shows == 1 and listed.get("wa-two", {}).get("focused") is True, out)
+
+        # The person holds a key down in wa-two. A thread's process, on the
+        # person's actions socket from its own control group, is refused what
+        # would move the keyboard, and the person's own call is not.
+        qmp.key("a", True)
+        try:
+            t_code, _, t_out = crowbar(f"windows focus {one_id}", in_thread=True)
+            m_code, _, m_out = crowbar(f"windows move {one_id} 1", in_thread=True)
+        finally:
+            qmp.key("a", False)
+        ev.check("while the person types, a thread is refused a focus that would move their keyboard",
+                 t_code == 3 and "typing" in t_out, t_out)
+        ev.check("while the person types, a thread may move a window that does not have the keyboard",
+                 m_code == 0 and windows()[0].get("wa-one", {}).get("workspace") == 1, m_out)
+        p_code, _, p_out = crowbar(f"windows focus {one_id}")
+        ev.check("the person's own crowbar call moves the keyboard while they type",
+                 p_code == 0 and windows()[0].get("wa-one", {}).get("focused") is True, p_out)
+        time.sleep(5.5)
+        q_code, _, q_out = crowbar(f"windows focus {two_id}", in_thread=True)
+        ev.check("five seconds after the person's last key, the thread's focus goes ahead",
+                 q_code == 0 and windows()[0].get("wa-two", {}).get("focused") is True, q_out)
+
+        before = ev.run("pgrep -c -x foot || true", check=False).strip()
+        code, reply, out = crowbar(f"windows close {one_id}")
+        closed = wait_for(ev, "wa-one to close", lambda: "wa-one" not in windows()[0], timeout=10)
+        ev.check("crowbar windows close asks the window to close, as its own close would",
+                 code == 0 and reply.get("asked_to_close") is True and bool(closed),
+                 f"foot processes before={before}; {out}")
+
+        bad_code, _, bad_out = crowbar("workspaces show 10")
+        ev.check("crowbar refuses a workspace that is not 1 to 9 before it asks Fulcrum", bad_code == 2, bad_out)
+        log = ev.compositor_log()
+        ev.check("Fulcrum logs who arranged each window, the person or the thread",
+                 "windows: the person moves" in log and "acts for thread t-windows001" in log
+                 and "refused typing" in log)
+    finally:
+        ev.run("pkill -x foot; true", check=False)
+        ev.run(f"rmdir {thread_cg} 2>/dev/null || true", check=False)
 
 
 def format_driver_cmd(payload):
