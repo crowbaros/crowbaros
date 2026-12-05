@@ -366,7 +366,8 @@ historical behavior evidence, not a current Fedora workflow.
   how it stands: when a schedule next comes, once or each time, how many
   turns it has started, that it came and its turn starts when the thread is
   free, or that it is held, by a Stop until the person's next message or for
-  coming too often. **End** ends it at once. The thread list says, on each
+  coming too often, or that what it waited for passed while it was held, so
+  it will not come. **End** ends it at once. The thread list says, on each
   thread's status line, how many waits it has and how many are held. The
   shell asks Lever for every wait when it connects, and follows each change.
   A turn a wait started shows what came, with a clock, where the person's

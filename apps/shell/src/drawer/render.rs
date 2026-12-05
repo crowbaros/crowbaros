@@ -3805,7 +3805,6 @@ fn styled(id: String, line: &markdown::Line, p: Palette, weight: FontWeight) -> 
     }
 }
 
-/// The fill of what the person said.
 /// What a turn a wait started says of it, from the first line of the
 /// message Lever wrote for it.
 fn wait_came_line(message: &str) -> String {
@@ -3878,11 +3877,14 @@ fn wait_line(wait: &agent::types::WaitWire, today: chrono::NaiveDate) -> (String
                 WaitTone::Held,
             );
         }
+        Some("passed") => {
+            return ("Passed while it was held. It will not come.".into(), WaitTone::Quiet);
+        }
         Some(_) => return ("Held until your next message".into(), WaitTone::Held),
         None => {}
     }
     if wait.came {
-        return ("Came. Its turn starts when this one ends.".into(), WaitTone::Came);
+        return ("Came. Its turn starts when the thread is free.".into(), WaitTone::Came);
     }
     let mut parts = Vec::new();
     match (wait.on.as_str(), wait.repeat, wait.next) {
@@ -3898,6 +3900,7 @@ fn wait_line(wait: &agent::types::WaitWire, today: chrono::NaiveDate) -> (String
     (parts.join(" · "), WaitTone::Quiet)
 }
 
+/// The fill of what the person said.
 fn bubble_fill(p: Palette) -> u32 {
     if p.is_dark() {
         p.surface
@@ -7445,6 +7448,10 @@ mod tests {
         assert_eq!(
             wait_line(&wait("window_opened", false, None, None, 0, true), today).1,
             WaitTone::Came
+        );
+        assert_eq!(
+            wait_line(&wait("time", false, Some("passed"), Some(at(4, 9)), 0, false), today),
+            ("Passed while it was held. It will not come.".into(), WaitTone::Quiet)
         );
         assert_eq!(wait_icon("time"), "clock");
         assert_eq!(wait_icon("process_exited"), "terminal");
