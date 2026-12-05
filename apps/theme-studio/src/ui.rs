@@ -660,9 +660,6 @@ impl Render for Studio {
             .child(footer)
     }
 }
-// GPUI Kit pads an input 10px, tints its fill in a dark theme, and rings it
-// when focused. Keep the look it had before: 12px, the window's background, a
-// faint shadow, and a border in the ring color while focused.
 fn swatches(c: &ThemeColors) -> Div {
     div().flex().gap(px(5.)).children(
         [c.canvas, c.surface, c.text, c.accent, c.danger, c.success]

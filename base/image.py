@@ -119,13 +119,17 @@ def rust_toolchain():
     """Where the Rust that builds the desktop is installed: Rust's own release
     at `rust_url`, checked against its pin. Void's `rust` package can trail
     the Rust that GPUI needs, so the build root takes this one and links with
-    Void's gcc. It is installed once for each pin, beside the archive."""
+    Void's gcc. It is installed once for each pin, beside the archive.
+
+    Only the archive and the installed toolchain are kept. The unpacked
+    installer, which holds documentation and tools the build never uses, is
+    deleted once the toolchain is in place."""
     name = rootfs.CFG["rust_url"].rsplit("/", 1)[1].removesuffix(".tar.xz")
-    unpacked = rootfs.pinned("rust", rootfs.CFG["rust_url"], rootfs.CFG["rust_sha256"],
-                             f"{name}/install.sh")
-    toolchain = unpacked.with_name(unpacked.name + "-toolchain")
+    toolchain = rootfs.CACHE / f"rust-{rootfs.CFG['rust_sha256']}-toolchain"
     if (toolchain / "bin/cargo").exists():
         return toolchain
+    unpacked = rootfs.pinned("rust", rootfs.CFG["rust_url"], rootfs.CFG["rust_sha256"],
+                             f"{name}/install.sh")
     # Installed beside its place and moved there whole, so an install that
     # stops partway is never taken for the toolchain.
     installing = Path(tempfile.mkdtemp(prefix=toolchain.name + ".", dir=rootfs.CACHE))
@@ -133,6 +137,10 @@ def rust_toolchain():
         rootfs.run("bash", unpacked / name / "install.sh", f"--prefix={installing}",
                    "--components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu",
                    "--disable-ldconfig")
+        # A toolchain directory without its cargo, as a cache restored in part
+        # leaves it, is made again.
+        if toolchain.exists() and not (toolchain / "bin/cargo").exists():
+            shutil.rmtree(toolchain)
         try:
             installing.rename(toolchain)
         except OSError:
@@ -141,6 +149,7 @@ def rust_toolchain():
                 raise
     finally:
         shutil.rmtree(installing, ignore_errors=True)
+    shutil.rmtree(unpacked, ignore_errors=True)
     return toolchain
 
 

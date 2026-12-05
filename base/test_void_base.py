@@ -297,8 +297,21 @@ class RustToolchain(PinFixture):
         self.assertIn('--components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu', self.installs[0])
         self.assertEqual(image.rust_toolchain(), toolchain)
         self.assertEqual(len(self.installs), 1)
-        # No half-made install is left beside it.
-        self.assertEqual([p.name for p in self.cache.iterdir() if '-toolchain.' in p.name], [])
+        # The archive and the toolchain are kept, and nothing else: no
+        # half-made install, and not the unpacked installer.
+        kept = sorted(p.name for p in self.cache.iterdir())
+        self.assertEqual(len(kept), 2, kept)
+        self.assertIn(toolchain.name, kept)
+        self.assertTrue(any(name.endswith('.tar.xz') for name in kept), kept)
+
+    def test_a_toolchain_left_without_its_cargo_is_installed_again(self):
+        self.serve(b'#!/bin/bash\n')
+        half = self.cache / f"rust-{rootfs.CFG['rust_sha256']}-toolchain"
+        (half / 'lib').mkdir(parents=True)
+        toolchain = image.rust_toolchain()
+        self.assertEqual(toolchain, half)
+        self.assertTrue((toolchain / 'bin/cargo').exists())
+        self.assertFalse((toolchain / 'lib').exists())
 
     def test_an_archive_that_is_not_the_pinned_one_is_refused(self):
         self.serve(b'#!/bin/bash\n')

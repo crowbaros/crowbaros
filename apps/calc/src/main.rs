@@ -515,9 +515,6 @@ impl Render for Calc {
             )
     }
 }
-// GPUI Kit pads an input 10px, tints its fill in a dark theme, and rings it
-// when focused. Keep the look it had before: 12px, the window's background, a
-// faint shadow, and a border in the ring color while focused.
 fn main() {
     if std::env::args().any(|a| a == "--version") {
         println!("crowbaros-calc {}", env!("CARGO_PKG_VERSION"));
