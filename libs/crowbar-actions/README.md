@@ -245,10 +245,12 @@ are refused. Bad input is `invalid-input` (exit `2`) and nothing is sent.
 | `invalid_request`: the request is not well formed | `invalid-input` | `2` |
 
 Arranging needs no share. A thread's action that would change where the
-person's keys go while the person is typing is refused `typing`; what counts
-as typing is defined in [Fulcrum's README](../../compositor/README.md) (the
-person pressed a key within the last 5 seconds). An action that leaves the
-keyboard where it is goes ahead. No action reaches the bar, the Agent's
+person's keys go while the person is typing is refused `typing`. What counts
+as typing is defined in [Fulcrum's README](../../compositor/README.md): a key
+of the person's own is down, or went down or came up less than five seconds
+ago. An action that leaves the keyboard where it is goes ahead, and the
+person's own call, on the person's actions socket, is never refused for
+typing. No action reaches the bar, the Agent's
 surface, an ask, or the lock screen: they are never listed, and an action that
 names one is refused `not_found`.
 
