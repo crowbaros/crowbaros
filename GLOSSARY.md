@@ -91,12 +91,20 @@ A program that runs a Model for the Agent: it holds a session, calls the Model, 
 **Bundled harness**:
 The one harness Base installs, so the Agent works before the person installs another. It is OpenCode.
 
+**Harness instance**:
+One harness as the person set it up on a machine: its name, where its program is, the harness's own config folder, and how it starts. A person may have several of one harness, each with a sign-in of its own, and a thread is on one of them. On screen it is called a harness.
+_Avoid_: Provider, account, profile
+
 **Lever**:
 The CrowbarOS service that drives the harnesses and keeps the record of every thread. One runs on each machine, from boot, as the person's account.
 _Avoid_: Daemon, orchestrator, control surface
 
 **Model**:
 The language model a harness calls. It is not part of what CrowbarOS trusts.
+
+**Provider**:
+Whoever serves a Model to a harness, and whom the harness signs in to. A harness may have several. It is never a harness.
+_Avoid_: Vendor, backend
 
 **Summon**:
 Bringing the Agent up with one gesture, from anywhere. The same gesture puts it away.
@@ -112,6 +120,10 @@ _Avoid_: Agent window, chat window, panel
 **Agent's client**:
 A program the person runs to talk with the Agent, as themselves. It relays what the person says and shows the answers; the threads stay with Lever. The first is `crowbar-agent`, in a terminal.
 _Avoid_: Frontend, chat app
+
+**Lever Settings**:
+The app where the person sets the Agent up: its harness instances, where a new thread starts, and where the Agent's surface opens. It opens from the Agent's surface. Studio Settings is for the OS.
+_Avoid_: Agent settings, preferences
 
 **Person socket**:
 Where the Agent's clients reach Lever. It serves the person's account and no other.

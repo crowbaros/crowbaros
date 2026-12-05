@@ -283,7 +283,8 @@ historical behavior evidence, not a current Fedora workflow.
   and effort last picked. The shell keeps those beside the active thread in
   its runtime directory, so they outlast the shell and not a restart of the
   machine. Which harnesses, providers, and Models are offered is the
-  harness's to say until Studio Settings has a screen for it.
+  harness's to say until Lever Settings sets them up
+  ([ADR 0062](../../docs/adr/0062-the-person-sets-up-their-harnesses-in-lever-settings-and-may-have-several-of-one.md)).
 - The commands the thread's harness offers follow the drawer's own in the
   list, each marked with the harness's name and described in the harness's
   words (`commands`). Taking one puts `/` and its name in the message box, for

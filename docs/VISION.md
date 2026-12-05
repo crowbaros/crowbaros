@@ -9,7 +9,9 @@ decisions are [ADR 0030](adr/0030-crowbaros-starts-again-with-an-agent-at-the-pe
 and [ADR 0036](adr/0036-lever-drives-the-harnesses-a-person-has-and-crowbaros-builds-none.md).
 Jim Martin changed it on December 3, 2026: the Agent is a user of the OS in
 its own right ([ADR 0048](adr/0048-the-agent-is-a-user-of-the-os-in-its-own-right.md)),
-and what the rest is built on comes first.
+and what the rest is built on comes first. He changed it on December 5,
+2026: the person sets up their harnesses in Lever Settings
+([ADR 0062](adr/0062-the-person-sets-up-their-harnesses-in-lever-settings-and-may-have-several-of-one.md)).
 Terms are in the [glossary](../GLOSSARY.md).
 
 ## What CrowbarOS is
@@ -47,7 +49,7 @@ help or by hand.
 | Compositor | Ours: a Wayland compositor named [Fulcrum](../compositor/README.md), written from the ground up with Smithay as its reference ([ADR 0015](adr/0015-our-own-compositor-on-smithay.md), [ADR 0028](adr/0028-the-compositor-is-written-from-the-ground-up.md), [ADR 0031](adr/0031-the-compositor-is-built-in-this-repository-again.md)) |
 | Shell | The bar, launcher, dock, and wallpaper, from Jason Alexander's [design system](../DESIGN.md) and [shell](../apps/shell/README.md) |
 | Default apps | A handful. [Studio Settings](../apps/studio-settings/README.md) is the first, and [Files](../apps/files/README.md), our own file manager, the second. [Editor](../apps/editor/README.md) opens text, Markdown, and configuration files. [Monitor](../apps/monitor/README.md) shows resource use, processes, services, and storage. [Theme Studio](../apps/theme-studio/README.md) creates and switches desktop themes |
-| The Agent | Running from boot, one gesture away: Lever, the service that drives the harnesses, and one harness, OpenCode, so the Agent works before the person installs another |
+| The Agent | Running from boot, one gesture away: Lever, the service that drives the harnesses, Lever Settings, where the person sets them up, and one harness, OpenCode, so the Agent works before the person installs another |
 
 Nothing else is installed.
 
@@ -90,6 +92,10 @@ Nothing else is installed.
    by running a harness in a terminal, shows up as a thread too.
    Lever keeps its own record of every thread, so the person can read one
    whose harness is not running, and a thread can change harness partway.
+   The person sets their harnesses up in Lever Settings: which are on, how
+   each starts, and where a new thread begins. They may have several of one
+   harness, each with its own sign-in
+   ([ADR 0062](adr/0062-the-person-sets-up-their-harnesses-in-lever-settings-and-may-have-several-of-one.md)).
 5. **Not intrusive.** The Agent's surface never comes up on its own. The
    Agent may work unseen on what the person set up: a long thread, a
    schedule, or a wait on something that happens on the machine
