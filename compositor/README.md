@@ -137,7 +137,12 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   the visit. The person moves a thread's window to one of their own
   workspaces with Super+Shift+1 to 9 or the shell's `move_window`, and back
   with Super+Shift+0 or `return_window`: it keeps its place and size, kept
-  inside where it lands, and stays the thread's. A window of the person's on
+  inside where it lands, and stays the thread's. A thread may move its own
+  window to one of the nine with `crowbar windows move`, as it may any app's
+  window (ADR 0057); it takes no keyboard. A window the person drags in an
+  Agent's workspace stays in it, its top edge inside and some of it on each
+  side. A share of a display pinned to one of the nine does not cover it
+  while it shows an Agent's workspace. A window of the person's on
   the display a visit takes is shown nowhere, so it lets go of their keyboard,
   and the Agent's work in it goes on off screen at full speed. An Agent's
   workspace lasts while its thread has a window anywhere, or while the person

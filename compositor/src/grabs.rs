@@ -131,10 +131,22 @@ impl State {
                 window, from, location, ..
             } => {
                 let before = self.outputs_showing(window);
-                let to = (
+                let mut to = (
                     location.0 + (x - from.0).round() as i32,
                     location.1 + (y - from.1).round() as i32,
                 );
+                // A window in an Agent's workspace stays in it: its top edge
+                // inside, and some of it on each side.
+                if let Some(area) = self
+                    .workspace_of(window)
+                    .filter(|workspace| crate::agent_workspaces::is_agent_workspace(*workspace))
+                    .and_then(|workspace| self.agent_workspace_rect(workspace))
+                {
+                    const KEEP: i32 = 48;
+                    let width = self.window_geometry(window).width;
+                    to.0 = to.0.clamp(area.x - width + KEEP, area.x + area.width - KEEP);
+                    to.1 = to.1.clamp(area.y, area.y + area.height - KEEP);
+                }
                 if let Some(entry) = self.windows.iter_mut().find(|w| w.surface == window) {
                     entry.location = to;
                 }

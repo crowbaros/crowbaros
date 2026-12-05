@@ -370,7 +370,7 @@ impl State {
                 let on_output = self
                     .windows
                     .iter()
-                    .find(|w| w.surface == drag.window && self.workspace_is_showing(w.workspace))
+                    .find(|w| w.surface == drag.window && self.window_is_shown(w.surface))
                     .is_some_and(|_| self.output_of_window(drag.window) == Some(output));
                 on_output.then_some(icon)
             })

@@ -948,3 +948,89 @@ fn a_window_a_visit_hides_covers_nothing_the_person_sees() {
         started.elapsed()
     );
 }
+
+#[test]
+fn a_display_share_pinned_to_a_workspace_does_not_see_a_visit_there() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut harness = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
+    let _theirs = open_threads_window(&mut harness, "t-other", "Theirs");
+    let _drawer = open_drawer(&compositor, &mut control);
+    compositor.with(|state| {
+        state.handle_key_from(InputSource::Human, 28, true, 1);
+        state.handle_key_from(InputSource::Human, 28, false, 2);
+    });
+    assert_eq!(
+        reply(
+            &mut control,
+            r#"{"op":"grant_share","thread":"t-agent","kind":"use_display","scope":"allowance","target":"TEST-1"}"#
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    harness.thread("t-agent");
+    let path = harness.sockets["t-agent"].path.clone();
+    let mut thread = ThreadWayland::connect(&path).unwrap();
+    assert!(
+        thread.capture_display("TEST-1").is_ok(),
+        "the share covers the display on workspace 1"
+    );
+
+    // The person goes to another thread's Agent's workspace on that display.
+    assert_eq!(
+        reply(&mut control, r#"{"op":"show_agent_workspace","thread":"t-other"}"#),
+        r#"{"reply":"ok"}"#
+    );
+    assert!(
+        thread.capture_display("TEST-1").is_err(),
+        "a share pinned to workspace 1 does not see another thread's Agent's workspace"
+    );
+}
+
+#[test]
+fn a_window_the_person_drags_stays_in_its_agents_workspace() {
+    const BTN_LEFT: u32 = 0x110;
+    let compositor = Compositor::start_with(common::own_uid(), common::own_uid(), |state| {
+        state.add_output("TEST-1", (1600, 1000), 60_000);
+        state.set_backend(crowbar_compositor::backend::headless::Headless::default());
+    });
+    let mut control = Control::connect(&compositor);
+    let mut harness = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
+    let _agents = open_threads_window(&mut harness, "t-agent", "Page");
+    reply(&mut control, r#"{"op":"show_agent_workspace","thread":"t-agent"}"#);
+    let rect = compositor.with(|state| state.window_rects())[0];
+    compositor.pointer(rect.x + 20, rect.y + 20);
+    compositor.key(KEY_LEFTMETA, true);
+    compositor.with(|state| state.pointer_button(BTN_LEFT, true, 0));
+    compositor.pointer(1595, 995);
+    compositor.with(|state| state.pointer_button(BTN_LEFT, false, 0));
+    compositor.key(KEY_LEFTMETA, false);
+    // The Agent's workspace is 1280 by 800, centred on the display.
+    let (area_x, area_y) = ((1600 - 1280) / 2, (1000 - 800) / 2);
+    let moved = compositor.with(|state| state.window_rects())[0];
+    assert!(moved.x <= area_x + 1280 - 48, "{moved:?}");
+    assert!(moved.y <= area_y + 800 - 48, "{moved:?}");
+    assert!(moved.x > rect.x, "it moved: {moved:?}");
+}
+
+#[test]
+fn a_thread_moves_its_own_window_to_the_persons_workspace_without_their_keyboard() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut harness = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
+    let mut person = compositor.app();
+    person.listen_to_keyboard().unwrap();
+    person.open_toplevel("Mine", "foot", (300, 200), PERSON).unwrap();
+    let _agents = open_threads_window(&mut harness, "t-agent", "Page");
+    let snap = snapshot(&mut control);
+    let (mine, page) = (id_of(&snap, "Mine"), id_of(&snap, "Page"));
+    let path = harness.sockets["t-agent"].path.clone();
+    let mut actions = crate::common::windows::WindowsClient::connect(&path).unwrap();
+    assert_eq!(actions.move_window(&page, 1).unwrap().name(), "done");
+    let moved = snapshot(&mut control);
+    assert!(entry(&moved, "Page").contains(r#""workspace":1"#), "{moved}");
+    assert!(entry(&moved, "Page").contains(r#""thread":"t-agent""#), "{moved}");
+    assert!(
+        moved.contains(&format!(r#""active":"{mine}""#)),
+        "the person keeps the keyboard: {moved}"
+    );
+}

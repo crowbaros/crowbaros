@@ -210,9 +210,12 @@ impl State {
         }
         let output = self.outputs.iter().find(|o| o.number == output_number)?;
         let target = ShareTarget::Display(output.name.clone());
+        // A share pinned to one of the person's workspaces covers the display
+        // while it shows that one, and not while it shows an Agent's
+        // workspace the person is visiting there.
         if self
             .shares
-            .is_capture_authorized_wayland(thread, &target, None, self.workspace)
+            .is_capture_authorized_wayland(thread, &target, None, self.workspace_on_output(output_number))
         {
             Some(output.name.clone())
         } else {

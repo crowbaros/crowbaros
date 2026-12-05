@@ -83,16 +83,14 @@ impl State {
             self.windows
                 .iter()
                 .find(|w| {
-                    w.surface == root
-                        && self.workspace_is_showing(w.workspace)
-                        && w.mode == crate::modes::Mode::Fullscreen
+                    w.surface == root && self.window_is_shown(w.surface) && w.mode == crate::modes::Mode::Fullscreen
                 })
                 .and_then(|w| self.output_of_window(w.surface))
         });
         let any_fullscreen = self
             .windows
             .iter()
-            .find(|w| self.workspace_is_showing(w.workspace) && w.mode == crate::modes::Mode::Fullscreen)
+            .find(|w| self.window_is_shown(w.surface) && w.mode == crate::modes::Mode::Fullscreen)
             .and_then(|w| self.output_of_window(w.surface));
         active_fullscreen
             .or(any_fullscreen)
@@ -259,7 +257,7 @@ impl State {
         focus.map(|focus| self.root_of(focus)).filter(|root| {
             self.windows
                 .iter()
-                .any(|window| window.surface == *root && self.workspace_is_showing(window.workspace))
+                .any(|window| window.surface == *root && self.window_is_shown(window.surface))
         })
     }
 }
