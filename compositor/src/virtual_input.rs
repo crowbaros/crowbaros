@@ -846,16 +846,16 @@ impl State {
             VirtualEvent::Motion(at @ (PointerAt::WindowBy(..) | PointerAt::WindowAt(..))) => {
                 // While a button is held, the drag stays in the window it
                 // was pressed in.
-                let in_window = grabbed
-                    .and_then(|window| {
-                        let rect = self
-                            .windows
-                            .iter()
-                            .find(|w| w.surface == window)
-                            .map(|w| self.window_rect(w))?;
-                        (rect.width > 0 && rect.height > 0).then_some((window, (rect.width, rect.height)))
-                    })
-                    .or_else(|| self.virtual_keyboard_window(thread));
+                let in_window = match grabbed {
+                    Some(window) => self
+                        .windows
+                        .iter()
+                        .find(|w| w.surface == window)
+                        .map(|w| self.window_rect(w))
+                        .filter(|rect| rect.width > 0 && rect.height > 0)
+                        .map(|rect| (window, (rect.width, rect.height))),
+                    None => self.virtual_keyboard_window(thread),
+                };
                 let Some((window, (width, height))) = in_window else {
                     return self.virtual_dropped("not_found", "no window has the thread's Agent's keyboard");
                 };

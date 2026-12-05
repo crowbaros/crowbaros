@@ -1840,3 +1840,98 @@ fn a_key_code_no_keyboard_has_is_dropped() {
         "{keys:?}"
     );
 }
+
+#[test]
+fn a_refused_release_ends_the_drag_and_drop_the_app_made_of_the_press() {
+    let mut desk = desk();
+    let mut shrinking = desk.compositor.app();
+    shrinking.listen_to_pointer().unwrap();
+    let window = shrinking
+        .open_toplevel("Shrinking", "files", (400, 300), 0xff30_5050)
+        .unwrap();
+    let seat = shrinking.bind("wl_seat", 5).unwrap();
+    let ddm = shrinking.bind(wl_data_device_manager::NAME, 3).unwrap();
+    let device = shrinking.new_id(wl_data_device::NAME);
+    shrinking
+        .request(
+            ddm,
+            wl_data_device_manager::Request::GetDataDevice {
+                id: device,
+                seat: ObjectId(seat),
+            },
+        )
+        .unwrap();
+    shrinking.roundtrip().unwrap();
+    let id = context(&mut desk.lever)
+        .window_by_title("Shrinking")
+        .unwrap()
+        .id
+        .clone();
+    grant_use(&desk.compositor, &mut desk.control, "t-v", &id);
+    let ctx = context(&mut desk.lever);
+    let w = ctx.window_by_title("Shrinking").unwrap().clone();
+    let display = ctx.displays.values().next().unwrap().clone();
+    let socket = desk.lever.create_thread_socket("t-v").unwrap();
+    let mut hands = Hands::connect(&socket.path);
+    let output = hands.client.bind("wl_output", 4).unwrap();
+    hands.client.roundtrip().unwrap();
+    let pointer = hands.pointer(Some(output));
+    let extent = (display.width as u32, display.height as u32);
+    hands.move_to(
+        pointer,
+        (
+            (w.x + w.width - 10 - display.x) as u32,
+            (w.y + w.height - 10 - display.y) as u32,
+        ),
+        extent,
+    );
+    shrinking.take_pointer_events().unwrap();
+    hands.button(pointer, true);
+    let press = pointer_until(&mut shrinking, "button");
+    let serial = press
+        .iter()
+        .find_map(|e| match (e.name, e.args.first()) {
+            ("button", Some(Arg::Uint(serial))) => Some(*serial),
+            _ => None,
+        })
+        .expect("the press came");
+    // The app makes a drag-and-drop of the Agent's press.
+    let source = shrinking.new_id(wl_data_source::NAME);
+    shrinking
+        .request(ddm, wl_data_device_manager::Request::CreateDataSource { id: source })
+        .unwrap();
+    shrinking
+        .request(
+            source.0,
+            wl_data_source::Request::Offer {
+                mime_type: "text/plain".into(),
+            },
+        )
+        .unwrap();
+    shrinking
+        .request(
+            device.0,
+            wl_data_device::Request::StartDrag {
+                source: Some(ObjectId(source.0)),
+                origin: ObjectId(window.surface),
+                icon: None,
+                serial,
+            },
+        )
+        .unwrap();
+    shrinking.roundtrip().unwrap();
+    // The press's place is now outside the window, so the release is refused.
+    let small = shrinking.shm_buffer((100, 80), 0xff30_5050).unwrap();
+    shrinking.show(window.surface, Some(&small)).unwrap();
+    settle();
+    hands.button(pointer, false);
+    settle();
+    shrinking.roundtrip().unwrap();
+    assert!(
+        shrinking
+            .events
+            .iter()
+            .any(|e| e.object == source.0 && e.name == "cancelled"),
+        "the drag-and-drop was left going"
+    );
+}

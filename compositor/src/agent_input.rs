@@ -3632,7 +3632,17 @@ impl State {
             }
             st.held_buttons.len() < before
         });
-        if held && let Some(client_id) = self.surfaces.get(&window).map(|s| s.client) {
+        if !held {
+            return;
+        }
+        let dragging = self.agent_input.threads.get(thread).is_some_and(|st| {
+            st.active_drag.as_ref().is_some_and(|drag| drag.window == window) && st.held_buttons.is_empty()
+        });
+        if dragging {
+            // The app made a drag-and-drop of the press: the refused
+            // release ends it, as the stop and the lock do.
+            self.cancel_agent_drag(thread);
+        } else if let Some(client_id) = self.surfaces.get(&window).map(|s| s.client) {
             self.send_agent_pointer_button(thread, client_id, button, false);
         }
     }
