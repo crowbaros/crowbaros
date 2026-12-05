@@ -788,3 +788,43 @@ fn a_stop_and_a_message_do_not_reset_how_often_a_wait_may_start_a_turn() {
 
     lever.kill_and_wait();
 }
+
+#[test]
+fn a_process_end_the_record_did_not_take_comes_once_it_does() {
+    let dir = TempDir::new();
+    let pid_file = dir.0.join("sleep.pid");
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "modes": true,
+            "turns": [
+                came_turn(),
+                { "match": "set", "steps": [
+                    { "kind": "spawn", "pid_file": pid_file.to_str().unwrap(), "detach": true },
+                    { "kind": "mcp_call", "id": "c1", "tool": "set_wait", "arguments": { "on": "process_exited" },
+                      "pid_from_file": pid_file.to_str().unwrap(), "reply": "PROC={mcp_result}\n|" }
+                ] }
+            ]
+        }),
+    );
+    let mut lever = start_lever(&dir.0, &script, None);
+    let mut peer = handshake(&lever.person);
+    let (tid, turn1) = send_in(&mut peer, None, "set", "full-access");
+    let proc_wait = tool_result(&turn_events(&mut peer, &tid, turn1), "PROC=");
+    assert!(proc_wait["wait"].is_string(), "{proc_wait}");
+
+    // The record takes no change to a wait while the process ends.
+    let db = rusqlite::Connection::open(dir.0.join("state").join("lever.sqlite")).unwrap();
+    refuse_writes(&db, "UPDATE ON waits");
+    let pid: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    assert!(a_turn_begins_within(&mut peer, &tid, 800).is_none());
+
+    // Once it does, the end is not lost: the wait's turn starts.
+    db.execute_batch("DROP TRIGGER refused").unwrap();
+    let message = next_wait_turn(&mut peer, &tid);
+    assert_eq!(message["wait"], proc_wait["wait"]);
+    assert!(message["text"].as_str().unwrap().contains(&format!(r#""pid":{pid}"#)));
+
+    lever.kill_and_wait();
+}

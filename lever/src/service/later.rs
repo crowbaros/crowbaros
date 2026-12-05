@@ -90,6 +90,9 @@ struct Live {
     pidfd: Option<PidFd>,
     /// For a wait on a process, its end has been looked at: a process ends once.
     came: bool,
+    /// An event the record did not take yet: it is offered again, so a
+    /// write that failed loses nothing.
+    unsaved: Option<Value>,
 }
 
 /// Lever's waits that outlast their turn, as it watches them.
@@ -523,6 +526,12 @@ impl Service {
                 self.later.pending.insert(record.id.clone());
             }
         }
+        // A Stop outlasts a restart: no wait is set on a stopped thread
+        // until the person's next message to it.
+        match self.store.waits_stopped_threads() {
+            Ok(threads) => self.later.stopped.extend(threads),
+            Err(err) => store_failed(log, &err),
+        }
     }
 
     /// Starts watching what `record` waits on.
@@ -550,6 +559,7 @@ impl Service {
                 seen_seq: self.waits.current_seq(),
                 pidfd,
                 came: false,
+                unsaved: None,
             },
         );
     }
@@ -586,6 +596,10 @@ impl Service {
                     .map_or(WATCHER_RETRY, Instant::elapsed);
                 take(WATCHER_RETRY.saturating_sub(since));
             }
+        }
+        // An event the record did not take is offered again.
+        if self.later.live.values().any(|live| live.unsaved.is_some()) {
+            take(START_RETRY);
         }
         // A wait whose event came starts its turn when its thread is free,
         // and what frees a thread wakes Lever: only a turn that could not
@@ -654,6 +668,9 @@ impl Service {
 
     /// The event a wait's thread is to be told of, when it came.
     fn later_wait_came(&mut self, id: &str, now: i64) -> Option<Value> {
+        if let Some(event) = self.later.live.get_mut(id).and_then(|live| live.unsaved.take()) {
+            return Some(event);
+        }
         let pending = self.later.pending.contains(id);
         let live = self.later.live.get(id)?;
         match &live.on {
@@ -760,6 +777,10 @@ impl Service {
         }
         if let Err(err) = self.store.set_wait_pending(id, Some(&event.to_string())) {
             store_failed(log, &err);
+            // Kept, and offered again shortly.
+            if let Some(live) = self.later.live.get_mut(id) {
+                live.unsaved = Some(event);
+            }
             return Vec::new();
         }
         self.later.pending.insert(id.to_string());
@@ -1187,6 +1208,9 @@ impl Service {
                 self.later.stopped.extend(threads);
             }
         }
+        if let Err(err) = self.store.set_waits_stopped(thread_id, true) {
+            store_failed(log, &err);
+        }
         match self.store.hold_waits(thread_id, HELD_FOR_STOP, unix_now()) {
             Ok(held) => held
                 .iter()
@@ -1208,6 +1232,9 @@ impl Service {
     pub(super) fn lift_waits(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
         self.load_later_waits(log);
         self.later.stopped.remove(thread_id);
+        if let Err(err) = self.store.set_waits_stopped(Some(thread_id), false) {
+            store_failed(log, &err);
+        }
         let now = unix_now();
         let held = match self.store.waits(Some(thread_id)) {
             Ok(waits) => waits.into_iter().filter(|w| w.held.is_some()).collect::<Vec<_>>(),

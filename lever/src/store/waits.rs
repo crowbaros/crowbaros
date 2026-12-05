@@ -245,6 +245,35 @@ impl Store {
         self.wait(id)
     }
 
+    /// Notes that the person stopped a thread, or every thread: no wait is
+    /// set on it until their next message, through a restart (ADR 0058).
+    pub fn set_waits_stopped(&self, thread_id: Option<&str>, stopped: bool) -> Result<(), String> {
+        match thread_id {
+            Some(tid) => self.conn.execute(
+                "UPDATE threads SET waits_stopped = ?2 WHERE id = ?1",
+                params![tid, stopped],
+            ),
+            None => self
+                .conn
+                .execute("UPDATE threads SET waits_stopped = ?1", params![stopped]),
+        }
+        .map_err(|e| format!("could not keep the thread's Stop: {e}"))?;
+        Ok(())
+    }
+
+    /// The threads the person stopped whose next message has yet to come.
+    pub fn waits_stopped_threads(&self) -> Result<Vec<String>, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM threads WHERE waits_stopped = 1")
+            .map_err(|e| format!("could not read stopped threads: {e}"))?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| format!("could not read stopped threads: {e}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("could not read a stopped thread: {e}"))
+    }
+
     /// Marks a turn as one a wait started.
     pub fn mark_turn_from_wait(&self, thread_id: &str, turn: u64) -> Result<(), String> {
         self.conn

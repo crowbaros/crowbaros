@@ -669,8 +669,9 @@ ACP today:
   and neither, where control groups are not there, is one that leaves its
   process group (`setsid`): control groups are lifecycle here, not a
   boundary against the person's own account. No wait
-  is set after a Stop, until that message. A hold is kept in the database,
-  and outlasts a restart.
+  is set after a Stop, until that message. A hold, and the Stop's bar on new
+  waits, are kept in the database, and outlast a restart. An event a wait's
+  record could not take is kept and offered again every 5 s.
 - **A Stop the harness does not carry out is carried out by Lever.** Lever
   sends `session/cancel` and waits up to `--stop-timeout-ms` (5 seconds) for
   the turn to end. When it has not, Lever ends the turn as `stopped`, withdraws

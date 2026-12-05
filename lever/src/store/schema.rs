@@ -180,6 +180,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(conn, "queued", "had_shares", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "turns", "shares", "TEXT")?;
     ensure_column(conn, "steers", "shares", "TEXT")?;
+    ensure_column(conn, "threads", "waits_stopped", "INTEGER NOT NULL DEFAULT 0")?;
 
     // Any turn or subagent left working by a Lever that ended abruptly is
     // interrupted, and a request that waited went with the harness that asked it.

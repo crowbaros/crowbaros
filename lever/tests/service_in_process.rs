@@ -12117,3 +12117,66 @@ fn a_cancelled_capture_send_leaves_nothing_a_threads_message_could_lift_a_stop_w
     svc.shutdown(&mut log).unwrap();
     drop(fulcrum);
 }
+
+#[test]
+fn a_stop_outlasts_a_restart_and_a_thread_sets_no_wait_until_the_persons_message() {
+    let dir = TempDir::new();
+    let db_path = dir.0.join("lever.db");
+    // A Lever that stopped after the person stopped a thread.
+    {
+        let store = Store::open(&db_path, unix_now()).unwrap();
+        let now = unix_now();
+        store
+            .begin_turn(
+                "t-0123456789ad",
+                Some(crowbar_lever::store::NewThread {
+                    title: "Stopped",
+                    cwd: "/tmp",
+                    harness_name: Some("Fake"),
+                    mode: "full-access",
+                }),
+                "hello",
+                None,
+                None,
+                now - 100,
+            )
+            .unwrap();
+        store
+            .finish_turn("t-0123456789ad", 1, "stopped", None, now - 90)
+            .unwrap();
+        store.set_waits_stopped(Some("t-0123456789ad"), true).unwrap();
+        store.close().unwrap();
+    }
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    svc.on_wake(&mut log);
+
+    // A message from inside the thread, which lifts nothing, starts a turn.
+    let from_thread = crowbar_lever::channel::PeerProcess {
+        pid: std::process::id(),
+        start_time: Some(1),
+    };
+    let out = svc.handle_request_from(
+        2,
+        true,
+        false,
+        Some(from_thread),
+        &json!({ "op": "send", "thread": "t-0123456789ad", "text": "set it again" }),
+        &mut log,
+    );
+    assert_eq!(out.reply.unwrap()["reply"], "sent");
+    drive_init_and_session(&mut svc, &handle, &mut log, "t-0123456789ad", "s-stop-1", "full-access");
+    let servers = handle.mcp_servers_for("t-0123456789ad");
+    let env = |key: &str| servers[0].env.iter().find(|(k, _)| k == key).unwrap().1.clone();
+    let call = json!({
+        "op": "mcp-call",
+        "auth": env(crowbar_lever::mcp::ENV_MCP_AUTH),
+        "session": env(crowbar_lever::mcp::ENV_MCP_SESSION),
+        "tool": "set_wait",
+        "arguments": { "on": "time", "in_minutes": 600 }
+    });
+
+    // That turn sets no wait: the person's Stop still holds.
+    let reply = svc.handle_request(9, false, true, &call, &mut log).reply.unwrap();
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(reply["text"].as_str().unwrap().contains("stopped"), "{reply}");
+}
