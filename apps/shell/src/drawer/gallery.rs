@@ -1719,9 +1719,11 @@ pub fn run_bar(args: Vec<String>) -> anyhow::Result<()> {
             move |_, cx| cx.new(|_| chrome::Bar { model: bar_model }),
         );
         if scene == "menu" {
-            // Under the first thread's chip: the bar's padding, the
-            // applications button, two dividers, and the four numbered chips.
-            crate::agent_workspaces::toggle_menu(model.clone(), "t-build".into(), 146., cx);
+            // Under t-build's chip, the second, since chips go in the order
+            // of their threads' IDs: past the bar's padding, the
+            // applications button, two dividers, the four numbered chips,
+            // and t-bank's chip.
+            crate::agent_workspaces::toggle_menu(model.clone(), "t-build".into(), 172., cx);
         }
         cx.refresh_windows();
     });
