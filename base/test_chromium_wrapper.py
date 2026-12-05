@@ -68,8 +68,15 @@ class ChromiumWrapper(unittest.TestCase):
         self.assertIn('--thread-files "$PERSON_HOME/.local/state/crowbaros/threads"', lever_run)
         self.assertIn('profile="$HOME/.local/state/crowbaros/threads/$thread/chromium"', WRAPPER.read_text())
 
+    def test_a_thread_with_no_home_starts_nothing(self):
+        env = {'PATH': os.environ['PATH'], 'CROWBAR_THREAD_ID': 't-0123456789ab'}
+        for home in ({}, {'HOME': ''}):
+            result = subprocess.run(['sh', str(self.wrapper)], env={**env, **home},
+                                    capture_output=True, text=True, timeout=10, cwd=self.home)
+            self.assertEqual((result.returncode, result.stdout), (64, ''), home)
+
     def test_a_thread_id_that_is_not_a_plain_name_starts_nothing(self):
-        for thread in ('../escape', 'a/b', '.hidden', 't 1', 't' * 129):
+        for thread in ('..', '../escape', 'a/b', '.hidden', 't 1', 't' * 129):
             result = self.start(thread=thread)
             self.assertEqual(result.returncode, 64, thread)
             self.assertEqual(result.stdout, '', thread)

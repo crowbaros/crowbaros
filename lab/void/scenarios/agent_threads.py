@@ -2519,8 +2519,12 @@ def _agent_chromium_tree(stub):
 
     # The person's own Chromium, after: a start handed to their running one,
     # and one started anew with a profile of its own.
-    s.run(f'{as_launched} chromium {shlex.quote(chromium_page("Person Again"))} '
-          f'>{stub.tmp}/person-again.out 2>&1 </dev/null')
+    # Handed to the person's running Chromium, this start exits at once: wait
+    # for it, so it is not counted among the browsers below.
+    s.run(f'cd {stub.home} && chpst -u "{stub.person}:$(id -Gn {stub.person} | tr " " :)" '
+          f'/usr/local/bin/crowbar-launcher as-app timeout 30 '
+          f'chromium {shlex.quote(chromium_page("Person Again"))} '
+          f'>{stub.tmp}/person-again.out 2>&1 </dev/null; true', timeout=40)
     s.run(f'{as_launched} chromium --user-data-dir={stub.tmp}/person-after '
           f'{shlex.quote(chromium_page("Person After"))} >{stub.tmp}/person-after.out 2>&1 </dev/null')
     again = s.wait("the person's next page opens", lambda: window('Person Again'), timeout=30)

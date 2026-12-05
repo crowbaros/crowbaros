@@ -281,7 +281,11 @@ says. Nothing in the desktop runs as root to start an app.
   set. Chromium then gives its window and nothing in it: the person's own
   Chromium is not started with the flag that would give its controls and every
   page's, which slows every page. Lever's bridge reads a window's tree from this
-  bus only while a share lets a thread see the window.
+  bus only while a share lets a thread see the window. The bus takes the
+  person's user ID, and root, as AT-SPI's own configuration lets it in; the
+  shell's and the compositor's accounts cannot reach it, as the runtime
+  directory is the person's alone. Base's boot check holds that it answers, and
+  that it answers again after the session bus is killed.
 - Base's Chromium, `/usr/local/bin/chromium`, is a wrapper
   ([`desktop/chromium-wrapper`](desktop/chromium-wrapper)) that every
   launcher entry for Chromium runs: native on Wayland, with no first-run
@@ -300,11 +304,7 @@ says. Nothing in the desktop runs as root to start an app.
   open in the thread's Agent's workspace. Lever, given `--thread-files`, removes
   `~/.local/state/crowbaros/threads/<thread>` when the thread is deleted, and
   keeps it when the thread is archived. The person's own Chromium starts with
-  neither. The compositor check and the desktop check hold both. The bus takes the
-  person's user ID, and root, as AT-SPI's own configuration lets it in; the
-  shell's and the compositor's accounts cannot reach it, as the runtime
-  directory is the person's alone. Base's boot check holds that it answers, and
-  that it answers again after the session bus is killed.
+  neither. The compositor check and the desktop check hold both.
 - The person's notification service, `crowbar-notify`
   ([`notify/`](notify/README.md)), is not a runit service: the person's bus
   starts it, as them, the first time an app asks for
