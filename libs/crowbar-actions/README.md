@@ -81,6 +81,19 @@ conventions:
      - `software update` (`mutates: true`, `needs_root: true`) — syncs
        repositories and applies all pending system package updates
        (`xbps-install -Suy`) through Base's root helper behind Fulcrum's ask.
+   - Service actions (see [Services](#services) below):
+     - `services list` (`mutates: false`, `needs_root: false`) — every runit
+       service enabled in `/var/service`, with its state, process, how long
+       it has been in that state, and, for a service Base keeps up, what it
+       is, read from Base's report with no root and no ask
+       (`crowbar services list`).
+     - `services show` (`mutates: false`, `needs_root: false`) — one service
+       from the same report (`crowbar services show <name>`).
+     - `services start`, `services stop`, and `services restart`
+       (`mutates: true`, `needs_root: true`) — run `sv` on the service
+       through Base's root helper behind Fulcrum's ask
+       (`crowbar services <start|stop|restart> <name>`). Stopping or
+       restarting a service Base keeps up is refused before any ask.
    - Window and workspace actions ([ADR 0057](../../docs/adr/0057-arranging-the-persons-windows-needs-no-share-and-never-moves-the-keyboard-while-they-type.md)),
      each one request on Fulcrum's `crowbar_windows_v1` (see
      [Windows and workspaces](#windows-and-workspaces) below):
@@ -109,7 +122,8 @@ conventions:
      `power_off`, `power_sleep`, `snapshots_list`, `snapshots_create`,
      `snapshots_restore`, `software_install`, `software_remove`,
      `software_update`, `windows_list`, `workspaces_show`, `windows_move`,
-     `windows_focus`, `windows_close`; OpenCode prefixes
+     `windows_focus`, `windows_close`, `services_list`, `services_show`,
+     `services_start`, `services_stop`, `services_restart`; OpenCode prefixes
      the server name as `crowbar_appearance_get`, `crowbar_apps_start`,
      `crowbar_software_install`, and so on).
 3. **Description format (`crowbar describe`).** `crowbar describe` prints a
@@ -206,6 +220,41 @@ atomically under `input.lock` / `power.lock`).
   private temp file before calling Fulcrum, and Fulcrum is restored if the
   atomic rename fails.
 
+## Services
+
+`services list` and `services show` ([`src/services.rs`](src/services.rs))
+read what Base publishes for Monitor: root's `crowbar-monitor-status` writes
+`sv status` of every enabled service to `/run/crowbar-monitor/services` every
+five seconds (`CROWBAR_SERVICES_REPORT` for tests). A report older than 20
+seconds, empty, or missing is `unavailable`; one longer than 64 KiB is
+`corrupt-state`. Each line gives a service's `state` (`run`, `down`,
+`finish`, or `unknown` with runit's words in `detail`), `pid`, `seconds` in
+that state, `normally_up`, `paused`, and `want`; what its log service does is
+left out. `report_age_secs` says how old the report is, so a caller that has
+just started or stopped a service knows the list may lag by up to five
+seconds.
+
+`services start`, `services stop`, and `services restart` send
+`{"name": "<service>"}` to Base's root helper, which shows the exact act,
+`sv` command included, at Fulcrum's ask and runs it only on a yes. `sv`'s
+output streams back as it comes. These three take a service name of 1 to 64
+letters, digits, dots, hyphens, underscores, or `@`, starting with any of them
+but a dot or a hyphen; a name that is not enabled is `invalid-input` at the
+root helper, before any ask. `services list` and `services show` compare names
+and run nothing, so they take every service Base reports: any name of 1 to 255
+bytes with no `/` or control character, not starting with a dot. Monitor lists
+one whose name the three refuse, with no button.
+
+Base keeps the desktop's services and what they stand on up
+(`crowbar_ipc::root_helper::KEPT_UP_SERVICES`, listed in
+[the root helper's README](../../base/helpers/README.md#the-services-base-keeps-up)).
+Each may be started, and `services stop` and `services restart` refuse it.
+The library refuses that `permission-denied`, with what the service is,
+before it connects, and the root helper refuses it again on its own, which
+covers Lever's calls straight to the root helper. `services list` marks each in
+`kept_up`, and every service action's description names them, so a thread
+sees the rule before it calls.
+
 ## Windows and workspaces
 
 `windows list`, `workspaces show`, `windows move`, `windows focus`, and
@@ -275,7 +324,9 @@ actions socket with code of its own.
 across Studio Settings (`apps/studio-settings`), Software (`apps/software`),
 Monitor (`apps/monitor`), and the shell (`apps/shell`): no covered surface may
 write a setting file or run a system command with code of its own where an
-action exists.
+action exists. Monitor lists and changes services only through
+`crowbar_actions::services`, and no surface reads Base's service report, runs
+`sv`, or reaches `/var/service` itself.
 
 One table — `COVERED_SURFACES` in [`tests/parity.rs`](tests/parity.rs) — lists
 every covered page or app and the actions that own it. `every_action_id_is_covered_by_a_parity_rule`

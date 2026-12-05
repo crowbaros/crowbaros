@@ -3,6 +3,7 @@ use crowbar_ui::{
     ButtonVariant, FONT_MONO, FONT_UI, FocusPool, UiPalette, action_button, bootstrap_component_app, confirm_bar,
     watch_component_theme,
 };
+use crowbaros_monitor::services::{self as service_actions, ServiceAct, ServiceState};
 use crowbaros_monitor::{metrics::*, system::*};
 use gpui::{
     App, Application, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding, PathBuilder, ScrollStrategy,
@@ -36,6 +37,10 @@ enum Control {
     Confirm,
     Cancel,
     Close,
+    /// Start, stop, or restart the service whose name has this key, so a
+    /// button, its focus, and its press stay with that service when the list
+    /// changes under them.
+    Service(u64, ServiceAct),
 }
 
 struct Monitor {
@@ -53,6 +58,8 @@ struct Monitor {
     selected: Option<(u32, u64)>,
     confirmation: Option<Process>,
     busy: bool,
+    /// A service act waits for the person's yes or runs: one at a time.
+    service_busy: bool,
     focus: FocusHandle,
     controls: FocusPool<Control>,
     _search: Subscription,
@@ -120,6 +127,7 @@ impl Monitor {
             selected: None,
             confirmation: None,
             busy: false,
+            service_busy: false,
             focus,
             controls: FocusPool::new(),
             _search: search,
@@ -252,6 +260,7 @@ impl Monitor {
                 self.focus.focus(w);
             }
             Control::Close => w.remove_window(),
+            Control::Service(key, act) => self.service_act(key, act, cx),
         }
         if std::env::var_os("CROWBAR_MONITOR_CHECK").is_some() {
             eprintln!(
@@ -292,6 +301,37 @@ impl Monitor {
                     Ok(()) => completed,
                     Err(e) => e,
                 };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    /// Starts, stops, or restarts one service through its action. The root
+    /// helper raises Fulcrum's ask; Monitor waits off the UI thread and says
+    /// how it went.
+    fn service_act(&mut self, key: u64, act: ServiceAct, cx: &mut Context<Self>) {
+        if self.service_busy {
+            return;
+        }
+        let listed = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.details.services.as_ref().ok())
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let Some(name) = service_actions::clicked(listed, key, act).map(|s| s.name.clone()) else {
+            return;
+        };
+        self.service_busy = true;
+        self.message = service_actions::waiting(act, &name);
+        cx.spawn(async move |this, cx| {
+            let message = cx
+                .background_executor()
+                .spawn(async move { service_actions::run(act, &name) })
+                .await;
+            let _ = this.update(cx, |m, cx| {
+                m.service_busy = false;
+                m.message = message;
                 cx.notify();
             });
         })
@@ -630,8 +670,27 @@ impl Monitor {
             )
             .into_any_element()
     }
-    fn services(&self) -> gpui::AnyElement {
-        let d = self.snapshot.as_ref().map(|s| &s.details);
+    fn services(&mut self, w: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let p = self.palette;
+        let d = self.snapshot.as_ref().map(|s| s.details.clone());
+        let listed = d.as_ref().map(|d| d.services.clone());
+        let mut list = div().flex().flex_col();
+        match listed {
+            None => list = list.child("Reading services…"),
+            Some(Ok(services)) if services.is_empty() => list = list.child("Reading services…"),
+            Some(Err(e)) => {
+                list = list.child(
+                    div()
+                        .text_color(rgb(p.warning))
+                        .child(format!("Service status unavailable: {e}")),
+                )
+            }
+            Some(Ok(services)) => {
+                for service in &services {
+                    list = list.child(self.service_row(service, w, cx));
+                }
+            }
+        }
         div()
             .id("services")
             .flex_1()
@@ -643,50 +702,122 @@ impl Monitor {
             .gap_4()
             .child(div().text_size(px(28.)).child("Services & Storage"))
             .child(
-                div()
-                    .text_color(rgb(self.palette.muted))
-                    .child("Read-only · refreshes every 10 seconds while this view is open"),
+                div().text_color(rgb(p.muted)).child(
+                    "Each start, stop, or restart waits for your yes · storage and logs refresh every 10 seconds",
+                ),
             )
             .child(div().text_size(px(16.)).child("Root filesystem"))
             .child(
                 div().font_family(FONT_MONO).child(
-                    d.map(|d| {
-                        if d.storage.is_empty() {
-                            "Reading storage…".into()
-                        } else {
-                            d.storage.clone()
-                        }
-                    })
-                    .unwrap_or_else(|| "Reading storage…".into()),
+                    d.as_ref()
+                        .map(|d| {
+                            if d.storage.is_empty() {
+                                "Reading storage…".into()
+                            } else {
+                                d.storage.clone()
+                            }
+                        })
+                        .unwrap_or_else(|| "Reading storage…".into()),
                 ),
             )
             .child(div().text_size(px(16.)).child("Runit services"))
-            .child(
-                div().font_family(FONT_MONO).child(
-                    d.map(|d| {
-                        if d.services.is_empty() {
-                            "Reading services…".into()
-                        } else {
-                            d.services.join("\n").replace("/var/service/", "")
-                        }
-                    })
-                    .unwrap_or_else(|| "Reading services…".into()),
-                ),
-            )
+            .child(list)
             .child(div().text_size(px(16.)).child("Recent system logs"))
             .child(
                 div().font_family(FONT_MONO).child(
-                    d.map(|d| {
-                        if d.logs.is_empty() {
-                            "No recent log lines.".into()
-                        } else {
-                            d.logs.clone()
-                        }
-                    })
-                    .unwrap_or_default(),
+                    d.as_ref()
+                        .map(|d| {
+                            if d.logs.is_empty() {
+                                "No recent log lines.".into()
+                            } else {
+                                d.logs.clone()
+                            }
+                        })
+                        .unwrap_or_default(),
                 ),
             )
             .into_any_element()
+    }
+    fn service_row(&mut self, service: &service_actions::Service, w: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let p = self.palette;
+        let running = service.state == ServiceState::Run;
+        let changeable = service_actions::can_change(&service.name);
+        let mut buttons = div().flex().flex_shrink_0().gap_2();
+        // A name the service actions do not take gets no buttons at all.
+        for act in [ServiceAct::Start, ServiceAct::Stop, ServiceAct::Restart]
+            .into_iter()
+            .filter(|_| changeable)
+        {
+            let enabled = !self.service_busy && service_actions::offered(service, act);
+            buttons = buttons.child(self.control(
+                gpui::ElementId::named_usize(format!("service-{}", service.name), act as usize),
+                service_actions::label(act),
+                Control::Service(service_actions::key(&service.name), act),
+                enabled,
+                w,
+                cx,
+            ));
+        }
+        let line = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .size(px(8.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(rgb(match service.state {
+                        ServiceState::Run => p.success,
+                        ServiceState::Unknown => p.warning,
+                        ServiceState::Down | ServiceState::Finish => p.muted,
+                    })),
+            )
+            .child(
+                div()
+                    .w(px(220.))
+                    .flex_shrink_0()
+                    .truncate()
+                    .font_family(FONT_MONO)
+                    .child(service.name.clone()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(if running { p.text } else { p.muted }))
+                    .child(service_actions::describe_state(service)),
+            )
+            .child(buttons);
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .py_2()
+            .border_b_1()
+            .border_color(rgb(p.line))
+            .child(line)
+            .when_some(service.kept_up.clone(), |d, what| {
+                d.child(
+                    div()
+                        .pl(px(20.))
+                        .text_size(px(12.))
+                        .text_color(rgb(p.muted))
+                        .child(format!(
+                            "Base keeps this up: it is {what}. It can be started here, never stopped or restarted."
+                        )),
+                )
+            })
+            .when(!changeable, |d| {
+                d.child(
+                    div()
+                        .pl(px(20.))
+                        .text_size(px(12.))
+                        .text_color(rgb(p.muted))
+                        .child("Its name is not one the service actions take, so it cannot be changed here."),
+                )
+            })
     }
 }
 impl Focusable for Monitor {
@@ -700,7 +831,7 @@ impl Render for Monitor {
         let content = match self.page {
             Page::Overview => self.overview(),
             Page::Processes => self.processes(w, cx),
-            Page::Services => self.services(),
+            Page::Services => self.services(w, cx),
         };
         let close_btn = self
             .control("monitor-close", "Close", Control::Close, true, w, cx)

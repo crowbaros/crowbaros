@@ -42,11 +42,16 @@ pub enum ActionId {
     WindowsMove,
     WindowsFocus,
     WindowsClose,
+    ServicesList,
+    ServicesShow,
+    ServicesStart,
+    ServicesStop,
+    ServicesRestart,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 22;
+    pub const COUNT: usize = 27;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -72,6 +77,11 @@ impl ActionId {
         Self::WindowsMove,
         Self::WindowsFocus,
         Self::WindowsClose,
+        Self::ServicesList,
+        Self::ServicesShow,
+        Self::ServicesStart,
+        Self::ServicesStop,
+        Self::ServicesRestart,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -99,6 +109,11 @@ impl ActionId {
             Self::WindowsMove => 19,
             Self::WindowsFocus => 20,
             Self::WindowsClose => 21,
+            Self::ServicesList => 22,
+            Self::ServicesShow => 23,
+            Self::ServicesStart => 24,
+            Self::ServicesStop => 25,
+            Self::ServicesRestart => 26,
         }
     }
 
@@ -112,6 +127,11 @@ impl ActionId {
             Self::SoftwareInstall | Self::SoftwareRemove | Self::SoftwareUpdate => "software",
             Self::WindowsList | Self::WindowsMove | Self::WindowsFocus | Self::WindowsClose => "windows",
             Self::WorkspacesShow => "workspaces",
+            Self::ServicesList
+            | Self::ServicesShow
+            | Self::ServicesStart
+            | Self::ServicesStop
+            | Self::ServicesRestart => "services",
         }
     }
 
@@ -119,9 +139,10 @@ impl ActionId {
         match self {
             Self::AppearanceGet | Self::InputGet | Self::PowerGet => "get",
             Self::AppearanceSet | Self::InputSet | Self::PowerSet => "set",
-            Self::AppsList | Self::SnapshotsList | Self::WindowsList => "list",
-            Self::AppsStart => "start",
-            Self::PowerRestart => "restart",
+            Self::AppsList | Self::SnapshotsList | Self::WindowsList | Self::ServicesList => "list",
+            Self::AppsStart | Self::ServicesStart => "start",
+            Self::ServicesStop => "stop",
+            Self::PowerRestart | Self::ServicesRestart => "restart",
             Self::PowerOff => "off",
             Self::PowerSleep => "sleep",
             Self::SnapshotsCreate => "create",
@@ -129,7 +150,7 @@ impl ActionId {
             Self::SoftwareInstall => "install",
             Self::SoftwareRemove => "remove",
             Self::SoftwareUpdate => "update",
-            Self::WorkspacesShow => "show",
+            Self::WorkspacesShow | Self::ServicesShow => "show",
             Self::WindowsMove => "move",
             Self::WindowsFocus => "focus",
             Self::WindowsClose => "close",
@@ -733,6 +754,85 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
             }),
             output_schema: software_result_schema(),
         },
+        ActionId::ServicesList => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "List Base's services and what each is doing.".to_string(),
+            description: format!(
+                "List every runit service enabled in /var/service, with its state, process, and how long it has been in that state, as Base last published them (every five seconds). Needs no root and no ask. A report older than 20 seconds is refused as unavailable. {}",
+                kept_up_note()
+            ),
+            mutates: false,
+            needs_root: false,
+            input_schema: empty_input_schema(),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "services": { "type": "array", "items": service_schema() },
+                    "report_age_secs": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "How many seconds ago Base wrote the report."
+                    }
+                },
+                "required": ["services", "report_age_secs"],
+                "additionalProperties": false
+            }),
+        },
+        ActionId::ServicesShow => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Show what one service is doing.".to_string(),
+            description: "Show one runit service's state, process, and how long it has been in that state, as Base last published them. Needs no root and no ask. A service that is not enabled is invalid input.".to_string(),
+            mutates: false,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255,
+                        "description": "The service's name, as services list gives it."
+                    }
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            }),
+            output_schema: service_schema(),
+        },
+        ActionId::ServicesStart | ActionId::ServicesStop | ActionId::ServicesRestart => {
+            let (summary, what) = match id {
+                ActionId::ServicesStart => ("Start a service.", "Start a runit service (sv start)"),
+                ActionId::ServicesStop => (
+                    "Stop a service.",
+                    "Stop a runit service (sv stop) until it is started again or the machine restarts",
+                ),
+                _ => ("Restart a service.", "Stop a runit service and start it again (sv restart)"),
+            };
+            ActionDescriptor {
+                thing: id.thing().to_string(),
+                act: id.act().to_string(),
+                summary: summary.to_string(),
+                description: format!(
+                    "{what} via Base's root helper behind Fulcrum's ask, with no password and no terminal. Fails if the service does not reach its new state within seven seconds, and sv is ended if it runs past 30 seconds; runit goes on trying either way, so services show says where it got. {}",
+                    kept_up_note()
+                ),
+                mutates: true,
+                needs_root: true,
+                input_schema: service_name_input_schema("The service's name, as services list gives it."),
+                output_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "action": { "type": "string", "enum": ["start", "stop", "restart"] },
+                        "service": { "type": "string" },
+                        "exit_code": { "type": "integer" }
+                    },
+                    "required": ["action", "service", "exit_code"],
+                    "additionalProperties": false
+                }),
+            }
+        }
         ActionId::WindowsList => ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
@@ -903,6 +1003,68 @@ const WINDOWS_DOOR_NOTE: &str = "Needs no share. Refused while the desktop is lo
 const WINDOWS_KEYBOARD_NOTE: &str =
     "A thread's call that would move the person's keyboard while they type is refused; try again once they stop.";
 
+/// What every action on a service says about the services Base keeps up.
+fn kept_up_note() -> String {
+    let names: Vec<&str> = crowbar_ipc::root_helper::KEPT_UP_SERVICES
+        .iter()
+        .map(|(name, _)| *name)
+        .collect();
+    format!(
+        "Base keeps these up, and refuses to stop or restart them, with the reason, before any ask: {}.",
+        names.join(", ")
+    )
+}
+
+fn service_name_input_schema(description: &str) -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_@][A-Za-z0-9._@-]*$",
+                "description": description
+            }
+        },
+        "required": ["name"],
+        "additionalProperties": false
+    })
+}
+
+fn service_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "name": { "type": "string", "description": "The service's name, its directory in /var/service." },
+            "state": {
+                "type": "string",
+                "enum": ["run", "down", "finish", "unknown"],
+                "description": "What runit says it is doing: running, not running, running its finish script, or unknown (see detail)."
+            },
+            "pid": { "type": ["integer", "null"], "minimum": 0, "description": "Its process, while it runs." },
+            "seconds": { "type": ["integer", "null"], "minimum": 0, "description": "How long it has been in this state." },
+            "normally_up": {
+                "type": ["boolean", "null"],
+                "description": "Whether runit starts it at boot, or null when the report does not say."
+            },
+            "paused": { "type": "boolean", "description": "Whether it is paused." },
+            "want": {
+                "type": ["string", "null"],
+                "enum": ["up", "down", null],
+                "description": "Where runit has been told to bring it and it has not yet gone."
+            },
+            "kept_up": {
+                "type": ["string", "null"],
+                "description": "When Base keeps it up, what it is: services stop and services restart refuse it, and services start may bring it back."
+            },
+            "detail": { "type": ["string", "null"], "description": "For an unknown state, what runit said." }
+        },
+        "required": ["name", "state", "pid", "seconds", "normally_up", "paused", "want", "kept_up", "detail"],
+        "additionalProperties": false
+    })
+}
+
 fn empty_input_schema() -> Value {
     json!({
         "type": "object",
@@ -1051,6 +1213,23 @@ mod tests {
             let desc = descriptor_for(id);
             assert!(desc.mutates);
             assert!(desc.needs_root);
+        }
+
+        for id in [ActionId::ServicesList, ActionId::ServicesShow] {
+            let desc = descriptor_for(id);
+            assert!(!desc.mutates, "{id:?}");
+            assert!(!desc.needs_root, "{id:?}");
+        }
+        for id in [
+            ActionId::ServicesStart,
+            ActionId::ServicesStop,
+            ActionId::ServicesRestart,
+        ] {
+            let desc = descriptor_for(id);
+            assert!(desc.mutates, "{id:?}");
+            assert!(desc.needs_root, "{id:?}");
+            assert!(desc.description.contains("crowbar-compositor"), "{id:?}");
+            assert_eq!(desc.input_schema["required"], json!(["name"]), "{id:?}");
         }
 
         let windows_list = descriptor_for(ActionId::WindowsList);

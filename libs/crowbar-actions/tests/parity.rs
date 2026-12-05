@@ -247,6 +247,42 @@ const COVERED_SURFACES: &[ParityRule] = &[
         forbidden_files: &[],
     },
     ParityRule {
+        surface: "Monitor — Services & Storage",
+        actions: &[
+            ActionId::ServicesList,
+            ActionId::ServicesShow,
+            ActionId::ServicesStart,
+            ActionId::ServicesStop,
+            ActionId::ServicesRestart,
+        ],
+        required_calls: &[(
+            "apps/monitor/src/services.rs",
+            &[
+                "crowbar_actions::services::list(",
+                "crowbar_actions::services::run_act_at(",
+            ],
+        )],
+        // Monitor read Base's report itself before `services list` (#587).
+        // Neither it nor any other surface reads the report, runs `sv`, or
+        // reaches runit's directories with code of its own.
+        forbidden_writes: &[
+            (
+                ALL_DESKTOP_SURFACES,
+                &[
+                    "/run/crowbar-monitor/services",
+                    "/var/service",
+                    "/usr/bin/sv",
+                    "supervise/",
+                ],
+            ),
+            (
+                &["apps/monitor/src"],
+                &["\"sv\"", "/usr/bin/sudo", "\"sudo\"", "/usr/bin/foot"],
+            ),
+        ],
+        forbidden_files: &[],
+    },
+    ParityRule {
         surface: "Windows and workspaces",
         actions: &[
             ActionId::WindowsList,

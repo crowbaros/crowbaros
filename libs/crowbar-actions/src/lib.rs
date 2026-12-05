@@ -15,6 +15,7 @@ pub mod fulcrum;
 pub mod input;
 pub mod power;
 pub mod root_helper;
+pub mod services;
 pub mod snapshots;
 pub mod software;
 pub mod watch;

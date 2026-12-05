@@ -36,8 +36,9 @@ use crowbar_ipc::frames::{self, FrameError, FramedStream};
 use crowbar_ipc::peer::{PeerCred, peer_cred};
 use crowbar_ipc::root_helper::{
     CallerIdentity, DEFAULT_SOCKET_PATH, FulcrumAskDecision, FulcrumAskReply, FulcrumAskRequest, MAX_REPLY_FRAME,
-    MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootErrorCode, RootReply, RootRequest,
-    is_valid_snapshot_label, is_valid_xbps_package_name, resolve_fulcrum_ask_socket_path,
+    MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootErrorCode, RootReply, RootRequest, SERVICE_DIR,
+    is_valid_service_name, is_valid_snapshot_label, is_valid_xbps_package_name, resolve_fulcrum_ask_socket_path,
+    service_act_refusal,
 };
 use serde_json::{Value, json};
 use std::io::{self, Read};
@@ -86,6 +87,11 @@ const ROOT_COMMAND_PATH: &[&str] = &[
 ];
 /// How long the rest of an act's output is read once its program has exited.
 const OUTPUT_DRAIN_AFTER_EXIT: Duration = Duration::from_secs(2);
+/// How long a service act may run. `sv` gives up on its own after seven
+/// seconds, but first waits, with no limit, on a service's own `check`
+/// program; one that hangs would hold the act lock, and every act as root
+/// with it. Past this, `sv`'s process group is ended.
+const SERVICE_ACT_DEADLINE: Duration = Duration::from_secs(30);
 /// The `PATH` an explicit root command runs with.
 const ROOT_COMMAND_ENV_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
@@ -188,6 +194,11 @@ pub enum ResolvedAct {
     SnapshotsRestore {
         label: String,
     },
+    /// A runit service in [`SERVICE_DIR`] started, stopped, or restarted.
+    Service {
+        verb: ServiceVerb,
+        name: String,
+    },
     /// An explicit root command: the absolute program it runs, its arguments,
     /// and its working directory. Never a shell string.
     Command {
@@ -195,6 +206,34 @@ pub enum ResolvedAct {
         args: Vec<String>,
         cwd: String,
     },
+}
+
+/// What a service act does: `sv`'s own word for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServiceVerb {
+    Start,
+    Stop,
+    Restart,
+}
+
+impl ServiceVerb {
+    /// The act's word, in its action name (`services start`) and to `sv`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Stop => "stop",
+            Self::Restart => "restart",
+        }
+    }
+
+    fn from_act(act: &str) -> Option<Self> {
+        match act {
+            "start" => Some(Self::Start),
+            "stop" => Some(Self::Stop),
+            "restart" => Some(Self::Restart),
+            _ => None,
+        }
+    }
 }
 
 impl ResolvedAct {
@@ -221,9 +260,29 @@ impl ResolvedAct {
             Self::PowerRestart => ("/usr/bin/reboot", Vec::new()),
             Self::PowerOff => ("/usr/bin/poweroff", Vec::new()),
             Self::PowerSleep => ("/usr/bin/zzz", Vec::new()),
+            // `sv` waits for the service to reach its new state, up to its
+            // own seven seconds, and fails if it does not.
+            Self::Service { verb, name } => (
+                "/usr/bin/sv",
+                vec![verb.as_str().into(), format!("{SERVICE_DIR}/{name}")],
+            ),
             Self::SnapshotsCreate { .. } | Self::SnapshotsRestore { .. } => return None,
         };
         Some((program.to_string(), args))
+    }
+
+    /// How long the act may run before its process group is ended: a
+    /// service act's `sv` may hang on the service's own `check` program.
+    fn deadline(&self) -> Option<Duration> {
+        matches!(self, Self::Service { .. }).then_some(SERVICE_ACT_DEADLINE)
+    }
+
+    /// Whether the act's program leads a process group of its own: an
+    /// explicit command, which a Stop ends with what it began in that group,
+    /// and a service act, which its deadline ends with the `check` program
+    /// under it. A Stop lets a service act finish.
+    fn leads_own_group(&self) -> bool {
+        matches!(self, Self::Command { .. } | Self::Service { .. })
     }
 
     pub fn audit_label(&self) -> &'static str {
@@ -236,6 +295,11 @@ impl ResolvedAct {
             Self::PowerSleep => "act:power.sleep",
             Self::SnapshotsCreate { .. } => "act:snapshots.create",
             Self::SnapshotsRestore { .. } => "act:snapshots.restore",
+            Self::Service { verb, .. } => match verb {
+                ServiceVerb::Start => "act:services.start",
+                ServiceVerb::Stop => "act:services.stop",
+                ServiceVerb::Restart => "act:services.restart",
+            },
             Self::Command { .. } => "act:command",
         }
     }
@@ -289,6 +353,18 @@ impl ResolvedAct {
                 "action: snapshots restore".into(),
                 format!("label: {label}"),
                 "effect: the system files return to this snapshot at the next boot; home stays as it is".into(),
+            ],
+            Self::Service { verb, name } => vec![
+                format!("action: services {}", verb.as_str()),
+                format!("service: {name}"),
+                match verb {
+                    ServiceVerb::Start => "effect: runit starts the service".into(),
+                    ServiceVerb::Stop => {
+                        "effect: the service stops until it is started again or the machine restarts".into()
+                    }
+                    ServiceVerb::Restart => "effect: the service stops and starts again".into(),
+                },
+                format!("command: {command}"),
             ],
         }
     }
@@ -377,10 +453,19 @@ impl ResolvedAct {
                     Self::SnapshotsRestore { label }
                 })
             }
+            RootAct::Action { thing, act, args } if thing == "services" && ServiceVerb::from_act(act).is_some() => {
+                let verb = ServiceVerb::from_act(act).unwrap_or(ServiceVerb::Start);
+                let name = parse_service_name(args, act)?;
+                // A service Base keeps up is refused here, before any ask.
+                if let Some(reason) = service_act_refusal(act, &name) {
+                    return Err((RootErrorCode::PermissionDenied, reason));
+                }
+                Ok(Self::Service { verb, name })
+            }
             RootAct::Action { thing, act, .. } => Err((
                 RootErrorCode::PermissionDenied,
                 format!(
-                    "The root helper does not carry out system-changing or unsupported action '{thing} {act}' yet; only read-only root queries and the software, power, and snapshot actions are allowed."
+                    "The root helper does not carry out system-changing or unsupported action '{thing} {act}' yet; only read-only root queries and the software, power, snapshot, and service actions are allowed."
                 ),
             )),
             RootAct::Command { argv, cwd } => resolve_command(argv, cwd),
@@ -509,6 +594,58 @@ fn parse_snapshot_label(args: &Value, act: &str) -> Result<String, (RootErrorCod
         )));
     }
     Ok(label.to_string())
+}
+
+fn parse_service_name(args: &Value, act: &str) -> Result<String, (RootErrorCode, String)> {
+    let invalid = |message: String| (RootErrorCode::InvalidInput, message);
+    let obj = args
+        .as_object()
+        .ok_or_else(|| invalid(format!("Action 'services {act}' requires a JSON object of arguments.")))?;
+    if let Some(key) = obj.keys().find(|key| *key != "name") {
+        return Err(invalid(format!(
+            "Action 'services {act}' does not accept argument '{key}'."
+        )));
+    }
+    let name = obj
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid(format!("Action 'services {act}' requires a 'name' string.")))?;
+    if !is_valid_service_name(name) {
+        return Err(invalid(format!(
+            "Invalid service name '{}': use 1 to 64 letters, digits, dots, hyphens, underscores, or '@', starting with any of them but a dot or a hyphen.",
+            name.escape_default()
+        )));
+    }
+    Ok(name.to_string())
+}
+
+/// Refuses, before any ask, a service act on a service Base does not have.
+fn check_service_is_there(act: &ResolvedAct, backend: &dyn Backend) -> Result<(), (RootErrorCode, String)> {
+    match act {
+        ResolvedAct::Service { name, .. } if !backend.service_exists(name) => Err((
+            RootErrorCode::InvalidInput,
+            format!("No service named '{name}' is enabled in {SERVICE_DIR}."),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The audit outcome of an act refused before its ask.
+fn refused_before_ask(act: &RootAct, code: RootErrorCode, unsupported: &str) -> String {
+    match act {
+        RootAct::Action { thing, act, args }
+            if code == RootErrorCode::PermissionDenied
+                && thing == "services"
+                && args
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| service_act_refusal(act, name).is_some()) =>
+        {
+            "refused:kept_up".to_string()
+        }
+        _ if code == RootErrorCode::PermissionDenied => unsupported.to_string(),
+        _ => format!("error:{}", code.as_str()),
+    }
 }
 
 fn parse_package_list(value: Option<&Value>, action_name: &str) -> Result<Vec<String>, (RootErrorCode, String)> {
@@ -724,6 +861,8 @@ pub trait Backend: Send + Sync {
     fn list_snapshots(&self) -> Result<Value, (RootErrorCode, String)>;
     /// Whether XBPS needs a repository index sync before installing.
     fn needs_xbps_index(&self) -> bool;
+    /// Whether a service named `name` is enabled in [`SERVICE_DIR`].
+    fn service_exists(&self, name: &str) -> bool;
     /// Consults Fulcrum's root-only ask socket once for `canonical_act`,
     /// marked as `caller`'s.
     fn ask_fulcrum(&self, caller_closed: &dyn Fn() -> bool, canonical_act: &str, caller: &CallerIdentity)
@@ -780,6 +919,10 @@ impl Backend for SystemBackend {
         String::from_utf8_lossy(&out.stdout)
             .lines()
             .any(|line| line.split_whitespace().next() == Some("-1"))
+    }
+
+    fn service_exists(&self, name: &str) -> bool {
+        is_valid_service_name(name) && Path::new(SERVICE_DIR).join(name).is_dir()
     }
 
     fn ask_fulcrum(
@@ -921,14 +1064,29 @@ impl StderrScanner {
     }
 }
 
-/// Runs a software, power, or explicit command act as root, streaming its
-/// output.
+/// Runs a software, power, service, or explicit command act as root,
+/// streaming its output. A service act is ended past
+/// [`SERVICE_ACT_DEADLINE`].
 fn run_root_act(
     act: &ResolvedAct,
     caller_gone: &dyn Fn() -> bool,
     on_output: &mut dyn FnMut(OutputStream, &str),
 ) -> Result<Value, (RootErrorCode, String)> {
+    run_root_act_within(act, caller_gone, on_output, act.deadline())
+}
+
+/// [`run_root_act`], ending the act's process group once it has run for
+/// `deadline`.
+fn run_root_act_within(
+    act: &ResolvedAct,
+    caller_gone: &dyn Fn() -> bool,
+    on_output: &mut dyn FnMut(OutputStream, &str),
+    deadline: Option<Duration>,
+) -> Result<Value, (RootErrorCode, String)> {
     let explicit = matches!(act, ResolvedAct::Command { .. });
+    // What `sv` and an explicit command say when they fail may be on stdout
+    // alone, and a caller in JSON mode never sees the output stream.
+    let says_why_on_stdout = matches!(act, ResolvedAct::Command { .. } | ResolvedAct::Service { .. });
     let Some((program, args)) = act.command_spec() else {
         return Err((RootErrorCode::Internal, "This act runs no command.".into()));
     };
@@ -938,12 +1096,13 @@ fn run_root_act(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if act.leads_own_group() {
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    }
     match act {
         // An explicit command runs where it was asked to, with a plain root
         // environment: nothing of the root helper's own, or of the caller's.
         ResolvedAct::Command { cwd, .. } => {
-            // A process group of its own, so a Stop ends it and all it began.
-            std::os::unix::process::CommandExt::process_group(&mut command, 0);
             command
                 .current_dir(cwd)
                 .env_clear()
@@ -965,6 +1124,7 @@ fn run_root_act(
     let mut child = command
         .spawn()
         .map_err(|e| (RootErrorCode::IoError, format!("Failed starting {program}: {e}")))?;
+    let give_up_at = deadline.map(|d| Instant::now() + d);
 
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -1009,12 +1169,24 @@ fn run_root_act(
     let mut exited = None;
     let mut drain_until = None;
     let mut stopped = false;
+    let mut timed_out = false;
     let mut readers_done = false;
+    // The end of what it said on stdout, whole lines across reads.
+    let mut stdout_tail = String::new();
     loop {
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok((stream, text)) => {
                 if stream == OutputStream::Stderr {
                     stderr_scan.push(&text);
+                } else if says_why_on_stdout {
+                    stdout_tail.push_str(&text);
+                    if stdout_tail.len() > MAX_STDERR_TAIL_BYTES {
+                        let mut cut = stdout_tail.len() - MAX_STDERR_TAIL_BYTES;
+                        while !stdout_tail.is_char_boundary(cut) {
+                            cut += 1;
+                        }
+                        stdout_tail.drain(..cut);
+                    }
                 }
                 on_output(stream, &text);
             }
@@ -1043,6 +1215,10 @@ fn run_root_act(
             sys::kill_process_group(child.id());
             stopped = true;
         }
+        if !timed_out && exited.is_none() && give_up_at.is_some_and(|at| Instant::now() >= at) {
+            sys::kill_process_group(child.id());
+            timed_out = true;
+        }
     }
     // Readers still blocked when the drain ran out are left on purpose: a
     // process outside the group may hold the pipe for as long as it lives,
@@ -1067,10 +1243,29 @@ fn run_root_act(
             format!("{program} was ended: its caller went (a Stop) before it finished."),
         ));
     }
+    if timed_out {
+        return Err((
+            RootErrorCode::IoError,
+            format!(
+                "{program} did not finish within {} seconds, and its process group was ended; a process it began in a group of its own may still run. runit goes on bringing the service where it was told.",
+                deadline.unwrap_or_default().as_secs()
+            ),
+        ));
+    }
     let (stderr_failed, detail) = stderr_scan.finish();
+    let last_stdout_line: String = stdout_tail
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
+        .chars()
+        .take(512)
+        .collect();
+    let detail = failure_detail(act, detail, &last_stdout_line);
     // XBPS can say it failed on stderr and still exit 0; another program's
     // stderr is its own business, and its exit status says how it went.
-    let stderr_failed = stderr_failed && !matches!(act, ResolvedAct::Command { .. });
+    let stderr_failed = stderr_failed && !matches!(act, ResolvedAct::Command { .. } | ResolvedAct::Service { .. });
     if !status.success() || stderr_failed {
         let message = if detail.is_empty() {
             format!("{program} exited with {status}")
@@ -1091,6 +1286,9 @@ fn run_root_act(
         ResolvedAct::PowerRestart => json!({ "action": "restart", "exit_code": 0 }),
         ResolvedAct::PowerOff => json!({ "action": "off", "exit_code": 0 }),
         ResolvedAct::PowerSleep => json!({ "action": "sleep", "exit_code": 0 }),
+        ResolvedAct::Service { verb, name } => {
+            json!({ "action": verb.as_str(), "service": name, "exit_code": 0 })
+        }
         ResolvedAct::SnapshotsCreate { .. } | ResolvedAct::SnapshotsRestore { .. } => {
             return Err((RootErrorCode::Internal, "This act runs no command.".into()));
         }
@@ -1099,6 +1297,18 @@ fn run_root_act(
         }
     };
     Ok(result)
+}
+
+/// What a failed act's error says it said: `sv` says why on stdout, so for a
+/// service act its last stdout line comes before what the service's `check`
+/// program printed on stderr; for any other act stderr comes first, and its
+/// last stdout line only when stderr is empty.
+fn failure_detail<'a>(act: &ResolvedAct, stderr: &'a str, last_stdout_line: &'a str) -> &'a str {
+    match act {
+        ResolvedAct::Service { .. } if !last_stdout_line.is_empty() => last_stdout_line,
+        _ if stderr.is_empty() => last_stdout_line,
+        _ => stderr,
+    }
 }
 
 /// Sanitizes an untrusted identifier into a safe single-line log token.
@@ -1216,14 +1426,12 @@ pub fn handle_request(
                     }
                     RootAct::Command { .. } => "act:command".to_string(),
                 };
-                let resolved = match ResolvedAct::resolve(&other, &|| backend.needs_xbps_index()) {
+                let resolved = match ResolvedAct::resolve(&other, &|| backend.needs_xbps_index())
+                    .and_then(|resolved| check_service_is_there(&resolved, backend).map(|()| resolved))
+                {
                     Ok(resolved) => resolved,
                     Err((code, message)) => {
-                        let outcome = if code == RootErrorCode::PermissionDenied {
-                            "refused:mutating_or_unsupported".to_string()
-                        } else {
-                            format!("error:{}", code.as_str())
-                        };
+                        let outcome = refused_before_ask(&other, code, "refused:mutating_or_unsupported");
                         return (RootReply::Error { code, message }, label, outcome);
                     }
                 };
@@ -1252,14 +1460,12 @@ pub fn handle_request(
             let cached_needs_index = std::cell::OnceCell::new();
             let needs_index = || *cached_needs_index.get_or_init(|| backend.needs_xbps_index());
             for act in &acts {
-                match ResolvedAct::resolve(act, &needs_index) {
+                match ResolvedAct::resolve(act, &needs_index)
+                    .and_then(|r| check_service_is_there(&r, backend).map(|()| r))
+                {
                     Ok(r) => resolved.push(r),
                     Err((code, message)) => {
-                        let outcome = if code == RootErrorCode::PermissionDenied {
-                            "refused:batch_unsupported_act".to_string()
-                        } else {
-                            format!("error:{}", code.as_str())
-                        };
+                        let outcome = refused_before_ask(act, code, "refused:batch_unsupported_act");
                         return (RootReply::Error { code, message }, label, outcome);
                     }
                 }
@@ -1811,6 +2017,8 @@ mod tests {
         /// Who each ask to Fulcrum was marked as, in order.
         asked_as: Mutex<Vec<CallerIdentity>>,
         thread_acts: AtomicUsize,
+        /// The services enabled in the stand-in's `/var/service`.
+        services: Vec<&'static str>,
     }
 
     impl FakeBackend {
@@ -1838,6 +2046,11 @@ mod tests {
                 act_takes: Duration::ZERO,
                 asked_as: Mutex::new(Vec::new()),
                 thread_acts: AtomicUsize::new(0),
+                services: crowbar_ipc::root_helper::KEPT_UP_SERVICES
+                    .iter()
+                    .map(|(name, _)| *name)
+                    .chain(["crowbar-pipewire", "sshd", "dhcpcd"])
+                    .collect(),
             }
         }
 
@@ -1871,6 +2084,10 @@ mod tests {
 
         fn needs_xbps_index(&self) -> bool {
             self.needs_index
+        }
+
+        fn service_exists(&self, name: &str) -> bool {
+            self.services.contains(&name)
         }
 
         fn ask_fulcrum(
@@ -3269,6 +3486,120 @@ mod tests {
             cwd: "/".into(),
         };
         assert!(run_root_act(&noisy, &|| false, &mut |_, _| {}).is_ok());
+        // What a failing program says on stdout alone, as `sv` does on a
+        // timeout, reaches the error a caller in JSON mode reads.
+        let says_on_stdout = ResolvedAct::Command {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "echo 'timeout: down: /var/service/x: 1s, normally up, want up'; exit 1".into(),
+            ],
+            cwd: "/".into(),
+        };
+        let (code, message) = run_root_act(&says_on_stdout, &|| false, &mut |_, _| {}).unwrap_err();
+        assert_eq!(code, RootErrorCode::IoError);
+        assert!(message.contains("timeout: down: /var/service/x"), "{message}");
+    }
+
+    /// A service act whose `sv` hangs, as on a service's own `check` program
+    /// that never returns, is ended with its process group, so the act lock is
+    /// never held for good (#587).
+    #[test]
+    fn an_act_past_its_deadline_is_ended_with_its_process_group() {
+        // A service act has a deadline and leads its own group, so the
+        // deadline reaches `sv` and the `check` program under it.
+        let service = ResolvedAct::Service {
+            verb: ServiceVerb::Start,
+            name: "sshd".into(),
+        };
+        assert_eq!(service.deadline(), Some(SERVICE_ACT_DEADLINE));
+        assert!(service.leads_own_group());
+        for other in [ResolvedAct::SoftwareUpdate, ResolvedAct::PowerSleep] {
+            assert_eq!(other.deadline(), None, "{other:?}");
+        }
+
+        // What the deadline does: the program and what it began in its group
+        // both end.
+        let dir = std::env::temp_dir().join(format!("cb-rh-deadline-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pidfile = dir.join("child.pid");
+        let hung = ResolvedAct::Command {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), format!("sleep 30 & echo $! > {}; wait", pidfile.display())],
+            cwd: "/".into(),
+        };
+        assert!(hung.leads_own_group());
+        let started = Instant::now();
+        let (code, message) =
+            run_root_act_within(&hung, &|| false, &mut |_, _| {}, Some(Duration::from_millis(300))).unwrap_err();
+        assert_eq!(code, RootErrorCode::IoError);
+        assert!(message.contains("did not finish within"), "{message}");
+        // The pidfile check below proves the group was ended; this bound only
+        // says the act did not run on to the child's own end.
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        let child: u32 = std::fs::read_to_string(&pidfile)
+            .expect("the shell wrote its background child's pid before the deadline")
+            .trim()
+            .parse()
+            .expect("a pid");
+        let gone = |pid: u32| {
+            std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |stat| {
+                stat.rsplit(')')
+                    .next()
+                    .is_some_and(|rest| rest.trim_start().starts_with('Z'))
+            })
+        };
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !gone(child) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(gone(child), "the background child {child} outlived the deadline");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_service_act_gives_svs_reason_before_its_check_programs_words() {
+        let service = ResolvedAct::Service {
+            verb: ServiceVerb::Stop,
+            name: "sshd".into(),
+        };
+        let sv_said = "timeout: run: /var/service/sshd: (pid 9) 40s, want down";
+        assert_eq!(failure_detail(&service, "not ready", sv_said), sv_said);
+        assert_eq!(failure_detail(&service, "not ready", ""), "not ready");
+        let command = ResolvedAct::Command {
+            program: "/bin/true".into(),
+            args: Vec::new(),
+            cwd: "/".into(),
+        };
+        assert_eq!(failure_detail(&command, "nope", sv_said), "nope");
+        assert_eq!(failure_detail(&command, "", sv_said), sv_said);
+    }
+
+    #[test]
+    fn a_failing_commands_last_stdout_line_stays_whole_across_reads() {
+        let act = ResolvedAct::Command {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "printf 'timeout: '; sleep 0.1; echo 'down: /var/service/x: 1s, want up'; echo 'not ready' >&2; exit 1"
+                    .into(),
+            ],
+            cwd: "/".into(),
+        };
+        let (_, message) = run_root_act(&act, &|| false, &mut |_, _| {}).unwrap_err();
+        // An explicit command's own stderr comes first.
+        assert!(message.contains("not ready"), "{message}");
+        // Split across reads, the stdout line is still whole.
+        let quiet = ResolvedAct::Command {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "printf 'timeout: '; sleep 0.1; echo 'down: /var/service/x: 1s, want up'; exit 1".into(),
+            ],
+            cwd: "/".into(),
+        };
+        let (_, message) = run_root_act(&quiet, &|| false, &mut |_, _| {}).unwrap_err();
+        assert!(message.contains("timeout: down: /var/service/x"), "{message}");
     }
 
     #[test]
@@ -3649,5 +3980,283 @@ mod tests {
             "expected InvalidInput for oversized batch act, got {reply:?}"
         );
         assert!(backend.executed().is_empty());
+    }
+
+    fn service_request(act: &str, args: Value) -> RootRequest {
+        RootRequest::Act {
+            act: RootAct::Action {
+                thing: "services".into(),
+                act: act.into(),
+                args,
+            },
+            thread_id: None,
+        }
+    }
+
+    /// A start, stop, or restart reaches Fulcrum as its exact act, `sv` and
+    /// the service's path included, and runs only on a yes to those bytes
+    /// (#587).
+    #[test]
+    fn a_service_act_runs_only_on_fulcrums_yes_to_its_exact_act() {
+        let cred = PeerCred {
+            pid: 9020,
+            uid: PERSON_UID,
+            gid: PERSON_UID,
+        };
+        for (act, verb, effect) in [
+            ("start", ServiceVerb::Start, "effect: runit starts the service"),
+            (
+                "stop",
+                ServiceVerb::Stop,
+                "effect: the service stops until it is started again or the machine restarts",
+            ),
+            (
+                "restart",
+                ServiceVerb::Restart,
+                "effect: the service stops and starts again",
+            ),
+        ] {
+            let expected_text = format!(
+                "action: services {act}\nservice: crowbar-pipewire\n{effect}\ncommand: /usr/bin/sv {act} /var/service/crowbar-pipewire"
+            );
+            for decision in [FulcrumAskDecision::No, FulcrumAskDecision::Yes] {
+                let expected = expected_text.clone();
+                let (sock, fulcrum) = spawn_mock_fulcrum(move |mut framed, req| {
+                    let FulcrumAskRequest::Ask { id, caller, act, .. } = req else {
+                        panic!("expected ask request, got {req:?}");
+                    };
+                    assert_eq!(caller, "person");
+                    assert_eq!(act, expected);
+                    framed
+                        .write_frame(&FulcrumAskReply::Ask {
+                            id,
+                            decision,
+                            reason: None,
+                            act,
+                        })
+                        .unwrap();
+                });
+                let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
+                backend.fulcrum_socket = Some(sock.0.clone());
+                let req = service_request(act, json!({ "name": "crowbar-pipewire" }));
+                let (_, reply) = exchange_stream(cred, PERSON_UID, &backend, req).unwrap();
+                fulcrum.join().unwrap();
+                if decision == FulcrumAskDecision::Yes {
+                    assert!(matches!(reply, RootReply::Ok { .. }), "{act}: {reply:?}");
+                    assert_eq!(
+                        backend.executed(),
+                        vec![ResolvedAct::Service {
+                            verb,
+                            name: "crowbar-pipewire".into()
+                        }]
+                    );
+                } else {
+                    assert!(
+                        matches!(
+                            reply,
+                            RootReply::Error {
+                                code: RootErrorCode::PermissionDenied,
+                                ..
+                            }
+                        ),
+                        "{act}: {reply:?}"
+                    );
+                    assert!(backend.executed().is_empty(), "{act}: a no must run nothing");
+                }
+            }
+        }
+
+        // A yes to another service's act is no yes to this one.
+        let (sock, fulcrum) = spawn_mock_fulcrum(move |mut framed, req| {
+            let FulcrumAskRequest::Ask { id, act, .. } = req else {
+                panic!("expected ask request, got {req:?}");
+            };
+            framed
+                .write_frame(&FulcrumAskReply::Ask {
+                    id,
+                    decision: FulcrumAskDecision::Yes,
+                    reason: None,
+                    act: act.replace("crowbar-pipewire", "sshd"),
+                })
+                .unwrap();
+        });
+        let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
+        backend.fulcrum_socket = Some(sock.0.clone());
+        let req = service_request("stop", json!({ "name": "crowbar-pipewire" }));
+        let (_, reply) = exchange_stream(cred, PERSON_UID, &backend, req).unwrap();
+        fulcrum.join().unwrap();
+        assert!(
+            matches!(
+                reply,
+                RootReply::Error {
+                    code: RootErrorCode::PermissionDenied,
+                    ..
+                }
+            ),
+            "{reply:?}"
+        );
+        assert!(backend.executed().is_empty());
+    }
+
+    /// Stopping or restarting a service Base keeps up is refused with the
+    /// reason before any ask, from the person, a thread, or a batch, and never
+    /// runs. Starting one goes to the ask (#587).
+    #[test]
+    fn a_service_base_keeps_up_is_refused_before_the_ask_and_never_runs() {
+        let person = PeerCred {
+            pid: 9021,
+            uid: PERSON_UID,
+            gid: PERSON_UID,
+        };
+        for cgroup in [
+            "0::/user.slice/user-1003.slice\n",
+            "0::/crowbar-lever/threads/t-0123456789ab\n",
+        ] {
+            let mut backend = FakeBackend::new(cgroup);
+            backend.ask_outcome = AskOutcome::Approved;
+            for (name, _) in crowbar_ipc::root_helper::KEPT_UP_SERVICES {
+                for act in ["stop", "restart"] {
+                    let reply = exchange_pair(
+                        person,
+                        PERSON_UID,
+                        &backend,
+                        service_request(act, json!({ "name": name })),
+                    )
+                    .unwrap();
+                    let RootReply::Error { code, message } = reply else {
+                        panic!("{act} {name} must be refused, got {reply:?}");
+                    };
+                    assert_eq!(code, RootErrorCode::PermissionDenied, "{act} {name}");
+                    assert!(message.contains(&format!("Base keeps '{name}' up")), "{message}");
+                }
+            }
+            let batch = RootRequest::Batch {
+                acts: vec![
+                    RootAct::Action {
+                        thing: "services".into(),
+                        act: "restart".into(),
+                        args: json!({ "name": "crowbar-pipewire" }),
+                    },
+                    RootAct::Action {
+                        thing: "services".into(),
+                        act: "stop".into(),
+                        args: json!({ "name": "crowbar-compositor" }),
+                    },
+                ],
+                thread_id: None,
+            };
+            let reply = exchange_pair(person, PERSON_UID, &backend, batch).unwrap();
+            assert!(
+                matches!(
+                    reply,
+                    RootReply::Error {
+                        code: RootErrorCode::PermissionDenied,
+                        ..
+                    }
+                ),
+                "{reply:?}"
+            );
+            assert!(backend.asked_as().is_empty(), "no refused act may reach Fulcrum");
+            assert!(backend.executed().is_empty(), "no refused act may run");
+            let events = backend.events();
+            assert!(events.iter().any(|e| e.outcome == "refused:kept_up"), "{events:?}");
+
+            // Starting one that is kept up still goes to the ask.
+            let (_, reply) = exchange_stream(
+                person,
+                PERSON_UID,
+                &backend,
+                service_request("start", json!({ "name": "crowbar-lever" })),
+            )
+            .unwrap();
+            assert!(matches!(reply, RootReply::Ok { .. }), "{reply:?}");
+            assert_eq!(backend.asked_as().len(), 1);
+            assert_eq!(
+                backend.executed(),
+                vec![ResolvedAct::Service {
+                    verb: ServiceVerb::Start,
+                    name: "crowbar-lever".into()
+                }]
+            );
+        }
+    }
+
+    /// A thread's service act is asked for as that thread's, over the Agent's
+    /// surface, and waits there like any other of its acts (#587).
+    #[test]
+    fn a_threads_service_act_is_asked_for_as_the_threads() {
+        let mut backend = FakeBackend::new("0::/crowbar-lever/threads/t-0123456789ab\n");
+        backend.ask_outcome = AskOutcome::Refused;
+        let cred = PeerCred {
+            pid: 9022,
+            uid: PERSON_UID,
+            gid: PERSON_UID,
+        };
+        let reply = exchange_pair(
+            cred,
+            PERSON_UID,
+            &backend,
+            service_request("restart", json!({ "name": "sshd" })),
+        )
+        .unwrap();
+        assert!(matches!(reply, RootReply::Error { .. }), "{reply:?}");
+        assert_eq!(
+            backend.asked_as(),
+            vec![CallerIdentity::Thread {
+                thread_id: "t-0123456789ab".into()
+            }]
+        );
+        assert!(backend.executed().is_empty());
+    }
+
+    #[test]
+    fn bad_or_missing_services_are_rejected_before_asking_fulcrum() {
+        let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
+        backend.ask_outcome = AskOutcome::Approved;
+        let cred = PeerCred {
+            pid: 9023,
+            uid: PERSON_UID,
+            gid: PERSON_UID,
+        };
+        for (act, args) in [
+            ("stop", json!({})),
+            ("stop", json!({ "name": 7 })),
+            ("stop", json!({ "name": "../sshd" })),
+            ("stop", json!({ "name": "/var/service/sshd" })),
+            ("stop", json!({ "name": "-r" })),
+            ("start", json!({ "name": "sshd", "force": true })),
+            ("restart", json!(["sshd"])),
+            ("start", json!({ "name": "no-such-service" })),
+        ] {
+            let reply = exchange_pair(cred, PERSON_UID, &backend, service_request(act, args.clone())).unwrap();
+            assert!(
+                matches!(
+                    reply,
+                    RootReply::Error {
+                        code: RootErrorCode::InvalidInput,
+                        ..
+                    }
+                ),
+                "{act} {args}: {reply:?}"
+            );
+        }
+        assert!(backend.asked_as().is_empty());
+        assert!(backend.executed().is_empty());
+    }
+
+    #[test]
+    fn a_service_act_runs_sv_on_the_services_own_directory() {
+        let act = ResolvedAct::Service {
+            verb: ServiceVerb::Restart,
+            name: "sshd".into(),
+        };
+        assert_eq!(
+            act.command_spec(),
+            Some((
+                "/usr/bin/sv".to_string(),
+                vec!["restart".to_string(), "/var/service/sshd".to_string()]
+            ))
+        );
+        assert_eq!(act.audit_label(), "act:services.restart");
     }
 }

@@ -101,6 +101,17 @@ fn action_help(id: ActionId) -> String {
             "Usage: crowbar windows list [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
+        ActionId::ServicesList => format!(
+            "Usage: crowbar services list [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::ServicesShow | ActionId::ServicesStart | ActionId::ServicesStop | ActionId::ServicesRestart => {
+            format!(
+                "Usage: crowbar services {} <name> [--json] [--input <json|->]\n\n{}\n",
+                id.act(),
+                desc.description
+            )
+        }
         ActionId::WorkspacesShow => format!(
             "Usage: crowbar workspaces show <1..9> [--json]\n\
              \x20      crowbar workspaces show --workspace <1..9> [--json] [--input <json|->]\n\n{}\n",
@@ -382,6 +393,7 @@ fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErr
         | ActionId::PowerOff
         | ActionId::PowerSleep
         | ActionId::SnapshotsList
+        | ActionId::ServicesList
         | ActionId::WindowsList => {
             if let Some(unexpected) = flags.first() {
                 return Err(ActionError::invalid_input(format!(
@@ -447,6 +459,15 @@ fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErr
                 id.act()
             ))),
         },
+        ActionId::ServicesShow | ActionId::ServicesStart | ActionId::ServicesStop | ActionId::ServicesRestart => {
+            match flags {
+                [name] if !name.starts_with('-') => Ok(json!({ "name": name })),
+                _ => Err(ActionError::invalid_input(format!(
+                    "Usage: crowbar services {} <name>",
+                    id.act()
+                ))),
+            }
+        }
         ActionId::SoftwareRemove => {
             let mut packages = Vec::new();
             for arg in flags {

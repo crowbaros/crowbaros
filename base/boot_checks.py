@@ -887,8 +887,8 @@ def crowbar_install_refuses_root(out):
 def crowbar_describes_its_actions(out):
     """Whether `crowbar` is installed at `/usr/local/bin/crowbar` and
     `crowbar describe` prints a valid schema-1 catalog containing the
-    appearance, apps, input, power, snapshot listing, software, and window and
-    workspace actions with their types and mutation/root flags."""
+    appearance, apps, input, power, snapshot listing, software, window and
+    workspace, and service actions with their types and mutation/root flags."""
     first, sep, body = out.partition("\n")
     if first.strip() != "path /usr/local/bin/crowbar" or not sep:
         return False
@@ -929,6 +929,11 @@ def crowbar_describes_its_actions(out):
         (("windows", "move"), True, False),
         (("windows", "focus"), True, False),
         (("windows", "close"), True, False),
+        (("services", "list"), False, False),
+        (("services", "show"), False, False),
+        (("services", "start"), True, True),
+        (("services", "stop"), True, True),
+        (("services", "restart"), True, True),
     ]
     for key, mutates, needs_root in expected:
         entry = by_name.get(key)
@@ -1101,13 +1106,75 @@ ROOT_HELPER_MUTATING_REQ = json.dumps(
         "op": "act",
         "act": {
             "kind": "action",
-            "thing": "services",
-            "act": "restart",
-            "args": {"name": "boot-check-refused"},
+            "thing": "windows",
+            "act": "close",
+            "args": {"window": "0x1"},
         },
     },
     separators=(",", ":"),
 )
+# Stopping a service Base keeps up, sent to the root helper itself: refused
+# with the reason before any ask (#587).
+ROOT_HELPER_KEPT_UP_REQ = json.dumps(
+    {
+        "op": "act",
+        "act": {
+            "kind": "action",
+            "thing": "services",
+            "act": "stop",
+            "args": {"name": "crowbar-lever"},
+        },
+    },
+    separators=(",", ":"),
+)
+# What `crowbar services list` must show running and kept up on every boot.
+SERVICES_KEPT_UP = ("crowbar-compositor", "crowbar-root-helper", "crowbar-lever", "crowbar-monitor-status")
+
+
+def services_are_listed(out):
+    """Whether, as the person, `crowbar services list --json` exits 0 with a
+    fresh report that shows the desktop's services running and kept up;
+    `crowbar services stop crowbar-lever --json` is refused `permission-denied`
+    (exit 5) with the reason; the root helper, asked directly, refuses the same
+    stop before any ask; and Lever still runs."""
+    lines = labelled(out)
+    if only(lines, "list-rc") != "0":
+        return False
+    try:
+        listed = json.loads(only(lines, "list-json") or "")
+    except ValueError:
+        return False
+    if not isinstance(listed, dict) or not isinstance(listed.get("services"), list):
+        return False
+    age = listed.get("report_age_secs")
+    if not isinstance(age, int) or not 0 <= age <= 20:
+        return False
+    by_name = {s.get("name"): s for s in listed["services"] if isinstance(s, dict)}
+    for name in SERVICES_KEPT_UP:
+        service = by_name.get(name)
+        if not service or service.get("state") != "run" or not service.get("kept_up"):
+            return False
+    if only(lines, "kept-rc") != "5":
+        return False
+    try:
+        refused = json.loads(only(lines, "kept-json") or "")
+    except ValueError:
+        return False
+    error = refused.get("error") if isinstance(refused, dict) else None
+    if not isinstance(error, dict) or error.get("kind") != "permission-denied" \
+            or "Base keeps 'crowbar-lever' up" not in str(error.get("message")):
+        return False
+    helper = only(lines, "helper-kept")
+    if not helper or not helper.startswith(f"ok {VERSION_FRAME} "):
+        return False
+    try:
+        reply = json.loads(helper.split(" ", 2)[2])
+    except ValueError:
+        return False
+    if reply.get("reply") != "error" or reply.get("code") != "permission-denied" \
+            or "Base keeps 'crowbar-lever' up" not in str(reply.get("message")):
+        return False
+    return only(lines, "lever") == "run"
 
 
 def root_helper_answers(out):
@@ -1116,7 +1183,7 @@ def root_helper_answers(out):
     answers the person's account with version-1 status attributed to `person`,
     refuses root, `crowbar-shell` (both by directory mode and via SO_PEERCRED
     with the person's group), and another account via SO_PEERCRED, refuses a
-    system-changing request it does not carry out with `permission-denied`,
+    request for an action it never carries out with `permission-denied`,
     and lists system snapshots through `crowbar snapshots list --json` with
     exit 0. The checks above hold that no sudo rule takes no password."""
     lines = labelled(out)
@@ -1515,6 +1582,21 @@ CHECKS = [
      "echo \"list-rc $rc\"; "
      "echo \"list-json $(printf '%s' \"$out\" | tr '\\n' ' ')\"",
      lambda out: root_helper_answers(out)),
+    # Base's services as actions (#587): the person lists them with no root,
+    # and a stop of a service Base keeps up is refused by `crowbar` and by
+    # the root helper itself, before any ask, so nothing is stopped.
+    ("crowbar services list reads Base's services as the person, and a service Base keeps up is refused before any ask",
+     ROOT_HELPER_PROBE + PERSON_IN_GUEST
+     + wait_in_guest("chpst -u \"$u\" /usr/local/bin/crowbar services list --json >/dev/null 2>&1")
+     + "out=$(chpst -u \"$u\" /usr/local/bin/crowbar services list --json 2>&1); rc=$?; "
+     "echo \"list-rc $rc\"; "
+     "echo \"list-json $(printf '%s' \"$out\" | tr '\\n' ' ')\"; "
+     "out=$(chpst -u \"$u\" /usr/local/bin/crowbar services stop crowbar-lever --json 2>&1); rc=$?; "
+     "echo \"kept-rc $rc\"; "
+     "echo \"kept-json $(printf '%s' \"$out\" | tr '\\n' ' ')\"; "
+     f"echo \"helper-kept $(rh_probe {ROOT_HELPER_SOCKET} \"$u\" {shlex.quote(ROOT_HELPER_KEPT_UP_REQ)})\"; "
+     "echo \"lever $(sv status /var/service/crowbar-lever | cut -d: -f1)\"",
+     lambda out: services_are_listed(out)),
     # An AppImage, as a vendor's app comes (ADR 0040): the person runs one
     # through FUSE, with Base's setuid fusermount, and no password.
     ("the person runs an AppImage, its squashfs mounted through FUSE",

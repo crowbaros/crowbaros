@@ -1158,3 +1158,169 @@ fn power_and_snapshot_changes_reach_the_root_helper_and_refuse_bad_arguments_fir
     );
     let _ = fs::remove_file(&sock_path);
 }
+
+/// `crowbar services list|show` read Base's report with no root, and
+/// `crowbar services start|stop|restart` go to the root helper by name. A
+/// service Base keeps up is refused before the root helper is asked (#587).
+#[test]
+fn services_read_the_report_and_change_one_through_the_root_helper() {
+    use crowbar_actions::services::ENV_REPORT_PATH;
+    use crowbar_ipc::frames::{self, FramedStream};
+    use crowbar_ipc::root_helper::{
+        ENV_SOCKET_PATH, MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootReply, RootRequest,
+    };
+    use serde_json::json;
+    use std::os::unix::net::UnixListener;
+    use std::time::{Duration, Instant};
+
+    let home = TempHome::new("services");
+    let report = home.root.join("services");
+    fs::write(
+        &report,
+        "run: /var/service/crowbar-lever: (pid 700) 120s\n\
+         down: /var/service/sshd: 3s, normally up\n\
+         run: /var/service/crowbar-pipewire: (pid 812) 65s\n",
+    )
+    .unwrap();
+    let sock_path = PathBuf::from("/tmp").join(format!(
+        "cb-cli-sv-{}-{}.sock",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = fs::remove_file(&sock_path);
+    let listener = UnixListener::bind(&sock_path).unwrap();
+    let acts = ["start", "stop", "restart"];
+    let server = std::thread::spawn(move || {
+        let mut seen = Vec::new();
+        for act in acts {
+            let (stream, _) = listener.accept().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
+            let hello = framed.read_frame_bytes_before(deadline).unwrap();
+            assert!(frames::states_version(&hello, PROTOCOL_VERSION));
+            framed
+                .write_frame_before(&json!({ "version": PROTOCOL_VERSION }), deadline)
+                .unwrap();
+            let req: RootRequest = framed.read_frame_before(deadline).unwrap();
+            seen.push(req);
+            framed.write_frame_before(&RootReply::Running, deadline).unwrap();
+            framed
+                .write_frame_before(
+                    &RootReply::Output {
+                        stream: OutputStream::Stdout,
+                        text: format!("ok: {act}\n"),
+                    },
+                    deadline,
+                )
+                .unwrap();
+            framed
+                .write_frame_before(
+                    &RootReply::Ok {
+                        result: json!({ "action": act, "service": "crowbar-pipewire", "exit_code": 0 }),
+                    },
+                    deadline,
+                )
+                .unwrap();
+        }
+        seen
+    });
+    let sock_str = sock_path.to_str().unwrap();
+    let report_str = report.to_str().unwrap();
+    let env = [(ENV_SOCKET_PATH, sock_str), (ENV_REPORT_PATH, report_str)];
+
+    let list = home.run_with_env(&["services", "list", "--json"], None, &env);
+    assert!(list.status.success(), "{}", String::from_utf8_lossy(&list.stderr));
+    let val: Value = serde_json::from_slice(&list.stdout).unwrap();
+    let names: Vec<&str> = val["services"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["crowbar-lever", "crowbar-pipewire", "sshd"]);
+    assert_eq!(
+        val["services"][0]["kept_up"],
+        json!("Lever, which every thread runs in")
+    );
+    assert_eq!(val["services"][2]["state"], "down");
+
+    let human = home.run_with_env(&["services", "list"], None, &env);
+    let human = String::from_utf8(human.stdout).unwrap();
+    assert!(
+        human.contains(&format!("{:<16}\trunning 2m\tkept up", "crowbar-lever")),
+        "{human}"
+    );
+    assert!(
+        human.contains(&format!("{:<16}\tdown 3s, normally up", "sshd")),
+        "{human}"
+    );
+
+    let show = home.run_with_env(&["services", "show", "crowbar-pipewire", "--json"], None, &env);
+    assert!(show.status.success(), "{}", String::from_utf8_lossy(&show.stderr));
+    let val: Value = serde_json::from_slice(&show.stdout).unwrap();
+    assert_eq!((val["state"].as_str(), val["pid"].as_u64()), (Some("run"), Some(812)));
+
+    // Refused before anything reaches the root helper: the server sees none of these.
+    for (bad, kind) in [
+        (&["services", "show", "no-such", "--json"][..], ErrorKind::InvalidInput),
+        (&["services", "stop", "../sshd", "--json"], ErrorKind::InvalidInput),
+        (&["services", "stop", "--json"], ErrorKind::InvalidInput),
+        (&["services", "start", "a", "b", "--json"], ErrorKind::InvalidInput),
+        (
+            &["services", "stop", "crowbar-lever", "--json"],
+            ErrorKind::PermissionDenied,
+        ),
+        (
+            &["services", "restart", "crowbar-compositor", "--json"],
+            ErrorKind::PermissionDenied,
+        ),
+    ] {
+        let out = home.run_with_env(bad, None, &env);
+        assert_eq!(
+            out.status.code(),
+            Some(i32::from(kind.exit_code())),
+            "{bad:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let refused = home.run_with_env(&["services", "stop", "crowbar-lever", "--json"], None, &env);
+    let err: Value = serde_json::from_slice(&refused.stderr).unwrap();
+    assert_eq!(err["error"]["kind"], "permission-denied");
+    assert!(
+        err["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Base keeps 'crowbar-lever' up")
+    );
+
+    let start = home.run_with_env(&["services", "start", "crowbar-pipewire"], None, &env);
+    assert!(start.status.success(), "{}", String::from_utf8_lossy(&start.stderr));
+    assert_eq!(
+        String::from_utf8(start.stdout).unwrap(),
+        "ok: start\nStarted crowbar-pipewire.\n"
+    );
+    let stop = home.run_with_env(&["services", "stop", "crowbar-pipewire", "--json"], None, &env);
+    assert!(stop.status.success(), "{}", String::from_utf8_lossy(&stop.stderr));
+    let val: Value = serde_json::from_slice(&stop.stdout).unwrap();
+    assert_eq!(
+        val,
+        json!({ "action": "stop", "service": "crowbar-pipewire", "exit_code": 0 })
+    );
+    let restart = home.run_with_env(
+        &["services", "restart", "--input", r#"{"name":"crowbar-pipewire"}"#],
+        None,
+        &env,
+    );
+    assert!(restart.status.success(), "{}", String::from_utf8_lossy(&restart.stderr));
+
+    let act = |act: &str| RootRequest::Act {
+        act: RootAct::Action {
+            thing: "services".into(),
+            act: act.into(),
+            args: json!({ "name": "crowbar-pipewire" }),
+        },
+        thread_id: None,
+    };
+    assert_eq!(server.join().unwrap(), vec![act("start"), act("stop"), act("restart")]);
+    let _ = fs::remove_file(&sock_path);
+}

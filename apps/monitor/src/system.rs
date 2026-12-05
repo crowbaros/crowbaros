@@ -89,11 +89,22 @@ pub struct Gpu {
     pub used: Option<u64>,
     pub total: Option<u64>,
 }
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Details {
-    pub services: Vec<String>,
+    /// Every enabled service, through the `services list` action, or why
+    /// they cannot be read. Empty until the view first reads them.
+    pub services: Result<Vec<crate::services::Service>, String>,
     pub storage: String,
     pub logs: String,
+}
+impl Default for Details {
+    fn default() -> Self {
+        Self {
+            services: Ok(Vec::new()),
+            storage: String::new(),
+            logs: String::new(),
+        }
+    }
 }
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Snapshot {
@@ -232,6 +243,10 @@ impl Collector {
         {
             self.details = details();
             self.details_at = Some(now);
+        } else if include_details {
+            // One small file: the services keep up with Base's report, which
+            // it writes every five seconds, so a start or stop shows soon.
+            self.details.services = crate::services::read();
         }
         out.details = self.details.clone();
         self.previous = Some(raw);
@@ -396,24 +411,8 @@ fn parse_nvidia(text: &str) -> Vec<Gpu> {
         })
         .collect()
 }
-fn service_report(path: &Path) -> Result<Vec<String>, String> {
-    let age = fs::metadata(path)
-        .and_then(|m| m.modified())
-        .map_err(|e| e.to_string())?
-        .elapsed()
-        .map_err(|_| "Service report timestamp is invalid")?;
-    if age > Duration::from_secs(20) {
-        return Err("The service report is stale; waiting for Base to refresh it.".into());
-    }
-    let text = read(path).map_err(|e| e.to_string())?;
-    if text.trim().is_empty() {
-        return Err("The service report is empty.".into());
-    }
-    Ok(text.lines().map(str::to_owned).collect())
-}
 fn details() -> Details {
-    let services = service_report(Path::new("/run/crowbar-monitor/services"))
-        .unwrap_or_else(|e| vec![format!("Service status unavailable: {e}")]);
+    let services = crate::services::read();
     let mut storage = root_usage().unwrap_or_else(|e| format!("Root filesystem usage unavailable: {e}"));
     if read("/proc/mounts").is_ok_and(|s| {
         s.lines().any(|l| {
@@ -484,23 +483,6 @@ mod tests {
                 .used
                 .is_none()
         );
-    }
-    #[test]
-    fn service_report_rejects_stale_empty_and_missing_snapshots() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("services");
-        assert!(service_report(&path).is_err());
-        fs::write(&path, "run: example: (pid 2) 10s\n").unwrap();
-        assert_eq!(service_report(&path).unwrap(), vec!["run: example: (pid 2) 10s"]);
-        File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_modified(std::time::SystemTime::now() - Duration::from_secs(30))
-            .unwrap();
-        assert!(service_report(&path).unwrap_err().contains("stale"));
-        fs::write(&path, "").unwrap();
-        assert!(service_report(&path).is_err());
     }
     #[test]
     fn device_changes_do_not_create_spikes() {
