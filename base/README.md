@@ -459,7 +459,11 @@ from the firmware's boot menu, and join Wi-Fi from a terminal.
   moves GPT's backup header to the disk's end, grows the root partition to
   meet it, and grows the Btrfs on it, all with the root mounted. When the root
   already fills its disk, it does nothing. It grows the root only when the
-  root is the disk's last partition.
+  root is the disk's last partition. The image's root partition is
+  `root_gib` in `config.json`, 10 GiB. `mkfs.btrfs` lays out its chunks to fit
+  what the root holds and can grow the filesystem past that, so the build
+  stops, naming both sizes, when the root filesystem is larger than its
+  partition ([`host/root-fits.sh`](host/root-fits.sh)).
 - **Wi-Fi** is `iwd`, which joins a network, while `dhcpcd` gets the address
   as it does for Ethernet. `iwctl` answers to root and the `netdev` group; the
   person's account is in `netdev`.
