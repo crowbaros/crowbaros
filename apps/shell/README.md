@@ -564,6 +564,20 @@ theme… . Escape or a click outside dismisses it; Tab and Enter operate its
 controls. Theme metadata and bounded wallpaper pixels come from Base’s
 launcher as the person, without granting the shell access to their home.
 
+## Screenshots
+
+Press Print or Super+Shift+S, or choose **Screenshot** in the launcher. The
+shell freezes the display under the pointer before showing its controls.
+Choose **Region** (`R`) and drag to see the pixel dimensions, **Window** (`W`)
+to highlight a window, or **Display** (`D`) for the entire output. Click a
+window or display, press Enter, or choose **Capture** to confirm. Escape
+cancels and returns the keyboard to the previous window.
+
+The same PNG goes to the Wayland clipboard and the person's
+`~/Pictures/Screenshots/screenshot-YYYYMMDD-HHMMSS.png`. A second capture
+within the same second gets a numbered suffix. **Open** on the confirmation
+opens the image in the person's default viewer. Locking dismisses the overlay.
+
 ## Clipboard history and characters
 
 On Fulcrum, **Super+V** toggles clipboard history and **Super+.** toggles the

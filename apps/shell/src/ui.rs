@@ -202,6 +202,8 @@ pub fn layer_with_margin(
 /// The keys the shell's layers take, each in its own context.
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
+        KeyBinding::new("escape", Close, Some("Screenshot")),
+        KeyBinding::new("enter", Open, Some("Screenshot")),
         KeyBinding::new("down", Next, Some("ClipboardPicker")),
         KeyBinding::new("up", Previous, Some("ClipboardPicker")),
         KeyBinding::new("enter", Open, Some("ClipboardPicker")),
@@ -244,6 +246,7 @@ impl ClockDisplay {
 /// Exclusive shell modal popovers coordinated so at most one is open at a time.
 #[derive(Clone, Copy)]
 pub enum ActivePopover {
+    Screenshot(WindowHandle<crate::screenshot::Overlay>),
     Launcher(WindowHandle<launcher::Launcher>),
     QuickSettings(WindowHandle<quick_settings::QuickSettingsPopover>),
     Calendar(WindowHandle<calendar::CalendarPopover>),
@@ -257,6 +260,7 @@ impl ActivePopover {
     /// `true` if the window handle was still live.
     pub fn close(self, cx: &mut App) -> bool {
         match self {
+            ActivePopover::Screenshot(w) => w.update(cx, |v, w, cx| v.close(w, cx)).is_ok(),
             ActivePopover::Launcher(w) => w.update(cx, |view, w, cx| view.close(w, cx)).is_ok(),
             ActivePopover::QuickSettings(w) => w.update(cx, |view, w, cx| view.close(w, cx)).is_ok(),
             ActivePopover::Calendar(w) => w.update(cx, |view, w, cx| view.close(w, cx)).is_ok(),
@@ -314,6 +318,8 @@ pub struct Model {
     pub preferences: appearance::Preferences,
     pub themes: Option<appearance::ThemeCatalog>,
     pub wallpaper: Option<Arc<RenderImage>>,
+    pub screenshot_notice: Option<WindowHandle<crate::screenshot::Notice>>,
+    pub pending_screenshot: Option<Task<()>>,
     pub active_popover: Option<ActivePopover>,
     pub osd: Option<WindowHandle<quick_settings::OsdOverlay>>,
     pub quick_status: quick_settings::QuickStatus,
@@ -374,6 +380,8 @@ impl Model {
             wallpaper: None,
             preferences,
             themes: None,
+            screenshot_notice: None,
+            pending_screenshot: None,
             active_popover: None,
             osd: None,
             quick_status: quick_settings::QuickStatus::default(),

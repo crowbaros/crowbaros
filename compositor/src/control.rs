@@ -619,6 +619,7 @@ impl State {
             }
         };
         let result = match op.as_str() {
+            "prepare_screenshot" => only(&[], &request).and_then(|()| self.prepare_screenshot()),
             "snapshot" => only(&[], &request).map(|()| self.snapshot_reply()),
             "clipboard_start" => only(&[], &request).map(|()| {
                 self.clipboard_start(id);
@@ -817,6 +818,39 @@ impl State {
         .filter(|surface| self.windows.iter().any(|window| window.surface == *surface))
         .filter(|surface| !self.is_agent_window(*surface))
         .ok_or_else(|| "no such window".to_string())
+    }
+
+    /// Pin the new overlay to the captured output even if the pointer moves
+    /// before the frame arrives. Windows are in front-to-back hit-test order.
+    fn prepare_screenshot(&mut self) -> Result<String, String> {
+        if self.locked() {
+            return Err("desktop locked".into());
+        }
+        let number = self.output_for_new_window().ok_or("no display")?;
+        let output = self
+            .outputs
+            .iter()
+            .find(|o| o.number == number)
+            .ok_or("display disconnected")?;
+        let bounds = output.rect();
+        let windows: Vec<_> = self
+            .windows
+            .iter()
+            .rev()
+            .filter(|w| w.workspace == self.workspace_on_output(number))
+            .map(|w| self.window_rect(w).intersection(&bounds))
+            .filter(|r| !r.is_empty())
+            .map(|r| format!("[{},{},{},{}]", r.x - bounds.x, r.y - bounds.y, r.width, r.height))
+            .collect();
+        self.screenshot_output = Some(number);
+        Ok(format!(
+            r#"{{"reply":"screenshot","output":{},"width":{},"height":{},"scale_120":{},"windows":[{}]}}"#,
+            quote(&output.name),
+            bounds.width,
+            bounds.height,
+            output.scale_120,
+            windows.join(",")
+        ))
     }
 
     fn snapshot_reply(&self) -> String {

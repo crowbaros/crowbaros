@@ -52,6 +52,8 @@ const KEY_ESC: u32 = 1;
 const KEY_1: u32 = 2;
 const KEY_9: u32 = 10;
 const KEY_0: u32 = 11;
+const KEY_S: u32 = 31;
+const KEY_PRINT: u32 = 99;
 const KEY_W: u32 = 17;
 const KEY_F: u32 = 33;
 const KEY_L: u32 = 38;
@@ -635,6 +637,16 @@ impl State {
             }
             if !self.seat.withheld.contains(&key) {
                 self.seat.withheld.push(key);
+            }
+            return;
+        }
+        // Print and Super+Shift+S are the person's desktop capture shortcuts.
+        if pressed && (key == KEY_PRINT || (key == KEY_S && held(&SUPER) && held(&SHIFT))) {
+            if !self.seat.withheld.contains(&key) {
+                self.seat.withheld.push(key);
+                if source == InputSource::Human && !self.locked() {
+                    self.control_event("screenshot");
+                }
             }
             return;
         }
