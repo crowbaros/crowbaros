@@ -135,6 +135,19 @@ fn probe_instance(instance: &HarnessInstanceConfig, run_version: bool) -> ProbeR
         };
     }
 
+    // Keyring secret resolution lands in #631; until keyring values are
+    // resolved for an instance declaring `sensitive_env`, report it as locked
+    // so Lever never launches it without its required credentials (ADR 0062).
+    if !instance.sensitive_env.is_empty() {
+        return ProbeResult {
+            installed: true,
+            state: InstanceState::Locked,
+            version,
+            signed_in_as: None,
+            state_detail: Some("Keyring secrets are not unlocked for this harness.".to_string()),
+        };
+    }
+
     match instance.kind {
         HarnessKind::Acp => ProbeResult {
             installed: true,

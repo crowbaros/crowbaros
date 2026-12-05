@@ -88,6 +88,7 @@ fn sample_status(harnesses: Vec<&str>) -> StatusInfo {
         lever_version: "0.1.0".into(),
         harness_started: false,
         harnesses: harnesses.into_iter().map(str::to_string).collect(),
+        harness_ids: Vec::new(),
         free_hosted_models: false,
         models_chosen: true,
         default_mode: Some("ask-first".into()),
@@ -114,6 +115,7 @@ fn parses_every_lever_surface_message() {
             lever_version: "0.1.0".into(),
             harness_started: true,
             harnesses: vec!["OpenCode".into()],
+            harness_ids: vec!["harness-1".into()],
             free_hosted_models: true,
             models_chosen: true,
             default_mode: Some("full-access".into()),
@@ -2818,7 +2820,10 @@ fn surface_client_watches_answers_and_sets_modes() {
         if step == 0 && state.connected && state.watching {
             step = 1;
             assert!(state.ask_offer());
-            sender.dispatch(AgentCommand::FetchModes { refresh: false });
+            sender.dispatch(AgentCommand::FetchModes {
+                instance: None,
+                refresh: false,
+            });
         } else if step == 1 && !state.modes.is_empty() {
             step = 2;
             assert_eq!(state.pick_mode("full-access"), ModePick::Pending);
@@ -3143,6 +3148,7 @@ fn parses_models_with_their_providers_efforts_and_commands() {
             "efforts": [{ "id": "low", "name": "Low" }, { "id": "default" }]
         })),
         Some(LeverMessage::Efforts {
+            instance: None,
             model: "acme/small".into(),
             efforts: vec![
                 EffortInfo {
@@ -3168,6 +3174,7 @@ fn parses_models_with_their_providers_efforts_and_commands() {
         parse_lever_message(&serde_json::json!({ "reply": "commands", "known": false, "commands": [] })),
         Some(LeverMessage::Commands {
             thread: None,
+            instance: None,
             commands: Vec::new(),
             known: false
         })
@@ -3178,6 +3185,7 @@ fn parses_models_with_their_providers_efforts_and_commands() {
         ),
         Some(LeverMessage::Commands {
             thread: Some("t-1".into()),
+            instance: None,
             commands: vec![review.clone()],
             known: true
         })
@@ -3187,6 +3195,7 @@ fn parses_models_with_their_providers_efforts_and_commands() {
         parse_lever_message(&serde_json::json!({ "event": "commands", "thread": "t-1", "commands": listed })),
         Some(LeverMessage::Commands {
             thread: Some("t-1".into()),
+            instance: None,
             commands: vec![review.clone()],
             known: true
         })
@@ -3195,6 +3204,7 @@ fn parses_models_with_their_providers_efforts_and_commands() {
         parse_lever_message(&serde_json::json!({ "event": "commands", "commands": listed })),
         Some(LeverMessage::Commands {
             thread: None,
+            instance: None,
             commands: vec![review],
             known: true
         })
@@ -3380,6 +3390,7 @@ fn a_new_thread_starts_with_the_model_and_effort_last_picked() {
     assert_eq!(state.shown_model().as_deref(), Some("other/tiny"));
     state.apply(
         AgentEvent::Efforts {
+            instance: None,
             model: "other/tiny".into(),
             efforts: levels(&["low", "high"]),
         },
@@ -3612,6 +3623,7 @@ fn a_thread_has_the_commands_its_session_named_and_else_the_harness_s() {
     assert!(!state.apply(
         AgentEvent::Commands {
             thread: None,
+            instance: None,
             commands: Vec::new(),
             known: false
         },
@@ -3620,6 +3632,7 @@ fn a_thread_has_the_commands_its_session_named_and_else_the_harness_s() {
     assert!(state.apply(
         AgentEvent::Commands {
             thread: None,
+            instance: None,
             commands: vec![named("review")],
             known: true
         },
@@ -3637,6 +3650,7 @@ fn a_thread_has_the_commands_its_session_named_and_else_the_harness_s() {
     assert!(!state.apply(
         AgentEvent::Commands {
             thread: Some("t-2".into()),
+            instance: None,
             commands: vec![named("deploy")],
             known: true
         },
@@ -3646,6 +3660,7 @@ fn a_thread_has_the_commands_its_session_named_and_else_the_harness_s() {
     assert!(state.apply(
         AgentEvent::Commands {
             thread: Some("t-1".into()),
+            instance: None,
             commands: vec![named("deploy")],
             known: true
         },
@@ -3723,11 +3738,16 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
         matches!(event, AgentEvent::Connected { .. })
     });
     sender.dispatch(AgentCommand::FetchEfforts {
+        instance: None,
         model: "acme/small".into(),
     });
-    sender.dispatch(AgentCommand::FetchCommands { thread: None });
+    sender.dispatch(AgentCommand::FetchCommands {
+        thread: None,
+        instance: None,
+    });
     sender.dispatch(AgentCommand::FetchCommands {
         thread: Some("t-1".into()),
+        instance: None,
     });
     sender.dispatch(AgentCommand::SetModel {
         thread: "t-1".into(),
@@ -3867,6 +3887,110 @@ fn instances_snapshot_preserves_local_pick_when_unchanged_and_clears_when_server
 }
 
 #[test]
+fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_switch() {
+    let mut state = AgentState::new(true);
+    let mut st = sample_status(vec!["Inst A", "Inst B"]);
+    st.harness_ids = vec!["inst-a".into(), "inst-b".into()];
+    state.apply(
+        AgentEvent::Connected {
+            status: st,
+            resumed: Some(ResumedThread {
+                thread: "t-a".into(),
+                title: "Thread A".into(),
+                cwd: "/tmp".into(),
+                instance: Some("inst-a".into()),
+                harness_name: Some("Inst A".into()),
+                model: Some("a/model-1".into()),
+                effort: None,
+                mode: Some("ask-first".into()),
+                working: false,
+                turns: Vec::new(),
+            }),
+            preserved_thread: None,
+            resume_error: None,
+        },
+        true,
+    );
+
+    // inst-a's offer populates the drawer's catalog.
+    assert!(state.apply(
+        AgentEvent::Offer(Offer {
+            instance: Some("inst-a".into()),
+            supported: true,
+            models: vec![ModelInfo {
+                id: "a/model-1".into(),
+                name: "Model A".into(),
+                provider: Some("a".into()),
+                provider_name: Some("A".into()),
+                starred: false,
+                added: false,
+            }],
+            default_model: Some("a/model-1".into()),
+            modes: Vec::new(),
+            free_hosted_models: false,
+            steering: true,
+        }),
+        true,
+    ));
+    assert!(!state.no_models_available());
+    assert_eq!(state.models.len(), 1);
+    assert!(state.steering);
+
+    // A background empty Offer, Efforts, and Commands from inst-b must NOT
+    // overwrite inst-a's catalog or block sends to t-a.
+    assert!(!state.apply(
+        AgentEvent::Offer(Offer {
+            instance: Some("inst-b".into()),
+            supported: true,
+            models: Vec::new(),
+            default_model: None,
+            modes: Vec::new(),
+            free_hosted_models: false,
+            steering: false,
+        }),
+        true,
+    ));
+    assert!(!state.no_models_available());
+    assert_eq!(state.models.len(), 1);
+    assert_eq!(state.models[0].id, "a/model-1");
+    assert!(state.steering);
+
+    assert!(!state.apply(
+        AgentEvent::Efforts {
+            instance: Some("inst-b".into()),
+            model: "b/model-1".into(),
+            efforts: vec![EffortInfo {
+                id: "high".into(),
+                name: "High".into(),
+            }],
+        },
+        true,
+    ));
+    assert!(!state.efforts.contains_key("b/model-1"));
+
+    // Switching to a thread on inst-b resets the cached catalog and bumps catalog_epoch.
+    let epoch_before = state.catalog_epoch;
+    state.apply(
+        AgentEvent::Resumed(ResumedThread {
+            thread: "t-b".into(),
+            title: "Thread B".into(),
+            cwd: "/tmp".into(),
+            instance: Some("inst-b".into()),
+            harness_name: Some("Inst B".into()),
+            model: None,
+            effort: None,
+            mode: Some("ask-first".into()),
+            working: false,
+            turns: Vec::new(),
+        }),
+        true,
+    );
+    assert!(!state.offer_known);
+    assert!(state.models.is_empty());
+    assert_ne!(state.catalog_epoch, epoch_before);
+}
+
+#[test]
 fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epoch() {
     let mut state = AgentState::new(true);
     state.connected = true;
@@ -3918,6 +4042,7 @@ fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epo
             lever_version: "0.1.0".into(),
             harness_started: true,
             harnesses: vec!["OpenCode".into()],
+            harness_ids: vec!["opencode".into()],
             free_hosted_models: true,
             models_chosen: true,
             default_mode: Some("ask-first".into()),
@@ -4151,6 +4276,7 @@ fn first_summon_choice_blocks_sending_until_free_models_or_sign_in_catalog_arriv
                 lever_version: "0.1.0".into(),
                 harness_started: false,
                 harnesses: vec!["OpenCode".into()],
+                harness_ids: vec!["opencode".into()],
                 free_hosted_models: false,
                 models_chosen: false,
                 default_mode: Some("ask-first".into()),
@@ -4671,6 +4797,7 @@ fn an_effort_the_harness_gave_no_name_shows_by_its_id() {
     let mut state = connected_state(true);
     state.apply(
         AgentEvent::Efforts {
+            instance: None,
             model: "acme/small".into(),
             efforts: vec![EffortInfo {
                 id: "medium".into(),

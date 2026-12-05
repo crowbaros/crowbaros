@@ -806,18 +806,29 @@ impl TurnTracker {
             .insert(child_sid.to_string())
     }
 
-    pub(super) fn contains_harness_child(&self, child_sid: &str) -> bool {
-        self.harness_children.values().any(|set| set.contains(child_sid))
-    }
-
-    pub(super) fn subagent_owned_by_other(&self, thread_id: &str, child_sid: &str) -> bool {
+    pub(super) fn contains_harness_child_where(
+        &self,
+        child_sid: &str,
+        mut match_thread: impl FnMut(&str) -> bool,
+    ) -> bool {
         self.harness_children
             .iter()
-            .any(|(tid, set)| tid != thread_id && set.contains(child_sid))
+            .any(|(tid, set)| set.contains(child_sid) && match_thread(tid))
+    }
+
+    pub(super) fn subagent_owned_by_other_where(
+        &self,
+        thread_id: &str,
+        child_sid: &str,
+        mut match_thread: impl FnMut(&str) -> bool,
+    ) -> bool {
+        self.harness_children
+            .iter()
+            .any(|(tid, set)| tid != thread_id && set.contains(child_sid) && match_thread(tid))
             || self
                 .working_subagents
                 .values()
-                .any(|s| s.thread_id != thread_id && s.harness_session_id == child_sid)
+                .any(|s| s.thread_id != thread_id && s.harness_session_id == child_sid && match_thread(&s.thread_id))
     }
 
     pub(super) fn has_active_work_for(&self, key: &HarnessKey) -> bool {
@@ -835,8 +846,12 @@ impl TurnTracker {
         }
     }
 
-    pub(super) fn all_harness_children(&self) -> impl Iterator<Item = &String> {
-        self.harness_children.values().flat_map(|set| set.iter())
+    pub(super) fn harness_children_where(&self, mut match_thread: impl FnMut(&str) -> bool) -> Vec<String> {
+        self.harness_children
+            .iter()
+            .filter(|(tid, _)| match_thread(tid))
+            .flat_map(|(_, set)| set.iter().cloned())
+            .collect()
     }
 
     pub(super) fn clear_thread_harness_ephemeral(&mut self, thread_id: &str) {

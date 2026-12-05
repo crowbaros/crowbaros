@@ -347,6 +347,7 @@ fn status(models_chosen: bool) -> StatusInfo {
         lever_version: "0.2.0".into(),
         harness_started: true,
         harnesses: vec!["OpenCode".into()],
+        harness_ids: vec!["opencode".into()],
         free_hosted_models: models_chosen,
         models_chosen,
         default_mode: Some("ask-first".into()),
@@ -414,6 +415,7 @@ fn offer() -> AgentEvent {
 
 fn efforts() -> AgentEvent {
     AgentEvent::Efforts {
+        instance: None,
         model: "anthropic/claude-sonnet-5-5".into(),
         efforts: [("low", "Low"), ("medium", "Medium"), ("high", "High")]
             .into_iter()
@@ -433,6 +435,7 @@ fn commands(thread: &str) -> AgentEvent {
     };
     AgentEvent::Commands {
         thread: Some(thread.into()),
+        instance: None,
         commands: vec![
             command("init", "Write an AGENTS.md for this folder"),
             command("review", "Review the changes on this branch"),

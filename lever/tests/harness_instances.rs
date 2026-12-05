@@ -1222,3 +1222,189 @@ fn removing_instance_unblocks_pending_models_and_bad_settings_blocks_writes() {
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 }
+
+#[test]
+fn sensitive_env_instance_reports_locked_and_refuses_send_and_models() {
+    let dir = TempDir::new();
+    let settings_path = dir.0.join("lever.json");
+    let cfg = json!({
+        "version": 1,
+        "instances": [
+            {
+                "id": "secret-acp",
+                "kind": "acp",
+                "name": "Secret ACP",
+                "accent": "#49D7E8",
+                "enabled": true,
+                "program": STUB_BIN,
+                "sensitive_env": ["API_KEY"]
+            }
+        ]
+    });
+    write_atomic(&settings_path, &serde_json::to_vec_pretty(&cfg).unwrap());
+    let extra = vec!["--settings".into(), settings_path.to_str().unwrap().into()];
+    let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
+    let mut person = handshake(&lever.person);
+
+    write_frame(&mut person, &json!({ "op": "instances" })).unwrap();
+    let insts = read_frame(&mut person).unwrap();
+    assert_eq!(find_instance(&insts, "secret-acp")["state"], "locked", "{insts}");
+
+    write_frame(
+        &mut person,
+        &json!({ "op": "send", "thread": null, "instance": "secret-acp", "text": "hello" }),
+    )
+    .unwrap();
+    let err = read_frame(&mut person).unwrap();
+    assert_eq!(err["reply"], "error", "{err}");
+    assert_eq!(err["code"], "locked", "{err}");
+
+    write_frame(&mut person, &json!({ "op": "models", "instance": "secret-acp" })).unwrap();
+    let merr = read_frame(&mut person).unwrap();
+    assert_eq!(merr["reply"], "error", "{merr}");
+    assert_eq!(merr["code"], "locked", "{merr}");
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn live_subagent_child_session_on_one_instance_does_not_hide_discovery_on_another() {
+    let dir = TempDir::new();
+    let script_a = dir.0.join("script-a.json");
+    std::fs::write(
+        &script_a,
+        serde_json::to_vec(&json!({
+            "modes": true,
+            "turns": [
+                {
+                    "steps": [
+                        {
+                            "kind": "subagent_start",
+                            "id": "sub-shared-1",
+                            "title": "Helper on A",
+                            "prompt": "Hold"
+                        },
+                        {
+                            "kind": "subagent_ask",
+                            "subagent": "sub-shared-1",
+                            "id": "sub-ask-1",
+                            "tool_kind": "read",
+                            "title": "Hold subagent",
+                            "raw_input": { "path": "/tmp/a" },
+                            "output": "ok"
+                        },
+                        {
+                            "kind": "subagent_end",
+                            "subagent": "sub-shared-1",
+                            "status": "completed"
+                        },
+                        { "kind": "text", "text": "done a" }
+                    ]
+                }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let watch_dir_b = dir.0.join("watch-b");
+    std::fs::create_dir_all(&watch_dir_b).unwrap();
+    let sessions_b = watch_dir_b.join("sessions.json");
+    std::fs::write(&sessions_b, "[]").unwrap();
+    let script_b = dir.0.join("script-b.json");
+    std::fs::write(
+        &script_b,
+        serde_json::to_vec(&json!({
+            "list_sessions": true,
+            "sessions_file": sessions_b.to_str().unwrap(),
+            "turns": [{ "steps": [{ "kind": "text", "text": "done b" }] }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let settings_path = dir.0.join("lever.json");
+    let cfg = json!({
+        "version": 1,
+        "instances": [
+            {
+                "id": "inst-a",
+                "kind": "opencode",
+                "name": "Inst A",
+                "accent": "#49D7E8",
+                "enabled": true,
+                "program": STUB_BIN,
+                "config_dir": dir.0.join("inst-a-cfg").to_str().unwrap(),
+                "args": ["--script", script_a.to_str().unwrap()]
+            },
+            {
+                "id": "inst-b",
+                "kind": "acp",
+                "name": "Inst B",
+                "accent": "#6D8191",
+                "enabled": true,
+                "program": STUB_BIN,
+                "args": ["--script", script_b.to_str().unwrap()],
+                "watch_paths": [watch_dir_b.to_str().unwrap()]
+            }
+        ]
+    });
+    write_atomic(&settings_path, &serde_json::to_vec_pretty(&cfg).unwrap());
+    let extra = vec![
+        "--settings".into(),
+        settings_path.to_str().unwrap().into(),
+        "--discovery-debounce-ms".into(),
+        "50".into(),
+    ];
+    let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
+    let mut person_a = handshake(&lever.person);
+    let mut watcher = handshake(&lever.person);
+    write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();
+    assert_eq!(read_frame(&mut watcher).unwrap()["reply"], "list");
+
+    // Start thread on inst-a whose live subagent owns child session ID "sub-shared-1".
+    let (ta, _) = send_on(&mut person_a, "inst-a", "run helper");
+    let req_id = wait_for_request(&mut person_a, &ta);
+
+    // While inst-a's subagent "sub-shared-1" is live, write an independent
+    // top-level session with the exact same ID "sub-shared-1" into inst-b's store.
+    write_atomic(
+        &sessions_b,
+        &serde_json::to_vec(&json!([
+            {
+                "session_id": "sub-shared-1",
+                "cwd": "/tmp",
+                "title": "Independent thread on B",
+                "updated_at": "2026-04-10T12:00:00Z"
+            }
+        ]))
+        .unwrap(),
+    );
+
+    watcher.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let found_on_b = loop {
+        let ev = read_frame(&mut watcher).unwrap();
+        if ev["event"] == "threads"
+            && let Some(arr) = ev["threads"].as_array()
+            && arr
+                .iter()
+                .any(|t| t["instance"] == "inst-b" && t["title"] == "Independent thread on B")
+        {
+            break true;
+        }
+    };
+    assert!(found_on_b);
+
+    // Answer inst-a's subagent request so Lever shuts down cleanly.
+    write_frame(
+        &mut person_a,
+        &json!({ "op": "answer", "thread": ta, "request": req_id, "answer": "once" }),
+    )
+    .unwrap();
+    assert_eq!(read_until(&mut person_a, |f| f["reply"] == "ok")["reply"], "ok");
+    let _ = turn_events(&mut person_a, &ta, 1);
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}

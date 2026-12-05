@@ -651,6 +651,43 @@ impl Service {
         session_owned_by_other_in(&self.harnesses, instance_id, thread_id, session_id)
     }
 
+    /// Resolves the harness instance owning `thread_id` from its live slot,
+    /// falling back to the stored thread record.
+    pub(super) fn live_thread_instance(&self, thread_id: &str) -> Option<String> {
+        if let Some(id) = self.slot_instance_id(&HarnessKey::Thread(thread_id.to_string())) {
+            return Some(id);
+        }
+        self.store
+            .thread_meta(thread_id)
+            .ok()
+            .flatten()
+            .and_then(|meta| self.resolve_thread_instance(&meta))
+    }
+
+    /// All live child/subagent session IDs belonging to threads on `instance_id`.
+    pub(super) fn harness_children_for_instance(&self, instance_id: &str) -> Vec<String> {
+        self.turns
+            .harness_children_where(|tid| self.live_thread_instance(tid).as_deref() == Some(instance_id))
+    }
+
+    /// Whether `child_sid` is a live child/subagent session on `instance_id`.
+    pub(super) fn instance_has_harness_child(&self, instance_id: &str, child_sid: &str) -> bool {
+        self.turns.contains_harness_child_where(child_sid, |tid| {
+            self.live_thread_instance(tid).as_deref() == Some(instance_id)
+        })
+    }
+
+    /// Whether `child_sid` is currently owned by another thread on the same
+    /// harness instance as `thread_id`.
+    pub(super) fn subagent_owned_by_other_in_instance(&self, thread_id: &str, child_sid: &str) -> bool {
+        let Some(instance_id) = self.live_thread_instance(thread_id) else {
+            return false;
+        };
+        self.turns.subagent_owned_by_other_where(thread_id, child_sid, |tid| {
+            self.live_thread_instance(tid).as_deref() == Some(instance_id.as_str())
+        })
+    }
+
     pub(super) fn clear_idle_since(&mut self, key: &HarnessKey) {
         if let Some(slot) = self.harnesses.get_mut(key) {
             slot.idle_since = None;

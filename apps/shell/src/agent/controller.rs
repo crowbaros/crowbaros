@@ -1989,6 +1989,7 @@ impl AgentController {
             self.asked_offer = true;
             if self.state.ask_offer() {
                 effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
+                    instance: self.state.active_instance().map(str::to_string),
                     refresh: false,
                 }));
             }
@@ -1997,7 +1998,10 @@ impl AgentController {
             && !self.state.efforts.contains_key(&model)
             && self.asked_efforts.insert(model.clone())
         {
-            effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchEfforts { model }));
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchEfforts {
+                instance: self.state.active_instance().map(str::to_string),
+                model,
+            }));
         }
     }
 
@@ -2088,6 +2092,7 @@ impl AgentController {
             self.asked_offer = true;
             if self.state.ask_offer() {
                 effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
+                    instance: self.state.active_instance().map(str::to_string),
                     refresh: false,
                 }));
             }
@@ -2108,12 +2113,14 @@ impl AgentController {
                     self.asked_offer = true;
                     if self.state.ask_offer() {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
+                            instance: self.state.active_instance().map(str::to_string),
                             refresh: false,
                         }));
                     }
                 }
                 Some(Wants::Efforts(model)) if self.asked_efforts.insert(model.clone()) => {
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchEfforts {
+                        instance: self.state.active_instance().map(str::to_string),
                         model: model.clone(),
                     }));
                 }
@@ -2127,6 +2134,12 @@ impl AgentController {
                 self.asked_commands = Some(self.state.thread.clone());
                 effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchCommands {
                     thread: self.state.thread.clone(),
+                    instance: self
+                        .state
+                        .thread
+                        .is_none()
+                        .then(|| self.state.active_instance().map(str::to_string))
+                        .flatten(),
                 }));
             }
         }
@@ -2589,6 +2602,7 @@ impl AgentController {
                     self.state.modes_loading = true;
                     self.state.modes_error = None;
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
+                        instance: self.state.active_instance().map(str::to_string),
                         refresh: true,
                     }));
                 }
@@ -3023,8 +3037,8 @@ impl AgentController {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetLastPick {
                             instance: self
                                 .state
-                                .thread_instance
-                                .clone()
+                                .active_instance()
+                                .map(str::to_string)
                                 .or_else(|| self.state.offer_instance.clone()),
                             model: self.state.last_model.clone(),
                             effort: self.state.last_effort.clone(),
@@ -3032,6 +3046,7 @@ impl AgentController {
                     }
                     if !known && self.asked_efforts.insert(model.clone()) {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchEfforts {
+                            instance: self.state.active_instance().map(str::to_string),
                             model: model.clone(),
                         }));
                     }
@@ -3062,8 +3077,8 @@ impl AgentController {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetLastPick {
                             instance: self
                                 .state
-                                .thread_instance
-                                .clone()
+                                .active_instance()
+                                .map(str::to_string)
                                 .or_else(|| self.state.offer_instance.clone()),
                             model: self.state.last_model.clone(),
                             effort: self.state.last_effort.clone(),

@@ -88,22 +88,32 @@ pub fn parse_lever_message(msg: &serde_json::Value) -> Option<LeverMessage> {
 pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
     match msg {
         ServerMessage::Reply(reply) => match reply {
-            WireReply::Status(status) => Some(LeverMessage::Status(StatusInfo {
-                lever_version: status.lever_version,
-                harness_started: status.harness_started,
-                harnesses: status.harnesses.into_iter().map(|h| h.name).collect(),
-                free_hosted_models: status.free_hosted_models,
-                models_chosen: status.models_chosen,
-                default_mode: status.default_mode,
-                new_thread: status.new_thread,
-                last_pick: status.last_pick,
-                settings_error: status.settings_error,
-            })),
+            WireReply::Status(status) => {
+                let harness_ids = status.harnesses.iter().map(|h| h.id.clone()).collect();
+                let harnesses = status.harnesses.into_iter().map(|h| h.name).collect();
+                Some(LeverMessage::Status(StatusInfo {
+                    lever_version: status.lever_version,
+                    harness_started: status.harness_started,
+                    harnesses,
+                    harness_ids,
+                    free_hosted_models: status.free_hosted_models,
+                    models_chosen: status.models_chosen,
+                    default_mode: status.default_mode,
+                    new_thread: status.new_thread,
+                    last_pick: status.last_pick,
+                    settings_error: status.settings_error,
+                }))
+            }
             WireReply::Models(offer) => Some(LeverMessage::Models(offer)),
             WireReply::FreeModels {
                 enabled, models_chosen, ..
             } => Some(LeverMessage::FreeModels { enabled, models_chosen }),
-            WireReply::Efforts { model, efforts, .. } => Some(LeverMessage::Efforts {
+            WireReply::Efforts {
+                instance,
+                model,
+                efforts,
+            } => Some(LeverMessage::Efforts {
+                instance,
                 model,
                 efforts: efforts
                     .into_iter()
@@ -115,11 +125,12 @@ pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
             }),
             WireReply::Commands {
                 thread,
+                instance,
                 commands,
                 known,
-                ..
             } => Some(LeverMessage::Commands {
                 thread,
+                instance,
                 commands,
                 known,
             }),
@@ -185,8 +196,13 @@ pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
                 deleted: false,
                 warning: None,
             }),
-            WireEvent::Commands { thread, commands, .. } => Some(LeverMessage::Commands {
+            WireEvent::Commands {
                 thread,
+                instance,
+                commands,
+            } => Some(LeverMessage::Commands {
+                thread,
+                instance,
                 commands,
                 known: true,
             }),
