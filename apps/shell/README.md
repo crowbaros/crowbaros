@@ -46,9 +46,13 @@ the Agent's pointer at work; `visiting`, with the person looking at the first
 thread's Agent's workspace; and `menu`, with the first chip's menu of windows
 open, one in the Agent's workspace and one on workspace 2.
 
-GPUI 0.2.2 uses the existing verified layer-shell backport, a patch with
-which a still window commits nothing, and one with which a destroyed window
-draws nothing ([patches](patches/README.md)).
+The shell builds on our copy of GPUI, `gpui-pre` 0.3.15 with our patches,
+which `packaging/prepare-gpui.py` makes in `gpui-source/` and every app of ours
+shares ([patches](patches/README.md)). Its layer surfaces keep a stretched
+axis stretched, and a still window commits nothing. GPUI caps a window that
+does not have the keyboard, as the bar and dock do not, at about 30 frames a
+second; the shell's layers and the Agent's surface turn that cap off, so they
+draw as they did on GPUI 0.2.2.
 
 With no display, the shell waits for one before it makes its layers. When the
 last display goes away, the compositor closes the shell's layers and GPUI
@@ -550,7 +554,7 @@ not established yet.
 Native source is MIT. Manrope and IBM Plex Mono retain their OFL notices.
 syntect, which colours code, is MIT, and the Sublime Text grammars it carries
 keep their own permissive notices in its source.
-The adapted GPUI input example and layer-shell backport retain Apache-2.0 terms.
+The adapted GPUI input example and our GPUI patches retain Apache-2.0 terms.
 Brand origins remain in [assets/README.md](assets/README.md). No source, font,
 license, asset, or Cargo lockfile was removed with the RPM recipe.
 

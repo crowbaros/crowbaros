@@ -62,7 +62,8 @@ demand.
 
 ## Build and run on Void
 
-Files uses the shell's patched GPUI 0.2.2 (`apps/shell/gpui-source`) and the
+Files uses the shell's copy of GPUI, `gpui-pre` 0.3.15 with our patches
+(`apps/shell/gpui-source`, [patches](../shell/patches/README.md)), and the
 bundled `Manrope` and `IBM Plex Mono` fonts in `apps/shell/fonts/`. From this
 directory:
 
