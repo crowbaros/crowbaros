@@ -20,7 +20,6 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  key TEXT PRIMARY KEY,\n\
                  value TEXT NOT NULL\n\
              );\n\
-             INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '13');\n\
              CREATE TABLE IF NOT EXISTS threads (\n\
                  id TEXT PRIMARY KEY,\n\
                  title TEXT NOT NULL,\n\
@@ -213,6 +212,11 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
         .map_err(|e| format!("could not backfill legacy thread harness_instance: {e}"))?;
     }
     migrate_session_tables_to_instance_scope(conn)?;
+    conn.execute(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '13')",
+        [],
+    )
+    .map_err(|e| format!("could not record schema version: {e}"))?;
 
     // Any turn or subagent left working by a Lever that ended abruptly is
     // interrupted, and a request that waited went with the harness that asked it.

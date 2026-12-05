@@ -86,8 +86,9 @@ impl InstanceProber for SystemInstanceProber {
 fn probe_instance(instance: &HarnessInstanceConfig, run_version: bool) -> ProbeResult {
     let env = settings::effective_env(instance);
     let program_path = resolve_executable(&instance.program, &env);
+    let should_probe_version = run_version && (instance.kind != HarnessKind::Acp || instance.args.is_empty());
     if !instance.enabled {
-        let version = if run_version {
+        let version = if should_probe_version {
             program_path.as_deref().and_then(|p| probe_program_version(p, &env))
         } else {
             None
@@ -111,7 +112,6 @@ fn probe_instance(instance: &HarnessInstanceConfig, run_version: bool) -> ProbeR
         };
     };
 
-    let should_probe_version = run_version && (instance.kind != HarnessKind::Acp || instance.args.is_empty());
     let version = if should_probe_version {
         probe_program_version(&program_path, &env)
     } else {

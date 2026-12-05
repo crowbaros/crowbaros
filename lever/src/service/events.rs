@@ -641,13 +641,17 @@ impl Service {
         log: &mut Log,
     ) -> Effects {
         let mut effects = Effects::default();
-        let instance_id = self.slot_instance_id(&HarnessKey::Thread(thread_id.to_string()));
-        if let Some(catalog) = catalog
+        let thread_key = HarnessKey::Thread(thread_id.to_string());
+        let instance_id = self.slot_instance_id(&thread_key);
+        let slot_stale = self.harnesses.get(&thread_key).is_some_and(|s| s.env_stale);
+        if !slot_stale
+            && let Some(catalog) = catalog
             && let Some(ref inst_id) = instance_id
         {
             self.apply_model_catalog(inst_id, catalog, false, log, &mut effects);
         }
-        if let Some(ref inst_id) = instance_id
+        if !slot_stale
+            && let Some(ref inst_id) = instance_id
             && let Some(harness) = self.thread_harness(thread_id)
             && let Some(session_id) = harness.session_for_thread(thread_id)
             && let Some(model) = harness.session_current_model(session_id).map(str::to_string)

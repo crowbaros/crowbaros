@@ -110,12 +110,21 @@ impl InstanceCoordinator {
     }
 }
 
+/// Generic surface-safe settings error message (never discloses the person's
+/// home path on the surface socket).
+pub(super) const SURFACE_SETTINGS_ERROR: &str =
+    "Lever's harness settings file could not be read; keeping last good settings.";
+
 /// Strips person-private fields (`program`, `config_dir`, `args`, `env`,
-/// `sensitive_env`, `watch_paths`, `signed_in_as`, `settings_path`) from an
+/// `sensitive_env`, `watch_paths`, `signed_in_as`, `state_detail`,
+/// `settings_path`, and path details in `settings_error`) from an
 /// `InstancesSnapshot` before sending it over the surface (`crowbar-shell`)
 /// socket (ADR 0032 / ADR 0062).
 pub fn sanitize_snapshot_for_surface(mut snapshot: InstancesSnapshot) -> InstancesSnapshot {
     snapshot.settings_path = None;
+    if snapshot.settings_error.is_some() {
+        snapshot.settings_error = Some(SURFACE_SETTINGS_ERROR.to_string());
+    }
     for inst in &mut snapshot.instances {
         inst.config.program.clear();
         inst.config.config_dir = None;
@@ -124,18 +133,19 @@ pub fn sanitize_snapshot_for_surface(mut snapshot: InstancesSnapshot) -> Instanc
         inst.config.sensitive_env.clear();
         inst.config.watch_paths.clear();
         inst.signed_in_as = None;
+        inst.state_detail = None;
     }
     snapshot
 }
 
-/// Sanitizes an `Event::Instances` JSON frame for surface (`!is_person`) peers.
+/// Sanitizes an `Event::Instances` JSON frame for surface (`!is_person`) peers,
+/// failing closed to an empty snapshot if deserialization fails.
 pub fn sanitize_instances_event_for_surface(msg: &Value) -> Value {
-    let Ok(crowbar_ipc::protocol::Event::Instances(snapshot)) = serde_json::from_value(msg.clone()) else {
-        return msg.clone();
+    let snapshot = match serde_json::from_value(msg.clone()) {
+        Ok(crowbar_ipc::protocol::Event::Instances(s)) => sanitize_snapshot_for_surface(s),
+        _ => InstancesSnapshot::default(),
     };
-    to_wire(&crowbar_ipc::protocol::Event::Instances(sanitize_snapshot_for_surface(
-        snapshot,
-    )))
+    to_wire(&crowbar_ipc::protocol::Event::Instances(snapshot))
 }
 
 impl Service {

@@ -152,7 +152,7 @@ impl Service {
                     broadcasts: Vec::new(),
                 }
             }
-            "status" => self.handle_status(),
+            "status" => self.handle_status(is_person),
             "list" => self.handle_list(value),
             "archive" | "delete" => self.handle_lifecycle(peer_id, op, value, log),
             "make-project" => self.handle_make_project(value, log),
@@ -222,7 +222,14 @@ impl Service {
         outcome
     }
 
-    fn handle_status(&self) -> RequestOutcome {
+    fn handle_status(&self, is_person: bool) -> RequestOutcome {
+        let settings_error = self.instances.settings.error().map(|err| {
+            if is_person {
+                err.to_string()
+            } else {
+                super::instances::SURFACE_SETTINGS_ERROR.to_string()
+            }
+        });
         let status = crowbar_ipc::protocol::StatusInfo {
             lever_version: LEVER_VERSION.to_string(),
             harness_started: !self.harnesses.is_empty(),
@@ -233,7 +240,7 @@ impl Service {
             new_thread: self.new_thread_start().clone(),
             last_pick: self.last_pick().clone(),
             settings_path: None,
-            settings_error: self.instances.settings.error().map(str::to_string),
+            settings_error,
         };
         RequestOutcome {
             reply: Some(super::wire::to_wire(&crowbar_ipc::protocol::Reply::Status(status))),
