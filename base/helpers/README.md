@@ -108,9 +108,10 @@ are settled here:
        `internal`).
    - **Fulcrum ask check (`--fulcrum-socket`, ADR 0054):** for a system-changing
      act from the person's own program (`software install`, `software remove`,
-     `software update`, or a batch of them), the helper builds the exact
-     canonical act string (exact `xbps-install` / `xbps-remove` argv with no
-     shell), connects to Fulcrum's root-only ask socket
+     `software update`, `power restart`, `power off`, `power sleep`,
+     `snapshots create`, `snapshots restore`, or a batch of them), the helper
+     builds the exact canonical act string (the exact argv it will run, with
+     no shell, or for a snapshot change its label and what it does), connects to Fulcrum's root-only ask socket
      (`/run/crowbar-trusted/root-helper/compositor`, or
      `CROWBAR_FULCRUM_ASK_SOCKET` in tests), sends `ask`, and cancels the ask if
      the caller disconnects while waiting. The helper runs the act only if
@@ -120,10 +121,10 @@ are settled here:
    - **Current policy and remaining slices:** `status` and read-only
      `snapshots list` run with no ask (using a shared flock so concurrent
      listings do not conflict with each other while conflicting with writes).
-     The person's own `software install`, `software remove`, and `software
-     update` acts run behind Fulcrum's ask with no password and no terminal.
-     Thread-attributed writes, explicit commands, and remaining root actions
-     stay refused with `permission-denied` until their slices (#566–#568) land.
+     The person's own software, power, and snapshot acts run behind Fulcrum's
+     ask with no password and no terminal. Thread-attributed writes, explicit
+     commands, and remaining root actions stay refused with
+     `permission-denied` until their slices land.
 
 The launcher also serves Viewer's fixed `wallpaper.rgba` preference through
 `wallpaper_info` (revision and dimensions) and `wallpaper_data` (pixels for

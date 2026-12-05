@@ -1033,3 +1033,119 @@ fn software_install_and_remove_stream_output_and_support_json() {
     );
     let _ = fs::remove_file(&sock_path);
 }
+
+/// `crowbar power restart|off|sleep` and `crowbar snapshots create|restore`
+/// (#567): bad arguments are refused before the root helper is asked, and
+/// each act goes to it by name with its label, in human and JSON modes.
+#[test]
+fn power_and_snapshot_changes_reach_the_root_helper_and_refuse_bad_arguments_first() {
+    use crowbar_ipc::frames::{self, FramedStream};
+    use crowbar_ipc::root_helper::{
+        ENV_SOCKET_PATH, MAX_REQUEST_FRAME, PROTOCOL_VERSION, RootAct, RootErrorCode, RootReply, RootRequest,
+    };
+    use serde_json::json;
+    use std::os::unix::net::UnixListener;
+    use std::time::{Duration, Instant};
+
+    let home = TempHome::new("power-snapshots");
+    let sock_path = PathBuf::from("/tmp").join(format!(
+        "cb-cli-ps-{}-{}.sock",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = fs::remove_file(&sock_path);
+    let listener = UnixListener::bind(&sock_path).unwrap();
+    let replies = vec![
+        RootReply::Ok {
+            result: json!({ "action": "create", "label": "before-update" }),
+        },
+        RootReply::Ok {
+            result: json!({ "action": "restore", "label": "before-update" }),
+        },
+        RootReply::Ok {
+            result: json!({ "action": "restart", "exit_code": 0 }),
+        },
+        RootReply::Error {
+            code: RootErrorCode::PermissionDenied,
+            message: "Refused at Fulcrum's ask.".into(),
+        },
+    ];
+    let server = std::thread::spawn(move || {
+        let mut seen = Vec::new();
+        for reply in replies {
+            let (stream, _) = listener.accept().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
+            let hello = framed.read_frame_bytes_before(deadline).unwrap();
+            assert!(frames::states_version(&hello, PROTOCOL_VERSION));
+            framed
+                .write_frame_before(&json!({ "version": PROTOCOL_VERSION }), deadline)
+                .unwrap();
+            let req: RootRequest = framed.read_frame_before(deadline).unwrap();
+            seen.push(req);
+            framed.write_frame_before(&reply, deadline).unwrap();
+        }
+        seen
+    });
+    let sock_str = sock_path.to_str().unwrap();
+    let env = [(ENV_SOCKET_PATH, sock_str)];
+
+    // Refused before anything reaches the root helper: the server sees none of these.
+    for bad in [
+        &["snapshots", "restore", "-r", "--json"][..],
+        &["snapshots", "create", "a", "b", "--json"],
+        &["snapshots", "create", "../home", "--json"],
+        &["snapshots", "create", "--json"],
+        &["power", "restart", "--now", "--json"],
+        &["power", "off", "now", "--json"],
+    ] {
+        let out = home.run_with_env(bad, None, &env);
+        assert_eq!(
+            out.status.code(),
+            Some(i32::from(ErrorKind::InvalidInput.exit_code())),
+            "{bad:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let create = home.run_with_env(&["snapshots", "create", "before-update"], None, &env);
+    assert!(create.status.success(), "{}", String::from_utf8_lossy(&create.stderr));
+    assert_eq!(
+        String::from_utf8(create.stdout).unwrap().trim(),
+        "Created snapshot 'before-update'."
+    );
+
+    let restore = home.run_with_env(&["snapshots", "restore", "before-update", "--json"], None, &env);
+    assert!(restore.status.success(), "{}", String::from_utf8_lossy(&restore.stderr));
+    let val: Value = serde_json::from_slice(&restore.stdout).unwrap();
+    assert_eq!(val, json!({ "action": "restore", "label": "before-update" }));
+
+    let restart = home.run_with_env(&["power", "restart"], None, &env);
+    assert!(restart.status.success(), "{}", String::from_utf8_lossy(&restart.stderr));
+    assert_eq!(String::from_utf8(restart.stdout).unwrap().trim(), "Restarting.");
+
+    let refused = home.run_with_env(&["power", "sleep", "--json"], None, &env);
+    assert_eq!(
+        refused.status.code(),
+        Some(i32::from(ErrorKind::PermissionDenied.exit_code()))
+    );
+
+    let act = |thing: &str, act: &str, args: Value| RootRequest::Act {
+        act: RootAct::Action {
+            thing: thing.into(),
+            act: act.into(),
+            args,
+        },
+        thread_id: None,
+    };
+    assert_eq!(
+        server.join().unwrap(),
+        vec![
+            act("snapshots", "create", json!({ "label": "before-update" })),
+            act("snapshots", "restore", json!({ "label": "before-update" })),
+            act("power", "restart", json!({})),
+            act("power", "sleep", json!({})),
+        ]
+    );
+    let _ = fs::remove_file(&sock_path);
+}

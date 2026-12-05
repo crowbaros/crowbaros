@@ -1489,7 +1489,7 @@ CHECKS = [
     # refuses crowbar-shell, root, and other accounts, refuses a system change
     # it does not carry out, and lists system snapshots through
     # `crowbar snapshots list --json`.
-    ("the root helper runs as root, answers only the person, lists snapshots with no sudo rule, and refuses system changes",
+    ("the root helper runs as root, answers only the person, lists snapshots with no sudo rule, and refuses a system change it does not carry out",
      ROOT_HELPER_PROBE + PERSON_IN_GUEST
      + f"g=$(getent passwd {image.PERSON_UID} | cut -d: -f4); "
      "gn=$(getent group \"$g\" | cut -d: -f1); "

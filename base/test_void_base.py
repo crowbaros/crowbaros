@@ -1838,7 +1838,9 @@ class SudoChecks(unittest.TestCase):
         power = (rootfs.HERE / 'desktop/power').read_text()
         self.assertIn('exec sudo "/usr/bin/$name" "$@"', power)
         self.assertNotIn('sudo -n', power)
-        self.assertNotIn('@PERSON@', (rootfs.HERE / 'host/image.sh').read_text())
+        # The image installs Base's sudoers as it is, with no account's name put in.
+        image_sh = (rootfs.HERE / 'host/image.sh').read_text().splitlines()
+        self.assertFalse([line for line in image_sh if 'sed' in line and 'sudoers' in line])
 
 
 class ImageScriptCheck(unittest.TestCase):
