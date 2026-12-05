@@ -272,6 +272,29 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   thread's waits behind it. A Stop, from Super+Escape or the shell's
   `stop_agent`, refuses every thread's ask, shown or waiting, with
   `"reason":"stopped"`, and one that comes while the Agent is stopped.
+  A thread's ask has a third button, **Allow this thread…**: a real click on
+  it, with no wait, raises Fulcrum's own ask for that thread's root
+  allowance, and the thread's ask waits behind it. A yes there lets this act
+  through, and the thread's other waiting acts.
+- **YOLO mode and a thread's root allowance** ([ADR 0054](../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md),
+  `src/ask.rs`): each turns on only through an ask of Fulcrum's own, drawn
+  and answered as the person's own ask is, with fixed text that says what it
+  opens. The shell asks for one on the person's press on the Agent's surface
+  (`ask_yolo_mode`, `ask_root_allowance`), within 5 seconds of it, each press
+  good for one. Turning either off is one act with no ask (`yolo_mode_off`,
+  `end_root_allowance`). Both live in Fulcrum's memory alone and survive a
+  lock. While YOLO mode is on, every act as root passes at once with
+  `"decision":"yes","reason":"yolo-mode"`, the person's own too, locked or
+  not, and the `yolo_mode` checks below let the Agent take captures and the
+  clipboard and use any window with no share, each take and use still
+  outlined; while the desktop is locked those stay refused and no ask is
+  drawn. A thread's root allowance lets that thread's acts through, with
+  `"reason":"root-allowance"`, and no other thread's or the person's. It
+  ends when the shell ends it, when Lever ends the thread's shares (the
+  thread ends, or is archived or deleted), and when Lever goes, which also
+  withdraws an ask for one. A Stop refuses a thread's act in either. The
+  shell is told through the `root` event. Turning either on lets through
+  every act it covers that already waits.
 - **Idle inhibit**: a surface that is shown, drawn on an output on the
   workspace the person is on, keeps that output from going idle. One that is
   hidden or gone does not. The idle timer that locks the session
@@ -405,6 +428,10 @@ request below is answered `{"reply":"ok"}` unless the table gives its reply.
 | `{"op":"list_shares"}` | Lists all live thread Allowances held in memory, plus `"turn_uses"` when any turn-scoped (`once`) use shares are active, `"active_uses"` when an Agent thread's pointer currently owns a window, `"active_streams"` when any `ext-image-copy-capture-v1` session is actively streaming a shared window or display, and `"stopped":true` while the global Agent stop is active (`{"reply":"shares","allowances":[{"thread":"t-1","kind":"use_window","target":"0x2"}],"turn_uses":[...],"active_uses":[{"thread":"t-1","window":"0x2"}],"active_streams":[{"thread":"t-1","kind":"window","target":"0x2"}],"stopped":true}`) |
 | `{"op":"stop_agent"}` | Halts Agent input across every thread and window at once (aborting in-flight paced input, releasing Agent pointer ownership, and refusing further Agent input with `"code":"stopped"`), while leaving active Shares and Allowances intact (`src/agent_input.rs`, ADR 0046) |
 | `{"op":"resume_agent"}` | Clears the global Agent stop after `stop_agent` or `Super+Escape` so the person's next message continues with preserved Shares and Allowances. Shell-only; never exposed on `crowbar_agent_v1` |
+| `{"op":"ask_yolo_mode"}` | Raises Fulcrum's own ask to turn YOLO mode on. Accepted only while unlocked, with the Agent's surface shown, and within 5 seconds of real human input on it; nothing is raised while YOLO mode is on or its ask is open (`src/ask.rs`, ADR 0054) |
+| `{"op":"yolo_mode_off"}` | Turns YOLO mode off, with no ask |
+| `{"op":"ask_root_allowance","thread":"t-1"}` | Raises Fulcrum's own ask to give `thread` a root allowance, on the same terms as `ask_yolo_mode`, while Lever is connected |
+| `{"op":"end_root_allowance","thread":"t-1"}` | Ends `thread`'s root allowance, with no ask, and withdraws its ask for one |
 
 Fulcrum also sends the shell events, at any time, which get no reply:
 
@@ -418,6 +445,7 @@ Fulcrum also sends the shell events, at any time, which get no reply:
 | `{"event":"stop_agent"}` | The person pressed Super+Escape, halting Agent input in Fulcrum across every window and signalling the shell to interrupt active turns in Lever (`stop-all`) without revoking active Shares or Allowances |
 | `{"event":"outputs","outputs":["HDMI-A-1"]}` | The connected display list changed (output added or removed) |
 | `{"event":"asks","threads":["t-1"]}` | The threads whose asks wait over the Agent's surface, or show there, changed: the shell shows them in the mark. A connection is first sent it when a thread's ask comes |
+| `{"event":"root","yolo":true,"allowances":["t-1"]}` | YOLO mode, or the threads that hold a root allowance, changed: the shell shows them in its header and in the mark. A connection is first sent it when either is on |
 | `{"event":"share_take","thread":"t-1","kind":"clipboard","target":null}` | Fulcrum served a live `crowbar_agent_ops_v1.read_clipboard` or Wayland `ext-image-copy-capture-v1` window/display frame take for a thread, so the shell can highlight the bar mark |
 
 ADR 0032 accepts these messages but the summon gesture's: `summon`,
@@ -482,7 +510,10 @@ with a field not listed here is refused:
   `{"reply":"ask","id":"...","decision":"no","reason":"refused","act":"..."}`
   when they refuse, echoing the exact `act` string the person saw. With no
   root-owned system font to draw it with, the answer is `no` at once, with
-  `"reason":"no-trusted-fonts"`.
+  `"reason":"no-trusted-fonts"`. While YOLO mode is on, or the thread holds
+  a root allowance, the answer is `yes` at once, with
+  `"reason":"yolo-mode"` or `"reason":"root-allowance"`, and nothing is
+  drawn.
 - `{"op":"update","id":"...","act":"..."}` changes the act of an ask that is
   shown or queued and restarts its 500 ms wait, and is answered
   `{"reply":"ok"}`. The root helper does not send it yet.

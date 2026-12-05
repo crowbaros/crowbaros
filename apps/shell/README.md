@@ -323,10 +323,30 @@ historical behavior evidence, not a current Fedora workflow.
   message is not sent, it stays in the message box with the shares picked for
   it, and the drawer says so.
   The drawer never comes up on its own, not even for a request.
+- **YOLO mode and a thread's root allowance** ([ADR 0054](../../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md)).
+  The header of the Agent's surface holds YOLO mode's switch in every view,
+  past a divider from the thread's own controls and beside the surface's
+  own, so it reads as the whole machine's. Pressed off, it asks Fulcrum for
+  its own ask (`ask_yolo_mode`), which says what YOLO mode opens; only the
+  person's yes there turns it on. Pressed on, it turns it off at once
+  (`yolo_mode_off`). While it is on, an amber strip under the header says
+  **YOLO mode is on: nothing asks, on the whole machine.** with **Turn off**.
+  A thread's header holds its root allowance beside **Make this a project**:
+  a shield that asks Fulcrum for its ask (`ask_root_allowance`), or, while
+  the thread holds one, an amber **Root ✕** chip that ends it at once
+  (`end_root_allowance`). Fulcrum's ask for a thread's act also offers
+  **Allow this thread…**. Fulcrum's `root` event says what is on; the shell
+  never turns either on itself, and an ask Fulcrum would not raise is said in
+  the drawer. Beside the mark, in the bar and over a fullscreen window, a
+  filled amber **YOLO ✕** shows the whole time YOLO mode is on, whatever the
+  Agent is doing, and one click on it turns YOLO mode off; while a thread
+  holds a root allowance and YOLO mode is off, a quiet amber **Root** shows
+  there instead. Either keeps the fullscreen overlay up while the Agent is
+  idle.
 - The shell's own `crowbar-shell`-only `control.sock` answers `agent` beside
   `snapshot`: whether the drawer is up and on which display, the mark, the
   bounds of the mark's Stop control when shown (`mark_stop`, in display logical
-  pixels), the
+  pixels), and of YOLO mode's state on the mark (`mark_yolo`), the
   thread with its turns, requests, Model, effort, and mode, the starting
   mode, what the message box holds (`draft`), the list open above it
   (`list`: what it is a list of, its rows in order, and the row the keys are
@@ -338,7 +358,8 @@ historical behavior evidence, not a current Fedora workflow.
   `wrap:<block>` of a block of code, `picker` and `mode`, which bring up the
   picker, and in it `picker-provider:<id>`, `picker-model:<id>`,
   `picker-effort:<id>`, and `picker-mode:<id>`, and, of an open list, `command:<name>`, `choice:<value>`, and
-  `provider:<id>`. Model-source controls add `choose-free-models`,
+  `provider:<id>`. YOLO mode adds `yolo`, its switch, and `yolo-off`, on the
+  strip while it is on, and a thread adds `root-allowance`. Model-source controls add `choose-free-models`,
   `disable-free-models`, `toggle-free-models`, `sign-in`, and `refresh-models`.
   Thread navigation adds `new-thread`, `threads`,
   `thread:<id>`, `cancel-delete`, and `confirm-delete`. The project popup adds

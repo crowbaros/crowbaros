@@ -593,6 +593,24 @@ def run_checks(ev, built):
                  (thread_ask + asks_events).strip())
         ev.check("a cancelled thread's ask leaves the mark",
                  '{"event":"asks","threads":[]}' in asks_events, asks_events.strip())
+        # YOLO mode and a thread's root allowance (#569): the shell asks for
+        # either only on the person's press on a shown Agent's surface, so
+        # with none Fulcrum raises no ask; turning either off needs no ask.
+        def shell_control(request):
+            command = guest.ask_framed(CONTROL_SOCKET, request, strict=True)
+            return ev.run(f"chpst -u {SHELL}:{SHELL} {command}", check=False).strip()
+        asks_before = ev.compositor_log().count("asks for the person's yes")
+        yolo_ask = shell_control({"op": "ask_yolo_mode"})
+        allowance_ask = shell_control({"op": "ask_root_allowance", "thread": "t-check0000001"})
+        ev.check("the shell raises no ask for YOLO mode or a root allowance without the person's press on the Agent's surface",
+                 "not shown" in yolo_ask and "error" in allowance_ask
+                 and ev.compositor_log().count("asks for the person's yes") == asks_before,
+                 f"{yolo_ask} {allowance_ask}")
+        yolo_off = shell_control({"op": "yolo_mode_off"})
+        allowance_off = shell_control({"op": "end_root_allowance", "thread": "t-check0000001"})
+        ev.check("YOLO mode and a thread's root allowance turn off with one act and no ask",
+                 yolo_off == '{"reply":"ok"}' and allowance_off == '{"reply":"ok"}',
+                 f"{yolo_off} {allowance_off}")
 
         ev.log()
         ev.log("== what the shell is offered, and its control channel (wayland-info inside the guest)")
