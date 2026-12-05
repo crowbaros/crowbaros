@@ -5351,7 +5351,7 @@ impl AgentSurface {
                 .child(tracked(&self.frame, "root-allowance".into(), false))
                 .tooltip(move |_, cx| {
                     cx.new(|_| style::Tip {
-                        label: format!("Thread {thread} acts as root with no ask. Click to end it.").into(),
+                        label: format!("Thread {thread} acts as root. Click to end it.").into(),
                         palette: p,
                     })
                     .into()
