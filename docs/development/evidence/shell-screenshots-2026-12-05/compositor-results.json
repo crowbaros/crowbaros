@@ -1,0 +1,632 @@
+[
+  {
+    "name": "the guest runs the binaries built above",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "no systemd and no elogind in the guest",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "seatd runs under runit",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "the binary's libraries all resolve",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "the compositor starts on a TTY",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "the seat comes from seatd",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "the display is a DRM device",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "the first output is up",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "the compositor runs as its own user, the only member of _seatd",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "the compositor started no process",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "every descriptor the compositor opened on the TTY is close-on-exec",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "the person's account is in neither _seatd nor input",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "root can open /dev/uinput and the person's account is refused",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "root can read every input device and the person's account is refused each one",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "the compositor made its six sockets and no other",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "of the 15 sockets on the machine, only the apps', Lever manager, and person's actions sockets answer the person's account",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "given the shell's socket on purpose, an app is refused on its user ID",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "given the shell's control channel on purpose, an app is refused on its user ID",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "an ordinary app cannot set the compositor theme",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "the compositor logs both refusals",
+    "passed": true,
+    "detail": "it logged 3"
+  },
+  {
+    "name": "a peer that is not the person, root or the shell, is refused at the apps' socket",
+    "passed": true,
+    "detail": "the compositor logged 2"
+  },
+  {
+    "name": "Lever's manager connection is offered exactly the policy's list",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "a peer that is not the person, root or the shell, is refused at Fulcrum's Agent Wayland socket",
+    "passed": true,
+    "detail": "the compositor logged 2"
+  },
+  {
+    "name": "the person's actions socket is offered exactly the policy's list",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "a peer that is not the person, root or the shell, is refused at the person's actions socket",
+    "passed": true,
+    "detail": "the compositor logged 2"
+  },
+  {
+    "name": "non-root peers are refused at Fulcrum's root-helper ask socket",
+    "passed": true,
+    "detail": "the compositor logged 2"
+  },
+  {
+    "name": "root raises and cancels an ask on Fulcrum's root-helper socket using root-owned system fonts",
+    "passed": true,
+    "detail": "{\"reply\": \"ok\"}"
+  },
+  {
+    "name": "a thread's ask waits with no Agent's surface: the shell is told, for the mark, and nothing is drawn",
+    "passed": true,
+    "detail": "{\"reply\": \"ok\"}\n{\"event\":\"asks\",\"threads\":[\"t-check0000001\"]}\n{\"event\":\"asks\",\"threads\":[]}"
+  },
+  {
+    "name": "a cancelled thread's ask leaves the mark",
+    "passed": true,
+    "detail": "{\"event\":\"asks\",\"threads\":[\"t-check0000001\"]}\n{\"event\":\"asks\",\"threads\":[]}"
+  },
+  {
+    "name": "the shell raises no ask for YOLO mode or a root allowance without the person's press on the Agent's surface",
+    "passed": true,
+    "detail": "{\"reply\":\"error\",\"message\":\"cannot ask while the Agent's surface is not shown\"} {\"reply\":\"error\",\"message\":\"cannot ask while the Agent's surface is not shown\"}"
+  },
+  {
+    "name": "YOLO mode and a thread's root allowance turn off with one act and no ask",
+    "passed": true,
+    "detail": "{\"reply\":\"ok\"} {\"reply\":\"ok\"}"
+  },
+  {
+    "name": "the shell is offered exactly the policy's list",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "none of the shell's refused globals is offered to it",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "each of the 10 shell-refused globals is refused at every global number it could guess",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "the shell can create a layer surface",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "the shell's user ID is served on the control channel",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "an app is offered exactly the policy's list",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "an app is offered all the shell is offered but layer shell",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "none of them is offered to it",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "each of the 12 is refused at every global number it could guess",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "an app cannot create a layer surface",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "grim captures the visible probe window through the apps socket",
+    "passed": true,
+    "detail": "1280x960, pixel (100,100) #1e6f8c"
+  },
+  {
+    "name": "grim captures the selected region at its output coordinates",
+    "passed": true,
+    "detail": "160x120 at (32,32), compared every RGB pixel"
+  },
+  {
+    "name": "grim refuses -o Virtual-1 on the locked desktop",
+    "passed": true,
+    "detail": "exit 1, 0 bytes, failed to copy output Virtual-1"
+  },
+  {
+    "name": "grim refuses -g '32,32 160x120' on the locked desktop",
+    "passed": true,
+    "detail": "exit 1, 0 bytes, failed to copy output Virtual-1"
+  },
+  {
+    "name": "a new window takes the keyboard, and a plain key reaches it",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "a click on the window keeps the keyboard there, and a plain key reaches it",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "the compositor takes the second keyboard",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "the session pauses for the console",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "the second keyboard is unplugged while the console shows",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "the session comes back to the desktop",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "back on the desktop, the keyboard that stayed still types into the window",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "ten seconds with a window on screen and nothing changing draw no frame",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "the compositor's process barely ran in those ten seconds",
+    "passed": true,
+    "detail": "it ran 10 times, of 1423 since it started"
+  },
+  {
+    "name": "moving the pointer, which the compositor draws, draws frames again",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "and the desktop is still again afterwards",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "the hotplug reaches the compositor through udev",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "the second output comes up",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "a client is told of both outputs",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "foot opens a window and keeps running",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "foot runs as the person's account",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "Base's launcher service binds the person's launch socket",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "crowbar apps list includes foot.desktop",
+    "passed": true,
+    "detail": "count=13"
+  },
+  {
+    "name": "crowbar apps start runs inside the simulated thread control group and succeeds",
+    "passed": true,
+    "detail": "caller_cg='0::/crowbar-lever/threads/t-appscheck001', reply={'id': 'foot.desktop', 'name': 'Foot', 'started': True}"
+  },
+  {
+    "name": "crowbar apps start opens foot on Fulcrum",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "foot started by crowbar apps start runs as the person outside the thread's control group",
+    "passed": true,
+    "detail": "pid=3145 uid=1003 cgroup=0::/"
+  },
+  {
+    "name": "crowbar apps start delivers an HTTPS link unchanged to a %u entry and refuses it on foot.desktop",
+    "passed": true,
+    "detail": "uri_rc=0 uri_got='https://example.org/crowbar-check' foot_link_rc=2"
+  },
+  {
+    "name": "crowbar windows list gives each window's ID, app, workspace, and display, and which has the keyboard",
+    "passed": true,
+    "detail": "workspace=1 windows={'first': {'app_id': 'org.crowbaros.Probe', 'display': 'Virtual-1', 'focused': False, 'id': '0x4', 'title': 'first', 'workspace': 1}, 'wa-one': {'app_id': 'org.crowbaros.Probe', 'display': 'Virtual-1', 'focused': False, 'id': '0x19', 'title': 'wa-one', 'workspace': 1}, 'wa-two': {'app_id': 'org.crowbaros.Probe', 'display': 'Virtual-1', 'focused': True, 'id': '0x1c', 'title': 'wa-two', 'workspace': 1}}"
+  },
+  {
+    "name": "crowbar windows move moves a window and leaves the workspace that shows",
+    "passed": true,
+    "detail": "exit=0\n{\n  \"moved\": true,\n  \"window\": \"0x19\",\n  \"workspace\": 3\n}\n==stderr\n"
+  },
+  {
+    "name": "crowbar workspaces show shows a workspace",
+    "passed": true,
+    "detail": "exit=0\n{\n  \"shown\": true,\n  \"workspace\": 3\n}\n==stderr\n"
+  },
+  {
+    "name": "crowbar windows focus shows the window's workspace and gives it the keyboard",
+    "passed": true,
+    "detail": "exit=0\n{\n  \"focused\": true,\n  \"window\": \"0x1c\"\n}\n==stderr\n"
+  },
+  {
+    "name": "the held key went to the window with the keyboard",
+    "passed": true,
+    "detail": "   0.003 window mapped\n   0.576 enter held=[]\n   0.576 leave\n   0.809 enter held=[]\n   0.927 key 30 pressed\n   1.328 key 30 released\n"
+  },
+  {
+    "name": "while the person types, a thread is refused a focus that would move their keyboard",
+    "passed": true,
+    "detail": "exit=3\n==stderr\n{\"error\":{\"kind\":\"conflict\",\"message\":\"the person is typing, and this would move their keyboard\"}}\n"
+  },
+  {
+    "name": "while the person types, a thread may move a window that does not have the keyboard",
+    "passed": true,
+    "detail": "exit=0\n{\n  \"moved\": true,\n  \"window\": \"0x19\",\n  \"workspace\": 1\n}\n==stderr\n"
+  },
+  {
+    "name": "the person's own crowbar call moves the keyboard while they type",
+    "passed": true,
+    "detail": "exit=0\n{\n  \"focused\": true,\n  \"window\": \"0x19\"\n}\n==stderr\n"
+  },
+  {
+    "name": "five seconds after the person's last key, the thread's focus goes ahead",
+    "passed": true,
+    "detail": "exit=0\n{\n  \"focused\": true,\n  \"window\": \"0x1c\"\n}\n==stderr\n"
+  },
+  {
+    "name": "crowbar windows close asks the window to close, as its own close would",
+    "passed": true,
+    "detail": "exit=0\n{\n  \"asked_to_close\": true,\n  \"window\": \"0x19\"\n}\n==stderr\n"
+  },
+  {
+    "name": "crowbar refuses a workspace that is not 1 to 9 before it asks Fulcrum",
+    "passed": true,
+    "detail": "exit=2\n==stderr\n{\"error\":{\"kind\":\"invalid-input\",\"message\":\"Invalid workspace 10: workspaces are numbered 1 to 9.\"}}\n"
+  },
+  {
+    "name": "Fulcrum logs who arranged each window, the person or the thread",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "the persistent Wayland Agent driver connects",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "both probe windows appear in Fulcrum's snapshot",
+    "passed": true,
+    "detail": "[{\"id\": \"0x1f\", \"app_id\": \"org.crowbaros.Probe\", \"title\": \"agent-shared\", \"workspace\": 1, \"attention\": false, \"fullscreen\": false, \"output\": \"Virtual-1\", \"thread\": null}, {\"id\": \"0x22\", \"app_id\": \"org.crowbaros.Probe\", \"title\": \"person-window\", \"workspace\": 1, \"attention\": false, \"fullscreen\": false, \"output\": \"Virtual-1\", \"thread\": null}]"
+  },
+  {
+    "name": "shell grants a human-verified use_window allowance on the shared window",
+    "passed": true,
+    "detail": "{\"reply\": \"ok\"}"
+  },
+  {
+    "name": "Agent click and concurrent paced typing reach only the shared window while person keys reach only the person's window",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "focusing the shared window without sending keys or buttons does not hold the Agent",
+    "passed": true,
+    "detail": "{\"reply\": \"input_done\", \"drawn\": false}"
+  },
+  {
+    "name": "person key in the shared window aborts in-flight paced input and refuses further ops with stepped_in",
+    "passed": true,
+    "detail": "{\"aborted\": {\"reply\": \"error\", \"code\": \"stepped_in\", \"message\": \"the person stepped in to this window\"}, \"held\": {\"reply\": \"error\", \"code\": \"stepped_in\", \"message\": \"the person stepped in to this window\"}}"
+  },
+  {
+    "name": "after the quiet period elapses, Agent input succeeds again in the shared window",
+    "passed": true,
+    "detail": "{\"reply\": \"input_done\", \"drawn\": false}"
+  },
+  {
+    "name": "a person's click in the shared window holds Agent input with stepped_in",
+    "passed": true,
+    "detail": "{\"rect\": {\"x\": 48, \"y\": 48, \"width\": 480, \"height\": 320}, \"reply\": {\"reply\": \"error\", \"code\": \"stepped_in\", \"message\": \"the person stepped in to this window\"}}"
+  },
+  {
+    "name": "after the click's quiet period, Agent input succeeds again in the shared window",
+    "passed": true,
+    "detail": "{\"reply\": \"input_done\", \"drawn\": false}"
+  },
+  {
+    "name": "Super+Escape refuses Agent input with stopped and preserves the active use_window allowance",
+    "passed": true,
+    "detail": "{\"stopped_reply\": {\"reply\": \"error\", \"code\": \"stopped\", \"message\": \"the person stopped the Agent's hands\"}, \"shares\": {\"reply\": \"shares\", \"allowances\": [{\"thread\": \"t-check\", \"kind\": \"use_window\", \"target\": \"0x1f\"}], \"stopped\": true}}"
+  },
+  {
+    "name": "resuming after Super+Escape lets Agent input continue without re-sharing",
+    "passed": true,
+    "detail": "{\"resume\": {\"reply\": \"ok\"}, \"key\": {\"reply\": \"input_done\", \"drawn\": false}}"
+  },
+  {
+    "name": "shell grants window and display allowances for streaming capture",
+    "passed": true,
+    "detail": "{\"window\": {\"reply\": \"ok\"}, \"display\": {\"reply\": \"ok\"}}"
+  },
+  {
+    "name": "Agent driver obtains t-check's thread Wayland socket",
+    "passed": true,
+    "detail": "{\"reply\": \"thread_socket\", \"thread\": \"t-check\", \"path\": \"/run/crowbar/compositor-agent/threads/thread-1-0ee11939\"}"
+  },
+  {
+    "name": "watched window draws standing outline, holds active stream, and clears on close (dark theme)",
+    "passed": true,
+    "detail": "{\"during\": [{\"thread\": \"t-check\", \"kind\": \"window\", \"target\": \"0x1f\"}], \"after\": null, \"before_edge\": [\"080d12\", \"1e6f8c\", \"364957\"], \"after_edge\": [\"080d12\", \"1e6f8c\", \"49d7e8\", \"f5fafc\"], \"watch\": \"{\\\"target\\\":\\\"0x1f\\\",\\\"mode\\\":\\\"shm\\\",\\\"width\\\":480,\\\"height\\\":320,\\\"dmabuf_offered\\\":true,\\\"frames\\\":1,\\\"damage_frames\\\":1}\"}"
+  },
+  {
+    "name": "watched window draws standing outline, holds active stream, and clears on close (light theme)",
+    "passed": true,
+    "detail": "{\"during\": [{\"thread\": \"t-check\", \"kind\": \"window\", \"target\": \"0x1f\"}], \"after\": null, \"before_edge\": [\"1e6f8c\", \"b2c2cc\", \"f4f7f9\"], \"after_edge\": [\"086a78\", \"1e6f8c\", \"f4f7f9\", \"f5fafc\"], \"watch\": \"{\\\"target\\\":\\\"0x1f\\\",\\\"mode\\\":\\\"shm\\\",\\\"width\\\":480,\\\"height\\\":320,\\\"dmabuf_offered\\\":true,\\\"frames\\\":1,\\\"damage_frames\\\":1}\"}"
+  },
+  {
+    "name": "an idle watched window produces zero frames while quiet",
+    "passed": true,
+    "detail": "{\"target\": \"0x1f\", \"mode\": \"shm\", \"width\": 480, \"height\": 320, \"dmabuf_offered\": true, \"quiet_ms\": 500, \"quiet_frames\": 0}"
+  },
+  {
+    "name": "display stream delivers paced frames with damage on Virtual-1",
+    "passed": true,
+    "detail": "{\"target\": \"Virtual-1\", \"mode\": \"shm\", \"width\": 1280, \"height\": 960, \"dmabuf_offered\": true, \"frames\": 103, \"elapsed_ms\": 2000, \"fps\": 51.5, \"damage_frames\": 103}"
+  },
+  {
+    "name": "a thread's window opens in its Agent's workspace and the person keeps the keyboard",
+    "passed": true,
+    "detail": "{\"reply\": \"snapshot\", \"workspace\": 1, \"active\": \"0x22\", \"locked\": false, \"visiting\": null, \"windows\": [{\"id\": \"0x1f\", \"app_id\": \"org.crowbaros.Probe\", \"title\": \"agent-shared\", \"workspace\": 1, \"attention\": false, \"fullscreen\": false, \"output\": \"Virtual-1\", \"thread\": null}, {\"id\": \"0x22\", \"app_id\": \"org.crowbaros.Probe\", \"title\": \"person-window\", \"workspace\": 1, \"attention\": false, \"fullscreen\": false, \"output\": \"Virtual-1\", \"thread\": null}, {\"id\": \"0xbf\", \"app_id\": \"org.crowbaros.Probe\", \"title\": \"agent-page\", \"workspace\": 0, \"attention\": false, \"fullscreen\": false, \"output\": \"\", \"thread\": \"t-work\"}]}"
+  },
+  {
+    "name": "the person's keys still go to their own window and none to the thread's",
+    "passed": true,
+    "detail": "{\"before\": 1, \"after\": 2}"
+  },
+  {
+    "name": "the thread's window is not drawn on the person's display",
+    "passed": true,
+    "detail": "0 rows changed"
+  },
+  {
+    "name": "the thread types into its own window with no share, at full speed out of sight",
+    "passed": true,
+    "detail": "{\"reply\": \"input_done\", \"drawn\": false}"
+  },
+  {
+    "name": "another thread is refused the window with not_shared",
+    "passed": true,
+    "detail": "{\"reply\": \"error\", \"code\": \"not_shared\", \"message\": \"window is not shared for use with this thread\"}"
+  },
+  {
+    "name": "locked, the thread types into and captures its own window and is held from the person's",
+    "passed": true,
+    "detail": "{\"typed\": {\"reply\": \"input_done\", \"drawn\": false}, \"held\": {\"reply\": \"error\", \"code\": \"locked\", \"message\": \"the desktop is locked\"}, \"watched\": {\"target\": \"0xbf\", \"mode\": \"shm\", \"width\": 480, \"height\": 320, \"dmabuf_offered\": true, \"frames\": 0, \"elapsed_ms\": 500, \"fps\": 0.0, \"damage_frames\": 0}}"
+  },
+  {
+    "name": "the person goes to the Agent's workspace, drawn at its own size on the canvas (dark theme)",
+    "passed": true,
+    "detail": "{\"reply\": {\"reply\": \"ok\"}, \"corner\": \"080d12\", \"visiting\": \"t-work\"}"
+  },
+  {
+    "name": "the person goes to the Agent's workspace, drawn at its own size on the canvas (light theme)",
+    "passed": true,
+    "detail": "{\"reply\": {\"reply\": \"ok\"}, \"corner\": \"f4f7f9\", \"visiting\": \"t-work\"}"
+  },
+  {
+    "name": "in the Agent's workspace the person looks at, the Agent's pointer is paced",
+    "passed": true,
+    "detail": "{\"ms\": 347}"
+  },
+  {
+    "name": "a thread's window brought to the person's workspace keeps its thread, and the thread types into it with no share at a pace they can follow",
+    "passed": true,
+    "detail": "{\"window\": {\"id\": \"0xbf\", \"app_id\": \"org.crowbaros.Probe\", \"title\": \"agent-page\", \"workspace\": 1, \"attention\": false, \"fullscreen\": false, \"output\": \"Virtual-1\", \"thread\": \"t-work\"}, \"typed\": \"{\\\"reply\\\":\\\"input_done\\\",\\\"drawn\\\":false}\"}"
+  },
+  {
+    "name": "Super+Shift+0 sends the thread's window back to its Agent's workspace",
+    "passed": true,
+    "detail": "{\"id\": \"0xbf\", \"app_id\": \"org.crowbaros.Probe\", \"title\": \"agent-page\", \"workspace\": 0, \"attention\": false, \"fullscreen\": false, \"output\": \"\", \"thread\": \"t-work\"}"
+  },
+  {
+    "name": "Base's launcher keeps the person's accessibility bus running beside the session bus",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "the apps' environment tells Qt and Chromium to offer a tree",
+    "passed": true,
+    "detail": "ACCESSIBILITY_ENABLED=1\nDBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1003/bus\nQT_LINUX_ACCESSIBILITY_ALWAYS_ON=1\n"
+  },
+  {
+    "name": "Lever's bridge binds the tree bridge on Lever's own connection",
+    "passed": true,
+    "detail": "tree driver ready\n"
+  },
+  {
+    "name": "the GTK 4, Qt 6, and Chromium windows open",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "Lever makes the thread's socket",
+    "passed": true,
+    "detail": "{\"ok\": true, \"path\": \"/run/crowbar/compositor-agent/threads/thread-3-1457010f\"}"
+  },
+  {
+    "name": "with no share, a read is refused as not shared",
+    "passed": true,
+    "detail": "{\"ok\": false, \"reason\": \"not_shared\", \"error\": \"NotShared\"}"
+  },
+  {
+    "name": "the person shares each window to be seen",
+    "passed": true,
+    "detail": "[{\"reply\": \"ok\"}, {\"reply\": \"ok\"}, {\"reply\": \"ok\"}, {\"reply\": \"ok\"}, {\"reply\": \"ok\"}, {\"reply\": \"ok\"}]"
+  },
+  {
+    "name": "GTK 4's tree comes from the bus with AccessKit's roles, states, text, and acts",
+    "passed": true,
+    "detail": "window 'Tree Notes' '' [] ['click'] [0, 0, 400, 300];   generic_container '' '' [] [] [30, 79, 340, 221];     button 'Save big' '' ['focusable'] ['click'] [30, 79, 340, 34];       label 'Save big' '' [] ['show_context_menu'] [30, 79, 306, 24];     text_input '' 'Save big text' ['focusable', 'editable'] ['click', 'set_value'] [30, 119, 340, 34];     check_box 'Remember' '' ['focusable', 'checked'] [] [30, 159, 340, 24];       generic_container '' '' [] [] [30, 159, 16, 16];       label 'Remember' '' [] ['show_context_menu'] [50, 159, 312, 16];   group '' '' [] [] [0, 0, 400, 39];     generic_container '' '' [] [] [0, 0, 392, 30];       generic_container '' '' [] [] [0, 0, 392, 30];         generic_container '' '' [] [] [0, 0, 0, 30];         label 'Tree Notes' '' [] ['show_context_menu'] [144, 7, 105, 16];         generic_container '' '' [] [] [283, 0, 109, 30];           group '' '' [] [] [290, 0, 108, 30];             button 'Minimize' '' ['disabled', 'focusable'] ['click'] [290, 0, 30, 30];             button 'Maximize' '' ['focusable'] ['click'] [326, 0, 30, 30];             button 'Close' '' ['focusable'] ['click'] [362, 0, 36, 30]"
+  },
+  {
+    "name": "of one process's two windows titled alike, each read gives that window's tree, told apart by size",
+    "passed": true,
+    "detail": "window 'Tree Notes' '' [] ['click'] [0, 0, 300, 220];   generic_container '' '' [] [] [30, 79, 240, 141];     button 'Save small' '' ['focusable'] ['click'] [30, 79, 240, 34];       label 'Save small' '' [] ['show_context_menu'] [30, 79, 206, 24];     text_input '' 'Save small text' ['focusable', 'editable'] ['click', 'set_value'] [30, 119, 240, 34];     check_box 'Remember' '' ['focusable', 'checked'] [] [30, 159, 240, 24];       generic_container '' '' [] [] [30, 159, 16, 16];       label 'Remember' '' [] ['show_context_menu'] [50, 159, 212, 16];   group '' '' [] [] [0, 0, 300, 39];     generic_container '' '' [] [] [0, 0, 292, 30];       generic_container '' '' [] [] [0, 0, 292, 30];         generic_container '' '' [] [] [0, 0, 0, 30];         label 'Tree Notes' '' [] ['show_context_menu'] [72, 7, 105, 16];         generic_container '' '' [] [] [183, 0, 109, 30];           group '' '' [] [] [190, 0, 108, 30];             button 'Minimize' '' ['disabled', 'focusable'] ['click'] [190, 0, 30, 30];             button 'Maximize' '' ['focusable'] ['click'] [226, 0, 30, 30];             button 'Close' '' ['focusable'] ['click'] [262, 0, 36, 30]"
+  },
+  {
+    "name": "GTK 4's places are in the window's own coordinates, inside the window",
+    "passed": true,
+    "detail": "[{\"id\": 4, \"parent\": 2, \"depth\": 2, \"role\": \"button\", \"name\": \"Save big\", \"value\": \"\", \"states\": [\"focusable\"], \"actions\": [\"click\"], \"rect\": [30, 79, 340, 34]}, {\"x\": 176, \"y\": 176, \"width\": 400, \"height\": 300}]"
+  },
+  {
+    "name": "Qt 6's tree comes from the bus, with its button's press and its check box checked",
+    "passed": true,
+    "detail": "generic_container 'Tree Qt' '' [] [] [3, 30, 400, 300];   button 'Qt Press' '' ['focusable'] ['click', 'focus'] [33, 70, 340, 22];   text_input '' 'qt text' ['focusable', 'editable'] ['focus', 'set_value'] [33, 98, 340, 22];   check_box 'Qt check' '' ['focusable', 'checked'] ['click', 'focus'] [33, 126, 76, 19]"
+  },
+  {
+    "name": "the person's Chromium, started without the flag, gives its window and no controls",
+    "passed": true,
+    "detail": "window 'Tree Page - Chromium' '' [] [] [-16, -10, 1050, 940]"
+  },
+  {
+    "name": "a window whose app is not on the bus is refused as having no tree, with the reason",
+    "passed": true,
+    "detail": "{\"ok\": false, \"reason\": \"unavailable\", \"error\": \"Unavailable(\\\"The window's app gives no tree: it is not on the accessibility bus. Use a capture.\\\")\"}"
+  },
+  {
+    "name": "a click at the center the tree gives for 'Save big' presses it (Tree Notes)",
+    "passed": true,
+    "detail": "[{\"id\": 4, \"parent\": 2, \"depth\": 2, \"role\": \"button\", \"name\": \"Save big\", \"value\": \"\", \"states\": [\"focusable\"], \"actions\": [\"click\"], \"rect\": [30, 79, 340, 34]}, {\"x\": 176, \"y\": 176, \"width\": 400, \"height\": 300}]"
+  },
+  {
+    "name": "a click at the center the tree gives for 'Qt Press' presses it (Tree Qt)",
+    "passed": true,
+    "detail": "[{\"id\": 2, \"parent\": 1, \"depth\": 1, \"role\": \"button\", \"name\": \"Qt Press\", \"value\": \"\", \"states\": [\"focusable\"], \"actions\": [\"click\", \"focus\"], \"rect\": [33, 70, 340, 22]}, {\"x\": 48, \"y\": 48, \"width\": 406, \"height\": 333}]"
+  },
+  {
+    "name": "the bridge gives the change: the pressed button's new name, in the renamed window's tree",
+    "passed": true,
+    "detail": "window 'Tree Notes saved' '' [] ['click'] [0, 0, 400, 300];   generic_container '' '' [] [] [30, 79, 340, 221];     button 'Saved big' '' ['focusable'] ['click'] [30, 79, 340, 34];       label 'Saved big' '' [] ['show_context_menu'] [30, 79, 306, 24];     text_input '' 'Save big text' ['focusable', 'editable'] ['click', 'set_value'] [30, 119, 340, 34];     check_box 'Remember' '' ['focusable', 'checked'] [] [30, 159, 340, 24];       generic_container '' '' [] [] [30, 159, 16, 16];       label 'Remember' '' [] ['show_context_menu'] [50, 159, 312, 16];   group '' '' [] [] [0, 0, 400, 39];     generic_container '' '' [] [] [0, 0, 392, 30];       generic_container '' '' [] [] [0, 0, 392, 30];         generic_container '' '' [] [] [0, 0, 0, 30];         label 'Tree Notes saved' '' [] ['show_context_menu'] [119, 7, 154, 16];         generic_container '' '' [] [] [283, 0, 109, 30];           group '' '' [] [] [290, 0, 108, 30];             button 'Minimize' '' ['disabled', 'focusable'] ['click'] [290, 0, 30, 30];             button 'Maximize' '' ['focusable'] ['click'] [326, 0, 30, 30];             button 'Close' '' ['focusable'] ['click'] [362, 0, 36, 30]"
+  },
+  {
+    "name": "once its share ends, a window's tree is refused as not shared",
+    "passed": true,
+    "detail": "{\"ok\": false, \"reason\": \"not_shared\", \"error\": \"NotShared\"}"
+  },
+  {
+    "name": "while the desktop is locked, a read is refused as locked, share or not",
+    "passed": true,
+    "detail": "[{\"reply\": \"ok\"}, {\"ok\": false, \"reason\": \"locked\", \"error\": \"Locked\"}, {\"reply\": \"ok\"}]"
+  },
+  {
+    "name": "after unlocking, the share's read works again",
+    "passed": true,
+    "detail": "generic_container 'Tree Qt pressed' '' [] [] [3, 30, 400, 300];   button 'Qt Press' '' ['focused', 'focusable'] ['click', 'focus'] [33, 70, 340, 22];   text_input '' 'qt text' ['focusable', 'editable'] ['focus', 'set_value'] [33, 98, 340, 22];   check_box 'Qt check' '' ['focusable', 'checked'] ['click', 'focus'] [33, 126, 76, 19]"
+  }
+]
