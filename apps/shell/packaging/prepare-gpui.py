@@ -37,6 +37,7 @@ PATCHES = [
     "gpui-pre-0.3.15-layer-shell-stretch.patch",
     "gpui-pre-0.3.15-image-clipboard.patch",
     "gpui-pre-0.3.15-file-clipboard.patch",
+    "gpui-pre-0.3.15-server-decorations.patch",
 ]
 MARKER = ".crowbaros-generated"
 

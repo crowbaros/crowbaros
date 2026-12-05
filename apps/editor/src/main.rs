@@ -4,7 +4,7 @@ use crowbar_ui::{FONT_MONO, FONT_UI, UiPalette, bootstrap_component_app, prompt_
 use crowbaros_editor::document;
 use gpui::{
     Action, App, Bounds, Context, Entity, EntityInputHandler, FocusHandle, Focusable, KeyBinding, Subscription, Window,
-    WindowBounds, WindowOptions, actions, div, prelude::*, px, rems, rgb, size,
+    WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size,
 };
 use gpui_component::{
     Root, Rope, RopeExt,
@@ -468,12 +468,15 @@ impl Render for Editor {
                 .scrollable(true)
                 .into_any_element()
         } else {
-            // Keep the earlier spacing: 12px sides, 16px after line numbers, 1.25rem rows.
+            // Keep the earlier spacing: the line band 24px in from the window's
+            // edge, 16px after line numbers, and GPUI's own row height (1.618 of
+            // the text). The earlier gutter was five digits wide whatever the
+            // file; this one is as wide as the file's longest line number.
             gpui_component::input::Editor::new(&t.buffer)
                 .h_full()
                 .font_family(FONT_MONO)
-                .line_height(rems(1.25))
-                .pl(px(6.))
+                .line_height(gpui::phi())
+                .pl(px(12.))
                 .pr(px(2.))
                 .gutter_style(GutterStyle::default().with_gap(px(16.)))
                 .appearance(false)
