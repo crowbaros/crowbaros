@@ -285,19 +285,16 @@ impl State {
                     return Err(no_keymap());
                 };
                 let pressed = state == wl_keyboard::key_state::PRESSED;
-                if pressed {
+                if !pressed {
                     if !keyboard.pressed.contains(&key) {
-                        keyboard.pressed.push(key);
+                        // A release with no press undoes nothing.
+                        self.virtual_input.dropped += 1;
+                        return Ok(());
                     }
-                } else if keyboard.pressed.contains(&key) {
                     keyboard.pressed.retain(|held| *held != key);
-                } else {
-                    // A release with no press undoes nothing.
-                    self.virtual_input.dropped += 1;
-                    return Ok(());
                 }
                 let (socket, modifiers) = (keyboard.thread_socket, keyboard.modifiers);
-                self.enqueue_virtual(
+                let queued = self.enqueue_virtual(
                     socket,
                     VirtualEvent::Key(VirtualKey {
                         keymap,
@@ -305,6 +302,15 @@ impl State {
                         key: Some((key, pressed)),
                     }),
                 );
+                // A press is held only once it is queued, so a press dropped
+                // at the queue's bound brings no release past it.
+                if pressed
+                    && queued
+                    && let Some(keyboard) = self.virtual_input.keyboards.get_mut(&device)
+                    && !keyboard.pressed.contains(&key)
+                {
+                    keyboard.pressed.push(key);
+                }
             }
             zwp_virtual_keyboard_v1::Request::Modifiers {
                 mods_depressed,
@@ -444,19 +450,23 @@ impl State {
                 let Some(pointer) = self.virtual_input.pointers.get_mut(&device) else {
                     return Ok(());
                 };
-                if pressed {
+                if !pressed {
                     if !pointer.pressed.contains(&button) {
-                        pointer.pressed.push(button);
+                        // A release with no press undoes nothing.
+                        self.virtual_input.dropped += 1;
+                        return Ok(());
                     }
-                } else if pointer.pressed.contains(&button) {
                     pointer.pressed.retain(|held| *held != button);
-                } else {
-                    // A release with no press undoes nothing.
-                    self.virtual_input.dropped += 1;
-                    return Ok(());
                 }
                 let socket = pointer.thread_socket;
-                self.enqueue_virtual(socket, VirtualEvent::Button { button, pressed });
+                let queued = self.enqueue_virtual(socket, VirtualEvent::Button { button, pressed });
+                if pressed
+                    && queued
+                    && let Some(pointer) = self.virtual_input.pointers.get_mut(&device)
+                    && !pointer.pressed.contains(&button)
+                {
+                    pointer.pressed.push(button);
+                }
             }
             zwlr_virtual_pointer_v1::Request::Axis { time: _, axis, value } => {
                 if !valid_axis(axis) {
@@ -629,20 +639,21 @@ impl State {
         }
     }
 
-    /// Puts an event in its thread's queue, and runs the queue.
-    fn enqueue_virtual(&mut self, thread_socket: u64, event: VirtualEvent) {
+    /// Puts an event in its thread's queue, and runs the queue. Returns
+    /// whether it was queued.
+    fn enqueue_virtual(&mut self, thread_socket: u64, event: VirtualEvent) -> bool {
         let Some(thread) = self.thread_id_for_socket(thread_socket).map(str::to_string) else {
             self.virtual_input.dropped += 1;
             self.refuse_give_keyboard(&event, "unavailable", "thread socket is closed");
-            return;
+            return false;
         };
-        self.enqueue_for_thread(thread, event);
+        self.enqueue_for_thread(thread, event)
     }
 
     /// `give_keyboard` and a wlr handle's `activate`: they go in the thread's
     /// queue, so keys sent before them still go where they were aimed.
     pub(crate) fn give_keyboard_in_order(&mut self, thread: &str, window: &str, reply: Option<AgentOpReplyTarget>) {
-        self.enqueue_for_thread(
+        let _ = self.enqueue_for_thread(
             thread.to_string(),
             VirtualEvent::GiveKeyboard {
                 window: window.to_string(),
@@ -657,7 +668,7 @@ impl State {
         }
     }
 
-    fn enqueue_for_thread(&mut self, thread: String, event: VirtualEvent) {
+    fn enqueue_for_thread(&mut self, thread: String, event: VirtualEvent) -> bool {
         let id = match self.virtual_input.queues.iter().find(|(_, q)| q.thread == thread) {
             Some((id, _)) => *id,
             None => {
@@ -690,10 +701,11 @@ impl State {
         if queue.events.len() >= MAX_QUEUED_VIRTUAL_EVENTS && !event.is_release() {
             self.virtual_input.dropped += 1;
             self.refuse_give_keyboard(&event, "busy", "too many virtual events are waiting");
-            return;
+            return false;
         }
         queue.events.push_back(event);
         self.run_virtual_queue(id);
+        true
     }
 
     /// Runs a thread's queue until it is empty, an op is in flight, or the
@@ -810,6 +822,11 @@ impl State {
                 };
                 let pressed = matches!(key.key, Some((_, true)));
                 let result = self.agent_input_virtual_key_op(thread, &window_id(window), &key);
+                // A release refused for any reason is let go all the same:
+                // it only undoes what the window was given.
+                if let (Some((evdev, false)), Some(Err(_))) = (key.key, result.as_ref()) {
+                    self.force_release_agent_key(thread, window, evdev);
+                }
                 if pressed && matches!(result, Some(Ok(_))) && self.should_pace_window(window) {
                     return Ran::Done(Some(VIRTUAL_KEY_PACE));
                 }
@@ -888,6 +905,9 @@ impl State {
                     return self.virtual_dropped("invalid_request", "that button is not held");
                 }
                 let result = self.agent_input_pointer_button_op(reply, thread, &window_id(window), button, pressed, 0);
+                if !pressed && matches!(result, Some(Err(_))) {
+                    self.force_release_agent_button(thread, window, button);
+                }
                 if pressed && matches!(result, Some(Ok(_))) {
                     // A press gives the window the Agent's keyboard, as a
                     // click gives the person's.

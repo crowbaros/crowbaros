@@ -803,7 +803,9 @@ on the shell's or the person's apps' socket), Fulcrum offers:
   queue at a time and in order, so every rule above holds them. They cannot
   refuse aloud: a refused event is dropped and touches no window, as is one
   past the queue's 512 events. A release is never dropped for the bound or
-  for a paced op in flight, since it only undoes what was given. Closing a
+  for a paced op in flight, since it only undoes what was given, and one
+  refused for any other reason is let go all the same. A press is held only
+  once it is queued, so a release of a press that was dropped is dropped too. Closing a
   thread's socket drops what waits in its queue and lets go of every key and
   button the thread holds down.
   - **Keys** go to the window with the thread's Agent's keyboard: the one

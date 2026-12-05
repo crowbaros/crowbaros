@@ -85,6 +85,7 @@ pub use shares::InputSource;
 pub use shm::MAX_POOL_SIZE;
 pub use state::State;
 pub use surface::MAX_SUBSURFACE_DEPTH;
+pub use virtual_input::MAX_QUEUED_VIRTUAL_EVENTS;
 pub use window_actions::{TYPING_QUIET, thread_of_cgroup};
 pub use windows::{BACKGROUND, NEW_WINDOW_OFFSET};
 #[doc(hidden)]

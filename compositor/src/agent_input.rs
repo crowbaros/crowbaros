@@ -3601,6 +3601,42 @@ impl State {
         );
     }
 
+    /// Lets go of one key a thread's virtual keyboard holds in a window, when
+    /// its release was refused.
+    pub(crate) fn force_release_agent_key(&mut self, thread: &str, window: SurfaceId, key: u32) {
+        let held = self.agent_input.threads.get_mut(thread).is_some_and(|st| {
+            let before = st.held_keys.len();
+            st.held_keys.retain(|&held| held != (window, key));
+            st.held_keys.len() < before
+        });
+        let Some(client_id) = self.surfaces.get(&window).map(|s| s.client) else {
+            return;
+        };
+        let entered = matches!(
+            self.agent_input.client_keyboard_focus.get(&client_id),
+            Some((s, FocusHolder::Agent(t))) if *s == window && t == thread
+        );
+        if held && entered {
+            self.send_raw_agent_key(thread, client_id, key, false);
+        }
+    }
+
+    /// Lets go of one button the thread's Agent's pointer holds in a window,
+    /// when its release was refused.
+    pub(crate) fn force_release_agent_button(&mut self, thread: &str, window: SurfaceId, button: u32) {
+        let held = self.agent_input.threads.get_mut(thread).is_some_and(|st| {
+            let before = st.held_buttons.len();
+            st.held_buttons.retain(|&held| held != (window, button));
+            if st.drag_press.is_some() && st.held_buttons.is_empty() {
+                st.drag_press = None;
+            }
+            st.held_buttons.len() < before
+        });
+        if held && let Some(client_id) = self.surfaces.get(&window).map(|s| s.client) {
+            self.send_agent_pointer_button(thread, client_id, button, false);
+        }
+    }
+
     /// Lets go of every key and button the thread's Agent's pointer holds
     /// down, in every window.
     pub(crate) fn release_everything_agent_holds(&mut self, thread: &str) {

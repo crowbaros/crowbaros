@@ -151,7 +151,6 @@ impl Hands {
     }
 
     fn keyboard(&mut self) -> u32 {
-        use rustix::fs::{MemfdFlags, memfd_create};
         let id = self.client.new_id(zwp_virtual_keyboard_v1::NAME);
         self.client
             .request(
@@ -162,13 +161,20 @@ impl Hands {
                 },
             )
             .unwrap();
+        self.send_keymap(id.0);
+        id.0
+    }
+
+    /// Sends a virtual keyboard the keymap again, as a new one.
+    fn send_keymap(&mut self, keyboard: u32) {
+        use rustix::fs::{MemfdFlags, memfd_create};
         let file = memfd_create("keymap", MemfdFlags::CLOEXEC).unwrap();
         let mut text = KEYMAP.as_bytes().to_vec();
         text.push(0);
         rustix::io::write(&file, &text).unwrap();
         self.client
             .request(
-                id.0,
+                keyboard,
                 zwp_virtual_keyboard_v1::Request::Keymap {
                     format: wl_keyboard::keymap_format::XKB_V1,
                     fd: file,
@@ -177,7 +183,6 @@ impl Hands {
             )
             .unwrap();
         self.client.roundtrip().unwrap();
-        id.0
     }
 
     fn key(&mut self, keyboard: u32, key: u32, pressed: bool) {
@@ -1677,4 +1682,118 @@ fn closing_one_of_a_threads_two_sockets_leaves_the_others_input_alone() {
     hands.tap(keyboard, KEY_ESC);
     let keys = keys_until(&mut desk.work, |keys| presses(keys, KEY_ESC) > 0);
     assert_eq!(presses(&keys, KEY_ESC), 1, "the other socket's keys stopped: {keys:?}");
+}
+
+#[test]
+fn a_press_dropped_at_the_queues_bound_brings_no_release_past_it() {
+    let mut desk = desk();
+    grant_use(&desk.compositor, &mut desk.control, "t-v", &desk.work_id);
+    let socket = desk.lever.create_thread_socket("t-v").unwrap();
+    let mut hands = Hands::connect(&socket.path);
+    assert_eq!(hands.give_keyboard(&desk.work_id), None);
+    let keyboard = hands.keyboard();
+    // Paced in a window on screen, taps fill the queue and then pass it.
+    for _ in 0..12 {
+        for _ in 0..50 {
+            hands.key(keyboard, KEY_ALPHA, true);
+            hands.key(keyboard, KEY_ALPHA, false);
+        }
+        hands.client.roundtrip().unwrap();
+    }
+    let waiting = desk.compositor.with(|state| state.virtual_events_waiting());
+    // The release of the one key a queued press holds may pass the bound;
+    // nothing else does.
+    assert!(
+        waiting <= crowbar_compositor::MAX_QUEUED_VIRTUAL_EVENTS + 1,
+        "{waiting} events wait in the queue"
+    );
+}
+
+#[test]
+fn a_release_refused_after_the_window_shrank_is_let_go_all_the_same() {
+    let mut desk = desk();
+    let mut shrinking = desk.compositor.app();
+    shrinking.listen_to_pointer().unwrap();
+    let window = shrinking
+        .open_toplevel("Shrinking", "tool", (400, 300), 0xff30_5050)
+        .unwrap();
+    let id = context(&mut desk.lever)
+        .window_by_title("Shrinking")
+        .unwrap()
+        .id
+        .clone();
+    grant_use(&desk.compositor, &mut desk.control, "t-v", &id);
+    let ctx = context(&mut desk.lever);
+    let w = ctx.window_by_title("Shrinking").unwrap().clone();
+    let display = ctx.displays.values().next().unwrap().clone();
+    let socket = desk.lever.create_thread_socket("t-v").unwrap();
+    let mut hands = Hands::connect(&socket.path);
+    let output = hands.client.bind("wl_output", 4).unwrap();
+    hands.client.roundtrip().unwrap();
+    let pointer = hands.pointer(Some(output));
+    let extent = (display.width as u32, display.height as u32);
+    hands.move_to(
+        pointer,
+        (
+            (w.x + w.width - 10 - display.x) as u32,
+            (w.y + w.height - 10 - display.y) as u32,
+        ),
+        extent,
+    );
+    hands.button(pointer, true);
+    pointer_until(&mut shrinking, "button");
+    shrinking.take_pointer_events().unwrap();
+    // The press's place is now outside the window.
+    let small = shrinking.shm_buffer((100, 80), 0xff30_5050).unwrap();
+    shrinking.show(window.surface, Some(&small)).unwrap();
+    settle();
+    hands.button(pointer, false);
+    let events = pointer_until(&mut shrinking, "button");
+    let released = events
+        .iter()
+        .any(|e| e.name == "button" && matches!(e.args.last(), Some(Arg::Uint(state)) if *state == 0));
+    assert!(released, "the window was left holding the button");
+}
+
+#[test]
+fn a_key_release_refused_at_the_descriptor_reserve_is_let_go_all_the_same() {
+    let mut desk = desk();
+    grant_use(&desk.compositor, &mut desk.control, "t-v", &desk.work_id);
+    let socket = desk.lever.create_thread_socket("t-v").unwrap();
+    let mut hands = Hands::connect(&socket.path);
+    assert_eq!(hands.give_keyboard(&desk.work_id), None);
+    let keyboard = hands.keyboard();
+    hands.key(keyboard, KEY_ALPHA, true);
+    hands.client.roundtrip().unwrap();
+    keys_until(&mut desk.work, |keys| presses(keys, KEY_ALPHA) > 0);
+    // A new keymap: the release would have to send it, and Fulcrum is at
+    // its reserve.
+    hands.send_keymap(keyboard);
+    desk.compositor.with(|state| {
+        let held = state.descriptors_held();
+        state.set_descriptor_limit(held + 10);
+    });
+    hands.key(keyboard, KEY_ALPHA, false);
+    hands.client.roundtrip().unwrap();
+    let keys = keys_until(&mut desk.work, |keys| {
+        keys.iter().any(|e| {
+            matches!(
+                e,
+                KeyEvent::Key {
+                    key: KEY_ALPHA,
+                    pressed: false
+                }
+            )
+        })
+    });
+    assert!(
+        keys.iter().any(|e| matches!(
+            e,
+            KeyEvent::Key {
+                key: KEY_ALPHA,
+                pressed: false
+            }
+        )),
+        "Work was left holding the key: {keys:?}"
+    );
 }
