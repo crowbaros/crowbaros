@@ -941,21 +941,29 @@ accessibility bus that Base keeps beside the session bus (#530).
   the process that owns the window, its title, and its geometry. The bridge's
   own thread (`lever-tree-bridge`) reads the person's accessibility bus
   through zbus's blocking API, asking the session bus for its address
-  (`org.a11y.Bus.GetAddress`) when Fulcrum first asks for a tree. It matches
-  the window among its process's windows on the bus by title and then by size,
-  and says it cannot tell when neither settles it: it never guesses
+  (`org.a11y.Bus.GetAddress`) when Fulcrum first asks for a tree, connecting
+  again when that bus goes, and letting it go when nothing is watched. It
+  matches the window among its process's windows on the bus by title and,
+  when the process has more than one, by size, reading no more of each
+  candidate than its name, size, and children; it matches again when the
+  window's title changes. It says it cannot tell when that does not settle
+  it, or when a window of the process cannot be read: it never guesses
   ([`bridge.rs`](src/tree/bridge.rs)). It reads what is drawn of the window's
   tree, breadth first, up to 2,000 nodes and 384 KiB of text, under Fulcrum's
-  bound; maps AT-SPI's roles, states, and acts into AccessKit's vocabulary
+  bound, asking the bus at most 6,000 times and for at most 3 s a read, never
+  reading a node twice, and never a password field's text; maps AT-SPI's roles, states, and acts into AccessKit's vocabulary
   ([`vocab.rs`](src/tree/vocab.rs)); maps each place into the window's own
   logical coordinates, taking away the shadow a toolkit such as Chromium
   places its controls from, and adding the border and title bar a toolkit
   that decorates its own window, as Qt 6 does, places its content inside;
-  and gives Fulcrum the tree, and then only what
-  changed, after AT-SPI's object events settle for 150 ms, or every 5 s for
-  a change no event told. A window whose app is not on the bus, as `foot` and
+  and gives Fulcrum the whole tree, and then only what changed, after AT-SPI's
+  object events settle for 150 ms, or every 5 s for a change no event told,
+  however busy the bus is. When Fulcrum refuses a change, or does not get all
+  of one, the bridge gives the whole tree again, replacing what Fulcrum
+  holds. A window whose app is not on the bus, as `foot` and
   CrowbarOS's own apps are not yet, is given as unavailable, with the reason.
-- **What each toolkit gives**, as read on Base on December 4, 2026. GTK 4
+- **What each toolkit gives**, as found on Base with GTK 4.22, Qt 6.11, and
+  Chromium 158. GTK 4
   offers its tree with nothing set, and places its controls in the window's own
   coordinates (its screen coordinates are always the window's corner). Qt 6
   offers its tree only with `QT_LINUX_ACCESSIBILITY_ALWAYS_ON`, which Base sets
@@ -967,7 +975,7 @@ accessibility bus that Base keeps beside the session bus (#530).
 - **The tool** `read_tree(id)` reads the window's tree on the thread's
   Wayland socket (`crowbar_agent_ops_v1.read_tree`), as any program the thread
   runs may, serving the bridge between its reads since Fulcrum waits on it,
-  for at most 7 s. With no share that lets the thread see the window it pauses
+  for at most 6 s. With no share that lets the thread see the window it pauses
   on an inline share card, as a capture does; Ask first allows it by default.
   It gives each control's role, name, text, states, acts, and place: the
   center and the box, in the pixels of the window's last capture, or of what
@@ -976,8 +984,12 @@ accessibility bus that Base keeps beside the session bus (#530).
   at 160 characters, and gives at most 600 controls and 48 KiB, saying what it
   left out. The app's words are fenced as untrusted (`<shared-tree>`). The
   tool takes no act: to press or type, the Agent uses its pointer at the place
-  the tree gives. The thread's record keeps the share's metadata
-  (`text/plain;tree;controls=N`) and none of the controls' text.
+  the tree gives. A read is a take, as a capture is (Fulcrum draws the brief
+  outline and tells the thread), and a one-time share allows one. A window's
+  places follow it when it was resized since its last capture. The thread's
+  record keeps the share's metadata (`text/plain;tree;controls=N`) and none
+  of the controls' text: any `<shared-…>` block in a tool's output is left
+  out of the record, whatever the harness titled the call.
 - **`crowbar-lever tree-driver <fulcrum-agent-socket> <listen-socket>`** runs
   the bridge alone, for the lab's compositor check, holding Lever's connection
   to Fulcrum, and reads a window's tree when asked (`socket THREAD`,

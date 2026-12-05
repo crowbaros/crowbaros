@@ -31,6 +31,9 @@ pub enum Command {
     Clear,
     /// The app with this bus name changed.
     Changed(String),
+    /// Fulcrum refused a change to this window's tree, or did not get all of
+    /// one: give it the whole tree again.
+    Resync(String),
     /// Lever is done with the bridge.
     Stop,
 }
@@ -115,7 +118,9 @@ impl Drop for BridgeHandle {
 }
 
 /// The bridge's loop: one command at a time, changes settled before they are
-/// read, every watched window read again now and then.
+/// read, and every watched window read again now and then, however busy the
+/// bus is. A bus that went is connected to again, and each window watched
+/// again on it; with nothing watched, the bridge lets the bus go.
 fn run(
     factory: Option<BusFactory>,
     rx: &mpsc::Receiver<Command>,
@@ -127,81 +132,100 @@ fn run(
     let mut watches: BTreeMap<String, Watch> = BTreeMap::new();
     let mut changed: BTreeSet<String> = BTreeSet::new();
     let mut settle_until: Option<Instant> = None;
-    let mut last_reread = Instant::now();
+    let mut next_reread = Instant::now() + REREAD;
     loop {
+        let now = Instant::now();
         let wait = settle_until
-            .map(|t| t.saturating_duration_since(Instant::now()))
-            .unwrap_or(REREAD);
+            .unwrap_or(next_reread)
+            .min(next_reread)
+            .saturating_duration_since(now);
         match rx.recv_timeout(wait) {
             Ok(Command::Watch(watch)) => {
                 watches.insert(watch.window_id.clone(), watch.clone());
-                if core.is_none() {
-                    match connect(factory.as_ref(), events) {
-                        Ok(bus) => core = Some(BridgeCore::new(bus)),
-                        Err(message) => {
-                            push(vec![Output::Unavailable {
-                                window_id: watch.window_id,
-                                message,
-                            }]);
-                            continue;
-                        }
-                    }
+                if core.as_ref().is_some_and(|c| !c.alive()) {
+                    core = None;
                 }
-                let outputs = core.as_mut().expect("connected").watch(watch);
-                push(outputs);
+                match core.as_mut() {
+                    Some(bridge) => push(bridge.watch(watch)),
+                    None => match connect(factory.as_ref(), events) {
+                        Ok(bus) => {
+                            let mut bridge = BridgeCore::new(bus);
+                            let mut outputs = Vec::new();
+                            for watch in watches.values() {
+                                outputs.extend(bridge.watch(watch.clone()));
+                            }
+                            push(outputs);
+                            core = Some(bridge);
+                        }
+                        Err(message) => push(vec![Output::Unavailable {
+                            window_id: watch.window_id,
+                            message,
+                        }]),
+                    },
+                }
             }
             Ok(Command::Unwatch(window_id)) => {
                 watches.remove(&window_id);
-                if let Some(core) = core.as_mut() {
-                    core.unwatch(&window_id);
+                if let Some(bridge) = core.as_mut() {
+                    bridge.unwatch(&window_id);
                 }
             }
             Ok(Command::Clear) => {
                 watches.clear();
-                if let Some(core) = core.as_mut() {
-                    core.clear();
+                if let Some(bridge) = core.as_mut() {
+                    bridge.clear();
+                }
+            }
+            Ok(Command::Resync(window_id)) => {
+                if let Some(bridge) = core.as_mut() {
+                    push(bridge.resync(&window_id));
                 }
             }
             Ok(Command::Changed(bus_name)) => {
                 changed.insert(bus_name);
                 settle_until.get_or_insert_with(|| Instant::now() + SETTLE);
             }
-            Err(RecvTimeoutError::Timeout) => {
-                let Some(bridge) = core.as_mut() else {
-                    settle_until = None;
-                    continue;
-                };
-                if settle_until.is_some_and(|t| t <= Instant::now()) {
-                    settle_until = None;
-                    let mut outputs = Vec::new();
-                    for name in std::mem::take(&mut changed) {
-                        outputs.extend(bridge.refresh(Some(&name)));
-                    }
-                    push(outputs);
-                } else if settle_until.is_none() && last_reread.elapsed() >= REREAD {
-                    last_reread = Instant::now();
-                    if watches.is_empty() {
-                        continue;
-                    }
-                    let outputs = bridge.refresh(None);
-                    // A bus that went is connected to again, and each window
-                    // watched again on it.
-                    let gone = outputs
-                        .iter()
-                        .any(|o| matches!(o, Output::Unavailable { message, .. } if message.contains("bus went")));
-                    push(outputs);
-                    if gone && let Ok(bus) = connect(factory.as_ref(), events) {
-                        let mut fresh = BridgeCore::new(bus);
+            Err(RecvTimeoutError::Timeout) => {}
+            Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return,
+        }
+        // With nothing watched, the bus is let go: its connection, and what
+        // it asked every app to tell it, go with it.
+        if watches.is_empty() {
+            core = None;
+            changed.clear();
+            settle_until = None;
+            continue;
+        }
+        let now = Instant::now();
+        if settle_until.is_some_and(|t| t <= now) {
+            settle_until = None;
+            if let Some(bridge) = core.as_mut() {
+                let mut outputs = Vec::new();
+                for name in std::mem::take(&mut changed) {
+                    outputs.extend(bridge.refresh(Some(&name)));
+                }
+                push(outputs);
+            }
+        }
+        if next_reread <= now {
+            next_reread = now + REREAD;
+            if core.as_ref().is_some_and(|c| !c.alive()) {
+                core = None;
+            }
+            match core.as_mut() {
+                Some(bridge) => push(bridge.refresh(None)),
+                None => {
+                    if let Ok(bus) = connect(factory.as_ref(), events) {
+                        let mut bridge = BridgeCore::new(bus);
                         let mut outputs = Vec::new();
                         for watch in watches.values() {
-                            outputs.extend(fresh.watch(watch.clone()));
+                            outputs.extend(bridge.watch(watch.clone()));
                         }
                         push(outputs);
-                        core = Some(fresh);
+                        core = Some(bridge);
                     }
                 }
             }
-            Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return,
         }
     }
 }
@@ -236,6 +260,96 @@ mod tests {
             geometry: (0, 0, 400, 300),
             surface: (400, 300),
         }
+    }
+
+    /// A fake bus that says it went once `gone` is set.
+    struct Fading {
+        bus: FakeBus,
+        gone: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl Bus for Fading {
+        fn apps(&mut self) -> Result<Vec<(crate::tree::bridge::NodeKey, u32)>, String> {
+            self.bus.apps()
+        }
+
+        fn node(&mut self, key: &crate::tree::bridge::NodeKey) -> Result<crate::tree::bridge::RawNode, String> {
+            self.bus.node(key)
+        }
+
+        fn alive(&self) -> bool {
+            !self.gone.load(std::sync::atomic::Ordering::Relaxed)
+        }
+    }
+
+    #[test]
+    fn a_bus_that_went_is_connected_to_again_on_the_next_watch() {
+        let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let connects = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (g, c) = (Arc::clone(&gone), Arc::clone(&connects));
+        let factory: BusFactory = Box::new(move |_events| {
+            let first = c.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0;
+            let mut bus = FakeBus::default();
+            bus.gtk_window(":1.5", 700, "/w1", "Notes", (400, 300));
+            Ok(Box::new(Fading {
+                bus,
+                gone: if first { Arc::clone(&g) } else { Arc::default() },
+            }) as Box<dyn Bus + Send>)
+        });
+        let handle = BridgeHandle::start(Some(factory)).unwrap();
+        handle.send(Command::Watch(watch("0x1")));
+        assert_eq!(wait_for(&handle, 1).len(), 1);
+        gone.store(true, std::sync::atomic::Ordering::Relaxed);
+        handle.send(Command::Watch(watch("0x2")));
+        let got = wait_for(&handle, 2);
+        // A new connection, and both windows watched on it.
+        assert_eq!(connects.load(std::sync::atomic::Ordering::Relaxed), 2);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(
+            got.iter().all(|o| matches!(o, Output::Give { replace: true, .. })),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn a_steady_stream_of_changes_still_gets_each_change_read() {
+        let bus = Arc::new(std::sync::Mutex::new({
+            let mut bus = FakeBus::default();
+            bus.gtk_window(":1.5", 700, "/w1", "Notes", (400, 300));
+            bus
+        }));
+        struct Shared(Arc<std::sync::Mutex<FakeBus>>);
+        impl Bus for Shared {
+            fn apps(&mut self) -> Result<Vec<(crate::tree::bridge::NodeKey, u32)>, String> {
+                self.0.lock().unwrap().apps()
+            }
+            fn node(&mut self, key: &crate::tree::bridge::NodeKey) -> Result<crate::tree::bridge::RawNode, String> {
+                self.0.lock().unwrap().node(key)
+            }
+        }
+        let shared = Arc::clone(&bus);
+        let factory: BusFactory = Box::new(move |_| Ok(Box::new(Shared(Arc::clone(&shared))) as Box<dyn Bus + Send>));
+        let handle = BridgeHandle::start(Some(factory)).unwrap();
+        handle.send(Command::Watch(watch("0x1")));
+        wait_for(&handle, 1);
+        bus.lock()
+            .unwrap()
+            .nodes
+            .get_mut(&crate::tree::bridge::tests::key(":1.5", "/w1/button"))
+            .unwrap()
+            .name = "Saved".into();
+        // An app that never stops telling of changes, faster than they settle.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut got = Vec::new();
+        while got.is_empty() && Instant::now() < deadline {
+            handle.send(Command::Changed(":1.5".into()));
+            std::thread::sleep(Duration::from_millis(20));
+            got.extend(handle.drain());
+        }
+        assert!(
+            matches!(&got[..], [Output::Give { nodes, .. }] if nodes.len() == 1 && nodes[0].name == "Saved"),
+            "{got:?}"
+        );
     }
 
     #[test]

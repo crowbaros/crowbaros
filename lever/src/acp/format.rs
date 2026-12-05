@@ -431,12 +431,16 @@ pub(super) fn tool_detail(
             _ => {}
         }
     }
-    if !parts.is_empty() {
-        return Some(parts.join("\n"));
-    }
-    raw_output
-        .and_then(raw_output_to_detail)
-        .or_else(|| raw_input.and_then(value_to_detail))
+    let detail = if parts.is_empty() {
+        raw_output
+            .and_then(raw_output_to_detail)
+            .or_else(|| raw_input.and_then(value_to_detail))?
+    } else {
+        parts.join("\n")
+    };
+    // A share's text never enters the record, whatever the call was titled.
+    let stripped = crate::fulcrum::strip_share_fences(&detail);
+    (!stripped.trim().is_empty()).then_some(stripped)
 }
 
 fn raw_output_to_detail(val: &Value) -> Option<String> {
@@ -526,4 +530,20 @@ pub(super) fn redact_ids(input: &str, mut ids: Vec<&str>) -> String {
         out = redacted;
     }
     out
+}
+
+#[cfg(test)]
+mod share_tests {
+    use super::*;
+
+    #[test]
+    fn a_tools_output_keeps_no_shared_block_whatever_its_title() {
+        let tree = "<shared-tree>\n- button \"TREE_SECRET\"\n</shared-tree>";
+        let out = serde_json::json!(format!("Inspect Notes controls\n{tree}"));
+        let detail = tool_detail(&[], Some(&out), None).unwrap();
+        assert!(!detail.contains("TREE_SECRET"), "{detail}");
+        assert!(detail.contains("Inspect Notes controls"), "{detail}");
+        let only = serde_json::json!(tree);
+        assert_eq!(tool_detail(&[], Some(&only), None), None);
+    }
 }

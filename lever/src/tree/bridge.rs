@@ -14,7 +14,10 @@
 //! [`BridgeCore`] is written against [`Bus`], so it is tested against a fake
 //! bus; [`super::dbus`] is the real one.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    time::{Duration, Instant},
+};
 
 use super::vocab::{self, AtspiStates};
 
@@ -41,12 +44,37 @@ pub struct RawNode {
     pub children: Vec<NodeKey>,
 }
 
+/// What the bridge needs of a window's frame, or an app's root, to match a
+/// window to its tree: no more of it than that is read.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Summary {
+    pub name: String,
+    pub extents: Option<(i32, i32, i32, i32)>,
+    pub children: Vec<NodeKey>,
+}
+
 /// What the bridge reads the bus through.
 pub trait Bus {
     /// Each app on the bus: its root, and the process that owns it.
     fn apps(&mut self) -> Result<Vec<(NodeKey, u32)>, String>;
     /// One node.
     fn node(&mut self, key: &NodeKey) -> Result<RawNode, String>;
+    /// A node's name, place, and children, and nothing of its text.
+    fn summary(&mut self, key: &NodeKey) -> Result<Summary, String> {
+        self.node(key).map(|n| Summary {
+            name: n.name,
+            extents: n.extents,
+            children: n.children,
+        })
+    }
+    /// A node's states, to leave out what is not drawn before reading it.
+    fn states(&mut self, key: &NodeKey) -> Result<AtspiStates, String> {
+        self.node(key).map(|n| n.states)
+    }
+    /// Whether the connection to the bus still holds.
+    fn alive(&self) -> bool {
+        true
+    }
 }
 
 /// A bus held in memory, as Lever's service tests give the bridge one: no
@@ -98,15 +126,26 @@ pub struct OutNode {
 /// What the bridge tells Fulcrum.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Output {
-    /// The tree of a window, or what changed in it.
+    /// The tree of a window, or what changed in it. When `replace`, it is
+    /// the whole tree, and Fulcrum drops what it held first.
     Give {
         window_id: String,
         nodes: Vec<OutNode>,
         removes: Vec<u32>,
         focus: u32,
+        replace: bool,
     },
     /// No tree can be read for the window, and why.
     Unavailable { window_id: String, message: String },
+}
+
+impl Output {
+    /// The window this is for.
+    pub fn window_id(&self) -> Option<&str> {
+        match self {
+            Output::Give { window_id, .. } | Output::Unavailable { window_id, .. } => Some(window_id),
+        }
+    }
 }
 
 /// The most nodes the bridge gives for one window: well under Fulcrum's
@@ -122,6 +161,15 @@ const NAME_BYTES: usize = 1024;
 const VALUE_BYTES: usize = 2048;
 /// How far a frame's size may be from the window's and still be it.
 const SIZE_SLACK: i32 = 2;
+/// The most the bridge asks of the bus for one read of one window, and the
+/// longest it takes: a window with tens of thousands of hidden controls, or
+/// one that lists itself among its children, holds the bridge no longer.
+const MAX_READS: usize = 3 * MAX_NODES;
+const WALK_TIME: Duration = Duration::from_secs(3);
+/// The most children of one node the bridge reads.
+const MAX_CHILDREN: usize = 1000;
+/// AT-SPI's role for a password field, whose text is never read.
+const ROLE_PASSWORD_TEXT: u32 = 40;
 
 struct Watched {
     watch: Watch,
@@ -152,9 +200,22 @@ fn near(a: (i32, i32), b: (i32, i32)) -> bool {
     (a.0 - b.0).abs() <= SIZE_SLACK && (a.1 - b.1).abs() <= SIZE_SLACK
 }
 
+/// Whether a frame of this size can be this window: the window's size, its
+/// surface's (with a shadow), or its content's inside a decoration the
+/// toolkit draws itself.
+fn fits(frame: (i32, i32), watch: &Watch) -> bool {
+    let window = (watch.geometry.2, watch.geometry.3);
+    let (dw, dh) = (window.0 - frame.0, window.1 - frame.1);
+    near(frame, window)
+        || near(frame, watch.surface)
+        || ((0..=DECORATION_SLACK).contains(&dw) && (dw / 2..=DECORATION_SLACK).contains(&dh))
+}
+
 /// Finds the frame on the bus that is this window: one of its process's,
-/// with its title, and then with its size.
-pub fn match_frame<B: Bus>(bus: &mut B, watch: &Watch) -> Result<(NodeKey, RawNode), String> {
+/// with its title, and, when the process has more than one window, with its
+/// size. When a frame of the process cannot be read, it cannot be ruled out,
+/// so none is chosen.
+pub fn match_frame<B: Bus>(bus: &mut B, watch: &Watch) -> Result<NodeKey, String> {
     let apps = bus.apps()?;
     let mine: Vec<NodeKey> = apps
         .into_iter()
@@ -164,42 +225,40 @@ pub fn match_frame<B: Bus>(bus: &mut B, watch: &Watch) -> Result<(NodeKey, RawNo
     if mine.is_empty() {
         return Err("The window's app gives no tree: it is not on the accessibility bus. Use a capture.".into());
     }
+    let unread = || {
+        "Lever could not read every window of the app on the accessibility bus, so it cannot tell which tree is this window's. Use a capture.".to_string()
+    };
     let mut frames = Vec::new();
     for root in mine {
-        let Ok(app) = bus.node(&root) else { continue };
+        let app = bus.summary(&root).map_err(|_| unread())?;
         for key in app.children {
-            if let Ok(frame) = bus.node(&key) {
-                frames.push((key, frame));
-            }
+            let frame = bus.summary(&key).map_err(|_| unread())?;
+            frames.push((key, frame));
         }
     }
+    let several = frames.len() > 1;
     let titled: Vec<_> = frames.into_iter().filter(|(_, f)| f.name == watch.title).collect();
-    match titled.len() {
-        0 => {
-            return Err(format!(
-                "No window of the app on the accessibility bus is titled {:?}, so Lever cannot tell which tree is this window's. Use a capture.",
-                watch.title
-            ));
-        }
-        1 => return Ok(titled.into_iter().next().expect("one")),
-        _ => {}
+    if titled.is_empty() {
+        return Err(format!(
+            "No window of the app on the accessibility bus is titled {:?}, so Lever cannot tell which tree is this window's. Use a capture.",
+            watch.title
+        ));
     }
-    let window = (watch.geometry.2, watch.geometry.3);
+    if !several {
+        return Ok(titled.into_iter().next().expect("one").0);
+    }
     let count = titled.len();
     let sized: Vec<_> = titled
         .into_iter()
-        .filter(|(_, f)| {
-            f.extents
-                .is_some_and(|(_, _, w, h)| near((w, h), window) || near((w, h), watch.surface))
-        })
+        .filter(|(_, f)| f.extents.is_some_and(|(_, _, w, h)| fits((w, h), watch)))
         .collect();
     if sized.len() == 1 {
-        return Ok(sized.into_iter().next().expect("one"));
+        return Ok(sized.into_iter().next().expect("one").0);
     }
     let (count, which) = if sized.len() > 1 {
         (sized.len(), " of this size")
     } else {
-        (count, "")
+        (count, " and none of this size")
     };
     Err(format!(
         "The app has {count} windows titled {:?}{which}, so Lever cannot tell which tree is this window's. Use a capture.",
@@ -237,6 +296,9 @@ pub fn frame_offset(frame: (i32, i32, i32, i32), watch: &Watch) -> (i32, i32) {
 /// What a node's value is: the text of one that takes typing or has no name
 /// of its own, or its number.
 fn value_of(node: &RawNode) -> String {
+    if node.role == ROLE_PASSWORD_TEXT {
+        return String::new();
+    }
     if let Some(text) = &node.text
         && (node.editable_text || node.states.editable() || node.name.is_empty())
     {
@@ -259,6 +321,23 @@ impl<B: Bus> BridgeCore<B> {
     /// The windows watched now.
     pub fn watched(&self) -> Vec<String> {
         self.windows.keys().cloned().collect()
+    }
+
+    /// Whether the bus it reads still holds.
+    pub fn alive(&self) -> bool {
+        self.bus.alive()
+    }
+
+    /// Fulcrum refused a change, or did not get all of one: forget what it
+    /// was given, and give the whole tree again.
+    pub fn resync(&mut self, window_id: &str) -> Vec<Output> {
+        let Some(window) = self.windows.get_mut(window_id) else {
+            return Vec::new();
+        };
+        window.sent.clear();
+        window.focus = 0;
+        window.unavailable = None;
+        self.read(window_id).into_iter().collect()
     }
 
     /// Fulcrum wants this window's tree, or told it again of a new title or
@@ -308,24 +387,30 @@ impl<B: Bus> BridgeCore<B> {
     /// Reads one watched window's tree and gives what changed, or says why
     /// there is none.
     fn read(&mut self, window_id: &str) -> Option<Output> {
-        let watch = self.windows.get(window_id)?.watch.clone();
-        let frame = match self.windows[window_id].frame.clone() {
-            Some(frame) => Some(frame),
+        let (watch, cached) = self
+            .windows
+            .get(window_id)
+            .map(|w| (w.watch.clone(), w.frame.clone()))?;
+        // A frame matched before is this window's only while it keeps the
+        // window's title.
+        let cached = cached.filter(|frame| self.bus.summary(frame).is_ok_and(|f| f.name == watch.title));
+        let frame = match cached {
+            Some(frame) => frame,
             None => match match_frame(&mut self.bus, &watch) {
-                Ok((key, _)) => Some(key),
+                Ok(key) => key,
                 Err(message) => return self.unavailable(window_id, message),
             },
         };
-        let frame = frame.expect("matched");
+        let mut walked_frame = frame.clone();
         let walked = self.walk(window_id, &frame, &watch);
         let (nodes, focus) = match walked {
             Ok(tree) => tree,
             Err(_) => {
                 // The frame went: match again once.
                 match match_frame(&mut self.bus, &watch) {
-                    Ok((key, _)) if key != frame => match self.walk(window_id, &key, &watch) {
+                    Ok(key) if key != frame => match self.walk(window_id, &key, &watch) {
                         Ok(tree) => {
-                            self.windows.get_mut(window_id)?.frame = Some(key);
+                            walked_frame = key;
                             tree
                         }
                         Err(message) => return self.unavailable(window_id, message),
@@ -336,7 +421,7 @@ impl<B: Bus> BridgeCore<B> {
             }
         };
         let window = self.windows.get_mut(window_id)?;
-        window.frame.get_or_insert(frame);
+        window.frame = Some(walked_frame);
         let first = window.sent.is_empty() || window.unavailable.is_some();
         window.unavailable = None;
         let removes: Vec<u32> = window
@@ -362,6 +447,7 @@ impl<B: Bus> BridgeCore<B> {
             nodes: changed,
             removes: if first { Vec::new() } else { removes },
             focus,
+            replace: first,
         })
     }
 
@@ -390,22 +476,33 @@ impl<B: Bus> BridgeCore<B> {
     ) -> Result<(BTreeMap<u32, OutNode>, u32), String> {
         let root = self.bus.node(frame)?;
         let offset = frame_offset(root.extents.unwrap_or_default(), watch);
+        let deadline = Instant::now() + WALK_TIME;
+        let mut reads = 1usize;
+        let mut seen: HashSet<NodeKey> = HashSet::from([frame.clone()]);
         let mut out = BTreeMap::new();
         let mut bytes = 0usize;
         let mut focus = 0;
         let mut queue: VecDeque<(NodeKey, Option<RawNode>, u32, u32, usize)> =
             VecDeque::from([(frame.clone(), Some(root), 0, 0, 0)]);
         while let Some((key, node, parent, index, depth)) = queue.pop_front() {
-            if out.len() >= MAX_NODES {
+            if out.len() >= MAX_NODES || reads >= MAX_READS || Instant::now() >= deadline {
                 break;
             }
             let node = match node {
                 Some(node) => node,
-                None => match self.bus.node(&key) {
-                    Ok(node) => node,
-                    // A node that went while it was read is left out.
-                    Err(_) => continue,
-                },
+                None => {
+                    // What is not drawn is left out before it is read.
+                    reads += 2;
+                    match self.bus.states(&key) {
+                        Ok(states) if states.showing() => {}
+                        _ => continue,
+                    }
+                    match self.bus.node(&key) {
+                        Ok(node) => node,
+                        // A node that went while it was read is left out.
+                        Err(_) => continue,
+                    }
+                }
             };
             if parent != 0 && !node.states.showing() {
                 continue;
@@ -439,8 +536,11 @@ impl<B: Bus> BridgeCore<B> {
             }
             out.insert(id, out_node);
             if depth < MAX_DEPTH {
-                for (i, child) in node.children.into_iter().enumerate() {
-                    queue.push_back((child, None, id, i as u32, depth + 1));
+                for (i, child) in node.children.into_iter().take(MAX_CHILDREN).enumerate() {
+                    // A node the tree reached already is not read twice.
+                    if seen.insert(child.clone()) {
+                        queue.push_back((child, None, id, i as u32, depth + 1));
+                    }
                 }
             }
         }
@@ -757,6 +857,124 @@ pub(crate) mod tests {
                 .iter()
                 .filter(|n| n.parent != 0)
                 .all(|n| n.name.len() <= NAME_BYTES && n.name.chars().all(|c| c == 'é'))
+        );
+    }
+
+    #[test]
+    fn a_window_whose_siblings_cannot_all_be_read_is_not_guessed() {
+        let mut bus = FakeBus::default();
+        bus.gtk_window(":1.5", 700, "/w1", "Notes", (400, 300));
+        bus.gtk_window(":1.5", 700, "/w2", "Notes", (300, 220));
+        // The shared window's own frame does not answer.
+        bus.nodes.remove(&key(":1.5", "/w1"));
+        let mut bridge = BridgeCore::new(bus);
+        let outputs = bridge.watch(watch("0x1", 700, "Notes", (400, 300)));
+        assert!(
+            matches!(&outputs[..], [Output::Unavailable { message, .. }] if message.contains("could not read every window")),
+            "{outputs:?}"
+        );
+    }
+
+    #[test]
+    fn with_several_windows_one_title_is_not_enough_without_the_size() {
+        let mut bus = FakeBus::default();
+        bus.gtk_window(":1.5", 700, "/w1", "Notes", (400, 300));
+        bus.gtk_window(":1.5", 700, "/w2", "Other", (420, 320));
+        let mut bridge = BridgeCore::new(bus);
+        // "Notes" is titled alone, but is not this window's size.
+        let outputs = bridge.watch(watch("0x1", 700, "Notes", (900, 700)));
+        assert!(matches!(&outputs[..], [Output::Unavailable { .. }]), "{outputs:?}");
+        // A process with one window needs no size.
+        let mut one = FakeBus::default();
+        one.gtk_window(":1.6", 701, "/w1", "Solo", (400, 300));
+        let mut bridge = BridgeCore::new(one);
+        assert!(matches!(
+            &bridge.watch(watch("0x2", 701, "Solo", (900, 700)))[..],
+            [Output::Give { .. }]
+        ));
+        // Qt's content sits inside its own decoration: two Qt windows titled
+        // alike are told apart.
+        let mut qt = FakeBus::default();
+        qt.gtk_window(":1.7", 702, "/w1", "Tree Qt", (400, 300));
+        qt.gtk_window(":1.7", 702, "/w2", "Tree Qt", (200, 150));
+        let mut bridge = BridgeCore::new(qt);
+        bridge.watch(watch("0x3", 702, "Tree Qt", (406, 333)));
+        assert_eq!(bridge.windows["0x3"].frame, Some(key(":1.7", "/w1")));
+    }
+
+    #[test]
+    fn a_frame_that_takes_another_title_is_matched_again() {
+        let mut bus = FakeBus::default();
+        bus.gtk_window(":1.5", 700, "/w1", "Notes", (400, 300));
+        bus.gtk_window(":1.5", 700, "/w2", "Draft", (400, 300));
+        let mut bridge = BridgeCore::new(bus);
+        bridge.watch(watch("0x1", 700, "Notes", (400, 300)));
+        assert_eq!(bridge.windows["0x1"].frame, Some(key(":1.5", "/w1")));
+        // The frames swap titles: the window is now the other frame.
+        bridge.bus.nodes.get_mut(&key(":1.5", "/w1")).unwrap().name = "Draft".into();
+        bridge.bus.nodes.get_mut(&key(":1.5", "/w2")).unwrap().name = "Notes".into();
+        bridge.refresh(None);
+        assert_eq!(bridge.windows["0x1"].frame, Some(key(":1.5", "/w2")));
+    }
+
+    #[test]
+    fn a_walk_is_bounded_in_what_it_asks_and_reads_no_node_twice() {
+        let mut bus = FakeBus::default();
+        bus.gtk_window(":1.5", 700, "/w1", "Big", (400, 300));
+        let frame = key(":1.5", "/w1");
+        // Tens of thousands of hidden controls, and a node that lists itself.
+        let mut children = vec![frame.clone()];
+        for i in 0..20_000 {
+            let k = key(":1.5", &format!("/w1/hidden{i}"));
+            children.push(k.clone());
+            bus.nodes.insert(
+                k,
+                RawNode {
+                    role: 32,
+                    states: AtspiStates::of(&[st::SENSITIVE]),
+                    ..RawNode::default()
+                },
+            );
+        }
+        bus.nodes.get_mut(&frame).unwrap().children = children;
+        let mut bridge = BridgeCore::new(bus);
+        let outputs = bridge.watch(watch("0x1", 700, "Big", (400, 300)));
+        assert!(
+            matches!(&outputs[..], [Output::Give { nodes, .. }] if nodes.len() == 1),
+            "{outputs:?}"
+        );
+        assert!(bridge.bus.reads <= MAX_READS + 16, "{} reads", bridge.bus.reads);
+    }
+
+    #[test]
+    fn a_password_fields_text_is_never_given() {
+        let mut bus = FakeBus::default();
+        bus.gtk_window(":1.5", 700, "/w1", "Login", (400, 300));
+        let entry = key(":1.5", "/w1/entry");
+        let node = bus.nodes.get_mut(&entry).unwrap();
+        node.role = 40;
+        node.text = Some("hunter2".into());
+        let mut bridge = BridgeCore::new(bus);
+        let outputs = bridge.watch(watch("0x1", 700, "Login", (400, 300)));
+        let (nodes, _, _) = given(&outputs);
+        let field = nodes.iter().find(|n| n.role == "password_input").unwrap();
+        assert_eq!(field.value, "");
+    }
+
+    #[test]
+    fn a_resync_gives_the_whole_tree_to_replace_what_fulcrum_holds() {
+        let mut bus = FakeBus::default();
+        bus.gtk_window(":1.5", 700, "/w1", "Notes", (400, 300));
+        let mut bridge = BridgeCore::new(bus);
+        let first = bridge.watch(watch("0x1", 700, "Notes", (400, 300)));
+        assert!(matches!(&first[..], [Output::Give { replace: true, .. }]));
+        bridge.bus.nodes.get_mut(&key(":1.5", "/w1/button")).unwrap().name = "Saved".into();
+        let change = bridge.refresh(None);
+        assert!(matches!(&change[..], [Output::Give { replace: false, nodes, .. }] if nodes.len() == 1));
+        let whole = bridge.resync("0x1");
+        assert!(
+            matches!(&whole[..], [Output::Give { replace: true, nodes, removes, .. }] if nodes.len() == 3 && removes.is_empty()),
+            "{whole:?}"
         );
     }
 }

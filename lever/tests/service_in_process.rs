@@ -4685,12 +4685,23 @@ impl FakeShareFulcrum {
                                     Ok(update::Request::Remove { id }) => {
                                         st_wl.lock().unwrap().tree_staged.get_mut(&obj).unwrap().2.push(id);
                                     }
+                                    // The whole tree follows: start from nothing.
+                                    Ok(update::Request::Replace) => {
+                                        st_wl
+                                            .lock()
+                                            .unwrap()
+                                            .tree_staged
+                                            .get_mut(&obj)
+                                            .unwrap()
+                                            .2
+                                            .push(u32::MAX);
+                                    }
                                     Ok(update::Request::Commit { focus }) => {
                                         let nodes = {
                                             let mut g = st_wl.lock().unwrap();
                                             let (window, staged, removes) = g.tree_staged.get(&obj).cloned().unwrap();
                                             let mut nodes = match g.trees.get(&window) {
-                                                Some(Ok((nodes, _))) => nodes.clone(),
+                                                Some(Ok((nodes, _))) if !removes.contains(&u32::MAX) => nodes.clone(),
                                                 _ => Vec::new(),
                                             };
                                             nodes.retain(|n| {

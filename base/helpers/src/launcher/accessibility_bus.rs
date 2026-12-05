@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 pub const LAUNCHER: &str = "/usr/libexec/at-spi-bus-launcher";
 
 /// What GTK, Qt, and Chromium read to offer the tree of their controls on
-/// the accessibility bus, as checked on Base on December 4, 2026:
+/// the accessibility bus, as found on Base with GTK 4.22, Qt 6.11, and Chromium 158:
 ///
 /// - GTK 4 offers its tree with nothing set.
 /// - Qt 6 offers its tree only with `QT_LINUX_ACCESSIBILITY_ALWAYS_ON`, or

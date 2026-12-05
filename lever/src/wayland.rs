@@ -590,6 +590,9 @@ struct ManagerConn {
 pub enum TreeBridgeEvent {
     Watch(crate::tree::bridge::Watch),
     Unwatch(String),
+    /// Fulcrum refused a change to this window's tree: the bridge gives the
+    /// whole tree again.
+    Refused(String),
 }
 
 /// Lever's single persistent Wayland connection to Fulcrum's
@@ -801,6 +804,7 @@ impl FulcrumWaylandManager {
                 crowbar_agent_tree_update_v1::Event::decode(msg.header.opcode, &mut reader)
             {
                 eprintln!("crowbar-lever: Fulcrum refused the tree of window {window_id}: {message}");
+                conn.tree_events.push_back(TreeBridgeEvent::Refused(window_id));
             }
             let deadline = Instant::now() + Duration::from_millis(50);
             let _ = conn
@@ -1178,6 +1182,7 @@ impl FulcrumWaylandManager {
                 nodes,
                 removes,
                 focus,
+                replace,
             } => (|| {
                 let id = conn.raw.alloc_id();
                 conn.raw.send(
@@ -1189,6 +1194,10 @@ impl FulcrumWaylandManager {
                     deadline,
                 )?;
                 conn.tree_updates.insert(id, window_id.clone());
+                if *replace {
+                    conn.raw
+                        .send(id, crowbar_agent_tree_update_v1::Request::Replace, deadline)?;
+                }
                 for remove in removes {
                     conn.raw.send(
                         id,
@@ -2991,8 +3000,6 @@ pub(crate) fn owned_window_refusal(
 /// Maximum capture edge in Fulcrum (`compositor/src/scene.rs:MAX_CAPTURE_EDGE`).
 const MAX_FULCRUM_CAPTURE_EDGE: u64 = 4096;
 
-/// Mirrors Fulcrum's `window_capture_pixel_size` to check whether a pre-capture
-/// snapshot's logical window rect still matches the actual captured frame size.
 /// The size of the image a capture of a window this size gives a harness:
 /// Fulcrum's pixels, scaled to at most [`MAX_CAPTURE_EDGE`] on the longest
 /// edge, as Lever's encoder scales them.
@@ -3009,6 +3016,8 @@ pub fn expected_capture_size(logical_w: u32, logical_h: u32, scale_120: u32) -> 
     )
 }
 
+/// Mirrors Fulcrum's `window_capture_pixel_size` to check whether a pre-capture
+/// snapshot's logical window rect still matches the actual captured frame size.
 fn expected_window_capture_pixel_size(logical_w: u32, logical_h: u32, scale_120: u32) -> (u32, u32) {
     let scale = u64::from(scale_120.max(1));
     let pix_w = ((u64::from(logical_w) * scale + 60) / 120).max(1);

@@ -604,11 +604,15 @@ Fulcrum listens for Lever's persistent Wayland manager connection (accepting
   the window (its Wayland peer's PID), its title, its geometry's corner and
   size within its surface, and the surface's size; it sends `watch` again when
   any of these change, and `unwatch` when no share lets any thread see the
-  window, the window closes, or the desktop locks, dropping the tree it held.
+  window, the window closes, the desktop locks, or no thread has read it for
+  30 s (`TREE_IDLE`), dropping the tree it held.
   The bridge gives a tree, and then each change, with
   `crowbar_agent_tree_update_v1` (`node`, `remove`, and `commit`, applied all
-  or none, answered `applied` or `refused`), or says with `unavailable` why
-  none can be read. A node carries AccessKit's role name, its name, its value
+  or none, answered `applied` or `refused`; `replace` makes a change the
+  whole tree, as after the bridge lost track), or says with `unavailable` why
+  none can be read. A change committed while the desktop is locked, or no
+  share lets a thread see the window, is refused, even in the turn the lock
+  or the share's end came in. The bridge may hold eight open changes. A node carries AccessKit's role name, its name, its value
   (text), its state and act bits, its parent and order, and its place in the
   window's own logical coordinates, the ones the input ops take. A tree has
   one root; what no longer reaches it goes with what it held. Each window's
@@ -753,8 +757,12 @@ on the shell's or the person's apps' socket), Fulcrum offers:
     images on its side).
   - **Tree reads** (`read_tree`, #530): creates a `crowbar_agent_tree_v1`
     that is sent the window's whole tree (`node` events, root first) and
-    `done(focus)`, and then each change (`removed` and `node`, then `done`)
-    for as long as the read is allowed. It is allowed under any share that
+    `done(focus)`, and then each change (`removed` and `node`, then `done`;
+    `removed` names one node) for as long as the read is allowed, checked
+    again for each reader at each change. A read's first tree is a take, as a
+    capture is: it uses up a one-time share, draws the brief outline, and is
+    told as `share_take`; a read only a one-time share allowed ends after its
+    first `done`. It is allowed under any share that
     lets the thread see the window, the same test as the window list's: a
     capture share or allowance, a use share, or unlocked `YOLO mode`. It is
     refused, and a live read ended, with `refused(reason, message)`:

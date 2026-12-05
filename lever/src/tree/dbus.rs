@@ -27,7 +27,7 @@ use zbus::{
 };
 
 use super::{
-    bridge::{Bus, NodeKey, RawNode},
+    bridge::{Bus, NodeKey, RawNode, Summary},
     vocab::AtspiStates,
     worker::Command,
 };
@@ -150,7 +150,41 @@ fn children(list: Vec<(String, OwnedObjectPath)>) -> Vec<NodeKey> {
         .collect()
 }
 
+impl Drop for DbusBus {
+    /// Closing the connection ends the event listener's iterator, and the
+    /// registry forgets the events this connection asked apps to send.
+    fn drop(&mut self) {
+        let _ = self.conn.clone().close();
+    }
+}
+
 impl Bus for DbusBus {
+    fn alive(&self) -> bool {
+        self.alive.load(Ordering::Relaxed)
+    }
+
+    fn summary(&mut self, key: &NodeKey) -> Result<Summary, String> {
+        let name = self
+            .property(key, ACCESSIBLE, "Name")
+            .ok()
+            .and_then(|v| String::try_from(v).ok())
+            .unwrap_or_default();
+        let extents = self
+            .call::<_, (i32, i32, i32, i32)>(key, "org.a11y.atspi.Component", "GetExtents", &(COORD_WINDOW,))
+            .ok();
+        let kids: Vec<(String, OwnedObjectPath)> = self.call(key, ACCESSIBLE, "GetChildren", &())?;
+        Ok(Summary {
+            name,
+            extents,
+            children: children(kids),
+        })
+    }
+
+    fn states(&mut self, key: &NodeKey) -> Result<AtspiStates, String> {
+        let words: Vec<u32> = self.call(key, ACCESSIBLE, "GetState", &())?;
+        Ok(AtspiStates::from_words(&words))
+    }
+
     fn apps(&mut self) -> Result<Vec<(NodeKey, u32)>, String> {
         if !self.alive.load(Ordering::Relaxed) {
             return Err("the accessibility bus went".into());
@@ -246,5 +280,17 @@ impl<T: Bus + ?Sized> Bus for Box<T> {
 
     fn node(&mut self, key: &NodeKey) -> Result<RawNode, String> {
         (**self).node(key)
+    }
+
+    fn summary(&mut self, key: &NodeKey) -> Result<Summary, String> {
+        (**self).summary(key)
+    }
+
+    fn states(&mut self, key: &NodeKey) -> Result<AtspiStates, String> {
+        (**self).states(key)
+    }
+
+    fn alive(&self) -> bool {
+        (**self).alive()
     }
 }
