@@ -43,6 +43,9 @@ SHELL_SOCKET = "/run/crowbar/compositor-shell/wayland"
 CONTROL_SOCKET = "/run/crowbar/compositor-shell/control"
 APPS_SOCKET = "/run/crowbar-apps/wayland-0"
 AGENT_WAYLAND_SOCKET = "/run/crowbar/compositor-agent/wayland"
+# The person's `crowbar` command reaches the actions on windows and workspaces
+# here, beside the apps' socket, as on Base (ADR 0057).
+PERSON_ACTIONS_SOCKET = "/run/crowbar-apps/actions"
 ROOT_HELPER_SOCKET = "/run/crowbar/compositor-root-helper/compositor"
 SHELL_DIR, APPS_DIR, AGENT_DIR, ROOT_HELPER_DIR = (
     path.rsplit("/", 1)[0]
@@ -80,6 +83,7 @@ GPU = {"wp_linux_drm_syncobj_manager_v1", "zwp_linux_dmabuf_v1"}
 APP_ROW = EVERY_CLIENT | GPU
 SHELL_ALONE = {"zwlr_layer_shell_v1"}
 LEVER_ROW = {"crowbar_agent_manager_v1", "crowbar_agent_context_v1"}
+PERSON_ACTIONS_ROW = {"crowbar_windows_v1"}
 CAPTURE_AND_AGENT = {
     "ext_foreign_toplevel_list_v1",
     "ext_image_copy_capture_manager_v1",
@@ -88,6 +92,7 @@ CAPTURE_AND_AGENT = {
     "crowbar_agent_manager_v1",
     "crowbar_agent_context_v1",
     "crowbar_agent_ops_v1",
+    "crowbar_windows_v1",
 }
 APPS_REFUSED_EXPECTED = {"zwlr_layer_shell_v1", "ext_session_lock_manager_v1",
                          "wp_security_context_manager_v1"} | CAPTURE_AND_AGENT
@@ -344,6 +349,7 @@ def run_checks(ev, built):
                f"'echo /proc/$$/fd/* >/tmp/started-with; exec crowbar-compositor --backend tty --shell-socket {SHELL_SOCKET} --shell-uid {SHELL_UID} "
                f"--shell-control-socket {CONTROL_SOCKET} --apps-socket {APPS_SOCKET} --apps-uid {PERSON_UID} "
                f"--agent-wayland-socket {AGENT_WAYLAND_SOCKET} "
+               f"--person-actions-socket {PERSON_ACTIONS_SOCKET} --thread-cgroups /crowbar-lever/threads "
                f"--root-helper-socket {ROOT_HELPER_SOCKET} --root-helper-uid 0 "
                ">/tmp/compositor.log 2>&1'")
         up = wait_for(ev, "the compositor", lambda: "compositor is up" in ev.compositor_log())
@@ -406,22 +412,25 @@ def run_checks(ev, built):
         ev.run("cat /proc/sys/kernel/yama/ptrace_scope 2>&1 || echo 'no Yama ptrace_scope'", check=False)
 
         ev.log()
-        ev.log("== the compositor's sockets: only the apps' and Lever manager sockets answer the person's account")
+        ev.log("== the compositor's sockets: only the apps', Lever manager, and person's actions sockets answer the person's account")
         sockets = ev.run("find / -xdev -type s 2>/dev/null; find /run /tmp /dev -type s 2>/dev/null").split()
         sockets = sorted(set(sockets))
-        ours = (SHELL_SOCKET, CONTROL_SOCKET, APPS_SOCKET, AGENT_WAYLAND_SOCKET, ROOT_HELPER_SOCKET)
-        ev.check("the compositor made its five sockets and no other",
+        ours = (SHELL_SOCKET, CONTROL_SOCKET, APPS_SOCKET, AGENT_WAYLAND_SOCKET, ROOT_HELPER_SOCKET,
+                PERSON_ACTIONS_SOCKET)
+        ev.check("the compositor made its six sockets and no other",
                  all(path in sockets for path in ours)
                  and not ev.run("ls -A /run/user/1000").strip()
                  and not [path for path in sockets if "wayland" in path and path not in ours])
         # Each socket on the machine, asked for a Wayland registry by the person's
-        # account. Only the apps' socket and Lever's manager socket may answer.
+        # account. Only the apps' socket, Lever's manager socket, and the
+        # person's actions socket may answer.
         answered = ev.run("for s in " + " ".join(sockets) + f"; do {AS_APP} WAYLAND_DISPLAY=$s timeout 3 "
                           "crowbar-probe globals >/dev/null 2>&1 && echo ANSWERED $s; done; echo asked", check=False)
-        ev.check(f"of the {len(sockets)} sockets on the machine, only the apps' and Lever manager sockets answer the person's account",
+        ev.check(f"of the {len(sockets)} sockets on the machine, only the apps', Lever manager, and person's actions sockets answer the person's account",
                  f"ANSWERED {APPS_SOCKET}" in answered
                  and f"ANSWERED {AGENT_WAYLAND_SOCKET}" in answered
-                 and answered.count("ANSWERED") == 2 and "asked" in answered)
+                 and f"ANSWERED {PERSON_ACTIONS_SOCKET}" in answered
+                 and answered.count("ANSWERED") == 3 and "asked" in answered)
         # The shell's directory keeps the person's account out. Open it, to test the
         # check behind it: the peer's user ID, as the kernel reports it.
         try:
@@ -472,6 +481,24 @@ def run_checks(ev, built):
         ev.check("a peer that is not the person, root or the shell, is refused at Fulcrum's Agent Wayland socket",
                  "ANSWERED" not in agent_wl_others and "asked" in agent_wl_others
                  and refused >= 2,
+                 f"the compositor logged {refused}")
+        # The person's actions socket (ADR 0057): offers the actions on
+        # windows and workspaces alone, to the person's user ID alone.
+        person_actions = interfaces(ev.run(f"{AS_APP} WAYLAND_DISPLAY={PERSON_ACTIONS_SOCKET} wayland-info | grep ^interface"))
+        exactly(ev, "the person's actions socket", person_actions, PERSON_ACTIONS_ROW)
+        try:
+            ev.run(f"chmod o+rx {APPS_DIR}; chmod o+rw {PERSON_ACTIONS_SOCKET}")
+            before = ev.compositor_log().count("refused a peer with the wrong user ID")
+            actions_others = ev.run(
+                f"for as in '' 'chpst -u {SHELL}:{SHELL}'; do $as env WAYLAND_DISPLAY={PERSON_ACTIONS_SOCKET} "
+                "timeout 3 crowbar-probe globals >/dev/null 2>&1 && echo ANSWERED \"$as\"; done; echo asked",
+                check=False,
+            )
+        finally:
+            ev.run(f"chmod 2750 {APPS_DIR}; chmod 660 {PERSON_ACTIONS_SOCKET}")
+        refused = ev.compositor_log().count("refused a peer with the wrong user ID") - before
+        ev.check("a peer that is not the person, root or the shell, is refused at the person's actions socket",
+                 "ANSWERED" not in actions_others and "asked" in actions_others and refused >= 2,
                  f"the compositor logged {refused}")
         # Fulcrum's root-helper ask socket (ADR 0054): serves root (UID 0)
         # alone, refuses the person and shell even when opened, and renders

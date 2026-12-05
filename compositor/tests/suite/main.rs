@@ -55,6 +55,7 @@ mod surfaces;
 mod table;
 mod thread_capture;
 mod viewporter;
+mod window_actions;
 mod windows;
 mod workspaces;
 mod xdg_foreign;

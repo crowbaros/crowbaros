@@ -524,6 +524,7 @@ impl State {
             // First, so no early return below can lose the person letting go.
             if !pressed {
                 self.note_human_release(HumanInput::Key(key));
+                self.note_person_key_up(key);
             }
         }
         // Super tapped alone, with no other key or button between its press
@@ -662,6 +663,9 @@ impl State {
         if source == InputSource::Human {
             if pressed && !SUPER.contains(&key) && !super_held {
                 self.note_human_window_press(focus, Some(HumanInput::Key(key)));
+                // A key that reaches a window or a shell layer is typing
+                // (ADR 0057). Super, and every key Fulcrum kept above, is not.
+                self.note_person_typed(key);
             }
             self.ensure_human_keyboard_focus(focus);
         }

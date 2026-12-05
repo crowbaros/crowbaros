@@ -10,6 +10,7 @@ use fulcrum_wire::{
             crowbar_agent_clipboard_read_v1, crowbar_agent_context_v1, crowbar_agent_manager_v1, crowbar_agent_op_v1,
             crowbar_agent_ops_v1, crowbar_thread_socket_v1,
         },
+        crowbar_windows_v1::{crowbar_windows_list_v1, crowbar_windows_op_v1, crowbar_windows_v1},
         cursor_shape_v1::{wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1},
         ext_foreign_toplevel_list_v1::{ext_foreign_toplevel_handle_v1, ext_foreign_toplevel_list_v1},
         ext_image_capture_source_v1::{
@@ -150,6 +151,7 @@ pub struct State {
     pub(crate) shares: crate::shares::Shares,
     pub(crate) agent_input: crate::agent_input::AgentInput,
     pub(crate) agent_ops: crate::agent_ops::AgentOpsState,
+    pub(crate) window_actions: crate::window_actions::WindowActionsState,
     pub(crate) thread_sockets: crate::thread_sockets::ThreadSockets,
     pub(crate) captures: crate::capture::Captures,
     pub(crate) data: crate::data_device::DataDevices,
@@ -232,6 +234,7 @@ impl State {
             shares: Default::default(),
             agent_input: Default::default(),
             agent_ops: Default::default(),
+            window_actions: Default::default(),
             thread_sockets: Default::default(),
             captures: Default::default(),
             data: crate::data_device::DataDevices::default(),
@@ -324,6 +327,11 @@ impl State {
             &crowbar_agent_ops_v1::INFO,
             crate::agent_ops::AGENT_OPS_VERSION,
             GlobalKind::AgentOps,
+        );
+        self.add_global(
+            &crowbar_windows_v1::INFO,
+            crate::window_actions::WINDOWS_VERSION,
+            GlobalKind::Windows,
         );
         self.add_global(
             &ext_foreign_toplevel_list_v1::INFO,
@@ -880,6 +888,13 @@ impl State {
                 }
                 ObjectKind::AgentOps => crowbar_agent_ops_v1::Request::decode(opcode, &mut args).map(Request::AgentOps),
                 ObjectKind::AgentOp => crowbar_agent_op_v1::Request::decode(opcode, &mut args).map(Request::AgentOp),
+                ObjectKind::Windows => crowbar_windows_v1::Request::decode(opcode, &mut args).map(Request::Windows),
+                ObjectKind::WindowsList => {
+                    crowbar_windows_list_v1::Request::decode(opcode, &mut args).map(Request::WindowsList)
+                }
+                ObjectKind::WindowsOp => {
+                    crowbar_windows_op_v1::Request::decode(opcode, &mut args).map(Request::WindowsOp)
+                }
                 ObjectKind::AgentClipboardRead => {
                     crowbar_agent_clipboard_read_v1::Request::decode(opcode, &mut args).map(Request::AgentClipboardRead)
                 }
@@ -1011,6 +1026,9 @@ impl State {
             Request::AgentOps(request) => self.agent_ops_request(client_id, id, request)?,
             Request::AgentOp(request) => self.agent_op_request(client_id, id, request)?,
             Request::AgentClipboardRead(request) => self.agent_clipboard_read_request(request)?,
+            Request::Windows(request) => self.windows_request(client_id, request)?,
+            Request::WindowsList(crowbar_windows_list_v1::Request::Destroy) => {}
+            Request::WindowsOp(crowbar_windows_op_v1::Request::Destroy) => {}
             Request::ForeignToplevelList(list_id, request) => self.foreign_toplevel_list_request(list_id, request)?,
             Request::ForeignToplevelHandle(handle_id, request) => {
                 self.foreign_toplevel_handle_request(handle_id, request)?
@@ -1145,6 +1163,9 @@ enum Request {
     AgentOps(crowbar_agent_ops_v1::Request),
     AgentOp(crowbar_agent_op_v1::Request),
     AgentClipboardRead(crowbar_agent_clipboard_read_v1::Request),
+    Windows(crowbar_windows_v1::Request),
+    WindowsList(crowbar_windows_list_v1::Request),
+    WindowsOp(crowbar_windows_op_v1::Request),
     ForeignToplevelList(crate::capture::ToplevelListId, ext_foreign_toplevel_list_v1::Request),
     ForeignToplevelHandle(
         crate::capture::ToplevelHandleId,

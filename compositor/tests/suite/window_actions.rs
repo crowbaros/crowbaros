@@ -1,0 +1,407 @@
+//! The actions on windows and workspaces, `crowbar_windows_v1` (CrowbarOS
+//! ADR 0049, ADR 0057): who is offered them, each action, the refusal while
+//! the person types, the shell's surfaces out of reach, a locked desktop, a
+//! window brought onto a used display, and a thread's process on the
+//! person's actions socket.
+
+use std::time::Duration;
+
+use crowbar_compositor::{
+    InputSource,
+    agent::{AGENT_APP_ID, AGENT_NAMESPACE},
+};
+use crowbar_probe::LayerRequest;
+use fulcrum_wire::protocol::{
+    crowbar_windows_v1::crowbar_windows_op_v1::reason,
+    wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::{
+        anchor::{BOTTOM, RIGHT, TOP},
+        keyboard_interactivity::ON_DEMAND,
+    },
+};
+
+use crate::common::{
+    Compositor,
+    agent_ops::LeverOpsHarness,
+    another_uid,
+    control::Control,
+    own_uid,
+    windows::{Answer, Listed, ListedWindow, WindowsClient},
+};
+
+const KEY_A: u32 = 30;
+const KEY_LEFTMETA: u32 = 125;
+const OVERLAY: u32 = 3;
+const QUIET: Duration = Duration::from_millis(300);
+
+fn person(compositor: &Compositor) -> WindowsClient {
+    WindowsClient::connect(&compositor.person_actions_socket()).expect("the person's actions socket")
+}
+
+fn listed(client: &mut WindowsClient) -> (u32, Vec<ListedWindow>) {
+    match client.list().unwrap() {
+        Listed::Windows { workspace, windows } => (workspace, windows),
+        refused => panic!("the list was refused: {refused:?}"),
+    }
+}
+
+fn window(client: &mut WindowsClient, title: &str) -> ListedWindow {
+    listed(client)
+        .1
+        .into_iter()
+        .find(|window| window.title == title)
+        .unwrap_or_else(|| panic!("no window titled {title}"))
+}
+
+fn id_of(client: &mut WindowsClient, title: &str) -> String {
+    window(client, title).id
+}
+
+fn reply(control: &mut Control, request: &str) -> String {
+    control.send(request);
+    loop {
+        let message = control.message();
+        if message.starts_with(r#"{"reply":"#) {
+            return message;
+        }
+    }
+}
+
+fn workspace(compositor: &Compositor) -> u32 {
+    compositor.with(|state| state.workspace())
+}
+
+#[test]
+fn the_actions_are_offered_on_a_threads_socket_and_the_persons_actions_socket_alone() {
+    let compositor = Compositor::start();
+    let person = WindowsClient::globals_at(&compositor.person_actions_socket()).unwrap();
+    assert_eq!(
+        person,
+        vec!["crowbar_windows_v1".to_string()],
+        "the person's socket offers one global"
+    );
+
+    let apps = WindowsClient::globals_at(&compositor.parts.apps.socket).unwrap();
+    assert!(!apps.iter().any(|global| global == "crowbar_windows_v1"), "{apps:?}");
+    let shell = WindowsClient::globals_at(&compositor.parts.shell.socket).unwrap();
+    assert!(!shell.iter().any(|global| global == "crowbar_windows_v1"), "{shell:?}");
+
+    let mut lever = compositor.lever_wayland();
+    assert!(!lever.globals().iter().any(|global| global == "crowbar_windows_v1"));
+    let socket = lever.create_thread_socket("t-1").unwrap();
+    let thread = WindowsClient::globals_at(&socket.path).unwrap();
+    assert!(thread.iter().any(|global| global == "crowbar_windows_v1"), "{thread:?}");
+}
+
+#[test]
+fn the_persons_actions_socket_takes_the_persons_user_id_alone() {
+    let compositor = Compositor::start_trusting(own_uid(), another_uid());
+    assert!(
+        WindowsClient::connect(&compositor.person_actions_socket()).is_err(),
+        "a peer that is not the person was served"
+    );
+}
+
+#[test]
+fn the_person_lists_every_window_but_the_shells() {
+    let compositor = Compositor::start();
+    let mut shell = compositor.shell();
+    let agent = shell
+        .open_toplevel("Agent", AGENT_APP_ID, (300, 300), 0xff10_2030)
+        .unwrap();
+    let mut app = compositor.app();
+    let _one = app.open_toplevel("one", "foot", (200, 120), 0xff20_4080).unwrap();
+    let _two = app.open_toplevel("two", "editor", (200, 120), 0xff40_2080).unwrap();
+    app.roundtrip().unwrap();
+
+    let mut person = person(&compositor);
+    let (shows, windows) = listed(&mut person);
+    assert_eq!(shows, 1);
+    assert_eq!(windows.len(), 2, "{windows:?}");
+    let one = windows.iter().find(|window| window.title == "one").unwrap();
+    let two = windows.iter().find(|window| window.title == "two").unwrap();
+    assert_eq!((one.app_id.as_str(), one.workspace), ("foot", 1));
+    assert_eq!(one.display.as_deref(), Some("TEST-1"));
+    assert!(!one.focused);
+    assert!(two.focused, "the newest window has the keyboard");
+    assert!(windows.iter().all(|window| window.app_id != AGENT_APP_ID));
+
+    // The Agent's surface is out of reach, by its ID as by any other.
+    let mut control = Control::connect(&compositor);
+    let snapshot = reply(&mut control, r#"{"op":"snapshot"}"#);
+    let agent_id = snapshot
+        .split(r#""id":""#)
+        .skip(1)
+        .find(|part| part.contains(&format!(r#""app_id":"{AGENT_APP_ID}""#)))
+        .and_then(|part| part.split('"').next())
+        .expect("the Agent's window is in the shell's snapshot")
+        .to_string();
+    for answer in [
+        person.focus_window(&agent_id).unwrap(),
+        person.close_window(&agent_id).unwrap(),
+        person.move_window(&agent_id, 2).unwrap(),
+    ] {
+        assert_eq!(answer.name(), "not_found", "{answer:?}");
+    }
+    assert_eq!(person.focus_window("0xffffff").unwrap().name(), "not_found");
+    assert_eq!(person.focus_window("two").unwrap().name(), "not_found");
+    shell.roundtrip().unwrap();
+    assert!(shell.take_event(agent.toplevel, "close").is_none());
+}
+
+#[test]
+fn the_person_shows_moves_focuses_and_closes_windows() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let one = app.open_toplevel("one", "foot", (200, 120), 0xff20_4080).unwrap();
+    let two = app.open_toplevel("two", "editor", (200, 120), 0xff40_2080).unwrap();
+    app.roundtrip().unwrap();
+    let mut person = person(&compositor);
+    let one_id = id_of(&mut person, "one");
+    let two_id = id_of(&mut person, "two");
+
+    assert_eq!(person.show_workspace(3).unwrap(), Answer::Done);
+    assert_eq!(workspace(&compositor), 3);
+    for bad in [0, 10] {
+        let answer = person.show_workspace(bad).unwrap();
+        assert!(
+            matches!(answer, Answer::Refused { reason: r, .. } if r == reason::INVALID_REQUEST),
+            "{answer:?}"
+        );
+    }
+    assert_eq!(person.move_window(&one_id, 0).unwrap().name(), "invalid_request");
+    assert_eq!(workspace(&compositor), 3);
+    assert_eq!(person.show_workspace(1).unwrap(), Answer::Done);
+
+    // Moving leaves the workspace that shows where it is.
+    assert_eq!(person.move_window(&one_id, 2).unwrap(), Answer::Done);
+    assert_eq!(window(&mut person, "one").workspace, 2);
+    assert_eq!(workspace(&compositor), 1);
+
+    // Focusing shows the window's workspace and gives it the keyboard.
+    assert_eq!(person.focus_window(&one_id).unwrap(), Answer::Done);
+    assert_eq!(workspace(&compositor), 2);
+    assert!(window(&mut person, "one").focused);
+    assert_eq!(listed(&mut person).0, 2);
+
+    // Closing asks the window, as its own close would.
+    assert_eq!(person.close_window(&two_id).unwrap(), Answer::Done);
+    app.roundtrip().unwrap();
+    assert!(
+        app.take_event(two.toplevel, "close").is_some(),
+        "two was not asked to close"
+    );
+    assert!(
+        app.take_event(one.toplevel, "close").is_none(),
+        "one was asked to close"
+    );
+}
+
+#[test]
+fn a_thread_never_moves_the_keyboard_while_the_person_types() {
+    let compositor = Compositor::start();
+    compositor.with(|state| state.set_typing_quiet(QUIET));
+    let mut app = compositor.app();
+    app.listen_to_keyboard().unwrap();
+    let _one = app.open_toplevel("one", "foot", (200, 120), 0xff20_4080).unwrap();
+    let two = app.open_toplevel("two", "editor", (200, 120), 0xff40_2080).unwrap();
+    app.roundtrip().unwrap();
+    let mut lever = compositor.lever_wayland();
+    let socket = lever.create_thread_socket("t-1").unwrap();
+    let mut thread = WindowsClient::connect(&socket.path).unwrap();
+    let mut person = person(&compositor);
+    let one_id = id_of(&mut person, "one");
+    let two_id = id_of(&mut person, "two");
+    assert!(window(&mut person, "two").focused);
+
+    // A key held down in the window with the keyboard is typing.
+    compositor.key(KEY_A, true);
+    assert!(compositor.with(|state| state.person_is_typing()));
+    for answer in [
+        thread.focus_window(&one_id).unwrap(),
+        thread.show_workspace(2).unwrap(),
+        thread.move_window(&two_id, 2).unwrap(),
+        thread.close_window(&two_id).unwrap(),
+    ] {
+        match &answer {
+            Answer::Refused { reason: r, message } => {
+                assert_eq!(*r, reason::TYPING);
+                assert!(message.contains("typing"), "{message}");
+            }
+            Answer::Done => panic!("a thread moved the keyboard while the person typed"),
+        }
+    }
+    assert!(window(&mut person, "two").focused, "the keyboard moved");
+    assert_eq!(workspace(&compositor), 1);
+    app.roundtrip().unwrap();
+    assert!(app.take_event(two.toplevel, "close").is_none());
+
+    // What leaves the keyboard where it is goes ahead.
+    assert_eq!(thread.move_window(&one_id, 3).unwrap(), Answer::Done);
+    assert_eq!(thread.focus_window(&two_id).unwrap(), Answer::Done);
+    assert_eq!(thread.move_window(&one_id, 1).unwrap(), Answer::Done);
+
+    // Held past the quiet period, it is still typing.
+    std::thread::sleep(QUIET + Duration::from_millis(100));
+    assert_eq!(thread.focus_window(&one_id).unwrap().name(), "typing");
+
+    // Let go, the person still types until the quiet period passes.
+    compositor.key(KEY_A, false);
+    assert_eq!(thread.focus_window(&one_id).unwrap().name(), "typing");
+
+    // The person's own call is their own hand.
+    compositor.key(KEY_A, true);
+    compositor.key(KEY_A, false);
+    assert_eq!(person.focus_window(&one_id).unwrap(), Answer::Done);
+    assert!(window(&mut person, "one").focused);
+    // So is the shell's bar, on its own channel.
+    let mut control = Control::connect(&compositor);
+    assert_eq!(
+        reply(&mut control, &format!(r#"{{"op":"focus_window","id":"{two_id}"}}"#)),
+        r#"{"reply":"ok"}"#
+    );
+
+    std::thread::sleep(QUIET + Duration::from_millis(100));
+    assert!(!compositor.with(|state| state.person_is_typing()));
+    assert_eq!(thread.focus_window(&one_id).unwrap(), Answer::Done);
+    assert!(window(&mut person, "one").focused);
+
+    // Super, which Fulcrum keeps, and the pointer are not typing.
+    compositor.key(KEY_LEFTMETA, true);
+    compositor.key(KEY_LEFTMETA, false);
+    compositor.click(5, 5);
+    assert!(!compositor.with(|state| state.person_is_typing()));
+    assert_eq!(thread.focus_window(&two_id).unwrap(), Answer::Done);
+}
+
+#[test]
+fn a_locked_desktop_refuses_every_window_action() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let _one = app.open_toplevel("one", "foot", (200, 120), 0xff20_4080).unwrap();
+    app.roundtrip().unwrap();
+    let mut person = person(&compositor);
+    let one_id = id_of(&mut person, "one");
+    let mut lever = compositor.lever_wayland();
+    let socket = lever.create_thread_socket("t-1").unwrap();
+    let mut thread = WindowsClient::connect(&socket.path).unwrap();
+
+    compositor.with(|state| state.lock("test"));
+    for client in [&mut person, &mut thread] {
+        match client.list().unwrap() {
+            Listed::Refused { reason: r, .. } => assert_eq!(r, reason::LOCKED),
+            listed => panic!("a locked desktop listed its windows: {listed:?}"),
+        }
+        for answer in [
+            client.show_workspace(2).unwrap(),
+            client.move_window(&one_id, 2).unwrap(),
+            client.focus_window(&one_id).unwrap(),
+            client.close_window(&one_id).unwrap(),
+            client.focus_window("0xffffff").unwrap(),
+        ] {
+            assert_eq!(answer.name(), "locked", "{answer:?}");
+        }
+    }
+    assert_eq!(workspace(&compositor), 1);
+
+    let mut control = Control::connect(&compositor);
+    assert_eq!(reply(&mut control, r#"{"op":"unlock"}"#), r#"{"reply":"ok"}"#);
+    assert_eq!(listed(&mut person).1.len(), 1);
+}
+
+#[test]
+fn a_window_a_thread_moves_onto_a_display_it_uses_is_under_that_use_share() {
+    let compositor = Compositor::start();
+    compositor.with(|state| state.set_typing_quiet(Duration::from_millis(50)));
+    let mut control = Control::connect(&compositor);
+    let mut shell = compositor.shell();
+    let _drawer = shell
+        .open_layer(
+            LayerRequest {
+                layer: OVERLAY,
+                namespace: AGENT_NAMESPACE,
+                size: (400, 0),
+                anchor: TOP | BOTTOM | RIGHT,
+                exclusive_zone: -1,
+                keyboard: ON_DEMAND,
+            },
+            0xff10_2030,
+        )
+        .unwrap();
+    let mut app = compositor.app();
+    app.listen_to_pointer().unwrap();
+    let _far = app.open_toplevel("far", "foot", (300, 200), 0xff20_4080).unwrap();
+    app.roundtrip().unwrap();
+    let mut person = person(&compositor);
+    let far = id_of(&mut person, "far");
+    assert_eq!(person.move_window(&far, 2).unwrap(), Answer::Done);
+
+    let mut harness = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
+
+    // The person shares the use of the display, on workspace 1, by hand.
+    assert_eq!(reply(&mut control, r#"{"op":"focus_agent"}"#), r#"{"reply":"ok"}"#);
+    shell.roundtrip().unwrap();
+    compositor.with(|state| state.handle_key_from(InputSource::Human, 28, true, 1));
+    compositor.with(|state| state.handle_key_from(InputSource::Human, 28, false, 2));
+    assert_eq!(
+        reply(
+            &mut control,
+            r#"{"op":"grant_share","thread":"t-use","kind":"use_display","scope":"allowance","target":"TEST-1"}"#
+        ),
+        r#"{"reply":"ok"}"#
+    );
+
+    let refused = harness.thread("t-use").click(&far, 20, 20, 0, 1, 0).unwrap();
+    assert_eq!(refused.reason_str(), Some("not_shared"), "{refused:?}");
+
+    let path = harness.sockets["t-use"].path.clone();
+    let mut thread = WindowsClient::connect(&path).unwrap();
+    assert_eq!(thread.move_window(&far, 1).unwrap(), Answer::Done);
+    let used = harness.thread("t-use").click(&far, 20, 20, 0, 1, 0).unwrap();
+    assert!(used.is_done(), "{used:?}");
+}
+
+/// The control group this test process is in, split into its parent and its
+/// last part, or none where the process sits at the top.
+fn own_cgroup() -> Option<(String, String)> {
+    let file = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    let path = file
+        .lines()
+        .find_map(|line| line.strip_prefix("0::"))?
+        .trim()
+        .to_string();
+    let (parent, last) = path.rsplit_once('/')?;
+    (!parent.is_empty() && !last.is_empty()).then(|| (parent.to_string(), last.to_string()))
+}
+
+#[test]
+fn a_threads_process_on_the_persons_actions_socket_is_held_to_that_threads_rules() {
+    let Some((parent, last)) = own_cgroup() else {
+        eprintln!("skipped: this process sits at the top of its control group tree");
+        return;
+    };
+    assert_eq!(
+        crowbar_compositor::thread_of_cgroup(&format!("0::{parent}/{last}\n"), &parent).as_deref(),
+        Some(last.as_str())
+    );
+    let compositor = Compositor::start();
+    compositor.with(|state| state.set_typing_quiet(QUIET));
+    let mut app = compositor.app();
+    let _one = app.open_toplevel("one", "foot", (200, 120), 0xff20_4080).unwrap();
+    let _two = app.open_toplevel("two", "editor", (200, 120), 0xff40_2080).unwrap();
+    app.roundtrip().unwrap();
+
+    let mut before = person(&compositor);
+    let one_id = id_of(&mut before, "one");
+    compositor.with(move |state| state.set_thread_cgroups(Some(parent)));
+    let mut as_thread = person(&compositor);
+
+    compositor.key(KEY_A, true);
+    assert_eq!(
+        as_thread.focus_window(&one_id).unwrap().name(),
+        "typing",
+        "a process in a thread's control group was taken for the person"
+    );
+    // A connection made before Fulcrum knew where threads live is the person's.
+    assert_eq!(before.focus_window(&one_id).unwrap(), Answer::Done);
+    compositor.key(KEY_A, false);
+}

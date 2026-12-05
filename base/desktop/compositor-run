@@ -8,7 +8,10 @@ exec >>/var/log/crowbar-compositor.log 2>&1
 # Harness socket in a directory only the compositor and the person's group can
 # enter. The compositor accepts each by the peer's user ID as well (ADR 0032),
 # and the launcher links the apps' socket into the person's runtime directory
-# as `wayland-0`. The
+# as `wayland-0`. The person's `crowbar` command reaches the actions on
+# windows and workspaces at the person's actions socket beside it, at a
+# terminal, a console, or over SSH; a caller in one of Lever's thread control
+# groups there is held to that thread's rules (ADR 0057). The
 # unlock helper, as root, reaches the compositor's unlock socket in a
 # directory no one else can enter; once it listens, only the helper's word
 # unlocks, and the desktop starts locked (ADR 0032).
@@ -35,6 +38,8 @@ exec openvt -c 2 -s -f -w -- chpst -u crowbar-compositor:crowbar-compositor:_sea
   --shell-control-socket /run/crowbar-trusted/compositor/control \
   --apps-socket /run/crowbar-apps/wayland-0 --apps-uid 1003 \
   --agent-wayland-socket /run/crowbar-trusted/agent/wayland \
+  --person-actions-socket /run/crowbar-apps/actions \
+  --thread-cgroups /crowbar-lever/threads \
   --unlock-socket /run/crowbar-trusted/unlock/compositor --unlock-uid 0 \
   --root-helper-socket /run/crowbar-trusted/root-helper/compositor --root-helper-uid 0 \
   --ctrl-alt-del-socket /run/crowbar-ctrl-alt-del/socket \
