@@ -196,8 +196,10 @@ fn cap(text: &str, max: usize) -> String {
     text[..end].to_string()
 }
 
+// What an app says of a place is its own: the arithmetic on it saturates,
+// so no number it gives can overflow.
 fn near(a: (i32, i32), b: (i32, i32)) -> bool {
-    (a.0 - b.0).abs() <= SIZE_SLACK && (a.1 - b.1).abs() <= SIZE_SLACK
+    a.0.saturating_sub(b.0).saturating_abs() <= SIZE_SLACK && a.1.saturating_sub(b.1).saturating_abs() <= SIZE_SLACK
 }
 
 /// Whether a frame of this size can be this window: the window's size, its
@@ -205,7 +207,7 @@ fn near(a: (i32, i32), b: (i32, i32)) -> bool {
 /// toolkit draws itself.
 fn fits(frame: (i32, i32), watch: &Watch) -> bool {
     let window = (watch.geometry.2, watch.geometry.3);
-    let (dw, dh) = (window.0 - frame.0, window.1 - frame.1);
+    let (dw, dh) = (window.0.saturating_sub(frame.0), window.1.saturating_sub(frame.1));
     near(frame, window)
         || near(frame, watch.surface)
         || ((0..=DECORATION_SLACK).contains(&dw) && (dw / 2..=DECORATION_SLACK).contains(&dh))
@@ -247,6 +249,10 @@ pub fn match_frame<B: Bus>(bus: &mut B, watch: &Watch) -> Result<NodeKey, String
     if !several {
         return Ok(titled.into_iter().next().expect("one").0);
     }
+    // A window whose place could not be read cannot be ruled out.
+    if titled.iter().any(|(_, f)| f.extents.is_none()) {
+        return Err(unread());
+    }
     let count = titled.len();
     let sized: Vec<_> = titled
         .into_iter()
@@ -280,16 +286,17 @@ const DECORATION_SLACK: i32 = 64;
 pub fn frame_offset(frame: (i32, i32, i32, i32), watch: &Watch) -> (i32, i32) {
     let (fx, fy, fw, fh) = frame;
     let window = (watch.geometry.2, watch.geometry.3);
-    let (dw, dh) = (window.0 - fw, window.1 - fh);
+    let (dw, dh) = (window.0.saturating_sub(fw), window.1.saturating_sub(fh));
+    let (nx, ny) = (fx.saturating_neg(), fy.saturating_neg());
     if near((fw, fh), window) {
-        (-fx, -fy)
+        (nx, ny)
     } else if near((fw, fh), watch.surface) && watch.surface != window {
-        (-fx - watch.geometry.0, -fy - watch.geometry.1)
+        (nx.saturating_sub(watch.geometry.0), ny.saturating_sub(watch.geometry.1))
     } else if (0..=DECORATION_SLACK).contains(&dw) && (dw / 2..=DECORATION_SLACK).contains(&dh) {
         let border = dw / 2;
-        (-fx + border, -fy + dh - border)
+        (nx.saturating_add(border), ny.saturating_add(dh - border))
     } else {
-        (-fx, -fy)
+        (nx, ny)
     }
 }
 
@@ -331,13 +338,22 @@ impl<B: Bus> BridgeCore<B> {
     /// Fulcrum refused a change, or did not get all of one: forget what it
     /// was given, and give the whole tree again.
     pub fn resync(&mut self, window_id: &str) -> Vec<Output> {
-        let Some(window) = self.windows.get_mut(window_id) else {
+        if !self.forget(window_id) {
             return Vec::new();
+        }
+        self.read(window_id).into_iter().collect()
+    }
+
+    /// Forgets what Fulcrum was given of a window, so its next read gives the
+    /// whole tree. Gives whether the window is watched.
+    pub fn forget(&mut self, window_id: &str) -> bool {
+        let Some(window) = self.windows.get_mut(window_id) else {
+            return false;
         };
         window.sent.clear();
         window.focus = 0;
         window.unavailable = None;
-        self.read(window_id).into_iter().collect()
+        true
     }
 
     /// Fulcrum wants this window's tree, or told it again of a new title or
@@ -521,8 +537,8 @@ impl<B: Bus> BridgeCore<B> {
                 value: value_of(&node),
                 states: vocab::states(node.states),
                 actions: vocab::actions(&node.actions, focusable, takes_value),
-                x: x + offset.0,
-                y: y + offset.1,
+                x: x.saturating_add(offset.0),
+                y: y.saturating_add(offset.1),
                 width: w.max(0),
                 height: h.max(0),
             };
@@ -975,6 +991,68 @@ pub(crate) mod tests {
         assert!(
             matches!(&whole[..], [Output::Give { replace: true, nodes, removes, .. }] if nodes.len() == 3 && removes.is_empty()),
             "{whole:?}"
+        );
+    }
+
+    #[test]
+    fn a_sibling_is_not_chosen_when_a_windows_place_cannot_be_read() {
+        let mut bus = FakeBus::default();
+        bus.gtk_window(":1.5", 700, "/w1", "Notes", (400, 300));
+        bus.gtk_window(":1.5", 700, "/w2", "Notes", (402, 300));
+        // The shared window's place does not answer; its sibling would fit.
+        bus.nodes.get_mut(&key(":1.5", "/w1")).unwrap().extents = None;
+        let mut bridge = BridgeCore::new(bus);
+        let outputs = bridge.watch(watch("0x1", 700, "Notes", (400, 300)));
+        assert!(
+            matches!(&outputs[..], [Output::Unavailable { message, .. }] if message.contains("could not read every window")),
+            "{outputs:?}"
+        );
+    }
+
+    #[test]
+    fn an_apps_extreme_places_do_not_overflow() {
+        let w = Watch {
+            window_id: "0x1".into(),
+            pid: 1,
+            title: String::new(),
+            geometry: (i32::MAX, i32::MIN, i32::MAX, 300),
+            surface: (i32::MIN, i32::MAX),
+        };
+        for frame in [
+            (i32::MIN, i32::MIN, i32::MIN, i32::MIN),
+            (i32::MAX, i32::MAX, i32::MAX, i32::MAX),
+            (0, 0, i32::MIN, 300),
+        ] {
+            let _ = frame_offset(frame, &w);
+            let _ = fits((frame.2, frame.3), &w);
+        }
+        let mut bus = FakeBus::default();
+        bus.gtk_window(":1.5", 700, "/w1", "Far", (400, 300));
+        bus.nodes.get_mut(&key(":1.5", "/w1/button")).unwrap().extents = Some((i32::MAX, i32::MIN, 10, 10));
+        bus.nodes.get_mut(&key(":1.5", "/w1")).unwrap().extents = Some((i32::MIN, i32::MAX, 400, 300));
+        let mut bridge = BridgeCore::new(bus);
+        assert!(matches!(
+            &bridge.watch(watch("0x1", 700, "Far", (400, 300)))[..],
+            [Output::Give { .. }]
+        ));
+    }
+
+    #[test]
+    fn a_refused_whole_tree_is_given_again_at_the_next_read_not_at_once() {
+        let mut bus = FakeBus::default();
+        bus.gtk_window(":1.5", 700, "/w1", "Notes", (400, 300));
+        let mut bridge = BridgeCore::new(bus);
+        bridge.watch(watch("0x1", 700, "Notes", (400, 300)));
+        let reads = bridge.bus.reads;
+        // Forgetting reads nothing now.
+        assert!(bridge.forget("0x1"));
+        assert_eq!(bridge.bus.reads, reads);
+        assert!(!bridge.forget("0x9"));
+        // The next read gives the whole tree.
+        let next = bridge.refresh(None);
+        assert!(
+            matches!(&next[..], [Output::Give { replace: true, nodes, .. }] if nodes.len() == 3),
+            "{next:?}"
         );
     }
 }

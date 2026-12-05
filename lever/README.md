@@ -951,16 +951,19 @@ accessibility bus that Base keeps beside the session bus (#530).
   ([`bridge.rs`](src/tree/bridge.rs)). It reads what is drawn of the window's
   tree, breadth first, up to 2,000 nodes and 384 KiB of text, under Fulcrum's
   bound, asking the bus at most 6,000 times and for at most 3 s a read, never
-  reading a node twice, and never a password field's text; maps AT-SPI's roles, states, and acts into AccessKit's vocabulary
+  reading a node twice, and never asking for a password field's text; maps AT-SPI's roles, states, and acts into AccessKit's vocabulary
   ([`vocab.rs`](src/tree/vocab.rs)); maps each place into the window's own
   logical coordinates, taking away the shadow a toolkit such as Chromium
   places its controls from, and adding the border and title bar a toolkit
   that decorates its own window, as Qt 6 does, places its content inside;
   and gives Fulcrum the whole tree, and then only what changed, after AT-SPI's
   object events settle for 150 ms, or every 5 s for a change no event told,
-  however busy the bus is. When Fulcrum refuses a change, or does not get all
-  of one, the bridge gives the whole tree again, replacing what Fulcrum
-  holds. A window whose app is not on the bus, as `foot` and
+  however busy the bus is. When Fulcrum refuses a change, the bridge gives
+  the whole tree again, replacing what Fulcrum holds; when what was refused,
+  or did not go whole, was already the whole tree, it gives it at the next
+  read, so a refusal never loops. A change that did not go whole is
+  withdrawn. A window whose name or place cannot be read is not ruled out,
+  so no other is chosen in its place. A window whose app is not on the bus, as `foot` and
   CrowbarOS's own apps are not yet, is given as unavailable, with the reason.
 - **What each toolkit gives**, as found on Base with GTK 4.22, Qt 6.11, and
   Chromium 158. GTK 4

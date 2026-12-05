@@ -285,6 +285,21 @@ impl State {
         Ok(())
     }
 
+    /// Why a reader that has its tree may not be sent a change to it now, or
+    /// Ok: it needs a share a take does not use up, as a one-time share left
+    /// behind by one it no longer holds is not.
+    fn tree_change_gate(&self, thread: &str, surface: SurfaceId) -> Result<(), (&'static str, &'static str)> {
+        self.tree_read_gate(thread, surface)?;
+        let disp_ws = self.window_display_and_workspace_for_use(surface);
+        if !self
+            .shares
+            .has_standing_window_share(thread, surface, disp_ws.as_ref().map(|(d, ws)| (d.as_str(), *ws)))
+        {
+            return Err(("not_shared", "no share that lasts lets this thread see the window"));
+        }
+        Ok(())
+    }
+
     /// Whether any thread with a socket may see `surface` now.
     fn some_thread_can_see(&self, surface: SurfaceId) -> bool {
         let threads: HashSet<&str> = self
@@ -618,6 +633,11 @@ impl State {
                     )?;
                 }
                 let surface = parse_window_id(window_id.trim());
+                // A new change for a window supersedes one the bridge left
+                // open for it, as after a send that did not go whole.
+                self.trees
+                    .staged
+                    .retain(|(c, _), staged| *c != client_id || staged.surface != surface);
                 let open = self.trees.staged.keys().filter(|(c, _)| *c == client_id).count();
                 let fault = if surface.is_none() {
                     Some((
@@ -673,6 +693,7 @@ impl State {
     /// The bridge went: every tree goes with it.
     fn tree_bridge_gone(&mut self) {
         self.trees.bridge = None;
+        self.trees.staged.clear();
         let surfaces: Vec<_> = self.trees.windows.keys().copied().collect();
         for surface in surfaces {
             self.refuse_readers_of(
@@ -680,10 +701,13 @@ impl State {
                 "unavailable",
                 "Lever's bridge to the accessibility bus stopped",
             );
-            if let Some(tree) = self.trees.windows.remove(&surface)
-                && let TreeState::Waiting(timer) = tree.state
-            {
-                self.event_loop.cancel_timer(timer);
+            if let Some(tree) = self.trees.windows.remove(&surface) {
+                if let TreeState::Waiting(timer) = tree.state {
+                    self.event_loop.cancel_timer(timer);
+                }
+                if let Some(timer) = tree.idle {
+                    self.event_loop.cancel_timer(timer);
+                }
             }
         }
     }
@@ -905,7 +929,7 @@ impl State {
             }
             // This reader's share may have ended in this turn while another
             // thread's still covers the window.
-            if let Err((code, message)) = self.tree_read_gate(&thread, surface) {
+            if let Err((code, message)) = self.tree_change_gate(&thread, surface) {
                 self.refuse_reader(key, code, message);
                 continue;
             }
@@ -972,10 +996,15 @@ impl State {
             .trees
             .readers
             .iter()
-            .map(|(k, r)| (*k, r.thread.clone(), r.surface))
+            .map(|(k, r)| (*k, r.thread.clone(), r.surface, r.started))
             .collect();
-        for (key, thread, surface) in readers {
-            if let Err((code, message)) = self.tree_read_gate(&thread, surface) {
+        for (key, thread, surface, started) in readers {
+            let gate = if started {
+                self.tree_change_gate(&thread, surface)
+            } else {
+                self.tree_read_gate(&thread, surface)
+            };
+            if let Err((code, message)) = gate {
                 self.refuse_reader(key, code, message);
             }
         }

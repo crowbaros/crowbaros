@@ -317,6 +317,26 @@ impl Shares {
         }
     }
 
+    /// Whether `thread` may see the window `surface` under a share that is
+    /// not used up by a take: YOLO mode, a window allowance, or a live use
+    /// share for the window or its display.
+    pub(crate) fn has_standing_window_share(
+        &self,
+        thread: &str,
+        surface: SurfaceId,
+        window_display_and_workspace: Option<(&str, u32)>,
+    ) -> bool {
+        let session_id = self.agent_session;
+        self.yolo_mode
+            || self
+                .allowances
+                .get(&(thread.to_string(), ShareTarget::Window(surface)))
+                .is_some_and(|bound| bound.session_id == session_id)
+            || self.has_live_use_window(session_id, thread, surface)
+            || window_display_and_workspace
+                .is_some_and(|(display, workspace)| self.has_live_use_display(session_id, thread, display, workspace))
+    }
+
     /// Consumes one matching one-shot capture share when that was what
     /// authorized a Wayland capture. Allowances, YOLO mode, and live use
     /// shares are never consumed by captures.

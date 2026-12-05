@@ -47,14 +47,17 @@ impl Driver {
             self.bridge.send(match event {
                 TreeBridgeEvent::Watch(watch) => Command::Watch(watch),
                 TreeBridgeEvent::Unwatch(window_id) => Command::Unwatch(window_id),
-                TreeBridgeEvent::Refused(window_id) => Command::Resync(window_id),
+                TreeBridgeEvent::Refused { window_id, whole } => Command::Resync { window_id, now: !whole },
             });
         }
         for output in self.bridge.drain() {
             if let Err(error) = self.manager.send_tree_output(&output, Duration::from_millis(500)) {
                 eprintln!("crowbar-lever tree-driver: {error}");
                 if let Some(window_id) = output.window_id() {
-                    self.bridge.send(Command::Resync(window_id.to_string()));
+                    self.bridge.send(Command::Resync {
+                        window_id: window_id.to_string(),
+                        now: false,
+                    });
                 }
             }
         }

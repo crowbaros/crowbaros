@@ -80,7 +80,7 @@ impl Service {
                 bridge.send(match event {
                     TreeBridgeEvent::Watch(watch) => Command::Watch(watch),
                     TreeBridgeEvent::Unwatch(window_id) => Command::Unwatch(window_id),
-                    TreeBridgeEvent::Refused(window_id) => Command::Resync(window_id),
+                    TreeBridgeEvent::Refused { window_id, whole } => Command::Resync { window_id, now: !whole },
                 });
             }
         }
@@ -94,10 +94,10 @@ impl Service {
                 }
             }
         }
-        // What did not reach Fulcrum whole is given whole again.
+        // What did not reach Fulcrum whole is given whole at its next read.
         if let Some(bridge) = self.trees.handle.as_ref() {
             for window_id in lost {
-                bridge.send(Command::Resync(window_id));
+                bridge.send(Command::Resync { window_id, now: false });
             }
         }
     }
@@ -137,6 +137,15 @@ impl Service {
             other => other?,
         };
         let snapshot = self.fetch_fulcrum_snapshot();
+        // The desktop locked as the tree came: nothing of it is given, as for
+        // the clipboard.
+        if snapshot.as_ref().is_none_or(|s| s.locked) {
+            return Err(if snapshot.is_some() {
+                FulcrumError::Locked
+            } else {
+                FulcrumError::Unavailable("Could not verify desktop lock state with Fulcrum.".into())
+            });
+        }
         let coords = self.tree_coords(thread_id, &window_id, snapshot.as_ref());
         let window = snapshot.as_ref().and_then(|s| {
             s.windows

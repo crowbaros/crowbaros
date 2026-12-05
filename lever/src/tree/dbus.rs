@@ -35,6 +35,8 @@ use super::{
 const REGISTRY: &str = "org.a11y.atspi.Registry";
 const ROOT: &str = "/org/a11y/atspi/accessible/root";
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
+/// AT-SPI's role for a password field.
+const ROLE_PASSWORD_TEXT: u32 = 40;
 /// AT-SPI's window coordinates, as `Component.GetExtents` takes them.
 const COORD_WINDOW: u32 = 1;
 /// How long one call to an app may take: a hung app holds the bridge no
@@ -164,11 +166,10 @@ impl Bus for DbusBus {
     }
 
     fn summary(&mut self, key: &NodeKey) -> Result<Summary, String> {
+        // A name that cannot be read cannot be ruled out as the window's.
         let name = self
             .property(key, ACCESSIBLE, "Name")
-            .ok()
-            .and_then(|v| String::try_from(v).ok())
-            .unwrap_or_default();
+            .and_then(|v| String::try_from(v).map_err(|e| format!("Name: {e}")))?;
         let extents = self
             .call::<_, (i32, i32, i32, i32)>(key, "org.a11y.atspi.Component", "GetExtents", &(COORD_WINDOW,))
             .ok();
@@ -235,7 +236,8 @@ impl Bus for DbusBus {
             .flatten()
             .map(|list| list.into_iter().map(|(name, _, _)| name).collect())
             .unwrap_or_default();
-        let text = has("org.a11y.atspi.Text")
+        // A password field's text is never asked for.
+        let text = (has("org.a11y.atspi.Text") && role != ROLE_PASSWORD_TEXT)
             .then(|| {
                 let count = self
                     .property(key, "org.a11y.atspi.Text", "CharacterCount")

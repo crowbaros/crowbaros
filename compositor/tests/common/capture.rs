@@ -387,6 +387,24 @@ impl LeverWayland {
         Ok(outcome)
     }
 
+    /// Starts a change to `window_id`'s tree and leaves it open, as a send
+    /// that did not go whole does.
+    pub fn abandon_tree_update(&mut self, window_id: &str, node: &super::trees::TreeNode) -> Result<(), WireFailure> {
+        let bridge = self
+            .bridge_id
+            .ok_or(WireFailure::MissingGlobal("tree bridge not bound"))?;
+        let id = self.raw.alloc_id();
+        self.raw.send(
+            bridge,
+            crowbar_agent_tree_bridge_v1::Request::Update {
+                id: NewId(id),
+                window_id: window_id.to_string(),
+            },
+        )?;
+        self.raw.send(id, node.request())?;
+        self.roundtrip()
+    }
+
     /// Tells Fulcrum no tree can be read for `window_id`.
     pub fn tree_unavailable(&mut self, window_id: &str, message: &str) -> Result<(), WireFailure> {
         let bridge = self

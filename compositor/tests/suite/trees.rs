@@ -655,3 +655,40 @@ fn reads_are_capped_and_a_tree_that_does_not_come_is_said_so() {
     assert_eq!(reason, crowbar_agent_tree_v1::reason::UNAVAILABLE);
     assert!(message.contains("in time"), "{message}");
 }
+
+#[test]
+fn a_one_time_share_left_behind_keeps_no_read_going_once_its_lasting_share_ends() {
+    let mut w = world();
+    grant(&w.compositor, &mut w.control, "use_window", &w.id);
+    grant_once(&w.compositor, &mut w.control, &w.id);
+    let read = w.reader.read(&w.id).unwrap();
+    w.lever.give_tree(&w.id, &small_tree(), &[], 0).unwrap();
+    assert_eq!(nodes(&w.reader.take(read, SHORT).unwrap()).len(), 3);
+    // The use share ends; a one-time share for the window is left.
+    revoke(&mut w.control, "use_window", &w.id);
+    let mut renamed = small_tree()[1].clone();
+    renamed.name = "Secret after the share".into();
+    let _ = w.lever.give_tree(&w.id, &[renamed], &[], 0).unwrap();
+    let events = w.reader.take(read, SHORT).unwrap();
+    assert!(nodes(&events).is_empty(), "{events:?}");
+    assert_eq!(
+        refusal(&events).map(|r| r.0),
+        Some(crowbar_agent_tree_v1::reason::NOT_SHARED)
+    );
+}
+
+#[test]
+fn changes_the_bridge_left_open_for_a_window_never_block_its_next() {
+    let mut w = world();
+    grant(&w.compositor, &mut w.control, "window", &w.id);
+    let read = w.reader.read(&w.id).unwrap();
+    let root = small_tree()[0].clone();
+    for _ in 0..(limits::CLIENT_TREE_UPDATES + 2) {
+        w.lever.abandon_tree_update(&w.id, &root).unwrap();
+    }
+    assert_eq!(
+        w.lever.give_tree(&w.id, &small_tree(), &[], 0).unwrap(),
+        UpdateOutcome::Applied(3)
+    );
+    assert_eq!(nodes(&w.reader.take(read, SHORT).unwrap()).len(), 3);
+}

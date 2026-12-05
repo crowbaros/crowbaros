@@ -32,8 +32,9 @@ pub enum Command {
     /// The app with this bus name changed.
     Changed(String),
     /// Fulcrum refused a change to this window's tree, or did not get all of
-    /// one: give it the whole tree again.
-    Resync(String),
+    /// one: give it the whole tree again, at once, or at the next read when
+    /// what was refused was already a whole tree, so a refusal never loops.
+    Resync { window_id: String, now: bool },
     /// Lever is done with the bridge.
     Stop,
 }
@@ -134,13 +135,16 @@ fn run(
     let mut settle_until: Option<Instant> = None;
     let mut next_reread = Instant::now() + REREAD;
     loop {
-        let now = Instant::now();
-        let wait = settle_until
-            .unwrap_or(next_reread)
-            .min(next_reread)
-            .saturating_duration_since(now);
-        match rx.recv_timeout(wait) {
+        let received = match next_wait(!watches.is_empty(), settle_until, next_reread, Instant::now()) {
+            Some(wait) => rx.recv_timeout(wait),
+            // With nothing watched there is nothing to read: wait for a command.
+            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        match received {
             Ok(Command::Watch(watch)) => {
+                if watches.is_empty() {
+                    next_reread = Instant::now() + REREAD;
+                }
                 watches.insert(watch.window_id.clone(), watch.clone());
                 if core.as_ref().is_some_and(|c| !c.alive()) {
                     core = None;
@@ -176,9 +180,13 @@ fn run(
                     bridge.clear();
                 }
             }
-            Ok(Command::Resync(window_id)) => {
+            Ok(Command::Resync { window_id, now }) => {
                 if let Some(bridge) = core.as_mut() {
-                    push(bridge.resync(&window_id));
+                    if now {
+                        push(bridge.resync(&window_id));
+                    } else {
+                        bridge.forget(&window_id);
+                    }
                 }
             }
             Ok(Command::Changed(bus_name)) => {
@@ -228,6 +236,17 @@ fn run(
             }
         }
     }
+}
+
+/// How long the loop may wait for a command: until changes have settled or
+/// the next reread is due, or, with nothing watched, for as long as it takes.
+fn next_wait(watching: bool, settle_until: Option<Instant>, next_reread: Instant, now: Instant) -> Option<Duration> {
+    watching.then(|| {
+        settle_until
+            .unwrap_or(next_reread)
+            .min(next_reread)
+            .saturating_duration_since(now)
+    })
 }
 
 fn connect(factory: Option<&BusFactory>, events: &Sender<Command>) -> Result<Box<dyn Bus + Send>, String> {
@@ -350,6 +369,18 @@ mod tests {
             matches!(&got[..], [Output::Give { nodes, .. }] if nodes.len() == 1 && nodes[0].name == "Saved"),
             "{got:?}"
         );
+    }
+
+    #[test]
+    fn with_nothing_watched_the_loop_waits_for_a_command_and_never_spins() {
+        let now = Instant::now();
+        let past = now - Duration::from_secs(60);
+        // A reread long due, and nothing watched: no timeout at all.
+        assert_eq!(next_wait(false, None, past, now), None);
+        assert_eq!(next_wait(false, Some(past), past, now), None);
+        // Watching: until the sooner of the two.
+        assert_eq!(next_wait(true, None, now + REREAD, now), Some(REREAD));
+        assert_eq!(next_wait(true, Some(now + SETTLE), now + REREAD, now), Some(SETTLE));
     }
 
     #[test]

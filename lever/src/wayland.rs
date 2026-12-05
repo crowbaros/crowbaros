@@ -581,8 +581,9 @@ struct ManagerConn {
     tree_bridge_id: Option<u32>,
     /// What Fulcrum told the tree bridge, not yet taken.
     tree_events: VecDeque<TreeBridgeEvent>,
-    /// The tree updates sent and not yet answered.
-    tree_updates: HashMap<u32, String>,
+    /// The tree updates sent and not yet answered: the window, and whether the
+    /// update was the whole tree.
+    tree_updates: HashMap<u32, (String, bool)>,
 }
 
 /// What Fulcrum tells Lever's tree bridge (#530).
@@ -591,8 +592,11 @@ pub enum TreeBridgeEvent {
     Watch(crate::tree::bridge::Watch),
     Unwatch(String),
     /// Fulcrum refused a change to this window's tree: the bridge gives the
-    /// whole tree again.
-    Refused(String),
+    /// whole tree again, at once unless what was refused was the whole tree.
+    Refused {
+        window_id: String,
+        whole: bool,
+    },
 }
 
 /// Lever's single persistent Wayland connection to Fulcrum's
@@ -799,12 +803,13 @@ impl FulcrumWaylandManager {
             }
             return;
         }
-        if let Some(window_id) = conn.tree_updates.remove(&obj) {
+        if let Some((window_id, whole)) = conn.tree_updates.remove(&obj) {
             if let Ok(crowbar_agent_tree_update_v1::Event::Refused { message, .. }) =
                 crowbar_agent_tree_update_v1::Event::decode(msg.header.opcode, &mut reader)
             {
                 eprintln!("crowbar-lever: Fulcrum refused the tree of window {window_id}: {message}");
-                conn.tree_events.push_back(TreeBridgeEvent::Refused(window_id));
+                conn.tree_events
+                    .push_back(TreeBridgeEvent::Refused { window_id, whole });
             }
             let deadline = Instant::now() + Duration::from_millis(50);
             let _ = conn
@@ -1183,54 +1188,66 @@ impl FulcrumWaylandManager {
                 removes,
                 focus,
                 replace,
-            } => (|| {
+            } => {
                 let id = conn.raw.alloc_id();
-                conn.raw.send(
-                    bridge,
-                    crowbar_agent_tree_bridge_v1::Request::Update {
-                        id: NewId(id),
-                        window_id: window_id.clone(),
-                    },
-                    deadline,
-                )?;
-                conn.tree_updates.insert(id, window_id.clone());
-                if *replace {
-                    conn.raw
-                        .send(id, crowbar_agent_tree_update_v1::Request::Replace, deadline)?;
-                }
-                for remove in removes {
+                let sent = (|| {
+                    conn.tree_updates.insert(id, (window_id.clone(), *replace));
                     conn.raw.send(
-                        id,
-                        crowbar_agent_tree_update_v1::Request::Remove { id: *remove },
-                        deadline,
-                    )?;
-                }
-                for node in nodes {
-                    conn.raw.send(
-                        id,
-                        crowbar_agent_tree_update_v1::Request::Node {
-                            id: node.id,
-                            parent: node.parent,
-                            index: node.index,
-                            role: node.role.clone(),
-                            name: node.name.clone(),
-                            value: node.value.clone(),
-                            states: node.states,
-                            actions: node.actions,
-                            x: node.x,
-                            y: node.y,
-                            width: node.width,
-                            height: node.height,
+                        bridge,
+                        crowbar_agent_tree_bridge_v1::Request::Update {
+                            id: NewId(id),
+                            window_id: window_id.clone(),
                         },
                         deadline,
                     )?;
+                    if *replace {
+                        conn.raw
+                            .send(id, crowbar_agent_tree_update_v1::Request::Replace, deadline)?;
+                    }
+                    for remove in removes {
+                        conn.raw.send(
+                            id,
+                            crowbar_agent_tree_update_v1::Request::Remove { id: *remove },
+                            deadline,
+                        )?;
+                    }
+                    for node in nodes {
+                        conn.raw.send(
+                            id,
+                            crowbar_agent_tree_update_v1::Request::Node {
+                                id: node.id,
+                                parent: node.parent,
+                                index: node.index,
+                                role: node.role.clone(),
+                                name: node.name.clone(),
+                                value: node.value.clone(),
+                                states: node.states,
+                                actions: node.actions,
+                                x: node.x,
+                                y: node.y,
+                                width: node.width,
+                                height: node.height,
+                            },
+                            deadline,
+                        )?;
+                    }
+                    conn.raw.send(
+                        id,
+                        crowbar_agent_tree_update_v1::Request::Commit { focus: *focus },
+                        deadline,
+                    )
+                })();
+                // A change that did not go whole is withdrawn, so Fulcrum does
+                // not hold it open.
+                if sent.is_err() && conn.tree_updates.remove(&id).is_some() {
+                    let _ = conn.raw.send(
+                        id,
+                        crowbar_agent_tree_update_v1::Request::Destroy,
+                        Instant::now() + Duration::from_millis(50),
+                    );
                 }
-                conn.raw.send(
-                    id,
-                    crowbar_agent_tree_update_v1::Request::Commit { focus: *focus },
-                    deadline,
-                )
-            })(),
+                sent
+            }
         };
         sent.map_err(|e| format!("Could not give Fulcrum a tree: {e}"))
     }
