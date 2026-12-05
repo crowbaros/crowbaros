@@ -2489,8 +2489,11 @@ def _agent_chromium_tree(stub):
         timeout=60,
     )
     answer = read['state']['turns'][-1].get('answer', '')
+    # Each control is a line `- <role> "<name>"`: the page's own heading and
+    # button, not the address bar, whose `data:` link holds the same words.
     s.check("the Agent's tree tool returns the page the thread's Chromium shows, with no share",
-            'CHROMIUM_TREE' in answer and 'Agent Page heading' in answer and 'Agent Page button' in answer,
+            'CHROMIUM_TREE' in answer and '- heading "Agent Page heading"' in answer
+            and '- button "Agent Page button"' in answer,
             answer[:800])
     s.key('meta_l', 'spc')
     s.wait('drawer closes after the Chromium tree check', lambda: not s.agent_view()['drawer_up'])
