@@ -76,7 +76,7 @@ A writable copy of a project, or of the whole system, that belongs to one thread
 _Avoid_: Sandbox, container, scratch space
 
 **Wait**:
-A thread's standing by for something that happens on the machine: a window opens, a process ends, a service fails, a file changes, or a time comes. It ends a pause in a turn, or starts the thread's next one.
+A thread's standing by for something that happens on the machine: a window opens, a process ends, a service fails, a file changes, or a time comes. It ends a pause in a turn, or starts the thread's next one. A schedule is a wait on the clock. A Stop holds every wait until the person's next message, and keeps it.
 _Avoid_: Trigger, hook, subscription
 
 **Subagent**:
