@@ -340,6 +340,7 @@ class RustToolchain(PinFixture):
         # A cargo without its rustc is not a toolchain either.
         (half / 'bin').mkdir(parents=True)
         (half / 'bin/cargo').write_text('cargo')
+        (half / 'lib/rustlib/x86_64-unknown-linux-gnu/lib').mkdir(parents=True)
         (half / 'left-over').write_text('from the half-made install')
         toolchain = image.rust_toolchain()
         self.assertEqual(toolchain, half)
@@ -351,6 +352,7 @@ class RustToolchain(PinFixture):
         half = self.cache / f"rust-{rootfs.CFG['rust_sha256']}-toolchain"
         (half / 'bin').mkdir(parents=True)
         (half / 'bin/rustc').write_text('rustc')
+        (half / 'lib/rustlib/x86_64-unknown-linux-gnu/lib').mkdir(parents=True)
         toolchain = image.rust_toolchain()
         self.assertTrue((toolchain / 'bin/cargo').exists())
         self.assertEqual(len(self.installs), 1)

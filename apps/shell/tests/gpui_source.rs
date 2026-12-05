@@ -163,7 +163,8 @@ fn each_drag_sends_its_own_list_and_offers_copy() {
         .expect("the drag in progress is taken when it ends");
     assert!(check.contains(".is_none_or(|drag| drag.source != *data_source)"));
     assert!(check.contains("state.earlier_drags.retain(|(source, _)| source != data_source);"));
-    assert!(check.contains("data_source.destroy();"));
+    // It stops there: falling through would end the drag in progress.
+    assert!(check.contains("data_source.destroy();\n                    return;"));
     assert!(take.contains("external_drag.source.destroy();"));
 }
 
