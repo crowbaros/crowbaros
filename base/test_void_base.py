@@ -882,32 +882,35 @@ class EarlyCpio(unittest.TestCase):
 
 
 class RootFillsDisk(unittest.TestCase):
-    IMAGE = (1 + 64 + 8 * 1024 + 1) * 2048  # sectors, from config.json
-    START = (1 + 64) * 2048
+    # Sectors, from config.json: the image's partitions, and the guest's disk.
+    ROOT = rootfs.CFG['root_gib'] * 1024 * 2048
+    START = (1 + rootfs.CFG['esp_mib']) * 2048
+    IMAGE = START + ROOT + 2048
+    DISK = rootfs.CFG['disk_gib'] * 1024 * 2048
 
     def output(self, disk, size, filesystem):
         return f'{disk}\n{self.START}\n{size}\n{filesystem}\n'
 
     def test_a_grown_root_passes(self):
-        disk = 12 * 1024 * 2048
-        size = disk - self.START - 2048
-        self.assertTrue(boot_checks.root_fills_disk(self.output(disk, size, size * 512)))
+        size = self.DISK - self.START - 2048
+        self.assertTrue(boot_checks.root_fills_disk(self.output(self.DISK, size, size * 512)))
 
     def test_btrfs_rounding_down_to_a_whole_block_passes(self):
         self.assertTrue(boot_checks.root_fills_disk('25165824\n133120\n25032671\n12816723968\n'))
 
     def test_a_root_left_at_the_images_size_fails(self):
-        disk, size = 12 * 1024 * 2048, 8 * 1024 * 2048
-        self.assertFalse(boot_checks.root_fills_disk(self.output(disk, size, size * 512)))
+        self.assertFalse(boot_checks.root_fills_disk(self.output(self.DISK, self.ROOT, self.ROOT * 512)))
 
     def test_a_partition_grown_without_its_filesystem_fails(self):
-        disk = 12 * 1024 * 2048
-        size = disk - self.START - 2048
-        self.assertFalse(boot_checks.root_fills_disk(self.output(disk, size, 8 << 30)))
+        size = self.DISK - self.START - 2048
+        self.assertFalse(boot_checks.root_fills_disk(self.output(self.DISK, size, self.ROOT * 512)))
 
     def test_a_disk_no_larger_than_the_image_shows_nothing(self):
         size = self.IMAGE - self.START - 2048
         self.assertFalse(boot_checks.root_fills_disk(self.output(self.IMAGE, size, size * 512)))
+
+    def test_the_guests_disk_is_larger_than_the_image(self):
+        self.assertGreater(self.DISK, self.IMAGE)
 
 
 class PersonCheck(unittest.TestCase):

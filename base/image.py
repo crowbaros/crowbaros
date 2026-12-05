@@ -144,16 +144,19 @@ def rust_toolchain():
             rootfs.run("bash", Path(unpacked) / name / "install.sh", f"--prefix={installing}",
                        "--components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu",
                        "--disable-ldconfig")
-            # A toolchain left without any of them, as a cache restored in
-            # part leaves it, is made again.
-            if toolchain.exists() and not whole():
-                shutil.rmtree(toolchain)
             try:
                 installing.rename(toolchain)
             except OSError:
-                # Another build installed the same pin first.
+                # Another build installed the same pin first, or a toolchain
+                # was left without one of its parts, as a cache restored in
+                # part leaves it. That one is made again.
                 if not whole():
-                    raise
+                    shutil.rmtree(toolchain, ignore_errors=True)
+                    try:
+                        installing.rename(toolchain)
+                    except OSError:
+                        if not whole():
+                            raise
         finally:
             shutil.rmtree(installing, ignore_errors=True)
     return toolchain
