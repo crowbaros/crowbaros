@@ -1,0 +1,117 @@
+[
+  {
+    "name": "capture shortcuts keep the desktop locked",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "cancelling creates no screenshot",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "one new screenshot for region",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "region PNG dimensions",
+    "passed": true,
+    "detail": "361 \u00d7 241"
+  },
+  {
+    "name": "region clipboard PNG matches the saved file byte for byte",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "one new screenshot for window",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "window PNG dimensions",
+    "passed": true,
+    "detail": "900 \u00d7 760"
+  },
+  {
+    "name": "window clipboard PNG matches the saved file byte for byte",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "one new screenshot for display",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "display PNG dimensions",
+    "passed": true,
+    "detail": "1280 \u00d7 960"
+  },
+  {
+    "name": "display clipboard PNG matches the saved file byte for byte",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "the saved display excludes the overlay toolbar",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "cancelling creates no screenshot",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "one new screenshot for region",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "region PNG dimensions",
+    "passed": true,
+    "detail": "361 \u00d7 241"
+  },
+  {
+    "name": "region clipboard PNG matches the saved file byte for byte",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "one new screenshot for window",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "window PNG dimensions",
+    "passed": true,
+    "detail": "900 \u00d7 760"
+  },
+  {
+    "name": "window clipboard PNG matches the saved file byte for byte",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "one new screenshot for display",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "display PNG dimensions",
+    "passed": true,
+    "detail": "1280 \u00d7 960"
+  },
+  {
+    "name": "display clipboard PNG matches the saved file byte for byte",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "the saved display excludes the overlay toolbar",
+    "passed": true,
+    "detail": ""
+  }
+]
