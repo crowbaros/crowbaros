@@ -453,7 +453,8 @@ fn parse_set_wait(args: &Value, now: i64) -> Result<NewWait, String> {
                 return Err("A wait on the clock may be set at most a year ahead.".to_string());
             }
             let what = match every {
-                Some(every) => format!("{}, from {}", format_every(every), format_utc(next_at)),
+                // When it next comes is the wait's `next`.
+                Some(every) => format_every(every),
                 None => format!("At {}", format_utc(next_at)),
             };
             Ok(NewWait {
@@ -1235,7 +1236,7 @@ mod tests {
         let s = parse_set_wait(&json!({ "on": "time", "every_minutes": 15 }), now).unwrap();
         assert!(s.repeat);
         assert_eq!(s.next_at, Some(now + 900));
-        assert_eq!(s.what, "Every 15 minutes, from 2026-12-05 08:15 UTC");
+        assert_eq!(s.what, "Every 15 minutes");
         let err = parse_set_wait(&json!({ "on": "time", "every_minutes": 4 }), now).unwrap_err();
         assert!(err.contains("every 5 minutes"), "{err}");
         assert!(

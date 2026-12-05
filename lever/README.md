@@ -1436,7 +1436,7 @@ Request:
 Reply:
 
 ```json
-{"reply":"waits","waits":[{"wait":"w-01a2b3c4d5e6","thread":"t-01a2b3c4d5e6","on":"time","what":"Every 30 minutes, from 2026-12-05 08:00 UTC","repeat":true,"next":1796457600,"set":1796450000,"turns":0}]}
+{"reply":"waits","waits":[{"wait":"w-01a2b3c4d5e6","thread":"t-01a2b3c4d5e6","on":"time","what":"Every 30 minutes","repeat":true,"next":1796457600,"set":1796450000,"turns":0}]}
 ```
 
 Each wait has Lever's `wait` ID, its `thread`, what it waits `on`
