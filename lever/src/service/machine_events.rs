@@ -421,7 +421,6 @@ impl Service {
         // when the wait was set may be a link now.
         project_path(&root, rel)?;
         let (dir, mut recursive) = scope_dir(&root, rel);
-        let present = std::fs::symlink_metadata(root.join(rel.unwrap_or(""))).is_ok();
         let machine = &mut self.waits.machine;
         if machine.files.is_none() {
             machine.files = Some(ProjectFiles::new().map_err(|e| format!("Lever cannot watch files: {e}"))?);
@@ -437,6 +436,8 @@ impl Service {
                 recursive = true;
             }
         }
+        // Read once the watch is in place: what changes after comes as an event.
+        let present = std::fs::symlink_metadata(root.join(rel.unwrap_or(""))).is_ok();
         machine.scopes.insert(
             owner.to_string(),
             FileScope {
