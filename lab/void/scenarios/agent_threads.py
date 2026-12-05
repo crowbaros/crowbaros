@@ -14,6 +14,12 @@ import guest
 void_base = guest.void_base
 
 
+def chromium_page(title):
+    """A page whose content a tree shows: its title, a heading, and a button."""
+    return (f'data:text/html,<title>{title}</title><h1>{title} heading</h1>'
+            f'<button>{title} button</button>')
+
+
 def _default_stub_script(tmp, home, foot_id=None, non_foot_id=None):
     rules = [
             {
@@ -202,6 +208,29 @@ def _default_stub_script(tmp, home, foot_id=None, non_foot_id=None):
                     },
                 },
                 'after_tool': 'TOOL_MADE_PROJECT={tool_output}',
+            },
+            {
+                # A Chromium the thread starts, through Base's wrapper (#545).
+                'match': 'chromium-open',
+                'tool_call': {
+                    'name': 'shell',
+                    'arguments': {
+                        'command': (f"setsid -f chromium {shlex.quote(chromium_page('Agent Page'))} "
+                                    "</dev/null >/dev/null 2>&1; echo CHROMIUM_STARTED"),
+                        'description': 'Open a page in Chromium',
+                    },
+                },
+                'after_tool': 'CHROMIUM_OPENED {tool_output}',
+            },
+            {
+                # The window's ID is learned once it opens, and written here.
+                'match': 'chromium-tree',
+                'tool_call': {
+                    'name': 'crowbar_read_tree',
+                    'arguments': {'id': 'unknown'},
+                    'arguments_file': f'{tmp}/chromium-tree-args.json',
+                },
+                'after_tool': 'CHROMIUM_TREE {tool_output}',
             },
     ]
     if foot_id:
@@ -2394,6 +2423,103 @@ def _foot_use_step_in_and_stop(stub):
     s.wait('drawer closes after foot use and stop checks', lambda: not s.agent_view()['drawer_up'])
 
 
+def _agent_chromium_tree(stub):
+    """8c. A Chromium a thread starts is the thread's, in its Agent's
+    workspace, with each page's content in its tree; the person's own
+    Chromium runs without the flag before and after; and the thread's
+    profile goes when the thread is deleted (ADR 0047, ADR 0061, #545)."""
+    s = stub.session
+    flag = '--force-renderer-accessibility'
+    profiles = f'{stub.home}/.local/state/crowbaros/threads'
+    as_launched = (f'cd {stub.home} && setsid -f chpst -u "{stub.person}:$(id -Gn {stub.person} | tr " " :)" '
+                   '/usr/local/bin/crowbar-launcher as-app')
+
+    def browsers():
+        """Each Chromium browser process's command line, not its renderers' or helpers'."""
+        out = s.guest.ssh("for p in $(pgrep -x chromium); do c=$(tr '\\0' ' ' </proc/$p/cmdline); "
+                          "case \"$c\" in ''|*--type=*) ;; *) echo \"$c\";; esac; done", check=False).stdout
+        return out.splitlines()
+
+    def window(title):
+        return next((c for c in s.snapshot()['clients'] if c['title'] == f'{title} - Chromium'), None)
+
+    # The person's own Chromium, as the launcher starts an app.
+    s.run(f'{as_launched} chromium {shlex.quote(chromium_page("Person Page"))} '
+          f'>{stub.tmp}/person-chromium.out 2>&1 </dev/null')
+    person_page = s.wait("the person's Chromium opens", lambda: window('Person Page'), timeout=60)
+    before = browsers()
+    s.check("before a thread starts one, the person's Chromium runs without the flag, on the person's workspace",
+            bool(person_page) and not person_page.get('thread') and len(before) == 1 and flag not in before[0],
+            json.dumps([person_page, before]))
+
+    s.key('meta_l', 'spc')
+    s.wait('drawer opens for the Chromium check', lambda: s.agent_view()['drawer_up'])
+    s.key('ctrl', 'n')
+    s.wait('new thread opens for the Chromium check', lambda: not s.agent_view()['state']['list_view'])
+    s.type('please chromium-open')
+    s.key('ret')
+    request = s.wait('the thread asks before it starts Chromium',
+                     lambda: stub.waiting_request(s.agent_view()), timeout=45)
+    stub.click_control(f"answer:{request['request']}:once")
+    opened = s.wait(
+        'the chromium-open turn finishes',
+        lambda: (v := s.agent_view()) and v['state'].get('turns')
+        and v['state']['turns'][-1]['state']['kind'] == 'done' and v,
+        timeout=45,
+    )
+    thread_id = opened['state']['thread']
+    agent = s.wait("the thread's Chromium opens", lambda: window('Agent Page'), timeout=60)
+    s.check("a Chromium the thread starts is the thread's window, in its Agent's workspace",
+            bool(agent) and agent.get('thread') == thread_id and agent['workspace']['id'] == 0,
+            json.dumps(agent))
+    profile = f'{profiles}/{thread_id}/chromium'
+    theirs = [c for c in browsers() if f'--user-data-dir={profile} ' in c]
+    s.check("Base's wrapper starts it as a process of its own, with the thread's profile and the flag",
+            len(theirs) == 1 and flag in theirs[0], json.dumps(browsers()))
+
+    turns = len(opened['state']['turns'])
+    if agent:
+        s.run(f"printf '%s' {shlex.quote(json.dumps({'id': agent['address']}))} > {stub.tmp}/chromium-tree-args.json")
+    s.type('please chromium-tree')
+    s.key('ret')
+    read = s.wait(
+        'the read_tree turn on the thread\'s Chromium finishes',
+        lambda: (v := s.agent_view()) and len(v['state'].get('turns', [])) > turns
+        and v['state']['turns'][-1]['state']['kind'] == 'done' and v,
+        timeout=60,
+    )
+    answer = read['state']['turns'][-1].get('answer', '')
+    s.check("the Agent's tree tool returns the page the thread's Chromium shows, with no share",
+            'CHROMIUM_TREE' in answer and 'Agent Page heading' in answer and 'Agent Page button' in answer,
+            answer[:800])
+    s.key('meta_l', 'spc')
+    s.wait('drawer closes after the Chromium tree check', lambda: not s.agent_view()['drawer_up'])
+
+    # The person's own Chromium, after: a start handed to their running one,
+    # and one started anew with a profile of its own.
+    s.run(f'{as_launched} chromium {shlex.quote(chromium_page("Person Again"))} '
+          f'>{stub.tmp}/person-again.out 2>&1 </dev/null')
+    s.run(f'{as_launched} chromium --user-data-dir={stub.tmp}/person-after '
+          f'{shlex.quote(chromium_page("Person After"))} >{stub.tmp}/person-after.out 2>&1 </dev/null')
+    again = s.wait("the person's next page opens", lambda: window('Person Again'), timeout=30)
+    after_page = s.wait("the person's new Chromium opens", lambda: window('Person After'), timeout=60)
+    persons = [c for c in browsers() if f'{profiles}/' not in c]
+    s.check("after a thread has started one, the person's Chromium, running and started anew, has no flag "
+            "and its windows are the person's",
+            bool(again) and not again.get('thread') and bool(after_page) and not after_page.get('thread')
+            and len(persons) == 2 and all(flag not in c for c in persons),
+            json.dumps([again, after_page, browsers()]))
+
+    s.run("pkill -f '[c]hromium .*Person' || true; pkill -f '[c]rowbar-drawer-check/person-after' || true")
+    stub.crowbar_agent(f'--delete {thread_id}')
+    gone = s.wait("the deleted thread's Chromium profile is removed",
+                  lambda: s.guest.ssh(f'test -e {profiles}/{thread_id} || echo GONE', check=False).stdout.strip(),
+                  timeout=20)
+    s.check("deleting the thread ends its Chromium and removes its profile",
+            bool(gone) and not [c for c in browsers() if f'{profiles}/{thread_id}/' in c], json.dumps(browsers()))
+    s.run("pkill -x chromium || true")
+
+
 def agent_drawer_thread(session):
     """End-to-end drawer thread suite on Lever + OpenCode against the local stub Model."""
     with StubModelSession(session) as stub:
@@ -2408,5 +2534,6 @@ def agent_drawer_thread(session):
         _hand_started_session(stub)
         _make_project(stub)
         _foot_use_step_in_and_stop(stub)
+        _agent_chromium_tree(stub)
         _restart_recovery(stub)
         _unreachable_and_no_model(stub)
