@@ -141,7 +141,7 @@ impl Service {
             .filter(|active| active.stop_asked.is_some())
             .map(|active| active.turn);
         let stopping = self.turns.deleting(thread_id)
-            || harness_subagent_id.is_some_and(|cid| self.turns.subagent_owned_by_other(thread_id, cid))
+            || harness_subagent_id.is_some_and(|cid| self.subagent_owned_by_other_in_instance(thread_id, cid))
             || match harness_subagent_id {
                 None => stopped_turn.is_some(),
                 Some(cid) => self

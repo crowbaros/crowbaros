@@ -414,6 +414,22 @@ impl Service {
                 }
             });
         let mut state = probe.state;
+        let mut state_detail = probe.state_detail;
+        // Keyring secret resolution is not wired yet (#631): any enabled
+        // instance declaring `sensitive_env` stays locked so it never starts
+        // without its required secrets (ADR 0062).
+        if inst.enabled
+            && !inst.sensitive_env.is_empty()
+            && !matches!(
+                state,
+                InstanceState::NotInstalled | InstanceState::UnsupportedVersion | InstanceState::Off
+            )
+        {
+            state = InstanceState::Locked;
+            if state_detail.is_none() {
+                state_detail = Some("Keyring secrets are not unlocked for this harness.".to_string());
+            }
+        }
         // If we have already seen non-empty Models from a live OpenCode session
         // (with free hosted Models off), reflect it as signed in even if the
         // DB/config check didn't see credentials yet.
@@ -429,7 +445,7 @@ impl Service {
             state,
             version: probe.version,
             signed_in_as: probe.signed_in_as,
-            state_detail: probe.state_detail,
+            state_detail,
         }
     }
 
@@ -588,6 +604,15 @@ impl Service {
                 ));
             }
             InstanceState::NotSignedIn | InstanceState::SignedIn | InstanceState::Ready => {}
+        }
+        if !inst.sensitive_env.is_empty() {
+            return Err(error_outcome(
+                "locked",
+                &format!(
+                    "Harness instance '{}' is locked until the keyring is unlocked.",
+                    inst.name
+                ),
+            ));
         }
         if inst.kind == HarnessKind::ClaudeCode {
             return Err(error_outcome(

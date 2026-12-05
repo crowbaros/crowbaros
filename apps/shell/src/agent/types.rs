@@ -910,6 +910,9 @@ pub struct StatusInfo {
     pub lever_version: String,
     pub harness_started: bool,
     pub harnesses: Vec<String>,
+    /// Enabled harness instance IDs, matching `harnesses` order when supplied.
+    #[serde(default)]
+    pub harness_ids: Vec<String>,
     pub free_hosted_models: bool,
     /// Whether the person has chosen a Model source (free hosted Models or a
     /// signed-in/configured provider).
@@ -1094,11 +1097,13 @@ pub enum LeverMessage {
         models_chosen: Option<bool>,
     },
     Efforts {
+        instance: Option<String>,
         model: String,
         efforts: Vec<EffortInfo>,
     },
     Commands {
         thread: Option<String>,
+        instance: Option<String>,
         commands: Vec<CommandInfo>,
         known: bool,
     },
@@ -1132,8 +1137,10 @@ pub enum LeverMessage {
     Instances(InstancesSnapshot),
 }
 
-/// Events sent from the surface-socket client to the shell's UI loop.
+/// Events sent from the surface-socket client to the shell's UI loop
+/// (carried inside `Event::Agent(Box<AgentEvent>)`).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum AgentEvent {
     Threads {
         threads: Vec<ThreadSummary>,
@@ -1274,11 +1281,13 @@ pub enum AgentEvent {
         models_chosen: Option<bool>,
     },
     Efforts {
+        instance: Option<String>,
         model: String,
         efforts: Vec<EffortInfo>,
     },
     Commands {
         thread: Option<String>,
+        instance: Option<String>,
         commands: Vec<CommandInfo>,
         known: bool,
     },
@@ -1413,13 +1422,23 @@ impl LeverMessage {
             LeverMessage::FreeModels { enabled, models_chosen } => {
                 Some(AgentEvent::FreeModels { enabled, models_chosen })
             }
-            LeverMessage::Efforts { model, efforts } => Some(AgentEvent::Efforts { model, efforts }),
+            LeverMessage::Efforts {
+                instance,
+                model,
+                efforts,
+            } => Some(AgentEvent::Efforts {
+                instance,
+                model,
+                efforts,
+            }),
             LeverMessage::Commands {
                 thread,
+                instance,
                 commands,
                 known,
             } => Some(AgentEvent::Commands {
                 thread,
+                instance,
                 commands,
                 known,
             }),
@@ -1481,10 +1500,12 @@ pub enum AgentCommand {
         effort: Option<String>,
     },
     FetchEfforts {
+        instance: Option<String>,
         model: String,
     },
     FetchCommands {
         thread: Option<String>,
+        instance: Option<String>,
     },
     Stop {
         thread: String,
@@ -1521,6 +1542,7 @@ pub enum AgentCommand {
         enabled: bool,
     },
     FetchModes {
+        instance: Option<String>,
         refresh: bool,
     },
     RefreshStatus,

@@ -671,8 +671,8 @@ impl Service {
                 owned.insert(sid);
             }
         }
-        for cid in self.turns.all_harness_children() {
-            ignored.insert(cid.clone());
+        for cid in self.harness_children_for_instance(instance_id) {
+            ignored.insert(cid);
         }
         Some(KnownSessions { owned, ignored, quiet })
     }
@@ -752,7 +752,7 @@ impl Service {
                 }
                 continue;
             }
-            if known_ignored.contains(&sid) || self.turns.contains_harness_child(&sid) {
+            if known_ignored.contains(&sid) || self.instance_has_harness_child(instance_id, &sid) {
                 continue;
             }
             if live_own.contains(&sid) && !known_owned.contains(&sid) {

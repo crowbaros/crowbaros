@@ -15,6 +15,7 @@ fn status(free_hosted_models: bool, models_chosen: bool) -> StatusInfo {
         lever_version: "0.2.0".into(),
         harness_started: true,
         harnesses: vec!["opencode".into()],
+        harness_ids: vec!["opencode".into()],
         free_hosted_models,
         models_chosen,
         default_mode: Some("ask-first".into()),
@@ -215,6 +216,7 @@ fn slash_menu_fetch_guards_retry_on_catalog_epoch_and_model_pick_chains_into_eff
             lever_version: "0.2.0".into(),
             harness_started: false,
             harnesses: vec!["opencode".into()],
+            harness_ids: vec!["opencode".into()],
             free_hosted_models: true,
             models_chosen: true,
             default_mode: Some("ask-first".into()),
@@ -237,7 +239,7 @@ fn slash_menu_fetch_guards_retry_on_catalog_epoch_and_model_pick_chains_into_eff
     }));
     assert!(has_command(&effects, |cmd| matches!(
         cmd,
-        AgentCommand::FetchCommands { thread: None }
+        AgentCommand::FetchCommands { thread: None, .. }
     )));
 
     // Narrowing to "/mo" does not re-fetch commands.
@@ -251,7 +253,7 @@ fn slash_menu_fetch_guards_retry_on_catalog_epoch_and_model_pick_chains_into_eff
     let effects = ctrl.handle_intent(AgentIntent::DraftChanged("/model ".into()));
     assert!(has_command(&effects, |cmd| matches!(
         cmd,
-        AgentCommand::FetchModes { refresh: false }
+        AgentCommand::FetchModes { refresh: false, .. }
     )));
 
     // Typing "/model l" does not re-fetch modes.
@@ -266,7 +268,7 @@ fn slash_menu_fetch_guards_retry_on_catalog_epoch_and_model_pick_chains_into_eff
     let effects = ctrl.handle_intent(AgentIntent::DraftChanged("/model ".into()));
     assert!(has_command(&effects, |cmd| matches!(
         cmd,
-        AgentCommand::FetchModes { refresh: false }
+        AgentCommand::FetchModes { refresh: false, .. }
     )));
 
     // Offer arrives with two providers: rail opens, and StepProvider switches providers.
@@ -300,12 +302,13 @@ fn slash_menu_fetch_guards_retry_on_catalog_epoch_and_model_pick_chains_into_eff
     )));
     assert!(has_command(&effects, |cmd| matches!(
         cmd,
-        AgentCommand::FetchEfforts { model } if model == "acme/large"
+        AgentCommand::FetchEfforts { model, .. } if model == "acme/large"
     )));
     assert_eq!(ctrl.state().pending_model.as_deref(), Some("acme/large"));
 
     // When Lever replies with multiple efforts for that model, controller opens "/effort ".
     let effects = ctrl.handle_event(AgentEvent::Efforts {
+        instance: None,
         model: "acme/large".into(),
         efforts: vec![
             EffortInfo {
@@ -324,6 +327,7 @@ fn slash_menu_fetch_guards_retry_on_catalog_epoch_and_model_pick_chains_into_eff
     // Keep a populated Commands menu open: before an epoch bump it does not re-fetch.
     let _ = ctrl.handle_event(AgentEvent::Commands {
         thread: None,
+        instance: None,
         commands: vec![CommandInfo {
             name: "review".into(),
             description: "Review changes".into(),
@@ -334,7 +338,7 @@ fn slash_menu_fetch_guards_retry_on_catalog_epoch_and_model_pick_chains_into_eff
     let effects = ctrl.handle_intent(AgentIntent::DraftChanged("/".into()));
     assert!(has_command(&effects, |cmd| matches!(
         cmd,
-        AgentCommand::FetchCommands { thread: None }
+        AgentCommand::FetchCommands { thread: None, .. }
     )));
     let effects = ctrl.handle_intent(AgentIntent::DraftChanged("/r".into()));
     assert!(!has_command(&effects, |cmd| matches!(
@@ -352,7 +356,7 @@ fn slash_menu_fetch_guards_retry_on_catalog_epoch_and_model_pick_chains_into_eff
         .filter(|e| {
             matches!(
                 e,
-                AgentEffect::SendLeverCommand(AgentCommand::FetchCommands { thread: None })
+                AgentEffect::SendLeverCommand(AgentCommand::FetchCommands { thread: None, .. })
             )
         })
         .count();
@@ -708,6 +712,7 @@ fn sending_dismissed_slash_command_keeps_menu_and_composer_in_sync() {
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
     let _ = ctrl.handle_event(AgentEvent::Commands {
         thread: None,
+        instance: None,
         commands: vec![CommandInfo {
             name: "review".into(),
             description: "Review changes".into(),
@@ -758,6 +763,7 @@ fn run_coalesces_composer_text_reconciles_blocked_actions_and_preserves_menu_cli
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
     let _ = ctrl.handle_event(AgentEvent::Offer(sample_offer()));
     let _ = ctrl.handle_event(AgentEvent::Efforts {
+        instance: None,
         model: "acme/large".into(),
         efforts: vec![
             EffortInfo {
@@ -959,9 +965,10 @@ fn a_pick_from_the_picker_sets_the_thread_and_leaves_the_message_box() {
     assert_eq!(ctrl.state().shown_model().as_deref(), Some("acme/large"));
     assert!(has_command(
         &picked,
-        |c| matches!(c, AgentCommand::FetchEfforts { model } if model == "acme/large")
+        |c| matches!(c, AgentCommand::FetchEfforts { model, .. } if model == "acme/large")
     ));
     let _ = ctrl.handle_event(AgentEvent::Efforts {
+        instance: None,
         model: "acme/large".into(),
         efforts: vec![EffortInfo {
             id: "high".into(),
@@ -1005,11 +1012,58 @@ fn the_open_picker_asks_for_effort_levels_once_the_harness_says_the_threads_mode
     let offered = ctrl.handle_event(AgentEvent::Offer(sample_offer()));
     assert!(has_command(
         &offered,
-        |c| matches!(c, AgentCommand::FetchEfforts { model } if model == "acme/small")
+        |c| matches!(c, AgentCommand::FetchEfforts { model, .. } if model == "acme/small")
     ));
     // Once: what the harness offers arriving again asks nothing more.
     let again = ctrl.handle_event(AgentEvent::Offer(sample_offer()));
     assert!(!has_command(&again, |c| matches!(c, AgentCommand::FetchEfforts { .. })));
+}
+
+#[test]
+fn controller_scopes_catalog_fetches_to_active_thread_instance() {
+    let mut ctrl = AgentController::new(true);
+    let mut st = status(true, true);
+    st.harnesses = vec!["Inst A".into(), "Inst B".into()];
+    st.harness_ids = vec!["inst-a".into(), "inst-b".into()];
+    let _ = ctrl.handle_event(AgentEvent::Connected {
+        status: st,
+        resumed: Some(crate::agent::types::ResumedThread {
+            thread: "t-b".into(),
+            title: "Thread B".into(),
+            cwd: "/tmp".into(),
+            instance: Some("inst-b".into()),
+            harness_name: Some("Inst B".into()),
+            model: Some("b/model-1".into()),
+            effort: None,
+            mode: Some("ask-first".into()),
+            working: false,
+            turns: Vec::new(),
+        }),
+        preserved_thread: None,
+        resume_error: None,
+    });
+    let mut effects = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    effects.extend(ctrl.handle_intent(AgentIntent::PickerOpened));
+    assert!(
+        has_command(&effects, |c| matches!(
+            c,
+            AgentCommand::FetchModes {
+                instance: Some(id),
+                ..
+            } if id == "inst-b"
+        )),
+        "expected FetchModes scoped to inst-b, got {effects:?}"
+    );
+    assert!(
+        has_command(&effects, |c| matches!(
+            c,
+            AgentCommand::FetchEfforts {
+                instance: Some(id),
+                model,
+            } if id == "inst-b" && model == "b/model-1"
+        )),
+        "expected FetchEfforts scoped to inst-b, got {effects:?}"
+    );
 }
 
 #[test]

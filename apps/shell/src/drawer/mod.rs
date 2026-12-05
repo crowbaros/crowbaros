@@ -1615,6 +1615,7 @@ mod tests {
             lever_version: "0.2.0".into(),
             harness_started: true,
             harnesses: vec!["opencode".into()],
+            harness_ids: vec!["opencode".into()],
             free_hosted_models,
             models_chosen: true,
             default_mode: Some("ask-first".into()),
@@ -1636,6 +1637,7 @@ mod tests {
         let _ = live_ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
         let _ = live_ctrl.handle_event(AgentEvent::Commands {
             thread: None,
+            instance: None,
             commands: vec![CommandInfo {
                 name: "review".into(),
                 description: "Review changes".into(),
@@ -1655,7 +1657,7 @@ mod tests {
         assert!(live_ctrl.drawer_up());
         assert!(live_effects.iter().any(|e| matches!(
             e,
-            AgentEffect::SendLeverCommand(AgentCommand::FetchCommands { thread: None })
+            AgentEffect::SendLeverCommand(AgentCommand::FetchCommands { thread: None, .. })
         )));
 
         // External close (e.g. compositor removed the display): without any explicit
@@ -1674,6 +1676,7 @@ mod tests {
         let _ = dead_ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
         let _ = dead_ctrl.handle_event(AgentEvent::Commands {
             thread: None,
+            instance: None,
             commands: vec![CommandInfo {
                 name: "review".into(),
                 description: "Review changes".into(),

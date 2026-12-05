@@ -36,6 +36,12 @@ pub struct AgentState {
     /// without clobbering an in-flight local pick on unrelated snapshots.
     #[serde(skip)]
     server_last_pick: LastPick,
+    /// Enabled harness instance IDs in Lever's configured order.
+    #[serde(skip)]
+    enabled_instance_ids: Vec<String>,
+    /// Active default harness instance ID for new threads.
+    #[serde(skip)]
+    default_instance: Option<String>,
     /// Harness instance ID that supplied the current Model/mode offer.
     #[serde(skip)]
     pub offer_instance: Option<String>,
@@ -741,6 +747,55 @@ impl AgentState {
         };
     }
 
+    /// The harness instance ID for the currently viewed thread, or the default
+    /// instance when starting a new thread.
+    pub fn active_instance(&self) -> Option<&str> {
+        if self.thread.is_some() {
+            self.thread_instance.as_deref()
+        } else {
+            self.default_instance.as_deref()
+        }
+    }
+
+    fn recompute_default_instance(&mut self) {
+        let is_enabled =
+            |id: &str| self.enabled_instance_ids.is_empty() || self.enabled_instance_ids.iter().any(|e| e == id);
+        self.default_instance = self
+            .new_thread
+            .instance
+            .as_deref()
+            .filter(|id| is_enabled(id))
+            .map(str::to_string)
+            .or_else(|| {
+                self.server_last_pick
+                    .instance
+                    .as_deref()
+                    .filter(|id| is_enabled(id))
+                    .map(str::to_string)
+            })
+            .or_else(|| self.enabled_instance_ids.first().cloned());
+    }
+
+    fn reset_catalog_for_instance_switch(&mut self, prev_active: Option<String>) {
+        let next_active = self.active_instance().map(str::to_string);
+        let offer_mismatched =
+            self.offer_instance.is_some() && next_active.is_some() && self.offer_instance != next_active;
+        let active_switched = prev_active.is_some() && next_active.is_some() && prev_active != next_active;
+        if offer_mismatched || active_switched {
+            self.offer_known = false;
+            self.offer_unsupported = false;
+            self.offer_instance = None;
+            self.models.clear();
+            self.modes.clear();
+            self.default_model = None;
+            self.efforts.clear();
+            self.commands.clear();
+            self.modes_loading = false;
+            self.modes_error = None;
+            self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
+        }
+    }
+
     fn apply_new_thread_defaults(&mut self, new_thread: &NewThreadStart, last_pick: &LastPick) -> bool {
         let prev_mode = self.new_thread.mode.clone();
         let prev_server_model = self
@@ -787,6 +842,7 @@ impl AgentState {
     }
 
     fn apply_status(&mut self, status: StatusInfo) -> bool {
+        let prev_active = self.active_instance().map(str::to_string);
         let no_harness = status.harnesses.is_empty();
         let lever_version = Some(status.lever_version);
         let mut changed = self.lever_version != lever_version
@@ -806,11 +862,14 @@ impl AgentState {
         self.lever_version = lever_version;
         self.harness_started = status.harness_started;
         self.harnesses = status.harnesses;
+        self.enabled_instance_ids = status.harness_ids;
         self.free_hosted_models = status.free_hosted_models;
         self.models_chosen = status.models_chosen;
         self.no_harness = no_harness;
         self.settings_error = status.settings_error;
         changed |= self.apply_new_thread_defaults(&status.new_thread, &status.last_pick);
+        self.recompute_default_instance();
+        self.reset_catalog_for_instance_switch(prev_active);
         if free_changed || harness_came_up {
             self.offer_known = false;
             self.modes_error = None;
@@ -836,10 +895,12 @@ impl AgentState {
         if self.thread.as_deref() != Some(resumed.thread.as_str()) {
             self.thread_commands = None;
         }
+        let prev_active = self.active_instance().map(str::to_string);
         self.thread = Some(resumed.thread);
         self.cwd = (!resumed.cwd.is_empty()).then_some(resumed.cwd);
         self.thread_instance = resumed.instance;
         self.thread_harness_name = resumed.harness_name;
+        self.reset_catalog_for_instance_switch(prev_active);
         self.model = resumed.model;
         self.effort = resumed.effort;
         self.mode = resumed.mode;
@@ -899,12 +960,16 @@ impl AgentState {
         if self.sending || self.loading {
             return false;
         }
+        let prev_active = self.active_instance().map(str::to_string);
         self.clear_thread();
         self.thread = thread;
         self.pending_mode = None;
         self.pending_model = None;
         self.pending_effort = None;
         self.working_before_disconnect = None;
+        if self.thread.is_none() {
+            self.reset_catalog_for_instance_switch(prev_active);
+        }
         self.refresh_mark();
         self.error = None;
         self.missing_model = None;
@@ -1087,6 +1152,8 @@ impl AgentState {
                 self.lever_version = None;
                 self.harness_started = false;
                 self.harnesses.clear();
+                self.enabled_instance_ids.clear();
+                self.default_instance = None;
                 self.server_last_pick = LastPick::default();
                 self.offer_instance = None;
                 self.free_hosted_models = false;
@@ -1461,6 +1528,12 @@ impl AgentState {
                 true
             }
             AgentEvent::Offer(offer) => {
+                if let Some(ref offer_inst) = offer.instance
+                    && let Some(active) = self.active_instance()
+                    && offer_inst != active
+                {
+                    return false;
+                }
                 let was_choosing = self.needs_model_choice();
                 self.modes_loading = false;
                 self.modes_error = None;
@@ -1514,12 +1587,23 @@ impl AgentState {
                 }
                 changed || was_choosing != self.needs_model_choice()
             }
-            AgentEvent::Efforts { model, efforts } => {
+            AgentEvent::Efforts {
+                instance,
+                model,
+                efforts,
+            } => {
+                if let Some(ref eff_inst) = instance
+                    && let Some(active) = self.active_instance()
+                    && eff_inst != active
+                {
+                    return false;
+                }
                 self.efforts.insert(model, efforts);
                 true
             }
             AgentEvent::Commands {
                 thread,
+                instance,
                 commands,
                 known,
             } => {
@@ -1534,6 +1618,12 @@ impl AgentState {
                     }
                     Some(_) => false,
                     None => {
+                        if let Some(ref cmd_inst) = instance
+                            && let Some(active) = self.active_instance()
+                            && cmd_inst != active
+                        {
+                            return false;
+                        }
                         let changed = self.commands != commands;
                         self.commands = commands;
                         changed
@@ -1651,6 +1741,14 @@ impl AgentState {
                 true
             }
             AgentEvent::Instances(snapshot) => {
+                let prev_active = self.active_instance().map(str::to_string);
+                let prev_default = self.default_instance.clone();
+                let enabled_ids: Vec<String> = snapshot
+                    .instances
+                    .iter()
+                    .filter(|i| i.config.enabled)
+                    .map(|i| i.config.id.clone())
+                    .collect();
                 let enabled_names: Vec<String> = snapshot
                     .instances
                     .iter()
@@ -1659,13 +1757,26 @@ impl AgentState {
                     .collect();
                 let no_harness = enabled_names.is_empty();
                 let mut changed = self.harnesses != enabled_names
+                    || self.enabled_instance_ids != enabled_ids
                     || self.no_harness != no_harness
                     || self.new_thread != snapshot.new_thread
                     || self.settings_error != snapshot.settings_error;
                 self.harnesses = enabled_names;
+                self.enabled_instance_ids = enabled_ids;
                 self.no_harness = no_harness;
                 self.settings_error = snapshot.settings_error;
                 changed |= self.apply_new_thread_defaults(&snapshot.new_thread, &snapshot.last_pick);
+                self.recompute_default_instance();
+                if prev_default != self.default_instance
+                    && self.new_thread.model.is_none()
+                    && self.server_last_pick.instance != self.default_instance
+                    && (self.last_model.is_some() || self.last_effort.is_some())
+                {
+                    self.last_model = None;
+                    self.last_effort = None;
+                    changed = true;
+                }
+                self.reset_catalog_for_instance_switch(prev_active);
                 if let Some(ref tid) = self.thread_instance
                     && let Some(inst) = snapshot.instances.iter().find(|i| i.config.id == *tid)
                     && self.thread_harness_name.as_deref() != Some(inst.config.name.as_str())

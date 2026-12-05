@@ -1126,14 +1126,18 @@ fn choice_of_free_models_model_selection_and_login_work_from_the_terminal() {
         "{next:?}"
     );
 
-    // `crowbar-agent login` runs `opencode auth login` directly, holding and relaying no credential.
+    // `crowbar-agent login` runs the active OpenCode instance's `auth login`
+    // directly, holding and relaying no credential.
     let fake_bin = lab.directory.join("bin");
     fs::create_dir_all(&fake_bin).unwrap();
     let login_log = lab.directory.join("login-args.txt");
     let fake_opencode = fake_bin.join("opencode");
     fs::write(
         &fake_opencode,
-        format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n", login_log.display()),
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"auth\" ]; then printf '%s\\n' \"$@\" > {}; fi\n",
+            login_log.display()
+        ),
     )
     .unwrap();
     #[cfg(unix)]
@@ -1141,6 +1145,17 @@ fn choice_of_free_models_model_selection_and_login_work_from_the_terminal() {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&fake_opencode, fs::Permissions::from_mode(0o755)).unwrap();
     }
+    let set_prog = lab.run(
+        &[
+            "harnesses",
+            "set",
+            "opencode",
+            "--program",
+            fake_opencode.to_str().unwrap(),
+        ],
+        "",
+    );
+    assert_eq!(set_prog.status, 0, "{set_prog:?}");
     let mut cmd = lab.agent(&["login"]);
     let path_env = format!("{}:{}", fake_bin.display(), std::env::var("PATH").unwrap_or_default());
     cmd.env("PATH", path_env);
@@ -2586,4 +2601,142 @@ fn harnesses_command_lists_states_and_starts_thread_on_named_instance() {
 
     let removed = lab.run(&["harnesses", "remove", "temp-acp"], "");
     assert_eq!(removed.status, 0, "{removed:?}");
+}
+
+#[test]
+fn onboarding_sign_in_runs_selected_opencode_instance_with_isolated_env() {
+    let mut lab = Lab::empty();
+    let work_cfg = lab.directory.join("work-opencode-cfg");
+    let login_env_log = lab.directory.join("work-login-env.txt");
+    let signed_in_marker = work_cfg.join("data/opencode/signed-in");
+    let unsigned_script = lab.directory.join("work-unsigned.json");
+    let signed_script = lab.directory.join("work-signed.json");
+    fs::write(
+        &unsigned_script,
+        serde_json::to_string(&json!({
+            "no_models_when_free_disabled": true,
+            "models": [{ "id": "work/model-1", "name": "Work Model" }],
+            "default_model": "work/model-1",
+            "turns": [{ "steps": [{ "kind": "text", "text": "signed-in-reply" }] }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        &signed_script,
+        serde_json::to_string(&json!({
+            "models": [{ "id": "work/model-1", "name": "Work Model" }],
+            "default_model": "work/model-1",
+            "turns": [{ "steps": [{ "kind": "text", "text": "signed-in-reply" }] }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // Wrapper acts as both the work OpenCode binary (`--version`, `auth login`,
+    // and ACP server): before `auth login` runs with the isolated XDG_DATA_HOME,
+    // it serves the unsigned script; once `auth login` writes the marker under
+    // XDG_DATA_HOME, it serves the signed-in script.
+    let work_wrapper = lab.directory.join("work-opencode.sh");
+    fs::write(
+        &work_wrapper,
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"--version\" ]; then echo 'opencode v2.4.1'; exit 0; fi\n\
+             if [ \"$1\" = \"auth\" ] && [ \"$2\" = \"login\" ]; then\n\
+               printf 'ARGS=%s %s\\nCFG=%s\\nDATA=%s\\nSTATE=%s\\nCACHE=%s\\n' \"$1\" \"$2\" \"$OPENCODE_CONFIG_DIR\" \"$XDG_DATA_HOME\" \"$XDG_STATE_HOME\" \"$XDG_CACHE_HOME\" > \"{}\"\n\
+               mkdir -p \"$XDG_DATA_HOME/opencode\"\n\
+               touch \"$XDG_DATA_HOME/opencode/signed-in\"\n\
+               exit 0\n\
+             fi\n\
+             if [ -f \"$XDG_DATA_HOME/opencode/signed-in\" ]; then\n\
+               exec \"{}\" --script \"{}\"\n\
+             fi\n\
+             exec \"{}\" --script \"{}\"\n",
+            login_env_log.display(),
+            workspace_bin("crowbar-stub-harness").display(),
+            signed_script.display(),
+            workspace_bin("crowbar-stub-harness").display(),
+            unsigned_script.display(),
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&work_wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let settings_path = lab.directory.join("lever-settings.json");
+    let settings = json!({
+        "version": 1,
+        "instances": [
+            {
+                "id": "work",
+                "kind": "opencode",
+                "name": "Work OpenCode",
+                "accent": "#49D7E8",
+                "enabled": true,
+                "program": work_wrapper.to_str().unwrap(),
+                "config_dir": work_cfg.to_str().unwrap(),
+                "args": ["acp"]
+            }
+        ]
+    });
+    fs::write(&settings_path, serde_json::to_vec_pretty(&settings).unwrap()).unwrap();
+
+    let mut lever = Command::new(workspace_bin("crowbar-lever"));
+    lever
+        .arg("--state")
+        .arg(lab.state())
+        .arg("--surface-socket")
+        .arg(lab.directory.join("surface"))
+        .args(["--shell-uid", &uid().to_string()])
+        .arg("--person-socket")
+        .arg(lab.directory.join("runtime/crowbar-lever/person"))
+        .args(["--person-uid", &uid().to_string()])
+        .arg("--settings")
+        .arg(&settings_path)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    lab.children.push(lever.spawn().expect("start lever"));
+    wait_for("person socket", || {
+        lab.directory.join("runtime/crowbar-lever/person").exists()
+    });
+
+    // Run `crowbar-agent --harness work` interactively and pick 2 (sign in).
+    let (mut keys, screen) = terminal();
+    let mut cmd = lab.agent(&["--harness", "work"]);
+    cmd.stdin(Stdio::from(screen));
+    let mut running = Running::start(cmd);
+    running.wait_for_err("Choice [1/2]: ");
+    keys.write_all(b"2\n").unwrap();
+    keys.flush().unwrap();
+    running.wait_for_err("> ");
+    keys.write_all(b"hello work\n").unwrap();
+    keys.flush().unwrap();
+    running.wait_for_out("signed-in-reply\n");
+    keys.write_all(&[0x04]).unwrap();
+    keys.flush().unwrap();
+    assert_eq!(running.ended(), 0);
+
+    assert!(
+        signed_in_marker.exists(),
+        "sign-in must write inside work's isolated XDG_DATA_HOME"
+    );
+    let logged = fs::read_to_string(&login_env_log).unwrap();
+    assert!(logged.contains("ARGS=auth login"), "{logged}");
+    assert!(logged.contains(&format!("CFG={}", work_cfg.display())), "{logged}");
+    assert!(
+        logged.contains(&format!("DATA={}/data", work_cfg.display())),
+        "{logged}"
+    );
+    assert!(
+        logged.contains(&format!("STATE={}/state", work_cfg.display())),
+        "{logged}"
+    );
+    assert!(
+        logged.contains(&format!("CACHE={}/cache", work_cfg.display())),
+        "{logged}"
+    );
 }

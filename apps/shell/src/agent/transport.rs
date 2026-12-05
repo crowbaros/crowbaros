@@ -214,8 +214,8 @@ pub(super) fn start_with_stream_clone(
                 },
                 AgentCommand::SetModel { thread, model } => ClientRequest::SetModel { thread, model },
                 AgentCommand::SetEffort { thread, effort } => ClientRequest::SetEffort { thread, effort },
-                AgentCommand::FetchEfforts { model } => ClientRequest::Efforts { instance: None, model },
-                AgentCommand::FetchCommands { thread } => ClientRequest::Commands { thread, instance: None },
+                AgentCommand::FetchEfforts { instance, model } => ClientRequest::Efforts { instance, model },
+                AgentCommand::FetchCommands { thread, instance } => ClientRequest::Commands { thread, instance },
                 AgentCommand::Answer {
                     thread,
                     request,
@@ -252,8 +252,8 @@ pub(super) fn start_with_stream_clone(
                     instance: None,
                     enabled,
                 },
-                AgentCommand::FetchModes { refresh } => ClientRequest::Models {
-                    instance: None,
+                AgentCommand::FetchModes { instance, refresh } => ClientRequest::Models {
+                    instance,
                     refresh,
                     include_hidden: false,
                 },

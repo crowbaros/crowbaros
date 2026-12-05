@@ -91,7 +91,7 @@ impl Service {
         broadcasts: &mut Vec<Broadcast>,
         log: &mut Log,
     ) -> Option<(u64, SubagentRecord)> {
-        if self.turns.deleting(thread_id) || self.turns.subagent_owned_by_other(thread_id, harness_subagent_id) {
+        if self.turns.deleting(thread_id) || self.subagent_owned_by_other_in_instance(thread_id, harness_subagent_id) {
             return None;
         }
         let turn = self.turn_for_subagent(thread_id, harness_subagent_id)?;
@@ -140,7 +140,7 @@ impl Service {
         from_launcher: bool,
         log: &mut Log,
     ) -> Effects {
-        if self.turns.deleting(thread_id) || self.turns.subagent_owned_by_other(thread_id, harness_subagent_id) {
+        if self.turns.deleting(thread_id) || self.subagent_owned_by_other_in_instance(thread_id, harness_subagent_id) {
             return Effects::default();
         }
         // What the record said before, so an update that changes nothing,
