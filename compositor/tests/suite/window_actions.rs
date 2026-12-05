@@ -14,6 +14,7 @@ use crowbar_probe::LayerRequest;
 use fulcrum_wire::protocol::{
     crowbar_windows_v1::crowbar_windows_op_v1::reason,
     wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::{
+        self,
         anchor::{BOTTOM, LEFT, RIGHT, TOP},
         keyboard_interactivity::{EXCLUSIVE, NONE, ON_DEMAND},
     },
@@ -564,6 +565,19 @@ fn a_thread_never_hides_the_window_the_keys_go_back_to_while_the_person_types_to
         assert_eq!(answer.name(), "typing", "{answer:?}");
     }
     assert_eq!(workspace(&compositor), 1);
+
+    // The shell destroys the drawer before it asks for `unfocus_agent`. In
+    // between, one is still where the keys go back to.
+    shell
+        .request(_drawer.layer_surface, zwlr_layer_surface_v1::Request::Destroy)
+        .unwrap();
+    shell.roundtrip().unwrap();
+    for answer in [
+        thread.show_workspace(2).unwrap(),
+        thread.move_window(&one_id, 2).unwrap(),
+    ] {
+        assert_eq!(answer.name(), "typing", "{answer:?}");
+    }
 
     // Put away, the drawer gives the keys back to one.
     assert_eq!(reply(&mut control, r#"{"op":"unfocus_agent"}"#), r#"{"reply":"ok"}"#);

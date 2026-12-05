@@ -254,17 +254,18 @@ impl State {
     /// The windows the person's keys go to: the one that has the keyboard
     /// now, and the one they go back to when the launcher, the Agent's
     /// surface, or an ask lets go of it. The Agent's drawer keeps the window
-    /// before it apart, for `unfocus_agent`.
+    /// before it apart, for `unfocus_agent`, which may come after the drawer
+    /// has gone; Fulcrum forgets it once the keyboard goes anywhere else.
     fn keyboard_windows(&self) -> Vec<SurfaceId> {
-        let before_agent = self
-            .agent_surface()
-            .filter(|agent| self.seat.desktop_keyboard_focus == Some(*agent))
-            .and(self.agent_keyboard_before());
-        [self.seat.keyboard_focus, self.seat.desktop_keyboard_focus, before_agent]
-            .into_iter()
-            .flatten()
-            .filter_map(|focus| self.window_of_focus(focus))
-            .collect()
+        [
+            self.seat.keyboard_focus,
+            self.seat.desktop_keyboard_focus,
+            self.agent_keyboard_before(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(|focus| self.window_of_focus(focus))
+        .collect()
     }
 
     /// Whether a window may be reached by an action: an app's window,
