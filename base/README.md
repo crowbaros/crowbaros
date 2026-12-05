@@ -269,6 +269,23 @@ says. Nothing in the desktop runs as root to start an app.
   shell as the person gets the address from `/etc/profile.d/crowbar-session.sh`,
   and a command over SSH as the person from sshd, so a console and SSH reach the
   same bus. PipeWire waits briefly for the bus and gets its address too.
+- Beside the session bus, the launcher keeps the person's accessibility bus
+  running ([ADR 0046](../docs/adr/0046-the-agent-uses-a-shared-window-with-a-pointer-of-its-own.md),
+  [ADR 0047](../docs/adr/0047-fulcrum-holds-each-windows-tree-and-the-agents-ops-and-frames-share-one-wayland-wire.md)):
+  AT-SPI's `at-spi-bus-launcher`, from `at-spi2-core`, which takes
+  `org.a11y.Bus` on the session bus and runs a bus at
+  `/run/user/1003/at-spi/bus`. It starts it again whenever it ends, as it does
+  when the session bus under it restarts. Every app's environment tells Qt
+  (`QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1`) and Chromium (`ACCESSIBILITY_ENABLED=1`)
+  to offer the tree of their controls there; GTK 4 offers its own with nothing
+  set. Chromium then gives its window and nothing in it: the person's own
+  Chromium is not started with the flag that would give its controls and every
+  page's, which slows every page. Lever's bridge reads a window's tree from this
+  bus only while a share lets a thread see the window. The bus takes the
+  person's user ID, and root, as AT-SPI's own configuration lets it in; the
+  shell's and the compositor's accounts cannot reach it, as the runtime
+  directory is the person's alone. Base's boot check holds that it answers, and
+  that it answers again after the session bus is killed.
 - The person's notification service, `crowbar-notify`
   ([`notify/`](notify/README.md)), is not a runit service: the person's bus
   starts it, as them, the first time an app asks for

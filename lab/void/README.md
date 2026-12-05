@@ -20,6 +20,7 @@ tag.
 | `scenarios/` | Domain-organized desktop check scenarios: `shell.py`, `apps.py`, `fulcrum.py`, `notifications.py`, `agent_surface.py`, `agent_threads.py` (with `StubModelSession`), and `portal.py` |
 | `evidence.py` | Shared timestamped evidence log and structured result recording used by both checks |
 | `stub_model.py` | Scripted OpenAI-compatible stub Model in Python, installed only in lab images |
+| `tree_apps.py` | A GTK 4 app and a Qt 6 app whose trees the compositor check reads from the accessibility bus, copied into the guest |
 | `guest.py` | What both checks share (building on `base/vm.py`): isolated UEFI VM runs on a copy of Base's disk, QMP input/screendumps and their pixels, VNC monitor hotplug, framed Unix-socket requests (`ask_framed`), and SSH |
 | `test_*.py` | Unit tests for the guest driver, session helpers, and checks |
 
@@ -100,6 +101,22 @@ either off with no ask. The
 earlier run. The run of the
 [spike](https://github.com/crowbaros/crowbaros/tree/substrate-final/lab/compositor-spike)
 is in the [spike record](../../docs/research/compositor-spike-2026-11-15.md).
+
+It reads the trees of real windows through Lever's bridge (#530): with
+Base's launcher up, it checks that the person's accessibility bus runs beside
+the session bus, in the apps' environment that tells Qt and Chromium to offer
+a tree; starts `tree_apps.py`'s GTK 4 and Qt 6 apps, the person's Chromium,
+and a probe window whose app is not on the bus, each as the launcher starts
+an app; and starts `crowbar-lever tree-driver` as Lever's connection. It
+checks that a read is refused before the person shares a window; that GTK 4's
+and Qt 6's trees come with AccessKit's roles, states, text, and acts; that of
+one process's two windows titled alike, each read is that window's tree; that
+the person's Chromium gives its window and no controls; that the probe's
+window is refused as having no tree, with the reason; that a click through
+QEMU at the place a tree gives presses the control; that the bridge gives the
+change it makes; and that a read is refused once its share ends and while the
+desktop is locked. The lab image carries what these apps need (`gtk4`,
+`python3-gobject`, PyQt6, and Qt's Wayland client).
 
 The guest uses software rendering. Hardware GPU qualification is separate.
 

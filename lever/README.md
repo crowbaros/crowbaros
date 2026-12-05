@@ -384,7 +384,7 @@ ACP today:
   directory (OpenCode), Lever resolves the calling thread first from the harness's `_meta` session ID hint
   when present (refusing unknown sessions) and otherwise from
   `CROWBAR_MCP_SESSION` (requiring an active in-flight turn on that thread).
-  Lever exposes nineteen tools: `make_project(name, place?)` (main thread
+  Lever exposes twenty-two tools: `make_project(name, place?)` (main thread
   only; subagents are refused), which creates
   `~/Projects/<name>` (or `<place>/<name>` when `place` is given, using an
   existing directory as-is) and ties the calling thread to it; read-only
@@ -392,7 +392,9 @@ ACP today:
   (workspaces, active window, all windows with stable IDs/display/mode/rect/attention,
   displays, `pointer_display`, and `locked`); Fulcrum-gated `read_clipboard(source?)`,
   `read_selection(source?)` (default `source: "person"` reads the person's shared clipboard/primary selection; `source: "agent"` reads this thread's own isolated Agent clipboard/primary selection copied inside a shared window without requiring a Clipboard Share, falling back to a new thread's pending share alias until the shell binds it), `capture_window(id, fresh?)`, `capture_display(name, fresh?)`, `capture(id, fresh?)`,
-  `zoom(id, x, y, width, height)` (native-resolution cropped window capture), and
+  `zoom(id, x, y, width, height)` (native-resolution cropped window capture),
+  `read_tree(id)` (the tree of a window's controls; see
+  [The tree of a window's controls](#the-tree-of-a-windows-controls)), and
   `read_terminal(id, scope?)` (`scope`: `"visible"` default or `"scrollback"`), which
   read the clipboard (text capped at 64 KiB or `image/png` as an MCP `image`
   content block), primary selection, a window/display capture taken over
@@ -582,7 +584,7 @@ ACP today:
   rules), while allowing `crowbar_desktop_context`, `crowbar_list_waits`,
   `crowbar_end_wait`,
   `crowbar_read_clipboard`, `crowbar_read_selection`, `crowbar_capture_window`,
-  `crowbar_capture_display`, `crowbar_capture`, `crowbar_zoom`, `crowbar_read_terminal`,
+  `crowbar_capture_display`, `crowbar_capture`, `crowbar_zoom`, `crowbar_read_terminal`, `crowbar_read_tree`,
   `crowbar_click`, `crowbar_double_click`, `crowbar_drag`, `crowbar_scroll`, `crowbar_type`,
   `crowbar_key`, `crowbar_wait`, `crowbar_run_as_root`, and
   `crowbar_run_as_root_in_order`
@@ -925,6 +927,62 @@ ACP today:
     - Sending from both places at the same moment is not tested. Each harness
       process writes to the same session in the harness's store, and nothing
       orders the two turns.
+
+### The tree of a window's controls
+
+ADR 0047 has Fulcrum hold a tree for each window the Agent may see, and has
+Lever bridge the trees of GTK, Qt, and Chromium windows in from the
+accessibility bus that Base keeps beside the session bus (#530).
+
+- **The bridge** (`src/tree/`). Lever binds `crowbar_agent_tree_bridge_v1` on
+  its own connection to Fulcrum. Fulcrum says which windows it wants a tree
+  for: only from a thread's first read of a window, only while a share lets
+  some thread see it, and never while the desktop is locked. Each `watch` names
+  the process that owns the window, its title, and its geometry. The bridge's
+  own thread (`lever-tree-bridge`) reads the person's accessibility bus
+  through zbus's blocking API, asking the session bus for its address
+  (`org.a11y.Bus.GetAddress`) when Fulcrum first asks for a tree. It matches
+  the window among its process's windows on the bus by title and then by size,
+  and says it cannot tell when neither settles it: it never guesses
+  ([`bridge.rs`](src/tree/bridge.rs)). It reads what is drawn of the window's
+  tree, breadth first, up to 2,000 nodes and 384 KiB of text, under Fulcrum's
+  bound; maps AT-SPI's roles, states, and acts into AccessKit's vocabulary
+  ([`vocab.rs`](src/tree/vocab.rs)); maps each place into the window's own
+  logical coordinates, taking away the shadow a toolkit such as Chromium
+  places its controls from; and gives Fulcrum the tree, and then only what
+  changed, after AT-SPI's object events settle for 150 ms, or every 5 s for
+  a change no event told. A window whose app is not on the bus, as `foot` and
+  CrowbarOS's own apps are not yet, is given as unavailable, with the reason.
+- **What each toolkit gives**, as read on Base on December 4, 2026. GTK 4
+  offers its tree with nothing set, and places its controls in the window's own
+  coordinates (its screen coordinates are always the window's corner). Qt 6
+  offers its tree only with `QT_LINUX_ACCESSIBILITY_ALWAYS_ON`, which Base sets
+  for every app. Chromium joins the bus with `ACCESSIBILITY_ENABLED`, which
+  Base sets too, and gives its window and nothing inside it unless it is
+  started with `--force-renderer-accessibility`, which then gives its own
+  controls and every page's. The person's own Chromium is not started with it
+  (ADR 0047), so the Agent uses captures there.
+- **The tool** `read_tree(id)` reads the window's tree on the thread's
+  Wayland socket (`crowbar_agent_ops_v1.read_tree`), as any program the thread
+  runs may, serving the bridge between its reads since Fulcrum waits on it,
+  for at most 7 s. With no share that lets the thread see the window it pauses
+  on an inline share card, as a capture does; Ask first allows it by default.
+  It gives each control's role, name, text, states, acts, and place: the
+  center and the box, in the pixels of the window's last capture, or of what
+  a capture would be now, which the pointer tools then take until the next.
+  It leaves out plain containers with nothing to say, cuts each name and text
+  at 160 characters, and gives at most 600 controls and 48 KiB, saying what it
+  left out. The app's words are fenced as untrusted (`<shared-tree>`). The
+  tool takes no act: to press or type, the Agent uses its pointer at the place
+  the tree gives. The thread's record keeps the share's metadata
+  (`text/plain;tree;controls=N`) and none of the controls' text.
+- **`crowbar-lever tree-driver <fulcrum-agent-socket> <listen-socket>`** runs
+  the bridge alone, for the lab's compositor check, holding Lever's connection
+  to Fulcrum, and reads a window's tree when asked (`socket THREAD`,
+  `read THREAD WINDOW`, `context`, one JSON line each). Fulcrum takes one
+  connection of Lever's at a time, so it runs only where Lever's service does
+  not. Lever's own tests read no accessibility bus: the bridge is tested
+  against a fake bus, and the bus itself in the guest.
 
 ## Channels and framing
 
