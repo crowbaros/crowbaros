@@ -5137,6 +5137,23 @@ impl AgentSurface {
                 bar = bar.child(self.new_thread_button(true, free, p, cx).mr(px(4.)));
             }
         }
+        // A thread with a window has an Agent's workspace the person can go
+        // to and watch.
+        let workspace_thread = state
+            .thread
+            .clone()
+            .filter(|_| view == View::Thread)
+            .filter(|thread| crate::agent_workspaces::thread_has_windows(&self.model.read(cx).snapshot, thread));
+        if let Some(thread) = workspace_thread {
+            bar = bar.child(
+                style::icon_button("agent-workspace", "display", "Go to the Agent's workspace", true, p)
+                    .child(tracked(&self.frame, "agent-workspace".into(), false))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        log::info!("SHELL agent workspace show thread={thread}");
+                        this.model.read(cx).compositor.show_agent_workspace(thread.clone());
+                    })),
+            );
+        }
         if view == View::Thread && state.thread.is_some() {
             bar = bar.child(self.root_allowance_control(state, p, cx));
         }
@@ -7761,6 +7778,7 @@ mod tests {
             mode: None,
             rect: None,
             attention: false,
+            thread: None,
         };
         ctx.windows.push(window.clone());
         assert_eq!(context_label(&ctx), "Desktop · 1 window");
