@@ -346,7 +346,7 @@ impl TextInput {
         if self.disabled {
             return;
         }
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         self.is_selecting = true;
         let offset = self.index_for_mouse_position(event.position);
         if event.modifiers.shift {
@@ -515,14 +515,6 @@ struct PrepaintState {
     selection: Option<PaintQuad>,
 }
 
-impl IntoElement for TextElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for TextElement {
     type RequestLayoutState = ();
     type PrepaintState = PrepaintState;
@@ -684,6 +676,8 @@ impl Element for TextElement {
         line.paint(
             point(bounds.left() - prepaint.scroll_x, bounds.top()),
             window.line_height(),
+            gpui::TextAlign::Left,
+            None,
             window,
             cx,
         )
@@ -858,7 +852,7 @@ mod tests {
 
         cx.update(|window, cx| {
             let handle = view.read(cx).input.focus_handle(cx);
-            window.focus(&handle);
+            window.focus(&handle, cx);
         });
         cx.run_until_parked();
 
@@ -911,7 +905,7 @@ mod tests {
                 i.set_text_selected("report.pdf", 0..6, cx);
             });
             let handle = input.focus_handle(cx);
-            window.focus(&handle);
+            window.focus(&handle, cx);
         });
         cx.run_until_parked();
 

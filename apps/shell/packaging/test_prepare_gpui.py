@@ -1,5 +1,6 @@
 """prepare-gpui.py: GPUI's source is made again only when what it is made from,
-or the source itself, has changed. Each test prepares a small crate of its own."""
+or the source itself, has changed. Each test prepares two small crates of its
+own, side by side, as GPUI's three are."""
 import hashlib
 import importlib.util
 import io
@@ -12,12 +13,23 @@ spec = importlib.util.spec_from_file_location("prepare_gpui", Path(__file__).wit
 prepare_gpui = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(prepare_gpui)
 
-PATCH = """--- a/src/lib.rs
-+++ b/src/lib.rs
+PATCH = """--- a/gpui/src/lib.rs
++++ b/gpui/src/lib.rs
 @@ -1 +1 @@
 -pub fn frames() -> u32 { 60 }
 +pub fn frames() -> u32 { 0 }
 """
+
+
+def crate(name, files):
+    """A .crate archive: a gzipped tar of `name`-0.1.0/ holding `files`."""
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w:gz") as tar:
+        for path, text in files.items():
+            info = tarfile.TarInfo(f"{name}-0.1.0/{path}")
+            info.size = len(text)
+            tar.addfile(info, io.BytesIO(text.encode()))
+    return archive.getvalue()
 
 
 class Prepare(unittest.TestCase):
@@ -25,27 +37,29 @@ class Prepare(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        crate = io.BytesIO()
-        with tarfile.open(fileobj=crate, mode="w:gz") as tar:
-            for name, text in {"gpui-0.2.2/src/lib.rs": "pub fn frames() -> u32 { 60 }\n",
-                               "gpui-0.2.2/Cargo.toml": "[package]\nname = \"gpui\"\n"}.items():
-                info = tarfile.TarInfo(name)
-                info.size = len(text)
-                tar.addfile(info, io.BytesIO(text.encode()))
         (self.root / ".upstream-cache").mkdir()
-        (self.root / ".upstream-cache/gpui-0.2.2.crate").write_bytes(crate.getvalue())
-        self.sha = hashlib.sha256(crate.getvalue()).hexdigest()
+        self.crates = []
+        for name, directory, files in [
+            ("gpui-pre", "gpui", {"src/lib.rs": "pub fn frames() -> u32 { 60 }\n",
+                                  "Cargo.toml": "[package]\nname = \"gpui-pre\"\n"}),
+            ("gpui-pre-linux", "gpui_linux", {"src/lib.rs": "pub fn wayland() {}\n"}),
+        ]:
+            archive = crate(name, files)
+            (self.root / f".upstream-cache/{name}-0.1.0.crate").write_bytes(archive)
+            self.crates.append((name, directory, hashlib.sha256(archive).hexdigest()))
         (self.root / "patches").mkdir()
         (self.root / "patches/still.patch").write_text(PATCH)
-        self.source = self.root / "gpui-source/src/lib.rs"
+        self.source = self.root / "gpui-source/gpui/src/lib.rs"
 
     def prepare(self):
-        return prepare_gpui.prepare(self.root, url="http://example.org/unused", sha=self.sha,
-                                    patches=["still.patch"])
+        return prepare_gpui.prepare(self.root, crates=self.crates, patches=["still.patch"],
+                                    version="0.1.0")
 
     def test_makes_the_patched_source(self):
         self.assertTrue(self.prepare())
         self.assertEqual(self.source.read_text(), "pub fn frames() -> u32 { 0 }\n")
+        self.assertEqual((self.root / "gpui-source/gpui_linux/src/lib.rs").read_text(),
+                         "pub fn wayland() {}\n")
 
     def test_leaves_a_source_made_from_the_same_patches(self):
         self.prepare()
@@ -67,14 +81,20 @@ class Prepare(unittest.TestCase):
 
     def test_makes_it_again_when_a_file_was_added(self):
         self.prepare()
-        (self.root / "gpui-source/src/extra.rs").write_text("\n")
+        (self.root / "gpui-source/gpui_linux/src/extra.rs").write_text("\n")
         self.assertTrue(self.prepare())
-        self.assertFalse((self.root / "gpui-source/src/extra.rs").exists())
+        self.assertFalse((self.root / "gpui-source/gpui_linux/src/extra.rs").exists())
 
     def test_makes_it_again_over_a_source_from_before_the_recipe(self):
         self.prepare()
-        (self.root / "gpui-source" / prepare_gpui.MARKER).write_text(self.sha + "\n")
+        (self.root / "gpui-source" / prepare_gpui.MARKER).write_text(self.crates[0][2] + "\n")
         self.assertTrue(self.prepare())
+
+    def test_refuses_an_archive_that_is_not_the_pinned_one(self):
+        (self.root / ".upstream-cache/gpui-pre-linux-0.1.0.crate").write_bytes(b"not it")
+        with self.assertRaises(SystemExit):
+            self.prepare()
+        self.assertFalse((self.root / "gpui-source").exists())
 
     def test_refuses_a_directory_it_did_not_make(self):
         (self.root / "gpui-source").mkdir()

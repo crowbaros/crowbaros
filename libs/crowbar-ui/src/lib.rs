@@ -74,7 +74,7 @@ pub fn load_fonts(cx: &mut gpui::App) {
 
 /// Quit the GPUI application automatically once its last window closes.
 pub fn quit_on_last_window(cx: &mut gpui::App) {
-    cx.on_window_closed(|cx| {
+    cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() {
             cx.quit();
         }
