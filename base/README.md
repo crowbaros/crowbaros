@@ -286,6 +286,25 @@ says. Nothing in the desktop runs as root to start an app.
   shell's and the compositor's accounts cannot reach it, as the runtime
   directory is the person's alone. Base's boot check holds that it answers, and
   that it answers again after the session bus is killed.
+- Base's Chromium, `/usr/local/bin/chromium`, is a wrapper
+  ([`desktop/chromium-wrapper`](desktop/chromium-wrapper)) that every
+  launcher entry for Chromium runs: native on Wayland, with no first-run
+  page and no prompt to be the default browser. It tells a Chromium a thread
+  starts from the person's by `CROWBAR_THREAD_ID`, which Lever sets on each
+  thread's harness and on everything it starts
+  ([ADR 0061](../docs/adr/0061-a-threads-chromium-has-a-profile-of-its-own-kept-until-the-thread-is-deleted.md)).
+  A thread's Chromium gets `--force-renderer-accessibility`, so each page's
+  content is in its tree ([ADR 0047](../docs/adr/0047-fulcrum-holds-each-windows-tree-and-the-agents-ops-and-frames-share-one-wayland-wire.md)),
+  and a profile of the thread's own at
+  `~/.local/state/crowbaros/threads/<thread>/chromium`, `0700` and empty of the
+  person's sign-ins. Without it, Chromium hands a start to the process already
+  running with the same profile, so a thread's page would open in the
+  person's browser, on their desktop, without the flag. With it, the thread's
+  Chromium is a process of its own on the thread's socket, and its windows
+  open in the thread's Agent's workspace. Lever, given `--thread-files`, removes
+  `~/.local/state/crowbaros/threads/<thread>` when the thread is deleted, and
+  keeps it when the thread is archived. The person's own Chromium starts with
+  neither. The compositor check and the desktop check hold both.
 - The person's notification service, `crowbar-notify`
   ([`notify/`](notify/README.md)), is not a runit service: the person's bus
   starts it, as them, the first time an app asks for

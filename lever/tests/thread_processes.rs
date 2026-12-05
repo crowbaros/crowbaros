@@ -960,3 +960,59 @@ fn archiving_a_thread_with_queued_messages_drops_them_and_spawns_no_new_harness(
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 }
+
+#[test]
+fn a_deleted_threads_own_files_go_with_it_and_an_archived_ones_stay() {
+    let dir = TempDir::new();
+    let files = dir.0.join("threads");
+    let script = write_script(
+        &dir.0,
+        &json!({ "turns": [ { "match": "", "steps": [ { "kind": "text", "text": "ok" } ] } ] }),
+    );
+    let extra: Vec<String> = vec![
+        "--harness".into(),
+        STUB_BIN.into(),
+        "--harness-name".into(),
+        "Stub".into(),
+        "--harness-arg".into(),
+        "--script".into(),
+        "--harness-arg".into(),
+        script.to_str().unwrap().into(),
+        "--thread-files".into(),
+        files.to_str().unwrap().into(),
+    ];
+    let lever = RunningLever::start_with_extra(&dir.0, my_uid(), my_uid(), &extra);
+    let mut peer = handshake(&lever.person);
+
+    let (gone, gone_turn) = send(&mut peer, None, "first");
+    turn_events(&mut peer, &gone, gone_turn);
+    let (kept, kept_turn) = send(&mut peer, None, "second");
+    turn_events(&mut peer, &kept, kept_turn);
+    // What a thread's Chromium leaves: a profile in the thread's directory.
+    for thread in [&gone, &kept] {
+        let profile = files.join(thread).join("chromium/Default");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(profile.join("Cookies"), b"a sign-in").unwrap();
+    }
+    std::fs::write(files.join("not-a-thread"), b"left alone").unwrap();
+
+    assert_eq!(
+        ask_lever(&mut peer, json!({ "op": "archive", "thread": gone }))["reply"],
+        "archived"
+    );
+    assert!(
+        files.join(&gone).join("chromium/Default/Cookies").exists(),
+        "archiving keeps a thread's files"
+    );
+
+    assert_eq!(
+        ask_lever(&mut peer, json!({ "op": "delete", "thread": gone }))["reply"],
+        "deleted"
+    );
+    assert!(!files.join(&gone).exists(), "deleting a thread removes its files");
+    assert!(
+        files.join(&kept).join("chromium/Default/Cookies").exists(),
+        "another thread's files stay"
+    );
+    assert_eq!(std::fs::read(files.join("not-a-thread")).unwrap(), b"left alone");
+}

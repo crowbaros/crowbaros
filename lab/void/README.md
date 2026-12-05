@@ -115,7 +115,15 @@ the person's Chromium gives its window and no controls; that the probe's
 window is refused as having no tree, with the reason; that a click through
 QEMU at the place a tree gives presses the control; that the bridge gives the
 change it makes; and that a read is refused once its share ends and while the
-desktop is locked. The lab image carries what these apps need (`gtk4`,
+desktop is locked. Then a thread's Chromium (#545, ADR 0061): that a start
+with the person's profile, on a thread's socket, is handed to the person's
+running Chromium and loses the flag; that Base's wrapper, given the thread's
+ID as Lever sets it, starts Chromium as a process of its own with the
+thread's profile and `--force-renderer-accessibility`, its window the
+thread's in its Agent's workspace; that the thread reads the page's
+document, heading, and button in its tree with no share; that the thread's
+second start goes to its own Chromium; and that the person's Chromium has no
+flag before a thread starts one and after, running and started anew. The lab image carries what these apps need (`gtk4`,
 `python3-gobject`, PyQt6, and Qt's Wayland client).
 
 The guest uses software rendering. Hardware GPU qualification is separate.
@@ -193,7 +201,11 @@ command the person's own OpenCode settings refuse refused in Ask first with no
 request to allow it, real `foot` use sharing (typing a command, reading both
 visible screen and scrollback back as fenced plain text with raw text kept out
 of Lever's SQLite act details, refusing non-`foot` windows, person step-in
-hold, and Stop via the mark and Super+Escape), and the person's own OpenCode
+hold, and Stop via the mark and Super+Escape), a Chromium a thread starts
+from its shell opening in its Agent's workspace with its profile and the flag,
+the Agent's tree tool returning its page, the person's own Chromium without
+the flag before and after, and the thread's profile removed when the thread is
+deleted (#545), and the person's own OpenCode
 settings left unchanged and free of Lever's additions in a session they start
 by hand.
 The recovery checks restart the shell and Fulcrum during real OpenCode work,

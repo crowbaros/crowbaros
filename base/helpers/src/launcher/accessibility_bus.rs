@@ -36,6 +36,8 @@ pub const LAUNCHER: &str = "/usr/libexec/at-spi-bus-launcher";
 ///   window's frame and nothing inside it. It gives its controls and its
 ///   pages only with `--force-renderer-accessibility`, which slows every
 ///   page, and which the person's own Chromium is not given (ADR 0047).
+///   Base's Chromium wrapper gives it to a Chromium a thread starts, with a
+///   profile of the thread's own (ADR 0061).
 pub const ENVIRONMENT: [(&str, &str); 2] = [
     ("QT_LINUX_ACCESSIBILITY_ALWAYS_ON", "1"),
     ("ACCESSIBILITY_ENABLED", "1"),

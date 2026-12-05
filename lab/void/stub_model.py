@@ -131,6 +131,11 @@ def decide_response(script, body):
         if matched.get("tool_call") and tool_output is None and has_tools:
             call = matched["tool_call"]
             args = call.get("arguments", {})
+            # Arguments a check learns only while it runs, such as the ID of
+            # a window that opened, are read from a file when the call is made.
+            args_file = call.get("arguments_file")
+            if args_file and Path(args_file).exists():
+                args = Path(args_file).read_text(encoding="utf-8").strip()
             args_json = args if isinstance(args, str) else json.dumps(args)
             return {
                 "kind": "tool_call",

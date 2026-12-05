@@ -146,6 +146,10 @@ pub struct Service {
     harness_factory: Box<dyn HarnessFactory>,
     next_harness_gen: u64,
     cgroups: CgroupManager,
+    /// Where a thread's own files are kept, one directory a thread, such as
+    /// the profile of a Chromium it starts (ADR 0061). Lever removes a
+    /// thread's directory when the thread is deleted.
+    thread_files: Option<PathBuf>,
     idle_timeout: Duration,
     stop_timeout: Duration,
     wake_quiet: Duration,
@@ -222,6 +226,7 @@ impl Service {
             harness_factory,
             next_harness_gen: 0,
             cgroups: CgroupManager::disabled(),
+            thread_files: None,
             idle_timeout,
             stop_timeout,
             wake_quiet,
