@@ -228,6 +228,10 @@ impl SessionDiscoverer for AcpSessionDiscoverer {
 /// harness configured with `--harness-watch` gets the generic
 /// [`AcpSessionDiscoverer`].
 pub fn discoverer_for_harness(config: &HarnessConfig) -> Option<Box<dyn SessionDiscoverer>> {
+    let explicit_watch = watch_specs_from_paths(&config.watch_paths);
+    if !explicit_watch.is_empty() {
+        return Some(Box::new(AcpSessionDiscoverer::new(config.clone(), explicit_watch)));
+    }
     let use_opencode = match config.dialect {
         Some(HarnessDialect::OpenCodeAcp) => true,
         Some(HarnessDialect::GenericAcp) => false,
@@ -242,11 +246,7 @@ pub fn discoverer_for_harness(config: &HarnessConfig) -> Option<Box<dyn SessionD
             lister,
         )));
     }
-    let specs = watch_specs_from_paths(&config.watch_paths);
-    if specs.is_empty() {
-        return None;
-    }
-    Some(Box::new(AcpSessionDiscoverer::new(config.clone(), specs)))
+    None
 }
 
 fn send_acp_request<P: serde::Serialize>(

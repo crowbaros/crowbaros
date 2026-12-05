@@ -85,6 +85,116 @@ impl RunningLever {
     }
 
     pub fn start_with_env(dir: &Path, shell_uid: u32, person_uid: u32, extra: &[String], env: &[(&str, &str)]) -> Self {
+        let mut has_settings_flag = false;
+        let mut filtered_extra = Vec::new();
+        let mut harness_program: Option<String> = None;
+        let mut harness_name: Option<String> = None;
+        let mut harness_dialect: Option<String> = None;
+        let mut harness_args: Vec<String> = Vec::new();
+        let mut harness_env: serde_json::Map<String, Value> = serde_json::Map::new();
+        let mut harness_watch: Vec<String> = Vec::new();
+
+        let mut iter = extra.iter();
+        while let Some(arg) = iter.next() {
+            match arg.as_str() {
+                "--settings" => {
+                    has_settings_flag = true;
+                    filtered_extra.push(arg.clone());
+                    if let Some(v) = iter.next() {
+                        filtered_extra.push(v.clone());
+                    }
+                }
+                "--harness" => harness_program = iter.next().cloned(),
+                "--harness-name" => harness_name = iter.next().cloned(),
+                "--harness-dialect" => harness_dialect = iter.next().cloned(),
+                "--harness-arg" => {
+                    if let Some(v) = iter.next() {
+                        harness_args.push(v.clone());
+                    }
+                }
+                "--harness-env" => {
+                    if let Some(v) = iter.next()
+                        && let Some((k, val)) = v.split_once('=')
+                    {
+                        harness_env.insert(k.to_string(), Value::String(val.to_string()));
+                    }
+                }
+                "--harness-watch" => {
+                    if let Some(v) = iter.next() {
+                        harness_watch.push(v.clone());
+                    }
+                }
+                _ => filtered_extra.push(arg.clone()),
+            }
+        }
+
+        if !has_settings_flag {
+            let settings_path = dir.join("lever-settings.json");
+            let existing: Option<Value> = std::fs::read_to_string(&settings_path)
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok());
+            let mut new_thread = existing
+                .as_ref()
+                .and_then(|v| v.get("new_thread"))
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let existing_free = existing
+                .as_ref()
+                .and_then(|v| v.get("instances"))
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(|i| i.get("free_hosted_models"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let instances = if let Some(program) = harness_program {
+                let kind = match harness_dialect.as_deref() {
+                    Some("generic-acp") => "acp",
+                    _ => "opencode",
+                };
+                let name = harness_name.unwrap_or_else(|| {
+                    Path::new(&program)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("harness")
+                        .to_string()
+                });
+                let id = if kind == "opencode" { "opencode" } else { "acp-1" };
+                json!([{
+                    "id": id,
+                    "kind": kind,
+                    "name": name,
+                    "accent": "#8a7a6a",
+                    "enabled": true,
+                    "program": program,
+                    "args": harness_args,
+                    "env": harness_env,
+                    "free_hosted_models": existing_free && kind == "opencode",
+                    "watch_paths": harness_watch,
+                }])
+            } else {
+                new_thread = existing
+                    .as_ref()
+                    .and_then(|v| v.get("new_thread"))
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                json!([])
+            };
+            let body = json!({
+                "version": 1,
+                "instances": instances,
+                "new_thread": new_thread,
+            });
+            std::fs::write(&settings_path, serde_json::to_vec_pretty(&body).unwrap()).unwrap();
+            filtered_extra.push("--settings".into());
+            filtered_extra.push(settings_path.to_str().unwrap().into());
+        }
+
+        Self::start_raw(dir, shell_uid, person_uid, &filtered_extra, env)
+    }
+
+    /// Starts Lever without translating legacy `--harness` flags (used by
+    /// tests that pass `--settings` directly or omit it for fresh-install defaults).
+    pub fn start_raw(dir: &Path, shell_uid: u32, person_uid: u32, extra: &[String], env: &[(&str, &str)]) -> Self {
         let state = dir.join("state");
         let surface_dir = dir.join("surface-dir");
         let person_dir = dir.join("person-dir");

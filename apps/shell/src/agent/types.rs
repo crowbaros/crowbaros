@@ -7,8 +7,9 @@ use std::collections::BTreeMap;
 
 use crate::compositor;
 pub use crowbar_ipc::protocol::{
-    CommandInfo, DesktopContext, DirEntry, DirListing, EffortInfo, ModeInfo, ModelInfo, Offer, RequestAnswer,
-    SendShare, ShareAudit, SubagentMessage, ThreadSummary, WaitWire, answer_label, mode_name,
+    CommandInfo, DesktopContext, DirEntry, DirListing, EffortInfo, InstancesSnapshot, LastPick, ModeInfo, ModelInfo,
+    NewThreadStart, Offer, RequestAnswer, SendShare, ShareAudit, SubagentMessage, ThreadSummary, WaitWire,
+    answer_label, mode_name,
 };
 #[cfg(test)]
 pub use crowbar_ipc::protocol::{DesktopDisplay, DesktopWindow};
@@ -916,6 +917,15 @@ pub struct StatusInfo {
     pub models_chosen: bool,
     /// The mode new threads start in, when Lever says.
     pub default_mode: Option<String>,
+    /// Configured starting harness, Model, effort, and mode for new threads.
+    #[serde(default)]
+    pub new_thread: NewThreadStart,
+    /// Person's last picked harness, Model, and effort persisted by Lever.
+    #[serde(default)]
+    pub last_pick: LastPick,
+    /// Error from Lever's harness settings file, if unreadable or invalid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_error: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -927,6 +937,10 @@ pub struct ResumedThread {
     pub thread: String,
     pub title: String,
     pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1114,6 +1128,8 @@ pub enum LeverMessage {
         ended: bool,
         wait: WaitWire,
     },
+    /// Harness instances snapshot from Lever.
+    Instances(InstancesSnapshot),
 }
 
 /// Events sent from the surface-socket client to the shell's UI loop.
@@ -1290,6 +1306,8 @@ pub enum AgentEvent {
         ended: bool,
         wait: WaitWire,
     },
+    /// Harness instances or new-thread defaults changed in Lever.
+    Instances(InstancesSnapshot),
     Error {
         code: String,
         message: String,
@@ -1412,6 +1430,7 @@ impl LeverMessage {
             LeverMessage::Activity { working, waiting } => Some(AgentEvent::Activity { working, waiting }),
             LeverMessage::Waits(waits) => Some(AgentEvent::Waits(waits)),
             LeverMessage::Wait { ended, wait } => Some(AgentEvent::WaitChanged { ended, wait }),
+            LeverMessage::Instances(snapshot) => Some(AgentEvent::Instances(snapshot)),
             LeverMessage::Done { thread, turn } => Some(AgentEvent::Done { thread, turn }),
             LeverMessage::Stopped { thread, turn } => Some(AgentEvent::Stopped { thread, turn }),
             LeverMessage::Failed { thread, turn, message } => Some(AgentEvent::Failed { thread, turn, message }),
@@ -1492,6 +1511,11 @@ pub enum AgentCommand {
     },
     SetDefaultMode {
         mode: String,
+    },
+    SetLastPick {
+        instance: Option<String>,
+        model: Option<String>,
+        effort: Option<String>,
     },
     SetFreeModels {
         enabled: bool,

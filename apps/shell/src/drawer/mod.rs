@@ -309,10 +309,6 @@ enum ShellEffect {
         request: String,
         answer: String,
     },
-    SavePicks {
-        model: Option<String>,
-        effort: Option<String>,
-    },
     LaunchSignIn,
     AgentKeyboard(bool),
     SyncMarkOverlay,
@@ -385,9 +381,6 @@ fn classify_effect(effect: AgentEffect) -> RoutedEffect {
             request,
             answer,
         })),
-        AgentEffect::SavePicks { model, effort } => {
-            RoutedEffect::Shell(Box::new(ShellEffect::SavePicks { model, effort }))
-        }
         AgentEffect::LaunchSignIn => RoutedEffect::Shell(Box::new(ShellEffect::LaunchSignIn)),
         AgentEffect::AgentKeyboard(to_surface) => RoutedEffect::Shell(Box::new(ShellEffect::AgentKeyboard(to_surface))),
         AgentEffect::SyncMarkOverlay => RoutedEffect::Shell(Box::new(ShellEffect::SyncMarkOverlay)),
@@ -742,13 +735,6 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
                     });
                 }
             });
-            false
-        }
-        ShellEffect::SavePicks {
-            model: pick_model,
-            effort,
-        } => {
-            agent::save_picks(pick_model.as_deref(), effort.as_deref());
             false
         }
         ShellEffect::LaunchSignIn => {
@@ -1632,10 +1618,13 @@ mod tests {
             free_hosted_models,
             models_chosen: true,
             default_mode: Some("ask-first".into()),
+            new_thread: Default::default(),
+            last_pick: Default::default(),
+            settings_error: None,
         };
 
         // Control case: live window keeps drawer open and re-fetches commands on epoch bump.
-        let mut live_ctrl = AgentController::new(true, None, None);
+        let mut live_ctrl = AgentController::new(true);
         let _ = live_ctrl.handle_event(AgentEvent::Connected {
             status: status(true),
             resumed: None,
@@ -1673,7 +1662,7 @@ mod tests {
         // DrawerClosed intent or summon gesture, the next Lever Status event reconciles
         // the dead window first, clears the slot, marks the drawer closed, and emits no
         // catalog fetch.
-        let mut dead_ctrl = AgentController::new(true, None, None);
+        let mut dead_ctrl = AgentController::new(true);
         let _ = dead_ctrl.handle_event(AgentEvent::Connected {
             status: status(true),
             resumed: None,
@@ -1853,6 +1842,8 @@ mod tests {
             name: "Small".into(),
             provider: Some("acme".into()),
             provider_name: Some("Acme".into()),
+            starred: false,
+            added: false,
         });
         state.modes.push(ModeInfo {
             id: "ask-first".into(),

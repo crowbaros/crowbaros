@@ -19,7 +19,7 @@ pub use controller::{
     join_project_place, validate_project_form,
 };
 pub use state::AgentState;
-pub use transport::{CommandSender, load_picks, save_picks, start_from_env};
+pub use transport::{CommandSender, start_from_env};
 pub use types::{
     Act, ActTone, AgentEvent, AgentViewSnapshot, AnswerPart, ControlBounds, DEFAULT_MODES, DetailLine, Mark, Provider,
     Request, RequestView, RootSign, ShareAudit, ShareRequest, Subagent, SubagentState, Turn, TurnState,

@@ -12,6 +12,7 @@ status on standard error.
 ```sh
 crowbar-agent                          # talk with the Agent, a line at a time
 crowbar-agent "<request>"              # one turn, and out
+crowbar-agent --harness ID ["<req>"]   # start a thread on harness instance ID
 crowbar-agent --list                   # list unarchived threads
 crowbar-agent --archive ID             # hide a thread, retaining its record
 crowbar-agent --delete ID              # delete a stopped thread and its session
@@ -27,17 +28,36 @@ crowbar-agent --resume ID --unqueue Q  # take back message Q that waits in a thr
 crowbar-agent --resume ID (--project N [--place DIR] | --path DIR)
                                        # make a thread a project in ~/Projects/N or DIR
 crowbar-agent --stop ID                # stop the working turn of a thread
-crowbar-agent models                   # list the Models the harness offers
-crowbar-agent efforts M                # list the effort levels of Model M
-crowbar-agent commands                 # list the slash commands the harness offers
+crowbar-agent harnesses                # list harness instances and their state
+crowbar-agent harnesses check [ID]     # re-probe harness instance state
+crowbar-agent harnesses add ID KIND PROGRAM [--name N] [--accent #RRGGBB]
+              [--config-dir DIR] [--arg A]... [--env K=V]... [--off]
+crowbar-agent harnesses set ID [--name N] [--accent #RRGGBB] [--on|--off]
+              [--program P] [--config-dir DIR|--clear-config-dir]
+              [--arg A]... [--env K=V]... [--unset-env K]...
+crowbar-agent harnesses remove ID      # remove a custom harness instance
+crowbar-agent harnesses reset ID       # reset a built-in harness instance
+crowbar-agent models [--harness ID]    # list the Models a harness offers
+crowbar-agent efforts [--harness ID] M # list the effort levels of Model M
+crowbar-agent commands [--harness ID]  # list the slash commands a harness offers
 crowbar-agent waits                    # list what the threads wait on
 crowbar-agent end-wait W               # end wait W
-crowbar-agent free-models [on|off]     # show or switch OpenCode's free hosted Models
+crowbar-agent free-models [--harness ID] [on|off]
+                                       # show or switch OpenCode's free hosted Models
 crowbar-agent default-mode [MODE]      # show or set the mode new threads start in
+crowbar-agent default-start [--harness ID] [--model M] [--effort E] [--mode MODE] [--clear]
+                                       # show or set how new threads start
 crowbar-agent login                    # sign in to a provider with OpenCode
 crowbar-agent status                   # Lever's status, what works, and what waits
 ```
 
+- **Harness instances.** `crowbar-agent harnesses` lists every configured
+  harness instance with its kind, state (`off`, `not-installed`, `not-signed-in`,
+  `signed-in`, `ready`, `locked`, or `unsupported-version`), and version.
+  `--harness ID` starts a new thread on that named instance, or queries
+  `models`, `efforts`, `commands`, or `free-models` for it. `harnesses add`,
+  `set`, `remove`, `reset`, and `check` edit or re-probe instances through
+  Lever, and `default-start` shows or sets how new threads begin.
 - **Choosing Models before the first turn.** Until the person chooses, Lever
   starts OpenCode with its free hosted Models switched off, and a message with
   no signed-in provider is refused with the reason. Running `crowbar-agent`
@@ -132,8 +152,9 @@ crowbar-agent status                   # Lever's status, what works, and what wa
 - **A client that goes away stops nothing.** When its terminal closes or its
   SSH connection drops, the turn goes on in Lever. `--list` shows it as
   `(working)`, `--resume ID` picks it up, and `--stop ID` or Ctrl-C stops it.
-- **`status`, `models`, `efforts`, `commands`, `free-models`, `default-mode`,
-  and `login` are commands only as the first word.** A request that starts with one goes in quotes with the rest of
+- **`status`, `harnesses`, `default-start`, `models`, `efforts`, `commands`,
+  `free-models`, `default-mode`, and `login` are commands only as the first
+  word.** A request that starts with one goes in quotes with the rest of
   it, or after `--`: `crowbar-agent -- status of my disk`.
 
 | Exit status | When |

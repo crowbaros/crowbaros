@@ -63,24 +63,41 @@ else
 fi
 
 tmp=$(mktemp -d /tmp/crowbar-stub-check.XXXXXX)
-orig_run="$tmp/lever-run.orig"
-cp /etc/sv/crowbar-lever/run "$orig_run"
 stub_pid=""
 
 cleanup() {
     [ -n "$stub_pid" ] && kill "$stub_pid" 2>/dev/null || true
     sv stop /var/service/crowbar-lever >/dev/null 2>&1 || true
     pkill -x opencode 2>/dev/null || true
-    cp "$orig_run" /etc/sv/crowbar-lever/run
-    chmod 755 /etc/sv/crowbar-lever/run
+    rm -f "$h/.config/crowbaros/lever.json"
+    rmdir "$h/.config/crowbaros" 2>/dev/null || true
     rm -rf "$h/.config/opencode" "$h/.local/share/opencode" "$h/.local/state/crowbaros/lever" "$tmp"
     sv start /var/service/crowbar-lever >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
-sed 's|--harness-name OpenCode|--harness-name OpenCode --harness-env OPENCODE_DISABLE_MODELS_FETCH=1|' "$orig_run" > /etc/sv/crowbar-lever/run
-grep -q 'OPENCODE_DISABLE_MODELS_FETCH=1' /etc/sv/crowbar-lever/run || { echo "harness-env-missing"; exit 1; }
-chmod 755 /etc/sv/crowbar-lever/run
+install -d -o "$u" -g "$u" -m 700 "$h/.config/crowbaros"
+cat > "$h/.config/crowbaros/lever.json" <<'LEVERCFG'
+{
+  "version": 1,
+  "instances": [
+    {
+      "id": "opencode",
+      "kind": "opencode",
+      "name": "OpenCode",
+      "accent": "#8a7a6a",
+      "enabled": true,
+      "program": "/usr/local/bin/opencode",
+      "args": ["acp"],
+      "env": {
+        "OPENCODE_DISABLE_MODELS_FETCH": "1"
+      }
+    }
+  ]
+}
+LEVERCFG
+chown "$u:$u" "$h/.config/crowbaros/lever.json"
+chmod 0600 "$h/.config/crowbaros/lever.json"
 sv restart /var/service/crowbar-lever >/dev/null
 wait_lever_person
 

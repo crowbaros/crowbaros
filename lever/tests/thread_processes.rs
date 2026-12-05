@@ -652,6 +652,25 @@ fn start_lever_in_cgroup(dir: &Path, cgroup: &DelegatedCgroupGuard, script: &Pat
     let person = person_dir.join("person");
     let uid = my_uid();
 
+    let settings_path = dir.join("lever-settings.json");
+    std::fs::write(
+        &settings_path,
+        serde_json::to_vec(&json!({
+            "version": 1,
+            "instances": [{
+                "id": "opencode",
+                "kind": "opencode",
+                "name": "Stub",
+                "accent": "#8a7a6a",
+                "enabled": true,
+                "program": STUB_BIN,
+                "args": ["--script", script.to_str().unwrap()],
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
     let mut cmd = Command::new(BIN);
     cmd.args([
         "--state",
@@ -666,14 +685,8 @@ fn start_lever_in_cgroup(dir: &Path, cgroup: &DelegatedCgroupGuard, script: &Pat
         &uid.to_string(),
         "--cgroup-dir",
         cgroup.root.to_str().unwrap(),
-        "--harness",
-        STUB_BIN,
-        "--harness-name",
-        "Stub",
-        "--harness-arg",
-        "--script",
-        "--harness-arg",
-        script.to_str().unwrap(),
+        "--settings",
+        settings_path.to_str().unwrap(),
     ]);
     let home = dir.join("lever-home");
     cmd.env("HOME", &home)

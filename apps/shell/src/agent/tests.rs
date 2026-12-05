@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::state::*;
 use super::transport::{
-    INIT_DEADLINE, load_saved_thread, read_picks, save_active_thread, start, start_with_options,
-    start_with_stream_clone, write_picks,
+    INIT_DEADLINE, load_saved_thread, save_active_thread, start, start_with_options, start_with_stream_clone,
 };
 use super::types::*;
 use super::wire::{MAX_FRAME, encode_frame, parse_lever_message, parse_turn, read_frame};
@@ -92,6 +91,9 @@ fn sample_status(harnesses: Vec<&str>) -> StatusInfo {
         free_hosted_models: false,
         models_chosen: true,
         default_mode: Some("ask-first".into()),
+        new_thread: Default::default(),
+        last_pick: Default::default(),
+        settings_error: None,
     }
 }
 
@@ -115,6 +117,9 @@ fn parses_every_lever_surface_message() {
             free_hosted_models: true,
             models_chosen: true,
             default_mode: Some("full-access".into()),
+            new_thread: Default::default(),
+            last_pick: Default::default(),
+            settings_error: None,
         }))
     );
 
@@ -142,6 +147,8 @@ fn parses_every_lever_surface_message() {
                 thread: "t-123".into(),
                 title: "Check disk".into(),
                 cwd: "/home/crowbar".into(),
+                instance: None,
+                harness_name: None,
                 model: Some("stub/stub-1".into()),
                 effort: None,
                 started: 100,
@@ -633,6 +640,8 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
             thread: "t-2".into(),
             title: "Fresh".into(),
             cwd: "/tmp".into(),
+            instance: None,
+            harness_name: None,
             model: None,
             mode: None,
             working: false,
@@ -854,11 +863,11 @@ fn surface_client_holds_connected_until_initial_status_and_reconnects_on_timeout
     let _sender = start_with_options(sock.clone(), tx, Duration::from_millis(180), None);
     std::thread::spawn(move || {
         std::thread::sleep(test_deadline);
-        let _ = late.send(events::Event::Agent(AgentEvent::Error {
+        let _ = late.send(events::Event::Agent(Box::new(AgentEvent::Error {
             code: "test-deadline".into(),
             message: String::new(),
             request: None,
-        }));
+        })));
     });
 
     let mut events_seen = Vec::new();
@@ -866,6 +875,7 @@ fn surface_client_holds_connected_until_initial_status_and_reconnects_on_timeout
     futures::executor::block_on(async {
         while let Some(ev) = rx.next().await {
             if let events::Event::Agent(agent_ev) = ev {
+                let agent_ev = *agent_ev;
                 if matches!(&agent_ev, AgentEvent::Error { code, .. } if code == "test-deadline") {
                     panic!("timed out waiting for Connected after retry");
                 }
@@ -1029,11 +1039,11 @@ fn surface_client_resumes_newest_thread_after_restart_and_streams_acts_and_stop(
     let sender = start(sock.clone(), tx);
     std::thread::spawn(move || {
         std::thread::sleep(test_deadline);
-        let _ = late.send(events::Event::Agent(AgentEvent::Error {
+        let _ = late.send(events::Event::Agent(Box::new(AgentEvent::Error {
             code: "test-deadline".into(),
             message: String::new(),
             request: None,
-        }));
+        })));
     });
 
     let mut state = AgentState::new(true);
@@ -1042,6 +1052,7 @@ fn surface_client_resumes_newest_thread_after_restart_and_streams_acts_and_stop(
     futures::executor::block_on(async {
         while let Some(ev) = rx.next().await {
             if let events::Event::Agent(agent_ev) = ev {
+                let agent_ev = *agent_ev;
                 if matches!(&agent_ev, AgentEvent::Error { code, .. } if code == "test-deadline") {
                     panic!("timed out waiting for resume/send/stop sequence");
                 }
@@ -1112,17 +1123,18 @@ fn surface_client_connects_to_lever_and_reports_no_harness() {
     let _sender = start(sock.clone(), tx);
     std::thread::spawn(move || {
         std::thread::sleep(deadline);
-        let _ = late.send(events::Event::Agent(AgentEvent::Error {
+        let _ = late.send(events::Event::Agent(Box::new(AgentEvent::Error {
             code: "test-deadline".into(),
             message: String::new(),
             request: None,
-        }));
+        })));
     });
 
     let mut state = AgentState::new(true);
     futures::executor::block_on(async {
         while let Some(ev) = rx.next().await {
             if let events::Event::Agent(agent_ev) = ev {
+                let agent_ev = *agent_ev;
                 if matches!(&agent_ev, AgentEvent::Error { code, .. } if code == "test-deadline") {
                     panic!("the shell did not report Lever's status in {deadline:?}");
                 }
@@ -1155,15 +1167,16 @@ fn run_with_deadline<F>(
     let late = tx.clone();
     std::thread::spawn(move || {
         std::thread::sleep(deadline);
-        let _ = late.send(events::Event::Agent(AgentEvent::Error {
+        let _ = late.send(events::Event::Agent(Box::new(AgentEvent::Error {
             code: "test-deadline".into(),
             message: String::new(),
             request: None,
-        }));
+        })));
     });
     futures::executor::block_on(async {
         while let Some(ev) = rx.next().await {
             if let events::Event::Agent(agent_ev) = ev {
+                let agent_ev = *agent_ev;
                 if matches!(&agent_ev, AgentEvent::Error { code, .. } if code == "test-deadline") {
                     panic!("test timed out after {deadline:?}");
                 }
@@ -1614,6 +1627,8 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
                 thread: "t-bg".into(),
                 title: "bg".into(),
                 cwd: "/tmp".into(),
+                instance: None,
+                harness_name: None,
                 model: None,
                 mode: None,
                 working: false,
@@ -1793,6 +1808,8 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
                 thread: "t-1".into(),
                 title: "slow".into(),
                 cwd: "/tmp".into(),
+                instance: None,
+                harness_name: None,
                 model: None,
                 mode: None,
                 working: false,
@@ -2055,12 +2072,15 @@ fn parses_requests_modes_and_activity() {
                       { "id": "plan", "name": "Plan" }]
         })),
         Some(LeverMessage::Models(Offer {
+            instance: None,
             supported: true,
             models: vec![ModelInfo {
                 id: "stub/stub-1".into(),
                 name: "Stub One".into(),
                 provider: None,
                 provider_name: None,
+                starred: false,
+                added: false,
             }],
             default_model: Some("stub/stub-1".into()),
             free_hosted_models: false,
@@ -2310,6 +2330,8 @@ fn a_request_comes_back_with_its_thread_after_a_restart() {
                 thread: "t-1".into(),
                 title: "Waits".into(),
                 cwd: "/tmp".into(),
+                instance: None,
+                harness_name: None,
                 model: None,
                 mode: Some("ask-first".into()),
                 working: true,
@@ -2473,6 +2495,7 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
     assert!(state.modes_loading);
     state.apply(
         AgentEvent::Offer(Offer {
+            instance: None,
             modes: vec![
                 ModeInfo {
                     id: "ask-first".into(),
@@ -2595,6 +2618,8 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
             thread: "t-2".into(),
             title: String::new(),
             cwd: "/tmp".into(),
+            instance: None,
+            harness_name: None,
             model: None,
             mode: Some("ask-first".into()),
             working: false,
@@ -2891,6 +2916,8 @@ fn summary(id: &str, cwd: &str, working: bool) -> ThreadSummary {
         thread: id.into(),
         title: id.into(),
         cwd: cwd.into(),
+        instance: None,
+        harness_name: None,
         model: None,
         effort: None,
         mode: None,
@@ -3045,8 +3072,11 @@ fn offer() -> Offer {
         name: name.into(),
         provider: Some(provider.into()),
         provider_name: Some(provider_name.into()),
+        starred: false,
+        added: false,
     };
     Offer {
+        instance: None,
         supported: true,
         models: vec![
             model("acme/small", "Small", "acme", "Acme"),
@@ -3081,6 +3111,7 @@ fn parses_models_with_their_providers_efforts_and_commands() {
             ]
         })),
         Some(LeverMessage::Models(Offer {
+            instance: None,
             supported: true,
             models: vec![
                 ModelInfo {
@@ -3088,12 +3119,16 @@ fn parses_models_with_their_providers_efforts_and_commands() {
                     name: "Small".into(),
                     provider: Some("acme".into()),
                     provider_name: Some("Acme".into()),
+                    starred: false,
+                    added: false,
                 },
                 ModelInfo {
                     id: "plain".into(),
                     name: "Plain".into(),
                     provider: None,
-                    provider_name: None
+                    provider_name: None,
+                    starred: false,
+                    added: false,
                 },
             ],
             default_model: Some("acme/small".into()),
@@ -3312,6 +3347,8 @@ fn the_rail_has_each_provider_once_in_the_harness_s_order() {
         name: "Plain".into(),
         provider: None,
         provider_name: None,
+        starred: false,
+        added: false,
     });
     let rail: Vec<(String, String)> = providers(&models).into_iter().map(|p| (p.id, p.name)).collect();
     assert_eq!(
@@ -3731,24 +3768,102 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
 }
 
 #[test]
-fn the_model_and_effort_last_picked_are_kept_for_the_next_shell() {
-    let dir = short_temp_dir("last");
-    let path = dir.join("last-picks");
-    assert_eq!(read_picks(Some(&path)), (None, None));
-    write_picks(Some(&path), Some("acme/large"), Some("high"));
-    assert_eq!(
-        read_picks(Some(&path)),
-        (Some("acme/large".into()), Some("high".into()))
+fn lever_status_supplies_new_thread_defaults_last_pick_and_active_harness_name() {
+    let mut state = AgentState::new(true);
+    let mut st = sample_status(vec!["Work OpenCode"]);
+    st.last_pick.model = Some("acme/large".into());
+    st.last_pick.effort = Some("high".into());
+    state.apply(
+        AgentEvent::Connected {
+            status: st,
+            resumed: None,
+            preserved_thread: None,
+            resume_error: None,
+        },
+        true,
     );
-    write_picks(Some(&path), Some("acme/small"), None);
-    assert_eq!(read_picks(Some(&path)), (Some("acme/small".into()), None));
-    // An effort is one Model's: with no Model there is none.
-    write_picks(Some(&path), None, Some("high"));
-    assert_eq!(read_picks(Some(&path)), (None, None));
-    std::fs::write(&path, "not json").unwrap();
-    assert_eq!(read_picks(Some(&path)), (None, None));
-    assert_eq!(read_picks(None), (None, None));
-    let _ = std::fs::remove_dir_all(dir);
+    assert_eq!(state.last_model.as_deref(), Some("acme/large"));
+    assert_eq!(state.last_effort.as_deref(), Some("high"));
+    assert_eq!(state.active_harness_name(), "Work OpenCode");
+
+    // Explicit new_thread start overrides last_pick.
+    let mut st2 = sample_status(vec!["Work OpenCode"]);
+    st2.new_thread.model = Some("acme/small".into());
+    st2.new_thread.effort = Some("low".into());
+    st2.last_pick.model = Some("acme/large".into());
+    state.apply(AgentEvent::Status(st2), true);
+    assert_eq!(state.last_model.as_deref(), Some("acme/small"));
+    assert_eq!(state.last_effort.as_deref(), Some("low"));
+
+    // Resuming a thread sets its own harness name for UI labels.
+    state.apply(
+        AgentEvent::Resumed(ResumedThread {
+            thread: "t-1".into(),
+            title: "Test".into(),
+            cwd: "/tmp".into(),
+            instance: Some("custom-acp".into()),
+            harness_name: Some("Custom ACP".into()),
+            model: None,
+            effort: None,
+            mode: Some("ask-first".into()),
+            working: false,
+            turns: Vec::new(),
+        }),
+        true,
+    );
+    assert_eq!(state.active_harness_name(), "Custom ACP");
+}
+
+#[test]
+fn instances_snapshot_preserves_local_pick_when_unchanged_and_clears_when_server_clears() {
+    let mut state = AgentState::new(true);
+    let mut st = sample_status(vec!["OpenCode"]);
+    st.new_thread.mode = Some("full-access".into());
+    st.new_thread.model = Some("acme/large".into());
+    st.new_thread.effort = Some("high".into());
+    state.apply(
+        AgentEvent::Connected {
+            status: st,
+            resumed: None,
+            preserved_thread: None,
+            resume_error: None,
+        },
+        true,
+    );
+    assert_eq!(state.default_mode.as_deref(), Some("full-access"));
+    assert_eq!(state.last_model.as_deref(), Some("acme/large"));
+
+    // User picks a different model locally; an unrelated Instances snapshot
+    // carrying the unchanged server defaults must not overwrite the local pick.
+    assert_eq!(state.pick_model("acme/small"), SettingPick::Pending);
+    let unchanged = crowbar_ipc::protocol::InstancesSnapshot {
+        instances: Vec::new(),
+        new_thread: crowbar_ipc::protocol::NewThreadStart {
+            instance: None,
+            model: Some("acme/large".into()),
+            effort: Some("high".into()),
+            mode: Some("full-access".into()),
+        },
+        last_pick: Default::default(),
+        settings_path: None,
+        settings_error: None,
+    };
+    state.apply(AgentEvent::Instances(unchanged), true);
+    assert_eq!(state.last_model.as_deref(), Some("acme/small"));
+
+    // When Lever clears new_thread defaults (and last_pick is empty), the
+    // shell resets default_mode to ask-first and clears last_model/last_effort.
+    let cleared = crowbar_ipc::protocol::InstancesSnapshot {
+        instances: Vec::new(),
+        new_thread: Default::default(),
+        last_pick: Default::default(),
+        settings_path: None,
+        settings_error: None,
+    };
+    assert!(state.apply(AgentEvent::Instances(cleared), true));
+    assert_eq!(state.default_mode.as_deref(), Some("ask-first"));
+    assert_eq!(state.last_model, None);
+    assert_eq!(state.last_effort, None);
 }
 
 #[test]
@@ -3773,6 +3888,8 @@ fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epo
                 thread: "t-new".into(),
                 title: "Hello".into(),
                 cwd: "/home/person".into(),
+                instance: None,
+                harness_name: None,
                 model: None,
                 effort: None,
                 mode: Some("ask-first".into()),
@@ -3804,6 +3921,9 @@ fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epo
             free_hosted_models: true,
             models_chosen: true,
             default_mode: Some("ask-first".into()),
+            new_thread: Default::default(),
+            last_pick: Default::default(),
+            settings_error: None,
         }),
         true,
     );
@@ -4008,6 +4128,8 @@ fn queued_recovery_keeps_the_new_composer_selected() {
             thread: "old".into(),
             title: "Old".into(),
             cwd: "/tmp".into(),
+            instance: None,
+            harness_name: None,
             model: None,
             effort: None,
             mode: None,
@@ -4032,6 +4154,9 @@ fn first_summon_choice_blocks_sending_until_free_models_or_sign_in_catalog_arriv
                 free_hosted_models: false,
                 models_chosen: false,
                 default_mode: Some("ask-first".into()),
+                new_thread: Default::default(),
+                last_pick: Default::default(),
+                settings_error: None,
             },
             resumed: None,
             preserved_thread: None,

@@ -23,6 +23,7 @@ pub use waits::WaitRecord;
 
 use crate::harness::STARTING_MODE;
 use crate::sys;
+use crowbar_ipc::protocol::LastPick;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::borrow::Cow;
 use std::fs::OpenOptions;
@@ -576,6 +577,66 @@ impl Store {
                 params![mode],
             )
             .map_err(|e| format!("could not save default_mode setting: {e}"))?;
+        Ok(())
+    }
+
+    /// Reads the last harness instance, Model, and effort picked by the person
+    /// (persisted across Lever restarts, ADR 0062).
+    pub fn last_pick(&self) -> Result<LastPick, String> {
+        let value: Option<String> = self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key = 'last_pick'", [], |r| r.get(0))
+            .optional()
+            .map_err(|e| format!("could not read last_pick setting: {e}"))?;
+        Ok(value
+            .and_then(|raw| serde_json::from_str::<LastPick>(&raw).ok())
+            .unwrap_or_default())
+    }
+
+    /// Saves the last harness instance, Model, and effort picked by the person.
+    pub fn set_last_pick(&self, pick: &LastPick) -> Result<(), String> {
+        let encoded = serde_json::to_string(pick).map_err(|e| format!("could not encode last_pick: {e}"))?;
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('last_pick', ?1)",
+                params![encoded],
+            )
+            .map_err(|e| format!("could not save last_pick setting: {e}"))?;
+        Ok(())
+    }
+
+    /// Whether Lever has observed Models offered for `instance_id` while free
+    /// hosted Models were off.
+    pub fn instance_provider_models_seen(&self, instance_id: &str) -> Result<bool, String> {
+        let key = format!("provider_models_seen:{instance_id}");
+        let value: Option<String> = self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| r.get(0))
+            .optional()
+            .map_err(|e| format!("could not read provider_models_seen setting: {e}"))?;
+        if let Some(v) = value {
+            return Ok(v == "true");
+        }
+        if instance_id == crate::settings::OPENCODE_INSTANCE_ID {
+            return self.provider_models_seen();
+        }
+        Ok(false)
+    }
+
+    /// Saves whether Lever has observed Models offered for `instance_id` while
+    /// free hosted Models were off.
+    pub fn set_instance_provider_models_seen(&self, instance_id: &str, seen: bool) -> Result<(), String> {
+        let key = format!("provider_models_seen:{instance_id}");
+        let value = if seen { "true" } else { "false" };
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+                params![key, value],
+            )
+            .map_err(|e| format!("could not save provider_models_seen setting: {e}"))?;
+        if instance_id == crate::settings::OPENCODE_INSTANCE_ID {
+            self.set_provider_models_seen(seen)?;
+        }
         Ok(())
     }
 }

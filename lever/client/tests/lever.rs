@@ -99,19 +99,35 @@ impl Lab {
             // A turn the harness began ends once it has been quiet this long.
             .args(["--wake-quiet-ms", "300"]);
 
-        if let Some(script) = script {
+        let settings_path = self.directory.join("lever-settings.json");
+        let settings = if let Some(script) = script {
             let script_path = self.directory.join("script.json");
             fs::write(&script_path, serde_json::to_string(script).unwrap()).expect("write stub script");
-            cmd.arg("--harness")
-                .arg(workspace_bin("crowbar-stub-harness"))
-                .args(["--harness-name", "Stub"])
-                .args(["--harness-arg", "--script"])
-                .arg("--harness-arg")
-                .arg(&script_path)
-                .args(["--harness-arg", "--log"])
-                .arg("--harness-arg")
-                .arg(self.rpc_log());
-        }
+            json!({
+                "version": 1,
+                "instances": [{
+                    "id": "opencode",
+                    "kind": "opencode",
+                    "name": "Stub",
+                    "accent": "#8a7a6a",
+                    "enabled": true,
+                    "program": workspace_bin("crowbar-stub-harness"),
+                    "args": [
+                        "--script",
+                        script_path.to_str().unwrap(),
+                        "--log",
+                        self.rpc_log().to_str().unwrap(),
+                    ],
+                }]
+            })
+        } else {
+            json!({
+                "version": 1,
+                "instances": []
+            })
+        };
+        fs::write(&settings_path, serde_json::to_vec(&settings).unwrap()).expect("write settings");
+        cmd.arg("--settings").arg(&settings_path);
 
         // Lever reads the person's OpenCode settings and store: here the person has none.
         let home = self.directory.join("home");
@@ -2422,4 +2438,152 @@ fn a_message_that_waits_is_taken_back_or_dropped_by_a_stop() {
     assert_eq!(third.ended(), 130);
     let shown = lab.run(&["--resume", &thread], "");
     assert!(shown.err.contains("[not sent] Third plan."), "{shown:?}");
+}
+
+#[test]
+fn harnesses_command_lists_states_and_starts_thread_on_named_instance() {
+    let mut lab = Lab::empty();
+    let script_a = lab.directory.join("script-a.json");
+    let script_b = lab.directory.join("script-b.json");
+    fs::write(
+        &script_a,
+        serde_json::to_vec(&json!({
+            "turns": [{ "steps": [{ "kind": "text", "text": "hello from primary" }] }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        &script_b,
+        serde_json::to_vec(&json!({
+            "turns": [{ "steps": [{ "kind": "text", "text": "hello from secondary" }] }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let settings_path = lab.directory.join("lever-settings.json");
+    let settings = json!({
+        "version": 1,
+        "instances": [
+            {
+                "id": "primary",
+                "kind": "acp",
+                "name": "Primary ACP",
+                "accent": "#5d87a8",
+                "enabled": true,
+                "program": workspace_bin("crowbar-stub-harness"),
+                "args": ["--script", script_a.to_str().unwrap()],
+            },
+            {
+                "id": "secondary",
+                "kind": "acp",
+                "name": "Secondary ACP",
+                "accent": "#6a8a5d",
+                "enabled": true,
+                "program": workspace_bin("crowbar-stub-harness"),
+                "args": ["--script", script_b.to_str().unwrap()],
+            },
+            {
+                "id": "old-oc",
+                "kind": "opencode",
+                "name": "Old OpenCode",
+                "accent": "#8a7a6a",
+                "enabled": true,
+                "program": workspace_bin("crowbar-stub-harness"),
+                "config_dir": lab.directory.join("old-oc").to_str().unwrap(),
+                "args": ["--script", script_a.to_str().unwrap()],
+                "env": { "STUB_VERSION": "1.5.0" },
+            },
+            {
+                "id": "claude-code",
+                "kind": "claude-code",
+                "name": "Claude Code",
+                "accent": "#c97b4b",
+                "enabled": false,
+                "program": lab.directory.join("missing-claude").to_str().unwrap(),
+            }
+        ]
+    });
+    fs::write(&settings_path, serde_json::to_vec_pretty(&settings).unwrap()).unwrap();
+
+    let mut cmd = Command::new(workspace_bin("crowbar-lever"));
+    let home = lab.directory.join("home");
+    cmd.arg("--state")
+        .arg(lab.state())
+        .arg("--surface-socket")
+        .arg(lab.directory.join("surface"))
+        .args(["--shell-uid", &uid().to_string()])
+        .arg("--person-socket")
+        .arg(lab.directory.join("runtime/crowbar-lever/person"))
+        .args(["--person-uid", &uid().to_string()])
+        .arg("--settings")
+        .arg(&settings_path)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("XDG_DATA_HOME", home.join(".local/share"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let child = cmd.spawn().expect("spawn crowbar-lever");
+    lab.children.push(child);
+    wait_for("Lever person socket", || {
+        UnixStream::connect(lab.directory.join("runtime/crowbar-lever/person")).is_ok()
+    });
+
+    // `crowbar-agent harnesses check` lists each instance with its probed state.
+    let mut listed = lab.run(&["harnesses", "check"], "");
+    wait_for("unsupported-version probe", || {
+        listed = lab.run(&["harnesses"], "");
+        listed.status == 0 && listed.out.contains("old-oc") && listed.out.contains("unsupported-version")
+    });
+    assert!(
+        listed.out.contains("primary") && listed.out.contains("ready"),
+        "{listed:?}"
+    );
+    assert!(
+        listed.out.contains("secondary") && listed.out.contains("ready"),
+        "{listed:?}"
+    );
+    assert!(listed.out.contains("v1.5.0"), "{listed:?}");
+    assert!(
+        listed.out.contains("claude-code") && listed.out.contains("off"),
+        "{listed:?}"
+    );
+
+    // `crowbar-agent --harness secondary "<msg>"` starts a thread on `secondary`.
+    let sent = lab.run(&["--harness", "secondary", "hi there"], "");
+    assert_eq!(sent.status, 0, "{sent:?}");
+    assert_eq!(sent.out, "hello from secondary\n", "{sent:?}");
+
+    // `crowbar-agent harnesses add`, `set`, `remove`, and `default-start` work end-to-end.
+    let added = lab.run(
+        &[
+            "harnesses",
+            "add",
+            "temp-acp",
+            "acp",
+            workspace_bin("crowbar-stub-harness").to_str().unwrap(),
+            "--name",
+            "Temp ACP",
+            "--off",
+        ],
+        "",
+    );
+    assert_eq!(added.status, 0, "{added:?}");
+    assert!(added.out.contains("temp-acp") && added.out.contains("off"), "{added:?}");
+
+    let toggled = lab.run(&["harnesses", "set", "temp-acp", "--on"], "");
+    assert_eq!(toggled.status, 0, "{toggled:?}");
+    assert!(
+        toggled.out.contains("temp-acp") && toggled.out.contains("ready"),
+        "{toggled:?}"
+    );
+
+    let ds = lab.run(&["default-start", "--harness", "secondary"], "");
+    assert_eq!(ds.status, 0, "{ds:?}");
+    assert!(ds.out.contains("harness=secondary"), "{ds:?}");
+
+    let removed = lab.run(&["harnesses", "remove", "temp-acp"], "");
+    assert_eq!(removed.status, 0, "{removed:?}");
 }

@@ -126,17 +126,13 @@ pub(super) fn error_outcome_for_request(code: &str, message: &str, request: &str
     }
 }
 
-fn offer_from_catalog(catalog: &ModelCatalog, free_hosted_models: bool, steering: bool) -> Offer {
-    let models = catalog
-        .models
-        .iter()
-        .map(|m| ModelInfo {
-            id: m.id.clone(),
-            name: m.name.clone(),
-            provider: m.provider.as_ref().map(|(id, _)| id.clone()),
-            provider_name: m.provider.as_ref().map(|(_, name)| name.clone()),
-        })
-        .collect();
+fn offer_from_catalog(
+    instance: Option<&str>,
+    catalog: &ModelCatalog,
+    models: Vec<ModelInfo>,
+    free_hosted_models: bool,
+    steering: bool,
+) -> Offer {
     let modes = catalog
         .modes
         .iter()
@@ -146,6 +142,7 @@ fn offer_from_catalog(catalog: &ModelCatalog, free_hosted_models: bool, steering
         })
         .collect();
     Offer {
+        instance: instance.map(str::to_string),
         supported: catalog.supported,
         models,
         default_model: catalog.default_model.clone(),
@@ -155,24 +152,41 @@ fn offer_from_catalog(catalog: &ModelCatalog, free_hosted_models: bool, steering
     }
 }
 
-pub(super) fn models_reply_json(catalog: &ModelCatalog, free_hosted_models: bool, steering: bool) -> Value {
+pub(super) fn models_reply_json(
+    instance: Option<&str>,
+    catalog: &ModelCatalog,
+    models: Vec<ModelInfo>,
+    free_hosted_models: bool,
+    steering: bool,
+) -> Value {
     to_wire(&wire::Reply::Models(offer_from_catalog(
+        instance,
         catalog,
+        models,
         free_hosted_models,
         steering,
     )))
 }
 
-pub(super) fn models_event_json(catalog: &ModelCatalog, free_hosted_models: bool, steering: bool) -> Value {
+pub(super) fn models_event_json(
+    instance: Option<&str>,
+    catalog: &ModelCatalog,
+    models: Vec<ModelInfo>,
+    free_hosted_models: bool,
+    steering: bool,
+) -> Value {
     to_wire(&wire::Event::Models(offer_from_catalog(
+        instance,
         catalog,
+        models,
         free_hosted_models,
         steering,
     )))
 }
 
-pub(super) fn efforts_reply_json(model: &str, levels: &[EffortOption]) -> Value {
+pub(super) fn efforts_reply_json(instance: Option<&str>, model: &str, levels: &[EffortOption]) -> Value {
     to_wire(&wire::Reply::Efforts {
+        instance: instance.map(str::to_string),
         model: model.to_string(),
         efforts: levels
             .iter()
@@ -199,12 +213,14 @@ pub(super) fn commands_json(commands: &[HarnessCommand]) -> Vec<Value> {
     commands_wire(commands).iter().map(to_wire).collect()
 }
 
-pub(super) fn thread_summary_wire(t: &ThreadSummary) -> wire::ThreadSummary {
+pub(super) fn thread_summary_wire(t: &ThreadSummary, harness_name: Option<String>) -> wire::ThreadSummary {
     wire::ThreadSummary {
         archived: t.archived,
         thread: t.id.clone(),
         title: t.title.clone(),
         cwd: t.cwd.clone(),
+        instance: t.harness_instance.clone(),
+        harness_name: harness_name.or_else(|| t.harness_name.clone()),
         model: t.model.clone(),
         effort: t.effort.clone(),
         started: t.started,
@@ -218,15 +234,17 @@ pub(super) fn thread_summary_wire(t: &ThreadSummary) -> wire::ThreadSummary {
     }
 }
 
-pub(super) fn thread_summary_json(t: &ThreadSummary) -> Value {
-    to_wire(&thread_summary_wire(t))
+pub(super) fn thread_summary_json(t: &ThreadSummary, harness_name: Option<String>) -> Value {
+    to_wire(&thread_summary_wire(t, harness_name))
 }
 
-pub(super) fn thread_record_json(r: &ThreadRecord) -> Value {
+pub(super) fn thread_record_json(r: &ThreadRecord, harness_name: Option<String>) -> Value {
     to_wire(&wire::Reply::Resumed(ResumedWire {
         thread: r.id.clone(),
         title: r.title.clone(),
         cwd: r.cwd.clone(),
+        instance: r.harness_instance.clone(),
+        harness_name: harness_name.or_else(|| r.harness_name.clone()),
         started: r.started,
         updated: r.updated,
         working: r.working,

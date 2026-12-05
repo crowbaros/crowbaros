@@ -36,6 +36,7 @@ fn current_cwd() -> Option<String> {
 fn turn(
     lever: &mut Connection,
     thread: &mut Option<String>,
+    instance: Option<&str>,
     model: Option<&str>,
     mode: Option<&str>,
     message: &str,
@@ -45,6 +46,11 @@ fn turn(
         thread: thread.clone(),
         text: message.to_string(),
         cwd: if thread.is_none() { current_cwd() } else { None },
+        instance: if thread.is_none() {
+            instance.map(str::to_string)
+        } else {
+            None
+        },
         mode: mode.map(str::to_string),
         model: model.map(str::to_string),
         effort: None,
@@ -205,6 +211,7 @@ fn event_thread(event: &Event) -> Option<&str> {
         | Event::Threads { .. }
         | Event::Models(_)
         | Event::FreeModels { .. }
+        | Event::Instances(_)
         | Event::Unknown => None,
     }
 }
@@ -652,10 +659,11 @@ fn resume(lever: &mut Connection, thread: &str) -> Result<Option<Resumed>> {
     }))
 }
 
-/// `crowbar-agent [--resume ID] [--model M] "<request>"`: one turn, and out.
+/// `crowbar-agent [--resume ID] [--harness ID] [--model M] "<request>"`: one turn, and out.
 pub fn once(
     lever: &mut Connection,
     resumed: Option<&str>,
+    instance: Option<&str>,
     model: Option<&str>,
     mode: Option<&str>,
     message: &str,
@@ -663,7 +671,15 @@ pub fn once(
     // Lever says so itself when there is no such thread, so the thread's
     // record is not asked for only to be dropped.
     let mut thread = resumed.map(str::to_string);
-    turn(lever, &mut thread, model, mode, message, &mut Subagents::default())
+    turn(
+        lever,
+        &mut thread,
+        instance,
+        model,
+        mode,
+        message,
+        &mut Subagents::default(),
+    )
 }
 
 /// How a thread the person left ends: as a failure when its newest turn got no answer.
@@ -675,12 +691,19 @@ fn left(last: Ended) -> Ended {
     }
 }
 
-/// `crowbar-agent [--resume ID] [--model M]`: a thread, a line at a time. A
+/// `crowbar-agent [--resume ID] [--harness ID] [--model M]`: a thread, a line at a time. A
 /// thread starts with its first message, so leaving at once leaves none behind.
 /// Ctrl-D leaves, and so does Ctrl-C between turns.
-pub fn repl(lever: &mut Connection, resumed: Option<&str>, model: Option<&str>, mode: Option<&str>) -> Result<Ended> {
+pub fn repl(
+    lever: &mut Connection,
+    resumed: Option<&str>,
+    instance: Option<&str>,
+    model: Option<&str>,
+    mode: Option<&str>,
+) -> Result<Ended> {
     let prompted = std::io::stdin().is_terminal();
     let mut thread = None;
+    let mut pending_instance = instance.map(str::to_string);
     let mut pending_model = model.map(str::to_string);
     let mut pending_mode = mode.map(str::to_string);
     let mut last = Ended::Done;
@@ -717,7 +740,7 @@ pub fn repl(lever: &mut Connection, resumed: Option<&str>, model: Option<&str>, 
             last = ended;
         }
         thread = Some(resumed.to_string());
-    } else if let Some(ended) = onboarding::ensure_model_choice(lever, prompted)? {
+    } else if let Some(ended) = onboarding::ensure_model_choice(lever, instance, prompted)? {
         return Ok(ended);
     }
     loop {
@@ -819,15 +842,19 @@ pub fn repl(lever: &mut Connection, resumed: Option<&str>, model: Option<&str>, 
         if line.trim().is_empty() {
             continue;
         }
-        let chosen = pending_model.take();
-        let mode = pending_mode.take();
         last = turn(
             lever,
             &mut thread,
-            chosen.as_deref(),
-            mode.as_deref(),
+            pending_instance.as_deref(),
+            pending_model.as_deref(),
+            pending_mode.as_deref(),
             &line,
             &mut subagents,
         )?;
+        if thread.is_some() {
+            pending_instance = None;
+            pending_model = None;
+            pending_mode = None;
+        }
     }
 }

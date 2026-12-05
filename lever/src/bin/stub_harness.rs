@@ -3218,6 +3218,11 @@ fn export_session(args: &[String]) -> ExitCode {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--version") {
+        let ver = std::env::var("STUB_VERSION").unwrap_or_else(|_| "2.4.1".to_string());
+        println!("stub-harness v{ver}");
+        return ExitCode::SUCCESS;
+    }
     if args.first().map(String::as_str) == Some("session") && args.get(1).map(String::as_str) == Some("export") {
         return export_session(&args);
     }

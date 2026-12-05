@@ -993,6 +993,25 @@ fn crowbar_tool_call_runs_in_threads_real_cgroup_v2_when_delegated() {
     let person = person_dir.join("person");
     let uid = unsafe { libc::geteuid() };
 
+    let settings_path = dir.0.join("lever-settings.json");
+    fs::write(
+        &settings_path,
+        serde_json::to_vec(&json!({
+            "version": 1,
+            "instances": [{
+                "id": "opencode",
+                "kind": "opencode",
+                "name": "Stub",
+                "accent": "#8a7a6a",
+                "enabled": true,
+                "program": STUB_BIN,
+                "args": ["--script", script.to_str().unwrap()],
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
     let mut cmd = Command::new(BIN);
     cmd.args([
         "--state",
@@ -1007,14 +1026,8 @@ fn crowbar_tool_call_runs_in_threads_real_cgroup_v2_when_delegated() {
         &uid.to_string(),
         "--cgroup-dir",
         cg.root.to_str().unwrap(),
-        "--harness",
-        STUB_BIN,
-        "--harness-name",
-        "Stub",
-        "--harness-arg",
-        "--script",
-        "--harness-arg",
-        script.to_str().unwrap(),
+        "--settings",
+        settings_path.to_str().unwrap(),
     ]);
     let home = dir.0.join("lever-home");
     cmd.env("HOME", &home)

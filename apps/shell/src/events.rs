@@ -48,7 +48,7 @@ pub enum Event {
     /// compositor unlocked, or why not.
     Unlock(Result<(), String>),
     /// An event from Lever on the surface socket.
-    Agent(crate::agent::AgentEvent),
+    Agent(Box<crate::agent::AgentEvent>),
     /// Fulcrum's active thread allowances or active window uses changed.
     SharesChanged(crate::compositor::SharesSnapshot),
     /// The threads whose asks to act as root wait over the Agent's surface,

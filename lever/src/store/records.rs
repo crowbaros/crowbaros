@@ -8,6 +8,8 @@ pub struct ThreadSummary {
     pub id: String,
     pub title: String,
     pub cwd: String,
+    pub harness_instance: Option<String>,
+    pub harness_name: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub started: i64,
@@ -25,6 +27,10 @@ pub struct ThreadSummary {
 #[derive(Debug, Clone)]
 pub struct ThreadMeta {
     pub cwd: String,
+    /// Harness instance ID this thread belongs to (ADR 0062).
+    pub harness_instance: Option<String>,
+    /// Display name recorded for this thread's harness instance.
+    pub harness_name: Option<String>,
     /// The harness's ID for this thread's session. None when the thread has
     /// had no session, and empty when it had one whose ID the harness has
     /// given to another thread since.
@@ -49,6 +55,8 @@ pub struct ThreadRecord {
     pub id: String,
     pub title: String,
     pub cwd: String,
+    pub harness_instance: Option<String>,
+    pub harness_name: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub mode: String,
@@ -178,6 +186,7 @@ pub struct SubagentActPatch<'a> {
 pub struct NewThread<'a> {
     pub title: &'a str,
     pub cwd: &'a str,
+    pub harness_instance: Option<&'a str>,
     pub harness_name: Option<&'a str>,
     pub mode: &'a str,
 }

@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// Desktop rectangle of a window in logical pixels.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,15 +270,222 @@ pub fn steer_offset(whole: &str, from: usize, at: usize) -> usize {
     }
 }
 
+/// Built-in and custom harness kinds Lever recognizes (ADR 0062).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HarnessKind {
+    #[serde(rename = "opencode")]
+    OpenCode,
+    ClaudeCode,
+    Acp,
+}
+
+impl HarnessKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenCode => "opencode",
+            Self::ClaudeCode => "claude-code",
+            Self::Acp => "acp",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OpenCode => "OpenCode",
+            Self::ClaudeCode => "Claude Code",
+            Self::Acp => "Agent Client Protocol",
+        }
+    }
+}
+
+/// Readiness state of a configured harness instance (ADR 0062).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum InstanceState {
+    Off,
+    NotInstalled,
+    NotSignedIn,
+    SignedIn,
+    /// An enabled, installed Agent Client Protocol command (which has no
+    /// sign-in state of its own).
+    Ready,
+    Locked,
+    UnsupportedVersion,
+}
+
+impl InstanceState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::NotInstalled => "not-installed",
+            Self::NotSignedIn => "not-signed-in",
+            Self::SignedIn => "signed-in",
+            Self::Ready => "ready",
+            Self::Locked => "locked",
+            Self::UnsupportedVersion => "unsupported-version",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::NotInstalled => "not installed",
+            Self::NotSignedIn => "not signed in",
+            Self::SignedIn => "signed in",
+            Self::Ready => "ready",
+            Self::Locked => "locked",
+            Self::UnsupportedVersion => "unsupported version",
+        }
+    }
+}
+
+/// A Model added manually to a harness instance's list in Lever's settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddedModel {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_name: Option<String>,
+}
+
+/// Per-instance Model list customizations stored in Lever's settings file.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstanceModelsConfig {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub starred: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<AddedModel>,
+}
+
+impl InstanceModelsConfig {
+    pub fn is_empty(&self) -> bool {
+        self.hidden.is_empty() && self.starred.is_empty() && self.order.is_empty() && self.added.is_empty()
+    }
+}
+
+/// One configured harness instance as stored in `~/.config/crowbaros/lever.json`
+/// and exchanged over Lever's wire protocol (ADR 0062).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HarnessInstanceConfig {
+    pub id: String,
+    pub kind: HarnessKind,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub accent: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub program: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    /// Names of environment variables whose values live in the keyring rather
+    /// than the settings file (ADR 0062).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sensitive_env: Vec<String>,
+    /// Whether OpenCode's free hosted Models are enabled for this instance.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub free_hosted_models: bool,
+    #[serde(default, skip_serializing_if = "InstanceModelsConfig::is_empty")]
+    pub models: InstanceModelsConfig,
+    /// Optional on-disk store paths watched for sessions started outside Lever
+    /// (for generic ACP commands and tests).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub watch_paths: Vec<String>,
+}
+
+/// One harness instance together with its probed state, version, and sign-in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HarnessInstanceStatus {
+    #[serde(flatten)]
+    pub config: HarnessInstanceConfig,
+    #[serde(default)]
+    pub builtin: bool,
+    pub state: InstanceState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_in_as: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_detail: Option<String>,
+}
+
+/// Configured starting harness instance, Model, effort, and mode for new threads.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewThreadStart {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+}
+
+impl NewThreadStart {
+    pub fn is_empty(&self) -> bool {
+        self.instance.is_none() && self.model.is_none() && self.effort.is_none() && self.mode.is_none()
+    }
+}
+
+/// Last harness instance, Model, and effort picked by the person, persisted by
+/// Lever across restarts (ADR 0062).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastPick {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+impl LastPick {
+    pub fn is_empty(&self) -> bool {
+        self.instance.is_none() && self.model.is_none() && self.effort.is_none()
+    }
+}
+
+/// Full harness-instance snapshot carried by `instances` replies and events.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstancesSnapshot {
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+    pub instances: Vec<HarnessInstanceStatus>,
+    #[serde(default)]
+    pub new_thread: NewThreadStart,
+    #[serde(default)]
+    pub last_pick: LastPick,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_error: Option<String>,
+}
+
 /// A harness entry reported in Lever's `status` reply.
 ///
-/// Serializes as `{ "id": ..., "name": ... }`; also accepts a bare string name
-/// or an object omitting `id` when deserializing for compatibility with older
-/// fixtures.
+/// Serializes as `{ "id": ..., "name": ..., ... }`; also accepts a bare string
+/// name or an object omitting `id` when deserializing for compatibility with
+/// older fixtures.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct HarnessInfo {
     pub id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<HarnessKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<InstanceState>,
 }
 
 impl<'de> Deserialize<'de> for HarnessInfo {
@@ -290,14 +498,35 @@ impl<'de> Deserialize<'de> for HarnessInfo {
                 #[serde(default)]
                 id: String,
                 name: String,
+                #[serde(default)]
+                kind: Option<HarnessKind>,
+                #[serde(default)]
+                accent: Option<String>,
+                #[serde(default)]
+                state: Option<InstanceState>,
             },
         }
         match Raw::deserialize(deserializer)? {
             Raw::Name(name) => Ok(Self {
                 id: String::new(),
                 name,
+                kind: None,
+                accent: None,
+                state: None,
             }),
-            Raw::Obj { id, name } => Ok(Self { id, name }),
+            Raw::Obj {
+                id,
+                name,
+                kind,
+                accent,
+                state,
+            } => Ok(Self {
+                id,
+                name,
+                kind,
+                accent,
+                state,
+            }),
         }
     }
 }
@@ -317,6 +546,14 @@ pub struct StatusInfo {
     pub models_chosen: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "NewThreadStart::is_empty")]
+    pub new_thread: NewThreadStart,
+    #[serde(default, skip_serializing_if = "LastPick::is_empty")]
+    pub last_pick: LastPick,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_error: Option<String>,
 }
 
 /// A mode Lever offers for the harness.
@@ -337,6 +574,10 @@ pub struct ModelInfo {
     pub provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_name: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub starred: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub added: bool,
 }
 
 impl ModelInfo {
@@ -382,6 +623,8 @@ pub struct CommandInfo {
 /// What Lever says the harness offers in a `models` reply or event.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Offer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
     #[serde(default = "default_true")]
     pub supported: bool,
     #[serde(default, deserialize_with = "deserialize_lenient_vec")]
@@ -406,6 +649,10 @@ pub struct ThreadSummary {
     pub title: String,
     #[serde(default)]
     pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -717,6 +964,10 @@ pub struct ResumedWire {
     pub title: String,
     #[serde(default)]
     pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_name: Option<String>,
     #[serde(default)]
     pub started: i64,
     #[serde(default)]
@@ -753,6 +1004,8 @@ pub enum ClientRequest {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -804,10 +1057,16 @@ pub enum ClientRequest {
         path: Option<String>,
     },
     Models {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
         #[serde(default, skip_serializing_if = "is_false")]
         refresh: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        include_hidden: bool,
     },
     SetFreeModels {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
         enabled: bool,
     },
     SetModel {
@@ -815,6 +1074,8 @@ pub enum ClientRequest {
         model: String,
     },
     Efforts {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
         model: String,
     },
     SetEffort {
@@ -824,6 +1085,8 @@ pub enum ClientRequest {
     Commands {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thread: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
     },
     SetMode {
         thread: String,
@@ -831,6 +1094,29 @@ pub enum ClientRequest {
     },
     SetDefaultMode {
         mode: String,
+    },
+    Instances,
+    AddInstance {
+        instance: HarnessInstanceConfig,
+    },
+    UpdateInstance {
+        instance: HarnessInstanceConfig,
+    },
+    RemoveInstance {
+        id: String,
+    },
+    ResetInstance {
+        id: String,
+    },
+    CheckInstances {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
+    SetNewThread {
+        new_thread: NewThreadStart,
+    },
+    SetLastPick {
+        last_pick: LastPick,
     },
     Waits {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -920,11 +1206,15 @@ pub enum Reply {
     Dirs(DirListing),
     Models(Offer),
     FreeModels {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
         enabled: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         models_chosen: Option<bool>,
     },
     Efforts {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
         model: String,
         #[serde(default)]
         efforts: Vec<EffortInfo>,
@@ -932,6 +1222,8 @@ pub enum Reply {
     Commands {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thread: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
         #[serde(default)]
         commands: Vec<CommandInfo>,
         #[serde(default = "default_true")]
@@ -952,6 +1244,16 @@ pub enum Reply {
     },
     DefaultMode {
         mode: String,
+    },
+    Instances(InstancesSnapshot),
+    Instance {
+        instance: HarnessInstanceStatus,
+    },
+    NewThread {
+        new_thread: NewThreadStart,
+    },
+    LastPick {
+        last_pick: LastPick,
     },
     McpTools {
         #[serde(default)]
@@ -990,7 +1292,10 @@ pub enum Event {
         finished: bool,
     },
     Models(Offer),
+    Instances(InstancesSnapshot),
     FreeModels {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
         enabled: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         models_chosen: Option<bool>,
@@ -998,6 +1303,8 @@ pub enum Event {
     Commands {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thread: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
         #[serde(default)]
         commands: Vec<CommandInfo>,
     },
@@ -1015,6 +1322,10 @@ pub enum Event {
         title: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        harness_name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1327,6 +1638,8 @@ mod tests {
                 thread: "t-1".into(),
                 title: Some("Hi".into()),
                 cwd: None,
+                instance: None,
+                harness_name: None,
                 mode: None,
                 model: None,
                 effort: None,
@@ -1341,6 +1654,8 @@ mod tests {
                 thread: "t-1".into(),
                 title: None,
                 cwd: None,
+                instance: None,
+                harness_name: None,
                 mode: None,
                 model: None,
                 effort: Some(None),
@@ -1355,6 +1670,8 @@ mod tests {
                 thread: "t-1".into(),
                 title: None,
                 cwd: None,
+                instance: None,
+                harness_name: None,
                 mode: None,
                 model: None,
                 effort: Some(Some("high".into())),
@@ -1390,6 +1707,7 @@ mod tests {
             thread: Some("t-1".into()),
             text: "hello".into(),
             cwd: None,
+            instance: None,
             mode: Some("plan".into()),
             model: None,
             effort: Some("high".into()),
@@ -1512,6 +1830,7 @@ mod tests {
     #[test]
     fn models_reply_and_event_always_serialize_null_default() {
         let offer = Offer {
+            instance: None,
             supported: true,
             models: Vec::new(),
             default_model: None,
@@ -1694,5 +2013,71 @@ mod tests {
         assert_eq!(delta_ctx.delta.as_ref().unwrap().change_count(), 5);
         let roundtrip: DesktopContext = serde_json::from_value(serde_json::to_value(&delta_ctx).unwrap()).unwrap();
         assert_eq!(roundtrip, delta_ctx);
+    }
+
+    #[test]
+    fn harness_instance_requests_replies_and_events_roundtrip() {
+        let cfg = HarnessInstanceConfig {
+            id: "opencode-work".into(),
+            kind: HarnessKind::OpenCode,
+            name: "OpenCode Work".into(),
+            accent: "#49D7E8".into(),
+            enabled: true,
+            program: "/usr/local/bin/opencode".into(),
+            config_dir: Some("/home/alice/.config/opencode-work".into()),
+            args: vec!["acp".into()],
+            env: BTreeMap::from([("FOO".into(), "bar".into())]),
+            sensitive_env: vec!["OPENAI_API_KEY".into()],
+            free_hosted_models: false,
+            models: InstanceModelsConfig {
+                hidden: vec!["old/model".into()],
+                starred: vec!["openai/gpt-5".into()],
+                order: vec!["openai/gpt-5".into()],
+                added: vec![AddedModel {
+                    id: "custom/local".into(),
+                    name: "Local".into(),
+                    provider: Some("custom".into()),
+                    provider_name: Some("Custom".into()),
+                }],
+            },
+            watch_paths: Vec::new(),
+        };
+        let add = ClientRequest::AddInstance { instance: cfg.clone() };
+        let encoded_add = serde_json::to_value(&add).unwrap();
+        assert_eq!(encoded_add["op"], "add-instance");
+        assert_eq!(serde_json::from_value::<ClientRequest>(encoded_add).unwrap(), add);
+
+        let snap = InstancesSnapshot {
+            instances: vec![HarnessInstanceStatus {
+                config: cfg,
+                builtin: false,
+                state: InstanceState::SignedIn,
+                version: Some("2.4.1".into()),
+                signed_in_as: Some("alice@example.org".into()),
+                state_detail: None,
+            }],
+            new_thread: NewThreadStart {
+                instance: Some("opencode-work".into()),
+                model: Some("openai/gpt-5".into()),
+                effort: Some("high".into()),
+                mode: Some("ask-first".into()),
+            },
+            last_pick: LastPick {
+                instance: Some("opencode-work".into()),
+                model: Some("openai/gpt-5".into()),
+                effort: None,
+            },
+            settings_path: Some("/home/alice/.config/crowbaros/lever.json".into()),
+            settings_error: None,
+        };
+        let rep = ServerMessage::Reply(Reply::Instances(snap.clone()));
+        let rep_json = serde_json::to_value(&rep).unwrap();
+        assert_eq!(rep_json["reply"], "instances");
+        assert_eq!(serde_json::from_value::<ServerMessage>(rep_json).unwrap(), rep);
+
+        let ev = ServerMessage::Event(Event::Instances(snap));
+        let ev_json = serde_json::to_value(&ev).unwrap();
+        assert_eq!(ev_json["event"], "instances");
+        assert_eq!(serde_json::from_value::<ServerMessage>(ev_json).unwrap(), ev);
     }
 }

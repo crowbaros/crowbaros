@@ -1,41 +1,32 @@
-//! External harness session discovery coordination, store settling, retry
-//! backoff, and on-demand history import for unopened discovered threads.
+//! Per-instance external harness session discovery coordination, store
+//! settling, retry backoff, and on-demand history import for unopened
+//! discovered threads.
 
 use super::wire::{Broadcast, Effects, PeerReply, error_json, initial_title, store_failed, unix_now};
 use super::{HarnessKey, Service};
+use crate::acp;
 use crate::discovery::{self, DiscoveryRunner, DiscoverySchedule, KnownSessions, PassEnd, SessionDiscoverer};
 use crate::harness::{ExternalSession, ModelCatalog, SessionHistory};
 use crate::log::{Event, Log};
+use crate::settings;
 use crate::sys;
 use crate::watcher::StoreWatcher;
+use crowbar_ipc::protocol::HarnessInstanceConfig;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::fd::RawFd;
 use std::time::{Duration, Instant};
 
-/// How long a discovery pass waits after Lever's database could not be read,
-/// doubling while the reads fail, up to [`DISCOVERY_READ_RETRY_MAX`].
 const DISCOVERY_READ_RETRY: Duration = Duration::from_secs(1);
 const DISCOVERY_READ_RETRY_MAX: Duration = Duration::from_secs(60);
-
-/// How long the harness's store, once it appears, goes unwritten before a
-/// listing may start a harness on it, and the most it waits for that.
 const STORE_SETTLE_QUIET: Duration = Duration::from_secs(1);
 const STORE_SETTLE_MAX: Duration = Duration::from_secs(3);
-
-/// How long a running harness has to answer a `session/list`, by default.
 const DEFAULT_LIVE_LIST_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Default debounce after a harness's session store changes on disk before
 /// Lever lists its sessions to pick up any started outside Lever.
 pub const DEFAULT_DISCOVERY_DEBOUNCE: Duration = Duration::from_millis(400);
 
-/// The harness's store, as discovery last saw it. A listing starts the
-/// harness, which sets up its store when it has none, and two OpenCode
-/// 2.4.1 processes that set one up at once can end one of them: the
-/// person's in their terminal, or Lever's own. So no listing starts a
-/// harness while the store has no data, nor until whoever made it has had
-/// time to set it up.
 #[derive(Debug, Clone, Copy)]
 enum StoreSeen {
     Absent,
@@ -43,91 +34,46 @@ enum StoreSeen {
     Ready,
 }
 
-/// A `send` to an unopened discovered thread, carried out once the thread's
-/// history is read. It is carried out even if its peer has gone, as any
-/// complete request is: peer IDs are never used again, so its reply reaches
-/// no one.
 pub(super) struct PendingSend {
     pub(super) peer_id: u64,
     pub(super) is_person: bool,
     pub(super) thread_id: String,
     pub(super) value: Value,
-    /// The person stopped the thread before it went: it is answered
-    /// `working` and not sent.
     pub(super) stopped: bool,
-    /// It came from inside a thread's control group, so it lifts no hold on
-    /// the thread's waits (ADR 0058).
     pub(super) from_thread: bool,
 }
 
-/// What applying a pass's sessions did.
 #[derive(Default)]
 struct Applied {
     effects: Effects,
-    /// Whether a session Lever did not know of is now a thread or known as a
-    /// subagent.
     settled: bool,
-    /// Whether a session could not be written.
     write_failed: bool,
-    /// Whether what Lever knows could not be read, so nothing was applied.
     read_failed: bool,
 }
 
-pub(super) struct DiscoveryCoordinator {
+/// Discovery state for one harness instance.
+struct InstanceDiscovery {
+    config: Option<HarnessInstanceConfig>,
     watcher: Option<StoreWatcher>,
     runner: Option<DiscoveryRunner>,
     schedule: DiscoverySchedule,
     debounce: Duration,
     store_seen: StoreSeen,
-    /// Which running harness currently has a live `session/list` RPC in flight.
-    pub(super) live_list_owner: Option<HarnessKey>,
-    /// When the live `session/list` in flight was asked.
+    live_list_owner: Option<HarnessKey>,
     live_list_asked: Option<Instant>,
-    /// How long a running harness has to answer a `session/list`.
-    live_list_timeout: Duration,
-    /// True if another pass was asked for while a live `session/list` RPC
-    /// was already in flight.
     live_list_rescan_wanted: bool,
-    /// How long a pass waits after Lever's database could not be read.
     read_retry: Duration,
-    /// How long a pass waits after a listing failed while a session waited
-    /// to be tried again, or after what it found could not be written: it
-    /// doubles each time, and starts again once a pass's writes all succeed.
     listing_retry: Duration,
-    /// Whether a session whose export failed waits to be tried again.
     export_retry_pending: bool,
-    /// Whether a session a pass found could not be written, and waits to be.
     write_retry_pending: bool,
-    /// Discovered threads whose history load is queued or in flight:
-    /// `thread_id -> (harness_session_id, cwd)`.
-    pub(super) loading_history: HashMap<String, (String, String)>,
-    /// Threads whose `session/load` RPC for history import is already in flight
-    /// on the currently running harness.
-    dispatched_history: HashSet<String>,
-    /// Peers waiting for `resume` on a discovered thread whose history is being
-    /// read from its harness.
-    pub(super) pending_resumes: Vec<(u64, String)>,
-    /// `send` requests targeting an unopened discovered thread, waiting until
-    /// its history is read into Lever's record so the new turn follows it.
-    pub(super) pending_sends: Vec<PendingSend>,
 }
 
-impl DiscoveryCoordinator {
-    pub(super) fn has_active_work_for(&self, key: &HarnessKey) -> bool {
-        if self.live_list_owner.as_ref() == Some(key) {
-            return true;
-        }
-        match key {
-            HarnessKey::Thread(tid) => {
-                self.is_loading_history(tid)
-                    || self.pending_resumes.iter().any(|(_, t)| t == tid)
-                    || self.has_pending_send(tid)
-            }
-            HarnessKey::Probe => false,
-        }
-    }
-
-    pub(super) fn new(discoverer: Option<Box<dyn SessionDiscoverer>>, debounce: Duration) -> Self {
+impl InstanceDiscovery {
+    fn new(
+        config: Option<HarnessInstanceConfig>,
+        discoverer: Option<Box<dyn SessionDiscoverer>>,
+        debounce: Duration,
+    ) -> Self {
         let runner = discoverer.and_then(|d| DiscoveryRunner::new(d).ok());
         let watcher = runner
             .as_ref()
@@ -140,6 +86,7 @@ impl DiscoveryCoordinator {
             StoreSeen::Absent
         };
         Self {
+            config,
             watcher,
             runner,
             schedule,
@@ -147,16 +94,84 @@ impl DiscoveryCoordinator {
             store_seen,
             live_list_owner: None,
             live_list_asked: None,
-            live_list_timeout: DEFAULT_LIVE_LIST_TIMEOUT,
             live_list_rescan_wanted: false,
             read_retry: DISCOVERY_READ_RETRY,
             listing_retry: DISCOVERY_READ_RETRY,
             export_retry_pending: false,
             write_retry_pending: false,
+        }
+    }
+
+    fn busy(&self) -> bool {
+        self.live_list_owner.is_some() || self.runner.as_ref().is_some_and(DiscoveryRunner::in_flight)
+    }
+
+    fn next_wait(&self, now: Instant, live_list_timeout: Duration) -> Option<Duration> {
+        self.schedule
+            .wait(now)
+            .into_iter()
+            .chain(
+                self.live_list_asked
+                    .map(|asked| live_list_timeout.saturating_sub(asked.elapsed())),
+            )
+            .min()
+    }
+}
+
+pub(super) struct DiscoveryCoordinator {
+    by_instance: BTreeMap<String, InstanceDiscovery>,
+    debounce: Duration,
+    live_list_timeout: Duration,
+    /// Discovered threads whose history load is queued or in flight:
+    /// `thread_id -> (harness_session_id, cwd)`.
+    pub(super) loading_history: HashMap<String, (String, String)>,
+    dispatched_history: HashSet<String>,
+    pub(super) pending_resumes: Vec<(u64, String)>,
+    pub(super) pending_sends: Vec<PendingSend>,
+}
+
+impl DiscoveryCoordinator {
+    pub(super) fn new_empty(debounce: Duration) -> Self {
+        Self {
+            by_instance: BTreeMap::new(),
+            debounce,
+            live_list_timeout: DEFAULT_LIVE_LIST_TIMEOUT,
             loading_history: HashMap::new(),
             dispatched_history: HashSet::new(),
             pending_resumes: Vec::new(),
             pending_sends: Vec::new(),
+        }
+    }
+
+    pub(super) fn new_single(
+        instance_id: Option<String>,
+        discoverer: Option<Box<dyn SessionDiscoverer>>,
+        debounce: Duration,
+    ) -> Self {
+        let mut coord = Self::new_empty(debounce);
+        if let (Some(id), Some(disc)) = (instance_id, discoverer) {
+            coord
+                .by_instance
+                .insert(id, InstanceDiscovery::new(None, Some(disc), debounce));
+        }
+        coord
+    }
+
+    pub(super) fn has_active_work_for(&self, key: &HarnessKey) -> bool {
+        if self
+            .by_instance
+            .values()
+            .any(|d| d.live_list_owner.as_ref() == Some(key))
+        {
+            return true;
+        }
+        match key {
+            HarnessKey::Thread(tid) => {
+                self.is_loading_history(tid)
+                    || self.pending_resumes.iter().any(|(_, t)| t == tid)
+                    || self.has_pending_send(tid)
+            }
+            HarnessKey::Probe(_) => false,
         }
     }
 
@@ -181,13 +196,9 @@ impl DiscoveryCoordinator {
     }
 
     pub(super) fn next_wait(&self, now: Instant) -> Option<Duration> {
-        self.schedule
-            .wait(now)
-            .into_iter()
-            .chain(
-                self.live_list_asked
-                    .map(|asked| self.live_list_timeout.saturating_sub(asked.elapsed())),
-            )
+        self.by_instance
+            .values()
+            .filter_map(|d| d.next_wait(now, self.live_list_timeout))
             .min()
     }
 
@@ -226,49 +237,126 @@ impl DiscoveryCoordinator {
         self.pending_sends = remaining_sends;
     }
 
-    pub(super) fn take_due(&mut self, now: Instant) -> bool {
-        self.schedule.take_due(now)
+    pub(super) fn take_due_instances(&mut self, now: Instant) -> Vec<String> {
+        let mut due = Vec::new();
+        for (id, inst) in &mut self.by_instance {
+            if inst.schedule.take_due(now) {
+                due.push(id.clone());
+            }
+        }
+        due
+    }
+
+    pub(super) fn live_list_owner_instance(&self, key: &HarnessKey) -> Option<String> {
+        self.by_instance
+            .iter()
+            .find(|(_, d)| d.live_list_owner.as_ref() == Some(key))
+            .map(|(id, _)| id.clone())
     }
 }
 
 impl Service {
+    /// Reconciles per-instance discovery watchers/runners against the current
+    /// settings file.
+    pub(super) fn reconcile_discovery(&mut self) {
+        let instances: Vec<HarnessInstanceConfig> = self
+            .instances
+            .settings
+            .settings()
+            .instances
+            .iter()
+            .filter(|i| i.enabled)
+            .cloned()
+            .collect();
+        let active_ids: HashSet<String> = instances.iter().map(|i| i.id.clone()).collect();
+        self.discovery.by_instance.retain(|id, _| active_ids.contains(id));
+
+        for inst in instances {
+            let keep_existing = self.discovery.by_instance.get(&inst.id).is_some_and(|existing| {
+                existing
+                    .config
+                    .as_ref()
+                    .is_some_and(|old| settings::discovery_settings_equal(old, &inst))
+            });
+            if keep_existing {
+                continue;
+            }
+            let hcfg = settings::to_harness_config(&inst);
+            let disc = acp::discoverer_for_harness(&hcfg);
+            if disc.is_some() {
+                self.discovery.by_instance.insert(
+                    inst.id.clone(),
+                    InstanceDiscovery::new(Some(inst), disc, self.discovery.debounce),
+                );
+            } else {
+                self.discovery.by_instance.remove(&inst.id);
+            }
+        }
+    }
+
     /// Sets how long a running harness has to answer a `session/list`.
     pub fn set_live_list_timeout(&mut self, timeout: Duration) {
         self.discovery.live_list_timeout = timeout;
     }
 
+    /// Pollable store-watcher descriptors, paired with their instance IDs.
+    pub fn watcher_fds(&self) -> Vec<(String, RawFd)> {
+        self.discovery
+            .by_instance
+            .iter()
+            .filter_map(|(id, d)| d.watcher.as_ref().map(|w| (id.clone(), w.fd())))
+            .collect()
+    }
+
+    /// Pollable discovery-runner wake descriptors, paired with their instance IDs.
+    pub fn discovery_fds(&self) -> Vec<(String, RawFd)> {
+        self.discovery
+            .by_instance
+            .iter()
+            .filter_map(|(id, d)| d.runner.as_ref().map(|r| (id.clone(), r.fd())))
+            .collect()
+    }
+
+    /// Single-instance convenience accessor kept for in-process tests.
     pub fn watcher_fd(&self) -> Option<RawFd> {
-        self.discovery.watcher.as_ref().map(StoreWatcher::fd)
+        self.watcher_fds().into_iter().next().map(|(_, fd)| fd)
     }
 
+    /// Single-instance convenience accessor kept for in-process tests.
     pub fn discovery_fd(&self) -> Option<RawFd> {
-        self.discovery.runner.as_ref().map(DiscoveryRunner::fd)
+        self.discovery_fds().into_iter().next().map(|(_, fd)| fd)
     }
 
-    /// Drains `inotify` events from watched harness stores and schedules a
-    /// debounced discovery scan when anything changed.
-    pub fn on_store_changed(&mut self) {
-        if self.discovery.watcher.as_mut().is_some_and(StoreWatcher::drain_changed) && self.discovery.runner.is_some() {
+    /// Drains `inotify` events from `instance_id`'s watched store.
+    pub fn on_store_changed_for(&mut self, instance_id: &str) {
+        let Some(disc) = self.discovery.by_instance.get_mut(instance_id) else {
+            return;
+        };
+        if disc.watcher.as_mut().is_some_and(StoreWatcher::drain_changed) && disc.runner.is_some() {
             let now = Instant::now();
-            if let StoreSeen::Settling { written, .. } = &mut self.discovery.store_seen {
+            if let StoreSeen::Settling { written, .. } = &mut disc.store_seen {
                 *written = now;
             }
-            let busy = self.discovery_busy();
-            self.discovery.schedule.store_changed(now, busy);
+            let busy = disc.busy();
+            disc.schedule.store_changed(now, busy);
         }
     }
 
-    /// Whether a listing may start a harness on the store now. When it may
-    /// not, a pass is asked for when it may, or none while the store has no
-    /// data: its appearing brings one.
-    fn store_settled(&mut self) -> bool {
+    /// Drains `inotify` events across all watched stores (convenience for tests).
+    pub fn on_store_changed(&mut self) {
+        let ids: Vec<String> = self.discovery.by_instance.keys().cloned().collect();
+        for id in ids {
+            self.on_store_changed_for(&id);
+        }
+    }
+
+    fn store_settled(&mut self, instance_id: &str) -> bool {
+        let Some(disc) = self.discovery.by_instance.get_mut(instance_id) else {
+            return false;
+        };
         let now = Instant::now();
-        let has_data = self
-            .discovery
-            .runner
-            .as_ref()
-            .is_some_and(DiscoveryRunner::has_store_data);
-        self.discovery.store_seen = match self.discovery.store_seen {
+        let has_data = disc.runner.as_ref().is_some_and(DiscoveryRunner::has_store_data);
+        disc.store_seen = match disc.store_seen {
             _ if !has_data => StoreSeen::Absent,
             StoreSeen::Absent => StoreSeen::Settling {
                 appeared: now,
@@ -276,112 +364,115 @@ impl Service {
             },
             seen => seen,
         };
-        let StoreSeen::Settling { appeared, written } = self.discovery.store_seen else {
-            return matches!(self.discovery.store_seen, StoreSeen::Ready);
+        let StoreSeen::Settling { appeared, written } = disc.store_seen else {
+            return matches!(disc.store_seen, StoreSeen::Ready);
         };
         let due = (written + STORE_SETTLE_QUIET).min(appeared + STORE_SETTLE_MAX);
         if now >= due {
-            self.discovery.store_seen = StoreSeen::Ready;
+            disc.store_seen = StoreSeen::Ready;
             return true;
         }
-        self.discovery.schedule.request(due);
+        disc.schedule.request(due);
         false
     }
 
-    /// Whether a discovery pass is running: a one-shot listing or
-    /// classification on the background thread, or a live `session/list`.
-    fn discovery_busy(&self) -> bool {
-        self.discovery.live_list_owner.is_some()
-            || self.discovery.runner.as_ref().is_some_and(DiscoveryRunner::in_flight)
-    }
-
-    /// A live `session/list` the harness has not answered in
-    /// `live_list_timeout` is given up: the pass is lost, and discovery
-    /// does not ask that harness again while it runs.
     pub(super) fn give_up_unanswered_live_list(&mut self, log: &mut Log) {
-        if !self
+        let timeout = self.discovery.live_list_timeout;
+        let overdue: Vec<String> = self
             .discovery
-            .live_list_asked
-            .is_some_and(|asked| asked.elapsed() >= self.discovery.live_list_timeout)
-        {
+            .by_instance
+            .iter()
+            .filter(|(_, d)| d.live_list_asked.is_some_and(|asked| asked.elapsed() >= timeout))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in overdue {
+            let owner = self
+                .discovery
+                .by_instance
+                .get_mut(&id)
+                .and_then(|d| d.live_list_owner.take());
+            if let Some(owner) = owner
+                && let Some(slot) = self.harnesses.get_mut(&owner)
+            {
+                slot.harness.abandon_list_sessions();
+                slot.live_list_unanswered = true;
+            }
+            let _ = log.write(Event::Error, "the harness did not answer a session listing");
+            if let Some(d) = self.discovery.by_instance.get_mut(&id) {
+                d.live_list_asked = None;
+                d.live_list_rescan_wanted = false;
+            }
+            self.discovery_pass_finished(&id, true, PassEnd::Failed);
+        }
+    }
+
+    pub(super) fn lose_live_list_for(&mut self, key: &HarnessKey) {
+        let Some(id) = self.discovery.live_list_owner_instance(key) else {
             return;
-        }
-        if let Some(owner) = self.discovery.live_list_owner.take()
-            && let Some(slot) = self.harnesses.get_mut(&owner)
-        {
-            slot.harness.abandon_list_sessions();
-            slot.live_list_unanswered = true;
-        }
-        let _ = log.write(Event::Error, "the harness did not answer a session listing");
-        self.discovery.live_list_asked = None;
-        self.discovery.live_list_rescan_wanted = false;
-        self.discovery_pass_finished(true, PassEnd::Failed);
-    }
-
-    /// A live `session/list` the harness will not answer, as it stopped or
-    /// exited, is a lost pass: another runs after a quiet period.
-    pub(super) fn lose_live_list(&mut self) {
-        self.discovery.live_list_asked = None;
-        let lost = self.discovery.live_list_owner.take().is_some();
-        let rescan = std::mem::take(&mut self.discovery.live_list_rescan_wanted);
+        };
+        let Some(d) = self.discovery.by_instance.get_mut(&id) else {
+            return;
+        };
+        d.live_list_asked = None;
+        let lost = d.live_list_owner.take().is_some();
+        let rescan = std::mem::take(&mut d.live_list_rescan_wanted);
         if lost || rescan {
-            self.discovery_pass_finished(true, PassEnd::Failed);
+            self.discovery_pass_finished(&id, true, PassEnd::Failed);
         }
     }
 
-    /// A discovery pass ended, or was lost; one more runs after a quiet
-    /// period if another was asked for while it ran.
-    fn discovery_pass_finished(&mut self, rescan: bool, end: PassEnd) {
+    fn discovery_pass_finished(&mut self, instance_id: &str, rescan: bool, end: PassEnd) {
+        let Some(d) = self.discovery.by_instance.get_mut(instance_id) else {
+            return;
+        };
         let now = Instant::now();
-        self.discovery.schedule.pass_finished(now, end);
+        d.schedule.pass_finished(now, end);
         if rescan {
-            self.discovery.schedule.request(now + self.discovery.debounce);
+            d.schedule.request(now + d.debounce);
         }
     }
 
-    /// Collects the completed background discovery scan and records any newly
-    /// discovered external sessions as threads in Lever's database.
-    pub fn on_discovery_ready(&mut self, log: &mut Log) -> Effects {
-        // What the pass's listing wrote to the store was written before it
-        // ended: it is read while the pass still counts as running.
-        self.on_store_changed();
-        let Some((outcome, rescan)) = self.discovery.runner.as_mut().and_then(DiscoveryRunner::take_result) else {
+    /// Collects completed background discovery for `instance_id`.
+    pub fn on_discovery_ready_for(&mut self, instance_id: &str, log: &mut Log) -> Effects {
+        self.on_store_changed_for(instance_id);
+        let Some((outcome, rescan)) = self
+            .discovery
+            .by_instance
+            .get_mut(instance_id)
+            .and_then(|d| d.runner.as_mut())
+            .and_then(DiscoveryRunner::take_result)
+        else {
             return Effects::default();
         };
         let (found, fingerprint) = match outcome {
             Ok(done) => done,
             Err(_) => {
-                self.listing_failed(rescan, log);
+                self.listing_failed(instance_id, rescan, log);
                 return Effects::default();
             }
         };
-        self.discovery.export_retry_pending = found.retry_at.is_some();
-        if let Some(retry) = found.retry_at {
-            // A session whose export failed is tried again then, though the
-            // store is quiet by then: a follow-up, which brings no run of
-            // its own.
-            self.discovery.schedule.request_followup(retry);
+        if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
+            d.export_retry_pending = found.retry_at.is_some();
+            if let Some(retry) = found.retry_at {
+                d.schedule.request_followup(retry);
+            }
         }
         let mut quiet_failed = false;
         for (sid, stamp) in &found.quiet {
-            if let Err(err) = self.store.remember_quiet_session(sid, stamp) {
+            if let Err(err) = self.store.remember_quiet_session(instance_id, sid, stamp) {
                 store_failed(log, &err);
                 quiet_failed = true;
             }
         }
-        // What it found is written first: a pass made progress only when it
-        // recorded something it had not, as no session it settled is
-        // classified again; one that settled nothing is a follow-up like any.
-        let applied = self.apply_discovered_sessions(found.sessions, log);
+        let applied = self.apply_discovered_sessions(instance_id, found.sessions, log);
         let write_failed = applied.write_failed || quiet_failed;
         if !applied.read_failed {
-            self.discovery_writes_done(write_failed);
+            self.discovery_writes_done(instance_id, write_failed);
         }
         let settled = !applied.read_failed && (applied.settled || (!found.quiet.is_empty() && !quiet_failed));
-        // What is left for the next pass is classified again only once its
-        // writes can be: until then, the write's own retry paces it.
         let more = found.more && !write_failed && !applied.read_failed;
         self.discovery_pass_finished(
+            instance_id,
             rescan || more,
             PassEnd::Listed {
                 fingerprint,
@@ -392,32 +483,38 @@ impl Service {
         applied.effects
     }
 
-    /// A pass's writes have all been tried: one that failed is tried again
-    /// later each time, and once they all succeed the wait starts again.
-    fn discovery_writes_done(&mut self, failed: bool) {
+    /// Collects completed background discovery across all instances (convenience for tests).
+    pub fn on_discovery_ready(&mut self, log: &mut Log) -> Effects {
+        let ids: Vec<String> = self.discovery.by_instance.keys().cloned().collect();
+        let mut effects = Effects::default();
+        for id in ids {
+            effects.extend(self.on_discovery_ready_for(&id, log));
+        }
+        effects
+    }
+
+    fn discovery_writes_done(&mut self, instance_id: &str, failed: bool) {
         if failed {
-            self.discovery_write_failed();
-        } else {
-            self.discovery.write_retry_pending = false;
-            self.discovery.listing_retry = DISCOVERY_READ_RETRY;
+            self.discovery_write_failed(instance_id);
+        } else if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
+            d.write_retry_pending = false;
+            d.listing_retry = DISCOVERY_READ_RETRY;
         }
     }
 
-    /// What a pass found could not be written: it is listed again, later
-    /// each time while it cannot be, as a follow-up, so its own writes to
-    /// the store bring no run of follow-ups of their own.
-    fn discovery_write_failed(&mut self) {
-        self.discovery.write_retry_pending = true;
-        self.discovery
-            .schedule
-            .request_followup(Instant::now() + self.discovery.listing_retry);
-        self.discovery.listing_retry = (self.discovery.listing_retry * 2).min(DISCOVERY_READ_RETRY_MAX);
+    fn discovery_write_failed(&mut self, instance_id: &str) {
+        if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
+            d.write_retry_pending = true;
+            d.schedule.request_followup(Instant::now() + d.listing_retry);
+            d.listing_retry = (d.listing_retry * 2).min(DISCOVERY_READ_RETRY_MAX);
+        }
     }
 
-    pub(super) fn trigger_discovery(&mut self, log: &mut Log) {
-        // One pass at a time: a classification still running takes this one
-        // after it.
-        match self.discovery.runner.as_mut() {
+    pub(super) fn trigger_discovery_for(&mut self, instance_id: &str, log: &mut Log) {
+        let Some(d) = self.discovery.by_instance.get_mut(instance_id) else {
+            return;
+        };
+        match d.runner.as_mut() {
             None => return,
             Some(runner) if runner.in_flight() => {
                 runner.want_rescan();
@@ -425,86 +522,108 @@ impl Service {
             }
             Some(_) => {}
         }
-        // When one of Lever's own harnesses is already running and supports ACP
-        // `session/list`, ask it over the existing pipe instead of spawning a
-        // one-shot harness process on every write Lever's own turns make.
-        if self.discovery.live_list_owner.is_some() {
-            self.discovery.live_list_rescan_wanted = true;
+        if d.live_list_owner.is_some() {
+            d.live_list_rescan_wanted = true;
             return;
         }
+        let probe_key = HarnessKey::Probe(instance_id.to_string());
         let candidate = self
             .harnesses
             .iter()
             .find(|(k, s)| {
-                **k == HarnessKey::Probe && s.harness.capabilities().supports_list_sessions && !s.live_list_unanswered
+                **k == probe_key
+                    && !s.env_stale
+                    && s.harness.capabilities().supports_list_sessions
+                    && !s.live_list_unanswered
             })
             .or_else(|| {
-                self.harnesses
-                    .iter()
-                    .find(|(_, s)| s.harness.capabilities().supports_list_sessions && !s.live_list_unanswered)
+                self.harnesses.iter().find(|(_, s)| {
+                    s.instance_id == instance_id
+                        && !s.env_stale
+                        && s.harness.capabilities().supports_list_sessions
+                        && !s.live_list_unanswered
+                })
             })
             .map(|(k, _)| k.clone());
         if let Some(key) = candidate
             && let Some(slot) = self.harnesses.get_mut(&key)
         {
             if slot.harness.is_listing_sessions() {
-                self.discovery.live_list_rescan_wanted = true;
+                if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
+                    d.live_list_rescan_wanted = true;
+                }
             } else {
-                self.discovery.live_list_rescan_wanted = false;
-                if slot.harness.list_sessions() {
-                    self.discovery.live_list_owner = Some(key);
-                    self.discovery.live_list_asked = Some(Instant::now());
+                if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
+                    d.live_list_rescan_wanted = false;
+                }
+                if slot.harness.list_sessions()
+                    && let Some(d) = self.discovery.by_instance.get_mut(instance_id)
+                {
+                    d.live_list_owner = Some(key);
+                    d.live_list_asked = Some(Instant::now());
                 }
             }
             return;
         }
-        if !self.store_settled() {
+        if !self.store_settled(instance_id) {
             return;
         }
-        let Some(known) = self.known_sessions_for_discovery(log) else {
+        let Some(known) = self.known_sessions_for_discovery(instance_id, log) else {
             return;
         };
-        if let Some(runner) = self.discovery.runner.as_mut() {
+        if let Some(runner) = self
+            .discovery
+            .by_instance
+            .get_mut(instance_id)
+            .and_then(|d| d.runner.as_mut())
+        {
             runner.request_scan(known);
         }
     }
 
-    /// Handles `HarnessEvent::SessionsListed`.
     pub(super) fn on_sessions_listed(
         &mut self,
         key: &HarnessKey,
         result: Result<Vec<ExternalSession>, String>,
         log: &mut Log,
     ) -> Effects {
-        if self.discovery.live_list_owner.as_ref() != Some(key) {
+        let Some(instance_id) = self.discovery.live_list_owner_instance(key) else {
             return Effects::default();
-        }
-        // What the listing wrote, it wrote before it answered.
-        self.on_store_changed();
-        self.discovery.live_list_owner = None;
-        self.discovery.live_list_asked = None;
-        let rescan = std::mem::take(&mut self.discovery.live_list_rescan_wanted);
+        };
+        self.on_store_changed_for(&instance_id);
+        let rescan = if let Some(d) = self.discovery.by_instance.get_mut(&instance_id) {
+            d.live_list_owner = None;
+            d.live_list_asked = None;
+            std::mem::take(&mut d.live_list_rescan_wanted)
+        } else {
+            false
+        };
         let sessions = match result {
             Ok(sessions) => sessions,
             Err(_) => {
-                self.listing_failed(rescan, log);
+                self.listing_failed(&instance_id, rescan, log);
                 return Effects::default();
             }
         };
         let needs_classify = self
             .discovery
-            .runner
-            .as_ref()
+            .by_instance
+            .get(&instance_id)
+            .and_then(|d| d.runner.as_ref())
             .is_some_and(DiscoveryRunner::needs_classification);
         if needs_classify {
-            let Some(known) = self.known_sessions_for_discovery(log) else {
-                self.discovery_pass_finished(rescan, PassEnd::Failed);
+            let Some(known) = self.known_sessions_for_discovery(&instance_id, log) else {
+                self.discovery_pass_finished(&instance_id, rescan, PassEnd::Failed);
                 return Effects::default();
             };
             let has_unseen = sessions.iter().any(|s| known.unseen(s));
-            if has_unseen && let Some(runner) = self.discovery.runner.as_mut() {
-                // The pass goes on in the classification; a rescan asked for
-                // meanwhile follows it.
+            if has_unseen
+                && let Some(runner) = self
+                    .discovery
+                    .by_instance
+                    .get_mut(&instance_id)
+                    .and_then(|d| d.runner.as_mut())
+            {
                 runner.request_classify(sessions, known);
                 if rescan {
                     runner.want_rescan();
@@ -513,20 +632,18 @@ impl Service {
             }
         }
         let fingerprint = discovery::listing_fingerprint(&sessions);
-        // Nothing in it waits to be classified any more.
-        self.discovery.export_retry_pending = false;
-        let applied = self.apply_discovered_sessions(sessions, log);
+        if let Some(d) = self.discovery.by_instance.get_mut(&instance_id) {
+            d.export_retry_pending = false;
+        }
+        let applied = self.apply_discovered_sessions(&instance_id, sessions, log);
         if !applied.read_failed {
-            self.discovery_writes_done(applied.write_failed);
+            self.discovery_writes_done(&instance_id, applied.write_failed);
         }
         self.discovery_pass_finished(
+            &instance_id,
             rescan,
             PassEnd::Listed {
                 fingerprint,
-                // A write seen while the running harness listed may be its own
-                // turn's or the person's, after it read its sessions: it is
-                // listed again, a few times at most while nothing it lists
-                // changes.
                 changed_after: true,
                 progressed: applied.settled,
             },
@@ -534,23 +651,22 @@ impl Service {
         applied.effects
     }
 
-    /// What Lever knows of the harness's sessions, or `None` when its
-    /// database could not be read: without it, Lever's own sessions and
-    /// deleted ones would be taken for new.
-    fn known_sessions_for_discovery(&mut self, log: &mut Log) -> Option<KnownSessions> {
+    fn known_sessions_for_discovery(&mut self, instance_id: &str, log: &mut Log) -> Option<KnownSessions> {
         let read = self
             .store
-            .known_harness_sessions()
-            .and_then(|known| Ok((known, self.store.quiet_sessions()?)));
+            .known_harness_sessions(instance_id)
+            .and_then(|known| Ok((known, self.store.quiet_sessions(instance_id)?)));
         let ((mut owned, mut ignored), quiet) = match read {
             Ok(read) => read,
             Err(err) => {
-                self.discovery_read_failed(&err, log);
+                self.discovery_read_failed(instance_id, &err, log);
                 return None;
             }
         };
-        self.discovery.read_retry = DISCOVERY_READ_RETRY;
-        for slot in self.harnesses.values() {
+        if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
+            d.read_retry = DISCOVERY_READ_RETRY;
+        }
+        for slot in self.harnesses.values().filter(|s| s.instance_id == instance_id) {
             for sid in slot.harness.own_session_ids() {
                 owned.insert(sid);
             }
@@ -561,44 +677,44 @@ impl Service {
         Some(KnownSessions { owned, ignored, quiet })
     }
 
-    /// A listing failed. A session waiting to be tried again, or to be
-    /// written, still waits: the pass that was to try it is tried again, later
-    /// each time until a listing succeeds.
-    fn listing_failed(&mut self, rescan: bool, log: &mut Log) {
-        self.discovery_pass_finished(rescan, PassEnd::Failed);
+    fn listing_failed(&mut self, instance_id: &str, rescan: bool, log: &mut Log) {
+        self.discovery_pass_finished(instance_id, rescan, PassEnd::Failed);
         let _ = log.write(Event::Error, "could not list external harness sessions");
-        if self.discovery.export_retry_pending || self.discovery.write_retry_pending {
-            self.discovery
-                .schedule
-                .request_followup(Instant::now() + self.discovery.listing_retry);
-            self.discovery.listing_retry = (self.discovery.listing_retry * 2).min(DISCOVERY_READ_RETRY_MAX);
+        if let Some(d) = self.discovery.by_instance.get_mut(instance_id)
+            && (d.export_retry_pending || d.write_retry_pending)
+        {
+            d.schedule.request_followup(Instant::now() + d.listing_retry);
+            d.listing_retry = (d.listing_retry * 2).min(DISCOVERY_READ_RETRY_MAX);
         }
     }
 
-    /// Lever's database could not be read for a pass: the pass is listed
-    /// again after a wait that doubles while the reads fail.
-    fn discovery_read_failed(&mut self, err: &str, log: &mut Log) {
+    fn discovery_read_failed(&mut self, instance_id: &str, err: &str, log: &mut Log) {
         store_failed(log, err);
-        self.discovery
-            .schedule
-            .request(Instant::now() + self.discovery.read_retry);
-        self.discovery.read_retry = (self.discovery.read_retry * 2).min(DISCOVERY_READ_RETRY_MAX);
+        if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
+            d.schedule.request(Instant::now() + d.read_retry);
+            d.read_retry = (d.read_retry * 2).min(DISCOVERY_READ_RETRY_MAX);
+        }
     }
 
-    fn apply_discovered_sessions(&mut self, sessions: Vec<ExternalSession>, log: &mut Log) -> Applied {
-        // Without what Lever knows of, a deleted thread could come back.
+    fn apply_discovered_sessions(
+        &mut self,
+        instance_id: &str,
+        sessions: Vec<ExternalSession>,
+        log: &mut Log,
+    ) -> Applied {
         let read = self
             .store
-            .known_harness_sessions()
-            .and_then(|known| Ok((known, self.store.quiet_sessions()?)));
+            .known_harness_sessions(instance_id)
+            .and_then(|known| Ok((known, self.store.quiet_sessions(instance_id)?)));
         let ((known_owned, known_ignored), quiet) = match read {
             Ok(read) => {
-                self.discovery.read_retry = DISCOVERY_READ_RETRY;
+                if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
+                    d.read_retry = DISCOVERY_READ_RETRY;
+                }
                 read
             }
             Err(err) => {
-                // What was listed is not lost: it is listed again.
-                self.discovery_read_failed(&err, log);
+                self.discovery_read_failed(instance_id, &err, log);
                 return Applied {
                     read_failed: true,
                     ..Applied::default()
@@ -608,19 +724,17 @@ impl Service {
         let live_own: HashSet<String> = self
             .harnesses
             .values()
+            .filter(|s| s.instance_id == instance_id)
             .flat_map(|s| s.harness.own_session_ids())
             .collect();
-        let harness_name = self.harness_config.as_ref().map(|c| c.name.clone());
+        let harness_name = self.instance_config(instance_id).map(|c| c.name.clone());
         let default_mode = self.default_mode();
         let now = unix_now();
         let mut broadcasts = Vec::new();
         let mut create_failed = false;
-        // Whether a session Lever did not know of is now a thread or known
-        // as a subagent.
         let mut settled = false;
 
         for session in sessions {
-            // One found empty or archived, unchanged since, is no thread.
             if session.stamp.is_some() && quiet.get(&session.harness_session_id) == session.stamp.as_ref() {
                 continue;
             }
@@ -629,7 +743,7 @@ impl Service {
                 continue;
             }
             if session.is_subagent {
-                match self.store.remember_ignored_session(&sid, "subagent", now) {
+                match self.store.remember_ignored_session(instance_id, &sid, "subagent", now) {
                     Ok(()) => settled |= !known_ignored.contains(&sid),
                     Err(err) => {
                         store_failed(log, &err);
@@ -641,12 +755,10 @@ impl Service {
             if known_ignored.contains(&sid) || self.turns.contains_harness_child(&sid) {
                 continue;
             }
-            // Skip probe or in-flight sessions currently held by Lever's own
-            // harness process that are not yet tied to a thread row.
             if live_own.contains(&sid) && !known_owned.contains(&sid) {
                 continue;
             }
-            match self.store.thread_by_harness_session(&sid) {
+            match self.store.thread_by_harness_session(instance_id, &sid) {
                 Ok(Some((tid, cur_title, _cur_updated, needs_history))) => {
                     if needs_history {
                         let updated = session.updated.unwrap_or(now);
@@ -684,6 +796,7 @@ impl Service {
                         &tid,
                         title,
                         &session.cwd,
+                        Some(instance_id),
                         harness_name.as_deref(),
                         &sid,
                         &default_mode,
@@ -698,13 +811,12 @@ impl Service {
                                     "event": "thread-updated",
                                     "thread": tid,
                                     "title": title,
+                                    "instance": instance_id,
                                 }),
                             });
                         }
                         Err(err) => {
                             store_failed(log, &err);
-                            // Listed again, so it is not left out, later each
-                            // time while it cannot be written.
                             create_failed = true;
                         }
                     }
@@ -732,23 +844,43 @@ impl Service {
         session_id: &str,
         cwd: &str,
         log: &mut Log,
-    ) -> Result<(), (&'static str, String)> {
-        if self.harness_config.is_none() {
-            return Err(("no-harness", "No harness is available.".to_string()));
+    ) -> Result<(), (String, String)> {
+        let meta = self
+            .store
+            .thread_meta(thread_id)
+            .map_err(|e| ("storage-error".to_string(), e))?
+            .ok_or_else(|| ("no-thread".to_string(), format!("There is no thread {thread_id}.")))?;
+        let Some(instance_id) = self.resolve_thread_instance(&meta) else {
+            return Err(("no-harness".to_string(), "No harness is available.".to_string()));
+        };
+        if let Err(outcome) = self.resolve_runnable_instance(&instance_id, true, meta.harness_name.as_deref()) {
+            let code = outcome
+                .reply
+                .as_ref()
+                .and_then(|r| r["code"].as_str())
+                .unwrap_or("no-harness")
+                .to_string();
+            let msg = outcome
+                .reply
+                .as_ref()
+                .and_then(|r| r["message"].as_str())
+                .unwrap_or("The thread's harness is not available.")
+                .to_string();
+            return Err((code, msg));
         }
-        // Its session may be gone by the time a load would answer.
         if self.turns.deleting(thread_id) {
-            return Err(("working", "This thread is being deleted.".to_string()));
+            return Err(("working".to_string(), "This thread is being deleted.".to_string()));
         }
-        if self.any_env_stale() {
+        if self.any_free_models_stale_for(&instance_id) {
             return Err((
-                "working",
-                "Lever is restarting the harness after the free hosted Models setting changed; try again when active turns finish.".to_string(),
+                "working".to_string(),
+                "Lever is restarting the harness after its settings changed; try again when active turns finish."
+                    .to_string(),
             ));
         }
         let key = HarnessKey::Thread(thread_id.to_string());
-        if let Err(err) = self.ensure_harness(key.clone(), log) {
-            return Err(("harness-error", err));
+        if let Err(err) = self.ensure_harness(key.clone(), &instance_id, log) {
+            return Err(("harness-error".to_string(), err));
         }
         self.clear_idle_since(&key);
         self.discovery
@@ -758,10 +890,10 @@ impl Service {
         if self.thread_harness(thread_id).is_some_and(|h| h.is_initialized())
             && !self.discovery.dispatched_history.contains(thread_id)
         {
-            if self.session_owned_or_loading_elsewhere(thread_id, session_id) {
+            if self.session_owned_or_loading_elsewhere(&instance_id, thread_id, session_id) {
                 self.discovery.loading_history.remove(thread_id);
                 return Err((
-                    "harness-error",
+                    "harness-error".to_string(),
                     "The harness does not support loading session history.".to_string(),
                 ));
             }
@@ -772,7 +904,7 @@ impl Service {
             if !loaded {
                 self.discovery.loading_history.remove(thread_id);
                 return Err((
-                    "harness-error",
+                    "harness-error".to_string(),
                     "The harness does not support loading session history.".to_string(),
                 ));
             }
@@ -788,7 +920,10 @@ impl Service {
         let Some((session_id, cwd)) = self.discovery.loading_history.get(thread_id).cloned() else {
             return Effects::default();
         };
-        if self.session_owned_or_loading_elsewhere(thread_id, &session_id) {
+        let instance_id = self
+            .slot_instance_id(&HarnessKey::Thread(thread_id.to_string()))
+            .unwrap_or_else(|| crate::settings::OPENCODE_INSTANCE_ID.to_string());
+        if self.session_owned_or_loading_elsewhere(&instance_id, thread_id, &session_id) {
             return self.fail_history_load(thread_id, "The harness does not support loading session history.");
         }
         let mcp_servers = self.mcp_servers_for_thread(thread_id);
@@ -813,16 +948,16 @@ impl Service {
         self.discovery.loading_history.remove(thread_id);
         self.discovery.dispatched_history.remove(thread_id);
         let mut effects = Effects::default();
-        if let Some(cat) = catalog {
-            self.apply_model_catalog(cat, false, log, &mut effects);
+        if let Some(cat) = catalog
+            && let Some(instance_id) = self.slot_instance_id(&HarnessKey::Thread(thread_id.to_string()))
+        {
+            self.apply_model_catalog(&instance_id, cat, false, log, &mut effects);
         }
         let fallback_title = history
             .turns
             .first()
             .map(|t| initial_title(&t.message))
             .filter(|s| !s.is_empty());
-        // An effort the person chose before opening it is theirs, and the
-        // session's own does not replace it.
         let chosen_effort = self
             .store
             .thread_meta(thread_id)
@@ -834,7 +969,6 @@ impl Service {
             .import_thread_history(thread_id, &history, fallback_title.as_deref(), unix_now())
         {
             store_failed(log, &err);
-            // Not imported, so not yet the thread's: the next open loads it again.
             if let Some(h) = self.thread_harness_mut(thread_id) {
                 h.forget_session(thread_id);
             }
@@ -853,8 +987,6 @@ impl Service {
             .unwrap_or_else(|| error_json("storage-error", "Could not read imported thread."));
         let is_resumed = resumed_reply.get("reply").and_then(Value::as_str) == Some("resumed");
 
-        // Broadcast `thread-updated` so thread list watchers update turn count,
-        // state, title, and model immediately.
         if is_resumed {
             let mut upd = json!({
                 "event": "thread-updated",
@@ -884,8 +1016,6 @@ impl Service {
         }
         self.discovery.pending_resumes = remaining_resumes;
 
-        // Replay any `send` requests that arrived for this unopened thread
-        // before its history finished loading.
         let mut remaining_sends = Vec::new();
         let mut ready_sends = Vec::new();
         for item in std::mem::take(&mut self.discovery.pending_sends) {

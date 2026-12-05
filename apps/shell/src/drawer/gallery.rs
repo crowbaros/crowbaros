@@ -173,7 +173,7 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
         composer::bind(cx);
         ui::bind_keys(cx);
 
-        let controller = AgentController::new(true, None, None);
+        let controller = AgentController::new(true);
         let agent_view = Arc::new(Mutex::new(AgentViewSnapshot {
             state: controller.state().clone(),
             ..Default::default()
@@ -350,6 +350,9 @@ fn status(models_chosen: bool) -> StatusInfo {
         free_hosted_models: models_chosen,
         models_chosen,
         default_mode: Some("ask-first".into()),
+        new_thread: Default::default(),
+        last_pick: Default::default(),
+        settings_error: None,
     }
 }
 
@@ -368,11 +371,14 @@ fn model(id: &str, name: &str, provider: &str, provider_name: &str) -> ModelInfo
         name: name.into(),
         provider: Some(provider.into()),
         provider_name: Some(provider_name.into()),
+        starred: false,
+        added: false,
     }
 }
 
 fn offer() -> AgentEvent {
     AgentEvent::Offer(Offer {
+        instance: None,
         supported: true,
         models: vec![
             model("zen/big-pickle", "Big Pickle", "zen", "OpenCode Zen"),
@@ -562,6 +568,8 @@ fn resumed(thread: &str, title: &str, cwd: &str, turns: Vec<Turn>) -> ResumedThr
         thread: thread.into(),
         title: title.into(),
         cwd: cwd.into(),
+        instance: Some("opencode".into()),
+        harness_name: Some("OpenCode".into()),
         model: Some("anthropic/claude-sonnet-5-5".into()),
         effort: Some("medium".into()),
         mode: Some("ask-first".into()),
@@ -833,6 +841,8 @@ fn summary(thread: &str, title: &str, cwd: &str, state: &str, updated_ago: i64, 
         thread: thread.into(),
         title: title.into(),
         cwd: cwd.into(),
+        instance: Some("opencode".into()),
+        harness_name: Some("OpenCode".into()),
         model: Some("anthropic/claude-sonnet-5-5".into()),
         effort: None,
         started: unix_now() - updated_ago - 600,
@@ -1663,7 +1673,7 @@ pub fn run_bar(args: Vec<String>) -> anyhow::Result<()> {
     gpui_platform::application().with_assets(Assets).run(move |cx| {
         crowbar_ui::load_fonts(cx);
         ui::bind_keys(cx);
-        let controller = AgentController::new(true, None, None);
+        let controller = AgentController::new(true);
         let agent_view = Arc::new(Mutex::new(AgentViewSnapshot {
             state: controller.state().clone(),
             ..Default::default()
@@ -1742,7 +1752,7 @@ mod tests {
     fn every_scene_reaches_a_state_from_its_records() {
         for name in SCENES {
             let scene = scene(name);
-            let mut controller = AgentController::new(true, None, None);
+            let mut controller = AgentController::new(true);
             for event in scene.events {
                 let _ = controller.handle_event(event);
             }

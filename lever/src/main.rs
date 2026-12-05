@@ -3,16 +3,17 @@
 //! its person socket, drives a harness over ACP, and keeps the record of every
 //! thread in the person's home.
 
-use crowbar_lever::acp::{self, AcpHarnessFactory};
+use crowbar_lever::acp::AcpHarnessFactory;
 use crowbar_lever::cgroup::{CgroupManager, DEFAULT_CGROUP_DIR};
 use crowbar_lever::channel::{Channel, Peer};
-use crowbar_lever::harness::{HarnessConfig, HarnessDialect};
 use crowbar_lever::log::{Event, Log};
 use crowbar_lever::mcp;
+use crowbar_lever::probe::SystemInstanceProber;
 use crowbar_lever::service::{
     self, Broadcast, DEFAULT_DISCOVERY_DEBOUNCE, DEFAULT_IDLE_TIMEOUT, DEFAULT_STOP_TIMEOUT, DEFAULT_WAKE_QUIET,
     Effects, HarnessKey, PeerReply, Service, unix_now,
 };
+use crowbar_lever::settings::{self, SettingsManager};
 use crowbar_lever::store::Store;
 use crowbar_lever::sys::{self, SignalPipe};
 use crowbar_lever::version::LEVER_VERSION;
@@ -36,9 +37,9 @@ const USAGE: &str = "usage: crowbar-lever \
   --state <dir> \
   --surface-socket <path> --shell-uid <uid> \
   --person-socket <path> --person-uid <uid> \
+  [--settings <path>] \
   [--fulcrum-wayland-socket <path>] \
   [--cgroup-dir <path>] [--services-report <path>] [--thread-files <dir>] \
-  [--harness <program> [--harness-arg <arg>]... [--harness-env <KEY=VALUE>]... [--harness-watch <dir>]... [--harness-name <name>] [--harness-dialect <opencode-acp|generic-acp>]] \
   [--idle-timeout-ms <ms>] [--stop-timeout-ms <ms>] [--wake-quiet-ms <ms>] [--discovery-debounce-ms <ms>] [--discovery-timeout-ms <ms>]";
 
 struct Options {
@@ -47,11 +48,11 @@ struct Options {
     shell_uid: u32,
     person_socket: PathBuf,
     person_uid: u32,
+    settings: Option<PathBuf>,
     fulcrum_wayland_socket: Option<PathBuf>,
     cgroup_dir: PathBuf,
     services_report: Option<PathBuf>,
     thread_files: Option<PathBuf>,
-    harness: Option<HarnessConfig>,
     idle_timeout: Duration,
     stop_timeout: Duration,
     wake_quiet: Duration,
@@ -65,16 +66,11 @@ fn parse_options(args: &[String]) -> Option<Options> {
     let mut shell_uid = None;
     let mut person_socket = None;
     let mut person_uid = None;
+    let mut settings = None;
     let mut fulcrum_wayland_socket = None;
     let mut cgroup_dir = None;
     let mut services_report = None;
     let mut thread_files = None;
-    let mut harness_program = None;
-    let mut harness_name = None;
-    let mut harness_dialect = None;
-    let mut harness_args = Vec::new();
-    let mut harness_env = Vec::new();
-    let mut harness_watch = Vec::new();
     let mut idle_timeout = None;
     let mut stop_timeout = None;
     let mut wake_quiet = None;
@@ -93,30 +89,13 @@ fn parse_options(args: &[String]) -> Option<Options> {
             "--shell-uid" if shell_uid.is_none() => shell_uid = Some(value.parse::<u32>().ok()?),
             "--person-socket" if person_socket.is_none() => person_socket = Some(PathBuf::from(value)),
             "--person-uid" if person_uid.is_none() => person_uid = Some(value.parse::<u32>().ok()?),
+            "--settings" if settings.is_none() => settings = Some(PathBuf::from(value)),
             "--fulcrum-wayland-socket" if fulcrum_wayland_socket.is_none() => {
                 fulcrum_wayland_socket = Some(PathBuf::from(value));
             }
             "--cgroup-dir" if cgroup_dir.is_none() => cgroup_dir = Some(PathBuf::from(value)),
             "--services-report" if services_report.is_none() => services_report = Some(PathBuf::from(value)),
             "--thread-files" if thread_files.is_none() => thread_files = Some(PathBuf::from(value)),
-            "--harness" if harness_program.is_none() => harness_program = Some(value.clone()),
-            "--harness-name" if harness_name.is_none() => harness_name = Some(value.clone()),
-            "--harness-dialect" if harness_dialect.is_none() => {
-                harness_dialect = Some(match value.as_str() {
-                    "opencode-acp" => HarnessDialect::OpenCodeAcp,
-                    "generic-acp" => HarnessDialect::GenericAcp,
-                    _ => return None,
-                });
-            }
-            "--harness-arg" => harness_args.push(value.clone()),
-            "--harness-env" => {
-                let (k, v) = value.split_once('=')?;
-                if k.is_empty() {
-                    return None;
-                }
-                harness_env.push((k.to_string(), v.to_string()));
-            }
-            "--harness-watch" => harness_watch.push(PathBuf::from(value)),
             "--stop-timeout-ms" if stop_timeout.is_none() => {
                 stop_timeout = Some(Duration::from_millis(value.parse::<u64>().ok()?));
             }
@@ -136,47 +115,17 @@ fn parse_options(args: &[String]) -> Option<Options> {
         }
     }
 
-    let harness = match harness_program {
-        Some(program) => {
-            let name = harness_name.unwrap_or_else(|| {
-                Path::new(&program)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("harness")
-                    .to_string()
-            });
-            Some(HarnessConfig {
-                id: "harness-1".to_string(),
-                name,
-                program,
-                args: harness_args,
-                env: harness_env,
-                watch_paths: harness_watch,
-                dialect: harness_dialect,
-            })
-        }
-        None if harness_name.is_some()
-            || harness_dialect.is_some()
-            || !harness_args.is_empty()
-            || !harness_env.is_empty()
-            || !harness_watch.is_empty() =>
-        {
-            return None;
-        }
-        None => None,
-    };
-
     Some(Options {
         state: state?,
         surface_socket: surface_socket?,
         shell_uid: shell_uid?,
         person_socket: person_socket?,
         person_uid: person_uid?,
+        settings,
         fulcrum_wayland_socket,
         cgroup_dir: cgroup_dir.unwrap_or_else(|| PathBuf::from(DEFAULT_CGROUP_DIR)),
         services_report,
         thread_files,
-        harness,
         idle_timeout: idle_timeout.unwrap_or(DEFAULT_IDLE_TIMEOUT),
         stop_timeout: stop_timeout.unwrap_or(DEFAULT_STOP_TIMEOUT),
         wake_quiet: wake_quiet.unwrap_or(DEFAULT_WAKE_QUIET),
@@ -325,7 +274,12 @@ fn deliver_broadcasts(broadcasts: &[Broadcast], peers: &mut [Peer], keep: &[bool
         let mut queued = false;
         for b in broadcasts {
             if peer.is_subscribed(&b.thread_id) {
-                peer.queue_event(&b.message);
+                if !peer.is_person() && b.message["event"].as_str() == Some("instances") {
+                    let sanitized = service::sanitize_instances_event_for_surface(&b.message);
+                    peer.queue_event(&sanitized);
+                } else {
+                    peer.queue_event(&b.message);
+                }
                 queued = true;
             }
         }
@@ -623,12 +577,16 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
 
     crowbar_lever::service::sweep_stale_captures_dir();
     let cgroups = CgroupManager::init(options.cgroup_dir, log);
-    let discoverer = options.harness.as_ref().and_then(acp::discoverer_for_harness);
-    let mut service = Service::new(
+    let settings_path = options.settings.unwrap_or_else(settings::default_settings_path);
+    let settings_mgr = SettingsManager::from_file(settings_path);
+    if let Some(err) = settings_mgr.error() {
+        let _ = log.write(Event::Error, &format!("harness settings: {err}"));
+    }
+    let mut service = Service::with_settings(
         store,
-        options.harness,
+        settings_mgr,
         Box::new(AcpHarnessFactory),
-        discoverer,
+        Box::new(SystemInstanceProber),
         options.fulcrum_wayland_socket,
         tool_socket.clone(),
         options.idle_timeout,
@@ -666,13 +624,16 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         deliver_broadcasts(&woke.broadcasts, &mut peers, &everyone, log, &service);
 
         let harness_fds = service.harness_poll_fds();
-        let watcher_fd = service.watcher_fd();
-        let discovery_fd = service.discovery_fd();
+        let watcher_fds = service.watcher_fds();
+        let discovery_fds = service.discovery_fds();
+        let settings_watcher_fd = service.settings_watcher_fd();
+        let probe_fd = service.probe_fd();
         let actions_watcher_fd = service.actions_watcher_fd();
         let capture_worker_fd = service.capture_worker_fd();
         let tree_bridge_fd = service.tree_bridge_fd();
 
-        let mut pollfds = Vec::with_capacity(14 + peers.len() + harness_fds.len() * 2);
+        let mut pollfds =
+            Vec::with_capacity(16 + peers.len() + harness_fds.len() * 2 + watcher_fds.len() + discovery_fds.len());
         pollfds.push(libc::pollfd {
             fd: signals.fd(),
             events: libc::POLLIN,
@@ -736,7 +697,27 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
                 harness_stdin.push((hfd.key, i));
             }
         }
-        let watcher_idx = watcher_fd.map(|fd| {
+        let mut watcher_idxs: Vec<(String, usize)> = Vec::with_capacity(watcher_fds.len());
+        for (inst_id, fd) in watcher_fds {
+            let i = pollfds.len();
+            pollfds.push(libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            });
+            watcher_idxs.push((inst_id, i));
+        }
+        let mut discovery_idxs: Vec<(String, usize)> = Vec::with_capacity(discovery_fds.len());
+        for (inst_id, fd) in discovery_fds {
+            let i = pollfds.len();
+            pollfds.push(libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            });
+            discovery_idxs.push((inst_id, i));
+        }
+        let settings_watcher_idx = settings_watcher_fd.map(|fd| {
             let i = pollfds.len();
             pollfds.push(libc::pollfd {
                 fd,
@@ -745,7 +726,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
             });
             i
         });
-        let discovery_idx = discovery_fd.map(|fd| {
+        let probe_idx = probe_fd.map(|fd| {
             let i = pollfds.len();
             pollfds.push(libc::pollfd {
                 fd,
@@ -861,15 +842,29 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
                 effects.replies.extend(got.replies);
             }
         }
-        if let Some(i) = watcher_idx
-            && pollfds[i].revents & libc::POLLIN != 0
-        {
-            service.on_store_changed();
+        for (inst_id, i) in watcher_idxs {
+            if pollfds[i].revents & libc::POLLIN != 0 {
+                service.on_store_changed_for(&inst_id);
+            }
         }
-        if let Some(i) = discovery_idx
+        for (inst_id, i) in discovery_idxs {
+            if pollfds[i].revents & libc::POLLIN != 0 {
+                let got = service.on_discovery_ready_for(&inst_id, log);
+                effects.broadcasts.extend(got.broadcasts);
+                effects.replies.extend(got.replies);
+            }
+        }
+        if let Some(i) = settings_watcher_idx
             && pollfds[i].revents & libc::POLLIN != 0
         {
-            let got = service.on_discovery_ready(log);
+            let got = service.on_settings_changed(log);
+            effects.broadcasts.extend(got.broadcasts);
+            effects.replies.extend(got.replies);
+        }
+        if let Some(i) = probe_idx
+            && pollfds[i].revents & libc::POLLIN != 0
+        {
+            let got = service.on_probe_ready(log);
             effects.broadcasts.extend(got.broadcasts);
             effects.replies.extend(got.replies);
         }
@@ -1162,7 +1157,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_options_handles_harness_dialect_flag() {
+    fn parse_options_handles_settings_flag_and_rejects_harness_flags() {
         let base = |extra: &[&str]| -> Vec<String> {
             let mut args: Vec<String> = [
                 "--state",
@@ -1183,37 +1178,22 @@ mod tests {
             args
         };
 
-        // Omitted dialect leaves HarnessConfig.dialect as None (default behavior).
-        let default_opts = parse_options(&base(&["--harness", "/bin/agent"])).unwrap();
-        assert_eq!(default_opts.harness.unwrap().dialect, None);
+        // Omitted --settings leaves settings as None (default path under ~/.config/crowbaros/).
+        let default_opts = parse_options(&base(&[])).unwrap();
+        assert_eq!(default_opts.settings, None);
 
-        // Explicit opencode-acp and generic-acp both parse cleanly.
-        let oc_opts = parse_options(&base(&[
-            "--harness",
-            "/bin/agent-wrapper",
-            "--harness-dialect",
-            "opencode-acp",
-        ]))
-        .unwrap();
-        assert_eq!(oc_opts.harness.unwrap().dialect, Some(HarnessDialect::OpenCodeAcp));
+        // Explicit --settings parses cleanly and rejects duplicates.
+        let custom = parse_options(&base(&["--settings", "/tmp/lever.json"])).unwrap();
+        assert_eq!(custom.settings, Some(PathBuf::from("/tmp/lever.json")));
+        assert!(parse_options(&base(&["--settings", "/tmp/a.json", "--settings", "/tmp/b.json"])).is_none());
 
-        let gen_opts = parse_options(&base(&["--harness", "/bin/agent", "--harness-dialect", "generic-acp"])).unwrap();
-        assert_eq!(gen_opts.harness.unwrap().dialect, Some(HarnessDialect::GenericAcp));
-
-        // Unknown value, duplicate flag, or dialect without --harness are all rejected.
-        assert!(parse_options(&base(&["--harness", "/bin/agent", "--harness-dialect", "bogus"])).is_none());
-        assert!(
-            parse_options(&base(&[
-                "--harness",
-                "/bin/agent",
-                "--harness-dialect",
-                "generic-acp",
-                "--harness-dialect",
-                "opencode-acp",
-            ]))
-            .is_none()
-        );
-        assert!(parse_options(&base(&["--harness-dialect", "generic-acp"])).is_none());
+        // Legacy command-line harness flags are no longer accepted.
+        assert!(parse_options(&base(&["--harness", "/bin/agent"])).is_none());
+        assert!(parse_options(&base(&["--harness-name", "OpenCode"])).is_none());
+        assert!(parse_options(&base(&["--harness-dialect", "opencode-acp"])).is_none());
+        assert!(parse_options(&base(&["--harness-arg", "acp"])).is_none());
+        assert!(parse_options(&base(&["--harness-env", "FOO=1"])).is_none());
+        assert!(parse_options(&base(&["--harness-watch", "/tmp/w"])).is_none());
     }
 
     #[test]

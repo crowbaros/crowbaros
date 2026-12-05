@@ -60,10 +60,6 @@ pub(super) fn decode_lever_message(bytes: &[u8]) -> Result<Option<LeverMessage>>
     }
 }
 
-pub(super) fn opt_str(value: &serde_json::Value, key: &str) -> Option<String> {
-    value.get(key).and_then(|v| v.as_str()).map(str::to_string)
-}
-
 /// Reads one framed JSON `Value` in unit tests (used by fake-Lever test servers).
 #[cfg(test)]
 pub(super) fn read_frame(stream: &mut UnixStream) -> Result<serde_json::Value> {
@@ -99,12 +95,15 @@ pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
                 free_hosted_models: status.free_hosted_models,
                 models_chosen: status.models_chosen,
                 default_mode: status.default_mode,
+                new_thread: status.new_thread,
+                last_pick: status.last_pick,
+                settings_error: status.settings_error,
             })),
             WireReply::Models(offer) => Some(LeverMessage::Models(offer)),
-            WireReply::FreeModels { enabled, models_chosen } => {
-                Some(LeverMessage::FreeModels { enabled, models_chosen })
-            }
-            WireReply::Efforts { model, efforts } => Some(LeverMessage::Efforts {
+            WireReply::FreeModels {
+                enabled, models_chosen, ..
+            } => Some(LeverMessage::FreeModels { enabled, models_chosen }),
+            WireReply::Efforts { model, efforts, .. } => Some(LeverMessage::Efforts {
                 model,
                 efforts: efforts
                     .into_iter()
@@ -118,6 +117,7 @@ pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
                 thread,
                 commands,
                 known,
+                ..
             } => Some(LeverMessage::Commands {
                 thread,
                 commands,
@@ -127,12 +127,15 @@ pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
             WireReply::EffortSet { thread, effort } => Some(LeverMessage::EffortSet { thread, effort }),
             WireReply::ModeSet { thread, mode } => Some(LeverMessage::ModeSet { thread, mode }),
             WireReply::DefaultMode { mode } => Some(LeverMessage::DefaultMode { mode }),
+            WireReply::Instances(snapshot) => Some(LeverMessage::Instances(snapshot)),
             WireReply::Activity { working, waiting } => Some(LeverMessage::Activity { working, waiting }),
             WireReply::List { threads } => Some(LeverMessage::List { threads }),
             WireReply::Resumed(resumed) => Some(LeverMessage::Resumed(ResumedThread {
                 thread: resumed.thread,
                 title: resumed.title,
                 cwd: resumed.cwd,
+                instance: resumed.instance,
+                harness_name: resumed.harness_name,
                 model: resumed.model,
                 effort: resumed.effort,
                 mode: resumed.mode,
@@ -157,14 +160,20 @@ pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
             WireReply::Ok => Some(LeverMessage::Ok),
             WireReply::Error { code, message, request } => Some(LeverMessage::Error { code, message, request }),
             WireReply::Waits { waits } => Some(LeverMessage::Waits(waits)),
-            WireReply::McpTools { .. } | WireReply::McpResult { .. } | WireReply::Unknown => None,
+            WireReply::McpTools { .. }
+            | WireReply::McpResult { .. }
+            | WireReply::Instance { .. }
+            | WireReply::NewThread { .. }
+            | WireReply::LastPick { .. }
+            | WireReply::Unknown => None,
         },
         ServerMessage::Event(event) => match event {
             WireEvent::Activity { working, waiting } => Some(LeverMessage::Activity { working, waiting }),
             WireEvent::Models(offer) => Some(LeverMessage::Models(offer)),
-            WireEvent::FreeModels { enabled, models_chosen } => {
-                Some(LeverMessage::FreeModels { enabled, models_chosen })
-            }
+            WireEvent::FreeModels {
+                enabled, models_chosen, ..
+            } => Some(LeverMessage::FreeModels { enabled, models_chosen }),
+            WireEvent::Instances(snapshot) => Some(LeverMessage::Instances(snapshot)),
             WireEvent::Threads { threads, finished } => Some(LeverMessage::Threads { threads, finished }),
             WireEvent::Deleted { thread } => Some(LeverMessage::Lifecycle {
                 thread,
@@ -176,7 +185,7 @@ pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
                 deleted: false,
                 warning: None,
             }),
-            WireEvent::Commands { thread, commands } => Some(LeverMessage::Commands {
+            WireEvent::Commands { thread, commands, .. } => Some(LeverMessage::Commands {
                 thread,
                 commands,
                 known: true,
@@ -188,6 +197,7 @@ pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
                 mode,
                 model,
                 effort,
+                ..
             } => Some(LeverMessage::ThreadUpdated {
                 thread,
                 title,

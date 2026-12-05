@@ -213,7 +213,7 @@ fn subagent_outlives_turn_raises_request_keeps_harness_alive_and_hides_harness_n
         let raw = frame.to_string();
         for forbidden in [
             "ses_child_secret_99",
-            "opencode",
+            "opencode/",
             "childSessionId",
             "sessionID",
             "call_env_1",

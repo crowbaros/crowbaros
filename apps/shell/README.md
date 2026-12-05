@@ -279,11 +279,10 @@ historical behavior evidence, not a current Fedora workflow.
   Picking a Model sends `set-model`, and where the Model has effort levels
   the drawer lists them next. A thread keeps its Model and effort, and the
   drawer shows them as soon as Lever says them. For the drawer's new thread
-  a pick goes with its first message, and a new thread starts with the Model
-  and effort last picked. The shell keeps those beside the active thread in
-  its runtime directory, so they outlast the shell and not a restart of the
-  machine. Which harnesses, providers, and Models are offered is the
-  harness's to say until Lever Settings sets them up
+  a pick goes with its first message, and a new thread starts with Lever's
+  configured start or else the Model and effort last picked, which Lever keeps
+  in SQLite across restarts (`set-last-pick`). Which harnesses, providers, and
+  Models are offered comes from Lever's harness settings
   ([ADR 0062](../../docs/adr/0062-the-person-sets-up-their-harnesses-in-lever-settings-and-may-have-several-of-one.md)).
 - The commands the thread's harness offers follow the drawer's own in the
   list, each marked with the harness's name and described in the harness's

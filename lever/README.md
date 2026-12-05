@@ -43,9 +43,9 @@ crowbar-lever \
   --state <dir> \
   --surface-socket <path> --shell-uid <uid> \
   --person-socket <path> --person-uid <uid> \
+  [--settings <path>] \
   [--fulcrum-wayland-socket <path>] \
   [--cgroup-dir <path>] [--services-report <path>] [--thread-files <dir>] \
-  [--harness <program> [--harness-arg <arg>]... [--harness-env <KEY=VALUE>]... [--harness-name <name>] [--harness-dialect <opencode-acp|generic-acp>] [--harness-watch <dir>]...] \
   [--idle-timeout-ms <ms>] [--stop-timeout-ms <ms>] [--wake-quiet-ms <ms>] [--discovery-debounce-ms <ms>] [--discovery-timeout-ms <ms>]
 ```
 
@@ -54,6 +54,7 @@ On Base:
 - `--state` is `$HOME/.local/state/crowbaros/lever`
 - `--surface-socket` is `/run/crowbar-lever/surface`, for `crowbar-shell`'s UID
 - `--person-socket` is `/run/user/1003/crowbar-lever/person`, for the person's UID
+- `--settings` defaults to `$HOME/.config/crowbaros/lever.json` (mode `0600`)
 - `--fulcrum-wayland-socket` is `/run/crowbar-trusted/agent/wayland`, Fulcrum's Wayland manager socket (`crowbar_agent_manager_v1` and `crowbar_agent_context_v1`, ADR 0047) where Lever receives live desktop context, creates one dedicated Wayland socket per active thread, sets `WAYLAND_DISPLAY` on that thread's harness process, sends per-thread input ops and descriptor-streamed clipboard/selection reads (`crowbar_agent_ops_v1`) and captures (`ext_image_copy_capture_manager_v1`), and cleans up thread sockets and Shares on turn end, archive, delete, or exit
 - `--cgroup-dir` is `/sys/fs/cgroup/crowbar-lever`, delegated to the person by `base/desktop/lever-run` (with Lever itself placed in `/sys/fs/cgroup/crowbar-lever/lever` and each thread's harness spawned in `/sys/fs/cgroup/crowbar-lever/threads/<thread_id>`)
 - `--services-report` is `/run/crowbar-monitor/services`, Base's service
@@ -67,23 +68,54 @@ On Base:
   Deleting a thread removes `<thread-files>/<thread>`, after the thread's
   processes have ended; archiving keeps it. Without the option, Lever removes
   nothing there.
-- `--harness` is `/usr/local/bin/opencode` with `--harness-arg acp` and
-  `--harness-name OpenCode`
 
-`--harness-dialect` defaults to `opencode-acp` when omitted, keeping
-OpenCode's environment, modes, steering, and child updates. Pass
-`--harness-dialect opencode-acp` explicitly for a custom-named OpenCode wrapper
-to also use OpenCode's database discovery, or `--harness-dialect generic-acp`
-for a pure ACP v1 harness without OpenCode extensions.
+### Harness instances and settings file
 
-When `--harness` is omitted, Lever runs
-with no harness configured and refuses `send` with `no-harness`. When
-`--harness` is given, Lever starts a dedicated harness process for each thread
-when that thread needs it (and a short-lived harness process for `models`,
+Lever reads its harness instances and new-thread start settings from
+`~/.config/crowbaros/lever.json` (or `--settings <path>`) and watches the file
+with `inotify` ([ADR 0062](../docs/adr/0062-the-person-sets-up-their-harnesses-in-lever-settings-and-may-have-several-of-one.md)).
+Harness instances are never passed on Lever's command line.
+
+- **Fresh-install defaults.** When the settings file does not exist, Lever
+  starts with two built-in instances: OpenCode (`id: "opencode"`,
+  `kind: "opencode"`, `/usr/local/bin/opencode` with `["acp"]`, on) and
+  Claude Code (`id: "claude-code"`, `kind: "claude-code"`,
+  `~/.local/bin/claude`, listed and off). Built-in instances can be edited,
+  switched off, or reset to defaults, and can never be removed.
+- **Kinds.** Lever currently runs `opencode` (OpenCode over ACP with its
+  config/discovery extensions) and `acp` (any generic ACP v1 command).
+  `claude-code` is listed as built-in/off until its JSON adapter lands.
+- **Multiple instances and OpenCode isolation.** Several instances — including
+  several of the same kind — run concurrently. For an OpenCode instance given
+  its own `config_dir`, Lever sets `OPENCODE_CONFIG_DIR=<config_dir>` along
+  with `XDG_DATA_HOME=<config_dir>/data`, `XDG_STATE_HOME=<config_dir>/state`,
+  and `XDG_CACHE_HOME=<config_dir>/cache` (unless explicitly overridden in
+  `env`), because OpenCode 2.4.x stores both its session database and account
+  credentials in `$XDG_DATA_HOME/opencode/opencode.db` and its server state in
+  `$XDG_STATE_HOME/opencode/service.json`. Each OpenCode instance keeps its own
+  sign-in and sessions.
+- **Live reload and bad files.** Changes written to `lever.json` apply without
+  restarting Lever. A change to how an instance starts takes effect at the next
+  process Lever starts for that instance and never stops a running turn. If the
+  file is unreadable or invalid, Lever keeps its last good settings in place
+  and reports why in `settings_error` on `status` and `instances`.
+- **Instance states.** Lever probes instances at startup, after file changes,
+  and on `check-instances`, reporting `off`, `not-installed`, `not-signed-in`,
+  `signed-in`, `ready` (for `acp` commands), `locked`, or
+  `unsupported-version` (with the observed version).
+- **Per-thread instance and refusals.** Each thread records its instance ID
+  (`harness_instance`) and harness name in SQLite. Sending to a thread whose
+  instance was switched off (`instance-off`) or removed (`instance-removed`) is
+  refused with why while the thread stays in the record and remains readable.
+  A new thread starts on the configured `new_thread` start, or else on the
+  person's `last_pick` persisted by Lever in SQLite across restarts.
+
+Lever starts a dedicated harness process for each active thread when that
+thread needs it (and a short-lived harness process per instance for `models`,
 `efforts`, `commands`, or deleting an idle thread's session), stopping each
 thread's harness after `--idle-timeout-ms` (default `120000`, 2 minutes) with
 no working turn, working subagent, waiting request, or pending Model/mode
-change on that thread, and stopping the short-lived query harness after at most
+change on that thread, and stopping a short-lived query harness after at most
 `min(--idle-timeout-ms, 30000)` idle. When the next message arrives for a
 thread whose harness stopped, Lever starts a fresh harness for that thread and
 picks the session up again via `session/load`.
@@ -845,9 +877,8 @@ ACP today:
     `~/.local/share/opencode`. A database that is a link is watched where it
     leads as well, as it was when Lever started, even when the file it leads
     to is not there yet, following each link from the folder it is really
-    in. Additional
-    watch directories can be passed with `--harness-watch <dir>` for any ACP
-    harness.
+    in. Additional watch directories can be configured per instance via
+    `watch_paths` in `~/.config/crowbaros/lever.json` for any ACP harness.
   - **Listing without keeping the harness running.** After a short debounce
     (`--discovery-debounce-ms`, default `400` ms, and never more than 2 s after
     the first change while the store keeps changing), a background worker runs
@@ -1090,25 +1121,44 @@ Request:
 Reply:
 
 ```json
-{"reply":"status","version":"0.1.0","harness_started":false,"harnesses":[{"id":"harness-1","name":"Stub"}],"free_hosted_models":false,"models_chosen":false,"default_mode":"ask-first"}
+{"reply":"status","version":"0.1.0","harness_started":false,"harnesses":[{"id":"opencode","name":"OpenCode","kind":"opencode","accent":"#49D7E8","state":"not-signed-in"}],"free_hosted_models":false,"models_chosen":false,"default_mode":"ask-first"}
 ```
 
 - `version`: Lever's version string.
 - `harness_started`: `true` while any harness child process is running.
-- `harnesses`: configured harnesses as `{id, name}` entries (empty when no
-  harness is configured).
+- `harnesses`: enabled harness instances as `{id, name, kind, accent, state}` entries (empty when no harness is enabled).
 - `free_hosted_models`: `true` once the person has enabled OpenCode's free
   hosted Models, `false` otherwise.
 - `models_chosen`: `true` when free hosted Models are enabled or Lever has
   observed Models from a provider, `false` when no Model source has been chosen
   yet (or the harness offers no Models).
 - `default_mode`: the mode new threads start in, `ask-first` or `full-access`.
+- `new_thread`: configured starting `{instance, model, effort, mode}` for new
+  threads (from `lever.json`).
+- `last_pick`: person's last picked `{instance, model, effort}` persisted by
+  Lever in SQLite.
+- `settings_error`: omitted when `lever.json` is valid or absent; explains why
+  the last read of `lever.json` failed while Lever keeps its last good settings.
+
+#### `instances`, `check-instances`, `add-instance`, `update-instance`, `remove-instance`, `reset-instance`, `set-new-thread`, `set-last-pick`
+
+- `{"op":"instances"}` returns `{"reply":"instances","instances":[...],"new_thread":{...},"last_pick":{...},"settings_path":"...","settings_error":...}`.
+- `{"op":"check-instances","id":"..."}` re-probes one instance (or all when `id` is omitted) and replies with `instances`.
+- `{"op":"add-instance","instance":{...}}` validates and adds an instance to `lever.json`, replying `{"reply":"instance","instance":{...}}` and broadcasting an `instances` event.
+- `{"op":"update-instance","instance":{...}}` updates an instance by ID, replying `{"reply":"instance","instance":{...}}` and broadcasting `instances`.
+- `{"op":"remove-instance","id":"..."}` removes a custom instance (built-in `opencode` and `claude-code` are refused with `refused`), replying `{"reply":"ok"}` and broadcasting `instances`.
+- `{"op":"reset-instance","id":"..."}` resets a built-in instance back to its defaults, replying `{"reply":"instance","instance":{...}}` and broadcasting `instances`.
+- `{"op":"set-new-thread","new_thread":{...}}` updates `new_thread` in `lever.json`, replying `{"reply":"new-thread","new_thread":{...}}` and broadcasting `instances`.
+- `{"op":"set-last-pick","last_pick":{...}}` persists the person's last picked `{instance, model, effort}` in SQLite, replying `{"reply":"last-pick","last_pick":{...}}`.
 
 #### `models`
 
-Lists the Models the configured harness offers via ACP session configuration
-options, starting the harness on demand if needed. Pass `"refresh": true` to
-restart an idle harness first (for instance after signing in to a provider).
+Lists the Models an instance offers via ACP session configuration options,
+starting a short-lived probe harness on demand if needed. Pass `"instance": "<id>"`
+to query a specific instance (defaults to the starting instance), `"refresh": true`
+to restart an idle probe harness first (for instance after signing in to a
+provider), and `"include_hidden": true` to include Models hidden in the
+instance's `models.hidden` list.
 
 Request:
 
@@ -1119,7 +1169,7 @@ Request:
 Reply:
 
 ```json
-{"reply":"models","supported":true,"models":[{"id":"stub/stub-1","name":"Stub One","provider":"stub","provider_name":"stub"}],"default":"stub/stub-1","free_hosted_models":false,"modes":[{"id":"ask-first","name":"Ask first"},{"id":"full-access","name":"Full access"},{"id":"plan","name":"Plan"}],"steering":true}
+{"reply":"models","instance":"opencode","supported":true,"models":[{"id":"stub/stub-1","name":"Stub One","provider":"stub","provider_name":"stub"}],"default":"stub/stub-1","free_hosted_models":false,"modes":[{"id":"ask-first","name":"Ask first"},{"id":"full-access","name":"Full access"},{"id":"plan","name":"Plan"}],"steering":true}
 ```
 
 - `supported`: `true` when the harness exposes Model selection (or reported
@@ -1157,7 +1207,7 @@ Request:
 Reply:
 
 ```json
-{"reply":"free-models","enabled":true,"models_chosen":true}
+{"reply":"free-models","instance":"opencode","enabled":true,"models_chosen":true}
 ```
 
 Errors: `invalid-request`, `storage-error`.
@@ -1202,7 +1252,7 @@ Request:
 Reply:
 
 ```json
-{"reply":"efforts","model":"stub/stub-1","efforts":[{"id":"low","name":"Low"},{"id":"high","name":"High"},{"id":"default","name":"Default"}]}
+{"reply":"efforts","instance":"opencode","model":"stub/stub-1","efforts":[{"id":"low","name":"Low"},{"id":"high","name":"High"},{"id":"default","name":"Default"}]}
 ```
 
 Errors: `no-harness`, `working`, `invalid-model` (a Model the harness is known
@@ -1248,7 +1298,7 @@ Request:
 Reply:
 
 ```json
-{"reply":"commands","known":true,"commands":[{"name":"review","description":"review changes","hint":"commit, branch, or pr"}]}
+{"reply":"commands","instance":"opencode","known":true,"commands":[{"name":"review","description":"review changes","hint":"commit, branch, or pr"}]}
 ```
 
 - `commands`: each command's `name`, the harness's `description` of it, and
@@ -1515,7 +1565,7 @@ Request:
 Reply:
 
 ```json
-{"reply":"resumed","thread":"t-01a2b3c4d5e6","title":"List the files","cwd":"/home/crowbar","started":1764000000,"updated":1764000005,"working":false,"mode":"ask-first","turns":[{"turn":1,"message":"List the files","answer":"Here are the files.","state":"done","started":1764000000,"ended":1764000005,"mode":"ask-first","acts":[{"act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","state":"done","detail":"Cargo.toml"}],"requests":[{"request":"r-01a2b3c4d5e6","act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","detail":"ls","answers":[{"answer":"once","name":"Allow once"},{"answer":"always","name":"Always allow"},{"answer":"no","name":"Reject"}],"state":"answered","answer":"once"}],"notes":[{"note":"note-01a2b3c4d5e6","text":"Cache warm"}],"subagents":[{"subagent":"sub-01a2b3c4d5e6","title":"Inspect files","state":"done","started":1764000001,"ended":1764000004,"messages":[{"role":"prompt","text":"Check the repository layout"},{"role":"answer","text":"Found Cargo.toml"}],"acts":[{"act":"act-02b3c4d5e6f7","kind":"read","title":"Cargo.toml","state":"done"}]}]}]}
+{"reply":"resumed","thread":"t-01a2b3c4d5e6","title":"List the files","cwd":"/home/crowbar","instance":"opencode","harness_name":"OpenCode","started":1764000000,"updated":1764000005,"working":false,"mode":"ask-first","turns":[{"turn":1,"message":"List the files","answer":"Here are the files.","state":"done","started":1764000000,"ended":1764000005,"mode":"ask-first","acts":[{"act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","state":"done","detail":"Cargo.toml"}],"requests":[{"request":"r-01a2b3c4d5e6","act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","detail":"ls","answers":[{"answer":"once","name":"Allow once"},{"answer":"always","name":"Always allow"},{"answer":"no","name":"Reject"}],"state":"answered","answer":"once"}],"notes":[{"note":"note-01a2b3c4d5e6","text":"Cache warm"}],"subagents":[{"subagent":"sub-01a2b3c4d5e6","title":"Inspect files","state":"done","started":1764000001,"ended":1764000004,"messages":[{"role":"prompt","text":"Check the repository layout"},{"role":"answer","text":"Found Cargo.toml"}],"acts":[{"act":"act-02b3c4d5e6f7","kind":"read","title":"Cargo.toml","state":"done"}]}]}]}
 ```
 
 When a turn ended with `"state":"failed"`, the turn object also carries
@@ -1863,7 +1913,7 @@ Pushed to every connection subscribed to `thread`:
   what the harness offers:
 
   ```json
-  {"event":"commands","thread":"t-01a2b3c4d5e6","commands":[{"name":"review","description":"review changes","hint":"commit, branch, or pr"}]}
+  {"event":"commands","instance":"opencode","thread":"t-01a2b3c4d5e6","commands":[{"name":"review","description":"review changes","hint":"commit, branch, or pr"}]}
   ```
 
 - **`activity`** — to connections that sent `watch`, when the threads working
@@ -1878,14 +1928,24 @@ Pushed to every connection subscribed to `thread`:
   following a sign-in), with the same fields as the `models` reply:
 
   ```json
-  {"event":"models","supported":true,"models":[{"id":"stub/stub-1","name":"Stub One","provider":"stub","provider_name":"stub"}],"default":"stub/stub-1","free_hosted_models":false,"modes":[{"id":"ask-first","name":"Ask first"}],"steering":true}
+  {"event":"models","instance":"opencode","supported":true,"models":[{"id":"stub/stub-1","name":"Stub One","provider":"stub","provider_name":"stub"}],"default":"stub/stub-1","free_hosted_models":false,"modes":[{"id":"ask-first","name":"Ask first"}],"steering":true}
   ```
 
 - **`free-models`** — to connections that sent `watch`, when `set-free-models`
   changes OpenCode's free hosted Models setting:
 
   ```json
-  {"event":"free-models","enabled":true,"models_chosen":true}
+  {"event":"free-models","instance":"opencode","enabled":true,"models_chosen":true}
+  ```
+
+- **`instances`** — to connections that sent `watch`, when harness instances,
+  their probed states, `new_thread`, or `settings_error` change. On the person's
+  socket, `settings_path` and each instance's launch fields (`program`, `args`,
+  `config_dir`, `env`, `watch_paths`, `signed_in_as`) are included; on the
+  surface socket they are omitted:
+
+  ```json
+  {"event":"instances","instances":[],"new_thread":{},"last_pick":{}}
   ```
 
 - **`done`** — the turn finished normally:

@@ -12480,6 +12480,7 @@ fn a_wait_left_on_an_archived_thread_ends_and_starts_nothing() {
                 Some(crowbar_lever::store::NewThread {
                     title: "Archived",
                     cwd: "/tmp",
+                    harness_instance: None,
                     harness_name: Some("Fake"),
                     mode: "ask-first",
                 }),
@@ -12615,6 +12616,7 @@ fn a_stop_outlasts_a_restart_and_a_thread_sets_no_wait_until_the_persons_message
                 Some(crowbar_lever::store::NewThread {
                     title: "Stopped",
                     cwd: "/tmp",
+                    harness_instance: None,
                     harness_name: Some("Fake"),
                     mode: "full-access",
                 }),

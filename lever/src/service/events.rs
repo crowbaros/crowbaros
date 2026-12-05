@@ -20,7 +20,7 @@ impl Service {
             HarnessEvent::SteerAnswered { steer, taken } => self.steer_answered(steer, taken, log),
             HarnessEvent::Initialized => self.on_initialized(key, log),
             HarnessEvent::InitializeFailed { message } => self.on_initialize_failed(key, &message, log),
-            HarnessEvent::ModelsProbed(result) => self.on_models_probed(result, log),
+            HarnessEvent::ModelsProbed(result) => self.on_models_probed(key, result, log),
             HarnessEvent::SessionReady {
                 thread_id,
                 session_id,
@@ -64,8 +64,8 @@ impl Service {
                 turn,
                 message,
             } => self.on_effort_set_failed(&thread_id, turn, &message, log),
-            HarnessEvent::EffortsProbed { model, result } => self.on_efforts_probed(model, result),
-            HarnessEvent::Commands { thread_id, commands } => self.on_commands(thread_id, commands),
+            HarnessEvent::EffortsProbed { model, result } => self.on_efforts_probed(key, model, result),
+            HarnessEvent::Commands { thread_id, commands } => self.on_commands(key, thread_id, commands),
             HarnessEvent::PermissionRequested {
                 thread_id,
                 harness_subagent_id,
@@ -188,7 +188,9 @@ impl Service {
 
     fn on_initialized(&mut self, key: &HarnessKey, log: &mut Log) -> Effects {
         if let Some(slot) = self.harnesses.get(key) {
-            self.catalog.steering = slot.harness.capabilities().supports_steering;
+            let inst_id = slot.instance_id.clone();
+            let steering = slot.harness.capabilities().supports_steering;
+            self.catalog.instance_mut(&inst_id).steering = steering;
         }
         let mut effects = Effects::default();
         match key {
@@ -204,15 +206,24 @@ impl Service {
                 effects.extend(self.dispatch_history_load_for(tid));
                 effects.extend(self.dispatch_deletes_for(key, log));
             }
-            HarnessKey::Probe => {
-                let needs_probe = std::mem::take(&mut self.catalog.probe_wanted)
-                    || !self.catalog.pending_models.is_empty()
-                    || self.catalog.pending_set_models.iter().any(|p| !p.in_flight_on_session);
-                if needs_probe && let Some(harness) = self.probe_harness_mut() {
+            HarnessKey::Probe(inst_id) => {
+                let inst_id = inst_id.clone();
+                let pending_set_for_inst = self
+                    .catalog
+                    .pending_set_models
+                    .iter()
+                    .any(|p| !p.in_flight_on_session && p.instance_id == inst_id);
+                let (needs_probe, effort_models) = {
+                    let cat = self.catalog.instance_mut(&inst_id);
+                    let needs =
+                        std::mem::take(&mut cat.probe_wanted) || !cat.pending_models.is_empty() || pending_set_for_inst;
+                    let models: Vec<String> = cat.pending_efforts.iter().map(|(_, m)| m.clone()).collect();
+                    (needs, models)
+                };
+                if needs_probe && let Some(harness) = self.probe_harness_mut(&inst_id) {
                     harness.probe_models(&default_cwd());
                 }
-                let effort_models: Vec<String> = self.catalog.pending_efforts.iter().map(|(_, m)| m.clone()).collect();
-                if let Some(harness) = self.probe_harness_mut() {
+                if let Some(harness) = self.probe_harness_mut(&inst_id) {
                     for model in effort_models {
                         harness.probe_efforts(&default_cwd(), &model);
                     }
@@ -240,20 +251,25 @@ impl Service {
         effects
     }
 
-    fn on_models_probed(&mut self, result: Result<ModelCatalog, String>, log: &mut Log) -> Effects {
+    fn on_models_probed(&mut self, key: &HarnessKey, result: Result<ModelCatalog, String>, log: &mut Log) -> Effects {
         let mut effects = Effects::default();
-        if self.any_env_stale() {
-            let msg = "Lever is restarting the harness after the free hosted Models setting changed; try again when active turns finish.";
-            for peer_id in self.catalog.pending_models.drain(..) {
-                effects.replies.push(PeerReply {
-                    peer_id,
-                    message: error_json("working", msg),
-                    subscribe: None,
-                });
+        let Some(instance_id) = self.slot_instance_id(key) else {
+            return effects;
+        };
+        if self.harnesses.get(key).is_some_and(|s| s.env_stale) || self.any_free_models_stale_for(&instance_id) {
+            let msg = "Lever is restarting the harness after its settings changed; try again when active turns finish.";
+            if let Some(cat) = self.catalog.by_instance.get_mut(&instance_id) {
+                for (peer_id, _) in cat.pending_models.drain(..) {
+                    effects.replies.push(PeerReply {
+                        peer_id,
+                        message: error_json("working", msg),
+                        subscribe: None,
+                    });
+                }
             }
             let mut remaining = Vec::new();
             for item in std::mem::take(&mut self.catalog.pending_set_models) {
-                if item.in_flight_on_session {
+                if item.in_flight_on_session || item.instance_id != instance_id {
                     remaining.push(item);
                 } else if let Some(peer_id) = item.peer_id {
                     effects.replies.push(PeerReply {
@@ -268,23 +284,36 @@ impl Service {
         }
         match result {
             Ok(catalog) => {
-                self.record_catalog_choice(&catalog, log);
-                let free = self.free_hosted_models();
-                let steering = self.catalog.steering;
-                for peer_id in self.catalog.pending_models.drain(..) {
+                self.record_catalog_choice(&instance_id, &catalog, log);
+                let free = self.free_hosted_models_for(&instance_id);
+                let steering = self.catalog.instance(&instance_id).is_some_and(|c| c.steering);
+                let waiters: Vec<(u64, bool)> = self
+                    .catalog
+                    .by_instance
+                    .get_mut(&instance_id)
+                    .map(|c| std::mem::take(&mut c.pending_models))
+                    .unwrap_or_default();
+                for (peer_id, include_hidden) in waiters {
+                    let models = self.customized_models_for(&instance_id, &catalog, include_hidden);
                     effects.replies.push(PeerReply {
                         peer_id,
-                        message: models_reply_json(&catalog, free, steering),
+                        message: models_reply_json(Some(&instance_id), &catalog, models, free, steering),
                         subscribe: None,
                     });
                 }
                 let mut remaining = Vec::new();
                 let pending = std::mem::take(&mut self.catalog.pending_set_models);
                 for item in pending {
-                    if item.in_flight_on_session {
+                    if item.in_flight_on_session || item.instance_id != instance_id {
                         remaining.push(item);
                     } else {
-                        let outcome = self.finish_set_model_with_catalog(&item.thread_id, &item.model, &catalog, log);
+                        let outcome = self.finish_set_model_with_catalog(
+                            &instance_id,
+                            &item.thread_id,
+                            &item.model,
+                            &catalog,
+                            log,
+                        );
                         effects.broadcasts.extend(outcome.broadcasts);
                         if let (Some(peer_id), Some(reply)) = (item.peer_id, outcome.reply) {
                             effects.replies.push(PeerReply {
@@ -296,20 +325,22 @@ impl Service {
                     }
                 }
                 self.catalog.pending_set_models = remaining;
-                self.catalog.commands_probed = true;
-                self.apply_model_catalog(catalog, true, log, &mut effects);
+                self.catalog.instance_mut(&instance_id).commands_probed = true;
+                self.apply_model_catalog(&instance_id, catalog, true, log, &mut effects);
             }
             Err(msg) => {
-                for peer_id in self.catalog.pending_models.drain(..) {
-                    effects.replies.push(PeerReply {
-                        peer_id,
-                        message: error_json("harness-error", &msg),
-                        subscribe: None,
-                    });
+                if let Some(cat) = self.catalog.by_instance.get_mut(&instance_id) {
+                    for (peer_id, _) in cat.pending_models.drain(..) {
+                        effects.replies.push(PeerReply {
+                            peer_id,
+                            message: error_json("harness-error", &msg),
+                            subscribe: None,
+                        });
+                    }
                 }
                 let mut remaining = Vec::new();
                 for item in std::mem::take(&mut self.catalog.pending_set_models) {
-                    if item.in_flight_on_session {
+                    if item.in_flight_on_session || item.instance_id != instance_id {
                         remaining.push(item);
                     } else if let Some(peer_id) = item.peer_id {
                         effects.replies.push(PeerReply {
@@ -335,12 +366,19 @@ impl Service {
         log: &mut Log,
     ) -> Effects {
         let mut effects = Effects::default();
-        if let Some(cat) = catalog {
-            self.apply_model_catalog(cat, false, log, &mut effects);
+        let thread_key = HarnessKey::Thread(thread_id.to_string());
+        let instance_id = self.slot_instance_id(&thread_key);
+        let slot_stale = self.harnesses.get(&thread_key).is_some_and(|s| s.env_stale);
+        if let Some(cat) = catalog
+            && !slot_stale
+            && let Some(ref inst_id) = instance_id
+        {
+            self.apply_model_catalog(inst_id, cat, false, log, &mut effects);
         }
-        // Across separate per-thread harness processes, ensure no two threads
-        // ever share or steal a live or loading harness session ID.
-        if self.session_owned_or_loading_elsewhere(thread_id, session_id) {
+        // Across separate per-thread harness processes of the same instance,
+        // ensure no two threads ever share or steal a live or loading session ID.
+        let scope_instance = instance_id.as_deref().unwrap_or(crate::settings::OPENCODE_INSTANCE_ID);
+        if self.session_owned_or_loading_elsewhere(scope_instance, thread_id, session_id) {
             if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.forget_session(thread_id);
             }
@@ -419,7 +457,9 @@ impl Service {
                 }
             } else {
                 if let Some(ref model) = current_model {
-                    self.note_provider_models_seen(true, log);
+                    if let Some(ref inst_id) = instance_id {
+                        self.note_provider_models_seen(inst_id, true, log);
+                    }
                     let changes = self.model_changes(thread_id, model);
                     match self.store.set_thread_model(thread_id, model, unix_now()) {
                         Ok(()) => effects.broadcasts.extend(changes),
@@ -449,7 +489,9 @@ impl Service {
                 default_model: None,
                 modes: Vec::new(),
             };
-            self.apply_model_catalog(empty, true, log, &mut effects);
+            if let Some(inst_id) = self.slot_instance_id(&HarnessKey::Thread(thread_id.to_string())) {
+                self.apply_model_catalog(&inst_id, empty, true, log, &mut effects);
+            }
             NO_MODEL_MESSAGE.to_string()
         } else {
             message
@@ -469,8 +511,11 @@ impl Service {
         log: &mut Log,
     ) -> Effects {
         let mut effects = Effects::default();
-        if let Some(cat) = catalog {
-            self.apply_model_catalog(cat, false, log, &mut effects);
+        let instance_id = self.slot_instance_id(&HarnessKey::Thread(thread_id.to_string()));
+        if let Some(cat) = catalog
+            && let Some(ref inst_id) = instance_id
+        {
+            self.apply_model_catalog(inst_id, cat, false, log, &mut effects);
         }
         if let Some(t) = turn {
             let still_waiting = self
@@ -533,6 +578,7 @@ impl Service {
             .position(|p| p.in_flight_on_session && p.thread_id == thread_id)
         {
             let item = self.catalog.pending_set_models.remove(pos);
+            self.update_last_pick(Some(&item.instance_id), Some(model), Some(None), log);
             effects.broadcasts.extend(self.mirror_effort(thread_id, log));
             if let Some(peer_id) = item.peer_id {
                 effects.replies.push(PeerReply {
@@ -595,15 +641,26 @@ impl Service {
         log: &mut Log,
     ) -> Effects {
         let mut effects = Effects::default();
-        if let Some(catalog) = catalog {
-            self.apply_model_catalog(catalog, false, log, &mut effects);
-        }
-        if let Some(harness) = self.thread_harness(thread_id)
-            && let Some(session_id) = harness.session_for_thread(thread_id)
-            && let Some(model) = harness.session_current_model(session_id)
-            && let Some(selector) = harness.session_effort(session_id)
+        let thread_key = HarnessKey::Thread(thread_id.to_string());
+        let instance_id = self.slot_instance_id(&thread_key);
+        let slot_stale = self.harnesses.get(&thread_key).is_some_and(|s| s.env_stale);
+        if !slot_stale
+            && let Some(catalog) = catalog
+            && let Some(ref inst_id) = instance_id
         {
-            self.catalog.efforts.insert(model.to_string(), selector.options.clone());
+            self.apply_model_catalog(inst_id, catalog, false, log, &mut effects);
+        }
+        if !slot_stale
+            && let Some(ref inst_id) = instance_id
+            && let Some(harness) = self.thread_harness(thread_id)
+            && let Some(session_id) = harness.session_for_thread(thread_id)
+            && let Some(model) = harness.session_current_model(session_id).map(str::to_string)
+            && let Some(selector) = harness.session_effort(session_id).cloned()
+        {
+            self.catalog
+                .instance_mut(inst_id)
+                .efforts
+                .insert(model, selector.options);
         }
         // What the harness says the session is at is the thread's, once Lever
         // has set the session to what the thread asks. A `set-effort` saved
@@ -717,18 +774,33 @@ impl Service {
         }
     }
 
-    fn on_efforts_probed(&mut self, model: String, result: Result<Vec<EffortOption>, String>) -> Effects {
+    fn on_efforts_probed(
+        &mut self,
+        key: &HarnessKey,
+        model: String,
+        result: Result<Vec<EffortOption>, String>,
+    ) -> Effects {
         let mut effects = Effects::default();
+        let Some(instance_id) = self.slot_instance_id(key) else {
+            return effects;
+        };
         let waiting: Vec<u64> = self
             .catalog
-            .pending_efforts
-            .iter()
-            .filter(|(_, wanted)| *wanted == model)
-            .map(|(peer_id, _)| *peer_id)
-            .collect();
-        self.catalog.pending_efforts.retain(|(_, wanted)| *wanted != model);
-        if self.any_env_stale() {
-            let msg = "Lever is restarting the harness after the free hosted Models setting changed; try again when active turns finish.";
+            .by_instance
+            .get_mut(&instance_id)
+            .map(|cat| {
+                let w: Vec<u64> = cat
+                    .pending_efforts
+                    .iter()
+                    .filter(|(_, wanted)| *wanted == model)
+                    .map(|(peer_id, _)| *peer_id)
+                    .collect();
+                cat.pending_efforts.retain(|(_, wanted)| *wanted != model);
+                w
+            })
+            .unwrap_or_default();
+        if self.harnesses.get(key).is_some_and(|s| s.env_stale) || self.any_free_models_stale_for(&instance_id) {
+            let msg = "Lever is restarting the harness after its settings changed; try again when active turns finish.";
             for peer_id in waiting {
                 effects.replies.push(PeerReply {
                     peer_id,
@@ -740,8 +812,8 @@ impl Service {
         }
         let message = match result {
             Ok(levels) => {
-                let reply = efforts_reply_json(&model, &levels);
-                self.catalog.efforts.insert(model, levels);
+                let reply = efforts_reply_json(Some(&instance_id), &model, &levels);
+                self.catalog.instance_mut(&instance_id).efforts.insert(model, levels);
                 reply
             }
             Err(message) => error_json("harness-error", &message),
@@ -756,29 +828,41 @@ impl Service {
         effects
     }
 
-    fn on_commands(&mut self, thread_id: Option<String>, commands: Vec<HarnessCommand>) -> Effects {
+    fn on_commands(&mut self, key: &HarnessKey, thread_id: Option<String>, commands: Vec<HarnessCommand>) -> Effects {
         let mut effects = Effects::default();
+        let instance_id = self.slot_instance_id(key);
         match thread_id {
             Some(thread_id) => {
                 if self.catalog.thread_commands.get(&thread_id) != Some(&commands) {
+                    let mut msg = json!({
+                        "event": "commands",
+                        "thread": thread_id,
+                        "commands": commands_json(&commands),
+                    });
+                    if let Some(ref inst_id) = instance_id {
+                        msg["instance"] = json!(inst_id);
+                    }
                     effects.broadcasts.push(Broadcast {
                         thread_id: thread_id.clone(),
-                        message: json!({
-                            "event": "commands",
-                            "thread": thread_id,
-                            "commands": commands_json(&commands),
-                        }),
+                        message: msg,
                     });
                     self.catalog.thread_commands.insert(thread_id, commands);
                 }
             }
             None => {
-                if self.catalog.commands.as_ref() != Some(&commands) {
-                    effects.broadcasts.push(Broadcast {
-                        thread_id: ACTIVITY.to_string(),
-                        message: json!({ "event": "commands", "commands": commands_json(&commands) }),
-                    });
-                    self.catalog.commands = Some(commands);
+                if let Some(inst_id) = instance_id {
+                    let cat = self.catalog.instance_mut(&inst_id);
+                    if cat.commands.as_ref() != Some(&commands) {
+                        effects.broadcasts.push(Broadcast {
+                            thread_id: ACTIVITY.to_string(),
+                            message: json!({
+                                "event": "commands",
+                                "instance": inst_id,
+                                "commands": commands_json(&commands),
+                            }),
+                        });
+                        cat.commands = Some(commands);
+                    }
                 }
             }
         }

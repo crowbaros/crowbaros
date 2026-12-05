@@ -134,7 +134,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 drawer::sync_mark_overlay(model, cx);
             }
             Event::Agent(agent_event) => {
-                if drawer::handle_agent_event(model, agent_event, cx) {
+                if drawer::handle_agent_event(model, *agent_event, cx) {
                     refresh = true;
                 }
             }
@@ -377,8 +377,7 @@ fn main() -> anyhow::Result<()> {
 
     let agent_tx = agent::start_from_env(tx.clone());
     let agent_configured = agent_tx.is_some();
-    let (last_model, last_effort) = agent::load_picks();
-    let agent_controller = AgentController::new(agent_configured, last_model, last_effort);
+    let agent_controller = AgentController::new(agent_configured);
     let agent_view = Arc::new(Mutex::new(AgentViewSnapshot {
         state: agent_controller.state().clone(),
         ..Default::default()
