@@ -870,7 +870,7 @@ impl Service {
             if delta.is_empty() {
                 return AmbientContext::default();
             }
-            let prompt = fulcrum::format_desktop_context_delta(&snapshot, &delta);
+            let prompt = fulcrum::format_desktop_context_delta(&snapshot, &delta, Some(thread_id));
             let record = fulcrum::delta_context_record(&snapshot, delta);
             let seq = self.turns.next_desktop_context_seq();
             return AmbientContext {
@@ -879,7 +879,7 @@ impl Service {
                 snapshot: Some((seq, snapshot)),
             };
         }
-        let prompt = fulcrum::format_desktop_context(&snapshot);
+        let prompt = fulcrum::format_desktop_context(&snapshot, Some(thread_id));
         let record = snapshot.lean_baseline();
         let seq = self.turns.next_desktop_context_seq();
         AmbientContext {

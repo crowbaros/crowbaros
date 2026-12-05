@@ -1468,6 +1468,7 @@ fn emit_fake_context_snapshot(
                     width: rect.and_then(|r| r["width"].as_i64()).unwrap_or(800) as i32,
                     height: rect.and_then(|r| r["height"].as_i64()).unwrap_or(600) as i32,
                     attention: u32::from(w["attention"].as_bool().unwrap_or(false)),
+                    thread: w["thread"].as_str().map(str::to_string),
                 },
             );
         }
@@ -3216,6 +3217,9 @@ struct ShareFulcrumState {
     visual_grants: std::collections::HashMap<(String, String, String), String>,
     /// Map of (thread_id, window_id) -> ("once" | "allowance") for window use access.
     use_grants: std::collections::HashMap<(String, String), String>,
+    /// Map of window_id -> thread_id for windows a thread's program opened, which
+    /// that thread sees and uses with no share, locked or not (ADR 0046, #533).
+    owned: std::collections::HashMap<String, String>,
     /// Optional forced error `(code, message)` returned on the next `input_*` op.
     forced_input_error: Option<(String, String)>,
     revoked_threads: Vec<String>,
@@ -3236,6 +3240,12 @@ struct ShareFulcrumState {
     created_thread_sockets: Vec<(usize, u32, String)>,
     /// `(manager_conn_seq, obj_id)` for every explicit `crowbar_thread_socket_v1.destroy`.
     destroyed_thread_sockets: Vec<(usize, u32)>,
+}
+
+impl ShareFulcrumState {
+    fn owns(&self, thread: &str, window: &str) -> bool {
+        self.owned.get(window).is_some_and(|owner| owner == thread)
+    }
 }
 
 struct FakeShareFulcrum {
@@ -3436,13 +3446,13 @@ fn serve_fake_share_thread_client(
                         let list_id = id.id;
                         let listed: Vec<(String, String, String)> = {
                             let g = state.lock().unwrap();
-                            if g.locked {
-                                Vec::new()
-                            } else {
+                            {
                                 g.window_captures
                                     .iter()
+                                    .filter(|(wid, _)| g.owns(thread_id, wid) || !g.locked)
                                     .filter(|(wid, _)| {
-                                        g.use_grants.contains_key(&(thread_id.to_string(), (*wid).clone()))
+                                        g.owns(thread_id, wid)
+                                            || g.use_grants.contains_key(&(thread_id.to_string(), (*wid).clone()))
                                             || g.visual_grants.contains_key(&(
                                                 thread_id.to_string(),
                                                 "window".to_string(),
@@ -3524,10 +3534,16 @@ fn serve_fake_share_thread_client(
                 };
                 let dims = {
                     let g = state.lock().unwrap();
-                    let allowed = !g.locked
-                        && ((kind == "window" && g.use_grants.contains_key(&(thread_id.to_string(), target.clone())))
-                            || g.visual_grants
-                                .contains_key(&(thread_id.to_string(), kind.clone(), target.clone())));
+                    let owned = kind == "window" && g.owns(thread_id, &target);
+                    let allowed = owned
+                        || !g.locked
+                            && ((kind == "window"
+                                && g.use_grants.contains_key(&(thread_id.to_string(), target.clone())))
+                                || g.visual_grants.contains_key(&(
+                                    thread_id.to_string(),
+                                    kind.clone(),
+                                    target.clone(),
+                                )));
                     if !allowed {
                         None
                     } else {
@@ -3623,11 +3639,13 @@ fn serve_fake_share_thread_client(
                             };
                             g.read_calls
                                 .push((op_name.to_string(), format!("{thread_id}:{target}")));
-                            if g.locked {
+                            let owned = kind == "window" && g.owns(thread_id, &target);
+                            if g.locked && !owned {
                                 None
                             } else {
-                                let has_use = kind == "window"
-                                    && g.use_grants.contains_key(&(thread_id.to_string(), target.clone()));
+                                let has_use = owned
+                                    || kind == "window"
+                                        && g.use_grants.contains_key(&(thread_id.to_string(), target.clone()));
                                 let key = (thread_id.to_string(), kind.clone(), target.clone());
                                 let granted = if has_use {
                                     true
@@ -3783,11 +3801,13 @@ fn serve_fake_share_thread_client(
                     let outcome = {
                         let mut g = state.lock().unwrap();
                         g.input_requests.push(rec);
-                        if g.locked {
+                        if g.locked && !g.owns(thread_id, &window_id) {
                             Err((crowbar_agent_op_v1::reason::LOCKED, "the desktop is locked".to_string()))
                         } else if let Some((code, msg)) = g.forced_input_error.take() {
                             Err((map_err_reason(&code), msg))
-                        } else if g.use_grants.contains_key(&(thread_id.to_string(), window_id.clone())) {
+                        } else if g.owns(thread_id, &window_id)
+                            || g.use_grants.contains_key(&(thread_id.to_string(), window_id.clone()))
+                        {
                             *g.damage_generation
                                 .entry(("window".to_string(), window_id))
                                 .or_insert(0) += 1;
@@ -3830,11 +3850,13 @@ fn serve_fake_share_thread_client(
                     let outcome = {
                         let mut g = state.lock().unwrap();
                         g.input_requests.push(rec);
-                        if g.locked {
+                        if g.locked && !g.owns(thread_id, &window_id) {
                             Err((crowbar_agent_op_v1::reason::LOCKED, "the desktop is locked".to_string()))
                         } else if let Some((code, msg)) = g.forced_input_error.take() {
                             Err((map_err_reason(&code), msg))
-                        } else if g.use_grants.contains_key(&(thread_id.to_string(), window_id.clone())) {
+                        } else if g.owns(thread_id, &window_id)
+                            || g.use_grants.contains_key(&(thread_id.to_string(), window_id.clone()))
+                        {
                             *g.damage_generation
                                 .entry(("window".to_string(), window_id))
                                 .or_insert(0) += 1;
@@ -3875,11 +3897,13 @@ fn serve_fake_share_thread_client(
                     let outcome = {
                         let mut g = state.lock().unwrap();
                         g.input_requests.push(rec);
-                        if g.locked {
+                        if g.locked && !g.owns(thread_id, &window_id) {
                             Err((crowbar_agent_op_v1::reason::LOCKED, "the desktop is locked".to_string()))
                         } else if let Some((code, msg)) = g.forced_input_error.take() {
                             Err((map_err_reason(&code), msg))
-                        } else if g.use_grants.contains_key(&(thread_id.to_string(), window_id.clone())) {
+                        } else if g.owns(thread_id, &window_id)
+                            || g.use_grants.contains_key(&(thread_id.to_string(), window_id.clone()))
+                        {
                             *g.damage_generation
                                 .entry(("window".to_string(), window_id))
                                 .or_insert(0) += 1;
@@ -3914,11 +3938,13 @@ fn serve_fake_share_thread_client(
                     let outcome = {
                         let mut g = state.lock().unwrap();
                         g.input_requests.push(rec);
-                        if g.locked {
+                        if g.locked && !g.owns(thread_id, &window_id) {
                             Err((crowbar_agent_op_v1::reason::LOCKED, "the desktop is locked".to_string()))
                         } else if let Some((code, msg)) = g.forced_input_error.take() {
                             Err((map_err_reason(&code), msg))
-                        } else if g.use_grants.contains_key(&(thread_id.to_string(), window_id.clone())) {
+                        } else if g.owns(thread_id, &window_id)
+                            || g.use_grants.contains_key(&(thread_id.to_string(), window_id.clone()))
+                        {
                             *g.damage_generation
                                 .entry(("window".to_string(), window_id))
                                 .or_insert(0) += 1;
@@ -3953,11 +3979,13 @@ fn serve_fake_share_thread_client(
                     let outcome = {
                         let mut g = state.lock().unwrap();
                         g.input_requests.push(rec);
-                        if g.locked {
+                        if g.locked && !g.owns(thread_id, &window_id) {
                             Err((crowbar_agent_op_v1::reason::LOCKED, "the desktop is locked".to_string()))
                         } else if let Some((code, msg)) = g.forced_input_error.take() {
                             Err((map_err_reason(&code), msg))
-                        } else if g.use_grants.contains_key(&(thread_id.to_string(), window_id.clone())) {
+                        } else if g.owns(thread_id, &window_id)
+                            || g.use_grants.contains_key(&(thread_id.to_string(), window_id.clone()))
+                        {
                             *g.damage_generation
                                 .entry(("window".to_string(), window_id))
                                 .or_insert(0) += 1;
@@ -3986,11 +4014,13 @@ fn serve_fake_share_thread_client(
                     let outcome = {
                         let mut g = state.lock().unwrap();
                         g.input_requests.push(rec);
-                        if g.locked {
+                        if g.locked && !g.owns(thread_id, &window_id) {
                             Err((crowbar_agent_op_v1::reason::LOCKED, "the desktop is locked".to_string()))
                         } else if let Some((code, msg)) = g.forced_input_error.take() {
                             Err((map_err_reason(&code), msg))
-                        } else if g.use_grants.contains_key(&(thread_id.to_string(), window_id.clone())) {
+                        } else if g.owns(thread_id, &window_id)
+                            || g.use_grants.contains_key(&(thread_id.to_string(), window_id.clone()))
+                        {
                             if g.stall_granted_wait {
                                 Ok(None)
                             } else {
@@ -4221,6 +4251,7 @@ impl FakeShareFulcrum {
             grants: std::collections::HashMap::new(),
             visual_grants: std::collections::HashMap::new(),
             use_grants: std::collections::HashMap::new(),
+            owned: std::collections::HashMap::new(),
             forced_input_error: None,
             revoked_threads: Vec::new(),
             ended_turns: Vec::new(),
@@ -4451,6 +4482,16 @@ impl FakeShareFulcrum {
             (thread.to_string(), kind.to_string(), target.to_string()),
             scope.to_string(),
         );
+    }
+
+    fn set_owner(&self, window_id: &str, thread: &str) {
+        let mut g = self.state.lock().unwrap();
+        g.owned.insert(window_id.to_string(), thread.to_string());
+        if let Some(windows) = g.snapshot["windows"].as_array_mut()
+            && let Some(win) = windows.iter_mut().find(|w| w["id"].as_str() == Some(window_id))
+        {
+            win["thread"] = json!(thread);
+        }
     }
 
     fn grant_use(&self, thread: &str, window_id: &str, scope: &str) {
@@ -8886,6 +8927,145 @@ fn shared_window_capture_and_input_continue_after_workspace_switch_until_lock() 
             "locked refusal for {tool} must mention locked: {reply}"
         );
     }
+}
+
+#[test]
+fn a_window_the_thread_opened_is_captured_and_used_with_no_share_card_even_while_locked() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    let capture = |id: &str, title: &str| {
+        json!({
+            "reply": "capture",
+            "kind": "window",
+            "id": id,
+            "app_id": "foot",
+            "title": title,
+            "width": 800,
+            "height": 600,
+            "logical_width": 800,
+            "logical_height": 600,
+            "scale": 120,
+            "mime": "image/png",
+            "bytes": 68,
+            "data_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII="
+        })
+    };
+    let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    let send = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "text": "build it in a terminal of your own" }),
+        &mut log,
+    );
+    let tid = send.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-own-533", "ask-first");
+    let (auth, session_tok) = mcp_credentials(&handle, &tid);
+
+    // 0x7 is a window this thread's program opened, in its Agent's workspace;
+    // 0x1 is the person's, and nothing is shared.
+    fulcrum.set_snapshot(json!({
+        "reply": "snapshot",
+        "workspace": 1,
+        "active": "0x1",
+        "locked": false,
+        "pointer_display": "DP-1",
+        "windows": [
+            {
+                "id": "0x1", "app_id": "foot", "title": "person", "workspace": 1, "display": "DP-1",
+                "mode": "floating", "rect": { "x": 48, "y": 48, "width": 800, "height": 600 }, "attention": false
+            },
+            {
+                "id": "0x7", "app_id": "foot", "title": "agent build", "workspace": 0, "display": "DP-1",
+                "mode": "floating", "rect": { "x": 100, "y": 100, "width": 800, "height": 600 }, "attention": false
+            }
+        ],
+        "displays": [{ "name": "DP-1", "width": 1920, "height": 1080, "x": 0, "y": 0, "scale": 120 }]
+    }));
+    fulcrum.set_window_capture("0x1", capture("0x1", "person"));
+    fulcrum.set_window_capture("0x7", capture("0x7", "agent build"));
+    fulcrum.set_owner("0x7", &tid);
+
+    let call = |svc: &mut Service, log: &mut Log, peer: u64, tool: &str, args: serde_json::Value| {
+        let (reply, broadcasts, _) = request_with_capture(
+            svc,
+            peer,
+            false,
+            true,
+            &json!({ "op": "mcp-call", "auth": auth, "session": session_tok, "tool": tool, "arguments": args }),
+            log,
+        );
+        let card = broadcasts.iter().any(|b| b.message["event"] == "share-request");
+        (reply, card)
+    };
+
+    // The desktop context marks the thread's own window as its own.
+    let (ctx, _) = call(&mut svc, &mut log, 10, "desktop_context", json!({}));
+    let ctx = ctx.unwrap();
+    let text = ctx["text"].as_str().unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(text).unwrap();
+    let own = parsed["windows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["id"] == "0x7")
+        .unwrap();
+    assert_eq!(own["thread"], tid.as_str(), "{text}");
+    assert_eq!(own["yours"], true, "{text}");
+    assert_eq!(own["workspace"], 0, "{text}");
+    let person = parsed["windows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["id"] == "0x1")
+        .unwrap();
+    assert_eq!(person["yours"], false, "{text}");
+
+    for locked in [false, true] {
+        fulcrum.set_locked(locked);
+        for (peer, tool, args) in [
+            (20, "capture_window", json!({ "id": "0x7" })),
+            (21, "click", json!({ "id": "0x7", "x": 30, "y": 40 })),
+            (22, "type", json!({ "id": "0x7", "text": "cargo build" })),
+        ] {
+            let (reply, card) = call(&mut svc, &mut log, peer, tool, args);
+            assert!(
+                !card,
+                "{tool} on the thread's own window must raise no share card (locked={locked})"
+            );
+            let reply = reply.unwrap();
+            assert_eq!(
+                reply["ok"], true,
+                "{tool} on the thread's own window needs no share (locked={locked}): {reply}"
+            );
+        }
+    }
+
+    // The person's window stays refused while locked, as before.
+    let (reply, card) = call(&mut svc, &mut log, 30, "capture_window", json!({ "id": "0x1" }));
+    assert!(!card, "a locked desktop refuses without a card");
+    let reply = reply.unwrap();
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(
+        reply["text"].as_str().unwrap_or("").to_lowercase().contains("locked"),
+        "{reply}"
+    );
+
+    // Unlocked, the person's window still needs a share: a card, not a capture.
+    fulcrum.set_locked(false);
+    let (_, card) = call(&mut svc, &mut log, 31, "capture_window", json!({ "id": "0x1" }));
+    assert!(card, "the person's window still asks for a share");
+
+    let inputs = fulcrum.input_requests();
+    assert!(
+        inputs
+            .iter()
+            .filter(|r| r["id"] == "0x7" && r["thread"] == tid.as_str())
+            .count()
+            >= 4,
+        "{inputs:?}"
+    );
+    svc.shutdown(&mut log).unwrap();
 }
 
 #[test]

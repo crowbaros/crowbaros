@@ -340,6 +340,7 @@ pub fn emit_context_batch(
                     width: 800,
                     height: 600,
                     attention: 0,
+                    thread: None,
                 },
             );
         }

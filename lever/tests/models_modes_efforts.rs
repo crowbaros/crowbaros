@@ -409,6 +409,7 @@ fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_
                     width: 800,
                     height: 600,
                     attention: 0,
+                    thread: None,
                 },
             );
             send(
@@ -426,6 +427,7 @@ fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_
                     width: 800,
                     height: 600,
                     attention: 0,
+                    thread: None,
                 },
             );
             send(conn, ctx_id, crowbar_agent_context_v1::Event::Done);

@@ -558,7 +558,12 @@ fn format_window_list(list: &WindowList) -> String {
         .map(|w| {
             [
                 printable(&w.id),
-                w.workspace.to_string(),
+                // Fulcrum says 0 for a window in its thread's Agent's workspace.
+                if w.workspace == crate::windows::AGENT_WORKSPACE {
+                    "agent".to_string()
+                } else {
+                    w.workspace.to_string()
+                },
                 w.display.as_deref().map_or_else(|| "-".to_string(), printable),
                 if w.app_id.is_empty() {
                     "-".to_string()
@@ -624,6 +629,34 @@ mod tests {
         assert_eq!(out.lines().count(), 3, "{out}");
         assert!(out.contains("two\\nlines\\u{1b}[2J\\u{202e}"), "{out}");
         assert!(!out.contains('\u{202e}'), "{out:?}");
+    }
+
+    #[test]
+    fn a_window_in_an_agents_workspace_is_listed_as_the_agents() {
+        let window = |id: &str, workspace| crate::windows::WindowInfo {
+            id: id.into(),
+            app_id: "foot".into(),
+            title: "t".into(),
+            workspace,
+            display: None,
+            focused: false,
+        };
+        let list = crate::windows::WindowList {
+            workspace: 1,
+            windows: vec![window("0x2", 1), window("0x7", 0)],
+        };
+        let out = super::format_window_list(&list);
+        let row = |id: &str| {
+            out.lines()
+                .find(|l| l.contains(id))
+                .unwrap()
+                .split_whitespace()
+                .nth(1)
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(row("0x2"), "1", "{out}");
+        assert_eq!(row("0x7"), "agent", "{out}");
     }
 
     fn fixture(label: &str) -> (PathBuf, AppearancePaths) {

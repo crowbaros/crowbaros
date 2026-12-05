@@ -290,13 +290,17 @@ impl Service {
         self.fetch_fulcrum_snapshot()
     }
 
-    fn reclassify_if_not_shared(&mut self, target: &CaptureTarget, err: FulcrumError) -> FulcrumError {
+    fn reclassify_if_not_shared(&mut self, thread_id: &str, target: &CaptureTarget, err: FulcrumError) -> FulcrumError {
         if err != FulcrumError::NotShared {
             return err;
         }
         let Some(ctx) = self.fetch_capture_snapshot() else {
             return err;
         };
+        // A window this thread opened needs no share: never a share card.
+        if let Some(own) = crate::wayland::owned_window_refusal(target, &ctx, Some(thread_id)) {
+            return own;
+        }
         if ctx.locked {
             return FulcrumError::Locked;
         }
@@ -389,6 +393,7 @@ impl Service {
             timeout: fulcrum::SHARE_READ_TIMEOUT,
             snapshot,
             damage_mode,
+            thread: Some(thread_id.to_string()),
         };
         if let Err(err) = self.submit_capture_job(
             vec![spec],
@@ -597,6 +602,7 @@ impl Service {
             timeout: fulcrum::SHARE_READ_TIMEOUT,
             snapshot,
             damage_mode: DamageMode::OneShot,
+            thread: Some(thread_id.to_string()),
         };
         if let Err(err) = self.submit_capture_job(
             vec![spec],
@@ -700,6 +706,7 @@ impl Service {
             timeout: fulcrum::SHARE_READ_TIMEOUT,
             snapshot,
             damage_mode: DamageMode::ReuseIfUnchanged,
+            thread: Some(thread_id.to_string()),
         };
         if let Err(err) = self.submit_capture_job(
             vec![spec],
@@ -882,6 +889,7 @@ impl Service {
                 } else {
                     DamageMode::OneShot
                 },
+                thread: Some(fulcrum_key.to_string()),
             });
         }
         let lifts_hold = !from_queue && !self.request_from_thread();
@@ -947,7 +955,7 @@ impl Service {
                         .next()
                         .map(|r| r.result)
                         .unwrap_or_else(|| Err(FulcrumError::Unavailable("Missing capture result.".to_string())))
-                        .map_err(|e| self.reclassify_if_not_shared(&capture_target, e));
+                        .map_err(|e| self.reclassify_if_not_shared(&thread_id, &capture_target, e));
                     self.complete_mcp_share_capture(
                         peer_id,
                         &thread_id,
@@ -978,7 +986,7 @@ impl Service {
                         .next()
                         .map(|r| r.result)
                         .unwrap_or_else(|| Err(FulcrumError::Unavailable("Missing capture result.".to_string())))
-                        .map_err(|e| self.reclassify_if_not_shared(&capture_target, e));
+                        .map_err(|e| self.reclassify_if_not_shared(&thread_id, &capture_target, e));
                     self.complete_mcp_zoom_capture(
                         peer_id,
                         &thread_id,
@@ -1011,7 +1019,7 @@ impl Service {
                         .next()
                         .map(|r| r.result)
                         .unwrap_or_else(|| Err(FulcrumError::Unavailable("Missing capture result.".to_string())))
-                        .map_err(|e| self.reclassify_if_not_shared(&capture_target, e));
+                        .map_err(|e| self.reclassify_if_not_shared(&thread_id, &capture_target, e));
                     let outcome = self.finish_post_input_immediately(
                         peer_id,
                         &thread_id,
@@ -1054,7 +1062,7 @@ impl Service {
                         };
                         match item
                             .result
-                            .map_err(|e| self.reclassify_if_not_shared(&capture_target, e))
+                            .map_err(|e| self.reclassify_if_not_shared(&thread_id, &capture_target, e))
                         {
                             Ok(CaptureOutcome::Captured(cap)) => {
                                 let is_display = matches!(share.kind.as_str(), "display" | "use_display");

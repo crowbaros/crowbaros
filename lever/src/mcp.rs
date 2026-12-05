@@ -228,7 +228,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_CAPTURE_WINDOW,
-            "description": "Alias for capture: capture one open window by its window ID (from desktop_context) as lossless PNG (up to 512 KiB) or lossy JPEG above 512 KiB. When the window has not changed since this thread's last capture, returns a plain text unchanged statement with no image unless fresh: true is passed. Prefer capture (or capture: true on click/type/key/drag/scroll) when driving a window. Requires an active Share or pinned Window Allowance; always unavailable while locked.",
+            "description": "Alias for capture: capture one open window by its window ID (from desktop_context) as lossless PNG (up to 512 KiB) or lossy JPEG above 512 KiB. When the window has not changed since this thread's last capture, returns a plain text unchanged statement with no image unless fresh: true is passed. Prefer capture (or capture: true on click/type/key/drag/scroll) when driving a window. For the person's windows, requires an active Share or pinned Window Allowance and is unavailable while locked. A window this thread opened (desktop_context marks it as yours) needs no share, even while the desktop is locked.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -278,7 +278,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_CAPTURE,
-            "description": "Capture one open window by its window ID (from desktop_context), excluding the Agent's surface, mark overlay, and ask cards, downscaled to at most 1920px on the longest edge. Returns lossless PNG up to 512 KiB or lossy JPEG above 512 KiB; when unchanged since this thread's last capture, returns a plain text unchanged statement with no image unless fresh: true is passed. Pixel coordinates in click, double_click, drag, scroll, and zoom map from this capture. Satisfied by a capture share or a live use share.",
+            "description": "Capture one open window by its window ID (from desktop_context), excluding the Agent's surface, mark overlay, and ask cards, downscaled to at most 1920px on the longest edge. Returns lossless PNG up to 512 KiB or lossy JPEG above 512 KiB; when unchanged since this thread's last capture, returns a plain text unchanged statement with no image unless fresh: true is passed. Pixel coordinates in click, double_click, drag, scroll, and zoom map from this capture. For the person's windows, satisfied by a capture share or a live use share. A window this thread opened (desktop_context marks it as yours) needs no share, even while the desktop is locked.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -303,7 +303,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_CLICK,
-            "description": "Click inside a shared open app window with the Agent's pointer at pixel coordinates (x, y) from the last capture of that window (id must be a window ID like '0x5' from desktop_context, never a display name). Requires a live use share (window or display); if not yet shared for use, pauses on an inline share card in the Agent's surface.",
+            "description": "Click inside a shared open app window with the Agent's pointer at pixel coordinates (x, y) from the last capture of that window (id must be a window ID like '0x5' from desktop_context, never a display name). For the person's windows, requires a live use share (window or display); if not yet shared for use, pauses on an inline share card in the Agent's surface. A window this thread opened (desktop_context marks it as yours) needs no share, even while the desktop is locked.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -326,7 +326,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_DOUBLE_CLICK,
-            "description": "Double-click inside a shared open app window with the Agent's pointer at pixel coordinates (x, y) from the last capture of that window (id must be a window ID like '0x5' from desktop_context, never a display name). Requires a live use share (window or display).",
+            "description": "Double-click inside a shared open app window with the Agent's pointer at pixel coordinates (x, y) from the last capture of that window (id must be a window ID like '0x5' from desktop_context, never a display name). For the person's windows, requires a live use share (window or display). A window this thread opened (desktop_context marks it as yours) needs no share, even while the desktop is locked.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -349,7 +349,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_DRAG,
-            "description": "Drag with the Agent's pointer from (from_x, from_y) to (to_x, to_y) in pixel coordinates of an open app window's last capture (id must be a window ID like '0x5' from desktop_context, never a display name). Requires a live use share (window or display).",
+            "description": "Drag with the Agent's pointer from (from_x, from_y) to (to_x, to_y) in pixel coordinates of an open app window's last capture (id must be a window ID like '0x5' from desktop_context, never a display name). For the person's windows, requires a live use share (window or display). A window this thread opened (desktop_context marks it as yours) needs no share, even while the desktop is locked.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -374,7 +374,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_SCROLL,
-            "description": "Scroll inside a shared open app window at pixel coordinates (x, y) from the last capture using wheel steps (dx, dy). Positive dy scrolls down, negative dy scrolls up. id must be a window ID like '0x5' from desktop_context, never a display name. Requires a live use share (window or display).",
+            "description": "Scroll inside a shared open app window at pixel coordinates (x, y) from the last capture using wheel steps (dx, dy). Positive dy scrolls down, negative dy scrolls up. id must be a window ID like '0x5' from desktop_context, never a display name. For the person's windows, requires a live use share (window or display). A window this thread opened (desktop_context marks it as yours) needs no share, even while the desktop is locked.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -398,7 +398,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_TYPE,
-            "description": "Type plain UTF-8 text into a shared open app window using the Agent's keyboard (never moving the person's keyboard focus). id must be a window ID like '0x5' from desktop_context, never a display name. Requires a live use share (window or display).",
+            "description": "Type plain UTF-8 text into a shared open app window using the Agent's keyboard (never moving the person's keyboard focus). id must be a window ID like '0x5' from desktop_context, never a display name. For the person's windows, requires a live use share (window or display). A window this thread opened (desktop_context marks it as yours) needs no share, even while the desktop is locked.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -419,7 +419,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_KEY,
-            "description": "Press a named key or key chord (for example 'Return', 'Tab', 'Escape', 'Ctrl+c', 'Ctrl+Shift+v') in a shared open app window using the Agent's keyboard. Never triggers Fulcrum's own compositor bindings. id must be a window ID like '0x5' from desktop_context, never a display name. Requires a live use share (window or display).",
+            "description": "Press a named key or key chord (for example 'Return', 'Tab', 'Escape', 'Ctrl+c', 'Ctrl+Shift+v') in a shared open app window using the Agent's keyboard. Never triggers Fulcrum's own compositor bindings. id must be a window ID like '0x5' from desktop_context, never a display name. For the person's windows, requires a live use share (window or display). A window this thread opened (desktop_context marks it as yours) needs no share, even while the desktop is locked.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -540,7 +540,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_ZOOM,
-            "description": "Capture a zoomed-in cropped image (lossless PNG up to 512 KiB, or lossy JPEG above 512 KiB) of a rectangle (x, y, width, height) in pixel coordinates of an open app window's last capture so you can inspect small text or controls clearly. id must be a window ID like '0x5' from desktop_context, never a display name. Satisfied by a capture share or a live use share.",
+            "description": "Capture a zoomed-in cropped image (lossless PNG up to 512 KiB, or lossy JPEG above 512 KiB) of a rectangle (x, y, width, height) in pixel coordinates of an open app window's last capture so you can inspect small text or controls clearly. id must be a window ID like '0x5' from desktop_context, never a display name. For the person's windows, satisfied by a capture share or a live use share. A window this thread opened (desktop_context marks it as yours) needs no share, even while the desktop is locked.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

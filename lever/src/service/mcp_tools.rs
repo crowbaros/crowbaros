@@ -464,7 +464,7 @@ impl Service {
                     reply: Some(json!({
                         "reply": "mcp-result",
                         "ok": true,
-                        "text": fulcrum::format_desktop_context_json(&snapshot),
+                        "text": fulcrum::format_desktop_context_json(&snapshot, Some(&thread_id)),
                     })),
                     subscribe: None,
                     broadcasts: Vec::new(),

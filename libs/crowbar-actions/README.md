@@ -100,7 +100,9 @@ conventions:
      - `windows list` (`mutates: false`, `needs_root: false`) — each window's
        ID, app, title, workspace, and display, and whether it has the
        keyboard, as the desktop context gives them, never what a window holds,
-       and the workspace that shows (`crowbar windows list`).
+       and the workspace that shows (`crowbar windows list`). A window in its
+       thread's Agent's workspace has workspace 0, which the table shows as
+       `agent`.
      - `workspaces show` (`mutates: true`, `needs_root: false`) — shows a
        workspace, 1 to 9 (`crowbar workspaces show <1..9>` or
        `--workspace <1..9>`).
