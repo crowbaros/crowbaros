@@ -831,9 +831,13 @@ on the shell's or the person's apps' socket), Fulcrum offers:
     glides as `pointer_move` does, buttons are `pointer_button`, and the
     wheel, summed over a frame (15 per step where no step count is given),
     is one `scroll`, and `axis_stop` ends a gesture's remainder. Motion while
-    a button is held stays in the window it was pressed in. A move that is
-    refused leaves the Agent's pointer in no window, so the click after it
-    is dropped. A press gives its window the Agent's keyboard.
+    a button is held stays in the window it was pressed in, at its edge when
+    it goes past, and the release goes there too. A move that is refused,
+    at once or partway through its glide, leaves the Agent's pointer in no
+    window, so the click after it is dropped. A press gives its window the
+    Agent's keyboard. A pointer made with no output finds the window with
+    the Agent's keyboard when each motion runs, so a `give_keyboard` sent
+    before it counts.
 - **`zwlr_foreign_toplevel_manager_v1`** (version 3, `src/wlr_toplevels.rs`,
   ADR 0059): the windows `ext_foreign_toplevel_list_v1` lists, for tools
   written for the wlr list. `activate` is `give_keyboard`, dropped when
