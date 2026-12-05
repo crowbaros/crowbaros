@@ -37,8 +37,10 @@ enum Control {
     Confirm,
     Cancel,
     Close,
-    /// Start, stop, or restart the service at this row of the list.
-    Service(usize, ServiceAct),
+    /// Start, stop, or restart the service whose name has this key, so a
+    /// button, its focus, and its press stay with that service when the list
+    /// changes under them.
+    Service(u64, ServiceAct),
 }
 
 struct Monitor {
@@ -58,9 +60,6 @@ struct Monitor {
     busy: bool,
     /// A service act waits for the person's yes or runs: one at a time.
     service_busy: bool,
-    /// Each row's service, as last drawn: a click acts on the one the person
-    /// saw there, even if the list changed since.
-    service_rows: Vec<String>,
     focus: FocusHandle,
     controls: FocusPool<Control>,
     _search: Subscription,
@@ -129,7 +128,6 @@ impl Monitor {
             confirmation: None,
             busy: false,
             service_busy: false,
-            service_rows: Vec::new(),
             focus,
             controls: FocusPool::new(),
             _search: search,
@@ -262,7 +260,7 @@ impl Monitor {
                 self.focus.focus(w);
             }
             Control::Close => w.remove_window(),
-            Control::Service(row, act) => self.service_act(row, act, cx),
+            Control::Service(key, act) => self.service_act(key, act, cx),
         }
         if std::env::var_os("CROWBAR_MONITOR_CHECK").is_some() {
             eprintln!(
@@ -311,7 +309,7 @@ impl Monitor {
     /// Starts, stops, or restarts one service through its action. The root
     /// helper raises Fulcrum's ask; Monitor waits off the UI thread and says
     /// how it went.
-    fn service_act(&mut self, row: usize, act: ServiceAct, cx: &mut Context<Self>) {
+    fn service_act(&mut self, key: u64, act: ServiceAct, cx: &mut Context<Self>) {
         if self.service_busy {
             return;
         }
@@ -321,7 +319,7 @@ impl Monitor {
             .and_then(|s| s.details.services.as_ref().ok())
             .map(Vec::as_slice)
             .unwrap_or_default();
-        let Some(name) = service_actions::clicked(&self.service_rows, listed, row, act).map(|s| s.name.clone()) else {
+        let Some(name) = service_actions::clicked(listed, key, act).map(|s| s.name.clone()) else {
             return;
         };
         self.service_busy = true;
@@ -688,9 +686,8 @@ impl Monitor {
                 )
             }
             Some(Ok(services)) => {
-                self.service_rows = services.iter().map(|s| s.name.clone()).collect();
-                for (row, service) in services.iter().enumerate() {
-                    list = list.child(self.service_row(row, service, w, cx));
+                for service in &services {
+                    list = list.child(self.service_row(service, w, cx));
                 }
             }
         }
@@ -741,22 +738,16 @@ impl Monitor {
             )
             .into_any_element()
     }
-    fn service_row(
-        &mut self,
-        row: usize,
-        service: &service_actions::Service,
-        w: &Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
+    fn service_row(&mut self, service: &service_actions::Service, w: &Window, cx: &mut Context<Self>) -> gpui::Div {
         let p = self.palette;
         let running = service.state == ServiceState::Run;
         let mut buttons = div().flex().flex_shrink_0().gap_2();
         for act in [ServiceAct::Start, ServiceAct::Stop, ServiceAct::Restart] {
             let enabled = !self.service_busy && service_actions::offered(service, act);
             buttons = buttons.child(self.control(
-                ("service", row * 3 + act as usize),
+                gpui::ElementId::named_usize(format!("service-{}", service.name), act as usize),
                 service_actions::label(act),
-                Control::Service(row, act),
+                Control::Service(service_actions::key(&service.name), act),
                 enabled,
                 w,
                 cx,

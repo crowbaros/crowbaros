@@ -165,12 +165,15 @@ are settled here:
      and no terminal.
    - **Service acts:** `{"thing":"services","act":"start"|"stop"|"restart","args":{"name":"<service>"}}`.
      The name is 1 to 64 letters, digits, dots, hyphens, underscores, or
-     `@`, starting with a letter, digit, or underscore, and must be a directory in
+     `@`, starting with any of them but a dot or a hyphen, and must be a directory in
      `/var/service`; anything else is `invalid-input` before any ask. The
      ask shows the action, the service, what it does, and the command,
      `/usr/bin/sv <start|stop|restart> /var/service/<service>`. `sv` waits
      up to seven seconds for the service to get there and fails if it does
-     not; its output streams to the caller. The answer is
+     not, with its own words in the error; its output streams to the caller.
+     `sv` first waits, with no limit, on a service's own `check` program, so
+     the helper ends `sv` and all it began once it has run for 30 seconds:
+     no act as root waits behind one that hangs. The answer is
      `{"action":"stop","service":"<service>","exit_code":0}`.
 
 ### The services Base keeps up

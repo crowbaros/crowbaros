@@ -34,15 +34,23 @@ pub fn offered(service: &Service, act: ServiceAct) -> bool {
     }
 }
 
-/// The service a click on `row` acts on: the one drawn in that row, as the
-/// person saw it, and only while it is still listed and the act is still
-/// offered. A list that changed between drawing and the click never turns a
-/// click on one service into an act on its neighbour.
-pub fn clicked<'a>(drawn: &[String], listed: &'a [Service], row: usize, act: ServiceAct) -> Option<&'a Service> {
-    let name = drawn.get(row)?;
+/// A key for the service named `name`, which its buttons carry: a press, and
+/// keyboard focus, stay with that service however the list moves under them.
+pub fn key(name: &str) -> u64 {
+    // FNV-1a: the same key for the same name on every draw.
+    name.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// The service a press on a button with `key` acts on: the one the button was
+/// drawn for, and only while it is still listed and the act is still offered.
+/// A list that changed between drawing and the press never turns a press on
+/// one service into an act on its neighbour.
+pub fn clicked(listed: &[Service], key: u64, act: ServiceAct) -> Option<&Service> {
     listed
         .iter()
-        .find(|service| &service.name == name)
+        .find(|service| self::key(&service.name) == key)
         .filter(|service| offered(service, act))
 }
 
@@ -152,20 +160,33 @@ mod tests {
     }
 
     #[test]
-    fn a_click_acts_on_the_service_drawn_in_its_row() {
-        let drawn: Vec<String> = ["crowbar-pipewire", "sshd"].map(String::from).to_vec();
-        // A service appears above them after the list was drawn.
+    fn a_press_acts_on_the_service_its_button_was_drawn_for() {
+        // Stop was drawn for sshd, second in the list; a service then appears
+        // above it before the press lands.
+        let pressed = key("sshd");
         let listed = vec![
             service("bluetoothd", ServiceState::Run),
             service("crowbar-pipewire", ServiceState::Run),
             service("sshd", ServiceState::Run),
         ];
-        let target = clicked(&drawn, &listed, 1, ServiceAct::Stop).unwrap();
-        assert_eq!(target.name, "sshd");
+        assert_eq!(clicked(&listed, pressed, ServiceAct::Stop).unwrap().name, "sshd");
         // One that has gone, or whose act is no longer offered, is not acted on.
-        assert!(clicked(&drawn, &listed[..2], 1, ServiceAct::Stop).is_none());
-        assert!(clicked(&drawn, &listed, 1, ServiceAct::Start).is_none());
-        assert!(clicked(&drawn, &listed, 5, ServiceAct::Stop).is_none());
+        assert!(clicked(&listed[..2], pressed, ServiceAct::Stop).is_none());
+        assert!(clicked(&listed, pressed, ServiceAct::Start).is_none());
+        // Each name has its own key, the same on every draw.
+        assert_eq!(key("sshd"), key("sshd"));
+        let names = [
+            "sshd",
+            "sshd2",
+            "crowbar-pipewire",
+            "crowbar-pipewir",
+            "dhcpcd",
+            "dbus",
+            "udevd",
+            "iwd",
+        ];
+        let keys: std::collections::HashSet<u64> = names.iter().map(|n| key(n)).collect();
+        assert_eq!(keys.len(), names.len());
     }
 
     #[test]

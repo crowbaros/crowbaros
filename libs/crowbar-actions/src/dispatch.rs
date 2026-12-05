@@ -487,9 +487,7 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                     ),
                 ];
                 if let Some(what) = &s.kept_up {
-                    lines.push(format!(
-                        "kept up: {what}; it may be started, never stopped or restarted"
-                    ));
+                    lines.push(format!("kept up: {what}; services stop and services restart refuse it"));
                 }
                 lines.join("\n")
             }

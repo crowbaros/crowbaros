@@ -1011,7 +1011,7 @@ fn service_name_input_schema(description: &str) -> Value {
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 64,
-                "pattern": "^[A-Za-z0-9_][A-Za-z0-9._@-]*$",
+                "pattern": "^[A-Za-z0-9_@][A-Za-z0-9._@-]*$",
                 "description": description
             }
         },
@@ -1044,7 +1044,7 @@ fn service_schema() -> Value {
             },
             "kept_up": {
                 "type": ["string", "null"],
-                "description": "When Base keeps it up, what it is: it may be started, never stopped or restarted."
+                "description": "When Base keeps it up, what it is: services stop and services restart refuse it, and services start may bring it back."
             },
             "detail": { "type": ["string", "null"], "description": "For an unknown state, what runit said." }
         },

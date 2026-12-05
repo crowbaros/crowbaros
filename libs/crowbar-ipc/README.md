@@ -54,7 +54,8 @@ Shared local IPC primitives for CrowbarOS Rust components (`base/helpers`, `base
   `FulcrumAskReply`. It holds the argument rules both ends check: package
   names, snapshot labels, and service names (`is_valid_service_name`), and
   the services Base keeps up (`KEPT_UP_SERVICES`, `service_act_refusal`),
-  which may be started and never stopped or restarted.
+  which `services start` may start and `services stop` and
+  `services restart` refuse.
 
 ## Test
 

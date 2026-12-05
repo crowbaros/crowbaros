@@ -87,6 +87,11 @@ const ROOT_COMMAND_PATH: &[&str] = &[
 ];
 /// How long the rest of an act's output is read once its program has exited.
 const OUTPUT_DRAIN_AFTER_EXIT: Duration = Duration::from_secs(2);
+/// How long a service act may run. `sv` gives up on its own after seven
+/// seconds, but first waits, with no limit, on a service's own `check`
+/// program; one that hangs would hold the act lock, and every act as root
+/// with it. Past this, `sv` and all it began are ended.
+const SERVICE_ACT_DEADLINE: Duration = Duration::from_secs(30);
 /// The `PATH` an explicit root command runs with.
 const ROOT_COMMAND_ENV_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
@@ -593,7 +598,7 @@ fn parse_service_name(args: &Value, act: &str) -> Result<String, (RootErrorCode,
         .ok_or_else(|| invalid(format!("Action 'services {act}' requires a 'name' string.")))?;
     if !is_valid_service_name(name) {
         return Err(invalid(format!(
-            "Invalid service name '{}': use 1 to 64 letters, digits, dots, hyphens, underscores, or '@', starting with a letter, digit, or underscore.",
+            "Invalid service name '{}': use 1 to 64 letters, digits, dots, hyphens, underscores, or '@', starting with any of them but a dot or a hyphen.",
             name.escape_default()
         )));
     }
@@ -1045,14 +1050,30 @@ impl StderrScanner {
     }
 }
 
-/// Runs a software, power, or explicit command act as root, streaming its
-/// output.
+/// Runs a software, power, service, or explicit command act as root,
+/// streaming its output. A service act is ended past
+/// [`SERVICE_ACT_DEADLINE`].
 fn run_root_act(
     act: &ResolvedAct,
     caller_gone: &dyn Fn() -> bool,
     on_output: &mut dyn FnMut(OutputStream, &str),
 ) -> Result<Value, (RootErrorCode, String)> {
+    let deadline = matches!(act, ResolvedAct::Service { .. }).then_some(SERVICE_ACT_DEADLINE);
+    run_root_act_within(act, caller_gone, on_output, deadline)
+}
+
+/// [`run_root_act`], ending the act and all it began once it has run for
+/// `deadline`.
+fn run_root_act_within(
+    act: &ResolvedAct,
+    caller_gone: &dyn Fn() -> bool,
+    on_output: &mut dyn FnMut(OutputStream, &str),
+    deadline: Option<Duration>,
+) -> Result<Value, (RootErrorCode, String)> {
     let explicit = matches!(act, ResolvedAct::Command { .. });
+    // What `sv` and an explicit command say when they fail may be on stdout
+    // alone, and a caller in JSON mode never sees the output stream.
+    let says_why_on_stdout = matches!(act, ResolvedAct::Command { .. } | ResolvedAct::Service { .. });
     let Some((program, args)) = act.command_spec() else {
         return Err((RootErrorCode::Internal, "This act runs no command.".into()));
     };
@@ -1075,6 +1096,12 @@ fn run_root_act(
                 .env("HOME", "/root")
                 .env("LANG", "C.UTF-8");
         }
+        // A process group of its own, so the deadline ends `sv` and a
+        // service's `check` program with it.
+        ResolvedAct::Service { .. } => {
+            std::os::unix::process::CommandExt::process_group(&mut command, 0);
+            command.env("LC_ALL", "C");
+        }
         _ => {
             command.env("LC_ALL", "C");
         }
@@ -1089,6 +1116,7 @@ fn run_root_act(
     let mut child = command
         .spawn()
         .map_err(|e| (RootErrorCode::IoError, format!("Failed starting {program}: {e}")))?;
+    let give_up_at = deadline.map(|d| Instant::now() + d);
 
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -1133,12 +1161,18 @@ fn run_root_act(
     let mut exited = None;
     let mut drain_until = None;
     let mut stopped = false;
+    let mut timed_out = false;
     let mut readers_done = false;
+    let mut last_stdout_line = String::new();
     loop {
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok((stream, text)) => {
                 if stream == OutputStream::Stderr {
                     stderr_scan.push(&text);
+                } else if says_why_on_stdout
+                    && let Some(line) = text.lines().rev().map(str::trim).find(|line| !line.is_empty())
+                {
+                    last_stdout_line = line.chars().take(512).collect();
                 }
                 on_output(stream, &text);
             }
@@ -1167,6 +1201,10 @@ fn run_root_act(
             sys::kill_process_group(child.id());
             stopped = true;
         }
+        if !timed_out && exited.is_none() && give_up_at.is_some_and(|at| Instant::now() >= at) {
+            sys::kill_process_group(child.id());
+            timed_out = true;
+        }
     }
     // Readers still blocked when the drain ran out are left on purpose: a
     // process outside the group may hold the pipe for as long as it lives,
@@ -1191,7 +1229,21 @@ fn run_root_act(
             format!("{program} was ended: its caller went (a Stop) before it finished."),
         ));
     }
+    if timed_out {
+        return Err((
+            RootErrorCode::IoError,
+            format!(
+                "{program} did not finish within {} seconds, and it and all it began were ended. runit goes on bringing the service where it was told.",
+                deadline.unwrap_or_default().as_secs()
+            ),
+        ));
+    }
     let (stderr_failed, detail) = stderr_scan.finish();
+    let detail = if detail.is_empty() {
+        last_stdout_line.as_str()
+    } else {
+        detail
+    };
     // XBPS can say it failed on stderr and still exit 0; another program's
     // stderr is its own business, and its exit status says how it went.
     let stderr_failed = stderr_failed && !matches!(act, ResolvedAct::Command { .. } | ResolvedAct::Service { .. });
@@ -3403,6 +3455,46 @@ mod tests {
             cwd: "/".into(),
         };
         assert!(run_root_act(&noisy, &|| false, &mut |_, _| {}).is_ok());
+        // What a failing program says on stdout alone, as `sv` does on a
+        // timeout, reaches the error a caller in JSON mode reads.
+        let says_on_stdout = ResolvedAct::Command {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "echo 'timeout: down: /var/service/x: 1s, normally up, want up'; exit 1".into(),
+            ],
+            cwd: "/".into(),
+        };
+        let (code, message) = run_root_act(&says_on_stdout, &|| false, &mut |_, _| {}).unwrap_err();
+        assert_eq!(code, RootErrorCode::IoError);
+        assert!(message.contains("timeout: down: /var/service/x"), "{message}");
+    }
+
+    /// A service act whose `sv` hangs, as on a service's own `check` program
+    /// that never returns, is ended with all it began, so the act lock is
+    /// never held for good (#587).
+    #[test]
+    fn an_act_past_its_deadline_is_ended_with_all_it_began() {
+        let hung = ResolvedAct::Command {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "sleep 30 & sleep 30".into()],
+            cwd: "/".into(),
+        };
+        let started = Instant::now();
+        let (code, message) =
+            run_root_act_within(&hung, &|| false, &mut |_, _| {}, Some(Duration::from_millis(300))).unwrap_err();
+        assert_eq!(code, RootErrorCode::IoError);
+        assert!(message.contains("did not finish within"), "{message}");
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        assert_eq!(
+            ResolvedAct::Service {
+                verb: ServiceVerb::Start,
+                name: "sshd".into()
+            }
+            .command_spec()
+            .map(|(program, _)| program),
+            Some("/usr/bin/sv".to_string())
+        );
     }
 
     #[test]

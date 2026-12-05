@@ -238,8 +238,8 @@ seconds.
 `{"name": "<service>"}` to Base's root helper, which shows the exact act,
 `sv` command included, at Fulcrum's ask and runs it only on a yes. `sv`'s
 output streams back as it comes. A service name is 1 to 64 letters, digits,
-dots, hyphens, underscores, or `@`, starting with a letter, digit, or
-underscore; a name
+dots, hyphens, underscores, or `@`, starting with any of them but a dot
+or a hyphen; a name
 that is not enabled is `invalid-input` at the root helper, before any ask.
 
 Base keeps the desktop's services and what they stand on up

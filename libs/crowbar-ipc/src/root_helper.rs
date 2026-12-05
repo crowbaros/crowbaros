@@ -86,19 +86,21 @@ pub fn is_valid_snapshot_label(label: &str) -> bool {
 pub const SERVICE_DIR: &str = "/var/service";
 
 /// Validates a runit service name: 1 to 64 ASCII letters, digits, dots,
-/// hyphens, underscores, or `@`, starting with a letter, digit, or
-/// underscore, so a name can never be a path, leave [`SERVICE_DIR`], be one
+/// hyphens, underscores, or `@`, starting with any of them but a dot or a
+/// hyphen, so a name can never be a path, leave [`SERVICE_DIR`], be one
 /// runit passes over (a leading dot), or read as an option.
 pub fn is_valid_service_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
-        && (name.as_bytes()[0].is_ascii_alphanumeric() || name.as_bytes()[0] == b'_')
+        && !matches!(name.as_bytes()[0], b'.' | b'-')
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-@".contains(&b))
 }
 
-/// The services Base keeps up: the desktop and what it stands on. None may be
-/// stopped or restarted through the root helper, by the person or by a thread;
-/// each may be started, so one that is down can be brought back. Each comes
-/// with what it is, which a refusal gives as its reason.
+/// The services Base keeps up: the desktop and what it stands on. The root
+/// helper's `services stop` and `services restart` refuse each, for the
+/// person or a thread, alone or in a batch; `services start` may bring one
+/// that is down back. Each comes with what it is, which a refusal gives as its
+/// reason. The guard is on those actions: an explicit root command is shown
+/// at the ask as the command it is, as any is.
 pub const KEPT_UP_SERVICES: &[(&str, &str)] = &[
     (
         "crowbar-compositor",
@@ -559,6 +561,7 @@ mod tests {
             "getty@tty1",
             "a.b_c",
             "_worker",
+            "@worker",
             &"a".repeat(64),
         ] {
             assert!(is_valid_service_name(good), "{good:?} should be accepted");

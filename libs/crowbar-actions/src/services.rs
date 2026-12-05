@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 /// Where Base publishes `sv status` of every enabled service.
 pub const DEFAULT_REPORT_PATH: &str = "/run/crowbar-monitor/services";
@@ -218,7 +218,7 @@ fn check_name(name: &str) -> Result<(), ActionError> {
         Ok(())
     } else {
         Err(ActionError::invalid_input(format!(
-            "Invalid service name '{}': use 1 to 64 letters, digits, dots, hyphens, underscores, or '@', starting with a letter, digit, or underscore.",
+            "Invalid service name '{}': use 1 to 64 letters, digits, dots, hyphens, underscores, or '@', starting with any of them but a dot or a hyphen.",
             name.escape_default()
         )))
     }
@@ -402,12 +402,6 @@ pub fn describe_state(service: &Service) -> String {
     text
 }
 
-/// When the report at `path` was last written, for a caller that waits for
-/// the next one after an act.
-pub fn report_written(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -417,7 +411,7 @@ mod tests {
     use std::fs::File;
     use std::os::unix::net::UnixListener;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Instant;
+    use std::time::{Instant, SystemTime};
 
     const REPORT: &str = "\
 run: /var/service/crowbar-compositor: (pid 702) 3725s
