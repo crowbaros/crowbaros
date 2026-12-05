@@ -1000,13 +1000,19 @@ fn a_deleted_threads_own_files_go_with_it_and_an_archived_ones_stay() {
         ask_lever(&mut peer, json!({ "op": "archive", "thread": gone }))["reply"],
         "archived"
     );
-    assert!(files.join(&gone).join("chromium/Default/Cookies").exists(), "archiving keeps a thread's files");
+    assert!(
+        files.join(&gone).join("chromium/Default/Cookies").exists(),
+        "archiving keeps a thread's files"
+    );
 
     assert_eq!(
         ask_lever(&mut peer, json!({ "op": "delete", "thread": gone }))["reply"],
         "deleted"
     );
     assert!(!files.join(&gone).exists(), "deleting a thread removes its files");
-    assert!(files.join(&kept).join("chromium/Default/Cookies").exists(), "another thread's files stay");
+    assert!(
+        files.join(&kept).join("chromium/Default/Cookies").exists(),
+        "another thread's files stay"
+    );
     assert_eq!(std::fs::read(files.join("not-a-thread")).unwrap(), b"left alone");
 }

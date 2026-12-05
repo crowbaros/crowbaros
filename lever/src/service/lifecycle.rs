@@ -14,7 +14,9 @@ fn is_plain_name(thread: &str) -> bool {
     !thread.is_empty()
         && thread.len() <= 128
         && !thread.starts_with('.')
-        && thread.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        && thread
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 impl Service {
@@ -361,7 +363,17 @@ mod tests {
         for id in ["t-0123456789ab", "t_1", "thread.2"] {
             assert!(is_plain_name(id), "{id}");
         }
-        for id in ["", ".", "..", ".hidden", "a/b", "../t-1", "t 1", "t\n1", &"t".repeat(129)] {
+        for id in [
+            "",
+            ".",
+            "..",
+            ".hidden",
+            "a/b",
+            "../t-1",
+            "t 1",
+            "t\n1",
+            &"t".repeat(129),
+        ] {
             assert!(!is_plain_name(id), "{id:?}");
         }
     }
