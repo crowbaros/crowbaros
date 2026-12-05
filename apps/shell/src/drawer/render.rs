@@ -5244,9 +5244,9 @@ impl AgentSurface {
             .tooltip(move |_, cx| {
                 cx.new(|_| style::Tip {
                     label: if on {
-                        "YOLO mode is on for the whole machine. Click to turn it off.".into()
+                        "YOLO mode is on. Click to turn it off.".into()
                     } else {
-                        "YOLO mode: nothing asks, on the whole machine. Turning it on asks for your yes.".into()
+                        "YOLO mode: nothing asks. Turning it on asks for your yes.".into()
                     },
                     palette: p,
                 })
