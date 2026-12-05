@@ -674,7 +674,6 @@ impl Service {
         effects.broadcasts.extend(expired_shares);
         effects.broadcasts.extend(expired_terminal);
         effects.extend(wait_effects);
-        effects.broadcasts.extend(self.run_later_waits(log));
         effects.broadcasts.extend(self.send_held_prompts(log));
         // A turn the harness began that it has said nothing in since the
         // person stopped it, with nothing of it still working, has stopped:
@@ -782,6 +781,9 @@ impl Service {
         }
         self.reap_stale_and_idle_harnesses(log);
         effects.broadcasts.extend(self.drain_queues(log));
+        // After the turns this wake ended, and the messages that wait: a
+        // wait's turn goes when its thread is free of both.
+        effects.broadcasts.extend(self.run_later_waits(log));
         effects.broadcasts.extend(self.turns.activity_changed());
         effects.replies.extend(self.take_peer_replies());
         effects

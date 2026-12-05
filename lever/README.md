@@ -655,7 +655,8 @@ ACP today:
   person or the Agent ends it. The waits are kept. The person's next message
   to the thread lifts the hold on that thread's waits, and only those, whether
   it came from the Agent's surface or a terminal, and whether it goes as a
-  turn, into one, behind one, or once a capture it carries is taken. A
+  turn, into one, or behind one. One that carries a capture lifts it when
+  its turn begins, and not if the capture fails. A
   message whose sender (`SO_PEERCRED`, with the start time Lever read when it
   connected) is in a thread's control group, or in a thread's process group
   where control groups are not there, goes as any message does, and lifts no

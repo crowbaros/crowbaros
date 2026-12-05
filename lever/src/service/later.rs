@@ -103,6 +103,9 @@ pub(super) struct LaterWaits {
     /// Threads the person stopped, until their next message: no wait is set
     /// on one, even by a subagent the Stop left working.
     stopped: HashSet<String>,
+    /// Threads with a message of the person's whose reply waits on a capture
+    /// it carries: the hold on their waits lifts when its turn begins.
+    pub(super) lift_on_begin: HashSet<String>,
 }
 
 impl LaterWaits {
@@ -563,6 +566,7 @@ impl Service {
         let mut take = |d: Duration| earliest = Some(earliest.map_or(d, |e: Duration| e.min(d)));
         for (id, live) in &self.later.live {
             if let On::Time { .. } = live.on
+                && !self.later.stopped.contains(&live.thread_id)
                 && !self.later.pending.contains(id)
                 && let Ok(Some(record)) = self.store.wait(id)
                 && record.held.is_none()
@@ -802,8 +806,16 @@ impl Service {
                 self.later.pending.remove(&id);
                 continue;
             }
+            // An archived thread's waits are ended with it; one the record
+            // kept, as when Lever stopped in between, starts nothing.
+            if self.store.is_thread_archived(&record.thread_id).unwrap_or(true) {
+                self.later.pending.remove(&id);
+                continue;
+            }
             // One turn at a time on a thread: a second wait's goes after it.
+            // What frees the thread wakes Lever, so no retry is due till then.
             if started_threads.contains(&record.thread_id) || !self.thread_free_for_wait(&record.thread_id) {
+                self.later.start_retry.remove(&id);
                 continue;
             }
             let now = unix_now();
