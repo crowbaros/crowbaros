@@ -138,6 +138,8 @@ pub enum TimerKey {
     AskDwell(u64),
     /// Periodic repaint tick while an active ask's 500 ms wait fills its progress bar.
     AskProgress(u64),
+    /// A window's tree was asked of Lever's bridge, and has not come.
+    TreeWait(u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

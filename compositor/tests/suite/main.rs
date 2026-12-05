@@ -56,6 +56,7 @@ mod summon;
 mod surfaces;
 mod table;
 mod thread_capture;
+mod trees;
 mod viewporter;
 mod window_actions;
 mod windows;

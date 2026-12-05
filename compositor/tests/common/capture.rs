@@ -13,7 +13,10 @@ use std::{
 use fulcrum_wire::{
     ArgReader, ArgWriter, Connection, ConnectionError, DynamicNewId, Encode, Incoming, NewId, ObjectId,
     protocol::{
-        crowbar_agent_v1::{crowbar_agent_context_v1, crowbar_agent_manager_v1, crowbar_thread_socket_v1},
+        crowbar_agent_v1::{
+            crowbar_agent_context_v1, crowbar_agent_manager_v1, crowbar_agent_tree_bridge_v1,
+            crowbar_agent_tree_update_v1, crowbar_thread_socket_v1,
+        },
         ext_foreign_toplevel_list_v1::{ext_foreign_toplevel_handle_v1, ext_foreign_toplevel_list_v1},
         ext_image_capture_source_v1::{
             ext_foreign_toplevel_image_capture_source_manager_v1, ext_image_capture_source_v1,
@@ -223,6 +226,10 @@ pub struct LeverWayland {
     context_id: Option<u32>,
     pub context: super::agent_ops::ContextState,
     pub closed_sockets: Vec<u32>,
+    bridge_id: Option<u32>,
+    /// What Fulcrum told the tree bridge, in order.
+    pub bridge_events: Vec<super::trees::BridgeEvent>,
+    updates: BTreeMap<u32, Option<super::trees::UpdateOutcome>>,
 }
 
 impl LeverWayland {
@@ -250,7 +257,134 @@ impl LeverWayland {
             context_id: None,
             context: super::agent_ops::ContextState::default(),
             closed_sockets: Vec::new(),
+            bridge_id: None,
+            bridge_events: Vec::new(),
+            updates: BTreeMap::new(),
         })
+    }
+
+    /// Takes what Fulcrum sent the tree bridge or an update of its own.
+    fn handle_tree_event(&mut self, msg: &Incoming) -> bool {
+        use super::trees::{BridgeEvent, UpdateOutcome};
+        let mut reader = ArgReader::new(&msg.body, self.raw.fds());
+        if self.bridge_id == Some(msg.header.object) {
+            match crowbar_agent_tree_bridge_v1::Event::decode(msg.header.opcode, &mut reader) {
+                Ok(crowbar_agent_tree_bridge_v1::Event::Watch {
+                    window_id,
+                    pid,
+                    title,
+                    x,
+                    y,
+                    width,
+                    height,
+                    surface_width,
+                    surface_height,
+                }) => self.bridge_events.push(BridgeEvent::Watch {
+                    window_id,
+                    pid,
+                    title,
+                    geometry: (x, y, width, height),
+                    surface: (surface_width, surface_height),
+                }),
+                Ok(crowbar_agent_tree_bridge_v1::Event::Unwatch { window_id }) => {
+                    self.bridge_events.push(BridgeEvent::Unwatch { window_id })
+                }
+                Err(_) => {}
+            }
+            return true;
+        }
+        if let Some(slot) = self.updates.get_mut(&msg.header.object) {
+            match crowbar_agent_tree_update_v1::Event::decode(msg.header.opcode, &mut reader) {
+                Ok(crowbar_agent_tree_update_v1::Event::Applied { nodes }) => {
+                    *slot = Some(UpdateOutcome::Applied(nodes))
+                }
+                Ok(crowbar_agent_tree_update_v1::Event::Refused { reason, message }) => {
+                    *slot = Some(UpdateOutcome::Refused(reason, message))
+                }
+                Err(_) => {}
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Binds `crowbar_agent_tree_bridge_v1`, as Lever's bridge does.
+    pub fn bind_tree_bridge(&mut self) -> Result<(), WireFailure> {
+        let id = self.raw.bind_global(crowbar_agent_tree_bridge_v1::NAME, 1)?;
+        self.bridge_id = Some(id);
+        self.roundtrip()
+    }
+
+    /// Destroys the tree bridge.
+    pub fn unbind_tree_bridge(&mut self) -> Result<(), WireFailure> {
+        if let Some(id) = self.bridge_id.take() {
+            self.raw.send(id, crowbar_agent_tree_bridge_v1::Request::Destroy)?;
+        }
+        self.roundtrip()
+    }
+
+    /// What Fulcrum has told the bridge since this was last asked.
+    pub fn take_bridge_events(&mut self) -> Result<Vec<super::trees::BridgeEvent>, WireFailure> {
+        self.roundtrip()?;
+        Ok(std::mem::take(&mut self.bridge_events))
+    }
+
+    /// Gives Fulcrum one change to `window_id`'s tree, and its answer.
+    pub fn give_tree(
+        &mut self,
+        window_id: &str,
+        nodes: &[super::trees::TreeNode],
+        removes: &[u32],
+        focus: u32,
+    ) -> Result<super::trees::UpdateOutcome, WireFailure> {
+        let bridge = self
+            .bridge_id
+            .ok_or(WireFailure::MissingGlobal("tree bridge not bound"))?;
+        let id = self.raw.alloc_id();
+        self.raw.send(
+            bridge,
+            crowbar_agent_tree_bridge_v1::Request::Update {
+                id: NewId(id),
+                window_id: window_id.to_string(),
+            },
+        )?;
+        self.updates.insert(id, None);
+        for remove in removes {
+            self.raw
+                .send(id, crowbar_agent_tree_update_v1::Request::Remove { id: *remove })?;
+        }
+        for (count, node) in nodes.iter().enumerate() {
+            self.raw.send(id, node.request())?;
+            // Keep what waits for Fulcrum within the connection's bound.
+            if count % 64 == 63 {
+                self.raw.flush_blocking()?;
+            }
+        }
+        self.raw
+            .send(id, crowbar_agent_tree_update_v1::Request::Commit { focus })?;
+        self.roundtrip()?;
+        let outcome = self
+            .updates
+            .remove(&id)
+            .flatten()
+            .ok_or(WireFailure::Timeout("tree update answer"))?;
+        self.raw.send(id, crowbar_agent_tree_update_v1::Request::Destroy)?;
+        Ok(outcome)
+    }
+
+    /// Tells Fulcrum no tree can be read for `window_id`.
+    pub fn tree_unavailable(&mut self, window_id: &str, message: &str) -> Result<(), WireFailure> {
+        let bridge = self
+            .bridge_id
+            .ok_or(WireFailure::MissingGlobal("tree bridge not bound"))?;
+        self.raw.send(
+            bridge,
+            crowbar_agent_tree_bridge_v1::Request::Unavailable {
+                window_id: window_id.to_string(),
+                message: message.to_string(),
+            },
+        )?;
+        self.roundtrip()
     }
 
     pub fn desktop_context(&mut self) -> Result<&super::agent_ops::ContextState, WireFailure> {
@@ -313,6 +447,8 @@ impl LeverWayland {
                 if let Ok(ev) = crowbar_agent_context_v1::Event::decode(msg.header.opcode, &mut reader) {
                     self.context.apply(ev);
                 }
+            } else {
+                self.handle_tree_event(&msg);
             }
         }
     }
@@ -362,6 +498,9 @@ impl LeverWayland {
             };
             if msg.header.object == sync_id {
                 return Ok(());
+            }
+            if self.handle_tree_event(&msg) {
+                continue;
             }
             if self.context_id == Some(msg.header.object) {
                 let mut reader = ArgReader::new(&msg.body, self.raw.fds());

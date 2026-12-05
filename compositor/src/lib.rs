@@ -65,6 +65,7 @@ mod state;
 mod surface;
 pub mod text;
 mod thread_sockets;
+mod trees;
 mod viewporter;
 mod window_actions;
 mod windows;

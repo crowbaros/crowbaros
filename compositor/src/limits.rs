@@ -102,6 +102,18 @@ pub const CLIENT_AGENT_CONTEXT_WATCHERS: usize = 16;
 pub const CLIENT_AGENT_OPS_WATCHERS: usize = 16;
 /// Active `crowbar_agent_clipboard_read_v1` objects one client may hold at once.
 pub const CLIENT_AGENT_CLIPBOARD_READS: usize = 4;
+/// Live `crowbar_agent_tree_v1` reads one client may hold at once.
+pub const CLIENT_TREE_READS: usize = 16;
+/// The most nodes Fulcrum holds in one window's tree (#530).
+pub const TREE_NODES: usize = 4096;
+/// The most bytes Fulcrum holds in one window's tree: the text of its nodes,
+/// and a little for each. Small enough that the whole tree, sent to a reader,
+/// stays well under what a client may have waiting.
+pub const TREE_BYTES: usize = 512 * 1024;
+/// The longest role, name, and value a node may carry.
+pub const TREE_ROLE_BYTES: usize = 48;
+pub const TREE_NAME_BYTES: usize = 1024;
+pub const TREE_VALUE_BYTES: usize = 2048;
 
 /// The descriptors this process may hold, as its soft limit says.
 pub fn descriptor_limit() -> usize {

@@ -8,7 +8,8 @@ use fulcrum_wire::{
     protocol::{
         crowbar_agent_v1::{
             crowbar_agent_clipboard_read_v1, crowbar_agent_context_v1, crowbar_agent_manager_v1, crowbar_agent_op_v1,
-            crowbar_agent_ops_v1, crowbar_thread_socket_v1,
+            crowbar_agent_ops_v1, crowbar_agent_tree_bridge_v1, crowbar_agent_tree_update_v1, crowbar_agent_tree_v1,
+            crowbar_thread_socket_v1,
         },
         crowbar_windows_v1::{crowbar_windows_list_v1, crowbar_windows_op_v1, crowbar_windows_v1},
         cursor_shape_v1::{wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1},
@@ -157,6 +158,8 @@ pub struct State {
     pub(crate) window_actions: crate::window_actions::WindowActionsState,
     pub(crate) thread_sockets: crate::thread_sockets::ThreadSockets,
     pub(crate) captures: crate::capture::Captures,
+    /// Each watched window's tree of controls, its readers, and Lever's bridge (#530).
+    pub(crate) trees: crate::trees::Trees,
     pub(crate) data: crate::data_device::DataDevices,
     pub(crate) dmabufs: crate::dmabuf::Dmabufs,
     pub(crate) asks: crate::ask::Asks,
@@ -241,6 +244,7 @@ impl State {
             window_actions: Default::default(),
             thread_sockets: Default::default(),
             captures: Default::default(),
+            trees: Default::default(),
             data: crate::data_device::DataDevices::default(),
             dmabufs: crate::dmabuf::Dmabufs::default(),
             asks: crate::ask::Asks::default(),
@@ -331,6 +335,11 @@ impl State {
             &crowbar_agent_ops_v1::INFO,
             crate::agent_ops::AGENT_OPS_VERSION,
             GlobalKind::AgentOps,
+        );
+        self.add_global(
+            &crowbar_agent_tree_bridge_v1::INFO,
+            crate::trees::TREE_BRIDGE_VERSION,
+            GlobalKind::AgentTreeBridge,
         );
         self.add_global(
             &crowbar_windows_v1::INFO,
@@ -427,10 +436,12 @@ impl State {
                 TimerKey::HumanHoldCheck => self.human_hold_timer_expired(),
                 TimerKey::AskDwell(generation) => self.ask_dwell_timer(generation),
                 TimerKey::AskProgress(generation) => self.ask_progress_timer(generation),
+                TimerKey::TreeWait(surface) => self.tree_wait_timer(surface),
             }
         }
         self.agent_input_reconcile_owners();
         self.reconcile_capture_state();
+        self.reconcile_trees();
         self.tell_shell_of_changes();
         self.tell_agent_of_changes();
         self.run_due_draws();
@@ -442,6 +453,7 @@ impl State {
         if disconnected {
             self.agent_input_reconcile_owners();
             self.reconcile_capture_state();
+            self.reconcile_trees();
             self.tell_shell_of_changes();
             self.tell_agent_of_changes();
         }
@@ -646,6 +658,7 @@ impl State {
         self.agent_input_client_disconnected(id);
         self.forget_client_agent_ops(id);
         self.forget_client_captures(id);
+        self.forget_client_trees(id);
         if let Some(client) = self.clients.remove(&id) {
             let identity = client.identity;
             self.event_loop.remove(client.conn.stream().as_fd());
@@ -902,6 +915,15 @@ impl State {
                 ObjectKind::AgentClipboardRead => {
                     crowbar_agent_clipboard_read_v1::Request::decode(opcode, &mut args).map(Request::AgentClipboardRead)
                 }
+                ObjectKind::AgentTreeBridge => {
+                    crowbar_agent_tree_bridge_v1::Request::decode(opcode, &mut args).map(Request::AgentTreeBridge)
+                }
+                ObjectKind::AgentTreeUpdate => {
+                    crowbar_agent_tree_update_v1::Request::decode(opcode, &mut args).map(Request::AgentTreeUpdate)
+                }
+                ObjectKind::AgentTree => {
+                    crowbar_agent_tree_v1::Request::decode(opcode, &mut args).map(Request::AgentTree)
+                }
                 ObjectKind::ForeignToplevelList(list_id) => {
                     ext_foreign_toplevel_list_v1::Request::decode(opcode, &mut args)
                         .map(|request| Request::ForeignToplevelList(*list_id, request))
@@ -1030,6 +1052,9 @@ impl State {
             Request::AgentOps(request) => self.agent_ops_request(client_id, id, request)?,
             Request::AgentOp(request) => self.agent_op_request(client_id, id, request)?,
             Request::AgentClipboardRead(request) => self.agent_clipboard_read_request(request)?,
+            Request::AgentTreeBridge(request) => self.tree_bridge_request(client_id, id, version, request)?,
+            Request::AgentTreeUpdate(request) => self.tree_update_request(client_id, id, request),
+            Request::AgentTree(crowbar_agent_tree_v1::Request::Destroy) => self.agent_tree_request(client_id, id),
             Request::Windows(request) => self.windows_request(client_id, request)?,
             Request::WindowsList(crowbar_windows_list_v1::Request::Destroy) => {}
             Request::WindowsOp(crowbar_windows_op_v1::Request::Destroy) => {}
@@ -1167,6 +1192,9 @@ enum Request {
     AgentOps(crowbar_agent_ops_v1::Request),
     AgentOp(crowbar_agent_op_v1::Request),
     AgentClipboardRead(crowbar_agent_clipboard_read_v1::Request),
+    AgentTreeBridge(crowbar_agent_tree_bridge_v1::Request),
+    AgentTreeUpdate(crowbar_agent_tree_update_v1::Request),
+    AgentTree(crowbar_agent_tree_v1::Request),
     Windows(crowbar_windows_v1::Request),
     WindowsList(crowbar_windows_list_v1::Request),
     WindowsOp(crowbar_windows_op_v1::Request),

@@ -101,6 +101,12 @@ pub(crate) enum ObjectKind {
     AgentOp,
     /// One clipboard/selection descriptor read (`crowbar_agent_clipboard_read_v1`).
     AgentClipboardRead,
+    /// Lever's bridge from the accessibility bus (`crowbar_agent_tree_bridge_v1`).
+    AgentTreeBridge,
+    /// One change to a window's tree, from the bridge (`crowbar_agent_tree_update_v1`).
+    AgentTreeUpdate,
+    /// One live read of a window's tree on a thread's socket (`crowbar_agent_tree_v1`).
+    AgentTree,
     /// The actions on windows and workspaces (`crowbar_windows_v1`, ADR 0057).
     Windows,
     /// The answer to one list of windows (`crowbar_windows_list_v1`).

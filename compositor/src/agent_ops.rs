@@ -986,6 +986,14 @@ impl State {
                 }
                 self.handle_wayland_read_clipboard(client_id, id.0, thread, kind, source, token);
             }
+            crowbar_agent_ops_v1::Request::ReadTree { id, window_id } => {
+                let version = self
+                    .clients
+                    .get(&client_id)
+                    .and_then(|c| c.objects.get(&object_id))
+                    .map_or(1, |o| o.version);
+                self.read_tree(client_id, id, version, thread, &window_id)?;
+            }
         }
         Ok(())
     }

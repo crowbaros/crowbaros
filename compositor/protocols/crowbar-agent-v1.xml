@@ -30,9 +30,12 @@
     revoke a thread's shares. Both Lever's connection and a thread's socket are
     offered crowbar_agent_context_v1 for desktop context and its changes. A
     thread's socket alone is offered crowbar_agent_ops_v1 for window input ops,
-    wait-for-draw, descriptor-based clipboard/selection reads, and thread
-    events (takes, holds, and stop). None of these globals is ever offered to
-    the shell or to the person's apps.
+    wait-for-draw, descriptor-based clipboard/selection reads, reads of a
+    window's tree of controls, and thread events (takes, holds, and stop).
+    Lever's connection alone is offered crowbar_agent_tree_bridge_v1, by which
+    Lever's bridge gives Fulcrum the tree it reads for a window from the
+    accessibility bus. None of these globals is ever offered to the shell or
+    to the person's apps.
   </description>
 
   <interface name="crowbar_agent_manager_v1" version="1">
@@ -362,6 +365,23 @@
       <arg name="token" type="string" allow-null="true"/>
     </request>
 
+    <request name="read_tree">
+      <description summary="read a window's tree of controls, and each change">
+        Reads the tree Fulcrum holds for window_id: each control's role,
+        name, text, states, the acts it takes, and its place in the window's
+        own logical coordinates, the ones the input ops take. Allowed under
+        any share that lets this thread see the window (a capture share, a
+        use share, or YOLO mode), never while the desktop is locked. Fulcrum
+        asks Lever's bridge for the tree when it holds none, sends the whole
+        tree followed by done, and then each change followed by done for as
+        long as the share holds. When the read is refused, or the share, the
+        window, or the tree ends, Fulcrum sends refused once and nothing
+        after it.
+      </description>
+      <arg name="id" type="new_id" interface="crowbar_agent_tree_v1"/>
+      <arg name="window_id" type="string"/>
+    </request>
+
     <event name="share_take">
       <description summary="a share take occurred for this thread">
         Emitted whenever Fulcrum serves a live share take ("clipboard",
@@ -490,6 +510,228 @@
 
     <request name="destroy" type="destructor">
       <description summary="destroy the clipboard read object"/>
+    </request>
+  </interface>
+
+  <interface name="crowbar_agent_tree_v1" version="1">
+    <description summary="a live read of one window's tree of controls">
+      Created by crowbar_agent_ops_v1.read_tree. The tree's vocabulary is
+      AccessKit's: a role is AccessKit's role name in snake_case, and the
+      states and acts are the bits below. A node's place is in the window's
+      own logical coordinates. Every node but the root names its parent, and
+      index orders it among its parent's children.
+    </description>
+
+    <enum name="state" bitfield="true">
+      <entry name="disabled" value="0x1"/>
+      <entry name="focused" value="0x2"/>
+      <entry name="focusable" value="0x4"/>
+      <entry name="checked" value="0x8"/>
+      <entry name="mixed" value="0x10" summary="checked neither on nor off"/>
+      <entry name="selected" value="0x20"/>
+      <entry name="expanded" value="0x40"/>
+      <entry name="collapsed" value="0x80"/>
+      <entry name="editable" value="0x100"/>
+      <entry name="read_only" value="0x200"/>
+      <entry name="pressed" value="0x400"/>
+      <entry name="multiline" value="0x800"/>
+      <entry name="modal" value="0x1000"/>
+      <entry name="required" value="0x2000"/>
+      <entry name="invalid" value="0x4000"/>
+    </enum>
+
+    <enum name="action" bitfield="true">
+      <entry name="click" value="0x1"/>
+      <entry name="focus" value="0x2"/>
+      <entry name="set_value" value="0x4"/>
+      <entry name="expand" value="0x8"/>
+      <entry name="collapse" value="0x10"/>
+      <entry name="increment" value="0x20"/>
+      <entry name="decrement" value="0x40"/>
+      <entry name="show_context_menu" value="0x80"/>
+      <entry name="replace_selected_text" value="0x100"/>
+      <entry name="scroll_into_view" value="0x200"/>
+    </enum>
+
+    <enum name="reason">
+      <entry name="not_shared" value="0"/>
+      <entry name="locked" value="1"/>
+      <entry name="not_found" value="2"/>
+      <entry name="unavailable" value="3" summary="the window's app gives no tree Lever's bridge can read"/>
+      <entry name="invalid_request" value="4"/>
+      <entry name="busy" value="5"/>
+    </enum>
+
+    <event name="node">
+      <description summary="a node, new or changed">
+        A node of the tree, or every field of one that changed. parent is 0
+        for the root.
+      </description>
+      <arg name="id" type="uint"/>
+      <arg name="parent" type="uint"/>
+      <arg name="index" type="uint"/>
+      <arg name="role" type="string"/>
+      <arg name="name" type="string"/>
+      <arg name="value" type="string"/>
+      <arg name="states" type="uint"/>
+      <arg name="actions" type="uint"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </event>
+
+    <event name="removed">
+      <description summary="a node and everything under it went"/>
+      <arg name="id" type="uint"/>
+    </event>
+
+    <event name="done">
+      <description summary="the end of the whole tree, or of one change">
+        focus is the node with the keyboard, or 0.
+      </description>
+      <arg name="focus" type="uint"/>
+    </event>
+
+    <event name="refused">
+      <description summary="the read was refused or has ended">
+        reason is one of the fixed reason values. No event follows it.
+      </description>
+      <arg name="reason" type="uint"/>
+      <arg name="message" type="string"/>
+    </event>
+
+    <request name="destroy" type="destructor">
+      <description summary="stop reading the tree"/>
+    </request>
+  </interface>
+
+  <interface name="crowbar_agent_tree_bridge_v1" version="1">
+    <description summary="Lever's bridge from the accessibility bus to Fulcrum's trees">
+      Offered only on Lever's own Wayland connection, never to the shell, the
+      person's apps, or a thread's socket. Fulcrum says which windows it wants
+      a tree for: only while a share lets some thread see the window, from
+      the first read of it, and never while the desktop is locked. Lever's
+      bridge reads each such window's tree from the accessibility bus and
+      gives it, and then each change, with an update. At most one bridge is
+      bound at a time.
+    </description>
+
+    <event name="watch">
+      <description summary="Fulcrum wants this window's tree">
+        Sent when Fulcrum first wants window_id's tree, and again whenever
+        one of these fields changes while it does. pid is the process that
+        owns the window (0 when unknown), and title its title. (x, y) is the
+        corner of the window's geometry within its surface, width and height
+        the geometry's size, and surface_width and surface_height the
+        surface's, all logical: a toolkit that places controls from the
+        surface's corner, as one with a drawn shadow may, is mapped by the
+        bridge to the window's own coordinates.
+      </description>
+      <arg name="window_id" type="string"/>
+      <arg name="pid" type="uint"/>
+      <arg name="title" type="string"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+      <arg name="surface_width" type="int"/>
+      <arg name="surface_height" type="int"/>
+    </event>
+
+    <event name="unwatch">
+      <description summary="Fulcrum no longer wants this window's tree">
+        No share lets any thread see the window, the window closed, or the
+        desktop locked. Fulcrum has dropped the tree it held.
+      </description>
+      <arg name="window_id" type="string"/>
+    </event>
+
+    <request name="update">
+      <description summary="give a watched window's tree, or a change to it">
+        Starts one change to the tree Fulcrum holds for window_id, made with
+        node and remove on the new object and applied together by commit.
+      </description>
+      <arg name="id" type="new_id" interface="crowbar_agent_tree_update_v1"/>
+      <arg name="window_id" type="string"/>
+    </request>
+
+    <request name="unavailable">
+      <description summary="no tree can be read for this window">
+        The bridge found no tree for window_id, or could not tell which of
+        its process's trees is the window's. Fulcrum drops the tree it held
+        and refuses its readers with message.
+      </description>
+      <arg name="window_id" type="string"/>
+      <arg name="message" type="string"/>
+    </request>
+
+    <request name="destroy" type="destructor">
+      <description summary="stop bridging"/>
+    </request>
+  </interface>
+
+  <interface name="crowbar_agent_tree_update_v1" version="1">
+    <description summary="one change to a window's tree, from Lever's bridge">
+      Created by crowbar_agent_tree_bridge_v1.update. Nothing applies until
+      commit. Fulcrum then answers applied or refused, once. A refused change
+      leaves the tree as it was.
+    </description>
+
+    <enum name="reason">
+      <entry name="not_watched" value="0"/>
+      <entry name="too_large" value="1"/>
+      <entry name="invalid_request" value="2"/>
+    </enum>
+
+    <request name="node">
+      <description summary="add a node, or replace every field of one">
+        Fields as crowbar_agent_tree_v1.node gives them. parent is 0 for the
+        root, and a tree has one.
+      </description>
+      <arg name="id" type="uint"/>
+      <arg name="parent" type="uint"/>
+      <arg name="index" type="uint"/>
+      <arg name="role" type="string"/>
+      <arg name="name" type="string"/>
+      <arg name="value" type="string"/>
+      <arg name="states" type="uint"/>
+      <arg name="actions" type="uint"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </request>
+
+    <request name="remove">
+      <description summary="remove a node and everything under it"/>
+      <arg name="id" type="uint"/>
+    </request>
+
+    <request name="commit">
+      <description summary="apply the change">
+        focus is the node with the keyboard, or 0.
+      </description>
+      <arg name="focus" type="uint"/>
+    </request>
+
+    <event name="applied">
+      <description summary="the change applied">
+        nodes is how many nodes the tree now holds.
+      </description>
+      <arg name="nodes" type="uint"/>
+    </event>
+
+    <event name="refused">
+      <description summary="the change was refused">
+        reason is one of the fixed reason values.
+      </description>
+      <arg name="reason" type="uint"/>
+      <arg name="message" type="string"/>
+    </event>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the change"/>
     </request>
   </interface>
 </protocol>

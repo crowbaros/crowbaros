@@ -452,7 +452,7 @@ pub mod crowbar_agent_ops_v1 {
     pub const NAME: &str = "crowbar_agent_ops_v1";
     pub const VERSION: u32 = 1;
 
-    pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "pointer_move", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "wait_ms", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "pointer_button", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "button", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "state", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "wait_ms", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "click", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "button", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "count", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "wait_ms", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "drag", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "from_x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "from_y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "to_x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "to_y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "button", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "wait_ms", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "scroll", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "dx", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "dy", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "wait_ms", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "key", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "key", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "wait_ms", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "text", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "text", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "wait_ms", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "wait", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "wait_ms", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "read_clipboard", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_clipboard_read_v1") }, ArgInfo { name: "kind", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "source", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "token", kind: ArgKind::String, nullable: true, interface: None }, ] }, MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, ], events: &[MessageInfo { name: "share_take", since: 1, destructor: false, args: &[ArgInfo { name: "kind", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "target", kind: ArgKind::String, nullable: true, interface: None }, ] }, MessageInfo { name: "hold", since: 1, destructor: false, args: &[ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "active", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "stop", since: 1, destructor: false, args: &[ArgInfo { name: "active", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, ] };
+    pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "pointer_move", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "wait_ms", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "pointer_button", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "button", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "state", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "wait_ms", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "click", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "button", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "count", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "wait_ms", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "drag", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "from_x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "from_y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "to_x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "to_y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "button", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "wait_ms", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "scroll", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "dx", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "dy", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "wait_ms", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "key", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "key", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "wait_ms", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "text", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "text", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "wait_ms", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "wait", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "wait_ms", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "read_clipboard", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_clipboard_read_v1") }, ArgInfo { name: "kind", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "source", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "token", kind: ArgKind::String, nullable: true, interface: None }, ] }, MessageInfo { name: "read_tree", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_tree_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, ], events: &[MessageInfo { name: "share_take", since: 1, destructor: false, args: &[ArgInfo { name: "kind", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "target", kind: ArgKind::String, nullable: true, interface: None }, ] }, MessageInfo { name: "hold", since: 1, destructor: false, args: &[ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "active", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "stop", since: 1, destructor: false, args: &[ArgInfo { name: "active", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, ] };
 
     /// Every request of this interface, by opcode.
     #[derive(Debug)]
@@ -531,6 +531,11 @@ pub mod crowbar_agent_ops_v1 {
             source: u32,
             token: Option<String>,
         },
+        /// read a window's tree of controls, and each change
+        ReadTree {
+            id: NewId,
+            window_id: String,
+        },
         /// destroy the ops object
         Destroy,
     }
@@ -547,7 +552,8 @@ pub mod crowbar_agent_ops_v1 {
                 Self::Text { .. } => 6,
                 Self::Wait { .. } => 7,
                 Self::ReadClipboard { .. } => 8,
-                Self::Destroy => 9,
+                Self::ReadTree { .. } => 9,
+                Self::Destroy => 10,
             }
         }
 
@@ -618,7 +624,11 @@ pub mod crowbar_agent_ops_v1 {
                     source: args.uint()?,
                     token: args.string_opt()?,
                 },
-                9 => Self::Destroy,
+                9 => Self::ReadTree {
+                    id: args.new_id()?,
+                    window_id: args.string()?,
+                },
+                10 => Self::Destroy,
                 _ => return Err(DecodeError::UnknownOpcode(opcode)),
             };
             args.finish()?;
@@ -691,6 +701,10 @@ pub mod crowbar_agent_ops_v1 {
                     out.uint(kind);
                     out.uint(source);
                     out.string_opt(token.as_deref());
+                }
+                Self::ReadTree { id, window_id } => {
+                    out.new_id(id);
+                    out.string(&window_id);
                 }
                 Self::Destroy => {}
             }
@@ -1070,6 +1084,550 @@ pub mod crowbar_agent_clipboard_read_v1 {
         pub const INVALID_REQUEST: u32 = 2;
         pub const BUSY: u32 = 3;
         pub const READ_FAILED: u32 = 4;
+    }
+
+}
+
+pub mod crowbar_agent_tree_v1 {
+    use super::*;
+
+    pub const NAME: &str = "crowbar_agent_tree_v1";
+    pub const VERSION: u32 = 1;
+
+    pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, ], events: &[MessageInfo { name: "node", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "parent", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "index", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "role", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "name", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "value", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "states", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "actions", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "width", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "height", kind: ArgKind::Int, nullable: false, interface: None }, ] }, MessageInfo { name: "removed", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "done", since: 1, destructor: false, args: &[ArgInfo { name: "focus", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "refused", since: 1, destructor: false, args: &[ArgInfo { name: "reason", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "message", kind: ArgKind::String, nullable: false, interface: None }, ] }, ] };
+
+    /// Every request of this interface, by opcode.
+    #[derive(Debug)]
+    pub enum Request {
+        /// stop reading the tree
+        Destroy,
+    }
+
+    impl Request {
+        pub fn opcode(&self) -> u16 {
+            match self {
+                Self::Destroy => 0,
+            }
+        }
+
+        pub fn decode(opcode: u16, args: &mut ArgReader<'_>) -> Result<Self, DecodeError> {
+            let message = match opcode {
+                0 => Self::Destroy,
+                _ => return Err(DecodeError::UnknownOpcode(opcode)),
+            };
+            args.finish()?;
+            Ok(message)
+        }
+
+        pub fn encode(self, out: &mut ArgWriter) {
+            let _ = (self, out);
+        }
+    }
+
+    impl Encode for Request {
+        fn opcode(&self) -> u16 {
+            Request::opcode(self)
+        }
+
+        fn encode(self, out: &mut ArgWriter) {
+            Request::encode(self, out)
+        }
+    }
+
+    /// Every event of this interface, by opcode.
+    #[derive(Debug)]
+    pub enum Event {
+        /// a node, new or changed
+        Node {
+            id: u32,
+            parent: u32,
+            index: u32,
+            role: String,
+            name: String,
+            value: String,
+            states: u32,
+            actions: u32,
+            x: i32,
+            y: i32,
+            width: i32,
+            height: i32,
+        },
+        /// a node and everything under it went
+        Removed {
+            id: u32,
+        },
+        /// the end of the whole tree, or of one change
+        Done {
+            focus: u32,
+        },
+        /// the read was refused or has ended
+        Refused {
+            reason: u32,
+            message: String,
+        },
+    }
+
+    impl Event {
+        pub fn opcode(&self) -> u16 {
+            match self {
+                Self::Node { .. } => 0,
+                Self::Removed { .. } => 1,
+                Self::Done { .. } => 2,
+                Self::Refused { .. } => 3,
+            }
+        }
+
+        pub fn decode(opcode: u16, args: &mut ArgReader<'_>) -> Result<Self, DecodeError> {
+            let message = match opcode {
+                0 => Self::Node {
+                    id: args.uint()?,
+                    parent: args.uint()?,
+                    index: args.uint()?,
+                    role: args.string()?,
+                    name: args.string()?,
+                    value: args.string()?,
+                    states: args.uint()?,
+                    actions: args.uint()?,
+                    x: args.int()?,
+                    y: args.int()?,
+                    width: args.int()?,
+                    height: args.int()?,
+                },
+                1 => Self::Removed {
+                    id: args.uint()?,
+                },
+                2 => Self::Done {
+                    focus: args.uint()?,
+                },
+                3 => Self::Refused {
+                    reason: args.uint()?,
+                    message: args.string()?,
+                },
+                _ => return Err(DecodeError::UnknownOpcode(opcode)),
+            };
+            args.finish()?;
+            Ok(message)
+        }
+
+        pub fn encode(self, out: &mut ArgWriter) {
+            match self {
+                Self::Node { id, parent, index, role, name, value, states, actions, x, y, width, height } => {
+                    out.uint(id);
+                    out.uint(parent);
+                    out.uint(index);
+                    out.string(&role);
+                    out.string(&name);
+                    out.string(&value);
+                    out.uint(states);
+                    out.uint(actions);
+                    out.int(x);
+                    out.int(y);
+                    out.int(width);
+                    out.int(height);
+                }
+                Self::Removed { id } => {
+                    out.uint(id);
+                }
+                Self::Done { focus } => {
+                    out.uint(focus);
+                }
+                Self::Refused { reason, message } => {
+                    out.uint(reason);
+                    out.string(&message);
+                }
+            }
+        }
+    }
+
+    impl Encode for Event {
+        fn opcode(&self) -> u16 {
+            Event::opcode(self)
+        }
+
+        fn encode(self, out: &mut ArgWriter) {
+            Event::encode(self, out)
+        }
+    }
+
+    pub mod state {
+        pub const DISABLED: u32 = 1;
+        pub const FOCUSED: u32 = 2;
+        pub const FOCUSABLE: u32 = 4;
+        pub const CHECKED: u32 = 8;
+        pub const MIXED: u32 = 16;
+        pub const SELECTED: u32 = 32;
+        pub const EXPANDED: u32 = 64;
+        pub const COLLAPSED: u32 = 128;
+        pub const EDITABLE: u32 = 256;
+        pub const READ_ONLY: u32 = 512;
+        pub const PRESSED: u32 = 1024;
+        pub const MULTILINE: u32 = 2048;
+        pub const MODAL: u32 = 4096;
+        pub const REQUIRED: u32 = 8192;
+        pub const INVALID: u32 = 16384;
+    }
+
+    pub mod action {
+        pub const CLICK: u32 = 1;
+        pub const FOCUS: u32 = 2;
+        pub const SET_VALUE: u32 = 4;
+        pub const EXPAND: u32 = 8;
+        pub const COLLAPSE: u32 = 16;
+        pub const INCREMENT: u32 = 32;
+        pub const DECREMENT: u32 = 64;
+        pub const SHOW_CONTEXT_MENU: u32 = 128;
+        pub const REPLACE_SELECTED_TEXT: u32 = 256;
+        pub const SCROLL_INTO_VIEW: u32 = 512;
+    }
+
+    pub mod reason {
+        pub const NOT_SHARED: u32 = 0;
+        pub const LOCKED: u32 = 1;
+        pub const NOT_FOUND: u32 = 2;
+        pub const UNAVAILABLE: u32 = 3;
+        pub const INVALID_REQUEST: u32 = 4;
+        pub const BUSY: u32 = 5;
+    }
+
+}
+
+pub mod crowbar_agent_tree_bridge_v1 {
+    use super::*;
+
+    pub const NAME: &str = "crowbar_agent_tree_bridge_v1";
+    pub const VERSION: u32 = 1;
+
+    pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "update", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_tree_update_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "unavailable", since: 1, destructor: false, args: &[ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "message", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, ], events: &[MessageInfo { name: "watch", since: 1, destructor: false, args: &[ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "pid", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "title", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "width", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "height", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "surface_width", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "surface_height", kind: ArgKind::Int, nullable: false, interface: None }, ] }, MessageInfo { name: "unwatch", since: 1, destructor: false, args: &[ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ] }, ] };
+
+    /// Every request of this interface, by opcode.
+    #[derive(Debug)]
+    pub enum Request {
+        /// give a watched window's tree, or a change to it
+        Update {
+            id: NewId,
+            window_id: String,
+        },
+        /// no tree can be read for this window
+        Unavailable {
+            window_id: String,
+            message: String,
+        },
+        /// stop bridging
+        Destroy,
+    }
+
+    impl Request {
+        pub fn opcode(&self) -> u16 {
+            match self {
+                Self::Update { .. } => 0,
+                Self::Unavailable { .. } => 1,
+                Self::Destroy => 2,
+            }
+        }
+
+        pub fn decode(opcode: u16, args: &mut ArgReader<'_>) -> Result<Self, DecodeError> {
+            let message = match opcode {
+                0 => Self::Update {
+                    id: args.new_id()?,
+                    window_id: args.string()?,
+                },
+                1 => Self::Unavailable {
+                    window_id: args.string()?,
+                    message: args.string()?,
+                },
+                2 => Self::Destroy,
+                _ => return Err(DecodeError::UnknownOpcode(opcode)),
+            };
+            args.finish()?;
+            Ok(message)
+        }
+
+        pub fn encode(self, out: &mut ArgWriter) {
+            match self {
+                Self::Update { id, window_id } => {
+                    out.new_id(id);
+                    out.string(&window_id);
+                }
+                Self::Unavailable { window_id, message } => {
+                    out.string(&window_id);
+                    out.string(&message);
+                }
+                Self::Destroy => {}
+            }
+        }
+    }
+
+    impl Encode for Request {
+        fn opcode(&self) -> u16 {
+            Request::opcode(self)
+        }
+
+        fn encode(self, out: &mut ArgWriter) {
+            Request::encode(self, out)
+        }
+    }
+
+    /// Every event of this interface, by opcode.
+    #[derive(Debug)]
+    pub enum Event {
+        /// Fulcrum wants this window's tree
+        Watch {
+            window_id: String,
+            pid: u32,
+            title: String,
+            x: i32,
+            y: i32,
+            width: i32,
+            height: i32,
+            surface_width: i32,
+            surface_height: i32,
+        },
+        /// Fulcrum no longer wants this window's tree
+        Unwatch {
+            window_id: String,
+        },
+    }
+
+    impl Event {
+        pub fn opcode(&self) -> u16 {
+            match self {
+                Self::Watch { .. } => 0,
+                Self::Unwatch { .. } => 1,
+            }
+        }
+
+        pub fn decode(opcode: u16, args: &mut ArgReader<'_>) -> Result<Self, DecodeError> {
+            let message = match opcode {
+                0 => Self::Watch {
+                    window_id: args.string()?,
+                    pid: args.uint()?,
+                    title: args.string()?,
+                    x: args.int()?,
+                    y: args.int()?,
+                    width: args.int()?,
+                    height: args.int()?,
+                    surface_width: args.int()?,
+                    surface_height: args.int()?,
+                },
+                1 => Self::Unwatch {
+                    window_id: args.string()?,
+                },
+                _ => return Err(DecodeError::UnknownOpcode(opcode)),
+            };
+            args.finish()?;
+            Ok(message)
+        }
+
+        pub fn encode(self, out: &mut ArgWriter) {
+            match self {
+                Self::Watch { window_id, pid, title, x, y, width, height, surface_width, surface_height } => {
+                    out.string(&window_id);
+                    out.uint(pid);
+                    out.string(&title);
+                    out.int(x);
+                    out.int(y);
+                    out.int(width);
+                    out.int(height);
+                    out.int(surface_width);
+                    out.int(surface_height);
+                }
+                Self::Unwatch { window_id } => {
+                    out.string(&window_id);
+                }
+            }
+        }
+    }
+
+    impl Encode for Event {
+        fn opcode(&self) -> u16 {
+            Event::opcode(self)
+        }
+
+        fn encode(self, out: &mut ArgWriter) {
+            Event::encode(self, out)
+        }
+    }
+
+}
+
+pub mod crowbar_agent_tree_update_v1 {
+    use super::*;
+
+    pub const NAME: &str = "crowbar_agent_tree_update_v1";
+    pub const VERSION: u32 = 1;
+
+    pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "node", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "parent", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "index", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "role", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "name", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "value", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "states", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "actions", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "width", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "height", kind: ArgKind::Int, nullable: false, interface: None }, ] }, MessageInfo { name: "remove", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "commit", since: 1, destructor: false, args: &[ArgInfo { name: "focus", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, ], events: &[MessageInfo { name: "applied", since: 1, destructor: false, args: &[ArgInfo { name: "nodes", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "refused", since: 1, destructor: false, args: &[ArgInfo { name: "reason", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "message", kind: ArgKind::String, nullable: false, interface: None }, ] }, ] };
+
+    /// Every request of this interface, by opcode.
+    #[derive(Debug)]
+    pub enum Request {
+        /// add a node, or replace every field of one
+        Node {
+            id: u32,
+            parent: u32,
+            index: u32,
+            role: String,
+            name: String,
+            value: String,
+            states: u32,
+            actions: u32,
+            x: i32,
+            y: i32,
+            width: i32,
+            height: i32,
+        },
+        /// remove a node and everything under it
+        Remove {
+            id: u32,
+        },
+        /// apply the change
+        Commit {
+            focus: u32,
+        },
+        /// destroy the change
+        Destroy,
+    }
+
+    impl Request {
+        pub fn opcode(&self) -> u16 {
+            match self {
+                Self::Node { .. } => 0,
+                Self::Remove { .. } => 1,
+                Self::Commit { .. } => 2,
+                Self::Destroy => 3,
+            }
+        }
+
+        pub fn decode(opcode: u16, args: &mut ArgReader<'_>) -> Result<Self, DecodeError> {
+            let message = match opcode {
+                0 => Self::Node {
+                    id: args.uint()?,
+                    parent: args.uint()?,
+                    index: args.uint()?,
+                    role: args.string()?,
+                    name: args.string()?,
+                    value: args.string()?,
+                    states: args.uint()?,
+                    actions: args.uint()?,
+                    x: args.int()?,
+                    y: args.int()?,
+                    width: args.int()?,
+                    height: args.int()?,
+                },
+                1 => Self::Remove {
+                    id: args.uint()?,
+                },
+                2 => Self::Commit {
+                    focus: args.uint()?,
+                },
+                3 => Self::Destroy,
+                _ => return Err(DecodeError::UnknownOpcode(opcode)),
+            };
+            args.finish()?;
+            Ok(message)
+        }
+
+        pub fn encode(self, out: &mut ArgWriter) {
+            match self {
+                Self::Node { id, parent, index, role, name, value, states, actions, x, y, width, height } => {
+                    out.uint(id);
+                    out.uint(parent);
+                    out.uint(index);
+                    out.string(&role);
+                    out.string(&name);
+                    out.string(&value);
+                    out.uint(states);
+                    out.uint(actions);
+                    out.int(x);
+                    out.int(y);
+                    out.int(width);
+                    out.int(height);
+                }
+                Self::Remove { id } => {
+                    out.uint(id);
+                }
+                Self::Commit { focus } => {
+                    out.uint(focus);
+                }
+                Self::Destroy => {}
+            }
+        }
+    }
+
+    impl Encode for Request {
+        fn opcode(&self) -> u16 {
+            Request::opcode(self)
+        }
+
+        fn encode(self, out: &mut ArgWriter) {
+            Request::encode(self, out)
+        }
+    }
+
+    /// Every event of this interface, by opcode.
+    #[derive(Debug)]
+    pub enum Event {
+        /// the change applied
+        Applied {
+            nodes: u32,
+        },
+        /// the change was refused
+        Refused {
+            reason: u32,
+            message: String,
+        },
+    }
+
+    impl Event {
+        pub fn opcode(&self) -> u16 {
+            match self {
+                Self::Applied { .. } => 0,
+                Self::Refused { .. } => 1,
+            }
+        }
+
+        pub fn decode(opcode: u16, args: &mut ArgReader<'_>) -> Result<Self, DecodeError> {
+            let message = match opcode {
+                0 => Self::Applied {
+                    nodes: args.uint()?,
+                },
+                1 => Self::Refused {
+                    reason: args.uint()?,
+                    message: args.string()?,
+                },
+                _ => return Err(DecodeError::UnknownOpcode(opcode)),
+            };
+            args.finish()?;
+            Ok(message)
+        }
+
+        pub fn encode(self, out: &mut ArgWriter) {
+            match self {
+                Self::Applied { nodes } => {
+                    out.uint(nodes);
+                }
+                Self::Refused { reason, message } => {
+                    out.uint(reason);
+                    out.string(&message);
+                }
+            }
+        }
+    }
+
+    impl Encode for Event {
+        fn opcode(&self) -> u16 {
+            Event::opcode(self)
+        }
+
+        fn encode(self, out: &mut ArgWriter) {
+            Event::encode(self, out)
+        }
+    }
+
+    pub mod reason {
+        pub const NOT_WATCHED: u32 = 0;
+        pub const TOO_LARGE: u32 = 1;
+        pub const INVALID_REQUEST: u32 = 2;
     }
 
 }
