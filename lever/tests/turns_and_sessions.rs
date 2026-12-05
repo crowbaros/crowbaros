@@ -716,6 +716,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "watch",
                 "waits",
                 "end-wait",
+                "notified",
             ]
             .map(str::to_string)
         )

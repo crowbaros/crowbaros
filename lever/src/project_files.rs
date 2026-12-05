@@ -389,7 +389,10 @@ mod tests {
         std::fs::remove_file(root.join("src/main.rs")).unwrap();
         let seen = changes_for(&mut files, "w");
         assert!(seen.contains(&(root.join("out/app"), FileChange::Written)), "{seen:?}");
-        assert!(seen.contains(&(root.join("src/main.rs"), FileChange::Removed)), "{seen:?}");
+        assert!(
+            seen.contains(&(root.join("src/main.rs"), FileChange::Removed)),
+            "{seen:?}"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

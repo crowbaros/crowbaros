@@ -713,9 +713,12 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     use std::os::unix::net::UnixListener;
 
     let blocks = readme_json_blocks();
+    // `notified` is the shell's alone, on the surface socket: the terminal
+    // client never sends it.
     let doc_ops: BTreeSet<String> = blocks
         .iter()
         .filter_map(|v| v.get("op").and_then(Value::as_str).map(str::to_string))
+        .filter(|op| op != "notified")
         .collect();
     let find_reply = |name: &str| -> Value {
         blocks

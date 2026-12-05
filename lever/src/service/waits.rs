@@ -155,16 +155,26 @@ impl EventMatcher {
     pub(super) fn matches_machine_event(&self, ev: &MachineEvent) -> bool {
         use crate::service_report::Change;
         match (self, ev) {
-            (Self::ServiceStarted { service }, MachineEvent::Service { name, change: Change::Started })
-            | (Self::ServiceFailed { service }, MachineEvent::Service { name, change: Change::Failed }) => {
-                service.as_deref().is_none_or(|want| want == name)
-            }
+            (
+                Self::ServiceStarted { service },
+                MachineEvent::Service {
+                    name,
+                    change: Change::Started,
+                },
+            )
+            | (
+                Self::ServiceFailed { service },
+                MachineEvent::Service {
+                    name,
+                    change: Change::Failed,
+                },
+            ) => service.as_deref().is_none_or(|want| want == name),
             (Self::NotificationArrived { app: want }, MachineEvent::Notification { app, .. }) => {
                 want.as_deref().is_none_or(|want| want.eq_ignore_ascii_case(app))
             }
-            (Self::FileChanged { path: want }, MachineEvent::File { path, .. }) => want.as_deref().is_none_or(|want| {
-                path == want || path.strip_prefix(want).is_some_and(|rest| rest.starts_with('/'))
-            }),
+            (Self::FileChanged { path: want }, MachineEvent::File { path, .. }) => want
+                .as_deref()
+                .is_none_or(|want| path == want || path.strip_prefix(want).is_some_and(|rest| rest.starts_with('/'))),
             _ => false,
         }
     }
@@ -320,8 +330,14 @@ pub(super) fn parse_wait_args(arguments: &Value) -> Result<ParsedWait, String> {
     let on = match map.get("on") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) => match s.as_str() {
-            "window_opened" | "window_closed" | "window_drawn" | "process_exited" | "service_started"
-            | "service_failed" | "notification_arrived" | "file_changed" => Some(s.as_str()),
+            "window_opened"
+            | "window_closed"
+            | "window_drawn"
+            | "process_exited"
+            | "service_started"
+            | "service_failed"
+            | "notification_arrived"
+            | "file_changed" => Some(s.as_str()),
             _ => {
                 return Err(format!("wait 'on' must be one of {}.", WAIT_KINDS.join(", ")));
             }
@@ -2078,7 +2094,8 @@ impl Service {
         {
             let payload = format_machine_event_json(&ev);
             let detail = format_event_act_detail(&payload);
-            let broadcasts = self.record_wait_act(thread_id, turn, subagent_id.as_deref(), &spec.matcher, true, &detail);
+            let broadcasts =
+                self.record_wait_act(thread_id, turn, subagent_id.as_deref(), &spec.matcher, true, &detail);
             return RequestOutcome {
                 reply: Some(mcp_result_json(true, payload.to_string(), None)),
                 subscribe: None,
@@ -2089,7 +2106,8 @@ impl Service {
             // No wait holds its scope now: the sync below lets it go.
             let payload = format_timeout_json(&spec.matcher, 0, false);
             let detail = format_event_act_detail(&payload);
-            let broadcasts = self.record_wait_act(thread_id, turn, subagent_id.as_deref(), &spec.matcher, true, &detail);
+            let broadcasts =
+                self.record_wait_act(thread_id, turn, subagent_id.as_deref(), &spec.matcher, true, &detail);
             let outcome = RequestOutcome {
                 reply: Some(mcp_result_json(true, payload.to_string(), None)),
                 subscribe: None,

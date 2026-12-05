@@ -22,8 +22,8 @@
 //!   event on each change, and `end-wait` ends one.
 
 use super::Service;
-use super::shares::mcp_result_json;
 use super::machine_events::{format_machine_event_json, project_path};
+use super::shares::mcp_result_json;
 use super::waits::{EventMatcher, format_process_event_json, format_window_event_json};
 use super::wire::{Broadcast, RequestOutcome, error_outcome, store_failed, unix_now};
 use crate::log::Log;
@@ -570,7 +570,9 @@ fn parse_set_wait(args: &Value, now: i64) -> Result<NewWait, String> {
                 on: On::Event(EventMatcher::FileChanged { path }),
             })
         }
-        other => Err(format!("set_wait cannot wait on \"{other}\". It waits on {SET_WAIT_KINDS}.")),
+        other => Err(format!(
+            "set_wait cannot wait on \"{other}\". It waits on {SET_WAIT_KINDS}."
+        )),
     }
 }
 

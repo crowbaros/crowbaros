@@ -39,10 +39,19 @@ const REPORT_RETRY: Duration = Duration::from_secs(5);
 /// One event from Base or a project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum MachineEvent {
-    Service { name: String, change: Change },
-    Notification { app: String, at: i64 },
+    Service {
+        name: String,
+        change: Change,
+    },
+    Notification {
+        app: String,
+        at: i64,
+    },
     /// `path` is under the thread's project folder, and relative to it.
-    File { path: String, change: FileChange },
+    File {
+        path: String,
+        change: FileChange,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -149,7 +158,10 @@ pub(super) fn project_root(cwd: &str) -> Result<PathBuf, String> {
         );
     }
     if !root.is_dir() {
-        return Err(format!("This thread's project folder {} is not a folder.", root.display()));
+        return Err(format!(
+            "This thread's project folder {} is not a folder.",
+            root.display()
+        ));
     }
     Ok(root)
 }
@@ -246,7 +258,9 @@ impl Service {
         let watcher = ReportWatcher::open(&path)
             .map_err(|e| format!("Service events are not available right now: {}: {e}", path.display()))?;
         // What the first report says is where Lever starts from.
-        machine.last_report = service_report::read(&path).ok().map(|text| service_report::parse(&text));
+        machine.last_report = service_report::read(&path)
+            .ok()
+            .map(|text| service_report::parse(&text));
         machine.report = Some(watcher);
         Ok(())
     }

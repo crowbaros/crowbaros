@@ -74,8 +74,10 @@ fn wait_parked(peer: &mut UnixStream, thread: &str, seen: &mut Vec<Value>) {
     peer.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     loop {
         let frame = read_frame(peer).unwrap();
-        let parked =
-            frame["event"] == "act" && frame["thread"] == thread && frame["kind"] == "wait" && frame["state"] == "working";
+        let parked = frame["event"] == "act"
+            && frame["thread"] == thread
+            && frame["kind"] == "wait"
+            && frame["state"] == "working";
         seen.push(frame);
         if parked {
             return;
@@ -234,7 +236,8 @@ fn a_wait_on_a_service_fails_closed_when_lever_has_no_report() {
     for label in ["IN_TURN=", "LATER="] {
         let said = tool_result(&events, label);
         assert!(
-            said.as_str().is_some_and(|t| t.contains("Service events are not available")),
+            said.as_str()
+                .is_some_and(|t| t.contains("Service events are not available")),
             "{label} {said}"
         );
     }
@@ -346,7 +349,8 @@ fn a_file_event_reaches_a_thread_only_from_its_own_project_folder() {
     for label in ["UP=", "ABS="] {
         let said = tool_result(&events, label);
         assert!(
-            said.as_str().is_some_and(|t| t.contains("must be in this thread's project folder")),
+            said.as_str()
+                .is_some_and(|t| t.contains("must be in this thread's project folder")),
             "{label} {said}"
         );
     }
@@ -373,10 +377,7 @@ fn a_wait_on_a_file_needs_a_project_folder() {
     let (tid, turn) = send_in(&mut peer, None, "files", Path::new("/"));
     let events = turn_events(&mut peer, &tid, turn);
     let said = tool_result(&events, "FILE=");
-    assert!(
-        said.as_str().is_some_and(|t| t.contains("no project folder")),
-        "{said}"
-    );
+    assert!(said.as_str().is_some_and(|t| t.contains("no project folder")), "{said}");
     lever.kill_and_wait();
 }
 
@@ -414,7 +415,10 @@ fn waits_that_outlast_the_turn_start_it_on_a_file_a_service_and_a_notification()
     assert_eq!(file["what"], "out changes", "{file}");
     assert_eq!(file["on"], "file_changed");
     assert_eq!(tool_result(&events, "SERVICE=")["what"], "Service cups fails");
-    assert_eq!(tool_result(&events, "NOTE=")["what"], "A notification comes from Builder");
+    assert_eq!(
+        tool_result(&events, "NOTE=")["what"],
+        "A notification comes from Builder"
+    );
 
     // The other project's `out` starts the other thread's turn, and nothing here.
     std::fs::write(theirs.join("out/app"), "x").unwrap();
@@ -444,7 +448,10 @@ fn waits_that_outlast_the_turn_start_it_on_a_file_a_service_and_a_notification()
 
     let mut shell = handshake(&lever.surface);
     assert_eq!(
-        ask_lever(&mut shell, json!({ "op": "notified", "app": "Builder", "body": "Build 12 passed" }))["reply"],
+        ask_lever(
+            &mut shell,
+            json!({ "op": "notified", "app": "Builder", "body": "Build 12 passed" })
+        )["reply"],
         "ok"
     );
     let message = next_wait_turn(&mut peer, &tid);
