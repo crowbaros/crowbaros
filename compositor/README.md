@@ -139,7 +139,10 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   with Super+Shift+0 or `return_window`: it keeps its place and size, kept
   inside where it lands, and stays the thread's. A thread may move its own
   window to one of the nine with `crowbar windows move`, as it may any app's
-  window (ADR 0057); it takes no keyboard. A window the person drags in an
+  window (ADR 0057); it takes no keyboard. A thread's `crowbar windows focus`
+  on its own window in its Agent's workspace takes the person there and gives
+  that window their keyboard, as focusing any window shows its workspace, and
+  is refused while the person types. A window the person drags in an
   Agent's workspace stays in it, its top edge inside and some of it on each
   side. A share of a display is pinned to what that display shows when it is
   given, one of the nine or an Agent's workspace being visited, and covers
@@ -454,7 +457,7 @@ request below is answered `{"reply":"ok"}` unless the table gives its reply.
 | --- | --- |
 | `{"op":"snapshot"}` | Lists every window with its workspace, the workspace that shows, the window with the keyboard, whether the desktop is locked, and the thread whose Agent's workspace the person is looking at. Its reply: `{"reply":"snapshot","workspace":1,"active":"0x2","locked":false,"visiting":null,"windows":[{"id":"0x2","app_id":"foot","title":"~","workspace":1,"attention":false,"fullscreen":false,"output":"DP-1","thread":null}]}`. `thread` names the thread that opened a window, and a window in its Agent's workspace is on workspace 0, with an empty `output` while nobody looks at it. `active` is null when no window on the workspace that shows has the keyboard. `attention` marks a window that opened without the keyboard and has not had it since, for the bar to show, `fullscreen` marks a window that covers its output, and `output` names the display it is on. A shell overlay of namespace `crowbaros-mark` opened with no output is placed on the fullscreen window's display |
 | `{"op":"focus_workspace","id":2}` | Shows a workspace, from 1 to 9 |
-| `{"op":"focus_window","id":"0x2"}` | Shows a window's workspace, raises the window, and gives it the keyboard. For a thread's window in its Agent's workspace, the person goes there |
+| `{"op":"focus_window","id":"0x2"}` | Shows a window's workspace, raises the window, and gives it the keyboard. For a window in an Agent's workspace, the person goes there. A window a display shows already is focused where it is |
 | `{"op":"show_agent_workspace","thread":"t-1"}` | The person goes to a thread's Agent's workspace, on the display the pointer is on. Refused while locked, with no display, or for a thread with no window. `focus_workspace` ends the visit |
 | `{"op":"move_window","id":"0x2","workspace":3}` | Moves an app's window to one of the nine, a thread's window too. It takes no keyboard, and the workspace that shows stays. Refused while locked |
 | `{"op":"return_window","id":"0x2"}` | Sends a thread's window back to its Agent's workspace. Refused for a window no thread opened, and while locked |

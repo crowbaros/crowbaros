@@ -785,7 +785,9 @@ impl State {
     /// Shows a window's workspace, raises the window, and gives it the
     /// keyboard.
     pub(crate) fn focus_window(&mut self, surface: SurfaceId) {
-        if let Some(workspace) = self.workspace_of(surface) {
+        // A window some display shows already is focused where it is, and
+        // leaves a visit on another display alone.
+        if let Some(workspace) = self.workspace_of(surface).filter(|_| !self.window_is_shown(surface)) {
             match self.agent_workspace_thread(workspace).map(str::to_string) {
                 Some(thread) => {
                     // Shown where the person goes to look at its thread's

@@ -1180,3 +1180,45 @@ fn a_thread_no_longer_lists_what_a_display_showed_once_the_visit_ends() {
         "a live list lets go of what the display no longer shows"
     );
 }
+
+#[test]
+fn focusing_a_window_a_display_shows_leaves_a_visit_on_another_alone() {
+    let compositor = two_displays();
+    let mut control = Control::connect(&compositor);
+    let mut harness = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
+    // The person's window on the second display.
+    compositor.pointer(1700, 10);
+    let mut person = compositor.app();
+    person.open_toplevel("Mine", "foot", (300, 200), PERSON).unwrap();
+    let _agents = open_threads_window(&mut harness, "t-agent", "Page");
+    let mine = id_of(&snapshot(&mut control), "Mine");
+    compositor.pointer(10, 10);
+    reply(&mut control, r#"{"op":"show_agent_workspace","thread":"t-agent"}"#);
+    reply(&mut control, &format!(r#"{{"op":"focus_window","id":"{mine}"}}"#));
+    let snap = snapshot(&mut control);
+    assert!(
+        snap.contains(r#""visiting":"t-agent""#),
+        "the visit on the first display stays: {snap}"
+    );
+    assert!(snap.contains(&format!(r#""active":"{mine}""#)), "{snap}");
+}
+
+#[test]
+fn a_threads_focus_on_its_own_window_takes_the_person_there_unless_they_type() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut harness = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
+    let mut person = compositor.app();
+    person.listen_to_keyboard().unwrap();
+    person.open_toplevel("Mine", "foot", (300, 200), PERSON).unwrap();
+    let _agents = open_threads_window(&mut harness, "t-agent", "Page");
+    let page = id_of(&snapshot(&mut control), "Page");
+    let path = harness.sockets["t-agent"].path.clone();
+    let mut actions = crate::common::windows::WindowsClient::connect(&path).unwrap();
+
+    // While the person types, it is refused.
+    compositor.key(KEY_A, true);
+    compositor.key(KEY_A, false);
+    assert_eq!(actions.focus_window(&page).unwrap().name(), "typing");
+    assert!(snapshot(&mut control).contains(r#""visiting":null"#));
+}
