@@ -27,6 +27,7 @@ pub trait RequestDispatcher {
         &mut self,
         peer_id: u64,
         channel: Channel,
+        peer: Option<PeerProcess>,
         request: &Value,
         log: &mut Log,
     ) -> DispatchResult<Self::Broadcast>;
@@ -46,6 +47,14 @@ const WAITING_MARK: usize = 1024 * 1024;
 /// peer that reads, with the events that follow it.
 const EVENT_BACKLOG: usize = 4 * WAITING_MARK;
 
+/// The process that connected, as the kernel saw it then, and when it
+/// started, so it is not mistaken for a process given its ID later.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PeerProcess {
+    pub pid: u32,
+    pub start_time: Option<u64>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Channel {
     pub peer: &'static str,
@@ -57,6 +66,8 @@ pub struct Channel {
 
 pub struct Peer {
     id: u64,
+    /// The process that connected, as the kernel saw it then.
+    process: Option<PeerProcess>,
     stream: UnixStream,
     channel: Channel,
     reader: FrameDecoder,
@@ -94,8 +105,17 @@ pub struct Peer {
 
 impl Peer {
     pub fn new(id: u64, stream: UnixStream, channel: Channel) -> Self {
+        let process = crowbar_ipc::peer_cred(&stream)
+            .ok()
+            .map(|cred| cred.pid)
+            .filter(|pid| *pid != 0)
+            .map(|pid| PeerProcess {
+                pid,
+                start_time: crate::sys::start_time(pid),
+            });
         Self {
             id,
+            process,
             stream,
             channel,
             reader: FrameDecoder::new(DEFAULT_MAX_FRAME),
@@ -413,7 +433,7 @@ impl Peer {
             return;
         };
 
-        let outcome = service.dispatch_request(self.id, self.channel, &value, log);
+        let outcome = service.dispatch_request(self.id, self.channel, self.process, &value, log);
         if let Some(thread_id) = outcome.subscribe {
             self.subscriptions.insert(thread_id);
         }
@@ -442,6 +462,7 @@ mod tests {
             &mut self,
             _peer_id: u64,
             _channel: Channel,
+            _peer: Option<PeerProcess>,
             request: &Value,
             _log: &mut Log,
         ) -> DispatchResult<String> {

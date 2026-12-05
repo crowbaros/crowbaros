@@ -11,11 +11,13 @@ mod schema;
 mod subagents;
 mod threads;
 mod turns;
+mod waits;
 
 #[cfg(test)]
 mod tests;
 
 pub use records::*;
+pub use waits::WaitRecord;
 
 use crate::harness::STARTING_MODE;
 use crate::sys;

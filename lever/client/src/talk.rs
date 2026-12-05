@@ -200,6 +200,7 @@ fn event_thread(event: &Event) -> Option<&str> {
         | Event::Failed { thread, .. }
         | Event::Interrupted { thread, .. } => Some(thread.as_str()),
         Event::Commands { thread, .. } => thread.as_deref(),
+        Event::Wait { wait, .. } => Some(wait.thread.as_str()),
         Event::Activity { .. }
         | Event::Threads { .. }
         | Event::Models(_)

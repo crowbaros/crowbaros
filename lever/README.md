@@ -367,7 +367,7 @@ ACP today:
   directory (OpenCode), Lever resolves the calling thread first from the harness's `_meta` session ID hint
   when present (refusing unknown sessions) and otherwise from
   `CROWBAR_MCP_SESSION` (requiring an active in-flight turn on that thread).
-  Lever exposes sixteen tools: `make_project(name, place?)` (main thread
+  Lever exposes nineteen tools: `make_project(name, place?)` (main thread
   only; subagents are refused), which creates
   `~/Projects/<name>` (or `<place>/<name>` when `place` is given, using an
   existing directory as-is) and ties the calling thread to it; read-only
@@ -461,7 +461,8 @@ ACP today:
   in Ask first (`crowbar_wait`) because waiting changes nothing. A wait for a
   window to open or close, or for a process to end, is an act of its turn that
   shows as `working` while the wait is in progress and takes the wait's outcome
-  when it ends, so the person sees what the thread waits for. Captures and input tools continue
+  when it ends, so the person sees what the thread waits for. A wait that
+  outlasts the turn is `set_wait`'s, below. Captures and input tools continue
   working on a shared window after the person switches to another workspace
   (Fulcrum progresses the hidden window off screen at full speed while still
   refusing while locked). Every input tool requires a
@@ -489,8 +490,10 @@ ACP today:
   calls update Lever's per-session last-seen desktop context so the next turn
   does not repeat what the harness just read (ADR 0044); live subagent calls
   succeed without altering the parent session's ambient baseline. In Ask first, the harness asks the person before calling
-  `make_project` (respecting any explicit rule for `crowbar_make_project` in
-  the person's OpenCode rules), while allowing `crowbar_desktop_context`,
+  `make_project` or `set_wait` (respecting any explicit rule for
+  `crowbar_make_project` or `crowbar_set_wait` in the person's OpenCode
+  rules), while allowing `crowbar_desktop_context`, `crowbar_list_waits`,
+  `crowbar_end_wait`,
   `crowbar_read_clipboard`, `crowbar_read_selection`, `crowbar_capture_window`,
   `crowbar_capture_display`, `crowbar_capture`, `crowbar_zoom`, `crowbar_read_terminal`,
   `crowbar_click`, `crowbar_double_click`, `crowbar_drag`, `crowbar_scroll`, `crowbar_type`,
@@ -587,6 +590,88 @@ ACP today:
   current turn (and any outliving subagents or waiting requests on that
   session) finishes on the old session and Lever detaches that session once all
   of its work settles so the next turn opens in the project folder.
+- **A wait that outlasts its turn, and a schedule**
+  ([ADR 0052](../docs/adr/0052-a-thread-waits-on-what-happens-on-the-machine.md),
+  [ADR 0058](../docs/adr/0058-a-stop-holds-every-wait-until-the-persons-next-message-and-the-waits-are-kept.md)).
+  The `set_wait` tool sets one. When its event comes, the thread's next turn
+  starts with a message Lever writes: what the wait waited on, the event as
+  the in-turn `wait` tool returns it, and whether the wait goes on. The turn
+  is recorded with `"origin":"wait"`, and its `message` event carries
+  `"origin":"wait"` and the wait's ID (`"wait"`). It is a turn like any other:
+  it starts the thread's harness when none runs, shows in the mark, and runs in
+  the thread's mode, Model, and effort. `on` is one of:
+  - `window_opened` or `window_closed`, with at least one of `app_id`,
+    `title`, and `id`, matched as the in-turn wait matches them, on the
+    windows of the thread's own desktop context. Lever keeps the thread's
+    context watcher between turns while such a wait is set, and tries again
+    every 2 s when Fulcrum is not there. With `repeat: true` it comes each
+    time; otherwise once.
+  - `process_exited`, with the `pid` of a process in the thread's own control
+    group. Lever holds a pidfd for it, and keeps its start time, so after a
+    restart it watches the same process and not one given its ID since. A
+    process that ended while Lever was not running comes when Lever starts,
+    with its status unknown. A wait on a process is for once.
+  - `time`: a schedule. `at` (an RFC 3339 time with its offset, or seconds
+    since 1970) or `in_minutes` for once; `every_minutes` for again and
+    again, from `at`, or one interval from now. A time that passed while Lever
+    or the machine was not running comes once when Lever starts, and a
+    schedule then moves on to its next time after now.
+
+  A shared window drawing is not one: Fulcrum waits for a draw only under a
+  use or capture share, which lasts a turn or is an allowance of its own, so
+  the in-turn `wait` takes it and `set_wait` does not.
+
+  `list_waits` lists the thread's waits, and `end_wait(wait)` ends one of
+  them. Both are allowed by default in Ask first. `set_wait` is the Agent
+  setting itself to work later, so the thread's mode judges it: Ask first asks
+  the person, as for any tool that changes something
+  (`crowbar_set_wait`). Lever keeps each wait in its database with its
+  thread, through a restart of Lever or the machine. A wait ends when its
+  turn starts and it was for once, when the person or the Agent ends it, or
+  when its thread is archived or deleted.
+
+  The bounds:
+  - A thread has at most **8** waits, and the machine at most **64**.
+  - A wait starts at most **one turn a minute**, and **12 turns an hour**. A
+    wait that comes more often is held (`"held":"too-often"`) and starts no
+    turn, and the record says so, until the person's next message to the
+    thread or until they end it. A Stop and that message do not reset how
+    often it has started turns; lifting a `too-often` hold does.
+  - A schedule comes no more often than **every 5 minutes**, and is set at
+    most a year ahead. That bounds it: its times stay on their grid, so a
+    turn of it that started late, behind another turn, does not count
+    against the next.
+  - When a wait's event comes while its thread works, it waits for the
+    thread to be free, after any queued message. What else comes for that
+    wait meanwhile adds nothing to it. Two waits of one thread start their
+    turns one after the other.
+
+  **A Stop holds every wait.** A `stop` holds the waits of the thread it
+  stops, whether or not a turn works, and `stop-all` holds every thread's.
+  Held (`"held":"stop"`), a wait starts no turn, and what comes while it is
+  held starts none later: a schedule moves past its times, and a wait for once
+  whose time passed, or whose process ended, while it was held stays listed,
+  held as `"passed"`: no message lifts that, and it starts nothing until the
+  person or the Agent ends it. The waits are kept. The person's next message
+  to the thread lifts the hold on that thread's waits, and only those, whether
+  it came from the Agent's surface or a terminal, and whether it goes as a
+  turn, into one, or behind one. One that carries a capture lifts it once
+  it goes with the capture, and not if the capture fails or a Stop comes
+  first. A
+  message whose sender (`SO_PEERCRED`, with the start time Lever read when it
+  connected) is in a thread's control group, or in a thread's process group
+  where control groups are not there, goes as any message does, and lifts no
+  hold, so a thread cannot undo the person's Stop. So does one whose sender is
+  gone, or whose process ID another process has now: Lever cannot tell it
+  from a thread's. A thread's process that leaves its control group, as one
+  started with `systemd-run --user` or one that moves itself into another
+  group the person's account may write to, is not told from the person's,
+  and neither, where control groups are not there, is one that leaves its
+  process group (`setsid`): control groups are lifecycle here, not a
+  boundary against the person's own account. No wait
+  is set after a Stop, until that message. A hold, and the Stop's bar on new
+  waits, are kept in the database, and outlast a restart. An event a wait's
+  record could not take is kept and offered again every 5 s.
 - **A Stop the harness does not carry out is carried out by Lever.** Lever
   sends `session/cancel` and waits up to `--stop-timeout-ms` (5 seconds) for
   the turn to end. When it has not, Lever ends the turn as `stopped`, withdraws
@@ -1136,7 +1221,9 @@ and effort as they are when it goes. One goes when the turn before it ends
 harness to say whether it took a message: one it had yet to answer keeps its
 place ahead of those sent after it. A Stop drops all that waits on the
 thread, and one the harness had yet to say it took, and they stay in the
-record as `dropped`: nothing runs after the person said stop. What waits behind a turn that was interrupted, or stopped without
+record as `dropped`: nothing runs after the person said stop. A message the
+person sends lifts the hold a Stop put on the thread's waits, as
+[the harness](#the-harness) says. What waits behind a turn that was interrupted, or stopped without
 the person's Stop, waits for the person: their next message goes behind it,
 and all go. Messages that wait are in the record, and outlast Lever. The
 person takes one back with `unqueue`.
@@ -1245,6 +1332,8 @@ that waits, whether or not a turn is working, and with `turn`, only that
 turn's. A message sent to a thread whose history Lever is still reading from
 the harness is not sent after a Stop: it is answered `working` once the
 history is read. A thread with no turn working is answered `ok` too.
+A Stop holds the thread's waits until the person's next message to it, and
+keeps them (see [the harness](#the-harness)).
 
 Request:
 
@@ -1263,8 +1352,8 @@ Errors: `no-thread`, `invalid-request`.
 For global stop (from the mark's Stop control or `Super+Escape`, ADR 0046),
 `{"op":"stop-all"}` interrupts every thread currently working, waiting on a
 request or Share card, queued to drain, or with pending steers across the
-service, without revoking any active Fulcrum Shares or Allowances, and replies
-`{"reply":"ok","stopped":[...]}`.
+service, without revoking any active Fulcrum Shares or Allowances, holds every
+thread's waits, working or not, and replies `{"reply":"ok","stopped":[...]}`.
 
 #### `answer`
 
@@ -1352,6 +1441,45 @@ Reply:
 {"reply":"activity","working":["t-01a2b3c4d5e6"],"waiting":[]}
 ```
 
+#### `waits`
+
+Lists the waits that outlast their turn: every thread's, or one thread's with
+`thread`. With `"watch":true`, the connection is told of each change after,
+in `wait` events. The Agent's surface lists them from this.
+
+Request:
+
+```json
+{"op":"waits","watch":true}
+```
+
+Reply:
+
+```json
+{"reply":"waits","waits":[{"wait":"w-01a2b3c4d5e6","thread":"t-01a2b3c4d5e6","on":"time","what":"Every 30 minutes","repeat":true,"next":1796457600,"set":1796450000,"turns":0}]}
+```
+
+Each wait has Lever's `wait` ID, its `thread`, what it waits `on`
+(`window_opened`, `window_closed`, `process_exited`, or `time`), `what` it
+waits on in words, whether it waits again after its turn (`repeat`), when it
+was `set` and how many `turns` it has started, and when present: why it is
+`held` (`stop`, `too-often`, or `passed`), when a schedule comes `next`, and `came`
+when its event came and its turn starts once the thread is free. Times are in
+seconds since 1970.
+
+Errors: `invalid-request`, `storage-error`.
+
+#### `end-wait`
+
+Ends a wait. Either socket may end one.
+
+```json
+{"op":"end-wait","wait":"w-01a2b3c4d5e6"}
+```
+
+Reply `{"reply":"ok"}`, and a `wait` event with `"state":"ended"` follows.
+Errors: `no-wait`, `invalid-request`, `storage-error`.
+
 #### `error`
 
 A request Lever cannot answer gets one of three outcomes:
@@ -1386,6 +1514,9 @@ Pushed to every connection subscribed to `thread`:
   ```json
   {"event":"message","thread":"t-01a2b3c4d5e6","turn":1,"text":"List the files"}
   ```
+
+  A turn a wait started carries `"origin":"wait"` and the wait's ID in
+  `"wait"`, with the message Lever wrote for it.
 
   A turn the harness began itself, or one Lever ended when it went quiet and
   that works again, comes with `"text":""` and `"origin":"harness"`.
@@ -1549,6 +1680,18 @@ Pushed to every connection subscribed to `thread`:
   {"event":"interrupted","thread":"t-01a2b3c4d5e6","turn":1}
   ```
 
+Pushed to every connection that sent `waits` with `watch`:
+
+- **`wait`** — a wait was set, came, was held, was lifted, or ended. `state`
+  is `waiting`, `held`, or `ended`, and `wait` is the wait as `waits` lists
+  it. An ended wait says `why`: `came` (it was for once and its turn
+  started), `ended` (the person or the Agent ended it), or `thread` (its
+  thread was archived or deleted).
+
+  ```json
+  {"event":"wait","state":"held","wait":{"wait":"w-01a2b3c4d5e6","thread":"t-01a2b3c4d5e6","on":"window_opened","what":"A window opens (app foot)","repeat":true,"held":"stop","set":1796450000,"turns":1}}
+  ```
+
 ## State and logging
 
 Lever stores its state in `--state` (mode `0700`, owned by the person):
@@ -1557,7 +1700,9 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   plus `0600` sidecar `-wal`/`-shm` files): Lever's database holding `threads`
   (each with its Model, effort, and mode), `turns`, `acts`, `requests`,
   `notes` (with `raw_json` keeping the JSON of each update shown as a note),
-  `subagents`, `subagent_messages`, and `subagent_acts`, and the starting mode.
+  `subagents`, `subagent_messages`, and `subagent_acts`, the `waits` that
+  outlast their turn (each with its hold, its next time, and when it last
+  started turns), and the starting mode.
   A request that waits when Lever starts is withdrawn, as any turn or subagent
   that was still working is interrupted. A write the database does not take is
   logged as an `error` that names what could not be done and nothing a thread

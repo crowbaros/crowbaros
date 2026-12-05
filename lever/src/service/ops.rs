@@ -9,7 +9,7 @@ use super::wire::{
     initial_title, store_failed, thread_record_json, thread_summary_json, unix_now,
 };
 use super::{HarnessKey, Service};
-use crate::channel::{Channel, DispatchResult, RequestDispatcher};
+use crate::channel::{Channel, DispatchResult, PeerProcess, RequestDispatcher};
 use crate::fulcrum;
 use crate::handoff;
 use crate::log::Log;
@@ -64,10 +64,11 @@ impl RequestDispatcher for Service {
         &mut self,
         peer_id: u64,
         channel: Channel,
+        peer: Option<PeerProcess>,
         request: &Value,
         log: &mut Log,
     ) -> DispatchResult<Broadcast> {
-        let outcome = self.handle_request(peer_id, channel.is_person, channel.is_tool, request, log);
+        let outcome = self.handle_request_from(peer_id, channel.is_person, channel.is_tool, peer, request, log);
         DispatchResult {
             reply: outcome.reply,
             subscribe: outcome.subscribe,
@@ -85,7 +86,23 @@ impl Service {
         value: &Value,
         log: &mut Log,
     ) -> RequestOutcome {
+        self.handle_request_from(peer_id, is_person, is_tool, None, value, log)
+    }
+
+    /// Handles a request from the process `pid`, when Lever knows which
+    /// process sent it (`SO_PEERCRED`).
+    pub fn handle_request_from(
+        &mut self,
+        peer_id: u64,
+        is_person: bool,
+        is_tool: bool,
+        peer: Option<PeerProcess>,
+        value: &Value,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        self.request_peer = peer;
         let mut outcome = self.handle_op(peer_id, is_person, is_tool, value, log);
+        self.request_peer = None;
         outcome.broadcasts.extend(self.drain_queues(log));
         // An answer can free a prompt that waited on it.
         outcome.broadcasts.extend(self.send_held_prompts(log));
@@ -137,7 +154,18 @@ impl Service {
             "archive" | "delete" => self.handle_lifecycle(peer_id, op, value, log),
             "make-project" => self.handle_make_project(value, log),
             "list-dirs" => self.handle_list_dirs(value),
-            "send" => self.send_message(peer_id, is_person, value, false, log),
+            "send" => {
+                let outcome = self.send_message(peer_id, is_person, value, false, log);
+                // The person's next message lifts the hold a Stop put on the
+                // thread's waits; one from inside a thread does not (ADR 0058).
+                if self.request_from_thread() {
+                    outcome
+                } else {
+                    self.lift_holds_on_message(outcome, log)
+                }
+            }
+            "waits" => self.handle_waits(value, log),
+            "end-wait" => self.handle_end_wait(value, log),
             "unqueue" => self.handle_unqueue(value, log),
             "resume" => self.handle_resume(peer_id, value, log),
             "stop" => self.handle_stop(value, log),
@@ -151,6 +179,34 @@ impl Service {
             "terminal-text" if is_person => self.handle_terminal_text(value),
             _ => error_outcome("unsupported", "This request is not supported."),
         }
+    }
+
+    /// Whether the request in hand came from inside a thread's control group:
+    /// from the Agent, not the person.
+    pub(super) fn request_from_thread(&self) -> bool {
+        self.request_peer.is_some_and(|peer| {
+            sender_is_a_thread(peer.start_time, crate::sys::start_time(peer.pid), || {
+                self.cgroups.thread_id_for_pid(peer.pid).is_some()
+            })
+        })
+    }
+
+    /// Lifts the hold on the waits of the thread a message went to, once
+    /// Lever took it: as a turn, into one, or behind one. One whose reply
+    /// waits on a capture it carries lifts it once it goes with the capture.
+    pub(super) fn lift_holds_on_message(&mut self, mut outcome: RequestOutcome, log: &mut Log) -> RequestOutcome {
+        let went = match outcome.reply.as_ref() {
+            Some(reply) => matches!(reply["reply"].as_str(), Some("sent" | "steered" | "queued"))
+                .then(|| reply["thread"].as_str().map(str::to_string))
+                .flatten(),
+            // Its reply waits on a capture it carries, or on the thread's
+            // history: it lifts the hold once it goes, there.
+            None => None,
+        };
+        if let Some(thread) = went {
+            outcome.broadcasts.extend(self.lift_waits(&thread, log));
+        }
+        outcome
     }
 
     fn handle_status(&self) -> RequestOutcome {
@@ -410,6 +466,7 @@ impl Service {
                 thread_id: tid.to_string(),
                 value: value.clone(),
                 stopped: false,
+                from_thread: self.request_from_thread(),
             });
             return Err(RequestOutcome {
                 reply: None,
@@ -830,5 +887,35 @@ impl Service {
             prompt: Some(prompt),
             snapshot: Some((seq, snapshot)),
         }
+    }
+}
+
+/// Whether a message's sender counts as a thread's, not the person's: it is
+/// in a thread's control group, or it is not the process that connected any
+/// more (it is gone, or its ID is another's now), and so cannot be told from
+/// a thread's. Such a sender lifts no hold (ADR 0058).
+fn sender_is_a_thread(
+    started_at_connect: Option<u64>,
+    started_now: Option<u64>,
+    in_thread: impl FnOnce() -> bool,
+) -> bool {
+    match (started_at_connect, started_now) {
+        (Some(then), Some(now)) if then == now => in_thread(),
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+mod sender_tests {
+    use super::sender_is_a_thread;
+
+    #[test]
+    fn only_the_process_that_connected_and_is_in_no_thread_counts_as_the_person() {
+        assert!(!sender_is_a_thread(Some(7), Some(7), || false));
+        assert!(sender_is_a_thread(Some(7), Some(7), || true));
+        // Gone, or its ID given to another process since it connected.
+        assert!(sender_is_a_thread(Some(7), None, || false));
+        assert!(sender_is_a_thread(Some(7), Some(9), || false));
+        assert!(sender_is_a_thread(None, Some(7), || false));
     }
 }

@@ -74,6 +74,83 @@ pub fn unqueue(lever: &mut Connection, thread: &str, queued: &str) -> Result<End
     Ok(Ended::Done)
 }
 
+/// How long until `at`, as the person reads it.
+fn from_now(at: i64, now: i64) -> String {
+    let secs = (at - now).max(0);
+    match secs {
+        0..60 => "in under a minute".to_string(),
+        60..3600 => format!("in {} min", secs / 60),
+        3600..86_400 => format!("in {} h {} min", secs / 3600, (secs % 3600) / 60),
+        _ => format!("in {} days", secs / 86_400),
+    }
+}
+
+/// `crowbar-agent waits`: every wait that outlasts its turn, with its thread,
+/// what it waits on, and how it stands.
+pub fn waits(lever: &mut Connection) -> Result<Ended> {
+    let reply = lever.request(&ClientRequest::Waits {
+        thread: None,
+        watch: false,
+    })?;
+    if refused(&reply).is_some() {
+        return Ok(Ended::Failed);
+    }
+    let Reply::Waits { waits } = reply else {
+        return Ok(Ended::Failed);
+    };
+    if waits.is_empty() {
+        eprintln!("No thread waits on anything.");
+        return Ok(Ended::Done);
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    for wait in &waits {
+        let mut how = Vec::new();
+        match wait.held.as_deref() {
+            Some("too-often") => how.push("held: it came too often".to_string()),
+            Some("passed") => how.push("passed while it was held: it will not come".to_string()),
+            Some(_) => how.push("held until your next message to the thread".to_string()),
+            None => {}
+        }
+        if wait.came {
+            how.push("came: its turn starts when the thread is free".to_string());
+        }
+        if let (Some(next), None) = (wait.next, wait.held.as_ref()) {
+            how.push(format!("next {}", from_now(next, now)));
+        }
+        if !wait.repeat && wait.on != "time" {
+            how.push("once".to_string());
+        }
+        let how = if how.is_empty() {
+            String::new()
+        } else {
+            format!("  ({})", how.join(", "))
+        };
+        println!(
+            "{}  {}  {}{how}",
+            plain(&wait.wait),
+            plain(&wait.thread),
+            plain(&wait.what)
+        );
+    }
+    Ok(Ended::Done)
+}
+
+/// `crowbar-agent end-wait W`: end a wait.
+pub fn end_wait(lever: &mut Connection, wait: &str) -> Result<Ended> {
+    let reply = lever.request(&ClientRequest::EndWait { wait: wait.to_string() })?;
+    if refused(&reply).is_some() {
+        return Ok(Ended::Failed);
+    }
+    if !matches!(reply, Reply::Ok) {
+        return Ok(Ended::Failed);
+    }
+    eprintln!("Ended.");
+    Ok(Ended::Done)
+}
+
 /// `crowbar-agent --resume ID --project NAME [--place DIR | --path DIR]`:
 /// make a thread a project tied to a folder.
 pub fn make_project(

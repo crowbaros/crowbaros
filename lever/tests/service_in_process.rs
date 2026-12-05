@@ -11870,3 +11870,313 @@ fn parked_alias_draw_wait_does_not_destroy_reused_ephemeral_id_after_reconnect()
 
     svc.shutdown(&mut log).unwrap();
 }
+
+/// What `waits` says of a thread's one wait, held or not.
+fn first_wait_held(svc: &mut Service, log: &mut Log) -> serde_json::Value {
+    let out = svc.handle_request(1, false, false, &json!({ "op": "waits" }), log);
+    let reply = out.reply.unwrap();
+    assert_eq!(reply["reply"], "waits", "{reply}");
+    reply["waits"][0]
+        .get("held")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null)
+}
+
+#[test]
+fn a_message_with_a_capture_lifts_a_stops_hold_once_it_goes_and_not_when_its_capture_fails() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.set_display_capture(
+        "Virtual-1",
+        json!({
+            "reply": "capture",
+            "kind": "display",
+            "name": "Virtual-1",
+            "width": 1920,
+            "height": 1080,
+            "scale": 120,
+            "mime": "image/png",
+            "bytes": 67,
+            "data_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+        }),
+    );
+    let (mut svc, handle, mut log, db_path) =
+        build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    // A thread, with a turn done.
+    let out = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "hello" }), &mut log);
+    let tid = out.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-wait-1", "ask-first");
+    finish_turn(&mut svc, &handle, &mut log, &tid, 1);
+
+    // A wait the thread set, as Lever keeps it.
+    Store::open(&db_path, unix_now())
+        .unwrap()
+        .insert_wait(&crowbar_lever::store::WaitRecord {
+            id: "w-0123456789ab".into(),
+            thread_id: tid.clone(),
+            kind: "time".into(),
+            spec: r#"{"every":3600}"#.into(),
+            what: "Every hour".into(),
+            repeat: true,
+            held: None,
+            held_at: None,
+            lifted_at: None,
+            next_at: Some(unix_now() + 3600),
+            pending: None,
+            fired: Vec::new(),
+            turns: 0,
+            created_at: unix_now(),
+        })
+        .unwrap();
+
+    // The person stops the thread: its wait is held.
+    let out = svc.handle_request(1, false, false, &json!({ "op": "stop", "thread": tid }), &mut log);
+    assert_eq!(out.reply.unwrap()["reply"], "ok");
+    assert_eq!(first_wait_held(&mut svc, &mut log), "stop");
+
+    // A message whose capture fails never goes, and lifts nothing.
+    fulcrum.grant_visual(&tid, "display", "NOPE-9", "once");
+    let (reply, _, _) = request_with_capture(
+        &mut svc,
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send", "thread": tid, "text": "look at this",
+            "shares": [{ "kind": "display", "scope": "once", "target": "NOPE-9" }]
+        }),
+        &mut log,
+    );
+    assert_eq!(reply.unwrap()["reply"], "error");
+    assert_eq!(first_wait_held(&mut svc, &mut log), "stop");
+
+    // One whose capture is still being taken has not gone: the hold stays.
+    fulcrum.grant_visual(&tid, "display", "Virtual-1", "once");
+    let out = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send", "thread": tid, "text": "look at the screen",
+            "shares": [{ "kind": "display", "scope": "once", "target": "Virtual-1" }]
+        }),
+        &mut log,
+    );
+    assert!(out.reply.is_none(), "the reply waits on the capture");
+    assert_eq!(first_wait_held(&mut svc, &mut log), "stop");
+
+    // It goes with its capture: the hold lifts.
+    let eff = wait_capture(&mut svc, &mut log);
+    let sent = eff.replies.iter().find(|r| r.peer_id == 1).expect("the send's reply");
+    assert_eq!(sent.message["reply"], "sent", "{}", sent.message);
+    assert!(
+        eff.broadcasts
+            .iter()
+            .any(|b| b.message["event"] == "wait" && b.message["state"] == "waiting"),
+        "the lift is told"
+    );
+    assert_eq!(first_wait_held(&mut svc, &mut log), serde_json::Value::Null);
+
+    svc.shutdown(&mut log).unwrap();
+    drop(fulcrum);
+}
+
+#[test]
+fn a_wait_left_on_an_archived_thread_ends_and_starts_nothing() {
+    let dir = TempDir::new();
+    let db_path = dir.0.join("lever.db");
+    // As a Lever that stopped after archiving a thread, before ending its
+    // waits, left them: a wait due now on an archived thread.
+    {
+        let store = Store::open(&db_path, unix_now()).unwrap();
+        let now = unix_now();
+        store
+            .begin_turn(
+                "t-0123456789ab",
+                Some(crowbar_lever::store::NewThread {
+                    title: "Archived",
+                    cwd: "/tmp",
+                    harness_name: Some("Fake"),
+                    mode: "ask-first",
+                }),
+                "hello",
+                None,
+                None,
+                now - 100,
+            )
+            .unwrap();
+        store.finish_turn("t-0123456789ab", 1, "done", None, now - 90).unwrap();
+        store
+            .insert_wait(&crowbar_lever::store::WaitRecord {
+                id: "w-0123456789ab".into(),
+                thread_id: "t-0123456789ab".into(),
+                kind: "time".into(),
+                spec: r#"{"every":null}"#.into(),
+                what: "At a time".into(),
+                repeat: false,
+                held: None,
+                held_at: None,
+                lifted_at: None,
+                next_at: Some(now - 10),
+                pending: None,
+                fired: Vec::new(),
+                turns: 0,
+                created_at: now - 95,
+            })
+            .unwrap();
+        store.archive_thread("t-0123456789ab", true).unwrap();
+        store.close().unwrap();
+    }
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let woke = svc.on_wake(&mut log);
+    assert!(
+        woke.broadcasts
+            .iter()
+            .any(|b| b.message["event"] == "wait" && b.message["state"] == "ended"),
+        "the wait ends"
+    );
+    assert_eq!(handle.spawns(), 0, "no harness starts for an archived thread");
+    let out = svc.handle_request(1, false, false, &json!({ "op": "waits" }), &mut log);
+    assert_eq!(out.reply.unwrap()["waits"], json!([]));
+    // And Lever does not wake at once again for it.
+    svc.on_wake(&mut log);
+    assert_ne!(svc.poll_timeout_ms(), 0, "Lever spins on an archived thread's wait");
+}
+
+#[test]
+fn a_cancelled_capture_send_leaves_nothing_a_threads_message_could_lift_a_stop_with() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.set_display_capture(
+        "Virtual-1",
+        json!({
+            "reply": "capture", "kind": "display", "name": "Virtual-1", "width": 1920, "height": 1080,
+            "scale": 120, "mime": "image/png", "bytes": 67,
+            "data_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+        }),
+    );
+    let (mut svc, handle, mut log, db_path) =
+        build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    let out = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "hello" }), &mut log);
+    let tid = out.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-wait-2", "ask-first");
+    finish_turn(&mut svc, &handle, &mut log, &tid, 1);
+    Store::open(&db_path, unix_now())
+        .unwrap()
+        .insert_wait(&crowbar_lever::store::WaitRecord {
+            id: "w-0123456789ac".into(),
+            thread_id: tid.clone(),
+            kind: "time".into(),
+            spec: r#"{"every":3600}"#.into(),
+            what: "Every hour".into(),
+            repeat: true,
+            held: None,
+            held_at: None,
+            lifted_at: None,
+            next_at: Some(unix_now() + 3600),
+            pending: None,
+            fired: Vec::new(),
+            turns: 0,
+            created_at: unix_now(),
+        })
+        .unwrap();
+    svc.handle_request(1, false, false, &json!({ "op": "stop", "thread": tid }), &mut log);
+    assert_eq!(first_wait_held(&mut svc, &mut log), "stop");
+
+    // The person sends a message with a capture, and their connection
+    // closes while it is taken: it never goes.
+    fulcrum.grant_visual(&tid, "display", "Virtual-1", "once");
+    let send = json!({
+        "op": "send", "thread": tid, "text": "look at the screen",
+        "shares": [{ "kind": "display", "scope": "once", "target": "Virtual-1" }]
+    });
+    assert!(svc.handle_request(1, false, false, &send, &mut log).reply.is_none());
+    svc.on_peer_gone(1);
+    let _ = wait_capture(&mut svc, &mut log);
+    assert_eq!(first_wait_held(&mut svc, &mut log), "stop");
+
+    // A message with a capture from inside a thread (a sender Lever cannot
+    // tell from one) goes, and lifts nothing.
+    fulcrum.grant_visual(&tid, "display", "Virtual-1", "once");
+    let from_thread = crowbar_lever::channel::PeerProcess {
+        pid: std::process::id(),
+        start_time: Some(1),
+    };
+    let out = svc.handle_request_from(2, false, false, Some(from_thread), &send, &mut log);
+    assert!(out.reply.is_none(), "the reply waits on the capture");
+    let eff = wait_capture(&mut svc, &mut log);
+    let sent = eff.replies.iter().find(|r| r.peer_id == 2).expect("the send's reply");
+    assert_eq!(sent.message["reply"], "sent", "{}", sent.message);
+    assert_eq!(
+        first_wait_held(&mut svc, &mut log),
+        "stop",
+        "a thread lifted the person's Stop"
+    );
+
+    svc.shutdown(&mut log).unwrap();
+    drop(fulcrum);
+}
+
+#[test]
+fn a_stop_outlasts_a_restart_and_a_thread_sets_no_wait_until_the_persons_message() {
+    let dir = TempDir::new();
+    let db_path = dir.0.join("lever.db");
+    // A Lever that stopped after the person stopped a thread.
+    {
+        let store = Store::open(&db_path, unix_now()).unwrap();
+        let now = unix_now();
+        store
+            .begin_turn(
+                "t-0123456789ad",
+                Some(crowbar_lever::store::NewThread {
+                    title: "Stopped",
+                    cwd: "/tmp",
+                    harness_name: Some("Fake"),
+                    mode: "full-access",
+                }),
+                "hello",
+                None,
+                None,
+                now - 100,
+            )
+            .unwrap();
+        store
+            .finish_turn("t-0123456789ad", 1, "stopped", None, now - 90)
+            .unwrap();
+        store.set_waits_stopped(Some("t-0123456789ad"), true).unwrap();
+        store.close().unwrap();
+    }
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    svc.on_wake(&mut log);
+
+    // A message from inside the thread, which lifts nothing, starts a turn.
+    let from_thread = crowbar_lever::channel::PeerProcess {
+        pid: std::process::id(),
+        start_time: Some(1),
+    };
+    let out = svc.handle_request_from(
+        2,
+        true,
+        false,
+        Some(from_thread),
+        &json!({ "op": "send", "thread": "t-0123456789ad", "text": "set it again" }),
+        &mut log,
+    );
+    assert_eq!(out.reply.unwrap()["reply"], "sent");
+    drive_init_and_session(&mut svc, &handle, &mut log, "t-0123456789ad", "s-stop-1", "full-access");
+    let servers = handle.mcp_servers_for("t-0123456789ad");
+    let env = |key: &str| servers[0].env.iter().find(|(k, _)| k == key).unwrap().1.clone();
+    let call = json!({
+        "op": "mcp-call",
+        "auth": env(crowbar_lever::mcp::ENV_MCP_AUTH),
+        "session": env(crowbar_lever::mcp::ENV_MCP_SESSION),
+        "tool": "set_wait",
+        "arguments": { "on": "time", "in_minutes": 600 }
+    });
+
+    // That turn sets no wait: the person's Stop still holds.
+    let reply = svc.handle_request(9, false, true, &call, &mut log).reply.unwrap();
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(reply["text"].as_str().unwrap().contains("stopped"), "{reply}");
+}

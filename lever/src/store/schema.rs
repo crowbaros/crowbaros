@@ -13,7 +13,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  key TEXT PRIMARY KEY,\n\
                  value TEXT NOT NULL\n\
              );\n\
-             INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '11');\n\
+             INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '12');\n\
              CREATE TABLE IF NOT EXISTS threads (\n\
                  id TEXT PRIMARY KEY,\n\
                  title TEXT NOT NULL,\n\
@@ -143,6 +143,23 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  detail TEXT,\n\
                  seq INTEGER NOT NULL,\n\
                  UNIQUE(subagent_id, harness_call_id)\n\
+             );\n\
+             CREATE TABLE IF NOT EXISTS waits (\n\
+                 seq INTEGER PRIMARY KEY AUTOINCREMENT,\n\
+                 id TEXT NOT NULL UNIQUE,\n\
+                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,\n\
+                 kind TEXT NOT NULL,\n\
+                 spec TEXT NOT NULL,\n\
+                 what TEXT NOT NULL,\n\
+                 repeat INTEGER NOT NULL DEFAULT 0,\n\
+                 held TEXT,\n\
+                 held_at INTEGER,\n\
+                 lifted_at INTEGER,\n\
+                 next_at INTEGER,\n\
+                 pending TEXT,\n\
+                 fired TEXT NOT NULL DEFAULT '[]',\n\
+                 turns INTEGER NOT NULL DEFAULT 0,\n\
+                 created_at INTEGER NOT NULL\n\
              );",
     )
     .map_err(|e| format!("could not initialize database {}: {e}", path.display()))?;
@@ -163,6 +180,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(conn, "queued", "had_shares", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "turns", "shares", "TEXT")?;
     ensure_column(conn, "steers", "shares", "TEXT")?;
+    ensure_column(conn, "threads", "waits_stopped", "INTEGER NOT NULL DEFAULT 0")?;
 
     // Any turn or subagent left working by a Lever that ended abruptly is
     // interrupted, and a request that waited went with the harness that asked it.

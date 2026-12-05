@@ -156,7 +156,10 @@ pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
             WireReply::Dirs(listing) => Some(LeverMessage::Dirs(listing)),
             WireReply::Ok => Some(LeverMessage::Ok),
             WireReply::Error { code, message, request } => Some(LeverMessage::Error { code, message, request }),
-            WireReply::McpTools { .. } | WireReply::McpResult { .. } | WireReply::Unknown => None,
+            // The Agent's surface does not list waits yet.
+            WireReply::McpTools { .. } | WireReply::McpResult { .. } | WireReply::Waits { .. } | WireReply::Unknown => {
+                None
+            }
         },
         ServerMessage::Event(event) => match event {
             WireEvent::Activity { working, waiting } => Some(LeverMessage::Activity { working, waiting }),
@@ -276,7 +279,7 @@ pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
             WireEvent::Stopped { thread, turn } => Some(LeverMessage::Stopped { thread, turn }),
             WireEvent::Failed { thread, turn, message } => Some(LeverMessage::Failed { thread, turn, message }),
             WireEvent::Interrupted { thread, turn } => Some(LeverMessage::Interrupted { thread, turn }),
-            WireEvent::Unknown => None,
+            WireEvent::Wait { .. } | WireEvent::Unknown => None,
         },
     }
 }

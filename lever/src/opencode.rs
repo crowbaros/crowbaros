@@ -220,6 +220,10 @@ fn ask_first_permission_for_with_actions(
     permission.insert("crowbar_*".to_string(), rules_for(documents, agent_name, "crowbar_*"));
     let make_project = format!("{}_{}", crate::mcp::MCP_SERVER_NAME, crate::mcp::TOOL_MAKE_PROJECT);
     permission.insert(make_project.clone(), rules_for(documents, agent_name, &make_project));
+    // A wait that outlasts its turn is the Agent setting itself to work
+    // later, so the thread's mode judges it (ADR 0052).
+    let set_wait = format!("{}_{}", crate::mcp::MCP_SERVER_NAME, crate::mcp::TOOL_SET_WAIT);
+    permission.insert(set_wait.clone(), rules_for(documents, agent_name, &set_wait));
     let desktop_context = format!("{}_{}", crate::mcp::MCP_SERVER_NAME, crate::mcp::TOOL_DESKTOP_CONTEXT);
     permission.insert(
         desktop_context.clone(),
@@ -240,6 +244,8 @@ fn ask_first_permission_for_with_actions(
         crate::mcp::TOOL_WAIT,
         crate::mcp::TOOL_ZOOM,
         crate::mcp::TOOL_READ_TERMINAL,
+        crate::mcp::TOOL_LIST_WAITS,
+        crate::mcp::TOOL_END_WAIT,
     ] {
         let key = format!("{}_{tool}", crate::mcp::MCP_SERVER_NAME);
         permission.insert(key.clone(), rules_for_default_allow(documents, agent_name, &key));
@@ -1051,6 +1057,7 @@ mod tests {
                 "edit": { "*": "ask" },
                 "crowbar_*": { "*": "ask" },
                 "crowbar_make_project": { "*": "ask" },
+                "crowbar_set_wait": { "*": "ask" },
                 "crowbar_desktop_context": { "*": "allow" },
                 "crowbar_read_clipboard": { "*": "allow" },
                 "crowbar_read_selection": { "*": "allow" },
@@ -1065,7 +1072,9 @@ mod tests {
                 "crowbar_key": { "*": "allow" },
                 "crowbar_wait": { "*": "allow" },
                 "crowbar_zoom": { "*": "allow" },
-                "crowbar_read_terminal": { "*": "allow" }
+                "crowbar_read_terminal": { "*": "allow" },
+                "crowbar_list_waits": { "*": "allow" },
+                "crowbar_end_wait": { "*": "allow" }
             })
         );
 
@@ -1086,6 +1095,7 @@ mod tests {
                 "edit": { "*": "ask", "secret/**": "deny" },
                 "crowbar_*": { "*": "ask" },
                 "crowbar_make_project": { "*": "ask" },
+                "crowbar_set_wait": { "*": "ask" },
                 "crowbar_desktop_context": { "*": "allow" },
                 "crowbar_read_clipboard": { "*": "allow" },
                 "crowbar_read_selection": { "*": "allow" },
@@ -1100,7 +1110,9 @@ mod tests {
                 "crowbar_key": { "*": "allow" },
                 "crowbar_wait": { "*": "allow" },
                 "crowbar_zoom": { "*": "allow" },
-                "crowbar_read_terminal": { "*": "allow" }
+                "crowbar_read_terminal": { "*": "allow" },
+                "crowbar_list_waits": { "*": "allow" },
+                "crowbar_end_wait": { "*": "allow" }
             })
         );
         // Order is what decides, so it is kept.
@@ -1166,6 +1178,7 @@ mod tests {
                 "edit": { "*": "deny" },
                 "crowbar_*": { "*": "deny" },
                 "crowbar_make_project": { "*": "deny" },
+                "crowbar_set_wait": { "*": "deny" },
                 "crowbar_desktop_context": { "*": "deny" },
                 "crowbar_read_clipboard": { "*": "deny" },
                 "crowbar_read_selection": { "*": "deny" },
@@ -1180,7 +1193,9 @@ mod tests {
                 "crowbar_key": { "*": "deny" },
                 "crowbar_wait": { "*": "deny" },
                 "crowbar_zoom": { "*": "deny" },
-                "crowbar_read_terminal": { "*": "deny" }
+                "crowbar_read_terminal": { "*": "deny" },
+                "crowbar_list_waits": { "*": "deny" },
+                "crowbar_end_wait": { "*": "deny" }
             })
         );
         let listed = json!({ "permissions": [
@@ -1195,6 +1210,7 @@ mod tests {
                 "edit": { "*": "ask", "secret/**": "deny" },
                 "crowbar_*": { "*": "ask" },
                 "crowbar_make_project": { "*": "ask" },
+                "crowbar_set_wait": { "*": "ask" },
                 "crowbar_desktop_context": { "*": "allow" },
                 "crowbar_read_clipboard": { "*": "allow" },
                 "crowbar_read_selection": { "*": "allow" },
@@ -1209,7 +1225,9 @@ mod tests {
                 "crowbar_key": { "*": "allow" },
                 "crowbar_wait": { "*": "allow" },
                 "crowbar_zoom": { "*": "allow" },
-                "crowbar_read_terminal": { "*": "allow" }
+                "crowbar_read_terminal": { "*": "allow" },
+                "crowbar_list_waits": { "*": "allow" },
+                "crowbar_end_wait": { "*": "allow" }
             })
         );
 
@@ -1319,6 +1337,7 @@ mod tests {
                 "edit": { "*": "ask", "secret/**": "deny" },
                 "crowbar_*": { "*": "ask" },
                 "crowbar_make_project": { "*": "ask" },
+                "crowbar_set_wait": { "*": "ask" },
                 "crowbar_desktop_context": { "*": "allow" },
                 "crowbar_read_clipboard": { "*": "allow" },
                 "crowbar_read_selection": { "*": "allow" },
@@ -1333,7 +1352,9 @@ mod tests {
                 "crowbar_key": { "*": "allow" },
                 "crowbar_wait": { "*": "allow" },
                 "crowbar_zoom": { "*": "allow" },
-                "crowbar_read_terminal": { "*": "allow" }
+                "crowbar_read_terminal": { "*": "allow" },
+                "crowbar_list_waits": { "*": "allow" },
+                "crowbar_end_wait": { "*": "allow" }
             })
         );
         // Older names are renamed whole before any pattern is matched: `ba*`
@@ -1348,6 +1369,7 @@ mod tests {
                 "edit": { "*": "ask", "secret/**": "deny" },
                 "crowbar_*": { "*": "ask" },
                 "crowbar_make_project": { "*": "ask" },
+                "crowbar_set_wait": { "*": "ask" },
                 "crowbar_desktop_context": { "*": "allow" },
                 "crowbar_read_clipboard": { "*": "allow" },
                 "crowbar_read_selection": { "*": "allow" },
@@ -1362,7 +1384,9 @@ mod tests {
                 "crowbar_key": { "*": "allow" },
                 "crowbar_wait": { "*": "allow" },
                 "crowbar_zoom": { "*": "allow" },
-                "crowbar_read_terminal": { "*": "allow" }
+                "crowbar_read_terminal": { "*": "allow" },
+                "crowbar_list_waits": { "*": "allow" },
+                "crowbar_end_wait": { "*": "allow" }
             })
         );
         assert!(matches_wildcard("shell", "*"));

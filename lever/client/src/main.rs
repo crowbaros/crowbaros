@@ -38,6 +38,8 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent models                   list the Models the harness offers
        crowbar-agent efforts M                list the effort levels of Model M
        crowbar-agent commands                 list the slash commands the harness offers
+       crowbar-agent waits                    list what the threads wait on
+       crowbar-agent end-wait W               end wait W
        crowbar-agent free-models [on|off]     show or switch OpenCode's free hosted Models
        crowbar-agent default-mode [MODE]      show or set the mode new threads start in
        crowbar-agent login                    sign in to a provider with OpenCode
@@ -107,6 +109,10 @@ enum Command {
         model: String,
     },
     Commands,
+    Waits,
+    EndWait {
+        wait: String,
+    },
     FreeModels {
         enabled: Option<bool>,
     },
@@ -117,7 +123,7 @@ enum Command {
 }
 
 /// Reads the command line, without the program's name. `status`, `models`,
-/// `efforts`, `commands`, `free-models`, and `login` are commands only as the
+/// `efforts`, `commands`, `waits`, `end-wait`, `free-models`, and `login` are commands only as the
 /// first word: a request
 /// that starts with one goes in quotes with the rest of it, or after `--`.
 fn command(args: &[String]) -> Result<Command, String> {
@@ -409,6 +415,10 @@ fn command(args: &[String]) -> Result<Command, String> {
         Some("efforts") => Err("efforts takes a Model ID, as `crowbar-agent models` shows it".to_string()),
         Some("commands") if words.len() == 1 => Ok(Command::Commands),
         Some("commands") => Err("commands takes nothing else".to_string()),
+        Some("waits") if words.len() == 1 => Ok(Command::Waits),
+        Some("waits") => Err("waits takes nothing else".to_string()),
+        Some("end-wait") if words.len() == 2 => Ok(Command::EndWait { wait: words[1].clone() }),
+        Some("end-wait") => Err("end-wait takes a wait's ID, as `crowbar-agent waits` shows it".to_string()),
         Some("login") if words.len() == 1 => Ok(Command::Login),
         Some("login") => Err("login takes nothing else".to_string()),
         Some("free-models") if words.len() == 1 => Ok(Command::FreeModels { enabled: None }),
@@ -496,6 +506,8 @@ fn main() -> ExitCode {
         Command::Models => commands::models(&mut lever),
         Command::Efforts { model } => commands::efforts(&mut lever, model),
         Command::Commands => commands::commands(&mut lever),
+        Command::Waits => commands::waits(&mut lever),
+        Command::EndWait { wait } => commands::end_wait(&mut lever, wait),
         Command::FreeModels { enabled } => commands::free_models(&mut lever, *enabled),
         Command::Status => commands::status(&mut lever),
         Command::Login | Command::Help | Command::Version => Ok(Ended::Done),
@@ -618,6 +630,10 @@ mod tests {
             })
         );
         assert_eq!(read(&["commands"]), Ok(Command::Commands));
+        assert_eq!(read(&["waits"]), Ok(Command::Waits));
+        assert_eq!(read(&["end-wait", "w-1"]), Ok(Command::EndWait { wait: "w-1".into() }));
+        assert!(read(&["end-wait"]).is_err());
+        assert!(read(&["waits", "now"]).is_err());
         assert_eq!(
             read(&["--resume", "t-k3f9q2xz", "--effort", "high"]),
             Ok(Command::SetEffort {

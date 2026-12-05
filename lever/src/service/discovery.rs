@@ -55,6 +55,9 @@ pub(super) struct PendingSend {
     /// The person stopped the thread before it went: it is answered
     /// `working` and not sent.
     pub(super) stopped: bool,
+    /// It came from inside a thread's control group, so it lifts no hold on
+    /// the thread's waits (ADR 0058).
+    pub(super) from_thread: bool,
 }
 
 /// What applying a pass's sessions did.
@@ -905,7 +908,10 @@ impl Service {
                 });
                 continue;
             }
-            let outcome = self.send_message(item.peer_id, item.is_person, &item.value, false, log);
+            let mut outcome = self.send_message(item.peer_id, item.is_person, &item.value, false, log);
+            if !item.from_thread {
+                outcome = self.lift_holds_on_message(outcome, log);
+            }
             effects.broadcasts.extend(outcome.broadcasts);
             if let Some(reply) = outcome.reply {
                 effects.replies.push(PeerReply {

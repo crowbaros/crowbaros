@@ -659,6 +659,40 @@ pub struct DirListing {
     pub entries: Vec<DirEntry>,
 }
 
+/// One wait that outlasts its turn (ADR 0052, ADR 0058), in a `waits` reply
+/// or a `wait` event.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitWire {
+    /// Lever's ID for it, `w-...`.
+    pub wait: String,
+    pub thread: String,
+    /// What it waits on: `window_opened`, `window_closed`, `process_exited`,
+    /// or `time`.
+    pub on: String,
+    /// What it waits on, in words the person reads.
+    pub what: String,
+    /// Whether it waits again after its turn starts.
+    #[serde(default)]
+    pub repeat: bool,
+    /// Why it is held, when it is: `stop`, `too-often`, or `passed` (it was
+    /// for once, and what it waited for came while a Stop held it: it comes
+    /// never, and is kept until it is ended).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<String>,
+    /// For a wait on the clock, when it next comes, in seconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<i64>,
+    /// When it was set, in seconds since 1970.
+    #[serde(default)]
+    pub set: i64,
+    /// How many turns it has started.
+    #[serde(default)]
+    pub turns: u64,
+    /// Its event came, and its turn starts once the thread is free.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub came: bool,
+}
+
 /// Full payload of a `resumed` reply.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResumedWire {
@@ -782,6 +816,15 @@ pub enum ClientRequest {
     SetDefaultMode {
         mode: String,
     },
+    Waits {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        watch: bool,
+    },
+    EndWait {
+        wait: String,
+    },
     McpListTools {
         auth: String,
     },
@@ -892,6 +935,10 @@ pub enum Reply {
     McpTools {
         #[serde(default)]
         tools: Vec<Value>,
+    },
+    Waits {
+        #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+        waits: Vec<WaitWire>,
     },
     McpResult {
         ok: bool,
@@ -1060,6 +1107,16 @@ pub enum Event {
     Interrupted {
         thread: String,
         turn: u64,
+    },
+    /// A wait was set, came, was held or lifted, or ended. `state` is
+    /// `waiting`, `held`, or `ended`; an ended wait says `why`: `came`,
+    /// `ended` (the person or the Agent ended it), or `thread` (its thread
+    /// was archived or deleted).
+    Wait {
+        state: String,
+        wait: WaitWire,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
     },
     /// Any unrecognized future broadcast event tag, skipped cleanly by clients.
     #[serde(other)]

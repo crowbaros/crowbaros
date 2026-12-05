@@ -1,0 +1,287 @@
+//! Waits that outlast their turn (ADR 0052, ADR 0058): each is kept with its
+//! thread, through a restart of Lever or the machine, until it ends.
+
+use super::Store;
+use rusqlite::{OptionalExtension, Row, params};
+
+/// One wait that outlasts its turn, as the record keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitRecord {
+    /// Lever's ID for it, `w-...`.
+    pub id: String,
+    pub thread_id: String,
+    /// What it waits on: `window_opened`, `window_closed`, `process_exited`,
+    /// or `time`.
+    pub kind: String,
+    /// The wait's filters and times, as JSON.
+    pub spec: String,
+    /// What it waits on, in words the person reads.
+    pub what: String,
+    /// Whether it waits again after its turn starts.
+    pub repeat: bool,
+    /// Why it is held, when it is: `stop`, `too-often`, or `passed`.
+    pub held: Option<String>,
+    pub held_at: Option<i64>,
+    pub lifted_at: Option<i64>,
+    /// For a wait on the clock, when it next comes.
+    pub next_at: Option<i64>,
+    /// An event that came while the thread worked, as JSON. Its turn starts
+    /// once the thread is free.
+    pub pending: Option<String>,
+    /// When it started a turn, within the last hour.
+    pub fired: Vec<i64>,
+    /// How many turns it has started.
+    pub turns: u64,
+    pub created_at: i64,
+}
+
+const COLUMNS: &str =
+    "id, thread_id, kind, spec, what, repeat, held, held_at, lifted_at, next_at, pending, fired, turns, created_at";
+
+fn wait_from_row(r: &Row<'_>) -> rusqlite::Result<WaitRecord> {
+    let fired: String = r.get(11)?;
+    Ok(WaitRecord {
+        id: r.get(0)?,
+        thread_id: r.get(1)?,
+        kind: r.get(2)?,
+        spec: r.get(3)?,
+        what: r.get(4)?,
+        repeat: r.get(5)?,
+        held: r.get(6)?,
+        held_at: r.get(7)?,
+        lifted_at: r.get(8)?,
+        next_at: r.get(9)?,
+        pending: r.get(10)?,
+        fired: serde_json::from_str(&fired).unwrap_or_default(),
+        turns: r.get::<_, i64>(12)?.max(0) as u64,
+        created_at: r.get(13)?,
+    })
+}
+
+impl Store {
+    /// Keeps a new wait with its thread.
+    pub fn insert_wait(&self, wait: &WaitRecord) -> Result<(), String> {
+        let fired = serde_json::to_string(&wait.fired).unwrap_or_else(|_| "[]".to_string());
+        self.conn
+            .execute(
+                &format!(
+                    "INSERT INTO waits ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"
+                ),
+                params![
+                    wait.id,
+                    wait.thread_id,
+                    wait.kind,
+                    wait.spec,
+                    wait.what,
+                    wait.repeat,
+                    wait.held,
+                    wait.held_at,
+                    wait.lifted_at,
+                    wait.next_at,
+                    wait.pending,
+                    fired,
+                    wait.turns as i64,
+                    wait.created_at,
+                ],
+            )
+            .map_err(|e| format!("could not keep the wait: {e}"))?;
+        Ok(())
+    }
+
+    /// Every wait, or one thread's, in the order they were set.
+    pub fn waits(&self, thread_id: Option<&str>) -> Result<Vec<WaitRecord>, String> {
+        let sql = match thread_id {
+            Some(_) => format!("SELECT {COLUMNS} FROM waits WHERE thread_id = ?1 ORDER BY seq"),
+            None => format!("SELECT {COLUMNS} FROM waits ORDER BY seq"),
+        };
+        let mut stmt = self
+            .conn
+            .prepare(&sql)
+            .map_err(|e| format!("could not read waits: {e}"))?;
+        let rows = match thread_id {
+            Some(tid) => stmt.query_map(params![tid], wait_from_row),
+            None => stmt.query_map([], wait_from_row),
+        }
+        .map_err(|e| format!("could not read waits: {e}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("could not read a wait: {e}"))
+    }
+
+    pub fn wait(&self, id: &str) -> Result<Option<WaitRecord>, String> {
+        self.conn
+            .query_row(
+                &format!("SELECT {COLUMNS} FROM waits WHERE id = ?1"),
+                params![id],
+                wait_from_row,
+            )
+            .optional()
+            .map_err(|e| format!("could not read the wait: {e}"))
+    }
+
+    /// Ends a wait. Returns whether there was one.
+    pub fn delete_wait(&self, id: &str) -> Result<bool, String> {
+        let n = self
+            .conn
+            .execute("DELETE FROM waits WHERE id = ?1", params![id])
+            .map_err(|e| format!("could not end the wait: {e}"))?;
+        Ok(n > 0)
+    }
+
+    /// Ends every wait of a thread, and returns them.
+    pub fn delete_thread_waits(&self, thread_id: &str) -> Result<Vec<WaitRecord>, String> {
+        let waits = self.waits(Some(thread_id))?;
+        self.conn
+            .execute("DELETE FROM waits WHERE thread_id = ?1", params![thread_id])
+            .map_err(|e| format!("could not end the thread's waits: {e}"))?;
+        Ok(waits)
+    }
+
+    /// Holds every wait of a thread, or every wait, that is not held yet, for
+    /// `reason`, and drops what each had yet to start a turn for. A held wait
+    /// has nothing it waits to start a turn for. Returns the waits it held.
+    pub fn hold_waits(&self, thread_id: Option<&str>, reason: &str, now: i64) -> Result<Vec<WaitRecord>, String> {
+        self.all_or_none("hold waits", || {
+            let held: Vec<WaitRecord> = self
+                .waits(thread_id)?
+                .into_iter()
+                .filter(|w| w.held.is_none())
+                .collect();
+            for wait in &held {
+                self.conn
+                    .execute(
+                        "UPDATE waits SET held = ?2, held_at = ?3, pending = NULL WHERE id = ?1",
+                        params![wait.id, reason, now],
+                    )
+                    .map_err(|e| format!("could not hold the wait: {e}"))?;
+            }
+            held.iter()
+                .map(|w| self.wait(&w.id))
+                .collect::<Result<Vec<_>, _>>()
+                .map(|v| v.into_iter().flatten().collect())
+        })
+    }
+
+    /// Holds one wait for `reason`, and drops what it had yet to start a turn for.
+    pub fn hold_wait(&self, id: &str, reason: &str, now: i64) -> Result<Option<WaitRecord>, String> {
+        self.conn
+            .execute(
+                "UPDATE waits SET held = ?2, held_at = ?3, pending = NULL WHERE id = ?1",
+                params![id, reason, now],
+            )
+            .map_err(|e| format!("could not hold the wait: {e}"))?;
+        self.wait(id)
+    }
+
+    /// Lifts the hold on every held wait of a thread. A wait held for coming
+    /// too often forgets when it started turns, and starts afresh; one a Stop
+    /// held keeps them, so a Stop and a message do not reset its bounds.
+    /// Returns the waits it lifted.
+    pub fn lift_waits(&self, thread_id: &str, now: i64) -> Result<Vec<WaitRecord>, String> {
+        self.all_or_none("lift waits", || {
+            let held: Vec<WaitRecord> = self
+                .waits(Some(thread_id))?
+                .into_iter()
+                // A wait that passed while held stays as it is.
+                .filter(|w| w.held.is_some() && w.held.as_deref() != Some("passed"))
+                .collect();
+            for wait in &held {
+                self.conn
+                    .execute(
+                        "UPDATE waits SET held = NULL, lifted_at = ?2, \
+                         fired = CASE WHEN held = 'too-often' THEN '[]' ELSE fired END WHERE id = ?1",
+                        params![wait.id, now],
+                    )
+                    .map_err(|e| format!("could not lift the wait: {e}"))?;
+            }
+            held.iter()
+                .map(|w| self.wait(&w.id))
+                .collect::<Result<Vec<_>, _>>()
+                .map(|v| v.into_iter().flatten().collect())
+        })
+    }
+
+    /// Keeps the event a wait has yet to start a turn for, or clears it.
+    pub fn set_wait_pending(&self, id: &str, pending: Option<&str>) -> Result<(), String> {
+        self.conn
+            .execute("UPDATE waits SET pending = ?2 WHERE id = ?1", params![id, pending])
+            .map_err(|e| format!("could not keep the wait's event: {e}"))?;
+        Ok(())
+    }
+
+    /// Puts back what a wait was, after a turn it was to start did not.
+    pub fn restore_wait(&self, wait: &WaitRecord) -> Result<(), String> {
+        let fired = serde_json::to_string(&wait.fired).unwrap_or_else(|_| "[]".to_string());
+        self.conn
+            .execute(
+                "UPDATE waits SET pending = ?2, fired = ?3, turns = ?4, next_at = ?5 WHERE id = ?1",
+                params![wait.id, wait.pending, fired, wait.turns as i64, wait.next_at],
+            )
+            .map_err(|e| format!("could not put the wait back: {e}"))?;
+        Ok(())
+    }
+
+    /// Sets when a wait on the clock next comes.
+    pub fn set_wait_next_at(&self, id: &str, next_at: Option<i64>) -> Result<(), String> {
+        self.conn
+            .execute("UPDATE waits SET next_at = ?2 WHERE id = ?1", params![id, next_at])
+            .map_err(|e| format!("could not keep when the wait next comes: {e}"))?;
+        Ok(())
+    }
+
+    /// Notes that a wait started a turn: when, and when it next comes.
+    pub fn note_wait_started_turn(
+        &self,
+        id: &str,
+        fired: &[i64],
+        next_at: Option<i64>,
+    ) -> Result<Option<WaitRecord>, String> {
+        let fired = serde_json::to_string(fired).unwrap_or_else(|_| "[]".to_string());
+        self.conn
+            .execute(
+                "UPDATE waits SET fired = ?2, turns = turns + 1, next_at = ?3, pending = NULL WHERE id = ?1",
+                params![id, fired, next_at],
+            )
+            .map_err(|e| format!("could not note the wait's turn: {e}"))?;
+        self.wait(id)
+    }
+
+    /// Notes that the person stopped a thread, or every thread: no wait is
+    /// set on it until their next message, through a restart (ADR 0058).
+    pub fn set_waits_stopped(&self, thread_id: Option<&str>, stopped: bool) -> Result<(), String> {
+        match thread_id {
+            Some(tid) => self.conn.execute(
+                "UPDATE threads SET waits_stopped = ?2 WHERE id = ?1",
+                params![tid, stopped],
+            ),
+            None => self
+                .conn
+                .execute("UPDATE threads SET waits_stopped = ?1", params![stopped]),
+        }
+        .map_err(|e| format!("could not keep the thread's Stop: {e}"))?;
+        Ok(())
+    }
+
+    /// The threads the person stopped whose next message has yet to come.
+    pub fn waits_stopped_threads(&self) -> Result<Vec<String>, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM threads WHERE waits_stopped = 1")
+            .map_err(|e| format!("could not read stopped threads: {e}"))?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| format!("could not read stopped threads: {e}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("could not read a stopped thread: {e}"))
+    }
+
+    /// Marks a turn as one a wait started.
+    pub fn mark_turn_from_wait(&self, thread_id: &str, turn: u64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE turns SET origin = 'wait' WHERE thread_id = ?1 AND turn_number = ?2",
+                params![thread_id, turn as i64],
+            )
+            .map_err(|e| format!("could not mark the turn a wait started: {e}"))?;
+        Ok(())
+    }
+}
