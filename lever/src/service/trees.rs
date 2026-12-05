@@ -140,8 +140,14 @@ impl Service {
         };
         let snapshot = self.fetch_fulcrum_snapshot();
         // The desktop locked as the tree came: nothing of it is given, as for
-        // the clipboard.
-        if snapshot.as_ref().is_none_or(|s| s.locked) {
+        // the clipboard, unless the window is the thread's own, which it reads
+        // while locked too, as it captures it.
+        let own = snapshot.as_ref().is_some_and(|s| {
+            s.windows.iter().any(|w| {
+                super::shares::normalize_window_id(&w.id) == window_id && w.thread.as_deref() == Some(thread_id)
+            })
+        });
+        if !own && snapshot.as_ref().is_none_or(|s| s.locked) {
             return Err(if snapshot.is_some() {
                 FulcrumError::Locked
             } else {

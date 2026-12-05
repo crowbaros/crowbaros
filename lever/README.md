@@ -989,7 +989,8 @@ accessibility bus that Base keeps beside the session bus (#530).
   at 160 characters, and gives at most 600 controls and 48 KiB, saying what it
   left out. The app's words are fenced as untrusted (`<shared-tree>`). The
   tool takes no act: to press or type, the Agent uses its pointer at the place
-  the tree gives. A read is a take, as a capture is (Fulcrum draws the brief
+  the tree gives. A window the thread opened is its own: it is read with no
+  share, and while the desktop is locked. A read is a take, as a capture is (Fulcrum draws the brief
   outline and tells the thread), and a one-time share allows one. A window's
   places follow it when it was resized since its last capture. The thread's
   record keeps the share's metadata (`text/plain;tree;controls=N`) and none

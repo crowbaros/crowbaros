@@ -118,6 +118,7 @@ struct World {
     _drawer: crowbar_probe::Client,
     app: crowbar_probe::Client,
     id: String,
+    socket: std::path::PathBuf,
 }
 
 /// One app window, Lever with its bridge bound, a thread with a socket, and
@@ -141,6 +142,7 @@ fn world() -> World {
         .clone();
     let socket = lever.create_thread_socket(THREAD).expect("thread socket");
     let reader = TreeReader::connect(&socket.path).unwrap();
+    let socket = socket.path;
     World {
         compositor,
         control,
@@ -149,6 +151,7 @@ fn world() -> World {
         _drawer: drawer,
         app,
         id,
+        socket,
     }
 }
 
@@ -740,4 +743,45 @@ fn a_change_begun_for_a_window_no_longer_watched_is_never_applied_to_a_new_watch
     w.lever.give_tree_with(&w.id, &small_tree(), &[], 0, true).unwrap();
     let tree = nodes(&w.reader.take(again, SHORT).unwrap());
     assert!(tree.iter().all(|n| n.name != "Stale"), "{tree:?}");
+}
+
+#[test]
+fn a_threads_own_window_is_read_with_no_share_and_while_locked_with_no_take() {
+    let mut w = world();
+    // A window the thread opened, on its own socket.
+    let mut own = crate::common::connect(&w.socket).unwrap();
+    let _window = own
+        .open_toplevel("Agent page", "org.example.Page", (300, 200), 0xff33_6699)
+        .unwrap();
+    own.roundtrip().unwrap();
+    let id = w
+        .lever
+        .desktop_context()
+        .unwrap()
+        .window_by_title("Agent page")
+        .expect("the thread's window")
+        .id
+        .clone();
+    let read = w.reader.read(&id).unwrap();
+    w.lever.give_tree(&id, &small_tree(), &[], 0).unwrap();
+    assert_eq!(nodes(&w.reader.take(read, SHORT).unwrap()).len(), 3);
+    assert_eq!(ask_reply(&mut w.control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
+    // Locked: still read, and changes still come.
+    let mut renamed = small_tree()[1].clone();
+    renamed.name = "Saved".into();
+    assert_eq!(
+        w.lever.give_tree(&id, std::slice::from_ref(&renamed), &[], 0).unwrap(),
+        UpdateOutcome::Applied(3)
+    );
+    let events = w.reader.take(read, SHORT).unwrap();
+    assert_eq!(nodes(&events), vec![renamed]);
+    assert!(refusal(&events).is_none(), "{events:?}");
+    let again = w.reader.read(&id).unwrap();
+    assert_eq!(nodes(&w.reader.take(again, SHORT).unwrap()).len(), 3);
+    // The person's window is still refused.
+    let theirs = w.reader.read(&w.id).unwrap();
+    assert_eq!(
+        refusal(&w.reader.take(theirs, SHORT).unwrap()).map(|r| r.0),
+        Some(crowbar_agent_tree_v1::reason::LOCKED)
+    );
 }

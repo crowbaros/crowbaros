@@ -285,6 +285,11 @@ impl State {
 
     /// Why `thread` may not read `surface`'s tree now, or Ok.
     fn tree_read_gate(&self, thread: &str, surface: SurfaceId) -> Result<(), (&'static str, &'static str)> {
+        // A window the thread opened is its own: it needs no share, and is
+        // read while the desktop is locked too, as it is captured.
+        if self.thread_owns_window(thread, surface) {
+            return Ok(());
+        }
         if self.locked() {
             return Err(("locked", "the desktop is locked"));
         }
@@ -306,6 +311,9 @@ impl State {
     /// behind by one it no longer holds is not.
     fn tree_change_gate(&self, thread: &str, surface: SurfaceId) -> Result<(), (&'static str, &'static str)> {
         self.tree_read_gate(thread, surface)?;
+        if self.thread_owns_window(thread, surface) {
+            return Ok(());
+        }
         let disp_ws = self.window_display_and_workspace_for_use(surface);
         if !self
             .shares
@@ -554,6 +562,14 @@ impl State {
             reader.started = true;
         }
         if started {
+            return;
+        }
+        // A thread's own window takes no share, so nothing is spent and no
+        // take of the person's is told; locked, nothing shows.
+        if self.thread_owns_window(&thread, surface) {
+            if !self.locked() {
+                self.show_capture_outline(CaptureOutlineTarget::Window(surface));
+            }
             return;
         }
         let disp_ws = self.window_display_and_workspace_for_use(surface);
@@ -888,7 +904,7 @@ impl State {
         };
         // A lock or a share's end may have come in this turn, before the
         // watch is dropped at its end.
-        if self.locked() || !self.some_thread_can_see(surface) {
+        if !self.some_thread_can_see(surface) {
             return Err((reason::NOT_WATCHED, "no share lets a thread see that window now".into()));
         }
         let mut nodes = if staged.replace {
@@ -1070,7 +1086,8 @@ impl State {
         let surfaces: Vec<_> = self.trees.windows.keys().copied().collect();
         for surface in surfaces {
             let exists = self.windows.iter().any(|w| w.surface == surface);
-            if !exists || self.locked() || !self.some_thread_can_see(surface) {
+            // Locked, only a thread's own window is still seen.
+            if !exists || !self.some_thread_can_see(surface) {
                 self.refuse_readers_of(surface, "not_shared", "no share lets a thread see the window");
                 self.unwatch_tree(surface);
                 continue;

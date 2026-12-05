@@ -12945,6 +12945,22 @@ fn read_tree_gives_nothing_when_the_desktop_locked_as_the_tree_came() {
     let text = reply["text"].as_str().unwrap();
     assert!(text.contains("locked") && !text.contains("TREE_SECRET"), "{text}");
     assert_eq!(fulcrum.state.lock().unwrap().tree_reads, 1);
+
+    // A window the thread opened is its own: read while locked too.
+    fulcrum.state.lock().unwrap().snapshot["windows"][0]["thread"] = json!(tid);
+    let own = svc.handle_request(
+        97,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call", "auth": auth, "session": tok,
+            "tool": "read_tree", "arguments": { "id": "0x3" }
+        }),
+        &mut log,
+    );
+    let own = own.reply.expect("answered");
+    assert_eq!(own["ok"], true, "{own}");
+    assert!(own["text"].as_str().unwrap().contains("Save TREE_SECRET_LABEL"));
     svc.shutdown(&mut log).unwrap();
 }
 

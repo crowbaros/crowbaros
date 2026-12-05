@@ -769,7 +769,10 @@ on the shell's or the person's apps' socket), Fulcrum offers:
     told as `share_take`; a read only a one-time share allowed ends after its
     first `done`. It is allowed under any share that
     lets the thread see the window, the same test as the window list's: a
-    capture share or allowance, a use share, or unlocked `YOLO mode`. It is
+    capture share or allowance, a use share, or unlocked `YOLO mode`; a window
+    the thread opened is its own, read with no share and while the desktop is
+    locked too, with no take told and the outline drawn only while unlocked,
+    as its capture is. It is
     refused, and a live read ended, with `refused(reason, message)`:
     `not_shared`, `locked` (always, while the desktop is locked), `not_found`,
     `unavailable` (no bridge, the bridge's reason, or no tree in time),
