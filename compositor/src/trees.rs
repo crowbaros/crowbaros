@@ -190,8 +190,22 @@ struct Staged {
     removes: Vec<u32>,
     /// Whether the change is the whole tree.
     replace: bool,
+    /// Whether it was dropped for a newer change to its window, or because
+    /// its window is no longer watched: it holds nothing, counts against no
+    /// bound, and its commit is refused.
+    dropped: bool,
     /// Why the change will be refused at commit, once something is wrong.
     fault: Option<(u32, String)>,
+}
+
+impl Staged {
+    /// Lets go of what the change holds; its commit is refused with `why`.
+    fn drop_for(&mut self, why: &str) {
+        self.nodes = Vec::new();
+        self.removes = Vec::new();
+        self.dropped = true;
+        self.fault = Some((crowbar_agent_tree_update_v1::reason::NOT_WATCHED, why.into()));
+    }
 }
 
 #[derive(Default)]
@@ -391,6 +405,11 @@ impl State {
         }
         if let Some(timer) = tree.idle {
             self.event_loop.cancel_timer(timer);
+        }
+        for staged in self.trees.staged.values_mut() {
+            if staged.surface == Some(surface) {
+                staged.drop_for("Fulcrum is not watching that window");
+            }
         }
         log::debug!("trees: dropped the tree of window {}", window_id(surface));
         if let Some((client_id, object)) = self.trees.bridge
@@ -635,10 +654,17 @@ impl State {
                 let surface = parse_window_id(window_id.trim());
                 // A new change for a window supersedes one the bridge left
                 // open for it, as after a send that did not go whole.
-                self.trees
+                for ((c, _), staged) in self.trees.staged.iter_mut() {
+                    if *c == client_id && staged.surface == surface {
+                        staged.drop_for("a newer change to the window superseded it");
+                    }
+                }
+                let open = self
+                    .trees
                     .staged
-                    .retain(|(c, _), staged| *c != client_id || staged.surface != surface);
-                let open = self.trees.staged.keys().filter(|(c, _)| *c == client_id).count();
+                    .iter()
+                    .filter(|((c, _), staged)| *c == client_id && !staged.dropped)
+                    .count();
                 let fault = if surface.is_none() {
                     Some((
                         crowbar_agent_tree_update_v1::reason::INVALID_REQUEST,

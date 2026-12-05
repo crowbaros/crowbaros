@@ -27,7 +27,7 @@ use zbus::{
 };
 
 use super::{
-    bridge::{Bus, NodeKey, RawNode, Summary},
+    bridge::{Bus, NodeKey, ROLE_PASSWORD_TEXT, RawNode, Summary},
     vocab::AtspiStates,
     worker::Command,
 };
@@ -35,8 +35,6 @@ use super::{
 const REGISTRY: &str = "org.a11y.atspi.Registry";
 const ROOT: &str = "/org/a11y/atspi/accessible/root";
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
-/// AT-SPI's role for a password field.
-const ROLE_PASSWORD_TEXT: u32 = 40;
 /// AT-SPI's window coordinates, as `Component.GetExtents` takes them.
 const COORD_WINDOW: u32 = 1;
 /// How long one call to an app may take: a hung app holds the bridge no

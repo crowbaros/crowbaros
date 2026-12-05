@@ -56,7 +56,7 @@ impl Driver {
                 if let Some(window_id) = output.window_id() {
                     self.bridge.send(Command::Resync {
                         window_id: window_id.to_string(),
-                        now: false,
+                        now: output.is_change(),
                     });
                 }
             }

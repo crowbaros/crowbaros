@@ -3249,6 +3249,9 @@ struct ShareFulcrumState {
     trees: std::collections::HashMap<String, Result<(Vec<FakeTreeNode>, u32), String>>,
     tree_staged: std::collections::HashMap<u32, (String, Vec<FakeTreeNode>, Vec<u32>)>,
     tree_reads: usize,
+    /// When true, every tree commit is refused; each is counted.
+    refuse_tree_commits: bool,
+    tree_commits: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -4410,6 +4413,8 @@ impl FakeShareFulcrum {
             trees: std::collections::HashMap::new(),
             tree_staged: std::collections::HashMap::new(),
             tree_reads: 0,
+            refuse_tree_commits: false,
+            tree_commits: 0,
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let st_wl = Arc::clone(&state);
@@ -4695,6 +4700,22 @@ impl FakeShareFulcrum {
                                             .unwrap()
                                             .2
                                             .push(u32::MAX);
+                                    }
+                                    Ok(update::Request::Commit { .. })
+                                        if {
+                                            let mut g = st_wl.lock().unwrap();
+                                            g.tree_commits += 1;
+                                            g.refuse_tree_commits
+                                        } =>
+                                    {
+                                        fake_wl_send(
+                                            &mut conn,
+                                            obj,
+                                            update::Event::Refused {
+                                                reason: update::reason::TOO_LARGE,
+                                                message: "refused for the test".into(),
+                                            },
+                                        );
                                     }
                                     Ok(update::Request::Commit { focus }) => {
                                         let nodes = {
@@ -12887,5 +12908,75 @@ fn read_tree_pauses_on_a_share_card_gives_controls_in_capture_pixels_takes_no_ac
     assert_eq!(audit["app_id"], "org.example.Notes");
     assert_eq!(audit["mime"], "text/plain;tree;controls=3");
 
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn read_tree_gives_nothing_when_the_desktop_locked_as_the_tree_came() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.state.lock().unwrap().snapshot = tree_snapshot();
+    let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    let bus = tree_bus();
+    svc.set_tree_bus(Box::new(move |_events| {
+        Ok(Box::new(bus.clone()) as Box<dyn crowbar_lever::tree::bridge::Bus + Send>)
+    }));
+    let send = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "find Save" }), &mut log);
+    let tid = send.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-tree-lock", "ask-first");
+    let (auth, tok) = mcp_credentials(&handle, &tid);
+    fulcrum.grant_visual(&tid, "window", "0x3", "allowance");
+    // Fulcrum serves the read, and the desktop is locked by the time Lever
+    // looks again.
+    fulcrum.state.lock().unwrap().snapshot["locked"] = json!(true);
+    let call = svc.handle_request(
+        95,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call", "auth": auth, "session": tok,
+            "tool": "read_tree", "arguments": { "id": "0x3" }
+        }),
+        &mut log,
+    );
+    let reply = call.reply.expect("answered");
+    assert_eq!(reply["ok"], false, "{reply}");
+    let text = reply["text"].as_str().unwrap();
+    assert!(text.contains("locked") && !text.contains("TREE_SECRET"), "{text}");
+    assert_eq!(fulcrum.state.lock().unwrap().tree_reads, 1);
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn a_whole_tree_fulcrum_refuses_is_not_sent_again_and_again() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.state.lock().unwrap().snapshot = tree_snapshot();
+    fulcrum.state.lock().unwrap().refuse_tree_commits = true;
+    let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    let bus = tree_bus();
+    svc.set_tree_bus(Box::new(move |_events| {
+        Ok(Box::new(bus.clone()) as Box<dyn crowbar_lever::tree::bridge::Bus + Send>)
+    }));
+    let send = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "find Save" }), &mut log);
+    let tid = send.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-tree-refused", "ask-first");
+    let (auth, tok) = mcp_credentials(&handle, &tid);
+    fulcrum.grant_visual(&tid, "window", "0x3", "allowance");
+    // Every whole tree is refused: the read waits its time out, while the
+    // bridge gives the tree again only at its next reread, not in a loop.
+    let call = svc.handle_request(
+        96,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call", "auth": auth, "session": tok,
+            "tool": "read_tree", "arguments": { "id": "0x3" }
+        }),
+        &mut log,
+    );
+    assert_eq!(call.reply.expect("answered")["ok"], false);
+    let commits = fulcrum.state.lock().unwrap().tree_commits;
+    assert!((1..=2).contains(&commits), "{commits} whole trees in the read's 6 s");
     svc.shutdown(&mut log).unwrap();
 }

@@ -389,7 +389,7 @@ impl LeverWayland {
 
     /// Starts a change to `window_id`'s tree and leaves it open, as a send
     /// that did not go whole does.
-    pub fn abandon_tree_update(&mut self, window_id: &str, node: &super::trees::TreeNode) -> Result<(), WireFailure> {
+    pub fn abandon_tree_update(&mut self, window_id: &str, node: &super::trees::TreeNode) -> Result<u32, WireFailure> {
         let bridge = self
             .bridge_id
             .ok_or(WireFailure::MissingGlobal("tree bridge not bound"))?;
@@ -402,7 +402,20 @@ impl LeverWayland {
             },
         )?;
         self.raw.send(id, node.request())?;
-        self.roundtrip()
+        self.roundtrip()?;
+        Ok(id)
+    }
+
+    /// Commits a change left open, and gives Fulcrum's answer.
+    pub fn commit_tree_update(&mut self, id: u32) -> Result<super::trees::UpdateOutcome, WireFailure> {
+        self.updates.insert(id, None);
+        self.raw
+            .send(id, crowbar_agent_tree_update_v1::Request::Commit { focus: 0 })?;
+        self.roundtrip()?;
+        self.updates
+            .remove(&id)
+            .flatten()
+            .ok_or(WireFailure::Timeout("tree update answer"))
     }
 
     /// Tells Fulcrum no tree can be read for `window_id`.

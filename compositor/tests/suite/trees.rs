@@ -683,6 +683,7 @@ fn changes_the_bridge_left_open_for_a_window_never_block_its_next() {
     grant(&w.compositor, &mut w.control, "window", &w.id);
     let read = w.reader.read(&w.id).unwrap();
     let root = small_tree()[0].clone();
+    let first = w.lever.abandon_tree_update(&w.id, &root).unwrap();
     for _ in 0..(limits::CLIENT_TREE_UPDATES + 2) {
         w.lever.abandon_tree_update(&w.id, &root).unwrap();
     }
@@ -691,4 +692,9 @@ fn changes_the_bridge_left_open_for_a_window_never_block_its_next() {
         UpdateOutcome::Applied(3)
     );
     assert_eq!(nodes(&w.reader.take(read, SHORT).unwrap()).len(), 3);
+    // A superseded change still gets its answer, once: it is refused.
+    assert!(matches!(
+        w.lever.commit_tree_update(first).unwrap(),
+        UpdateOutcome::Refused(r, m) if r == crowbar_agent_tree_update_v1::reason::NOT_WATCHED && m.contains("superseded")
+    ));
 }

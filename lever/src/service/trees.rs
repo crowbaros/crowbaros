@@ -90,14 +90,16 @@ impl Service {
             for output in &outputs {
                 if let Err(error) = mgr.send_tree_output(output, TREE_SEND_TIMEOUT) {
                     eprintln!("crowbar-lever: {error}");
-                    lost.extend(output.window_id().map(str::to_string));
+                    lost.extend(output.window_id().map(|w| (w.to_string(), output.is_change())));
                 }
             }
         }
-        // What did not reach Fulcrum whole is given whole at its next read.
+        // What did not reach Fulcrum whole is given whole: at once after a
+        // change, which what followed it assumed, and at the next read after a
+        // whole tree, so a failure never loops.
         if let Some(bridge) = self.trees.handle.as_ref() {
-            for window_id in lost {
-                bridge.send(Command::Resync { window_id, now: false });
+            for (window_id, now) in lost {
+                bridge.send(Command::Resync { window_id, now });
             }
         }
     }

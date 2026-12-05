@@ -140,6 +140,13 @@ pub enum Output {
 }
 
 impl Output {
+    /// Whether this is a change, not the whole tree: one that did not reach
+    /// Fulcrum is followed at once by the whole tree, since what came after it
+    /// assumed it; a whole tree that did not is given again at the next read.
+    pub fn is_change(&self) -> bool {
+        matches!(self, Output::Give { replace: false, .. })
+    }
+
     /// The window this is for.
     pub fn window_id(&self) -> Option<&str> {
         match self {
@@ -169,7 +176,7 @@ const WALK_TIME: Duration = Duration::from_secs(3);
 /// The most children of one node the bridge reads.
 const MAX_CHILDREN: usize = 1000;
 /// AT-SPI's role for a password field, whose text is never read.
-const ROLE_PASSWORD_TEXT: u32 = 40;
+pub(crate) const ROLE_PASSWORD_TEXT: u32 = 40;
 
 struct Watched {
     watch: Watch,
@@ -238,7 +245,6 @@ pub fn match_frame<B: Bus>(bus: &mut B, watch: &Watch) -> Result<NodeKey, String
             frames.push((key, frame));
         }
     }
-    let several = frames.len() > 1;
     let titled: Vec<_> = frames.into_iter().filter(|(_, f)| f.name == watch.title).collect();
     if titled.is_empty() {
         return Err(format!(
@@ -246,10 +252,9 @@ pub fn match_frame<B: Bus>(bus: &mut B, watch: &Watch) -> Result<NodeKey, String
             watch.title
         ));
     }
-    if !several {
-        return Ok(titled.into_iter().next().expect("one").0);
-    }
-    // A window whose place could not be read cannot be ruled out.
+    // The size counts even for one frame: a sibling window of the process
+    // that is not on the bus yet could have the same title. A window whose
+    // place could not be read cannot be ruled out.
     if titled.iter().any(|(_, f)| f.extents.is_none()) {
         return Err(unread());
     }
@@ -900,12 +905,17 @@ pub(crate) mod tests {
         // "Notes" is titled alone, but is not this window's size.
         let outputs = bridge.watch(watch("0x1", 700, "Notes", (900, 700)));
         assert!(matches!(&outputs[..], [Output::Unavailable { .. }]), "{outputs:?}");
-        // A process with one window needs no size.
+        // One frame on the bus is not this window without its size: the
+        // window could be a sibling that has not come onto the bus yet.
         let mut one = FakeBus::default();
         one.gtk_window(":1.6", 701, "/w1", "Solo", (400, 300));
         let mut bridge = BridgeCore::new(one);
         assert!(matches!(
             &bridge.watch(watch("0x2", 701, "Solo", (900, 700)))[..],
+            [Output::Unavailable { .. }]
+        ));
+        assert!(matches!(
+            &bridge.watch(watch("0x3", 701, "Solo", (400, 300)))[..],
             [Output::Give { .. }]
         ));
         // Qt's content sits inside its own decoration: two Qt windows titled

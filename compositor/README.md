@@ -613,8 +613,9 @@ Fulcrum listens for Lever's persistent Wayland manager connection (accepting
   none can be read. A change committed while the desktop is locked, or no
   share lets a thread see the window, is refused, even in the turn the lock
   or the share's end came in. The bridge may hold eight open changes; a new
-  change for a window supersedes one left open for it, and losing the bridge
-  drops every open change. A node carries AccessKit's role name, its name, its value
+  change for a window supersedes one left open for it, as unwatching the
+  window does, and the commit of a superseded change is refused; losing the
+  bridge drops every open change. A node carries AccessKit's role name, its name, its value
   (text), its state and act bits, its parent and order, and its place in the
   window's own logical coordinates, the ones the input ops take. A tree has
   one root; what no longer reaches it goes with what it held. Each window's

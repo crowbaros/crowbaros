@@ -1191,15 +1191,20 @@ impl FulcrumWaylandManager {
             } => {
                 let id = conn.raw.alloc_id();
                 let sent = (|| {
-                    conn.tree_updates.insert(id, (window_id.clone(), *replace));
-                    conn.raw.send(
+                    let started = conn.raw.send(
                         bridge,
                         crowbar_agent_tree_bridge_v1::Request::Update {
                             id: NewId(id),
                             window_id: window_id.clone(),
                         },
                         deadline,
-                    )?;
+                    );
+                    // Only an update Fulcrum will get is followed, or withdrawn:
+                    // one that was never queued names no object of Fulcrum's.
+                    if matches!(started, Ok(()) | Err(WireError::Timeout(_))) {
+                        conn.tree_updates.insert(id, (window_id.clone(), *replace));
+                    }
+                    started?;
                     if *replace {
                         conn.raw
                             .send(id, crowbar_agent_tree_update_v1::Request::Replace, deadline)?;

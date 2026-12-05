@@ -943,8 +943,9 @@ accessibility bus that Base keeps beside the session bus (#530).
   through zbus's blocking API, asking the session bus for its address
   (`org.a11y.Bus.GetAddress`) when Fulcrum first asks for a tree, connecting
   again when that bus goes, and letting it go when nothing is watched. It
-  matches the window among its process's windows on the bus by title and,
-  when the process has more than one, by size, reading no more of each
+  matches the window among its process's windows on the bus by title and by
+  size, even when only one is on the bus, since a sibling of the window could
+  be one that has not come onto the bus yet, reading no more of each
   candidate than its name, size, and children; it matches again when the
   window's title changes. It says it cannot tell when that does not settle
   it, or when a window of the process cannot be read: it never guesses
