@@ -910,7 +910,7 @@ impl Service {
             }
             let mut outcome = self.send_message(item.peer_id, item.is_person, &item.value, false, log);
             if !item.from_thread {
-                outcome = self.lift_holds_on_message(outcome, &item.value, log);
+                outcome = self.lift_holds_on_message(outcome, log);
             }
             effects.broadcasts.extend(outcome.broadcasts);
             if let Some(reply) = outcome.reply {

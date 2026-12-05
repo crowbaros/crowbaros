@@ -106,10 +106,6 @@ pub(super) struct LaterWaits {
     /// Threads the person stopped, until their next message: no wait is set
     /// on one, even by a subagent the Stop left working.
     stopped: HashSet<String>,
-    /// Threads with a message of the person's whose reply waits on a capture
-    /// it carries: the hold on their waits lifts once it goes, and not if its
-    /// capture fails or a Stop comes first.
-    pub(super) lift_on_begin: HashSet<String>,
 }
 
 impl LaterWaits {
@@ -816,9 +812,19 @@ impl Service {
             }
             // An archived thread's waits are ended with it; one the record
             // kept, as when Lever stopped in between, starts nothing.
-            if self.store.is_thread_archived(&record.thread_id).unwrap_or(true) {
-                broadcasts.extend(self.end_thread_waits(&record.thread_id, log));
-                continue;
+            match self.store.is_thread_archived(&record.thread_id) {
+                Ok(true) => {
+                    broadcasts.extend(self.end_thread_waits(&record.thread_id, log));
+                    continue;
+                }
+                Ok(false) => {}
+                // A record that cannot be read now ends nothing; this one
+                // comes again when it is next looked at.
+                Err(err) => {
+                    store_failed(log, &err);
+                    self.later.pending.remove(&id);
+                    continue;
+                }
             }
             // One turn at a time on a thread: a second wait's goes after it.
             // What frees the thread wakes Lever, so no retry is due till then.
@@ -1172,17 +1178,13 @@ impl Service {
     /// (ADR 0058).
     pub(super) fn hold_waits_for_stop(&mut self, thread_id: Option<&str>, log: &mut Log) -> Vec<Broadcast> {
         self.load_later_waits(log);
-        // A message whose capture was still being taken when the person
-        // said stop lifts nothing when it goes.
         match thread_id {
             Some(tid) => {
                 self.later.stopped.insert(tid.to_string());
-                self.later.lift_on_begin.remove(tid);
             }
             None => {
                 let threads: Vec<String> = self.later.live.values().map(|l| l.thread_id.clone()).collect();
                 self.later.stopped.extend(threads);
-                self.later.lift_on_begin.clear();
             }
         }
         match self.store.hold_waits(thread_id, HELD_FOR_STOP, unix_now()) {

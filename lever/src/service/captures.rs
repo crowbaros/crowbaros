@@ -77,6 +77,9 @@ pub(super) enum PendingCaptureKind {
         thread_id: String,
         pre_attached: AttachedSharePayload,
         visual_shares: Vec<SendShare>,
+        /// The person sent it, not a thread: once it goes with its capture,
+        /// it lifts the hold a Stop put on the thread's waits (ADR 0058).
+        lifts_hold: bool,
     },
 }
 
@@ -881,6 +884,7 @@ impl Service {
                 },
             });
         }
+        let lifts_hold = !from_queue && !self.request_from_thread();
         if let Err(err) = self.submit_capture_job(
             specs,
             PendingCaptureKind::SendAttach {
@@ -891,6 +895,7 @@ impl Service {
                 thread_id,
                 pre_attached,
                 visual_shares,
+                lifts_hold,
             },
             ephemeral,
         ) {
@@ -1035,6 +1040,7 @@ impl Service {
                     thread_id,
                     mut pre_attached,
                     visual_shares,
+                    lifts_hold,
                 } => {
                     let now = unix_now();
                     let mut failed_outcome: Option<RequestOutcome> = None;
@@ -1106,8 +1112,6 @@ impl Service {
                         // Drop any cached baselines established earlier in this batch
                         // because the message and its attached images were never sent.
                         self.drop_thread_capture_sessions(&thread_id);
-                        // It never went: it lifts no hold (ADR 0058).
-                        self.later.lift_on_begin.remove(&thread_id);
                         err_outcome
                     } else {
                         let mut out = self.send_message_with_shares_and_thread(
@@ -1128,8 +1132,9 @@ impl Service {
                         }
                         // The person's message went, with its capture: it lifts
                         // the hold a Stop put on the thread's waits (ADR 0058).
-                        if self.later.lift_on_begin.remove(&thread_id) {
-                            out = self.lift_holds_on_message(out, &value, log);
+                        // One that never goes lifts nothing.
+                        if lifts_hold {
+                            out = self.lift_holds_on_message(out, log);
                         }
                         out
                     };
