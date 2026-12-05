@@ -68,7 +68,7 @@ sides hold.
   libraries. A project added to either must pass all three. The compositor
   has its own `Compositor` job.
 - CI boots Base on `main` alone, never on a pull request
-  ([ADR 0055](docs/adr/0055-base-boots-in-ci-on-main-alone.md)). Its
+  ([ADR 0056](docs/adr/0056-base-boots-in-ci-on-main-alone.md)). Its
   `Base boots` job runs `base/void_base.py check` on GitHub's runner, with
   KVM, after a merge that changes `base/`, `compositor/`, `lever/`,
   `crowbar-install/`, `libs/`, or an app Base ships, and as each week starts.

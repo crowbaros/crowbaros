@@ -6,7 +6,7 @@ name: CI
 # project's format, lint, and tests. Base boots only on main, after each merge
 # that changes what goes into the image, and as each week starts, with every
 # job: that run installs the week's Void root and saves it, and shows what a
-# week of Void's updates did to main (ADR 0055).
+# week of Void's updates did to main (ADR 0056).
 # A required check that a path filter skips would leave a pull request
 # waiting on it forever, so the filtering happens in the `changes` job
 # instead, and each job runs only when the change needs it. A change to docs
@@ -222,7 +222,7 @@ jobs:
   # Base's boot check, the same command a person runs: build Base and its
   # desktop, boot the image under UEFI with KVM, check it, and power it off.
   # GitHub's runners offer /dev/kvm, but GitHub does not support a VM inside
-  # them (ADR 0033). It runs on main alone (ADR 0055): a pull request is
+  # them (ADR 0033). It runs on main alone (ADR 0056): a pull request is
   # checked by the quick jobs, and a boot that fails on main is fixed first.
   # The Void packages, the crates, and the desktop's Cargo build are cached
   # from main's last boot, so a run reinstalls the Void roots from the cached

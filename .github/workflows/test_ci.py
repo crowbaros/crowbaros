@@ -181,7 +181,7 @@ class Changes(unittest.TestCase):
         self.assertIn('needs: [changes, check, rust, shell, compositor, boot]', text)
 
     def test_a_pull_request_never_boots(self):
-        # Base boots on main and as each week starts (ADR 0055).
+        # Base boots on main and as each week starts (ADR 0056).
         self.assertIn("    name: Base boots\n    needs: changes\n"
                       "    if: github.event_name != 'pull_request' && needs.changes.outputs.boot == 'true'\n",
                       WORKFLOW.read_text())
