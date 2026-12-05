@@ -1961,6 +1961,15 @@ fn drained(compositor: &Compositor) {
     }
 }
 
+/// Waits until the queue has room for a few more events.
+fn room(compositor: &Compositor) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while compositor.with(|state| state.virtual_events_waiting()) > crowbar_compositor::MAX_QUEUED_VIRTUAL_EVENTS - 10 {
+        assert!(Instant::now() < deadline, "the queue made no room");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// Fills the thread's queue with taps paced in a window on screen.
 fn fill_queue(hands: &mut Hands, keyboard: u32) {
     for _ in 0..6 {
@@ -1993,12 +2002,17 @@ fn a_move_dropped_at_the_queues_bound_leaves_no_click_for_the_window_before() {
     let keyboard = hands.keyboard();
     fill_queue(&mut hands, keyboard);
     // The move is dropped at the bound; the click comes once there is room.
+    let dropped = desk.compositor.with(|state| state.virtual_events_dropped());
     hands.move_to(
         pointer,
         at(other.x + other.width - 15, other.y + other.height - 15),
         extent,
     );
-    std::thread::sleep(Duration::from_millis(150));
+    assert!(
+        desk.compositor.with(|state| state.virtual_events_dropped()) > dropped,
+        "the move was not dropped at the bound"
+    );
+    room(&desk.compositor);
     desk.work.take_pointer_events().unwrap();
     hands.click(pointer);
     hands
@@ -2244,5 +2258,52 @@ fn a_refused_release_ends_the_drag_and_drop_while_another_button_is_held() {
             .iter()
             .any(|e| e.object == source.0 && e.name == "cancelled"),
         "the drag-and-drop was left going"
+    );
+}
+
+#[test]
+fn a_relative_move_after_one_dropped_at_the_bound_leaves_no_click() {
+    let mut desk = desk();
+    grant_use(&desk.compositor, &mut desk.control, "t-v", &desk.work_id);
+    let socket = desk.lever.create_thread_socket("t-v").unwrap();
+    let mut hands = Hands::connect(&socket.path);
+    assert_eq!(hands.give_keyboard(&desk.work_id), None);
+    let pointer = hands.pointer(None);
+    hands.move_to(pointer, (1, 1), (2, 2));
+    pointer_until(&mut desk.work, "enter");
+    let keyboard = hands.keyboard();
+    let relative = |hands: &mut Hands, dx: f64| {
+        hands
+            .client
+            .request(
+                pointer,
+                zwlr_virtual_pointer_v1::Request::Motion {
+                    time: 0,
+                    dx: fulcrum_wire::Fixed::from_f64(dx),
+                    dy: fulcrum_wire::Fixed::from_f64(0.0),
+                },
+            )
+            .unwrap();
+        hands
+            .client
+            .request(pointer, zwlr_virtual_pointer_v1::Request::Frame)
+            .unwrap();
+        hands.client.roundtrip().unwrap();
+    };
+    fill_queue(&mut hands, keyboard);
+    let dropped = desk.compositor.with(|state| state.virtual_events_dropped());
+    relative(&mut hands, 40.0);
+    assert!(desk.compositor.with(|state| state.virtual_events_dropped()) > dropped);
+    // Once there is room, a move by a distance comes, and then a click:
+    // the place it is relative to was lost.
+    room(&desk.compositor);
+    relative(&mut hands, 5.0);
+    desk.work.take_pointer_events().unwrap();
+    hands.click(pointer);
+    drained(&desk.compositor);
+    assert_eq!(
+        buttons(&mut desk.work),
+        0,
+        "a click was made at a place off by the dropped move"
     );
 }

@@ -794,24 +794,25 @@ on the shell's or the person's apps' socket), Fulcrum offers:
   - **Spontaneous events**: `share_take`, `hold`, and `stop` keep thread
     clients informed of share consumption, human step-in holds, and global
     Agent stops.
-- **The standard virtual keyboard and pointer** (`src/virtual_input.rs`,
-  [ADR 0059](../docs/adr/0059-a-threads-standard-virtual-input-types-in-its-own-keymap-into-the-window-with-its-agents-keyboard.md),
+- **The standard virtual keyboard and pointer** (`src/virtual_input.rs`, [ADR
+  0059](../docs/adr/0059-a-threads-standard-virtual-input-types-in-its-own-keymap-into-the-window-with-its-agents-keyboard.md),
   #541): `zwp_virtual_keyboard_manager_v1` (version 1) and
   `zwlr_virtual_pointer_manager_v1` (version 2), for the programs a thread
   runs that were not written for CrowbarOS. Their events drive the thread's
   Agent's pointer through the same ops as `crowbar_agent_ops_v1`, one thread
   queue at a time and in order, so every rule above holds them. They cannot
   refuse aloud: a refused event is dropped and touches no window, as is one
-  past the queue's 512 events. A release is never dropped for the bound or
-  for a paced op in flight, since it only undoes what was given, and one
-  refused for any other reason is let go all the same. A press is held only
-  once it is queued, so a release of a press that was dropped is dropped too.
-  A key past `KEY_MAX`, or a button other than `BTN_LEFT` to `BTN_TASK`, is
-  dropped as it comes. A motion dropped at the bound leaves the pointer's
-  place unknown, so presses are dropped until the next motion is queued, and
-  each key carries its device's modifiers, so a change of them that was
-  dropped is put right by the next key. Closing a thread's socket drops what waits in its
-  queue and lets go of every key and button the thread holds down.
+  past the queue's 512 events. A release is never dropped for the bound or for
+  a paced op in flight, since it only undoes what was given, and one refused
+  for any other reason is let go all the same. A press is held only once it is
+  queued, so a release of a press that was dropped is dropped too. A key past
+  `KEY_MAX`, or a button other than `BTN_LEFT` to `BTN_TASK`, is dropped as it
+  comes. A motion dropped at the bound leaves the pointer's place unknown, so
+  presses and scrolls are dropped until the next motion to a place is queued,
+  and each key carries its device's modifiers, so a change of them that was
+  dropped is put right by the next key. Closing a thread's socket drops what
+  waits in its queue and lets go of every key and button the thread holds
+  down.
   - **Keys** go to the window with the thread's Agent's keyboard: the one
     `give_keyboard`, a wlr handle's `activate`, or a virtual pointer's press
     gave it. Each is read in the virtual keyboard's own keymap, which must be

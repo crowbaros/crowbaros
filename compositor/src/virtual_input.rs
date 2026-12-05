@@ -152,7 +152,8 @@ struct Queue {
     /// The op in flight is a motion's glide.
     gliding: bool,
     /// A motion was dropped at the bound: where the pointer is is unknown
-    /// until the next motion is queued, so presses are dropped till then.
+    /// until the next motion to a place is queued, so presses and scrolls
+    /// are dropped till then.
     pointer_lost: bool,
     timer: Option<TimerId>,
 }
@@ -730,7 +731,12 @@ impl State {
             self.refuse_give_keyboard(&event, "busy", "too many virtual events are waiting");
             return false;
         }
-        if matches!(event, VirtualEvent::Motion(_)) {
+        // Only a motion to a place says where the pointer is: one by a
+        // distance is off by the one that was dropped.
+        if matches!(
+            event,
+            VirtualEvent::Motion(PointerAt::Desktop(..) | PointerAt::WindowAt(..))
+        ) {
             queue.pointer_lost = false;
         }
         queue.events.push_back(event);
@@ -749,6 +755,8 @@ impl State {
                 return;
             }
             let Some(event) = queue.events.pop_front() else {
+                // A queue whose pointer's place is unknown is kept, empty,
+                // till the next motion to a place or the socket's close.
                 if !queue.pointer_lost {
                     self.virtual_input.queues.remove(&id);
                 }
