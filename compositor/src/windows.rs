@@ -51,6 +51,9 @@ pub(crate) struct Window {
     /// It opened without the keyboard, and has not had it since: the bar
     /// shows that it wants attention (ADR 0020).
     pub attention: bool,
+    /// The thread whose program opened it on that thread's Wayland socket,
+    /// or none for the person's window (`agent_workspaces.rs`).
+    pub thread: Option<String>,
 }
 
 impl State {
@@ -92,7 +95,7 @@ impl State {
             XdgRole::Toplevel { .. } => self
                 .windows
                 .iter()
-                .find(|window| window.surface == surface && window.workspace == self.workspace)
+                .find(|window| window.surface == surface && self.workspace_is_showing(window.workspace))
                 .map(|window| window.location),
             XdgRole::Popup { parent, at, .. } => {
                 let parent = parent?;
@@ -155,14 +158,18 @@ impl State {
 
     /// The recommended window geometry bounds for `xdg_toplevel.configure_bounds`.
     pub(crate) fn configure_bounds(&self, surface: SurfaceId, mode: crate::modes::Mode) -> (i32, i32) {
+        if mode == crate::modes::Mode::Fullscreen {
+            return self
+                .toplevel_mode_rect(surface, mode)
+                .map_or((0, 0), |rect| (rect.width, rect.height));
+        }
+        if let Some(area) = self.agent_area_of_toplevel(surface) {
+            let frame = crate::scene::FRAME_WIDTH;
+            return ((area.width - 2 * frame).max(1), (area.height - 2 * frame).max(1));
+        }
         let Some(output) = self.output_for_toplevel(surface) else {
             return (0, 0);
         };
-        if mode == crate::modes::Mode::Fullscreen {
-            return self
-                .mode_rect(output, mode)
-                .map_or((0, 0), |rect| (rect.width, rect.height));
-        }
         let bounds = self.placement_bounds(output);
         (bounds.width, bounds.height)
     }
@@ -172,24 +179,39 @@ impl State {
         let role = self.xdg[&surface].role;
         self.xdg.get_mut(&surface).expect("exists").mapped = true;
         if let XdgRole::Toplevel { .. } = role {
+            let thread = self.thread_of_surface_client(surface);
             let over = self.place_over_parent(surface);
-            let Some(output) = over
-                .map(|(output, _, _)| output)
-                .or_else(|| self.output_for_new_window())
-            else {
-                return;
+            // A thread's window with no parent opens in its thread's Agent's
+            // workspace, which needs no display (`agent_workspaces.rs`).
+            let agent = match (&thread, over) {
+                (Some(thread), None) => Some(self.ensure_agent_workspace(thread)),
+                _ => None,
             };
-            let workspace = over.map_or(self.workspace, |(_, _, workspace)| workspace);
-            let bounds = self.placement_bounds(output);
+            let output = over
+                .map(|(output, _, _)| output)
+                .or_else(|| self.output_for_new_window());
+            if output.is_none() && agent.is_none() {
+                return;
+            }
+            let workspace = agent.unwrap_or_else(|| over.map_or(self.workspace, |(_, _, workspace)| workspace));
+            let (area, bounds) = match agent {
+                Some(id) => (
+                    self.agent_workspace_rect(id).expect("made above"),
+                    self.agent_placement_bounds(id).expect("made above"),
+                ),
+                None => {
+                    let output = output.expect("checked above");
+                    (self.usable_area(output), self.placement_bounds(output))
+                }
+            };
             let size = self.window_geometry(surface);
             let location = match over {
                 Some((_, location, _)) => location,
                 None => {
-                    let area = self.usable_area(output);
                     let showing = self
                         .windows
                         .iter()
-                        .filter(|window| window.workspace == self.workspace)
+                        .filter(|window| window.workspace == workspace)
                         .count();
                     let step = 32 * (showing as i32 % 8);
                     let desired = (area.x + NEW_WINDOW_OFFSET.0 + step, area.y + NEW_WINDOW_OFFSET.1 + step);
@@ -220,10 +242,11 @@ impl State {
                 fitted: None,
                 requested: None,
                 attention: false,
+                thread,
             });
             // A parent that maps again goes back under its dialogs' feet.
             self.lift_children(surface);
-            if let Some(rect) = self.mode_rect(output, mode)
+            if let Some(rect) = self.toplevel_mode_rect(surface, mode)
                 && let Some(window) = self.windows.iter_mut().find(|window| window.surface == surface)
             {
                 window.floating = Some(Rect::new(location.0, location.1, rect.width, rect.height));
@@ -251,10 +274,11 @@ impl State {
         }
         self.window_shown(surface);
         // A new window that did not get the keyboard wants attention until
-        // it has it.
+        // it has it. A thread's window is the Agent's to work in, and the
+        // bar shows its thread's Agent's workspace instead.
         let focused = self.seat.keyboard_focus.map(|focus| self.root_of(focus)) == Some(surface);
         if let Some(window) = self.windows.iter_mut().find(|window| window.surface == surface) {
-            window.attention = !focused;
+            window.attention = !focused && window.thread.is_none();
         }
     }
 
@@ -365,6 +389,12 @@ impl State {
             return;
         }
         let takes = match self.xdg.get(&surface).and_then(|xdg| xdg.toplevel.parent) {
+            // A thread's window opens in its Agent's workspace and never
+            // takes the person's keyboard (`agent_workspaces.rs`).
+            None if self.window_thread(surface).is_some() => {
+                self.raise(surface);
+                false
+            }
             None => true,
             Some(parent) => self
                 .seat
@@ -391,7 +421,9 @@ impl State {
         if let Some(xdg) = self.xdg.get_mut(&surface) {
             xdg.mapped = false;
         }
+        let thread = self.window_thread(surface).map(str::to_string);
         self.windows.retain(|window| window.surface != surface);
+        self.agent_window_closed(thread.as_deref());
         self.pass_children_up(surface);
         self.drag_surface_unmapped(surface);
         if was_regular_window {
@@ -449,9 +481,13 @@ impl State {
             return Vec::new();
         };
         let bounds = self.tree_rect(surface, rect);
+        let workspace = self
+            .toplevel_of(surface)
+            .and_then(|toplevel| self.workspace_of(toplevel));
         self.outputs
             .iter()
             .filter(|output| intersects(&output.rect(), &bounds))
+            .filter(|output| workspace.is_none_or(|workspace| self.workspace_on_output(output.number) == workspace))
             .map(|output| output.number)
             .collect()
     }
@@ -523,7 +559,7 @@ impl State {
     pub fn window_rects(&self) -> Vec<Rect> {
         self.windows
             .iter()
-            .filter(|window| window.workspace == self.workspace)
+            .filter(|window| self.workspace_is_showing(window.workspace))
             .map(|window| self.window_rect(window))
             .collect()
     }
@@ -614,7 +650,7 @@ impl State {
 
 /// Keeps a window of `size` inside `bounds`. On an axis where the window is
 /// larger than `bounds`, it is pinned to the top or left edge of `bounds`.
-fn clamp_location(desired: (i32, i32), size: (i32, i32), bounds: Rect) -> (i32, i32) {
+pub(crate) fn clamp_location(desired: (i32, i32), size: (i32, i32), bounds: Rect) -> (i32, i32) {
     let x = desired.0.min(bounds.x + bounds.width - size.0).max(bounds.x);
     let y = desired.1.min(bounds.y + bounds.height - size.1).max(bounds.y);
     (x, y)

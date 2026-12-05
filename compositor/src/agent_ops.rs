@@ -96,6 +96,7 @@ struct ContextWindowSnapshot {
     width: i32,
     height: i32,
     attention: bool,
+    thread: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -186,7 +187,7 @@ impl State {
             }
             let requests = self.xdg.get(&window.surface).map(|xdg| &xdg.toplevel);
             let display = self
-                .output_of_window(window.surface)
+                .display_of_window(window.surface)
                 .and_then(|number| self.outputs.iter().find(|output| output.number == number))
                 .map(|output| cap_utf8(&output.name, MAX_CONTEXT_LABEL_BYTES));
             let mode = match window.mode {
@@ -201,7 +202,7 @@ impl State {
                 ContextWindowSnapshot {
                     app_id: cap_utf8(requests.map_or("", |r| r.app_id.as_str()), MAX_CONTEXT_LABEL_BYTES),
                     title: cap_utf8(requests.map_or("", |r| r.title.as_str()), MAX_CONTEXT_LABEL_BYTES),
-                    workspace: window.workspace,
+                    workspace: crate::agent_workspaces::wire_workspace(window.workspace),
                     display,
                     mode,
                     x: rect.x,
@@ -209,6 +210,10 @@ impl State {
                     width: rect.width,
                     height: rect.height,
                     attention: window.attention,
+                    thread: window
+                        .thread
+                        .as_deref()
+                        .map(|thread| cap_utf8(thread, MAX_CONTEXT_LABEL_BYTES)),
                 },
             );
         }
@@ -266,6 +271,7 @@ impl State {
                     width: w.width,
                     height: w.height,
                     attention: u32::from(w.attention),
+                    thread: w.thread.clone(),
                 },
             );
         }
@@ -365,6 +371,7 @@ impl State {
                     width: w.width,
                     height: w.height,
                     attention: u32::from(w.attention),
+                    thread: w.thread.clone(),
                 },
             );
         }

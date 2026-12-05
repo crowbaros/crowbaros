@@ -51,6 +51,7 @@ const MODIFIERS: [u32; 8] = [125, 126, 42, 54, 29, 97, 56, 100];
 const KEY_ESC: u32 = 1;
 const KEY_1: u32 = 2;
 const KEY_9: u32 = 10;
+const KEY_0: u32 = 11;
 const KEY_W: u32 = 17;
 const KEY_F: u32 = 33;
 const KEY_L: u32 = 38;
@@ -774,6 +775,14 @@ impl State {
             KEY_DOWN => return self.toggle_mode(Mode::Floating),
             _ => {}
         }
+        // Super+Shift+0 sends a thread's window back to its Agent's
+        // workspace (`agent_workspaces.rs`).
+        if key == KEY_0 {
+            if shift && let Some(window) = self.focused_window() {
+                let _ = self.return_window(window);
+            }
+            return;
+        }
         if !(KEY_1..=KEY_9).contains(&key) {
             return;
         }
@@ -1350,10 +1359,15 @@ impl State {
         };
         // As drawn: a fullscreen window, and every window above it, are
         // above the top layers, and each window's popups are with it.
+        let on_point = self
+            .outputs
+            .iter()
+            .find(|output| output.rect().contains(point.0, point.1))
+            .map_or(self.workspace, |output| self.workspace_on_output(output.number));
         let showing: Vec<&crate::windows::Window> = self
             .windows
             .iter()
-            .filter(|window| window.workspace == self.workspace)
+            .filter(|window| window.workspace == on_point)
             .collect();
         let split = showing
             .iter()

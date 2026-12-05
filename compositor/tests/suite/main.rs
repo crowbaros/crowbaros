@@ -16,6 +16,7 @@ mod common;
 mod agent_input;
 mod agent_ops;
 mod agent_socket;
+mod agent_workspaces;
 mod ask;
 mod attacks;
 mod connections;

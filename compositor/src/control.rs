@@ -636,6 +636,27 @@ impl State {
                 }
                 _ => Err(format!("a workspace is a number from 1 to {WORKSPACES}")),
             }),
+            "show_agent_workspace" => only(&["thread"], &request).and_then(|()| match request.get("thread") {
+                Some(Value::String(thread)) => self
+                    .show_agent_workspace(thread)
+                    .map(|()| ok_reply())
+                    .map_err(str::to_string),
+                _ => Err("thread must be a thread's ID".to_string()),
+            }),
+            "move_window" => only(&["id", "workspace"], &request).and_then(|()| {
+                let surface = self.control_window_argument(&request)?;
+                match request.get("workspace") {
+                    Some(Value::Number(workspace)) if (1..=i64::from(WORKSPACES)).contains(workspace) => {
+                        self.move_to_workspace(surface, *workspace as u32);
+                        Ok(ok_reply())
+                    }
+                    _ => Err(format!("a workspace is a number from 1 to {WORKSPACES}")),
+                }
+            }),
+            "return_window" => only(&["id"], &request).and_then(|()| {
+                let surface = self.control_window_argument(&request)?;
+                self.return_window(surface).map(|()| ok_reply()).map_err(str::to_string)
+            }),
             "focus_window" => only(&["id"], &request).and_then(|()| {
                 let surface = match request.get("id") {
                     Some(Value::String(id)) => parse_window_id(id),
@@ -765,10 +786,35 @@ impl State {
     /// keyboard.
     pub(crate) fn focus_window(&mut self, surface: SurfaceId) {
         if let Some(workspace) = self.workspace_of(surface) {
-            self.show_workspace(workspace);
+            match self.window_thread(surface).map(str::to_string) {
+                Some(thread) if crate::agent_workspaces::is_agent_workspace(workspace) => {
+                    // Shown where the person goes to look at its thread's
+                    // Agent's workspace; refused only while locked, when
+                    // nothing is focused anyway.
+                    let _ = self.show_agent_workspace(&thread);
+                }
+                _ => self.show_workspace(workspace),
+            }
         }
         self.raise(surface);
         self.set_keyboard_focus(Some(surface));
+    }
+
+    /// The app's window a request's `id` names, or why not.
+    fn control_window_argument(
+        &self,
+        request: &std::collections::BTreeMap<String, Value>,
+    ) -> Result<SurfaceId, String> {
+        if self.locked() {
+            return Err("the desktop is locked".to_string());
+        }
+        match request.get("id") {
+            Some(Value::String(id)) => parse_window_id(id),
+            _ => None,
+        }
+        .filter(|surface| self.windows.iter().any(|window| window.surface == *surface))
+        .filter(|surface| !self.is_agent_window(*surface))
+        .ok_or_else(|| "no such window".to_string())
     }
 
     fn snapshot_reply(&self) -> String {
@@ -784,7 +830,7 @@ impl State {
             .filter(|root| {
                 self.windows
                     .iter()
-                    .any(|window| window.surface == *root && window.workspace == self.workspace)
+                    .any(|window| window.surface == *root && self.workspace_is_showing(window.workspace))
             })
             .map_or_else(|| "null".to_string(), |root| quote(&window_id(root)));
         let windows: Vec<String> = self
@@ -793,23 +839,25 @@ impl State {
             .map(|window| {
                 let requests = self.xdg.get(&window.surface).map(|xdg| &xdg.toplevel);
                 let output = self
-                    .output_of_window(window.surface)
+                    .display_of_window(window.surface)
                     .and_then(|number| self.outputs.iter().find(|output| output.number == number))
                     .map_or("", |output| output.name.as_str());
                 format!(
-                    r#"{{"id":{},"app_id":{},"title":{},"workspace":{},"attention":{},"fullscreen":{},"output":{}}}"#,
+                    r#"{{"id":{},"app_id":{},"title":{},"workspace":{},"attention":{},"fullscreen":{},"output":{},"thread":{}}}"#,
                     quote(&window_id(window.surface)),
                     quote(requests.map_or("", |requests| requests.app_id.as_str())),
                     quote(requests.map_or("", |requests| requests.title.as_str())),
-                    window.workspace,
+                    crate::agent_workspaces::wire_workspace(window.workspace),
                     window.attention,
                     window.mode == crate::modes::Mode::Fullscreen,
-                    quote(output)
+                    quote(output),
+                    window.thread.as_deref().map_or_else(|| "null".to_string(), quote)
                 )
             })
             .collect();
+        let visiting = self.visiting_thread().map_or_else(|| "null".to_string(), quote);
         format!(
-            "\"workspace\":{},\"active\":{active},\"locked\":{},\"windows\":[{}]",
+            "\"workspace\":{},\"active\":{active},\"locked\":{},\"visiting\":{visiting},\"windows\":[{}]",
             self.workspace,
             self.locked(),
             windows.join(",")

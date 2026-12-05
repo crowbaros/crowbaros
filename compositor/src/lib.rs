@@ -16,6 +16,7 @@
 pub mod agent;
 mod agent_input;
 mod agent_ops;
+mod agent_workspaces;
 pub mod ask;
 pub mod backend;
 mod capture;

@@ -94,6 +94,8 @@ impl ShareTarget {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum UseAuthorization {
     Denied,
+    /// The thread opened the window, and uses it with no share.
+    Owned,
     Yolo,
     Window,
     Display(String),
@@ -462,7 +464,7 @@ impl State {
             return false;
         };
         if let Some(window) = self.windows.iter().find(|w| w.surface == agent) {
-            return window.workspace == self.workspace;
+            return self.workspace_is_showing(window.workspace);
         }
         true
     }
@@ -543,6 +545,9 @@ impl State {
 
     /// Authorizes Agent use of `surface` for `thread`.
     pub(crate) fn authorize_window_use(&self, thread: &str, surface: SurfaceId) -> UseAuthorization {
+        if self.thread_owns_window(thread, surface) {
+            return UseAuthorization::Owned;
+        }
         let disp_ws = self.window_display_and_workspace_for_use(surface);
         self.shares
             .authorize_use(thread, surface, disp_ws.as_ref().map(|(d, ws)| (d.as_str(), *ws)))

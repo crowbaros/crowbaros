@@ -405,14 +405,14 @@ impl State {
             .map(|window| {
                 let requests = self.xdg.get(&window.surface).map(|xdg| &xdg.toplevel);
                 let display = self
-                    .output_of_window(window.surface)
+                    .display_of_window(window.surface)
                     .and_then(|number| self.outputs.iter().find(|output| output.number == number))
                     .map(|output| cap(&output.name));
                 crowbar_windows_list_v1::Event::Window {
                     id: window_id(window.surface),
                     app_id: cap(requests.map_or("", |requests| requests.app_id.as_str())),
                     title: cap(requests.map_or("", |requests| requests.title.as_str())),
-                    workspace: window.workspace,
+                    workspace: crate::agent_workspaces::wire_workspace(window.workspace),
                     display,
                     focused: u32::from(keyboard == Some(window.surface)),
                 }

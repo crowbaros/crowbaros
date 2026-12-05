@@ -103,7 +103,8 @@
       <description summary="one window">
         Its ID, app ID, title, workspace, the display it is on (null when it
         is on none), and whether it has the person's keyboard (0 or 1). Never
-        what the window holds.
+        what the window holds. workspace is 0 for a window in its thread's
+        Agent's workspace.
       </description>
       <arg name="id" type="string"/>
       <arg name="app_id" type="string"/>
