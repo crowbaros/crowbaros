@@ -805,7 +805,9 @@ on the shell's or the person's apps' socket), Fulcrum offers:
   past the queue's 512 events. A release is never dropped for the bound or
   for a paced op in flight, since it only undoes what was given, and one
   refused for any other reason is let go all the same. A press is held only
-  once it is queued, so a release of a press that was dropped is dropped too. Closing a
+  once it is queued, so a release of a press that was dropped is dropped too.
+  A key past `KEY_MAX`, or a button other than `BTN_LEFT` to `BTN_TASK`, is
+  dropped as it comes. Closing a
   thread's socket drops what waits in its queue and lets go of every key and
   button the thread holds down.
   - **Keys** go to the window with the thread's Agent's keyboard: the one
@@ -834,7 +836,7 @@ on the shell's or the person's apps' socket), Fulcrum offers:
     wheel, summed over a frame (15 per step where no step count is given),
     is one `scroll`, and `axis_stop` ends a gesture's remainder. Motion while
     a button is held stays in the window it was pressed in, at its edge when
-    it goes past, and the release goes there too. A move that is refused,
+    it goes past, for either kind of pointer, and the release goes there too. A move that is refused,
     at once or partway through its glide, leaves the Agent's pointer in no
     window, so the click after it is dropped. A press gives its window the
     Agent's keyboard. A pointer made with no output finds the window with

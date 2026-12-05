@@ -58,6 +58,8 @@ pub const MAX_QUEUED_VIRTUAL_EVENTS: usize = 512;
 const MAX_KEYMAP_BYTES: u64 = 1 << 20;
 /// Wheel motion in one step of the scroll op, as `wl_pointer.axis` gives it.
 const AXIS_STEP: f64 = 15.0;
+/// `KEY_MAX` from `linux/input-event-codes.h`: no key has a code above it.
+const KEY_MAX: u32 = 0x2ff;
 /// The pointer buttons a virtual pointer may press: `BTN_LEFT` to `BTN_TASK`.
 const BUTTONS: std::ops::RangeInclusive<u32> = 0x110..=0x117;
 
@@ -285,6 +287,11 @@ impl State {
                     return Err(no_keymap());
                 };
                 let pressed = state == wl_keyboard::key_state::PRESSED;
+                if key > KEY_MAX {
+                    // No keyboard has it, so nothing is held for it.
+                    self.virtual_input.dropped += 1;
+                    return Ok(());
+                }
                 if !pressed {
                     if !keyboard.pressed.contains(&key) {
                         // A release with no press undoes nothing.
@@ -447,6 +454,10 @@ impl State {
             }
             zwlr_virtual_pointer_v1::Request::Button { time: _, button, state } => {
                 let pressed = state == wl_pointer::button_state::PRESSED;
+                if !BUTTONS.contains(&button) {
+                    self.virtual_input.dropped += 1;
+                    return Ok(());
+                }
                 let Some(pointer) = self.virtual_input.pointers.get_mut(&device) else {
                     return Ok(());
                 };
@@ -833,7 +844,19 @@ impl State {
                 result
             }
             VirtualEvent::Motion(at @ (PointerAt::WindowBy(..) | PointerAt::WindowAt(..))) => {
-                let Some((window, (width, height))) = self.virtual_keyboard_window(thread) else {
+                // While a button is held, the drag stays in the window it
+                // was pressed in.
+                let in_window = grabbed
+                    .and_then(|window| {
+                        let rect = self
+                            .windows
+                            .iter()
+                            .find(|w| w.surface == window)
+                            .map(|w| self.window_rect(w))?;
+                        (rect.width > 0 && rect.height > 0).then_some((window, (rect.width, rect.height)))
+                    })
+                    .or_else(|| self.virtual_keyboard_window(thread));
+                let Some((window, (width, height))) = in_window else {
                     return self.virtual_dropped("not_found", "no window has the thread's Agent's keyboard");
                 };
                 let (x, y) = match at {
@@ -875,7 +898,10 @@ impl State {
                 if grabbed.is_some() {
                     // A drag past the window's edge stays at its edge, as the
                     // window's grab of the pointer would keep it.
-                    local = (local.0.clamp(0, rect.width - 1), local.1.clamp(0, rect.height - 1));
+                    local = (
+                        local.0.clamp(0, (rect.width - 1).max(0)),
+                        local.1.clamp(0, (rect.height - 1).max(0)),
+                    );
                 }
                 let result = self.agent_input_pointer_move_op(reply, thread, &window_id(window), local.0, local.1, 0);
                 // A move that was refused leaves the pointer nowhere, so the

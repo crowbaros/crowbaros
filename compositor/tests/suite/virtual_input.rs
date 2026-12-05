@@ -1797,3 +1797,46 @@ fn a_key_release_refused_at_the_descriptor_reserve_is_let_go_all_the_same() {
         "Work was left holding the key: {keys:?}"
     );
 }
+
+#[test]
+fn a_windowless_pointers_drag_stays_in_the_window_it_was_pressed_in() {
+    let mut desk = desk();
+    let (mut other, other_id) = two_shared(&mut desk);
+    let socket = desk.lever.create_thread_socket("t-v").unwrap();
+    let mut hands = Hands::connect(&socket.path);
+    assert_eq!(hands.give_keyboard(&desk.work_id), None);
+    let pointer = hands.pointer(None);
+    hands.move_to(pointer, (1, 1), (2, 2));
+    hands.button(pointer, true);
+    pointer_until(&mut desk.work, "button");
+    desk.work.take_pointer_events().unwrap();
+    other.take_pointer_events().unwrap();
+    // The keyboard moves to Other mid-drag; the drag does not.
+    assert_eq!(hands.give_keyboard(&other_id), None);
+    hands.move_to(pointer, (3, 3), (4, 4));
+    hands.button(pointer, false);
+    let events = pointer_until(&mut desk.work, "button");
+    let names: Vec<&str> = events.iter().map(|e| e.name).collect();
+    assert!(!names.contains(&"leave"), "the drag left Work: {names:?}");
+    assert!(names.contains(&"button"), "{names:?}");
+    let theirs: Vec<&str> = other.take_pointer_events().unwrap().iter().map(|e| e.name).collect();
+    assert!(theirs.is_empty(), "the drag went to Other: {theirs:?}");
+}
+
+#[test]
+fn a_key_code_no_keyboard_has_is_dropped() {
+    let mut desk = desk();
+    grant_use(&desk.compositor, &mut desk.control, "t-v", &desk.work_id);
+    let socket = desk.lever.create_thread_socket("t-v").unwrap();
+    let mut hands = Hands::connect(&socket.path);
+    assert_eq!(hands.give_keyboard(&desk.work_id), None);
+    let keyboard = hands.keyboard();
+    desk.work.take_keys().unwrap();
+    hands.tap(keyboard, 0x300);
+    settle();
+    let keys = desk.work.take_keys().unwrap();
+    assert!(
+        !keys.iter().any(|e| matches!(e, KeyEvent::Key { key: 0x300, .. })),
+        "{keys:?}"
+    );
+}
