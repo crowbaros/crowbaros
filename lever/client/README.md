@@ -30,6 +30,8 @@ crowbar-agent --stop ID                # stop the working turn of a thread
 crowbar-agent models                   # list the Models the harness offers
 crowbar-agent efforts M                # list the effort levels of Model M
 crowbar-agent commands                 # list the slash commands the harness offers
+crowbar-agent waits                    # list what the threads wait on
+crowbar-agent end-wait W               # end wait W
 crowbar-agent free-models [on|off]     # show or switch OpenCode's free hosted Models
 crowbar-agent default-mode [MODE]      # show or set the mode new threads start in
 crowbar-agent login                    # sign in to a provider with OpenCode
@@ -58,6 +60,12 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   sent as a request that begins with `/` and its name, as
   `crowbar-agent "/review"`, or at the prompt. The harness takes it for a
   command or for words: the client and Lever only pass it on.
+- **Waits.** `crowbar-agent waits` lists every wait that outlasts its turn,
+  each with its ID, its thread, what it waits on, and how it stands: held,
+  came, when a schedule next comes, or once. `crowbar-agent end-wait W` ends
+  one. A message sent from a terminal lifts the hold a Stop put on its
+  thread's waits, as one sent from the Agent's surface does
+  ([ADR 0058](../../docs/adr/0058-a-stop-holds-every-wait-until-the-persons-next-message-and-the-waits-are-kept.md)).
 
 - **A request waits for the person.** In Ask first, a thread asks before it
   runs a command or edits a file. The request goes to standard error with the

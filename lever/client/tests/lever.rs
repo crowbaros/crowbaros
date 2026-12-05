@@ -771,12 +771,13 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let reply_steered = find_reply("steered");
     let ev_steered = find_event("steered");
     let reply_queued = find_reply("queued");
+    let reply_waits = find_reply("waits");
     let ev_queued = find_event("queued");
 
     let server_ops = doc_ops.clone();
-    // Serve 25 short connections exercising every documented op, reply (including error), and event.
+    // Serve 27 short connections exercising every documented op, reply (including error), and event.
     let server = std::thread::spawn(move || {
-        for turn_case in 0..25 {
+        for turn_case in 0..27 {
             let (mut stream, _) = listener.accept().expect("accept client");
             let ver = read_framed(&mut stream);
             assert_eq!(ver, json!({ "version": 1 }));
@@ -863,6 +864,11 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                 }
                 (23, "unqueue") => write_framed(&mut stream, &reply_ok),
                 (24, "make-project") => write_framed(&mut stream, &reply_project_made),
+                (25, "waits") => write_framed(&mut stream, &reply_waits),
+                (26, "end-wait") => {
+                    assert_eq!(req["wait"], "w-01a2b3c4d5e6");
+                    write_framed(&mut stream, &reply_ok);
+                }
                 other => panic!("unexpected connection {other:?}"),
             }
             // Hold the connection open until the client closes it, as Lever does.
@@ -1009,6 +1015,17 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         ),
         "{made:?}"
     );
+
+    let waits = lab.run(&["waits"], "");
+    assert_eq!(waits.status, 0, "{waits:?}");
+    assert!(
+        waits
+            .out
+            .starts_with("w-01a2b3c4d5e6  t-01a2b3c4d5e6  Every 30 minutes  (next "),
+        "{waits:?}"
+    );
+    let ended = lab.run(&["end-wait", "w-01a2b3c4d5e6"], "");
+    assert_eq!((ended.status, ended.err.as_str()), (0, "Ended.\n"), "{ended:?}");
 
     server.join().unwrap();
     assert_eq!(*sent_ops.lock().unwrap(), doc_ops);
