@@ -34,13 +34,18 @@ use fulcrum_wire::{
             zwp_primary_selection_source_v1,
         },
         viewporter::{wp_viewport, wp_viewporter},
+        virtual_keyboard_unstable_v1::{zwp_virtual_keyboard_manager_v1, zwp_virtual_keyboard_v1},
         wayland::{
             wl_buffer, wl_callback, wl_compositor, wl_data_device, wl_data_device_manager, wl_data_offer,
             wl_data_source, wl_display, wl_keyboard, wl_output, wl_pointer, wl_region, wl_registry, wl_seat, wl_shm,
             wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
         },
+        wlr_foreign_toplevel_management_unstable_v1::{
+            zwlr_foreign_toplevel_handle_v1, zwlr_foreign_toplevel_manager_v1,
+        },
         wlr_layer_shell_unstable_v1::{zwlr_layer_shell_v1, zwlr_layer_surface_v1},
         wlr_screencopy_unstable_v1::{zwlr_screencopy_frame_v1, zwlr_screencopy_manager_v1},
+        wlr_virtual_pointer_unstable_v1::{zwlr_virtual_pointer_manager_v1, zwlr_virtual_pointer_v1},
         xdg_foreign_unstable_v2::{zxdg_exported_v2, zxdg_exporter_v2, zxdg_imported_v2, zxdg_importer_v2},
         xdg_output_unstable_v1::{zxdg_output_manager_v1, zxdg_output_v1},
         xdg_shell::{xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base},
@@ -158,6 +163,8 @@ pub struct State {
     pub(crate) window_actions: crate::window_actions::WindowActionsState,
     pub(crate) thread_sockets: crate::thread_sockets::ThreadSockets,
     pub(crate) captures: crate::capture::Captures,
+    pub(crate) virtual_input: crate::virtual_input::VirtualInput,
+    pub(crate) wlr_toplevels: crate::wlr_toplevels::WlrToplevels,
     /// Each watched window's tree of controls, its readers, and Lever's bridge (#530).
     pub(crate) trees: crate::trees::Trees,
     pub(crate) data: crate::data_device::DataDevices,
@@ -244,6 +251,8 @@ impl State {
             window_actions: Default::default(),
             thread_sockets: Default::default(),
             captures: Default::default(),
+            virtual_input: Default::default(),
+            wlr_toplevels: Default::default(),
             trees: Default::default(),
             data: crate::data_device::DataDevices::default(),
             dmabufs: crate::dmabuf::Dmabufs::default(),
@@ -352,6 +361,21 @@ impl State {
             GlobalKind::ForeignToplevelList,
         );
         self.add_global(
+            &zwp_virtual_keyboard_manager_v1::INFO,
+            crate::virtual_input::VIRTUAL_KEYBOARD_MANAGER_VERSION,
+            GlobalKind::VirtualKeyboardManager,
+        );
+        self.add_global(
+            &zwlr_virtual_pointer_manager_v1::INFO,
+            crate::virtual_input::VIRTUAL_POINTER_MANAGER_VERSION,
+            GlobalKind::VirtualPointerManager,
+        );
+        self.add_global(
+            &zwlr_foreign_toplevel_manager_v1::INFO,
+            crate::wlr_toplevels::WLR_TOPLEVEL_MANAGER_VERSION,
+            GlobalKind::WlrToplevelManager,
+        );
+        self.add_global(
             &ext_output_image_capture_source_manager_v1::INFO,
             crate::capture::CAPTURE_SOURCE_MANAGER_VERSION,
             GlobalKind::OutputCaptureSourceManager,
@@ -438,6 +462,7 @@ impl State {
                 TimerKey::AskProgress(generation) => self.ask_progress_timer(generation),
                 TimerKey::TreeWait(surface) => self.tree_wait_timer(surface),
                 TimerKey::TreeIdle(surface) => self.tree_idle_timer(surface),
+                TimerKey::VirtualInput(queue) => self.virtual_input_timer(queue),
             }
         }
         self.agent_input_reconcile_owners();
@@ -705,6 +730,10 @@ impl State {
                 self.captures.toplevel_lists.remove(list_id);
             }
             ObjectKind::ForeignToplevelHandle(handle_id) => self.forget_toplevel_handle(*handle_id),
+            ObjectKind::VirtualKeyboard(device) => self.forget_virtual_keyboard(*device),
+            ObjectKind::VirtualPointer(device) => self.forget_virtual_pointer(*device),
+            ObjectKind::WlrToplevelManager(manager) => self.forget_wlr_toplevel_manager(*manager),
+            ObjectKind::WlrToplevelHandle(handle) => self.forget_wlr_toplevel_handle(*handle),
             ObjectKind::CaptureSource(source_id) => {
                 self.captures.sources.remove(source_id);
             }
@@ -933,6 +962,26 @@ impl State {
                     ext_foreign_toplevel_handle_v1::Request::decode(opcode, &mut args)
                         .map(|request| Request::ForeignToplevelHandle(*handle_id, request))
                 }
+                ObjectKind::VirtualKeyboardManager => {
+                    zwp_virtual_keyboard_manager_v1::Request::decode(opcode, &mut args)
+                        .map(Request::VirtualKeyboardManager)
+                }
+                ObjectKind::VirtualKeyboard(device) => zwp_virtual_keyboard_v1::Request::decode(opcode, &mut args)
+                    .map(|request| Request::VirtualKeyboard(*device, request)),
+                ObjectKind::VirtualPointerManager => {
+                    zwlr_virtual_pointer_manager_v1::Request::decode(opcode, &mut args)
+                        .map(Request::VirtualPointerManager)
+                }
+                ObjectKind::VirtualPointer(device) => zwlr_virtual_pointer_v1::Request::decode(opcode, &mut args)
+                    .map(|request| Request::VirtualPointer(*device, request)),
+                ObjectKind::WlrToplevelManager(manager) => {
+                    zwlr_foreign_toplevel_manager_v1::Request::decode(opcode, &mut args)
+                        .map(|request| Request::WlrToplevelManager(*manager, request))
+                }
+                ObjectKind::WlrToplevelHandle(handle) => {
+                    zwlr_foreign_toplevel_handle_v1::Request::decode(opcode, &mut args)
+                        .map(|request| Request::WlrToplevelHandle(*handle, request))
+                }
                 ObjectKind::OutputCaptureSourceManager => {
                     ext_output_image_capture_source_manager_v1::Request::decode(opcode, &mut args)
                         .map(Request::OutputCaptureSourceManager)
@@ -1063,6 +1112,20 @@ impl State {
             Request::ForeignToplevelHandle(handle_id, request) => {
                 self.foreign_toplevel_handle_request(handle_id, request)?
             }
+            Request::VirtualKeyboardManager(request) => {
+                self.virtual_keyboard_manager_request(client_id, id, version, request)?
+            }
+            Request::VirtualKeyboard(device, request) => {
+                self.virtual_keyboard_request(client_id, id, device, request)?
+            }
+            Request::VirtualPointerManager(request) => {
+                self.virtual_pointer_manager_request(client_id, id, version, request)?
+            }
+            Request::VirtualPointer(device, request) => self.virtual_pointer_request(id, device, request)?,
+            Request::WlrToplevelManager(manager, request) => {
+                self.wlr_toplevel_manager_request(client_id, id, manager, request)
+            }
+            Request::WlrToplevelHandle(handle, request) => self.wlr_toplevel_handle_request(handle, request),
             Request::OutputCaptureSourceManager(request) => {
                 self.output_capture_source_manager_request(client_id, id, request)?
             }
@@ -1203,6 +1266,18 @@ enum Request {
     ForeignToplevelHandle(
         crate::capture::ToplevelHandleId,
         ext_foreign_toplevel_handle_v1::Request,
+    ),
+    VirtualKeyboardManager(zwp_virtual_keyboard_manager_v1::Request),
+    VirtualKeyboard(crate::virtual_input::VirtualDeviceId, zwp_virtual_keyboard_v1::Request),
+    VirtualPointerManager(zwlr_virtual_pointer_manager_v1::Request),
+    VirtualPointer(crate::virtual_input::VirtualDeviceId, zwlr_virtual_pointer_v1::Request),
+    WlrToplevelManager(
+        crate::wlr_toplevels::WlrManagerId,
+        zwlr_foreign_toplevel_manager_v1::Request,
+    ),
+    WlrToplevelHandle(
+        crate::wlr_toplevels::WlrHandleId,
+        zwlr_foreign_toplevel_handle_v1::Request,
     ),
     OutputCaptureSourceManager(ext_output_image_capture_source_manager_v1::Request),
     ToplevelCaptureSourceManager(ext_foreign_toplevel_image_capture_source_manager_v1::Request),

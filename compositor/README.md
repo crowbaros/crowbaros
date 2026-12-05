@@ -47,12 +47,14 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   offered every global the compositor has, less a short list (except Lever's
   manager connection, which is offered `crowbar_agent_manager_v1` and
   `crowbar_agent_context_v1` alone): an app is refused layer shell, session
-  lock, security contexts, thread capture, foreign toplevel lists, and every
-  `crowbar_agent_v1` global; the shell is refused security contexts, thread capture,
-  foreign toplevel lists, and every `crowbar_agent_v1` global; and a thread's
-  socket is offered `ext_foreign_toplevel_list_v1`,
+  lock, security contexts, thread capture, foreign toplevel lists, virtual
+  input, and every `crowbar_agent_v1` global; the shell is refused security
+  contexts, thread capture, foreign toplevel lists, virtual input, and every
+  `crowbar_agent_v1` global; and a thread's socket is offered
+  `ext_foreign_toplevel_list_v1`, `zwlr_foreign_toplevel_manager_v1`,
   `ext_image_capture_source_v1` (output and foreign toplevel),
-  `ext_image_copy_capture_v1`, `crowbar_agent_context_v1`, and
+  `ext_image_copy_capture_v1`, `zwp_virtual_keyboard_manager_v1`,
+  `zwlr_virtual_pointer_manager_v1`, `crowbar_agent_context_v1`, and
   `crowbar_agent_ops_v1` on its thread socket, with `crowbar_windows_v1`, which
   the person's actions socket (`--person-actions-socket`) is offered alone
   (ADR 0057). The shell and ordinary apps get version 1 of
@@ -779,9 +781,78 @@ on the shell's or the person's apps' socket), Fulcrum offers:
     `invalid_request`, or `busy` (16 live reads a client, or more than
     768 KiB waiting for it). Nothing in this protocol gives an act to an app:
     a tree carries the acts each control takes, for Milestone 4 (#548).
+  - **The Agent's keyboard** (`give_keyboard`, version 2, #541): gives a
+    window this thread's Agent's keyboard, by the ID its lists give, without
+    moving the person's. A thread's virtual keyboards type there, and a
+    virtual pointer made with no output moves within it. Held to the input
+    ops' rules, and answered `done` or `refused` with their reasons. It waits
+    its turn in the thread's queue of virtual events, so keys sent before it
+    go where they were aimed. The window is entered with the first key, and
+    a key held down in the window that had the keyboard is let go there. The
+    keyboard leaves a window when the thread's use of it ends, and stays
+    through a hold, a stop, or the lock.
   - **Spontaneous events**: `share_take`, `hold`, and `stop` keep thread
     clients informed of share consumption, human step-in holds, and global
     Agent stops.
+- **The standard virtual keyboard and pointer** (`src/virtual_input.rs`, [ADR
+  0059](../docs/adr/0059-a-threads-standard-virtual-input-types-in-its-own-keymap-into-the-window-with-its-agents-keyboard.md),
+  #541): `zwp_virtual_keyboard_manager_v1` (version 1) and
+  `zwlr_virtual_pointer_manager_v1` (version 2), for the programs a thread
+  runs that were not written for CrowbarOS. Their events drive the thread's
+  Agent's pointer through the same ops as `crowbar_agent_ops_v1`, one thread
+  queue at a time and in order, so every rule above holds them. They cannot
+  refuse aloud: a refused event is dropped and touches no window, as is one
+  past the queue's 512 events. A release is never dropped for the bound or for
+  a paced op in flight, since it only undoes what was given, and one refused
+  for any other reason is let go all the same. A press is held only once it is
+  queued, so a release of a press that was dropped is dropped too. A key past
+  `KEY_MAX`, or a button other than `BTN_LEFT` to `BTN_TASK`, is dropped as it
+  comes. A motion dropped at the bound leaves the pointer's place unknown, so
+  presses and scrolls are dropped until the next motion to a place is queued,
+  and each key carries its device's modifiers, so a change of them that was
+  dropped is put right by the next key. Closing a thread's socket drops what
+  waits in its queue and lets go of every key and button the thread holds
+  down.
+  - **Keys** go to the window with the thread's Agent's keyboard: the one
+    `give_keyboard`, a wlr handle's `activate`, or a virtual pointer's press
+    gave it. Each is read in the virtual keyboard's own keymap, which must be
+    a regular file in memory (a memfd, or one in `XDG_RUNTIME_DIR`) of at most
+    1 MiB, so no file system can keep Fulcrum waiting; Fulcrum compiles it
+    with libxkbcommon and sends the app the text the library writes, in a
+    sealed memfd, which counts against the descriptor budget, once for each of
+    the app's keyboards. The app is sent the person's keymap again when the
+    thread's keys leave the window, and before the person's next key, or a key
+    from Lever's ops, reaches it. A keyboard the app makes is sent one keymap,
+    the one its keys are read in. In a window on screen and uncovered, one key
+    goes down every 25 ms (`VIRTUAL_KEY_PACE`, the `text` op's rate); out of
+    sight they go at once. A key held down is let go at the stop, the hold,
+    the lock, the end of the use, and when its device goes, so no app is left
+    repeating it. A key state that is neither a press nor a release does
+    nothing. No virtual key is ever one of Fulcrum's bindings: Super+Escape
+    from a virtual keyboard reaches the window and stops nothing.
+  - **The pointer**: one made with an output maps absolute motion onto that
+    output, and its events go to the app's window under it on the workspace
+    showing there; over the bar, the Agent's surface, an ask, the lock screen,
+    or no window, they are dropped. One made with no output moves within the
+    window with the thread's Agent's keyboard, at that window's own size,
+    wherever the window is, the Agent's workspace included. A move glides as
+    `pointer_move` does, buttons are `pointer_button`, and the wheel, summed
+    over a frame (15 per step where no step count is given), is one `scroll`,
+    and `axis_stop` ends a gesture's remainder. Motion while a button is held
+    stays in the window it was pressed in, at its edge when it goes past, for
+    either kind of pointer, and the release goes there too. A move that is
+    refused, at once or partway through its glide, leaves the Agent's pointer
+    in no window, so the click after it is dropped. A press gives its window
+    the Agent's keyboard. A pointer made with no output finds the window with
+    the Agent's keyboard when each motion runs, so a `give_keyboard` sent
+    before it counts.
+- **`zwlr_foreign_toplevel_manager_v1`** (version 3, `src/wlr_toplevels.rs`,
+  ADR 0059): the windows `ext_foreign_toplevel_list_v1` lists, for tools
+  written for the wlr list. `activate` is `give_keyboard`, dropped when
+  refused, and a handle shows `activated` while its window has the thread's
+  Agent's keyboard. A handle the client destroys is not announced again
+  while its window stays in sight, as for the `ext` list. Its other requests
+  are dropped: arranging is `crowbar_windows_v1`'s.
 
 ### The actions on windows and workspaces
 
@@ -876,6 +947,8 @@ and is never refused for typing.
 | `src/window_actions.rs` | `crowbar_windows_v1`: the actions on windows and workspaces for a thread and for the person's `crowbar`, the shell's surfaces out of reach, the lock, and the note of the person typing (ADR 0057) |
 | `src/agent_ops.rs` | Wayland `crowbar_agent_context_v1` desktop context push/refresh, `crowbar_agent_ops_v1` input ops, and descriptor-streamed clipboard/selection reads (ADR 0047) |
 | `src/capture.rs` | Thread-scoped `ext_foreign_toplevel_list_v1`, `ext_image_capture_source_v1`, and `ext_image_copy_capture_v1` SHM frame capture (ADR 0047) |
+| `src/virtual_input.rs` | A thread's `zwp_virtual_keyboard_v1` and `zwlr_virtual_pointer_v1`, run through the Agent's pointer's ops (ADR 0059) |
+| `src/wlr_toplevels.rs` | A thread's `zwlr_foreign_toplevel_manager_v1`, whose `activate` gives the Agent's keyboard (ADR 0059) |
 | `src/globals.rs` | Globals and the registry |
 | `src/client.rs`, `src/state.rs` | Each client's objects, and how each request reaches the code that carries it out |
 | `src/surface.rs` | Surfaces, regions, and subsurfaces: double-buffered state, held commits, stacking |

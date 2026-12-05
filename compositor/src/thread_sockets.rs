@@ -306,6 +306,10 @@ impl State {
     /// Closes a per-thread socket, unlinks its path, and disconnects every
     /// client connected through it.
     pub(crate) fn close_thread_socket(&mut self, sock_id: u64, notify_owner: bool) {
+        if !self.thread_sockets.sockets.contains_key(&sock_id) {
+            return;
+        }
+        self.virtual_input_socket_closing(sock_id);
         let Some(sock) = self.thread_sockets.sockets.remove(&sock_id) else {
             return;
         };

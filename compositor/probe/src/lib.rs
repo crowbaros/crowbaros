@@ -115,6 +115,9 @@ pub struct Client {
     toplevel_size: HashMap<u32, (i32, i32)>,
     /// The size each layer surface's last configure gave.
     pub layer_sizes: HashMap<u32, (u32, u32)>,
+    /// The text of every keymap a `wl_keyboard` of this client was sent,
+    /// oldest first.
+    pub keymaps: Vec<String>,
 }
 
 impl Client {
@@ -138,6 +141,7 @@ impl Client {
             configured: Default::default(),
             toplevel_size: HashMap::new(),
             layer_sizes: HashMap::new(),
+            keymaps: Vec::new(),
         };
         let registry = client.new_id(wl_registry::NAME);
         client.registry = registry.0;
@@ -268,6 +272,14 @@ impl Client {
     }
 
     fn handle(&mut self, event: Event) {
+        if let ("wl_keyboard", "keymap", [_, Arg::Fd(file), Arg::Uint(size)]) =
+            (event.interface, event.name, event.args.as_slice())
+        {
+            let mut text = vec![0u8; *size as usize];
+            let read = rustix::io::pread(file, &mut text, 0).unwrap_or(0);
+            text.truncate(read);
+            self.keymaps.push(String::from_utf8_lossy(&text).into_owned());
+        }
         match (event.interface, event.name, event.args.as_slice()) {
             ("wl_display", "error", [Arg::Object(object), Arg::Uint(code), Arg::String(message)]) => {
                 self.error = Some(ProtocolError {

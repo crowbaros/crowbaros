@@ -48,6 +48,9 @@ pub(crate) enum GlobalKind {
     AgentTreeBridge,
     Windows,
     ForeignToplevelList,
+    VirtualKeyboardManager,
+    VirtualPointerManager,
+    WlrToplevelManager,
     OutputCaptureSourceManager,
     ToplevelCaptureSourceManager,
     XdgOutputManager,
@@ -235,6 +238,9 @@ impl State {
             GlobalKind::AgentTreeBridge => ObjectKind::AgentTreeBridge,
             GlobalKind::Windows => ObjectKind::Windows,
             GlobalKind::ForeignToplevelList => ObjectKind::ForeignToplevelList(0),
+            GlobalKind::VirtualKeyboardManager => ObjectKind::VirtualKeyboardManager,
+            GlobalKind::VirtualPointerManager => ObjectKind::VirtualPointerManager,
+            GlobalKind::WlrToplevelManager => ObjectKind::WlrToplevelManager(0),
             GlobalKind::OutputCaptureSourceManager => ObjectKind::OutputCaptureSourceManager,
             GlobalKind::ToplevelCaptureSourceManager => ObjectKind::ToplevelCaptureSourceManager,
             GlobalKind::XdgOutputManager => ObjectKind::XdgOutputManager,
@@ -256,6 +262,19 @@ impl State {
                 ObjectKind::ForeignToplevelList(list_id),
             )?;
             self.finish_foreign_toplevel_list_bound(client_id, id.id, list_id);
+            return Ok(());
+        }
+        if kind == GlobalKind::WlrToplevelManager {
+            let manager = self.prepare_wlr_toplevel_manager(client_id, registry)?;
+            let client = self.clients.get_mut(&client_id).expect("checked above");
+            client.create(
+                fulcrum_wire::NewId(id.id),
+                interface,
+                info,
+                id.version,
+                ObjectKind::WlrToplevelManager(manager),
+            )?;
+            self.wlr_toplevel_manager_bound(client_id, id.id, id.version, manager);
             return Ok(());
         }
         if kind == GlobalKind::AgentContext

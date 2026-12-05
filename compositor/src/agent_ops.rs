@@ -41,7 +41,7 @@ use crate::{
 };
 
 pub(crate) const AGENT_CONTEXT_VERSION: u32 = 1;
-pub(crate) const AGENT_OPS_VERSION: u32 = 1;
+pub(crate) const AGENT_OPS_VERSION: u32 = 2;
 
 /// Backpressure ceiling for spontaneous `crowbar_agent_context_v1` pushes.
 /// Well below `fulcrum_wire::MAX_BYTES_OUT` (1 MiB) so a momentarily busy
@@ -65,6 +65,10 @@ const PNG_MIME: &str = "image/png";
 pub(crate) enum AgentOpReplyTarget {
     /// Wayland `crowbar_agent_op_v1` object on a thread's socket.
     Wayland { client_id: ClientId, object_id: u32 },
+    /// An event from a thread's virtual keyboard or pointer, in the queue
+    /// with this number (`virtual_input.rs`). It cannot be refused aloud: the
+    /// answer only lets the queue go on.
+    Virtual { queue: u64 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -443,7 +447,7 @@ impl State {
     }
 
     /// Resolves the thread ID for a client connected on a thread's Wayland socket.
-    fn thread_id_for_client(&self, client_id: ClientId) -> Option<String> {
+    pub(crate) fn thread_id_for_client(&self, client_id: ClientId) -> Option<String> {
         let client = self.clients.get(&client_id)?;
         let Identity::Thread(sock_id) = client.identity else {
             return None;
@@ -626,6 +630,7 @@ impl State {
     /// Sends the final `done` or `refused` result for an Agent input/wait op.
     pub(crate) fn finish_agent_op(&mut self, target: AgentOpReplyTarget, result: Result<bool, (&str, &str)>) {
         match target {
+            AgentOpReplyTarget::Virtual { queue } => self.virtual_op_finished(queue, result.is_ok()),
             AgentOpReplyTarget::Wayland { client_id, object_id } => {
                 let Some(client) = self.clients.get_mut(&client_id) else {
                     return;
@@ -701,7 +706,9 @@ impl State {
     }
 
     fn check_wayland_op_budget(&mut self, target: AgentOpReplyTarget, thread: &str, is_wait: bool) -> bool {
-        let AgentOpReplyTarget::Wayland { client_id, .. } = target;
+        let AgentOpReplyTarget::Wayland { client_id, .. } = target else {
+            return true;
+        };
         if self.count_pending_wayland_ops_for_client(client_id) >= MAX_PENDING_WAYLAND_OPS_PER_CLIENT {
             self.finish_agent_op(target, Err(("busy", "too many pending Agent ops on this client")));
             return false;
@@ -985,6 +992,14 @@ impl State {
                     return Ok(());
                 }
                 self.handle_wayland_read_clipboard(client_id, id.0, thread, kind, source, token);
+            }
+            crowbar_agent_ops_v1::Request::GiveKeyboard { id, window_id } => {
+                let target = self.create_agent_op_object(client_id, object_id, id)?;
+                let Some(thread) = thread else {
+                    self.finish_agent_op(target, Err(("unavailable", "thread socket is closed")));
+                    return Ok(());
+                };
+                self.give_keyboard_in_order(&thread, &window_id, Some(target));
             }
             crowbar_agent_ops_v1::Request::ReadTree { id, window_id } => {
                 let version = self

@@ -142,6 +142,9 @@ pub enum TimerKey {
     TreeWait(u64),
     /// No thread has read a watched window's tree for a while.
     TreeIdle(u64),
+    /// A thread's queue of virtual keyboard and pointer events may run again
+    /// (`virtual_input.rs`).
+    VirtualInput(u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

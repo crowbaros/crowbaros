@@ -101,7 +101,7 @@ pub(crate) fn pointer_speed_multiplier(speed: i32) -> f64 {
 }
 
 pub(crate) struct Seat {
-    keyboard: Option<Keyboard>,
+    pub(crate) keyboard: Option<Keyboard>,
     pub input: InputConfig,
     pub keyboard_focus: Option<SurfaceId>,
     /// The desktop's focus underneath a lock screen or an exclusive layer.
@@ -155,7 +155,7 @@ impl Seat {
         }
     }
 
-    fn modifiers(&self) -> Modifiers {
+    pub(crate) fn modifiers(&self) -> Modifiers {
         self.keyboard.as_ref().map(Keyboard::modifiers).unwrap_or_default()
     }
 
@@ -198,13 +198,33 @@ impl State {
                     code: wl_display::error::NO_MEMORY,
                     message: format!("no keyboard: {over}"),
                 })?;
-                let Some((file, size)) = self.seat.keyboard.as_ref().and_then(|keyboard| keyboard.keymap().ok()) else {
+                let Some((person_file, person_size)) =
+                    self.seat.keyboard.as_ref().and_then(|keyboard| keyboard.keymap().ok())
+                else {
                     return Err(ProtocolError {
                         object,
                         code: wl_seat::error::MISSING_CAPABILITY,
                         message: "the seat has no keyboard".into(),
                     });
                 };
+                // One keymap: a thread's virtual keyboard's while that thread
+                // has this client's keys, the person's otherwise.
+                let agent_has_keys = matches!(
+                    self.agent_input.client_keyboard_focus.get(&client_id),
+                    Some((_, crate::agent_input::FocusHolder::Agent(_)))
+                );
+                let virtual_keymap = self
+                    .agent_input
+                    .client_keymap
+                    .get(&client_id)
+                    .filter(|_| agent_has_keys)
+                    .and_then(|keymap| keymap.file.try_clone().ok().map(|file| (file, keymap.size)));
+                // A thread's keymap left on this client's other keyboards gives
+                // way to the person's first, so the new keyboard hears one.
+                if !agent_has_keys && self.agent_input.client_keymap.contains_key(&client_id) {
+                    self.ensure_client_keymap(client_id, None);
+                }
+                let (file, size) = virtual_keymap.unwrap_or((person_file, person_size));
                 let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
                 client.create(
                     id,
@@ -221,6 +241,7 @@ impl State {
                         size,
                     },
                 );
+                let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
                 if version >= 4 {
                     client.send(
                         id.0,
@@ -945,6 +966,8 @@ impl State {
         self.seat.input = next;
         if layout_changed {
             self.agent_input_layout_changed();
+            // Every client is sent the person's new keymap below.
+            self.agent_input.client_keymap.clear();
         }
 
         if layout_changed || repeat_changed {

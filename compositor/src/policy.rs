@@ -17,6 +17,15 @@
 
 use crate::identity::Identity;
 
+/// The standard virtual input globals and the wlr list of windows, offered on
+/// a thread's Wayland socket alone (ADR 0046, ADR 0059). An app the person
+/// starts, and the shell, get no virtual input.
+pub const THREAD_ONLY_INPUT: [&str; 3] = [
+    "zwp_virtual_keyboard_manager_v1",
+    "zwlr_virtual_pointer_manager_v1",
+    "zwlr_foreign_toplevel_manager_v1",
+];
+
 /// What an app is refused: layer shell, so that only the shell draws the
 /// bar, the dock, the launcher, the wallpaper, and the lock screen; session
 /// lock, so that no app can lock the desktop or draw its lock screen;
@@ -24,7 +33,8 @@ use crate::identity::Identity;
 /// share-gated capture and foreign toplevel list globals, which are offered only on a
 /// thread's Wayland socket (ADR 0047); every `crowbar_agent_v1` global; and
 /// the actions on windows and workspaces, which an app reaches only through
-/// the `crowbar` command (ADR 0057).
+/// the `crowbar` command (ADR 0057); and the virtual keyboard, the virtual
+/// pointer, and the wlr list of windows, which are a thread's alone (ADR 0059).
 pub const APPS_REFUSED: &[&str] = &[
     "zwlr_layer_shell_v1",
     "ext_session_lock_manager_v1",
@@ -38,12 +48,16 @@ pub const APPS_REFUSED: &[&str] = &[
     "crowbar_agent_ops_v1",
     "crowbar_agent_tree_bridge_v1",
     "crowbar_windows_v1",
+    "zwp_virtual_keyboard_manager_v1",
+    "zwlr_virtual_pointer_manager_v1",
+    "zwlr_foreign_toplevel_manager_v1",
 ];
 
 /// What the shell is refused: security contexts, the thread-only capture and
-/// foreign toplevel list globals, all Agent globals, and the actions on
-/// windows and workspaces: the shell arranges windows over its own control
-/// channel (ADR 0057).
+/// foreign toplevel list globals, all Agent globals, the actions on windows
+/// and workspaces (the shell arranges windows over its own control channel,
+/// ADR 0057), and the thread-only virtual input and wlr list of windows
+/// (ADR 0059).
 pub const SHELL_REFUSED: &[&str] = &[
     "wp_security_context_manager_v1",
     "ext_foreign_toplevel_list_v1",
@@ -55,12 +69,16 @@ pub const SHELL_REFUSED: &[&str] = &[
     "crowbar_agent_ops_v1",
     "crowbar_agent_tree_bridge_v1",
     "crowbar_windows_v1",
+    "zwp_virtual_keyboard_manager_v1",
+    "zwlr_virtual_pointer_manager_v1",
+    "zwlr_foreign_toplevel_manager_v1",
 ];
 
 /// What a client of a thread's Wayland socket is refused: layer shell, session
 /// lock, security contexts, and Lever's manager global. It is offered every
 /// standard desktop global except ordinary screencopy, plus the capture, foreign toplevel list, desktop
-/// context, per-thread ops, and window action globals.
+/// context, per-thread ops, window action, virtual keyboard, virtual pointer,
+/// and wlr toplevel manager globals.
 pub const THREAD_REFUSED: &[&str] = &[
     "zwlr_screencopy_manager_v1",
     "zwlr_layer_shell_v1",
@@ -179,6 +197,19 @@ mod tests {
             "crowbar_agent_context_v1",
         ] {
             assert!(!offers(&Identity::Person, interface), "{interface}");
+        }
+    }
+
+    #[test]
+    fn virtual_input_and_the_wlr_list_are_for_a_threads_socket_alone() {
+        for interface in THREAD_ONLY_INPUT {
+            assert!(offers(&Identity::Thread(1), interface), "thread should get {interface}");
+            for identity in [Identity::App, Identity::Shell, Identity::Lever, Identity::Person] {
+                assert!(
+                    !offers(&identity, interface),
+                    "{identity:?} must be refused {interface}"
+                );
+            }
         }
     }
 

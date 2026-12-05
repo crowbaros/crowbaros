@@ -66,10 +66,11 @@ AS_CLIENT = f"{AS_APP} WAYLAND_DISPLAY={APPS_SOCKET}"
 
 # What each client is offered (compositor/src/policy.rs): every global the
 # compositor makes, less a short list. An app is refused layer shell, session
-# lock, security contexts, the thread-only capture and foreign toplevel list
-# globals, and Lever's manager global; the shell is refused security contexts,
-# the thread-only capture and foreign toplevel list globals, and Lever's
-# manager global; Lever's manager connection is offered only its manager global.
+# lock, security contexts, the thread-only capture, foreign toplevel list, and
+# virtual input globals, and Lever's manager global; the shell is refused
+# security contexts, the thread-only capture, foreign toplevel list, and
+# virtual input globals, and Lever's manager global; Lever's manager
+# connection is offered only its manager global.
 # Of the globals the compositor makes, an app is offered the standard desktop
 # set, the GPU's buffers included: explicit sync where the display's device has
 # timeline syncobjs, as the guest's does. compositor/tests/suite/table.rs holds
@@ -94,6 +95,11 @@ CAPTURE_AND_AGENT = {
     "crowbar_agent_ops_v1",
     "crowbar_agent_tree_bridge_v1",
     "crowbar_windows_v1",
+    # A thread's alone: the standard virtual input and the wlr list of
+    # windows (ADR 0059). An app the person starts gets no virtual input.
+    "zwp_virtual_keyboard_manager_v1",
+    "zwlr_virtual_pointer_manager_v1",
+    "zwlr_foreign_toplevel_manager_v1",
 }
 APPS_REFUSED_EXPECTED = {"zwlr_layer_shell_v1", "ext_session_lock_manager_v1",
                          "wp_security_context_manager_v1"} | CAPTURE_AND_AGENT
