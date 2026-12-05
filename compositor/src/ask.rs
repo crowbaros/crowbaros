@@ -154,6 +154,8 @@ pub struct AskTestState {
     pub card_rect: Rect,
     pub yes_rect: Rect,
     pub no_rect: Rect,
+    /// "Allow this thread…", on a thread's ask alone.
+    pub allow_rect: Option<Rect>,
     pub act_box_rect: Rect,
     pub output: Option<u64>,
     /// The desktop rectangle the ask darkens and draws in: the whole display
@@ -188,7 +190,12 @@ struct AskOutputInfo {
 /// The least of the Agent's surface, on its display, a thread's ask shows
 /// in: the narrowest card the layout makes (240), and the height of its
 /// header, an act box, a hint of two lines, and the buttons, with margins.
-const MIN_THREAD_REGION: (i32, i32) = (240, 300);
+const MIN_THREAD_REGION: (i32, i32) = (240, 300 + ALLOW_ROW);
+
+/// The row "Allow this thread…" takes on a thread's ask: its button, and the
+/// room above it.
+const ALLOW_ROW: i32 = 44;
+const ALLOW_BUTTON_H: i32 = 30;
 
 /// Longest thread ID Fulcrum takes in an ask.
 const MAX_THREAD_ID_BYTES: usize = 64;
@@ -207,6 +214,60 @@ fn is_valid_thread_id(thread: &str) -> bool {
 enum AskButton {
     Yes,
     No,
+    /// On a thread's ask: raise Fulcrum's own ask for that thread's root
+    /// allowance.
+    Allow,
+}
+
+/// An ask of Fulcrum's own, raised from the Agent's surface: what a yes to
+/// it turns on. It draws as the person's own ask does, and its answer goes
+/// to no connection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum OwnAsk {
+    YoloMode,
+    /// A root allowance for the thread, asked while Lever's connection
+    /// `session` was the one Fulcrum had. A yes after Lever restarted gives
+    /// nothing.
+    RootAllowance {
+        thread: String,
+        session: u64,
+    },
+}
+
+/// The connection an ask of Fulcrum's own is filed under: never one the
+/// root helper holds, so nothing is sent for it.
+const OWN_ASK_CONN: u64 = u64::MAX;
+
+/// The ID an ask of Fulcrum's own carries in the tests' snapshot.
+const OWN_YOLO_ID: &str = "yolo-mode";
+const OWN_ALLOWANCE_ID: &str = "root-allowance";
+
+/// What a yes to YOLO mode opens, as Fulcrum's own ask shows it.
+const YOLO_ACT: &str = "YOLO mode, for the whole machine.\n\
+While it is on, nothing asks:\n\
+- every thread, and every program of yours, may act as root;\n\
+- the Agent may take the clipboard and captures, and use any app's window, without a share.\n\
+Each take and each use still draws its outline and shows in the mark.\n\
+It ends when you switch it off, or when Fulcrum or the machine restarts.\n\
+While the desktop is locked, nothing of yours is taken or used, and acts as root go on.";
+
+fn root_allowance_act(thread: &str) -> String {
+    format!(
+        "A root allowance, for thread {thread}.\n\
+While it is on, thread {thread} acts as root with no ask.\n\
+Other threads still ask. Captures, the clipboard, and use of your windows keep their own shares.\n\
+It ends when you switch it off, when the thread ends, is archived, or is deleted, \
+or when Fulcrum, Lever, or the machine restarts.\n\
+It stays on while the desktop is locked."
+    )
+}
+
+/// The thread's root allowances and YOLO mode, as the shell is told of them.
+#[doc(hidden)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RootState {
+    pub yolo: bool,
+    pub allowances: Vec<String>,
 }
 
 struct RootHelperListener {
@@ -227,10 +288,12 @@ struct PendingAsk {
     id: String,
     act: String,
     caller: AskCaller,
+    own: Option<OwnAsk>,
 }
 
 struct AskChrome {
     title: crate::text::ShapedText,
+    allow_label: Option<crate::text::ShapedText>,
     subtitle: crate::text::ShapedText,
     hint_scroll: crate::text::ShapedText,
     hint_wait: crate::text::ShapedText,
@@ -246,6 +309,7 @@ struct ActiveAsk {
     id: String,
     act: String,
     caller: AskCaller,
+    own: Option<OwnAsk>,
     /// Scroll offset into the canonical act viewport, in logical pixels.
     scroll_y: i32,
     /// Maximum scroll offset in logical pixels (`0` when the whole act fits).
@@ -276,6 +340,8 @@ struct ActiveAsk {
     card_rect_desktop: Rect,
     yes_rect_desktop: Rect,
     no_rect_desktop: Rect,
+    /// "Allow this thread…", on a thread's ask alone.
+    allow_rect_desktop: Option<Rect>,
     act_box_desktop: Rect,
     /// The hint's height in logical pixels, every line of it.
     hint_height: i32,
@@ -305,6 +371,8 @@ pub(crate) struct Asks {
     covered: bool,
     /// Lazily loaded root-owned system fonts (`TrustedFonts`).
     fonts: Option<TrustedFonts>,
+    /// The threads that hold a root allowance, in Fulcrum's memory alone.
+    root_allowances: std::collections::BTreeSet<String>,
 }
 
 impl Asks {
@@ -510,6 +578,18 @@ impl State {
                 if self.has_ask(conn_id, &id) {
                     return Some(error_reply("an ask with that id is already open"));
                 }
+                // While the person has the Agent stopped, a thread asks for
+                // nothing: its ask is refused as the waiting ones were, even
+                // in YOLO mode or under a root allowance.
+                if caller.is_thread() && self.agent_input.global_stop {
+                    return Some(decision_reply(&id, "no", Some("stopped"), &act));
+                }
+                // YOLO mode, or the thread's root allowance, lets the act
+                // through with no ask, the desktop locked or not.
+                if let Some(reason) = self.root_passes(&caller) {
+                    log::info!("an act as root passes with no ask id={id} by={reason}");
+                    return Some(decision_reply(&id, "yes", Some(reason), &act));
+                }
                 // With no trusted font the card would show no act, and a yes
                 // would be for something the person never saw.
                 if !self.asks.fonts().has_fonts() {
@@ -525,16 +605,12 @@ impl State {
                 if full {
                     return Some(error_reply("too many asks are waiting"));
                 }
-                // While the person has the Agent stopped, a thread asks for
-                // nothing: its ask is refused as the waiting ones were.
-                if caller.is_thread() && self.agent_input.global_stop {
-                    return Some(decision_reply(&id, "no", Some("stopped"), &act));
-                }
                 let pending = PendingAsk {
                     conn_id,
                     id,
                     act,
                     caller,
+                    own: None,
                 };
                 if pending.caller.is_thread() {
                     log::info!("a thread's ask waits id={}", pending.id);
@@ -695,6 +771,7 @@ impl State {
             id: pending.id,
             act: pending.act,
             caller: pending.caller,
+            own: pending.own,
             scroll_y: 0,
             max_scroll: 0,
             shown_from: None,
@@ -715,6 +792,7 @@ impl State {
             card_rect_desktop: Rect::default(),
             yes_rect_desktop: Rect::default(),
             no_rect_desktop: Rect::default(),
+            allow_rect_desktop: None,
             act_box_desktop: Rect::default(),
             hint_height: HINT_LINE,
             scrollbar_rect_desktop: None,
@@ -784,6 +862,7 @@ impl State {
             id: active.id,
             act: active.act,
             caller: active.caller,
+            own: active.own,
         });
         self.refresh_keyboard_focus();
         self.refresh_pointer_focus();
@@ -1171,6 +1250,13 @@ impl State {
         let Some(active) = self.asks.active.as_ref() else {
             return false;
         };
+        // A yes to an ask of Fulcrum's own turns on what it asked for; its
+        // answer goes to no connection.
+        if let Some(own) = active.own.clone() {
+            self.own_ask_granted(own);
+            self.dismiss_active_ask();
+            return true;
+        }
         let conn_id = active.conn_id;
         let reply = decision_reply(&active.id, "yes", None, &active.act);
         self.send_root_helper(conn_id, &reply);
@@ -1325,8 +1411,9 @@ impl State {
             // A press on Yes before the wait is over starts no click: letting
             // go after the wait must not count as a yes.
             let ready = self.ask_is_ready(Instant::now());
+            // No, and Allow, which only raises another ask, need no wait.
             if let Some(active) = self.asks.active.as_mut() {
-                active.pressed = hit.filter(|button| *button == AskButton::No || ready);
+                active.pressed = hit.filter(|button| *button != AskButton::Yes || ready);
                 active.hovered = hit;
             }
             self.render_active_ask_card(Instant::now());
@@ -1356,6 +1443,19 @@ impl State {
                         self.render_active_ask_card(Instant::now());
                         self.queue_redraw_all();
                     }
+                }
+                Some(AskButton::Allow) => {
+                    let thread = match self.asks.active.as_ref().map(|a| &a.caller) {
+                        Some(AskCaller::Thread(thread)) => Some(thread.clone()),
+                        _ => None,
+                    };
+                    if let Some(thread) = thread
+                        && let Err(reason) = self.raise_root_allowance_ask(&thread)
+                    {
+                        log::warning!("raised no root allowance ask for {thread}: {reason}");
+                    }
+                    self.render_active_ask_card(Instant::now());
+                    self.queue_redraw_all();
                 }
                 None => {
                     self.render_active_ask_card(Instant::now());
@@ -1390,6 +1490,8 @@ impl State {
             Some(AskButton::Yes)
         } else if rect_contains(active.no_rect_desktop, x, y) {
             Some(AskButton::No)
+        } else if active.allow_rect_desktop.is_some_and(|rect| rect_contains(rect, x, y)) {
+            Some(AskButton::Allow)
         } else {
             None
         }
@@ -1573,7 +1675,11 @@ impl State {
                 .max()
                 .unwrap_or(HINT_LINE)
         };
-        let footer_h = 84 + (hint_h - HINT_LINE).max(0); // hint + button row + bottom pad
+        // A thread's ask has "Allow this thread…" in a row of its own, above
+        // Yes and No.
+        let allow = active.caller.is_thread() && active.own.is_none();
+        let allow_row = if allow { ALLOW_ROW } else { 0 };
+        let footer_h = 84 + (hint_h - HINT_LINE).max(0) + allow_row; // hint + button row + bottom pad
 
         let inner_w_no_bar = (card_w - pad_x * 2 - act_pad_x * 2).max(120);
         let inner_w_with_bar = (inner_w_no_bar - scrollbar_w).max(100);
@@ -1640,20 +1746,29 @@ impl State {
         let no_w = 116.min(card_w - pad_x * 2 - 12 - yes_w);
         let yes_x = card_w - pad_x - yes_w;
         let no_x = yes_x - 12 - no_w;
+        let allow_w = 176.min(card_w - pad_x * 2);
+        let allow_y = btn_y - 10 - ALLOW_BUTTON_H;
 
         let px = |logical: i32| -> i32 { ((i64::from(logical) * i64::from(scale_120) + 60) / 120) as i32 };
         let card_w_px = px(card_w).max(1);
         let pad_x_px = px(pad_x);
         let no_w_px = px(no_w);
         let yes_w_px = px(yes_w);
-        let subtitle = match &active.caller {
-            AskCaller::Person => "Requested by your desktop".to_string(),
-            AskCaller::Thread(thread) => format!("Requested by the Agent, in thread {thread}"),
+        let subtitle = match (&active.own, &active.caller) {
+            (Some(_), _) => "Asked for from the Agent's surface".to_string(),
+            (None, AskCaller::Person) => "Requested by your desktop".to_string(),
+            (None, AskCaller::Thread(thread)) => format!("Requested by the Agent, in thread {thread}"),
         };
+        let title = match &active.own {
+            Some(OwnAsk::YoloMode) => "Turn on YOLO mode",
+            Some(OwnAsk::RootAllowance { .. }) => "Let a thread act as root",
+            None => "Confirm root action",
+        };
+        let allow_w_px = px(allow_w);
         let subtitle_str = subtitle.as_str();
         let chrome = AskChrome {
             title: fonts.shape(
-                "Confirm root action",
+                title,
                 (18.0 * scale).max(12.0),
                 (24.0 * scale).max(16.0),
                 (card_w_px - pad_x_px * 2) as f32,
@@ -1692,6 +1807,16 @@ impl State {
                 false,
                 Weight::NORMAL,
             ),
+            allow_label: allow.then(|| {
+                fonts.shape(
+                    "Allow this thread…",
+                    (12.5 * scale).max(10.0),
+                    (17.0 * scale).max(13.0),
+                    (allow_w_px - px(8)).max(1) as f32,
+                    false,
+                    Weight::SEMIBOLD,
+                )
+            }),
             no_label: fonts.shape(
                 "No (Esc)",
                 (13.0 * scale).max(10.0),
@@ -1738,6 +1863,14 @@ impl State {
         active.chrome = Some(chrome);
         active.yes_rect_desktop = Rect::new(card_desktop.x + yes_x, card_desktop.y + btn_y, yes_w, btn_h);
         active.no_rect_desktop = Rect::new(card_desktop.x + no_x, card_desktop.y + btn_y, no_w, btn_h);
+        active.allow_rect_desktop = allow.then(|| {
+            Rect::new(
+                card_desktop.x + pad_x,
+                card_desktop.y + allow_y,
+                allow_w,
+                ALLOW_BUTTON_H,
+            )
+        });
 
         self.render_active_ask_card(Instant::now());
     }
@@ -1896,6 +2029,28 @@ impl State {
             );
         }
 
+        // "Allow this thread…", on a thread's ask
+        if let Some(allow_desktop) = active.allow_rect_desktop {
+            let allow_rect = Rect::new(
+                px(allow_desktop.x - active.card_rect_desktop.x),
+                px(allow_desktop.y - active.card_rect_desktop.y),
+                px(allow_desktop.width),
+                px(allow_desktop.height),
+            );
+            let allow_bg = if active.hovered == Some(AskButton::Allow) {
+                ASK_NO_HOVER_BG
+            } else {
+                ASK_NO_BG
+            };
+            image.fill(allow_rect, allow_bg);
+            draw_rect_border(&mut image, allow_rect, px(1).max(1), ASK_AUTHORITY_STRIPE);
+            if let Some(label) = active.chrome.as_ref().and_then(|c| c.allow_label.as_ref()) {
+                let tx = allow_rect.x + ((allow_rect.width - label.width) / 2).max(px(4));
+                let ty = allow_rect.y + ((allow_rect.height - label.height) / 2).max(px(2));
+                fonts.draw(&mut image, label, (tx, ty), allow_rect, 0, ASK_NO_TEXT);
+            }
+        }
+
         // No button
         let no_rect = Rect::new(
             px(active.no_rect_desktop.x - active.card_rect_desktop.x),
@@ -1976,6 +2131,7 @@ impl State {
             card_rect: active.card_rect_desktop,
             yes_rect: active.yes_rect_desktop,
             no_rect: active.no_rect_desktop,
+            allow_rect: active.allow_rect_desktop,
             act_box_rect: active.act_box_desktop,
             output: active.output_number,
             region: Rect::new(
@@ -2032,6 +2188,239 @@ impl State {
     #[doc(hidden)]
     pub fn ask_loaded_font_paths(&mut self) -> Vec<PathBuf> {
         self.asks.fonts().loaded_paths().to_vec()
+    }
+}
+
+// YOLO mode and a thread's root allowance (ADR 0054, #569): each turns on
+// only through an ask of Fulcrum's own and a real yes, and off with one act.
+impl State {
+    /// Why an act as root from `caller` passes with no ask, if it does:
+    /// YOLO mode, or that thread's root allowance.
+    fn root_passes(&self, caller: &AskCaller) -> Option<&'static str> {
+        if self.shares.yolo_mode {
+            return Some("yolo-mode");
+        }
+        match caller {
+            AskCaller::Thread(thread) if self.asks.root_allowances.contains(thread) => Some("root-allowance"),
+            _ => None,
+        }
+    }
+
+    /// YOLO mode and the threads that hold a root allowance, as the shell is
+    /// told of them.
+    #[doc(hidden)]
+    pub fn root_state(&self) -> RootState {
+        RootState {
+            yolo: self.shares.yolo_mode,
+            allowances: self.asks.root_allowances.iter().cloned().collect(),
+        }
+    }
+
+    /// Whether an ask of Fulcrum's own for `own` waits or shows.
+    fn own_ask_open(&self, matches: impl Fn(&OwnAsk) -> bool) -> bool {
+        self.asks
+            .active
+            .as_ref()
+            .and_then(|a| a.own.as_ref())
+            .is_some_and(&matches)
+            || self.asks.queue.iter().filter_map(|q| q.own.as_ref()).any(&matches)
+    }
+
+    /// Raises an ask of Fulcrum's own, drawn at once as the person's own ask
+    /// is. A thread's ask that shows waits again behind it.
+    fn raise_own_ask(&mut self, own: OwnAsk, id: &str, act: String) -> Result<(), String> {
+        if self.locked() {
+            return Err("cannot ask while the desktop is locked".into());
+        }
+        if !self.asks.fonts().has_fonts() {
+            return Err("no root-owned system font could be loaded, so Fulcrum can draw no ask".into());
+        }
+        if self.asks.queue.len() >= MAX_QUEUED_ASKS {
+            return Err("too many asks are waiting".into());
+        }
+        if self.asks.active.as_ref().is_some_and(|a| a.caller.is_thread()) {
+            self.demote_active_thread_ask();
+        }
+        self.asks.queue.push_back(PendingAsk {
+            conn_id: OWN_ASK_CONN,
+            id: id.to_string(),
+            act,
+            caller: AskCaller::Person,
+            own: Some(own),
+        });
+        self.ask_pick_next();
+        Ok(())
+    }
+
+    /// Raises Fulcrum's ask to turn YOLO mode on. Nothing happens while it is
+    /// on already, or while its ask is open.
+    pub(crate) fn raise_yolo_mode_ask(&mut self) -> Result<(), String> {
+        if self.shares.yolo_mode || self.own_ask_open(|own| *own == OwnAsk::YoloMode) {
+            return Ok(());
+        }
+        log::info!("YOLO mode asks for the person's yes");
+        self.raise_own_ask(OwnAsk::YoloMode, OWN_YOLO_ID, YOLO_ACT.to_string())
+    }
+
+    /// Raises Fulcrum's ask to give `thread` a root allowance, while Lever is
+    /// connected. Nothing happens while the thread holds one, or while its
+    /// ask is open.
+    pub(crate) fn raise_root_allowance_ask(&mut self, thread: &str) -> Result<(), String> {
+        if !is_valid_thread_id(thread) {
+            return Err("names no valid thread".into());
+        }
+        let Some(session) = self.active_agent_session_id() else {
+            return Err("cannot give a root allowance while no Agent is connected".into());
+        };
+        if self.asks.root_allowances.contains(thread)
+            || self.own_ask_open(|own| matches!(own, OwnAsk::RootAllowance { thread: t, .. } if t == thread))
+        {
+            return Ok(());
+        }
+        log::info!("a root allowance for {thread} asks for the person's yes");
+        self.raise_own_ask(
+            OwnAsk::RootAllowance {
+                thread: thread.to_string(),
+                session,
+            },
+            OWN_ALLOWANCE_ID,
+            root_allowance_act(thread),
+        )
+    }
+
+    /// The person said yes to an ask of Fulcrum's own: what it asked for is
+    /// on, and every waiting act it now lets through is answered `yes`.
+    fn own_ask_granted(&mut self, own: OwnAsk) {
+        match own {
+            OwnAsk::YoloMode => {
+                log::info!("YOLO mode is on");
+                self.set_yolo_mode(true);
+                self.answer_waiting_asks(|_| true, "yolo-mode");
+            }
+            OwnAsk::RootAllowance { thread, session } => {
+                // Lever restarted while the ask waited: the allowance was for
+                // a session that is gone.
+                if self.active_agent_session_id() != Some(session) {
+                    log::warning!("gave no root allowance to {thread}: Lever restarted while its ask waited");
+                    return;
+                }
+                log::info!("a root allowance for {thread} is on");
+                self.asks.root_allowances.insert(thread.clone());
+                self.answer_waiting_asks(|caller| *caller == AskCaller::Thread(thread.clone()), "root-allowance");
+            }
+        }
+    }
+
+    /// Answers `yes` to every root helper's ask that waits, from a caller
+    /// `passes` names, as though it had come now.
+    fn answer_waiting_asks(&mut self, passes: impl Fn(&AskCaller) -> bool, reason: &str) {
+        let mut answered = Vec::new();
+        for queue in [&mut self.asks.queue, &mut self.asks.thread_queue] {
+            let mut kept = VecDeque::with_capacity(queue.len());
+            for ask in queue.drain(..) {
+                if ask.own.is_none() && passes(&ask.caller) {
+                    answered.push(ask);
+                } else {
+                    kept.push_back(ask);
+                }
+            }
+            *queue = kept;
+        }
+        for ask in answered {
+            log::info!("a waiting act as root passes with no ask id={} by={reason}", ask.id);
+            let reply = decision_reply(&ask.id, "yes", Some(reason), &ask.act);
+            self.send_root_helper(ask.conn_id, &reply);
+            if !self.flush_root_helper(ask.conn_id) {
+                self.close_root_helper(ask.conn_id);
+            }
+        }
+    }
+
+    /// Turns YOLO mode off, with one act and no yes.
+    pub(crate) fn yolo_mode_off(&mut self) {
+        if self.shares.yolo_mode {
+            log::info!("YOLO mode is off");
+        }
+        self.set_yolo_mode(false);
+    }
+
+    /// Ends `thread`'s root allowance, with one act and no yes. Its open ask
+    /// for one is withdrawn too, when `withdraw_ask`.
+    pub(crate) fn end_root_allowance(&mut self, thread: &str, withdraw_ask: bool) {
+        if self.asks.root_allowances.remove(thread) {
+            log::info!("a root allowance for {thread} is off");
+        }
+        if withdraw_ask {
+            self.withdraw_own_asks(|own| matches!(own, OwnAsk::RootAllowance { thread: t, .. } if t == thread));
+        }
+    }
+
+    /// Lever went: every root allowance ends, and every ask for one is
+    /// withdrawn.
+    pub(crate) fn root_allowances_lever_gone(&mut self) {
+        if !self.asks.root_allowances.is_empty() {
+            log::info!("every root allowance is off: Lever went");
+        }
+        self.asks.root_allowances.clear();
+        self.withdraw_own_asks(|own| matches!(own, OwnAsk::RootAllowance { .. }));
+    }
+
+    fn withdraw_own_asks(&mut self, matches: impl Fn(&OwnAsk) -> bool) {
+        self.asks.queue.retain(|q| !q.own.as_ref().is_some_and(&matches));
+        if self
+            .asks
+            .active
+            .as_ref()
+            .and_then(|a| a.own.as_ref())
+            .is_some_and(&matches)
+        {
+            self.dismiss_active_ask();
+        }
+    }
+
+    /// Shell control op `ask_yolo_mode`: the person pressed YOLO mode's
+    /// switch on the Agent's surface.
+    pub(crate) fn control_ask_yolo_mode(&mut self) -> Result<(), String> {
+        self.check_ask_from_agents_surface()?;
+        self.raise_yolo_mode_ask()
+    }
+
+    /// Shell control op `ask_root_allowance`: the person pressed a thread's
+    /// root allowance control on the Agent's surface.
+    pub(crate) fn control_ask_root_allowance(&mut self, request: &BTreeMap<String, Value>) -> Result<(), String> {
+        let thread = match request.get("thread") {
+            Some(Value::String(thread)) if is_valid_thread_id(thread) => thread.clone(),
+            _ => return Err("ask_root_allowance names no valid thread".into()),
+        };
+        self.check_ask_from_agents_surface()?;
+        self.raise_root_allowance_ask(&thread)
+    }
+
+    /// Shell control op `end_root_allowance`.
+    pub(crate) fn control_end_root_allowance(&mut self, request: &BTreeMap<String, Value>) -> Result<(), String> {
+        let thread = match request.get("thread") {
+            Some(Value::String(thread)) if is_valid_thread_id(thread) => thread.clone(),
+            _ => return Err("end_root_allowance names no valid thread".into()),
+        };
+        self.end_root_allowance(&thread, true);
+        Ok(())
+    }
+
+    /// The shell raises an ask of Fulcrum's own only on the person's own
+    /// press on the Agent's surface, as it grants a share: each press is
+    /// good for one.
+    fn check_ask_from_agents_surface(&mut self) -> Result<(), String> {
+        if self.locked() {
+            return Err("cannot ask while the desktop is locked".into());
+        }
+        if !self.is_agent_surface_visible() {
+            return Err("cannot ask while the Agent's surface is not shown".into());
+        }
+        if !self.shares.has_recent_human_input(Instant::now()) {
+            return Err("asking requires recent real human input on the Agent's surface".into());
+        }
+        self.shares.clear_human_input();
+        Ok(())
     }
 }
 

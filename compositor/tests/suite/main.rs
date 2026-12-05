@@ -47,6 +47,7 @@ mod primary_selection;
 mod probe_apps;
 mod protocol;
 mod redraw;
+mod root;
 mod scale;
 mod screencopy;
 mod seat;
