@@ -141,6 +141,7 @@ fn control_id(action: &ThreadAction) -> String {
         ThreadAction::Acts(turn) => format!("acts:{turn}"),
         ThreadAction::Subagent(id) => format!("subagent:{id}"),
         ThreadAction::Unqueue(id) => format!("unqueue:{id}"),
+        ThreadAction::EndWait(id) => format!("end-wait:{id}"),
         ThreadAction::ToggleShareMenu => "share-clipboard".into(),
         ThreadAction::PickClipboardShare(ClipboardShareMode::Once) => "share-clipboard-once".into(),
         ThreadAction::PickClipboardShare(ClipboardShareMode::Allowance) => "share-clipboard-allowance".into(),
@@ -3804,6 +3805,105 @@ fn styled(id: String, line: &markdown::Line, p: Palette, weight: FontWeight) -> 
     }
 }
 
+/// What a turn a wait started says of it, from the first line of the
+/// message Lever wrote for it.
+fn wait_came_line(message: &str) -> String {
+    let first = message.lines().next().unwrap_or_default();
+    match first
+        .strip_prefix("[A wait you set came: ")
+        .and_then(|rest| rest.strip_suffix(".]"))
+    {
+        Some(what) if !what.trim().is_empty() => format!("A wait came: {what}"),
+        _ => "A wait the Agent set came".to_string(),
+    }
+}
+
+/// The tallest the rows of the waits strip grow before they scroll: three
+/// rows and a part of the fourth, so it shows there are more.
+const WAITS_STRIP_MAX: f32 = 196.;
+
+/// How a wait's line in the strip reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WaitTone {
+    Held,
+    Came,
+    Quiet,
+}
+
+fn wait_icon(on: &str) -> &'static str {
+    match on {
+        "time" => "clock",
+        "process_exited" => "terminal",
+        _ => "application",
+    }
+}
+
+/// When a wait on the clock next comes, in the person's own time.
+fn wait_when(next: i64, today: chrono::NaiveDate) -> String {
+    use chrono::TimeZone;
+    let Some(at) = chrono::Local.timestamp_opt(next, 0).single() else {
+        return String::new();
+    };
+    let date = at.date_naive();
+    let clock = at.format("%H:%M");
+    if date == today {
+        format!("today at {clock}")
+    } else if today.succ_opt() == Some(date) {
+        format!("tomorrow at {clock}")
+    } else {
+        format!("on {} at {clock}", at.format("%a, %b %-d"))
+    }
+}
+
+/// What a wait waits on, as the strip says it: a time for once in the
+/// person's own time, and anything else as Lever says it.
+fn wait_title(wait: &agent::types::WaitWire, today: chrono::NaiveDate) -> String {
+    match (wait.on.as_str(), wait.repeat, wait.next) {
+        ("time", false, Some(next)) => {
+            let when = wait_when(next, today);
+            let mut chars = when.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().chain(chars).collect(),
+                None => wait.what.clone(),
+            }
+        }
+        _ => wait.what.clone(),
+    }
+}
+
+/// The line under a wait in the strip: why it is held, that it came, or when
+/// it comes and how often.
+fn wait_line(wait: &agent::types::WaitWire, today: chrono::NaiveDate) -> (String, WaitTone) {
+    match wait.held.as_deref() {
+        Some("too-often") => {
+            return (
+                "Held: it came too often. Your next message lifts it.".into(),
+                WaitTone::Held,
+            );
+        }
+        Some("passed") => {
+            return ("Passed while it was held. It will not come.".into(), WaitTone::Quiet);
+        }
+        Some(_) => return ("Held until your next message".into(), WaitTone::Held),
+        None => {}
+    }
+    if wait.came {
+        return ("Came. Its turn starts when the thread is free.".into(), WaitTone::Came);
+    }
+    let mut parts = Vec::new();
+    match (wait.on.as_str(), wait.repeat, wait.next) {
+        ("time", true, Some(next)) => parts.push(format!("Next: {}", wait_when(next, today))),
+        (_, true, _) => parts.push("Each time".to_string()),
+        _ => parts.push("Once".to_string()),
+    }
+    match wait.turns {
+        0 => {}
+        1 => parts.push("started 1 turn".into()),
+        n => parts.push(format!("started {n} turns")),
+    }
+    (parts.join(" · "), WaitTone::Quiet)
+}
+
 /// The fill of what the person said.
 fn bubble_fill(p: Palette) -> u32 {
     if p.is_dark() {
@@ -3890,6 +3990,7 @@ pub(crate) fn offers_send_again(turn: &agent::Turn, newest: bool, can_send: bool
         && can_send
         && matches!(turn.state, agent::TurnState::Failed(_))
         && !turn.from_harness
+        && !turn.from_wait
         && !turn.message.trim().is_empty()
         && draft.trim().is_empty()
 }
@@ -4567,6 +4668,7 @@ impl AgentSurface {
     fn thread_row(
         &self,
         thread: &agent::types::ThreadSummary,
+        waits_note: Option<String>,
         current: bool,
         enabled: bool,
         in_thread_area: bool,
@@ -4597,6 +4699,12 @@ impl AgentSurface {
             1 => Some("1 subagent".to_string()),
             n => Some(format!("{n} subagents")),
         };
+        let extra = [subagents, waits_note]
+            .into_iter()
+            .flatten()
+            .map(|note| format!("·  {note}"))
+            .collect::<Vec<_>>();
+        let extra = (!extra.is_empty()).then(|| extra.join("  "));
         let open = ThreadAction::Open(thread.thread.clone());
         let click = open.clone();
         let fill = style::hover_fill(p);
@@ -4665,14 +4773,14 @@ impl AgentSurface {
                     .text_size(px(style::SMALL))
                     .child(style::state_dot(color))
                     .child(div().flex_none().text_color(rgb(color)).child(status))
-                    .when_some(subagents, |row, subagents| {
+                    .when_some(extra, |row, extra| {
                         row.child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .text_color(rgb(p.muted))
                                 .text_ellipsis()
-                                .child(format!("·  {subagents}")),
+                                .child(extra),
                         )
                     }),
             )
@@ -4772,7 +4880,8 @@ impl AgentSurface {
                 );
                 for thread in &threads {
                     let current = state.thread.as_deref() == Some(thread.thread.as_str()) && !state.list_view;
-                    group = group.child(self.thread_row(thread, current, free, in_thread_area, now, p, cx));
+                    let waits = state.waits_note(&thread.thread);
+                    group = group.child(self.thread_row(thread, waits, current, free, in_thread_area, now, p, cx));
                 }
                 group.into_any_element()
             })
@@ -5572,6 +5681,20 @@ impl AgentSurface {
                     .text_color(rgb(p.muted))
                     .child("The Agent went on after a subagent reported"),
             );
+        } else if turn.from_wait {
+            // Lever wrote this message, for a wait the thread set: it is
+            // not the person's, so it is not in a bubble of theirs.
+            turn_col = turn_col.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(style::SMALL))
+                    .text_color(rgb(p.muted))
+                    .child(div().flex_none().child(icon("clock", p.muted, 13.)))
+                    .child(div().min_w_0().text_ellipsis().child(wait_came_line(&turn.message))),
+            );
         } else {
             turn_col = turn_col.child(message_bubble(turn.message.clone(), p));
         }
@@ -5924,6 +6047,107 @@ impl AgentSurface {
         turn_col
     }
 
+    /// The thread's waits that outlast their turn, just above the message box:
+    /// what each waits on, how it stands, and End (ADR 0052, ADR 0058).
+    fn waits_strip(&self, controller: &AgentRenderSnapshot, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
+        let state = &controller.state;
+        let waits = state.waits_of(state.thread.as_deref()?);
+        if waits.is_empty() {
+            return None;
+        }
+        let enabled = state.connected;
+        let today = chrono::Local::now().date_naive();
+        // More than the strip shows at once: the heading says how many.
+        let heading = match waits.len() {
+            n if n > 3 => format!("Waiting for · {n}"),
+            _ => "Waiting for".to_string(),
+        };
+        let rows = waits.into_iter().map(|wait| {
+            let (line, tone) = wait_line(wait, today);
+            let title = wait_title(wait, today);
+            let color = match tone {
+                WaitTone::Held => p.warning(),
+                WaitTone::Came => p.focus,
+                WaitTone::Quiet => p.muted,
+            };
+            div()
+                .w_full()
+                .px(px(12.))
+                .py(px(6.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(div().flex_none().child(icon(
+                    wait_icon(&wait.on),
+                    if tone == WaitTone::Held { color } else { p.muted },
+                    14.,
+                )))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.))
+                        .child(
+                            div()
+                                .text_size(px(style::UI))
+                                .text_color(rgb(p.text))
+                                .text_ellipsis()
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(style::SMALL))
+                                .text_color(rgb(color))
+                                .text_ellipsis()
+                                .child(line),
+                        ),
+                )
+                .child(self.button(
+                    SharedString::from(format!("end-wait-{}", wait.wait)),
+                    "End",
+                    ThreadAction::EndWait(wait.wait.clone()),
+                    enabled,
+                    p,
+                    cx,
+                ))
+        });
+        Some(
+            div()
+                .w_full()
+                .rounded(px(style::RADIUS_L))
+                .bg(rgb(field_fill(p)))
+                .border_1()
+                .border_color(rgb(p.line))
+                .py(px(4.))
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .px(px(12.))
+                        .pt(px(4.))
+                        .pb(px(2.))
+                        .text_size(px(style::META))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.muted))
+                        .child(heading),
+                )
+                // Up to eight waits: past three, the rows scroll, so the
+                // message box stays in reach in the smallest window.
+                .child(
+                    div()
+                        .id("agent-waits-rows")
+                        .w_full()
+                        .max_h(px(WAITS_STRIP_MAX))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .children(rows),
+                ),
+        )
+    }
+
     /// The message box, with the list above it and what the thread runs on
     /// under what is typed.
     fn composer_area(
@@ -6020,6 +6244,7 @@ impl AgentSurface {
                     controller.share_menu == Some(ShareMenuKind::Use) && !self.picker_open,
                     |d| d.child(self.visual_share_menu_panel(controller, true, p, cx)),
                 )
+                .when_some(self.waits_strip(controller, p, cx), |d, strip| d.child(strip))
                 .child(
                     div()
                         .w_full()
@@ -7120,8 +7345,10 @@ impl Render for AgentSurface {
 #[cfg(test)]
 mod tests {
     use super::{
-        act_outcomes, acts_folded, code_spans, context_label, offers_send_again, table_cells, title_adds_to_path,
+        WaitTone, act_outcomes, acts_folded, code_spans, context_label, offers_send_again, table_cells,
+        title_adds_to_path, wait_came_line, wait_icon, wait_line, wait_title,
     };
+    use crate::agent;
     use crate::agent::types::{Act, ActState, DesktopContext, Request, RequestAnswer, RequestState, Turn, TurnState};
 
     #[test]
@@ -7170,12 +7397,91 @@ mod tests {
             started: None,
             ended: None,
             from_harness: false,
+            from_wait: false,
             steered: Vec::new(),
             queued: Vec::new(),
         };
         let outcomes = act_outcomes(&[turn]);
         assert_eq!(outcomes.len(), 1);
         assert_eq!(outcomes["a1"], "Allow once");
+    }
+
+    #[test]
+    fn a_wait_says_what_it_waits_on_how_it_stands_and_a_turn_it_started_says_so() {
+        use chrono::TimeZone;
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 4).unwrap();
+        let at = |day: u32, h: u32| {
+            chrono::Local
+                .from_local_datetime(
+                    &chrono::NaiveDate::from_ymd_opt(2026, 12, day)
+                        .unwrap()
+                        .and_hms_opt(h, 0, 0)
+                        .unwrap(),
+                )
+                .single()
+                .unwrap()
+                .timestamp()
+        };
+        let wait = |on: &str, repeat: bool, held: Option<&str>, next: Option<i64>, turns: u64, came: bool| {
+            agent::types::WaitWire {
+                wait: "w-1".into(),
+                thread: "t-1".into(),
+                on: on.into(),
+                what: if on == "time" && repeat {
+                    "Every day".into()
+                } else {
+                    "A window opens (app foot)".into()
+                },
+                repeat,
+                held: held.map(Into::into),
+                next,
+                set: 0,
+                turns,
+                came,
+            }
+        };
+        let schedule = wait("time", true, None, Some(at(5, 7)), 3, false);
+        assert_eq!(wait_title(&schedule, today), "Every day");
+        assert_eq!(
+            wait_line(&schedule, today),
+            ("Next: tomorrow at 07:00 · started 3 turns".into(), WaitTone::Quiet)
+        );
+        let once = wait("time", false, None, Some(at(4, 18)), 0, false);
+        assert_eq!(wait_title(&once, today), "Today at 18:00");
+        assert_eq!(wait_line(&once, today).0, "Once");
+        assert_eq!(
+            wait_title(&wait("time", false, None, Some(at(9, 9)), 0, false), today),
+            "On Wed, Dec 9 at 09:00"
+        );
+        assert_eq!(
+            wait_line(&wait("window_opened", true, None, None, 1, false), today).0,
+            "Each time · started 1 turn"
+        );
+        assert_eq!(
+            wait_line(&wait("window_opened", true, Some("stop"), None, 1, false), today),
+            ("Held until your next message".into(), WaitTone::Held)
+        );
+        assert_eq!(
+            wait_line(&wait("window_opened", true, Some("too-often"), None, 12, false), today).1,
+            WaitTone::Held
+        );
+        assert_eq!(
+            wait_line(&wait("window_opened", false, None, None, 0, true), today).1,
+            WaitTone::Came
+        );
+        assert_eq!(
+            wait_line(&wait("time", false, Some("passed"), Some(at(4, 9)), 0, false), today),
+            ("Passed while it was held. It will not come.".into(), WaitTone::Quiet)
+        );
+        assert_eq!(wait_icon("time"), "clock");
+        assert_eq!(wait_icon("process_exited"), "terminal");
+        assert_eq!(wait_icon("window_closed"), "application");
+
+        assert_eq!(
+            wait_came_line("[A wait you set came: Process 4182 (npm) ends.]\n{}\nThe wait w-1 has ended."),
+            "A wait came: Process 4182 (npm) ends"
+        );
+        assert_eq!(wait_came_line("something else"), "A wait the Agent set came");
     }
 
     #[test]
@@ -7196,10 +7502,17 @@ mod tests {
             started: None,
             ended: None,
             from_harness: false,
+            from_wait: false,
             steered: Vec::new(),
             queued: Vec::new(),
         };
         assert!(offers_send_again(&failed, true, true, ""));
+        // Nor a turn a wait started: its message is Lever's, not the person's.
+        let from_wait = Turn {
+            from_wait: true,
+            ..failed.clone()
+        };
+        assert!(!offers_send_again(&from_wait, true, true, ""));
         // Not an earlier turn, not while nothing can be sent, and not over
         // what the person has begun to type.
         assert!(!offers_send_again(&failed, false, true, ""));
@@ -7208,6 +7521,7 @@ mod tests {
         // Not a turn the harness began, or one that did not fail.
         let harness = Turn {
             from_harness: true,
+            from_wait: false,
             ..failed.clone()
         };
         assert!(!offers_send_again(&harness, true, true, ""));
@@ -7531,6 +7845,7 @@ mod tests {
             started: Some(10),
             ended: Some(20),
             from_harness: false,
+            from_wait: false,
             steered: vec![crate::agent::types::Steer {
                 text: "look at ws 2".into(),
                 at: 4,
@@ -7753,6 +8068,7 @@ mod tests {
             started: Some(10),
             ended: None,
             from_harness: false,
+            from_wait: false,
             steered: Vec::new(),
             queued: Vec::new(),
         });

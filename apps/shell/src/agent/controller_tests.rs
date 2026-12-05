@@ -456,6 +456,7 @@ fn mark_transitions_and_drawer_lifecycle_emit_overlay_keyboard_and_reset_ephemer
         text: "run task".into(),
         context: None,
         from_harness: false,
+        from_wait: false,
     });
     assert_eq!(ctrl.state().mark, Mark::Working);
     assert!(effects.contains(&AgentEffect::LogMarkChange {
@@ -619,6 +620,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
             started: Some(1),
             ended: None,
             from_harness: false,
+            from_wait: false,
         }],
     }));
 
@@ -1299,6 +1301,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
             started: None,
             ended: None,
             from_harness: false,
+            from_wait: false,
             steered: Vec::new(),
             queued: Vec::new(),
         }],
@@ -1925,6 +1928,7 @@ fn inline_visual_share_card_grants_exact_window_or_display_target() {
             started: None,
             ended: None,
             from_harness: false,
+            from_wait: false,
             steered: Vec::new(),
             queued: Vec::new(),
         }],
@@ -2217,6 +2221,7 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
             started: None,
             ended: None,
             from_harness: false,
+            from_wait: false,
             steered: Vec::new(),
             queued: Vec::new(),
         }],
@@ -2503,6 +2508,7 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
         turn: 1,
         text: "click in editor".into(),
         from_harness: false,
+        from_wait: false,
         context: None,
     });
     assert!(
@@ -3160,6 +3166,7 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
             started: None,
             ended: None,
             from_harness: false,
+            from_wait: false,
             steered: Vec::new(),
             queued: Vec::new(),
         }],
@@ -3462,5 +3469,22 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
     assert!(
         carries_allowance(&again),
         "a message held back by a Stop attaches its new Allowance when sent again: {again:?}"
+    );
+}
+
+#[test]
+fn end_on_a_wait_asks_lever_to_end_it_even_while_the_thread_works() {
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-1".into(),
+        turn: 1,
+    });
+    let effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::EndWait("w-1".into())));
+    assert!(
+        effects.iter().any(|e| matches!(
+            e,
+            AgentEffect::SendLeverCommand(AgentCommand::EndWait { wait }) if wait == "w-1"
+        )),
+        "{effects:?}"
     );
 }

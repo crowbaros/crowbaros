@@ -234,6 +234,7 @@ fn parses_every_lever_surface_message() {
             text: "hello".into(),
             context: None,
             from_harness: false,
+            from_wait: false,
         })
     );
     assert_eq!(
@@ -259,6 +260,7 @@ fn parses_every_lever_surface_message() {
             text: "what is focused?".into(),
             context: Some(sample_context()),
             from_harness: false,
+            from_wait: false,
         })
     );
     assert_eq!(
@@ -380,6 +382,7 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
             text: "What is focused?".into(),
             context: Some(sample_context()),
             from_harness: false,
+            from_wait: false,
         },
         true,
     );
@@ -556,6 +559,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
             text: "hi".into(),
             context: None,
             from_harness: false,
+            from_wait: false,
         },
         false,
     );
@@ -590,6 +594,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
             text: "wait".into(),
             context: None,
             from_harness: false,
+            from_wait: false,
         },
         true,
     );
@@ -625,6 +630,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         started: None,
         ended: None,
         from_harness: false,
+        from_wait: false,
         steered: Vec::new(),
         queued: Vec::new(),
         turn: 1,
@@ -644,6 +650,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         started: None,
         ended: None,
         from_harness: false,
+        from_wait: false,
         steered: Vec::new(),
         queued: Vec::new(),
         turn: 2,
@@ -675,6 +682,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
             text: "mid".into(),
             context: None,
             from_harness: false,
+            from_wait: false,
         },
         false,
     );
@@ -739,6 +747,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
             text: "bg".into(),
             context: None,
             from_harness: false,
+            from_wait: false,
         },
         false,
     );
@@ -964,6 +973,7 @@ fn surface_client_resumes_newest_thread_after_restart_and_streams_acts_and_stop(
         );
         peer.write_all(&encode_frame(&serde_json::json!({"reply":"list","threads":[]})))
             .unwrap();
+        answer_waits(&mut peer);
 
         // Client sends turn 2 and then stops it.
         let send_req = read_frame(&mut peer).unwrap();
@@ -1569,6 +1579,7 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
             text: "run".into(),
             context: None,
             from_harness: false,
+            from_wait: false,
         },
         false,
     );
@@ -1594,6 +1605,7 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
                     started: None,
                     ended: None,
                     from_harness: false,
+                    from_wait: false,
                     steered: Vec::new(),
                     queued: Vec::new(),
                     turn: 1,
@@ -1725,6 +1737,7 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
             text: "slow work".into(),
             context: None,
             from_harness: false,
+            from_wait: false,
         },
         false,
     );
@@ -1771,6 +1784,7 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
                     started: None,
                     ended: None,
                     from_harness: false,
+                    from_wait: false,
                     steered: Vec::new(),
                     queued: Vec::new(),
                     turn: 1,
@@ -2102,6 +2116,7 @@ fn a_request_after_its_turn_is_answered_and_stop_withdraws_it() {
             text: "run".into(),
             context: None,
             from_harness: false,
+            from_wait: false,
         },
         true,
     );
@@ -2150,6 +2165,7 @@ fn a_request_waits_then_is_answered_or_withdrawn() {
             text: "run".into(),
             context: None,
             from_harness: false,
+            from_wait: false,
         },
         true,
     );
@@ -2285,6 +2301,7 @@ fn a_request_comes_back_with_its_thread_after_a_restart() {
                     started: None,
                     ended: None,
                     from_harness: false,
+                    from_wait: false,
                     steered: Vec::new(),
                     queued: Vec::new(),
                     turn: 1,
@@ -2377,6 +2394,7 @@ fn the_mark_follows_activity_waiting_over_working_over_done() {
             text: "run".into(),
             context: None,
             from_harness: false,
+            from_wait: false,
         },
         false,
     );
@@ -2478,6 +2496,7 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
             text: "plan it".into(),
             context: None,
             from_harness: false,
+            from_wait: false,
         },
         true,
     );
@@ -2677,6 +2696,7 @@ fn surface_client_watches_answers_and_sets_modes() {
         );
         peer.write_all(&encode_frame(&serde_json::json!({"reply":"list","threads":[]})))
             .unwrap();
+        answer_waits(&mut peer);
 
         // The person opens the mode menu.
         assert_eq!(read_frame(&mut peer).unwrap(), serde_json::json!({ "op": "models" }));
@@ -2888,6 +2908,7 @@ fn all_threads_drive_the_mark_but_only_the_selected_thread_blocks_the_composer()
             text: "late".into(),
             context: None,
             from_harness: false,
+            from_wait: false,
         },
         true,
     );
@@ -3252,6 +3273,7 @@ fn how_long_a_turn_worked_reads_as_seconds_minutes_and_hours() {
         started: Some(100),
         ended: None,
         from_harness: false,
+        from_wait: false,
         steered: Vec::new(),
         queued: Vec::new(),
     };
@@ -3350,6 +3372,7 @@ fn a_new_thread_starts_with_the_model_and_effort_last_picked() {
             text: "hi".into(),
             context: None,
             from_harness: false,
+            from_wait: false,
         },
         true,
     );
@@ -3394,6 +3417,7 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
             text: "hi".into(),
             context: None,
             from_harness: false,
+            from_wait: false,
         },
         true,
     );
@@ -3582,6 +3606,7 @@ fn a_thread_has_the_commands_its_session_named_and_else_the_harness_s() {
             text: "hi".into(),
             context: None,
             from_harness: false,
+            from_wait: false,
         },
         true,
     );
@@ -3621,6 +3646,7 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
                 "watch" => serde_json::json!({ "reply": "activity", "working": [], "waiting": [] }),
                 "efforts" => serde_json::json!({ "reply": "efforts", "model": request["model"], "efforts": [] }),
                 "commands" => serde_json::json!({ "reply": "commands", "known": true, "commands": [] }),
+                "waits" => serde_json::json!({ "reply": "waits", "waits": [] }),
                 "set-model" => serde_json::json!({ "reply": "model-set", "thread": "t-1", "model": request["model"] }),
                 "set-effort" => {
                     serde_json::json!({ "reply": "effort-set", "thread": "t-1", "effort": request["effort"] })
@@ -3631,7 +3657,7 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
                 }
                 other => panic!("unexpected {other}"),
             };
-            if !matches!(request["op"].as_str(), Some("status" | "list" | "watch")) {
+            if !matches!(request["op"].as_str(), Some("status" | "list" | "watch" | "waits")) {
                 asked.push(request);
             }
             stream.write_all(&encode_frame(&reply)).unwrap();
@@ -3826,6 +3852,7 @@ fn transient_resume_recovery(leave_thread: bool) {
         assert_eq!(read_frame(&mut peer).unwrap()["op"], "list");
         peer.write_all(&encode_frame(&serde_json::json!({"reply":"list","threads":[]})))
             .unwrap();
+        answer_waits(&mut peer);
         let request = read_frame(&mut peer).unwrap();
         assert_eq!(
             request,
@@ -4097,6 +4124,7 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
             text: "Check workspace".into(),
             context: None,
             from_harness: false,
+            from_wait: false,
         },
         false,
     );
@@ -4567,6 +4595,7 @@ fn format_context_summary_renders_deltas_clearly() {
             text: "hello".into(),
             context: None,
             from_harness: false,
+            from_wait: false,
         },
         true,
     ));
@@ -4580,4 +4609,173 @@ fn format_context_summary_renders_deltas_clearly() {
         true,
     ));
     assert_eq!(state.turns[0].context.as_ref(), Some(&ctx));
+}
+
+/// Answers the `waits` the surface asks for, watching, after it lists the threads.
+fn answer_waits(peer: &mut std::os::unix::net::UnixStream) {
+    assert_eq!(
+        read_frame(peer).unwrap(),
+        serde_json::json!({"op":"waits","watch":true})
+    );
+    peer.write_all(&encode_frame(&serde_json::json!({"reply":"waits","waits":[]})))
+        .unwrap();
+}
+
+fn a_wait(id: &str, thread: &str, held: Option<&str>) -> WaitWire {
+    WaitWire {
+        wait: id.into(),
+        thread: thread.into(),
+        on: "time".into(),
+        what: "Every day".into(),
+        repeat: true,
+        held: held.map(Into::into),
+        next: Some(1_796_457_600),
+        set: 1_796_450_000,
+        turns: 2,
+        came: false,
+    }
+}
+
+#[test]
+fn lever_s_waits_and_each_change_to_them_are_read_and_a_wait_s_turn_is_not_the_person_s() {
+    let wait = serde_json::json!({
+        "wait": "w-1", "thread": "t-1", "on": "time", "what": "Every day", "repeat": true,
+        "next": 1_796_457_600, "set": 1_796_450_000, "turns": 2
+    });
+    assert_eq!(
+        parse_lever_message(&serde_json::json!({ "reply": "waits", "waits": [wait.clone()] })),
+        Some(LeverMessage::Waits(vec![a_wait("w-1", "t-1", None)]))
+    );
+    let mut held = wait.clone();
+    held["held"] = serde_json::json!("stop");
+    assert_eq!(
+        parse_lever_message(&serde_json::json!({ "event": "wait", "state": "held", "wait": held })),
+        Some(LeverMessage::Wait {
+            ended: false,
+            wait: a_wait("w-1", "t-1", Some("stop")),
+        })
+    );
+    assert_eq!(
+        parse_lever_message(&serde_json::json!({ "event": "wait", "state": "ended", "why": "came", "wait": wait })),
+        Some(LeverMessage::Wait {
+            ended: true,
+            wait: a_wait("w-1", "t-1", None),
+        })
+    );
+    match parse_lever_message(&serde_json::json!({
+        "event": "message", "thread": "t-1", "turn": 3, "text": "[A wait you set came: Every day.]",
+        "origin": "wait", "wait": "w-1"
+    })) {
+        Some(LeverMessage::Message {
+            from_wait,
+            from_harness,
+            ..
+        }) => assert!(from_wait && !from_harness),
+        other => panic!("{other:?}"),
+    }
+    let turn = parse_turn(&serde_json::json!({
+        "turn": 3, "message": "[A wait you set came: Every day.]", "origin": "wait", "state": "done"
+    }))
+    .unwrap();
+    assert!(turn.from_wait && !turn.from_harness);
+}
+
+#[test]
+fn the_surface_keeps_every_wait_and_follows_each_change_until_lever_is_out_of_reach() {
+    let mut state = AgentState::new(true);
+    assert!(state.apply(
+        AgentEvent::Waits(vec![a_wait("w-1", "t-1", None), a_wait("w-2", "t-2", None)]),
+        true
+    ));
+    assert_eq!(state.waits_of("t-1").len(), 1);
+    assert_eq!(state.waits_note("t-1").as_deref(), Some("1 wait"));
+    assert_eq!(state.waits_note("t-3"), None);
+
+    // One is set, one is held, and one ends.
+    assert!(state.apply(
+        AgentEvent::WaitChanged {
+            ended: false,
+            wait: a_wait("w-3", "t-1", None),
+        },
+        true
+    ));
+    assert_eq!(state.waits_note("t-1").as_deref(), Some("2 waits"));
+    assert!(state.apply(
+        AgentEvent::WaitChanged {
+            ended: false,
+            wait: a_wait("w-1", "t-1", Some("stop")),
+        },
+        true
+    ));
+    assert_eq!(state.waits_note("t-1").as_deref(), Some("2 waits, 1 held"));
+    assert!(state.apply(
+        AgentEvent::WaitChanged {
+            ended: false,
+            wait: a_wait("w-3", "t-1", Some("stop")),
+        },
+        true
+    ));
+    assert_eq!(state.waits_note("t-1").as_deref(), Some("2 waits held"));
+    assert!(state.apply(
+        AgentEvent::WaitChanged {
+            ended: false,
+            wait: a_wait("w-3", "t-1", Some("passed")),
+        },
+        true
+    ));
+    assert_eq!(state.waits_note("t-1").as_deref(), Some("2 waits, 1 held"));
+    assert!(state.apply(
+        AgentEvent::WaitChanged {
+            ended: true,
+            wait: a_wait("w-1", "t-1", Some("stop")),
+        },
+        true
+    ));
+    let ids: Vec<&str> = state.waits_of("t-1").iter().map(|w| w.wait.as_str()).collect();
+    assert_eq!(ids, ["w-3"]);
+    assert!(!state.apply(
+        AgentEvent::WaitChanged {
+            ended: true,
+            wait: a_wait("w-9", "t-1", None),
+        },
+        true
+    ));
+
+    // Out of reach, the list is gone until Lever lists it again.
+    state.apply(AgentEvent::Disconnected, true);
+    assert!(state.waits.is_empty());
+}
+
+#[test]
+fn a_wait_s_turn_leaves_the_person_s_send_where_it_was() {
+    let mut state = AgentState::new(true);
+    state.thread = Some("t-1".into());
+    state.sending = true;
+    state.apply(
+        AgentEvent::Message {
+            thread: "t-1".into(),
+            turn: 2,
+            text: "[A wait you set came: Every day.]".into(),
+            context: None,
+            from_harness: false,
+            from_wait: true,
+        },
+        true,
+    );
+    assert!(state.sending, "the person's own message is still on its way");
+    assert!(state.turns.last().unwrap().from_wait);
+}
+
+#[test]
+fn ending_a_wait_that_already_ended_disturbs_nothing() {
+    let msg = parse_lever_message(&serde_json::json!({
+        "reply": "error", "code": "no-wait", "message": "There is no wait w-1."
+    }))
+    .unwrap();
+    assert_eq!(msg.into_agent_event(), None);
+    let other = parse_lever_message(&serde_json::json!({
+        "reply": "error", "code": "working", "message": "This thread is already working on a turn."
+    }))
+    .unwrap();
+    assert!(matches!(other.into_agent_event(), Some(AgentEvent::Error { .. })));
 }

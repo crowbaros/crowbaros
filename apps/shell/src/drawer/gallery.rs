@@ -25,7 +25,7 @@ use crate::{
         types::{
             Act, ActState, CommandInfo, DesktopContext, DirEntry, DirListing, EffortInfo, ModeInfo, ModelInfo, Note,
             Offer, Queued, Request, RequestAnswer, RequestState, ResumedThread, StatusInfo, Steer, Subagent,
-            SubagentMessage, SubagentState, ThreadSummary, Turn, TurnState, unix_now,
+            SubagentMessage, SubagentState, ThreadSummary, Turn, TurnState, WaitWire, unix_now,
         },
     },
     appearance::{Preferences, Theme},
@@ -47,7 +47,7 @@ impl Render for Nothing {
 }
 
 /// The scenes, by name.
-pub const SCENES: [&str; 23] = [
+pub const SCENES: [&str; 26] = [
     "thread",
     "request",
     "share",
@@ -71,6 +71,9 @@ pub const SCENES: [&str; 23] = [
     "project-folder",
     "delete",
     "long",
+    "waits",
+    "waits-list",
+    "waits-many",
 ];
 
 const HOME: &str = "/home/crowbar";
@@ -527,6 +530,7 @@ fn turn(number: u64, message: &str, answer: &str, state: TurnState, ago: (i64, i
         started: Some(now - ago.0),
         ended: (!working).then_some(now - ago.1),
         from_harness: false,
+        from_wait: false,
         steered: Vec::new(),
         queued: Vec::new(),
     }
@@ -871,6 +875,110 @@ fn threads(front: &str) -> AgentEvent {
         ],
         finished: false,
     }
+}
+
+const SITE: &str = "/home/crowbar/Projects/site";
+
+/// A thread that set itself to work later: a build in the background, a
+/// window to look at when it opens, and a check every morning.
+fn waits_thread() -> ResumedThread {
+    let mut first = turn(
+        1,
+        "Build the site in the background. When the build ends, check its log, and look at last night's backup every morning.",
+        "The build runs in the background as process 4182. I set three waits: one for the build to end, one for the release notes to open in Editor, and one for each morning, to look at the backup.",
+        TurnState::Done,
+        (5400, 5380),
+    );
+    first.acts = vec![
+        act("b1", "execute", "npm run build &", ActState::Done, Some("[1] 4182")),
+        act("w1", "other", "crowbar_set_wait", ActState::Done, None),
+        act("w2", "other", "crowbar_set_wait", ActState::Done, None),
+        act("w3", "other", "crowbar_set_wait", ActState::Done, None),
+    ];
+    let mut second = turn(
+        2,
+        "[A wait you set came: Process 4182 (npm) ends.]\n{\"matched\":true,\"event\":\"process_exited\",\"process\":{\"pid\":4182,\"command\":\"npm\",\"exit_code\":0,\"signal\":null}}\nThe wait w-b0a1c2d3e4f5 has ended.",
+        "The build ended with exit code 0. Its log shows 214 pages built and no warnings.",
+        TurnState::Done,
+        (2400, 2390),
+    );
+    second.from_wait = true;
+    second.context = None;
+    second.acts = vec![act("l1", "read", "build.log", ActState::Done, None)];
+    resumed(
+        "t-site",
+        "Build the site and keep an eye on the backup",
+        SITE,
+        vec![first, second],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn wait(id: &str, on: &str, what: &str, repeat: bool, held: Option<&str>, next: Option<i64>, turns: u64) -> WaitWire {
+    WaitWire {
+        wait: id.into(),
+        thread: "t-site".into(),
+        on: on.into(),
+        what: what.into(),
+        repeat,
+        held: held.map(Into::into),
+        next,
+        set: unix_now() - 5390,
+        turns,
+        came: false,
+    }
+}
+
+/// The waits Lever lists: the site thread's three, one of them held for
+/// coming too often.
+fn waits() -> AgentEvent {
+    use chrono::TimeZone;
+    let morning = chrono::Local::now()
+        .date_naive()
+        .succ_opt()
+        .and_then(|day| day.and_hms_opt(7, 0, 0))
+        .and_then(|at| chrono::Local.from_local_datetime(&at).single())
+        .map(|at| at.timestamp());
+    AgentEvent::Waits(vec![
+        wait("w-c1d2e3f4a5b6", "time", "Every day", true, None, morning, 3),
+        wait(
+            "w-d2e3f4a5b6c7",
+            "window_opened",
+            "A window opens (app com.crowbaros.Editor, title with \"release notes\")",
+            false,
+            None,
+            None,
+            0,
+        ),
+        wait(
+            "w-e3f4a5b6c7d8",
+            "window_closed",
+            "A window closes (app foot)",
+            true,
+            Some("too-often"),
+            None,
+            12,
+        ),
+    ])
+}
+
+/// The threads Lever lists, with the site thread first.
+fn threads_with_site(front: &str) -> AgentEvent {
+    let AgentEvent::Threads { mut threads, finished } = threads(front) else {
+        unreachable!("threads lists threads");
+    };
+    threads.insert(
+        0,
+        summary(
+            "t-site",
+            "Build the site and keep an eye on the backup",
+            SITE,
+            "done",
+            40,
+            0,
+        ),
+    );
+    AgentEvent::Threads { threads, finished }
 }
 
 /// What Lever says of the person's home when the drawer asks, as it does
@@ -1376,6 +1484,52 @@ fn scene(name: &str) -> Scene {
             events: with(settled()),
             then: vec![action(ThreadAction::AskDelete)],
         },
+        "waits-many" => Scene {
+            events: {
+                let mut events = vec![
+                    connected(Some(waits_thread())),
+                    home(),
+                    threads_with_site("done"),
+                    offer(),
+                    efforts(),
+                    commands("t-site"),
+                ];
+                // As many waits as a thread may have.
+                let AgentEvent::Waits(mut many) = waits() else {
+                    unreachable!("waits lists waits");
+                };
+                for n in 0..5 {
+                    many.push(wait(
+                        &format!("w-f{n}a5b6c7d8e9"),
+                        "window_opened",
+                        &format!("A window opens (title with \"report {n}\")"),
+                        false,
+                        None,
+                        None,
+                        0,
+                    ));
+                }
+                events.push(AgentEvent::Waits(many));
+                events
+            },
+            then: Vec::new(),
+        },
+        "waits" | "waits-list" => Scene {
+            events: vec![
+                connected(Some(waits_thread())),
+                home(),
+                threads_with_site("done"),
+                offer(),
+                efforts(),
+                commands("t-site"),
+                waits(),
+            ],
+            then: if name == "waits-list" {
+                vec![action(ThreadAction::List)]
+            } else {
+                Vec::new()
+            },
+        },
         _ => Scene {
             events: with(long_thread()),
             then: vec![action(ThreadAction::Acts(1))],
@@ -1421,6 +1575,12 @@ mod tests {
             match name {
                 "first-run" => assert!(state.needs_model_choice(), "{name}"),
                 "list" => assert!(state.list_view, "{name}"),
+                "waits" => assert_eq!(state.waits_of("t-site").len(), 3, "{name}"),
+                "waits-many" => assert_eq!(state.waits_of("t-site").len(), 8, "{name}"),
+                "waits-list" => {
+                    assert!(state.list_view, "{name}");
+                    assert_eq!(state.waits_note("t-site").as_deref(), Some("3 waits, 1 held"), "{name}");
+                }
                 "empty" | "share-clipboard-menu" => assert!(state.turns.is_empty() && !state.list_view, "{name}"),
                 "offline" => assert!(!state.connected, "{name}"),
                 "commands" | "models" => assert!(controller.menu().is_some(), "{name}"),

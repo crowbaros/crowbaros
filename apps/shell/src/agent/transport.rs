@@ -206,6 +206,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::SetFreeModels { .. } => "set-free-models",
                 AgentCommand::FetchModes { .. } => "models",
                 AgentCommand::RefreshStatus => "status",
+                AgentCommand::EndWait { .. } => "end-wait",
             };
             let request = match cmd {
                 AgentCommand::Select { thread: None } => continue,
@@ -275,6 +276,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::Stop { thread, turn } => ClientRequest::Stop { thread, turn },
                 AgentCommand::StopAll => ClientRequest::StopAll,
                 AgentCommand::RefreshStatus => ClientRequest::Status,
+                AgentCommand::EndWait { wait } => ClientRequest::EndWait { wait },
             };
             let frame = encode_frame(&request);
             let write_outcome = {
@@ -317,7 +319,7 @@ pub(super) fn start_with_stream_clone(
                         }));
                     }
                     "answer" | "answer-share" | "set-mode" | "set-default-mode" | "set-free-models" | "models"
-                    | "set-model" | "set-effort" | "efforts" => {
+                    | "set-model" | "set-effort" | "efforts" | "end-wait" => {
                         let _ = events_for_cmds.send(Event::Agent(AgentEvent::Error {
                             code: "disconnected".into(),
                             message: "The Agent is not reachable right now.".into(),
@@ -357,6 +359,11 @@ pub(super) fn start_with_stream_clone(
                     let _ = stream.write_all(&encode_frame(&ClientRequest::List {
                         watch: true,
                         archived: false,
+                    }));
+                    // Every wait that outlasts its turn, and each change after.
+                    let _ = stream.write_all(&encode_frame(&ClientRequest::Waits {
+                        thread: None,
+                        watch: true,
                     }));
                     if matches!(skipped_resume, Some((_, SkipResumeReason::TimedOut))) {
                         skipped_resume = None;
