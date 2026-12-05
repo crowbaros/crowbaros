@@ -1966,8 +1966,7 @@ fn fill_queue(hands: &mut Hands, keyboard: u32) {
 #[test]
 fn a_move_dropped_at_the_queues_bound_leaves_no_click_for_the_window_before() {
     let mut desk = desk();
-    let (_, other_id) = two_shared(&mut desk);
-    let _ = other_id;
+    let (_other_app, _) = two_shared(&mut desk);
     let ctx = context(&mut desk.lever);
     let work = ctx.window_by_title("Work").unwrap().clone();
     let other = ctx.window_by_title("Other").unwrap().clone();
