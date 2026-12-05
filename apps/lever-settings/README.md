@@ -1,0 +1,66 @@
+# Lever Settings
+
+Lever Settings (`crowbaros-lever-settings`, `app_id = "com.crowbaros.LeverSettings"`)
+is the Rust/GPUI window where the person sets up Lever's harness instances, new
+threads, and the Agent's surface ([ADR 0062](../../docs/adr/0062-lever-holds-instances-of-several-harnesses-and-starts-each-on-demand.md),
+[ADR 0064](../../docs/adr/0064-the-agent-surface-opens-lever-settings-for-the-person-to-set-up-harnesses.md)).
+
+## Build and run on Void
+
+Use the dependencies and compositor command in the
+[Void development guide](../../docs/development/local-vms.md). Lever Settings
+builds with the shell's copy of GPUI, `gpui-pre` 0.3.15 with our patches
+([patches](../shell/patches/README.md)), and needs Rust 1.100. From this
+directory:
+
+```sh
+python3 ../shell/packaging/prepare-gpui.py
+cargo build --release --locked
+cargo test --release --locked --all-features
+target/release/crowbaros-lever-settings --version
+```
+
+You can also open directly on a specific page:
+
+```sh
+crowbaros-lever-settings --page harnesses   # or threads, general
+crowbaros-lever-settings crowbar-lever-settings://harnesses
+```
+
+For design work without a live Lever daemon, build with `--features gallery`:
+
+```sh
+cargo run --locked --features gallery -- --gallery harnesses
+```
+
+Its scenes are `harnesses`, `add-step-1`, `add-step-2`, `add-step-3`, `threads`,
+`general`, and `stopped`.
+
+## Pages and live sync
+
+Lever Settings runs as the person's account, opens centred on the display the
+pointer is on (Fulcrum places `com.crowbaros.LeverSettings` centred), and talks
+directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/agent.sock`).
+
+- **Harnesses**: lists each harness instance (icon, name, version, state,
+  switch), inspects the chosen instance (state, name and accent colour, program
+  path, config folder, launch arguments, plain-text environment variables, and
+  Models: hide, star, order, add; OpenCode also has the free hosted Models
+  switch), adds a harness in three steps (kind, identity, settings), removes
+  added instances after confirmation, resets built-in instances after
+  confirmation, runs **Check again**, and launches per-instance **Sign in**
+  through Base's launcher service (`com.crowbaros.AgentSignIn.desktop` ->
+  `crowbar-agent login`).
+- **Threads**: sets the default harness instance, Model, effort, and mode that a
+  new thread starts on.
+- **General**: switches the Agent's surface between docked drawer and popped-out
+  window, adjusts drawer width (`~/.config/crowbaros/drawer.json`, live-synced
+  with the shell without restarting either), and shows Lever's version and
+  settings file path.
+
+Changes made in the window show in Lever's settings file right away, and changes
+made to the file or via `crowbar-agent` show in the open window through Lever's
+`watch` stream without restarting either. When Lever is stopped, the window says
+so and changes nothing. `Escape` or the close button closes the window, and the
+window exposes an AccessKit tree (`Role`, labels, toggled/selected state) to
+Fulcrum.

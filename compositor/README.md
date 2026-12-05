@@ -71,7 +71,8 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   positioners, `wl_surface.enter` and `leave`, and the protocol's errors. A
   new window opens inside the usable area of the output the pointer is on,
   offset from the last, opens above, and takes the keyboard, as on any
-  desktop. A dialog, a window with a parent, opens on its parent's
+  desktop (`com.crowbaros.LeverSettings` opens centred on that output instead
+  of staggered). A dialog, a window with a parent, opens on its parent's
   workspace, centred over its parent, inside the usable area, and stays
   above it: raising a window raises its dialogs with it. A dialog takes the
   keyboard only if its parent has it. When a parent unmaps, its dialogs take

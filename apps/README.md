@@ -15,6 +15,7 @@ assets, and pinned dependencies carry forward to Void.
 | [software/](software/README.md) | Browse Void repositories and review, install, update, or remove packages |
 | [theme-studio/](theme-studio/README.md) | Image-derived palettes, installed themes, and multi-background bundles |
 | [studio-settings/](studio-settings/README.md) | Appearance preview, Save/Undo, and restored preferences on CrowbarOS's desktop |
+| [lever-settings/](lever-settings/README.md) | Harness instances, new-thread defaults, and Agent's surface drawer settings over Lever's person socket |
 | [gpui-probe/](gpui-probe/README.md) | Optional GPUI rendering/input reference |
 
 Use the [Void build/run guide](../docs/development/local-vms.md). Each app is a
