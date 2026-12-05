@@ -860,14 +860,15 @@ def check_window_actions(ev, qmp):
     def crowbar(args, in_thread=False):
         """Runs crowbar as the person, or from inside a thread's control group,
         and returns its exit status and output."""
-        command = f"{as_person} {args} --json; echo exit=$?"
+        command = f"{as_person} {args} --json"
         if in_thread:
             command = f"sh -c 'printf \"%s\\n\" \"$$\" > {thread_cg}/cgroup.procs && exec {command}'"
-        out = ev.run(command + " 2>&1", check=False)
-        status = re.search(r"exit=(\d+)\s*$", out)
-        body = out[:status.start()] if status else out
+        out = ev.run(f"{command} >/tmp/wa.out 2>/tmp/wa.err; echo exit=$?; cat /tmp/wa.out; "
+                     "echo ==stderr; cat /tmp/wa.err", check=False)
+        status = re.match(r"\s*exit=(\d+)", out)
+        body = out.split("==stderr", 1)[0][status.end():] if status else ""
         try:
-            reply = json.loads(body.strip().splitlines()[-1]) if body.strip() else {}
+            reply = json.loads(body) if body.strip() else {}
         except ValueError:
             reply = {}
         return (int(status.group(1)) if status else -1), reply, out
@@ -876,13 +877,15 @@ def check_window_actions(ev, qmp):
         code, reply, _ = crowbar("windows list")
         if code != 0:
             return {}, 0
-        return {w.get("app_id"): w for w in reply.get("windows", [])}, reply.get("workspace", 0)
+        return {w.get("title"): w for w in reply.get("windows", [])}, reply.get("workspace", 0)
 
     try:
         ev.run(f"chpst -u {PERSON}:{PERSON} mkdir -p {thread_cg}")
-        for app_id in ("wa-one", "wa-two"):
-            ev.run(f"({AS_CLIENT} foot --app-id={app_id} sh -c 'sleep 120' >/dev/null 2>&1 &); true")
-            wait_for(ev, app_id, lambda app_id=app_id: f"app_id={app_id}" in ev.compositor_log())
+        # Two of the probe's windows, each logging the keys it hears.
+        for title in ("wa-one", "wa-two"):
+            ev.run(f"({AS_CLIENT} crowbar-probe keylog {title} >/tmp/{title}.out 2>&1 &); true")
+            wait_for(ev, title, lambda title=title: "window mapped" in vm.ssh(
+                f"cat /tmp/{title}.out 2>/dev/null", check=False).stdout)
         listed, shows = windows()
         one, two = listed.get("wa-one", {}), listed.get("wa-two", {})
         ev.check("crowbar windows list gives each window's ID, app, workspace, and display, and which has the keyboard",
@@ -914,6 +917,9 @@ def check_window_actions(ev, qmp):
             m_code, _, m_out = crowbar(f"windows move {one_id} 1", in_thread=True)
         finally:
             qmp.key("a", False)
+        heard = ev.run("cat /tmp/wa-two.out", check=False)
+        ev.check("the held key went to the window with the keyboard",
+                 "key 30 pressed" in heard and "key 30 released" in heard, heard)
         ev.check("while the person types, a thread is refused a focus that would move their keyboard",
                  t_code == 3 and "typing" in t_out, t_out)
         ev.check("while the person types, a thread may move a window that does not have the keyboard",
@@ -926,12 +932,12 @@ def check_window_actions(ev, qmp):
         ev.check("five seconds after the person's last key, the thread's focus goes ahead",
                  q_code == 0 and windows()[0].get("wa-two", {}).get("focused") is True, q_out)
 
-        before = ev.run("pgrep -c -x foot || true", check=False).strip()
+        # The probe does not close when asked; Fulcrum logs that it asked.
+        asked = ev.compositor_log().count("window close requested")
         code, reply, out = crowbar(f"windows close {one_id}")
-        closed = wait_for(ev, "wa-one to close", lambda: "wa-one" not in windows()[0], timeout=10)
         ev.check("crowbar windows close asks the window to close, as its own close would",
-                 code == 0 and reply.get("asked_to_close") is True and bool(closed),
-                 f"foot processes before={before}; {out}")
+                 code == 0 and reply.get("asked_to_close") is True
+                 and ev.compositor_log().count("window close requested") == asked + 1, out)
 
         bad_code, _, bad_out = crowbar("workspaces show 10")
         ev.check("crowbar refuses a workspace that is not 1 to 9 before it asks Fulcrum", bad_code == 2, bad_out)
@@ -940,7 +946,8 @@ def check_window_actions(ev, qmp):
                  "windows: the person moves" in log and "acts for thread t-windows001" in log
                  and "refused typing" in log)
     finally:
-        ev.run("pkill -x foot; true", check=False)
+        ev.run("pkill -f 'crowbar-probe keylog wa-'; rm -f /tmp/wa-one.out /tmp/wa-two.out /tmp/wa.out /tmp/wa.err; true",
+               check=False)
         ev.run(f"rmdir {thread_cg} 2>/dev/null || true", check=False)
 
 
