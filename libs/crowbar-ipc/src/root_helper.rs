@@ -81,6 +81,79 @@ pub fn is_valid_snapshot_label(label: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// Where Base's enabled runit services are, each a directory (or a link to
+/// one) named for its service.
+pub const SERVICE_DIR: &str = "/var/service";
+
+/// Validates a runit service name: 1 to 64 ASCII letters, digits, dots,
+/// hyphens, underscores, or `@`, starting with a letter or digit, so a name can
+/// never be a path, leave [`SERVICE_DIR`], or read as an option.
+pub fn is_valid_service_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name.as_bytes()[0].is_ascii_alphanumeric()
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-@".contains(&b))
+}
+
+/// The services Base keeps up: the desktop and what it stands on. None may be
+/// stopped or restarted through the root helper, by the person or by a thread;
+/// each may be started, so one that is down can be brought back. Each comes
+/// with what it is, which a refusal gives as its reason.
+pub const KEPT_UP_SERVICES: &[(&str, &str)] = &[
+    (
+        "crowbar-compositor",
+        "Fulcrum, which draws the desktop and holds every ask",
+    ),
+    (
+        "crowbar-shell",
+        "the shell: the bar, the lock screen, and the Agent's surface",
+    ),
+    (
+        "crowbar-launcher",
+        "the launcher service, which starts every app and keeps the person's session bus",
+    ),
+    (
+        "crowbar-unlock",
+        "the unlock authority, without which the desktop cannot be unlocked",
+    ),
+    ("crowbar-root-helper", "the root helper, which carries out this act"),
+    ("crowbar-lever", "Lever, which every thread runs in"),
+    (
+        "crowbar-monitor-status",
+        "the service report that `services list` and Monitor read",
+    ),
+    (
+        "seatd",
+        "the seat manager, through which Fulcrum holds the displays and input",
+    ),
+    (
+        "dbus",
+        "the system bus, which Wi-Fi, Bluetooth, and the desktop's services answer on",
+    ),
+    (
+        "udevd",
+        "the device manager, which brings up keyboards, pointers, and displays",
+    ),
+];
+
+/// What a service Base keeps up is, or `None` when the service may be
+/// stopped and restarted.
+pub fn kept_up_service(name: &str) -> Option<&'static str> {
+    KEPT_UP_SERVICES
+        .iter()
+        .find(|(kept, _)| *kept == name)
+        .map(|(_, what)| *what)
+}
+
+/// The reason `act` (`start`, `stop`, or `restart`) on `name` is refused
+/// before any ask, or `None` when it may go to the ask. A service Base keeps
+/// up may be started, never stopped or restarted.
+pub fn service_act_refusal(act: &str, name: &str) -> Option<String> {
+    let what = kept_up_service(name)?;
+    matches!(act, "stop" | "restart").then(|| {
+        format!("Base keeps '{name}' up: it is {what}. It may be started from here, never stopped or restarted.")
+    })
+}
+
 fn default_empty_object() -> Value {
     Value::Object(Map::new())
 }
@@ -473,6 +546,70 @@ mod tests {
         assert!(is_valid_xbps_package_name("python3-3.13.0_1"));
         for bad in ["", "-y", "--repository", "./foo", "a b", "foo/bar", "pkg;rm"] {
             assert!(!is_valid_xbps_package_name(bad), "{bad:?} should be rejected");
+        }
+    }
+
+    #[test]
+    fn service_names_cannot_name_a_path_or_an_option() {
+        for good in [
+            "sshd",
+            "crowbar-pipewire",
+            "agetty-tty1",
+            "getty@tty1",
+            "a.b_c",
+            &"a".repeat(64),
+        ] {
+            assert!(is_valid_service_name(good), "{good:?} should be accepted");
+        }
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../sshd",
+            "/var/service/sshd",
+            "-r",
+            "_x",
+            ".hidden",
+            "a b",
+            "a/b",
+            "sshd\n",
+            "caf\u{e9}",
+            &"a".repeat(65),
+        ] {
+            assert!(!is_valid_service_name(bad), "{bad:?} should be rejected");
+        }
+    }
+
+    #[test]
+    fn a_service_base_keeps_up_may_be_started_and_never_stopped_or_restarted() {
+        for (name, _) in KEPT_UP_SERVICES {
+            assert!(is_valid_service_name(name), "{name}");
+            assert_eq!(service_act_refusal("start", name), None, "{name}");
+            for act in ["stop", "restart"] {
+                let reason = service_act_refusal(act, name).unwrap();
+                assert!(reason.contains(name), "{reason}");
+                assert!(reason.contains("never stopped or restarted"), "{reason}");
+            }
+        }
+        for name in [
+            "crowbar-compositor",
+            "crowbar-shell",
+            "crowbar-launcher",
+            "crowbar-unlock",
+            "crowbar-root-helper",
+            "crowbar-lever",
+            "crowbar-monitor-status",
+            "seatd",
+            "dbus",
+            "udevd",
+        ] {
+            assert!(kept_up_service(name).is_some(), "{name} must be kept up");
+        }
+        for name in ["crowbar-pipewire", "sshd", "dhcpcd", "iwd", "bluetoothd", "agetty-tty1"] {
+            assert_eq!(kept_up_service(name), None, "{name}");
+            for act in ["start", "stop", "restart"] {
+                assert_eq!(service_act_refusal(act, name), None, "{act} {name}");
+            }
         }
     }
 
