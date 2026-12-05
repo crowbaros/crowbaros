@@ -1407,6 +1407,10 @@ impl LeverMessage {
             LeverMessage::Stopped { thread, turn } => Some(AgentEvent::Stopped { thread, turn }),
             LeverMessage::Failed { thread, turn, message } => Some(AgentEvent::Failed { thread, turn, message }),
             LeverMessage::Interrupted { thread, turn } => Some(AgentEvent::Interrupted { thread, turn }),
+            // End on a wait that had already ended, as one that came just
+            // before the click: its `wait` event has taken it off the list,
+            // and the reply is nobody's error.
+            LeverMessage::Error { code, .. } if code == "no-wait" => None,
             LeverMessage::Error { code, message, request } => Some(AgentEvent::Error { code, message, request }),
             LeverMessage::Ok => None,
         }

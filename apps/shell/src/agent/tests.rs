@@ -4757,3 +4757,17 @@ fn a_wait_s_turn_leaves_the_person_s_send_where_it_was() {
     assert!(state.sending, "the person's own message is still on its way");
     assert!(state.turns.last().unwrap().from_wait);
 }
+
+#[test]
+fn ending_a_wait_that_already_ended_disturbs_nothing() {
+    let msg = parse_lever_message(&serde_json::json!({
+        "reply": "error", "code": "no-wait", "message": "There is no wait w-1."
+    }))
+    .unwrap();
+    assert_eq!(msg.into_agent_event(), None);
+    let other = parse_lever_message(&serde_json::json!({
+        "reply": "error", "code": "working", "message": "This thread is already working on a turn."
+    }))
+    .unwrap();
+    assert!(matches!(other.into_agent_event(), Some(AgentEvent::Error { .. })));
+}
