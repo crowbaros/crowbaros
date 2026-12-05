@@ -1,9 +1,9 @@
-[05:53:30] revision 147b5cb424d8cb185124d493a6d45c9a73dca482 dirty=False
-[05:53:35] --- SSH: crowbar software install tree, as the person, over SSH with a terminal
-[05:53:36] PASS: over SSH the act asks for the password at the terminal
-[05:53:38] PASS: a wrong password is refused and asked again
-[05:53:38] PASS: the wrong password is not echoed
-[05:53:40] SSH transcript:
+[06:02:50] revision 0043b93c3c69a61180a70fc4e25af8ab07fccab7 dirty=False
+[06:02:55] --- SSH: crowbar software install tree, as the person, over SSH with a terminal
+[06:02:55] PASS: over SSH the act asks for the password at the terminal
+[06:02:58] PASS: a wrong password is refused and asked again
+[06:02:58] PASS: the wrong password is not echoed
+[06:02:59] SSH transcript:
 loginuid 1003
 This act as root takes your password:
   action: software install
@@ -21,14 +21,14 @@ Password for crowbar:
 
 Size to download:               49KB
 Size required on disk:         114KB
-Space available on disk:      7357MB
+Space available on disk:      7356MB
 
 
 [*] Downloading packages
-tree-2.3.2_1.x86_64.xbps.sig2: [512B 100%] 23MB/s ETA: 00m00s
-tree-2.3.2_1.x86_64.xbps.sig2: 512B [avg rate: 23MB/s]
-tree-2.3.2_1.x86_64.xbps: [48KB 8%] 81MB/s ETA: 00m00s
-tree-2.3.2_1.x86_64.xbps: 48KB [avg rate: 986MB/s]
+tree-2.3.2_1.x86_64.xbps.sig2: [512B 100%] 33MB/s ETA: 00m00s
+tree-2.3.2_1.x86_64.xbps.sig2: 512B [avg rate: 33MB/s]
+tree-2.3.2_1.x86_64.xbps: [48KB 8%] 163MB/s ETA: 00m00s
+tree-2.3.2_1.x86_64.xbps: 48KB [avg rate: 1972MB/s]
 tree-2.3.2_1: verifying RSA signature...
 
 [*] Collecting package files
@@ -44,15 +44,15 @@ tree-2.3.2_1: installed successfully.
 1 downloaded, 1 installed, 0 updated, 1 configured, 0 removed, 0 on hold.
 Installed: tree
 
-[05:53:40] PASS: the right password installs tree — 0
-[05:53:40] PASS: the person logged in over SSH has a login session
-[05:53:40] PASS: no ask appeared on the local display — 0 -> 0
-[05:53:41] PASS: the log says it ran on the password — ROOT_HELPER caller=person uid=1003 pid=991 op=act:software.install outcome=ok:password:wrong=1
-[05:53:41] --- SSH with no terminal
-[05:53:41] rc=4 out='' err="crowbar: unavailable: This act as root takes the person's password at a terminal, since it was not asked on the desktop, and this program has none. Nothing ran.\n"
-[05:53:41] PASS: with no terminal it is unavailable and nothing runs
-[05:53:41] --- SSH: three wrong passwords
-[05:53:48] three wrong:
+[06:02:59] PASS: the right password installs tree — 0
+[06:02:59] PASS: the person logged in over SSH has a login session
+[06:02:59] PASS: no ask appeared on the local display — 0 -> 0
+[06:03:00] PASS: the log says it ran on the password — ROOT_HELPER caller=person uid=1003 pid=997 op=act:software.install outcome=ok:password:wrong=1
+[06:03:00] --- SSH with no terminal
+[06:03:00] rc=4 out='' err="crowbar: unavailable: This act as root takes the person's password at a terminal, since it was not asked on the desktop, and this program has none. Nothing ran.\n"
+[06:03:00] PASS: with no terminal it is unavailable and nothing runs
+[06:03:00] --- SSH: three wrong passwords
+[06:03:07] three wrong:
 This act as root takes your password:
   action: software install
   packages: jq
@@ -64,20 +64,20 @@ Wrong password.
 Password-for crowbar: 
 crowbar: permission-denied: Wrong password, 3 times. Nothing ran.
 
-[05:53:48] PASS: three wrong passwords are refused, and nothing ran — 1280
-[05:53:48] PASS: the log says the act was refused for the wrong password — ROOT_HELPER caller=person uid=1003 pid=1039 op=act:software.install outcome=refused:wrong_password
-[05:53:48] --- Text console: log in on tty3, crowbar software install jq
-[05:54:33] PASS: at a text console the password installs jq
-[05:54:33] PASS: the console act ran on the password — ROOT_HELPER caller=person uid=1003 pid=1124 op=act:software.install outcome=ok:password:wrong=1
-[05:54:39] PASS: no ask appeared on the local display for the console act — 0 -> 0
-[05:54:39] --- Desktop terminal: foot from the dock, crowbar software remove jq
-[05:54:40] PASS: a desktop terminal has no login session — 4294967295
-[05:54:50] PASS: the ask counter sees an ask on the desktop — 0 -> 1
-[05:54:54] PASS: in a desktop terminal the act ran on Fulcrum's yes, with no password — ROOT_HELPER caller=person uid=1003 pid=1248 op=act:software.remove outcome=ok
-[05:54:54] --- A thread's act from a login, with Fulcrum away, waits and never asks for a password
-[05:54:54] guest$ mkdir -p /sys/fs/cgroup/crowbar-lever/threads/t-0123456789ab
-[05:54:55] 
-[05:54:55] guest$ printf %s '
+[06:03:07] PASS: three wrong passwords are refused, and nothing ran — 1280
+[06:03:07] PASS: the log says the act was refused for the wrong password — ROOT_HELPER caller=person uid=1003 pid=1045 op=act:software.install outcome=refused:wrong_password
+[06:03:07] --- Text console: log in on tty3, crowbar software install jq
+[06:03:51] PASS: at a text console the password installs jq
+[06:03:52] PASS: the console act ran on the password — ROOT_HELPER caller=person uid=1003 pid=1128 op=act:software.install outcome=ok:password:wrong=1
+[06:03:57] PASS: no ask appeared on the local display for the console act — 0 -> 0
+[06:03:57] --- Desktop terminal: foot from the dock, crowbar software remove jq
+[06:03:59] PASS: a desktop terminal has no login session — 4294967295
+[06:04:08] PASS: the ask counter sees an ask on the desktop — 0 -> 1
+[06:04:13] PASS: in a desktop terminal the act ran on Fulcrum's yes, with no password — ROOT_HELPER caller=person uid=1003 pid=1252 op=act:software.remove outcome=ok
+[06:04:13] --- A thread's act from a login, with Fulcrum away, waits and never asks for a password
+[06:04:13] guest$ mkdir -p /sys/fs/cgroup/crowbar-lever/threads/t-0123456789ab
+[06:04:13] 
+[06:04:13] guest$ printf %s '
 import json, socket, struct, time
 s = socket.socket(socket.AF_UNIX)
 s.connect('"'"'/run/crowbar-root-helper/socket'"'"')
@@ -100,39 +100,39 @@ try:
 except socket.timeout:
     print('"'"'waited 8s, no frame'"'"', flush=True)
 ' > /tmp/rh568-probe.py; chmod 644 /tmp/rh568-probe.py
-[05:54:55] 
-[05:54:55] guest$ sv stop crowbar-compositor
-[05:54:56] ok: down: crowbar-compositor: 1s, normally up
-[05:54:56] guest$ setsid -f sh -c "echo \$\$ > /sys/fs/cgroup/crowbar-lever/threads/t-0123456789ab/cgroup.procs; exec chpst -u crowbar:crowbar python3 /tmp/rh568-probe.py > /tmp/rh568-probe.out 2>&1"
-[05:54:56] 
-[05:55:08] probe: hello {'version': 1}
+[06:04:13] 
+[06:04:13] guest$ sv stop crowbar-compositor
+[06:04:14] ok: down: crowbar-compositor: 0s, normally up
+[06:04:14] guest$ setsid -f sh -c "echo \$\$ > /sys/fs/cgroup/crowbar-lever/threads/t-0123456789ab/cgroup.procs; exec chpst -u crowbar:crowbar python3 /tmp/rh568-probe.py > /tmp/rh568-probe.out 2>&1"
+[06:04:14] 
+[06:04:26] probe: hello {'version': 1}
 waited 8s, no frame
 
-[05:55:08] log: ROOT_HELPER caller=thread:t-0123456789ab op=act:software.install waiting=fulcrum detail=Fulcrum?ask?socket?unavailable:?frame?I?O?error:?Connection?refu
+[06:04:26] log: ROOT_HELPER caller=thread:t-0123456789ab op=act:software.install waiting=fulcrum detail=Fulcrum?ask?socket?unavailable:?frame?I?O?error:?Connection?refu
 ROOT_HELPER caller=thread:t-0123456789ab op=act:software.install waiting=fulcrum detail=Fulcrum?ask?socket?unavailable:?frame?I?O?error:?Connection?refu
 ROOT_HELPER caller=thread:t-0123456789ab op=act:software.install waiting=fulcrum detail=Fulcrum?ask?socket?unavailable:?frame?I?O?error:?Connection?refu
 ROOT_HELPER caller=thread:t-0123456789ab op=act:software.install waiting=fulcrum detail=Fulcrum?ask?socket?unavailable:?frame?I?O?error:?Connection?refu
-ROOT_HELPER caller=thread:t-0123456789ab uid=1003 pid=1315 op=act:software.install outcome=cancelled:caller_disconnected
+ROOT_HELPER caller=thread:t-0123456789ab uid=1003 pid=1319 op=act:software.install outcome=cancelled:caller_disconnected
 
-[05:55:08] PASS: a thread's act waits for Fulcrum and never asks for a password — hello {'version': 1}
+[06:04:26] PASS: a thread's act waits for Fulcrum and never asks for a password — hello {'version': 1}
 waited 8s, no frame
 ROOT_HELPER caller=thread:t-0123456789ab op=act:software.install waiting=fulcrum detail=Fulcrum?ask?socket?unavailable:?frame?I?O?error:?Connection?refu
 ROOT_HELPER caller=thread:t-0123456789ab op=act:software.install waiting=fulcrum detail=Fulcrum?ask?socket?unavailable:?frame?I?O?error:?Connection?refu
 ROOT_HELPER caller=thread:t-0123456789ab op=act:software.install waiting=fulcrum detail=Fulcrum?ask?socket?unavailable:?frame?I?O?error:?Connection?refu
 ROOT_HELPER caller=thread:t-0123456789ab op=act:software.install waiting=fulcrum detail=Fulcrum?ask?socket?unavailable:?frame?I?O?error:?Connection?refu
-ROOT_HELPER caller=thread:t-0123456789ab uid=1003 pid=1315 op=act:software.install outcome=cancelled:caller_disconnected
+ROOT_HELPER caller=thread:t-0123456789ab uid=1003 pid=1319 op=act:software.install outcome=cancelled:caller_disconnected
 
-[05:55:09] guest$ sv start crowbar-compositor
-[05:55:10] ok: run: crowbar-compositor: (pid 1355) 1s
-[05:55:13] PASS: the thread's act ended when its caller went, and nothing ran — ROOT_HELPER caller=thread:t-0123456789ab uid=1003 pid=1315 op=act:software.install outcome=cancelled:caller_disconnected
+[06:04:27] guest$ sv start crowbar-compositor
+[06:04:28] ok: run: crowbar-compositor: (pid 1359) 0s
+[06:04:31] PASS: the thread's act ended when its caller went, and nothing ran — ROOT_HELPER caller=thread:t-0123456789ab uid=1003 pid=1319 op=act:software.install outcome=cancelled:caller_disconnected
 
-[05:55:13] root helper log, last 40 lines:
+[06:04:32] root helper log, last 40 lines:
 ROOT_HELPER listening socket=/run/crowbar-root-helper/socket person_uid=1003 fulcrum_socket=/run/crowbar-trusted/root-helper/compositor
-ROOT_HELPER caller=person uid=1003 pid=991 op=act:software.install outcome=ok:password:wrong=1
-ROOT_HELPER caller=person uid=1003 pid=1029 op=act:software.install outcome=cancelled:caller_disconnected_at_password
-ROOT_HELPER caller=person uid=1003 pid=1039 op=act:software.install outcome=refused:wrong_password
-ROOT_HELPER caller=person uid=1003 pid=1124 op=act:software.install outcome=ok:password:wrong=1
-ROOT_HELPER caller=person uid=1003 pid=1248 op=act:software.remove outcome=ok
+ROOT_HELPER caller=person uid=1003 pid=997 op=act:software.install outcome=ok:password:wrong=1
+ROOT_HELPER caller=person uid=1003 pid=1035 op=act:software.install outcome=cancelled:caller_disconnected_at_password
+ROOT_HELPER caller=person uid=1003 pid=1045 op=act:software.install outcome=refused:wrong_password
+ROOT_HELPER caller=person uid=1003 pid=1128 op=act:software.install outcome=ok:password:wrong=1
+ROOT_HELPER caller=person uid=1003 pid=1252 op=act:software.remove outcome=ok
 ROOT_HELPER caller=thread:t-0123456789ab op=act:software.install waiting=fulcrum detail=Fulcrum?ask?socket?unavailable:?frame?I?O?error:?Connection?refu
 ROOT_HELPER caller=thread:t-0123456789ab op=act:software.install waiting=fulcrum detail=Fulcrum?ask?socket?unavailable:?frame?I?O?error:?Connection?refu
 ROOT_HELPER caller=thread:t-0123456789ab op=act:software.install waiting=fulcrum detail=Fulcrum?ask?socket?unavailable:?frame?I?O?error:?Connection?refu
@@ -141,6 +141,6 @@ ROOT_HELPER caller=thread:t-0123456789ab op=act:software.install waiting=fulcrum
 ROOT_HELPER caller=thread:t-0123456789ab op=act:software.install waiting=fulcrum detail=Fulcrum?ask?socket?unavailable:?frame?I?O?error:?Connection?refu
 ROOT_HELPER caller=thread:t-0123456789ab op=act:software.install waiting=fulcrum detail=Fulcrum?ask?socket?unavailable:?frame?I?O?error:?Connection?refu
 ROOT_HELPER caller=thread:t-0123456789ab op=act:software.install waiting=fulcrum detail=Fulcrum?ask?socket?unavailable:?frame?I?O?error:?Connection?refu
-ROOT_HELPER caller=thread:t-0123456789ab uid=1003 pid=1315 op=act:software.install outcome=cancelled:caller_disconnected
+ROOT_HELPER caller=thread:t-0123456789ab uid=1003 pid=1319 op=act:software.install outcome=cancelled:caller_disconnected
 
-[05:55:13] PASS: no log under /var/log holds the wrong password typed — 0
+[06:04:32] PASS: no log under /var/log holds the wrong password typed — 0
