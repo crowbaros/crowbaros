@@ -12,6 +12,7 @@ mod keyring;
 mod launcher;
 mod request;
 mod root_helper;
+mod root_password;
 mod shell_connect;
 mod snapshots;
 #[allow(unsafe_code)]

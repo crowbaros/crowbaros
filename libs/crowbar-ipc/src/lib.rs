@@ -6,24 +6,31 @@
 //! - [`frames`]: 4-byte big-endian length-prefixed JSON framing, incremental
 //!   decoding, version-1 handshakes, and monotonic deadline I/O.
 //! - [`line`]: bounded newline-delimited JSON RPC over Unix stream sockets.
+//! - [`login`]: whether a peer came from a login, a text console or SSH.
 //! - [`notifications`]: the link between the notification service and the
 //!   shell, and the bounds both ends hold its text to.
 //! - [`peer`]: safe `SO_PEERCRED` and `SO_PEERPIDFD` peer lookups.
 //! - [`protocol`]: strongly typed Lever wire contract and desktop context types.
 //! - [`root_helper`]: typed framed wire protocol for Base's root helper (ADR 0054).
+//! - [`secret`]: a buffer for the person's password that never moves and is
+//!   zeroed when dropped.
 //!
-//! All `unsafe` code is isolated to kernel socket syscalls in [`peer`] and
-//! non-blocking `connect`/`poll` in [`frames`].
+//! All `unsafe` code is isolated to kernel socket syscalls in [`peer`],
+//! non-blocking `connect`/`poll` in [`frames`], and the volatile writes that
+//! zero a secret in [`secret`].
 
 #![deny(unsafe_code)]
 
 pub mod cgroup;
 pub mod frames;
 pub mod line;
+pub mod login;
 pub mod notifications;
 #[allow(unsafe_code)]
 pub mod peer;
 pub mod protocol;
 pub mod root_helper;
+#[allow(unsafe_code)]
+pub mod secret;
 
 pub use peer::{PeerCred, peer_cred, peer_uid};

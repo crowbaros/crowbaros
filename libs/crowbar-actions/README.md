@@ -200,6 +200,38 @@ conventions:
    `current-theme.json` trigger one reload). Programs do not need to be told by
    the caller, and idle windows do no polling.
 
+## Acts as root off the desktop
+
+An act as root raises Fulcrum's ask on the desktop. At a text console or
+over SSH, or with Fulcrum away, Base's root helper takes the person's password
+instead, as `sudo` does ([ADR 0054](../../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md),
+[the root helper's README](../../base/helpers/README.md#the-root-helper-crowbar-root-helper)).
+It sends a `password` reply with the exact act, and the caller answers with one
+password frame.
+
+- The `crowbar` command calls `root_helper::take_password_at_terminal()` as it
+  starts, and answers at its controlling terminal (`terminal.rs`): it opens
+  `/dev/tty`, so piped output still asks there, and holds it quiet (echo,
+  line editing, and keyboard signals off) for the whole exchange. Before
+  each prompt it drops what was typed ahead and shows the act, then reads
+  the password, at most 4096 bytes. Enter ends it, `Backspace` and `Ctrl+U`
+  edit it, and `Ctrl+C`, or `Ctrl+D` on an empty line, cancels
+  (`permission-denied`, exit `5`), as `Ctrl+C` does while the root helper
+  checks it. A word from the root helper, such as
+  that it gave up waiting, ends the prompt and is shown. A `SIGTERM`,
+  `SIGHUP`, `SIGQUIT`, or `SIGINT` from elsewhere ends the prompt, or the
+  wait for the root helper's answer, and then `crowbar`, by that signal. The
+  terminal is put back as it was first, with what was typed and not read
+  dropped.
+  With no terminal, as `ssh host crowbar …` with no `-t`, the act is
+  `unavailable` (exit `4`). Three wrong passwords are `permission-denied`.
+  It sends the password only to a socket root serves (`SO_PEERCRED`), and is
+  `permission-denied` at any other.
+- An app, or Lever, never says it may ask, so it hangs up at the password
+  and gets `unavailable`. Nothing runs either way.
+- The password is held only in a `crowbar_ipc::secret::Secret`, which never
+  grows and is zeroed when dropped, from the terminal to the socket.
+
 ## Input and power files and Fulcrum's settings bridge
 
 `input get|set` and `power get|set` are the single reader and writer of

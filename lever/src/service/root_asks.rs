@@ -302,6 +302,14 @@ fn run_root_request(stream: UnixStream, request: &RootRequest, on_running: &mut 
                     output: String::new(),
                 };
             }
+            // A thread's act never takes a password (ADR 0054): hanging up
+            // runs nothing.
+            Ok(RootReply::Password { .. }) => {
+                return RootOutcome::Failed {
+                    message: "The root helper asked for the person's password, which a thread's act never gives. Nothing ran.".into(),
+                    output: tail(&output, MAX_OUTPUT_TAIL).to_string(),
+                };
+            }
             Err(e) => return lost(e, tail(&output, MAX_OUTPUT_TAIL).to_string()),
         }
     }

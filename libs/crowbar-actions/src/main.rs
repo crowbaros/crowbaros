@@ -790,7 +790,14 @@ fn parse_window_flags(
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match run(&args) {
+    // Off the desktop, the person's own act as root takes their password
+    // here, at the terminal, as `sudo` does (ADR 0054).
+    root_helper::take_password_at_terminal();
+    let result = run(&args);
+    // A signal that ended the password prompt, with the terminal put back,
+    // now ends the program as it would have, whatever came of the act.
+    crowbar_actions::terminal::reraise_caught_signal();
+    match result {
         Ok((output, _)) => {
             println!("{output}");
             ExitCode::SUCCESS

@@ -99,10 +99,10 @@ pub fn write_json_line<Req: Serialize + ?Sized>(writer: &mut impl Write, req: &R
     sent.map_err(LineError::Io)
 }
 
-/// Best-effort zeroization of a byte buffer before dropping it.
+/// Zeroes a byte buffer before it is dropped, with writes the compiler may
+/// not leave out ([`crate::secret::wipe`]).
 pub fn zeroize_bytes(bytes: &mut [u8]) {
-    bytes.fill(0);
-    std::hint::black_box(bytes);
+    crate::secret::wipe(bytes);
 }
 
 /// Sends one newline-delimited JSON request over an already-connected

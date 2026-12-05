@@ -34,7 +34,14 @@ pub enum CgroupCaller {
     Thread(String),
     /// Inside Lever's own `<lever_subtree>/lever` leaf (or a safe nested subgroup).
     Lever,
-    /// Outside Lever's thread and lever groups (the person's own program).
+    /// Inside Lever's subtree, but in no thread's group and not in Lever's
+    /// own leaf: a group a thread made, or one whose name is not a thread's
+    /// or not UTF-8; or a process whose `/proc/<pid>/cgroup` cannot be read
+    /// as outside the subtree at all. It is attributed as
+    /// [`CgroupCaller::Other`] is, but it is the Agent's side, never the
+    /// person's own program.
+    UnderLever,
+    /// Outside Lever's subtree altogether (the person's own program).
     Other,
 }
 
@@ -132,6 +139,12 @@ pub fn thread_id_from_proc_cgroup_under(content: &str, lever_subtree: &str) -> O
 }
 
 fn extract_v2_cgroup_path(content: &[u8]) -> Option<&str> {
+    std::str::from_utf8(extract_v2_cgroup_bytes(content)?).ok()
+}
+
+/// The unified (`0::`) line's path, as bytes, or None when the contents are
+/// not those of `/proc/<pid>/cgroup`.
+fn extract_v2_cgroup_bytes(content: &[u8]) -> Option<&[u8]> {
     let body = content.strip_suffix(b"\n").unwrap_or(content);
     if body.is_empty() {
         return None;
@@ -148,7 +161,7 @@ fn extract_v2_cgroup_path(content: &[u8]) -> Option<&str> {
             return None;
         }
     }
-    std::str::from_utf8(v2_path?).ok()
+    v2_path
 }
 
 /// Parses raw bytes from `/proc/<pid>/cgroup` against `lever_subtree`.
@@ -169,8 +182,20 @@ pub fn thread_id_from_proc_cgroup_bytes_under(content: &[u8], lever_subtree: &st
 /// `lever_subtree` as a Lever thread, Lever's own `lever` leaf, or another
 /// process (the person's own program).
 pub fn caller_from_cgroup_path(cgroup_path: &str, lever_subtree: &str) -> CgroupCaller {
-    if !is_valid_cgroup_subtree(lever_subtree) || cgroup_path.ends_with(DELETED_SUFFIX) {
+    if !is_valid_cgroup_subtree(lever_subtree) {
         return CgroupCaller::Other;
+    }
+    let path = cgroup_path.strip_suffix(DELETED_SUFFIX).unwrap_or(cgroup_path);
+    let under_lever = path == lever_subtree
+        || path
+            .strip_prefix(lever_subtree)
+            .is_some_and(|rest| rest.starts_with('/'));
+    if cgroup_path.ends_with(DELETED_SUFFIX) {
+        return if under_lever {
+            CgroupCaller::UnderLever
+        } else {
+            CgroupCaller::Other
+        };
     }
     if let Some(tid) = thread_id_from_cgroup_path(cgroup_path, lever_subtree) {
         return CgroupCaller::Thread(tid);
@@ -180,7 +205,11 @@ pub fn caller_from_cgroup_path(cgroup_path: &str, lever_subtree: &str) -> Cgroup
         .and_then(|s| s.strip_prefix('/'))
         .and_then(|s| s.strip_prefix(LEVER_LEAF_NAME))
     else {
-        return CgroupCaller::Other;
+        return if under_lever {
+            CgroupCaller::UnderLever
+        } else {
+            CgroupCaller::Other
+        };
     };
     if rest.is_empty() {
         return CgroupCaller::Lever;
@@ -189,6 +218,9 @@ pub fn caller_from_cgroup_path(cgroup_path: &str, lever_subtree: &str) -> Cgroup
         && nested.split('/').all(is_safe_nested_segment)
     {
         return CgroupCaller::Lever;
+    }
+    if under_lever {
+        return CgroupCaller::UnderLever;
     }
     CgroupCaller::Other
 }
@@ -199,10 +231,25 @@ pub fn caller_from_proc_cgroup_bytes_under(content: &[u8], lever_subtree: &str) 
     if !is_valid_cgroup_subtree(lever_subtree) {
         return CgroupCaller::Other;
     }
-    let Some(v2_str) = extract_v2_cgroup_path(content) else {
-        return CgroupCaller::Other;
+    // Only a group read as outside Lever's subtree is the person's own
+    // program: contents that are not those of `/proc/<pid>/cgroup`, or a
+    // path inside the subtree that is not UTF-8, are the Agent's side.
+    let Some(raw) = extract_v2_cgroup_bytes(content) else {
+        return CgroupCaller::UnderLever;
     };
-    caller_from_cgroup_path(v2_str, lever_subtree)
+    match std::str::from_utf8(raw) {
+        Ok(path) => caller_from_cgroup_path(path, lever_subtree),
+        Err(_) => {
+            let under = raw
+                .strip_prefix(lever_subtree.as_bytes())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"));
+            if under {
+                CgroupCaller::UnderLever
+            } else {
+                CgroupCaller::Other
+            }
+        }
+    }
 }
 
 /// Parses `/proc/<pid>/cgroup` text against `lever_subtree`.
@@ -314,6 +361,18 @@ pub fn caller_for_peer_under(socket: &impl AsRawFd, pid: u32, lever_subtree: &st
         ));
     }
 
+    let content = read_peer_proc_file(socket, pid, "cgroup")?;
+    Ok(caller_from_proc_cgroup_bytes_under(&content, lever_subtree))
+}
+
+/// Reads `/proc/<pid>/<name>` for the peer of `socket`. Where the kernel has
+/// `SO_PEERPIDFD`, it checks the peer's pidfd still names `pid` both before
+/// and after the read, so the file read is the connecting process's own and
+/// not that of a process that took its PID after it exited.
+pub(crate) fn read_peer_proc_file(socket: &impl AsRawFd, pid: u32, name: &str) -> io::Result<Vec<u8>> {
+    if pid == 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "pid must be non-zero"));
+    }
     #[cfg(target_os = "linux")]
     let pidfd = peer::peer_pidfd(socket)?;
     #[cfg(not(target_os = "linux"))]
@@ -328,22 +387,21 @@ pub fn caller_for_peer_under(socket: &impl AsRawFd, pid: u32, lever_subtree: &st
         if parse_fdinfo_pid(&before) != Some(pid) {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
-                "peer process exited before cgroup lookup",
+                format!("peer process exited before its {name} was read"),
             ));
         }
-        let content = std::fs::read(format!("/proc/{pid}/cgroup"))?;
+        let content = std::fs::read(format!("/proc/{pid}/{name}"))?;
         let after = std::fs::read_to_string(&fdinfo_path)?;
         if parse_fdinfo_pid(&after) != Some(pid) {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
-                "peer process exited during cgroup lookup",
+                format!("peer process exited while its {name} was read"),
             ));
         }
-        return Ok(caller_from_proc_cgroup_bytes_under(&content, lever_subtree));
+        return Ok(content);
     }
 
-    let content = std::fs::read(format!("/proc/{pid}/cgroup"))?;
-    Ok(caller_from_proc_cgroup_bytes_under(&content, lever_subtree))
+    std::fs::read(format!("/proc/{pid}/{name}"))
 }
 
 fn is_valid_v1_cgroup_line(line: &[u8]) -> bool {
@@ -678,8 +736,9 @@ mod tests {
             caller_from_proc_cgroup("0::/crowbar-lever/lever/child\n"),
             CgroupCaller::Lever
         );
-        // Spoofed/deleted/sibling lever paths map to Other.
-        for other in [
+        // Spoofed, deleted, and sibling groups inside Lever's subtree are
+        // neither a thread nor Lever, and never the person's own program.
+        for under in [
             "0::/crowbar-lever/lever-evil\n",
             "0::/crowbar-lever/lever/\n",
             "0::/crowbar-lever/lever/..\n",
@@ -687,12 +746,49 @@ mod tests {
             "0::/crowbar-lever/lever/child (deleted)\n",
             "0::/crowbar-lever\n",
             "0::/crowbar-lever/threads\n",
-            "0::/user.slice/user-1003.slice\n",
-            "0::/\n",
+            "0::/crowbar-lever/threads/not.a.thread\n",
+            "0::/crowbar-lever/threads/t-0123456789ab/..\n",
+            "0::/crowbar-lever/threads/t-0123456789ab (deleted)\n",
+            "0::/crowbar-lever/made-by-a-thread\n",
+            // Not the contents of `/proc/<pid>/cgroup`: not shown outside.
             "",
+            "0::/a\n0::/b\n",
         ] {
+            assert_eq!(
+                caller_from_proc_cgroup(under),
+                CgroupCaller::UnderLever,
+                "for {under:?}"
+            );
+        }
+        // Outside Lever's subtree, the person's own program.
+        for other in ["0::/crowbar-lever-evil\n", "0::/user.slice/user-1003.slice\n", "0::/\n"] {
             assert_eq!(caller_from_proc_cgroup(other), CgroupCaller::Other, "for {other:?}");
         }
+    }
+
+    #[test]
+    fn a_group_inside_levers_subtree_with_a_name_that_is_not_utf8_is_the_agents_side() {
+        let mut inside = b"0::/crowbar-lever/threads/t-0123456789ab/".to_vec();
+        inside.extend_from_slice(&[0xff, 0xfe]);
+        inside.push(b'\n');
+        assert_eq!(
+            caller_from_proc_cgroup_bytes_under(&inside, DEFAULT_LEVER_CGROUP_PATH),
+            CgroupCaller::UnderLever
+        );
+        let mut outside = b"0::/user.slice/".to_vec();
+        outside.extend_from_slice(&[0xff, 0xfe]);
+        outside.push(b'\n');
+        assert_eq!(
+            caller_from_proc_cgroup_bytes_under(&outside, DEFAULT_LEVER_CGROUP_PATH),
+            CgroupCaller::Other
+        );
+        let mut beside = b"0::/crowbar-lever".to_vec();
+        beside.extend_from_slice(&[0xff]);
+        beside.push(b'\n');
+        assert_eq!(
+            caller_from_proc_cgroup_bytes_under(&beside, DEFAULT_LEVER_CGROUP_PATH),
+            CgroupCaller::Other
+        );
     }
 
     #[test]

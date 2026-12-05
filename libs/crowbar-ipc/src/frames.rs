@@ -2,6 +2,7 @@
 //! 4-byte big-endian length-prefixed JSON framing, version-1 handshakes,
 //! incremental decoding, and monotonic deadline stream I/O.
 
+use crate::secret::Secret;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -419,6 +420,30 @@ fn write_all_before(stream: &mut UnixStream, buf: &[u8], deadline: Instant) -> R
     Ok(())
 }
 
+/// Fills `buf` from `stream` before the monotonic `deadline`.
+fn read_exact_before(stream: &mut UnixStream, buf: &mut [u8], deadline: Instant) -> Result<(), FrameError> {
+    let mut read = 0;
+    while read < buf.len() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(FrameError::TimedOut);
+        }
+        stream
+            .set_read_timeout(Some(remaining.max(Duration::from_micros(1))))
+            .map_err(FrameError::Io)?;
+        match stream.read(&mut buf[read..]) {
+            Ok(0) => return Err(FrameError::Closed),
+            Ok(n) => read += n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
+                return Err(FrameError::TimedOut);
+            }
+            Err(e) => return Err(FrameError::Io(e)),
+        }
+    }
+    Ok(())
+}
+
 /// Framed Unix stream client supporting both monotonic deadline I/O and
 /// long-lived blocking frame exchange. Keeps an incremental [`FrameDecoder`]
 /// so a read that times out partway through a frame can resume cleanly on the
@@ -508,6 +533,39 @@ impl FramedStream {
         Ok(serde_json::from_slice(&body)?)
     }
 
+    /// Reads one frame of at most `max_bytes` straight into a [`Secret`]
+    /// before `deadline`, for a frame that holds the person's password: no
+    /// byte of it passes through the decoder's buffer or a chunk on the stack.
+    /// Fails if bytes of a frame not yet asked for are already waiting.
+    pub fn read_secret_frame_before(&mut self, max_bytes: usize, deadline: Instant) -> Result<Secret, FrameError> {
+        if !self.decoder.is_empty() {
+            return Err(FrameError::Io(io::Error::new(
+                ErrorKind::InvalidData,
+                "a frame came before it was asked for",
+            )));
+        }
+        let mut header = [0u8; 4];
+        read_exact_before(&mut self.stream, &mut header, deadline)?;
+        let len = u32::from_be_bytes(header) as usize;
+        if len > max_bytes {
+            return Err(FrameError::TooLong { len, limit: max_bytes });
+        }
+        let mut body = Secret::zeroed(len);
+        read_exact_before(&mut self.stream, body.as_mut_slice(), deadline)?;
+        Ok(body)
+    }
+
+    /// Writes `payload`, which holds a secret, as one frame before
+    /// `deadline`, with no copy of it: its length, then its bytes.
+    pub fn write_secret_frame_before(&mut self, payload: &[u8], deadline: Instant) -> Result<(), FrameError> {
+        let len = u32::try_from(payload.len()).map_err(|_| FrameError::TooLong {
+            len: payload.len(),
+            limit: u32::MAX as usize,
+        })?;
+        write_all_before(&mut self.stream, &len.to_be_bytes(), deadline)?;
+        write_all_before(&mut self.stream, payload, deadline)
+    }
+
     /// Encodes and writes one frame using the stream's current timeout settings.
     pub fn write_frame<T: Serialize + ?Sized>(&mut self, message: &T) -> Result<(), FrameError> {
         write_frame(&mut self.stream, message).map_err(FrameError::from)
@@ -558,6 +616,44 @@ impl FramedStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_secret_frame_goes_straight_through_and_a_frame_sent_early_is_refused() {
+        let (a, b) = UnixStream::pair().unwrap();
+        let mut sender = FramedStream::from_stream(a, 64);
+        let mut receiver = FramedStream::from_stream(b, 64);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        sender.write_secret_frame_before(b"test-only-pw", deadline).unwrap();
+        let got = receiver.read_secret_frame_before(64, deadline).unwrap();
+        assert_eq!(got.as_bytes(), b"test-only-pw");
+        assert_eq!(got.capacity(), got.len(), "read into exactly its own room");
+
+        sender.write_secret_frame_before(b"0123456789", deadline).unwrap();
+        assert!(matches!(
+            receiver.read_secret_frame_before(4, deadline),
+            Err(FrameError::TooLong { len: 10, limit: 4 })
+        ));
+
+        // Bytes of a frame not asked for, already buffered, on a stream
+        // that is otherwise fine: refused as such, and nothing is read.
+        let (a, b) = UnixStream::pair().unwrap();
+        let mut early_sender = FramedStream::from_stream(a, 64);
+        let mut early = FramedStream::from_stream(b, 64);
+        early.decoder.push(&[0, 0]);
+        early_sender.write_secret_frame_before(b"later", deadline).unwrap();
+        assert!(matches!(
+            early.read_secret_frame_before(64, deadline),
+            Err(FrameError::Io(e)) if e.kind() == ErrorKind::InvalidData
+        ));
+        drop(sender);
+        let (a, b) = UnixStream::pair().unwrap();
+        let mut receiver = FramedStream::from_stream(b, 64);
+        drop(a);
+        assert!(matches!(
+            receiver.read_secret_frame_before(64, deadline),
+            Err(FrameError::Closed)
+        ));
+    }
     use std::os::unix::net::UnixListener;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};

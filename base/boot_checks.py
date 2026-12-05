@@ -1248,6 +1248,48 @@ def root_helper_answers(out):
 CROWBAR_INSTALL_CHECK = (rootfs.HERE / "checks/crowbar_install_check.sh").read_text()
 
 
+# Not the lab account's password: the SSH check types it first, and looks
+# for it in every log after.
+ROOT_HELPER_WRONG_PASSWORD = "wrong-for-the-boot-check"
+ROOT_HELPER_PASSWORD_CHECK = (
+    f"PASSWORD={shlex.quote(image.LAB_ACCOUNT['password'])}\n"
+    f"WRONG={ROOT_HELPER_WRONG_PASSWORD}\n"
+    + (rootfs.HERE / "checks/root_helper_password_check.sh").read_text()
+)
+
+
+def ssh_act_takes_the_persons_password(out):
+    """Whether the person, logged in over SSH (its login user ID theirs),
+    was told an act as root needs a terminal when it had none (`unavailable`,
+    exit 4), and at a terminal was shown the exact act, a system snapshot
+    with the check's own label, and asked for their password, told a wrong
+    one was wrong with nothing echoed, and saw the act run on the right one:
+    the snapshot is listed."""
+    lines = labelled(out)
+    uid = str(image.PERSON_UID)
+    prompt = lines.get("prompt", [])
+    label = only(lines, "label") or ""
+    return (only(lines, "loginuid") == uid and only(lines, "uid") == uid
+            and label.startswith("ssh-check-")
+            and only(lines, "no-terminal-rc") == "4"
+            and only(lines, "asked") == "1"
+            and "This act as root takes your password:" in prompt
+            and "action: snapshots create" in prompt and f"label: {label}" in prompt
+            and f"Password for {image.LAB_ACCOUNT['name']}:" in prompt
+            and only(lines, "wrong-told") == "1" and only(lines, "echoed") == "0"
+            and only(lines, "rc") == "0" and only(lines, "listed") == "0")
+
+
+def the_root_helper_logged_the_password_word_and_no_password(out):
+    """Whether the root helper's log says the person's snapshot over SSH with
+    no terminal was cancelled at the password and the one at a terminal ran
+    on the password after one wrong one (`outcome` lines, the last two), and
+    no log in `/var/log` holds the wrong password typed (`leaked 0`)."""
+    lines = labelled(out)
+    return (lines.get("outcome", []) == ["cancelled:caller_disconnected_at_password", "ok:password:wrong=1"]
+            and only(lines, "leaked") == "0")
+
+
 def person_runs_an_appimage(out):
     """Whether the AppImage check saw, as the person: `fusermount` owned by
     root and setuid, `/dev/fuse` open to every account, and a small AppImage
@@ -1597,6 +1639,17 @@ CHECKS = [
      f"echo \"helper-kept $(rh_probe {ROOT_HELPER_SOCKET} \"$u\" {shlex.quote(ROOT_HELPER_KEPT_UP_REQ)})\"; "
      "echo \"lever $(sv status /var/service/crowbar-lever | cut -d: -f1)\"",
      lambda out: services_are_listed(out)),
+    # Over SSH the person's own act as root takes their password at the
+    # terminal, and raises no ask on the local display (ADR 0054). The root
+    # helper's log says so, and holds no password.
+    ("over SSH, the person's act as root takes their password at the terminal, and no ask",
+     ROOT_HELPER_PASSWORD_CHECK,
+     lambda out: ssh_act_takes_the_persons_password(out), "person"),
+    ("the root helper logs which word let the person's act run, and no password",
+     f"grep ' caller=person ' /var/log/crowbar-root-helper.log | grep ' op=act:snapshots.create ' "
+     "| tail -n 2 | sed 's/.* outcome=/outcome /'; "
+     f"echo \"leaked $(grep -rsF -- {ROOT_HELPER_WRONG_PASSWORD} /var/log | wc -l)\"",
+     lambda out: the_root_helper_logged_the_password_word_and_no_password(out)),
     # An AppImage, as a vendor's app comes (ADR 0040): the person runs one
     # through FUSE, with Base's setuid fusermount, and no password.
     ("the person runs an AppImage, its squashfs mounted through FUSE",

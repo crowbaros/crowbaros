@@ -11,8 +11,15 @@
 //! Callers should keep the socket open (do not half-close the write side) while
 //! waiting on an ask; the root helper treats peer hangup as caller disconnect
 //! and cancels the ask.
+//!
+//! Off the desktop, the person's own act takes their password instead
+//! (ADR 0054): the root helper sends [`RootReply::Password`], and the caller
+//! answers with one password frame ([`password_frame`]), which carries the
+//! password as hex so that no JSON escaping, and no parser's scratch copy,
+//! ever holds it.
 
 use crate::frames;
+use crate::secret::Secret;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::path::PathBuf;
@@ -294,6 +301,74 @@ pub enum RootReply {
         code: RootErrorCode,
         message: String,
     },
+    /// The person's own act, off the desktop or with Fulcrum away, takes the
+    /// person's password at the caller's terminal before it runs (ADR 0054).
+    /// `act` is the exact act, as an ask would show it, and `account` the
+    /// person's account. `wrong` says the last password was wrong. The
+    /// caller answers with one [`password_frame`], or hangs up to cancel.
+    Password {
+        act: String,
+        account: String,
+        wrong: bool,
+    },
+}
+
+/// The longest password, in bytes, a caller sends: room for the 1024
+/// characters the lock screen takes, at up to four bytes each.
+pub const MAX_PASSWORD_BYTES: usize = 4096;
+
+/// How many passwords one act takes before the root helper refuses it.
+pub const PASSWORD_TRIES: u32 = 3;
+
+const PASSWORD_FRAME_START: &[u8] = br#"{"op":"password","hex":""#;
+const PASSWORD_FRAME_END: &[u8] = br#""}"#;
+
+/// The longest password frame, in bytes.
+pub const MAX_PASSWORD_FRAME: usize = PASSWORD_FRAME_START.len() + 2 * MAX_PASSWORD_BYTES + PASSWORD_FRAME_END.len();
+
+const HEX: &[u8; 16] = b"0123456789abcdef";
+
+/// The frame that answers [`RootReply::Password`]:
+/// `{"op":"password","hex":"<the password's bytes, as lowercase hex>"}`,
+/// built in a [`Secret`] that is exactly its size. None for a password longer
+/// than [`MAX_PASSWORD_BYTES`].
+pub fn password_frame(password: &[u8]) -> Option<Secret> {
+    if password.len() > MAX_PASSWORD_BYTES {
+        return None;
+    }
+    let mut frame = Secret::with_capacity(PASSWORD_FRAME_START.len() + 2 * password.len() + PASSWORD_FRAME_END.len());
+    frame.extend_from_slice(PASSWORD_FRAME_START);
+    for byte in password {
+        frame.push(HEX[usize::from(byte >> 4)]);
+        frame.push(HEX[usize::from(byte & 0x0f)]);
+    }
+    frame.extend_from_slice(PASSWORD_FRAME_END);
+    Some(frame)
+}
+
+fn hex_value(digit: u8) -> Option<u8> {
+    match digit {
+        b'0'..=b'9' => Some(digit - b'0'),
+        b'a'..=b'f' => Some(digit - b'a' + 10),
+        _ => None,
+    }
+}
+
+/// The password a [`password_frame`] carries, or None when the frame is not
+/// exactly one. Nothing of it is copied anywhere but the [`Secret`] returned.
+pub fn password_from_frame(frame: &[u8]) -> Option<Secret> {
+    let hex = frame
+        .strip_prefix(PASSWORD_FRAME_START)?
+        .strip_suffix(PASSWORD_FRAME_END)?;
+    let (pairs, odd) = hex.as_chunks::<2>();
+    if !odd.is_empty() || pairs.len() > MAX_PASSWORD_BYTES {
+        return None;
+    }
+    let mut password = Secret::with_capacity(pairs.len());
+    for pair in pairs {
+        password.push((hex_value(pair[0])? << 4) | hex_value(pair[1])?);
+    }
+    Some(password)
 }
 
 /// Decision returned by Fulcrum on its root-only ask socket (ADR 0054).
@@ -615,6 +690,75 @@ mod tests {
                 assert_eq!(service_act_refusal(act, name), None, "{act} {name}");
             }
         }
+    }
+
+    #[test]
+    fn a_password_frame_carries_any_password_as_hex_and_nothing_else() {
+        let password = "t\u{e9}st-only \"pw\"\\\n".as_bytes();
+        let frame = password_frame(password).unwrap();
+        assert_eq!(
+            frame.len(),
+            frame.capacity(),
+            "the frame is built in exactly its own room"
+        );
+        let text = std::str::from_utf8(frame.as_bytes()).unwrap();
+        assert!(text.starts_with(r#"{"op":"password","hex":"74c3a9"#), "{text}");
+        let parsed: serde_json::Value = serde_json::from_slice(frame.as_bytes()).unwrap();
+        assert_eq!(parsed["op"], "password");
+        assert!(!text.contains("st-only"), "no byte of the password is in it as itself");
+        assert_eq!(password_from_frame(frame.as_bytes()).unwrap().as_bytes(), password);
+        assert_eq!(
+            password_from_frame(password_frame(b"").unwrap().as_bytes())
+                .unwrap()
+                .as_bytes(),
+            b""
+        );
+
+        for bad in [
+            &br#"{"op":"password","hex":"6"}"#[..],
+            br#"{"op":"password","hex":"6G"}"#,
+            br#"{"op":"password","hex":"6A"}"#,
+            br#"{"hex":"61","op":"password"}"#,
+            br#"{"op":"password","hex":"61","x":1}"#,
+            br#" {"op":"password","hex":"61"}"#,
+            br#"{"op":"password","password":"a"}"#,
+        ] {
+            assert!(password_from_frame(bad).is_none(), "{}", String::from_utf8_lossy(bad));
+        }
+        assert!(password_frame(&[b'a'; MAX_PASSWORD_BYTES]).is_some());
+        assert!(password_frame(&[b'a'; MAX_PASSWORD_BYTES + 1]).is_none());
+        let longest = password_frame(&[b'a'; MAX_PASSWORD_BYTES]).unwrap();
+        assert_eq!(longest.len(), MAX_PASSWORD_FRAME);
+        assert_eq!(
+            password_from_frame(longest.as_bytes()).unwrap().len(),
+            MAX_PASSWORD_BYTES
+        );
+        // A frame carrying one byte more than any password is refused.
+        let mut too_long = PASSWORD_FRAME_START.to_vec();
+        too_long.extend(std::iter::repeat_n(b'6', 2 * (MAX_PASSWORD_BYTES + 1)));
+        too_long.extend_from_slice(PASSWORD_FRAME_END);
+        assert!(password_from_frame(&too_long).is_none());
+    }
+
+    #[test]
+    fn the_password_reply_round_trips_strictly() {
+        let reply = RootReply::Password {
+            act: "action: software install\npackages: tree".into(),
+            account: "crowbar".into(),
+            wrong: true,
+        };
+        let encoded = serde_json::to_value(&reply).unwrap();
+        assert_eq!(
+            encoded,
+            json!({"reply": "password", "act": "action: software install\npackages: tree", "account": "crowbar", "wrong": true})
+        );
+        assert_eq!(serde_json::from_value::<RootReply>(encoded).unwrap(), reply);
+        assert!(
+            serde_json::from_value::<RootReply>(
+                json!({"reply": "password", "act": "a", "account": "b", "wrong": false, "password": "x"})
+            )
+            .is_err()
+        );
     }
 
     #[test]

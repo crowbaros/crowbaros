@@ -26,6 +26,9 @@ pub enum Answer {
     /// It waits until the test sends an answer on the channel, or Lever
     /// goes away (which it reports on `withdrawn`).
     Hold(mpsc::Receiver<Answer>),
+    /// It asks for the person's password, as off the desktop, and reports on
+    /// `withdrawn` if Lever hangs up without sending a frame.
+    Password,
 }
 
 pub struct FakeRootHelper {
@@ -103,6 +106,19 @@ impl FakeRootHelper {
                                 let _ = framed.write_frame(&json!({
                                     "reply": "error", "code": "io-error", "message": message
                                 }));
+                                return;
+                            }
+                            Answer::Password => {
+                                let _ = framed.write_frame(&json!({
+                                    "reply": "password", "act": "command: /usr/bin/true\nin: /",
+                                    "account": "crowbar", "wrong": false
+                                }));
+                                if matches!(
+                                    framed.read_frame_bytes_before(Instant::now() + Duration::from_secs(5)),
+                                    Err(frames::FrameError::Closed)
+                                ) {
+                                    gone.lock().unwrap().push(request.clone());
+                                }
                                 return;
                             }
                         }

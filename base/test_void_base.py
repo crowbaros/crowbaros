@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+import shlex
 from pathlib import Path
 import subprocess
 import tarfile
@@ -2372,6 +2373,73 @@ class CrowbarInstallChecks(unittest.TestCase):
         self.assertFalse(ok('No vendor apps are installed.\nrc 0\n'))
         self.assertFalse(ok(refused.replace('rc 1', 'rc 0')))
         self.assertFalse(ok(''))
+
+
+class RootHelperPasswordChecks(unittest.TestCase):
+    """Over SSH the person's own act as root takes their password at the
+    terminal (ADR 0054): the boot check drives `crowbar` as the person over
+    SSH, and reads the root helper's log as root."""
+    SSH = "over SSH, the person's act as root takes their password at the terminal, and no ask"
+    LOG = "the root helper logs which word let the person's act run, and no password"
+    GOOD = (f'loginuid {image.PERSON_UID}\n'
+            f'uid {image.PERSON_UID}\n'
+            'label ssh-check-1764900000\n'
+            'no-terminal-rc 4\n'
+            'asked 1\n'
+            'prompt This act as root takes your password:\n'
+            'prompt action: snapshots create\n'
+            'prompt label: ssh-check-1764900000\n'
+            'prompt effect: a read-only snapshot of the system files; home is not in it\n'
+            f'prompt Password for {image.LAB_ACCOUNT["name"]}:\n'
+            'wrong-told 1\n'
+            'rc 0\n'
+            'echoed 0\n'
+            'listed 0\n')
+    LOGGED = 'outcome cancelled:caller_disconnected_at_password\noutcome ok:password:wrong=1\nleaked 0\n'
+
+    def setUp(self):
+        self.checks = {name: (command, ok, as_person) for name, command, ok, *as_person in boot_checks.CHECKS}
+
+    def test_the_ssh_check_runs_as_the_person_and_the_log_check_as_root(self):
+        command, _, as_person = self.checks[self.SSH]
+        self.assertEqual(as_person, ['person'])
+        self.assertIn(f"PASSWORD={shlex.quote(image.LAB_ACCOUNT['password'])}\n", command)
+        self.assertIn(f'WRONG={boot_checks.ROOT_HELPER_WRONG_PASSWORD}\n', command)
+        self.assertNotEqual(boot_checks.ROOT_HELPER_WRONG_PASSWORD, image.LAB_ACCOUNT['password'])
+        self.assertTrue(command.endswith((rootfs.HERE / 'checks/root_helper_password_check.sh').read_text()))
+        self.assertFalse([line for line in command.splitlines() if 'sudo' in line and not line.startswith('#')])
+        subprocess.run(['sh', '-n', str(rootfs.HERE / 'checks/root_helper_password_check.sh')], check=True)
+        self.assertIn('sh -n base/checks/root_helper_password_check.sh',
+                      (rootfs.ROOT / '.github/workflows/ci.yml').read_text())
+        log_command, _, as_root = self.checks[self.LOG]
+        self.assertEqual(as_root, [])
+        self.assertIn(boot_checks.ROOT_HELPER_WRONG_PASSWORD, log_command)
+        names = [name for name, *_ in boot_checks.CHECKS]
+        self.assertEqual(names.index(self.LOG), names.index(self.SSH) + 1, 'the log is read after the SSH check')
+
+    def test_what_a_good_run_shows_passes(self):
+        self.assertTrue(self.checks[self.SSH][1](self.GOOD))
+        self.assertTrue(self.checks[self.LOG][1](self.LOGGED))
+
+    def test_an_ask_on_the_desktop_an_echo_or_a_password_in_a_log_fails(self):
+        ok = self.checks[self.SSH][1]
+        for wrong in [
+            ('loginuid 1003', 'loginuid 4294967295'),     # no login: not off the desktop
+            ('no-terminal-rc 4', 'no-terminal-rc 0'),     # ran with no terminal
+            ('asked 1', 'asked 0'),                       # never asked for the password
+            ('prompt label: ssh-check-1764900000\n', ''),  # the act not shown
+            ('wrong-told 1', 'wrong-told 0'),
+            ('echoed 0', 'echoed 1'),                     # the password showed as typed
+            ('rc 0', 'rc 5'),
+            ('listed 0', 'listed 1'),                     # no snapshot made
+        ]:
+            self.assertFalse(ok(self.GOOD.replace(*wrong)), wrong)
+        logged = self.checks[self.LOG][1]
+        self.assertFalse(logged(self.LOGGED.replace('leaked 0', 'leaked 1')))
+        self.assertFalse(logged(self.LOGGED.replace('ok:password:wrong=1', 'ok')))   # Fulcrum's yes
+        self.assertFalse(logged(self.LOGGED.replace('ok:password:wrong=1', 'ok:password')))  # the wrong one uncounted
+        self.assertFalse(logged('outcome ok:password:wrong=1\nleaked 0\n'))
+        self.assertFalse(logged(''))
 
 
 class AppImageChecks(unittest.TestCase):

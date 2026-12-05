@@ -18,6 +18,7 @@ pub mod root_helper;
 pub mod services;
 pub mod snapshots;
 pub mod software;
+pub mod terminal;
 pub mod watch;
 pub mod windows;
 
