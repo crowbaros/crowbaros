@@ -276,8 +276,8 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   it, with no wait, raises Fulcrum's own ask for that thread's root
   allowance, and the thread's ask waits behind it. A yes there lets this act
   through, and the thread's other waiting acts. Where the Agent's surface is
-  too short for that row too, the card goes without it, and the thread's
-  header still offers the allowance.
+  too short for that row too, the card goes without it; once the act is
+  answered, the thread's header offers the allowance.
 - **YOLO mode and a thread's root allowance** ([ADR 0054](../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md),
   `src/ask.rs`): each turns on only through an ask of Fulcrum's own, drawn
   and answered as the person's own ask is, with fixed text that says what it

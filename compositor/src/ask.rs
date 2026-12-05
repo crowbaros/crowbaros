@@ -194,7 +194,8 @@ const MIN_THREAD_REGION: (i32, i32) = (240, 300);
 
 /// The row "Allow this thread…" takes on a thread's ask: its button, and the
 /// room above it. Where the Agent's surface is too short for it too, the
-/// card goes without it, and the thread's header still offers the allowance.
+/// card goes without it; once the act is answered, the thread's header
+/// offers the allowance.
 const ALLOW_ROW: i32 = 44;
 const ALLOW_BUTTON_H: i32 = 30;
 
