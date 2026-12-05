@@ -611,3 +611,61 @@ os.rename({answer:?} + ".part", {answer:?})
 
     lever.kill_and_wait();
 }
+
+/// CPU time a process has used, in clock ticks.
+fn cpu_ticks(pid: u32) -> u64 {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let after = &stat[stat.rfind(')').unwrap() + 2..];
+    let fields: Vec<&str> = after.split_whitespace().collect();
+    fields[11].parse::<u64>().unwrap() + fields[12].parse::<u64>().unwrap()
+}
+
+#[test]
+fn a_wait_that_came_while_its_thread_works_waits_for_the_turn_to_end_without_spinning() {
+    let dir = TempDir::new();
+    let fulcrum = FakeFulcrum::start(&dir.0, Vec::new());
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "modes": true,
+            "turns": [
+                came_turn(),
+                { "match": "set", "steps": [
+                    set_wait_step("c1", json!({ "on": "window_opened", "app_id": "foot" }), "WIN")
+                ] },
+                { "match": "long", "steps": [
+                    { "kind": "pause_ms", "ms": 2500 },
+                    { "kind": "text", "text": "Done at last." }
+                ] }
+            ]
+        }),
+    );
+    let mut lever = start_lever(&dir.0, &script, Some(&fulcrum.socket));
+    let (mut watcher, _) = watch_waits(&lever.person);
+    let mut peer = handshake(&lever.person);
+    let (tid, turn1) = send_in(&mut peer, None, "set", "full-access");
+    turn_events(&mut peer, &tid, turn1);
+    fulcrum.wait_thread_watcher_bound(&tid);
+
+    let (_, turn2) = send_in(&mut peer, Some(&tid), "long", "full-access");
+    fulcrum.open_window("0x4", "foot", "while it works", 1);
+    watcher.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let came = read_until(&mut watcher, |f| f["event"] == "wait" && f["wait"]["came"] == true);
+    assert_eq!(came["state"], "waiting", "{came}");
+
+    // Lever waits for the turn to end; it does not look again and again.
+    let before = cpu_ticks(lever.pid());
+    std::thread::sleep(Duration::from_millis(1000));
+    let used = cpu_ticks(lever.pid()) - before;
+    assert!(
+        used < 30,
+        "Lever used {used} ticks of CPU in a second while the wait's turn waited"
+    );
+
+    let events = turn_events(&mut peer, &tid, turn2);
+    assert_eq!(text_of(&events), "Done at last.");
+    let message = next_wait_turn(&mut peer, &tid);
+    assert_eq!(message["turn"].as_u64(), Some(turn2 + 1));
+
+    lever.kill_and_wait();
+}

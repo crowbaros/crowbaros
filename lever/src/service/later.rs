@@ -561,13 +561,13 @@ impl Service {
                 take(WATCHER_RETRY.saturating_sub(since));
             }
         }
+        // A wait whose event came starts its turn when its thread is free,
+        // and what frees a thread wakes Lever: only a turn that could not
+        // start is tried again on the clock.
         for id in &self.later.pending {
-            let wait = self
-                .later
-                .start_retry
-                .get(id)
-                .map_or(Duration::ZERO, |at| at.saturating_duration_since(Instant::now()));
-            take(wait);
+            if let Some(at) = self.later.start_retry.get(id) {
+                take(at.saturating_duration_since(Instant::now()));
+            }
         }
         earliest
     }
