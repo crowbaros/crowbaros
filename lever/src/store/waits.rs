@@ -64,7 +64,9 @@ impl Store {
         let fired = serde_json::to_string(&wait.fired).unwrap_or_else(|_| "[]".to_string());
         self.conn
             .execute(
-                &format!("INSERT INTO waits ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"),
+                &format!(
+                    "INSERT INTO waits ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"
+                ),
                 params![
                     wait.id,
                     wait.thread_id,

@@ -245,10 +245,18 @@ pub(super) fn format_utc(secs: i64) -> String {
 fn format_every(secs: i64) -> String {
     if secs % 86_400 == 0 {
         let n = secs / 86_400;
-        if n == 1 { "Every day".into() } else { format!("Every {n} days") }
+        if n == 1 {
+            "Every day".into()
+        } else {
+            format!("Every {n} days")
+        }
     } else if secs % 3600 == 0 {
         let n = secs / 3600;
-        if n == 1 { "Every hour".into() } else { format!("Every {n} hours") }
+        if n == 1 {
+            "Every hour".into()
+        } else {
+            format!("Every {n} hours")
+        }
     } else {
         format!("Every {} minutes", secs / 60)
     }
@@ -335,7 +343,10 @@ fn parse_set_wait(args: &Value, now: i64) -> Result<NewWait, String> {
             only(&["id", "app_id", "title", "repeat"])?;
             let (id, app_id, title) = (text("id")?, text("app_id")?, text("title")?);
             if id.is_none() && app_id.is_none() && title.is_none() {
-                return Err("A wait on a window needs 'id', 'app_id', or 'title', so it does not come for every window.".to_string());
+                return Err(
+                    "A wait on a window needs 'id', 'app_id', or 'title', so it does not come for every window."
+                        .to_string(),
+                );
             }
             let opened = on == "window_opened";
             let what = window_what(
@@ -367,7 +378,8 @@ fn parse_set_wait(args: &Value, now: i64) -> Result<NewWait, String> {
                 .filter(|p| *p > 0)
                 .and_then(|p| u32::try_from(p).ok())
                 .ok_or_else(|| {
-                    "A wait on a process that outlasts the turn needs its 'pid', a process of this thread's.".to_string()
+                    "A wait on a process that outlasts the turn needs its 'pid', a process of this thread's."
+                        .to_string()
                 })?;
             Ok(NewWait {
                 kind: "process_exited",
@@ -402,14 +414,18 @@ fn parse_set_wait(args: &Value, now: i64) -> Result<NewWait, String> {
                     Some(mins * 60)
                 }
             };
-            let at = match (map.get("at").filter(|v| !v.is_null()), map.get("in_minutes").filter(|v| !v.is_null())) {
+            let at = match (
+                map.get("at").filter(|v| !v.is_null()),
+                map.get("in_minutes").filter(|v| !v.is_null()),
+            ) {
                 (Some(_), Some(_)) => return Err("Give 'at' or 'in_minutes', not both.".to_string()),
                 (Some(Value::String(s)), None) => Some(parse_rfc3339(s).ok_or_else(|| {
                     format!("'at' must be a time with its offset, as 2026-12-05T09:00:00+01:00, not \"{s}\".")
                 })?),
-                (Some(Value::Number(n)), None) => {
-                    Some(n.as_i64().ok_or_else(|| "'at' must be whole seconds since 1970.".to_string())?)
-                }
+                (Some(Value::Number(n)), None) => Some(
+                    n.as_i64()
+                        .ok_or_else(|| "'at' must be whole seconds since 1970.".to_string())?,
+                ),
                 (Some(_), None) => return Err("'at' must be an RFC 3339 time or seconds since 1970.".to_string()),
                 (None, Some(v)) => {
                     let mins = v
@@ -514,8 +530,9 @@ impl Service {
     /// How long until a wait on the clock comes, a turn a wait could not
     /// start is tried again, or Lever tries again to watch a thread's windows.
     pub(super) fn later_next_timeout(&self) -> Option<Duration> {
+        // Lever's first wake reads them, before it first polls.
         if !self.later.loaded {
-            return Some(Duration::ZERO);
+            return None;
         }
         let now = unix_now();
         let mut earliest: Option<Duration> = None;
@@ -699,7 +716,9 @@ impl Service {
             // to its next time.
             if let (Some(On::Time { every: Some(every) }), Some(at)) =
                 (self.later.live.get(id).map(|l| &l.on), record.next_at)
-                && let Err(err) = self.store.set_wait_next_at(id, Some(next_after(at, *every, unix_now())))
+                && let Err(err) = self
+                    .store
+                    .set_wait_next_at(id, Some(next_after(at, *every, unix_now())))
             {
                 store_failed(log, &err);
             }
@@ -737,12 +756,7 @@ impl Service {
         ids.sort();
         let mut started_threads = HashSet::new();
         for id in ids {
-            if self
-                .later
-                .start_retry
-                .get(&id)
-                .is_some_and(|at| Instant::now() < *at)
-            {
+            if self.later.start_retry.get(&id).is_some_and(|at| Instant::now() < *at) {
                 continue;
             }
             let record = match self.store.wait(&id) {
@@ -770,8 +784,8 @@ impl Service {
             }
             let now = unix_now();
             let fired: Vec<i64> = record.fired.iter().copied().filter(|t| *t > now - 3600).collect();
-            let too_often = fired.last().is_some_and(|last| now - last < MIN_TURN_GAP_SECS)
-                || fired.len() >= MAX_TURNS_PER_HOUR;
+            let too_often =
+                fired.last().is_some_and(|last| now - last < MIN_TURN_GAP_SECS) || fired.len() >= MAX_TURNS_PER_HOUR;
             if too_often {
                 self.later.pending.remove(&id);
                 match self.store.hold_wait(&id, HELD_FOR_TOO_OFTEN, now) {
@@ -816,7 +830,10 @@ impl Service {
                 store_failed(log, &err);
             }
             for mut b in outcome.broadcasts {
-                if b.message["event"] == "message" && b.message["turn"] == turn && b.message["thread"] == record.thread_id {
+                if b.message["event"] == "message"
+                    && b.message["turn"] == turn
+                    && b.message["thread"] == record.thread_id
+                {
                     b.message["origin"] = json!("wait");
                     b.message["wait"] = json!(id);
                 }
@@ -978,7 +995,11 @@ impl Service {
         self.load_later_waits(log);
         let Some(id) = arguments.get("wait").and_then(Value::as_str) else {
             return RequestOutcome {
-                reply: Some(mcp_result_json(false, "end_wait needs 'wait', the wait's ID.".to_string(), None)),
+                reply: Some(mcp_result_json(
+                    false,
+                    "end_wait needs 'wait', the wait's ID.".to_string(),
+                    None,
+                )),
                 subscribe: None,
                 broadcasts: Vec::new(),
             };
@@ -998,7 +1019,11 @@ impl Service {
                 broadcasts: Vec::new(),
             },
             Err(err) => RequestOutcome {
-                reply: Some(mcp_result_json(false, format!("Lever could not read the wait: {err}"), None)),
+                reply: Some(mcp_result_json(
+                    false,
+                    format!("Lever could not read the wait: {err}"),
+                    None,
+                )),
                 subscribe: None,
                 broadcasts: Vec::new(),
             },
@@ -1182,8 +1207,14 @@ mod tests {
         assert_eq!(w.kind, "window_opened");
         assert!(w.repeat);
         assert_eq!(w.what, "A window opens (app foot)");
-        assert!(parse_set_wait(&json!({ "on": "window_closed" }), now).is_err(), "a filter is needed");
-        assert!(parse_set_wait(&json!({ "on": "process_exited" }), now).is_err(), "a pid is needed");
+        assert!(
+            parse_set_wait(&json!({ "on": "window_closed" }), now).is_err(),
+            "a filter is needed"
+        );
+        assert!(
+            parse_set_wait(&json!({ "on": "process_exited" }), now).is_err(),
+            "a pid is needed"
+        );
         assert!(parse_set_wait(&json!({ "on": "process_exited", "pid": 7, "repeat": true }), now).is_err());
 
         let t = parse_set_wait(&json!({ "on": "time", "in_minutes": 10 }), now).unwrap();
@@ -1197,8 +1228,14 @@ mod tests {
         assert_eq!(s.what, "Every 15 minutes, from 2026-12-05 08:15 UTC");
         let err = parse_set_wait(&json!({ "on": "time", "every_minutes": 4 }), now).unwrap_err();
         assert!(err.contains("every 5 minutes"), "{err}");
-        assert!(parse_set_wait(&json!({ "on": "time", "at": "2026-12-05T07:00:00Z" }), now).is_err(), "passed");
-        assert!(parse_set_wait(&json!({ "on": "time", "in_minutes": 60 * 24 * 400 }), now).is_err(), "too far");
+        assert!(
+            parse_set_wait(&json!({ "on": "time", "at": "2026-12-05T07:00:00Z" }), now).is_err(),
+            "passed"
+        );
+        assert!(
+            parse_set_wait(&json!({ "on": "time", "in_minutes": 60 * 24 * 400 }), now).is_err(),
+            "too far"
+        );
         assert!(parse_set_wait(&json!({ "on": "time", "at": now + 60, "in_minutes": 1 }), now).is_err());
         assert!(parse_set_wait(&json!({ "on": "time", "app_id": "foot", "in_minutes": 1 }), now).is_err());
         assert!(parse_set_wait(&json!({ "on": "window_drawn", "id": "0x1" }), now).is_err());

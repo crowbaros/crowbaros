@@ -565,14 +565,24 @@ impl WaitCoordinator {
 
     /// The exit Lever saw of `pid`, when it was the process that started at
     /// `start_time`.
-    pub(super) fn seen_exit(&self, thread_id: &str, pid: u32, start_time: Option<u64>) -> Option<SequencedProcessEvent> {
-        self.process_events.get(thread_id)?.iter().rev().find(|ev| {
-            ev.pid == pid
-                && match (ev.start_time, start_time) {
-                    (Some(a), Some(b)) => a == b,
-                    _ => true,
-                }
-        }).cloned()
+    pub(super) fn seen_exit(
+        &self,
+        thread_id: &str,
+        pid: u32,
+        start_time: Option<u64>,
+    ) -> Option<SequencedProcessEvent> {
+        self.process_events
+            .get(thread_id)?
+            .iter()
+            .rev()
+            .find(|ev| {
+                ev.pid == pid
+                    && match (ev.start_time, start_time) {
+                        (Some(a), Some(b)) => a == b,
+                        _ => true,
+                    }
+            })
+            .cloned()
     }
 
     pub(super) fn has_thread_watcher(&self, thread_id: &str) -> bool {

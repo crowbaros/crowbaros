@@ -677,9 +677,9 @@ impl Service {
                     if !live_sub {
                         return mcp_error("Could not identify an active subagent for this tool call.");
                     }
-                } else if let Err(msg) = require_active_main_turn(
-                    "The person stopped this thread. No wait is set until their next message.",
-                ) {
+                } else if let Err(msg) =
+                    require_active_main_turn("The person stopped this thread. No wait is set until their next message.")
+                {
                     return mcp_error(&msg);
                 }
                 match tool {

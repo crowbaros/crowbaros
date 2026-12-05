@@ -1,6 +1,7 @@
 //! Shared subprocess and harness helpers for Lever integration tests.
 #![allow(dead_code)]
 
+pub mod fake_fulcrum;
 pub mod fake_harness;
 
 use serde_json::{Value, json};
