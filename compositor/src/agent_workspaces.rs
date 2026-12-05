@@ -382,19 +382,4 @@ impl State {
             (area.height - 2 * frame).max(1),
         ))
     }
-
-    /// A thread renamed from a pending ID to its real one: the windows it
-    /// opened and its Agent's workspace follow.
-    pub(crate) fn agent_workspaces_rebind_thread(&mut self, from: &str, to: &str) {
-        for window in self.windows.iter_mut() {
-            if window.thread.as_deref() == Some(from) {
-                window.thread = Some(to.to_string());
-            }
-        }
-        for workspace in self.agent_workspaces.list.iter_mut() {
-            if workspace.thread == from {
-                workspace.thread = to.to_string();
-            }
-        }
-    }
 }

@@ -1324,7 +1324,6 @@ impl State {
 
     /// Rebinds `from` (`pending:...`) to `thread` on `bind_share`.
     pub(crate) fn agent_input_rebind_thread(&mut self, from: &str, thread: &str) {
-        self.agent_workspaces_rebind_thread(from, thread);
         if let Some(st) = self.agent_input.threads.remove(from) {
             if self.agent_input.threads.contains_key(thread) {
                 self.cancel_agent_drag(thread);
@@ -1806,7 +1805,9 @@ impl State {
         // layers and windows on the *visible* workspace do not cover it; under
         // `use_display`, check occlusion only against windows on `surface`'s
         // own workspace.
-        if self.window_is_shown(surface) {
+        // Locked, only a thread's own window gets here, and nothing of the
+        // desktop is on screen: the lock screen does not cover it.
+        if self.window_is_shown(surface) && !self.locked() {
             if let Some((hit_surface, _)) = self.surface_under(f64::from(dx), f64::from(dy)) {
                 let hit_root = self.root_of(hit_surface);
                 let is_shell_layer = self.layers.iter().any(|l| l.surface == hit_root);

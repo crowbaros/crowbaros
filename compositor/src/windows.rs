@@ -183,10 +183,11 @@ impl State {
             let over = self.place_over_parent(surface);
             // A thread's window with no parent opens in its thread's Agent's
             // workspace, which needs no display (`agent_workspaces.rs`).
-            let agent = match (&thread, over) {
-                (Some(thread), None) => Some(self.ensure_agent_workspace(thread)),
-                _ => None,
-            };
+            // Every thread with a window has an Agent's workspace, so the
+            // person can always go there, even when its first window is a
+            // dialog placed over its parent.
+            let made = thread.as_deref().map(|thread| self.ensure_agent_workspace(thread));
+            let agent = if over.is_none() { made } else { None };
             let output = over
                 .map(|(output, _, _)| output)
                 .or_else(|| self.output_for_new_window());

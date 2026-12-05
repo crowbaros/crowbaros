@@ -146,6 +146,18 @@ impl State {
         for surface in windows {
             self.update_outputs_of_window_tree(surface);
         }
+        // A thread's window that no display shows now goes on off screen,
+        // its pending frames answered, though nothing drives it.
+        let unseen: Vec<SurfaceId> = self
+            .windows
+            .iter()
+            .filter(|window| window.thread.is_some())
+            .map(|window| window.surface)
+            .filter(|surface| self.is_window_offscreen_active(*surface))
+            .collect();
+        for surface in unseen {
+            self.queue_offscreen_redraw_if_pending(surface);
+        }
         self.refresh_pointer_focus();
         self.queue_redraw_all();
     }
@@ -193,13 +205,12 @@ impl State {
     /// waited on by the Agent, so Fulcrum keeps its output membership and
     /// progresses its frames off screen.
     pub(crate) fn is_window_offscreen_active(&self, surface: SurfaceId) -> bool {
-        if self.window_is_shown(surface) && !self.locked() {
-            return false;
-        }
-        // A thread's own window runs at full speed out of sight, and goes on
-        // while the desktop is locked, so a long job finishes (ADR 0046).
+        // A thread's own window runs at full speed whenever no display shows
+        // it, and goes on while the desktop is locked, so a long job finishes
+        // (ADR 0046). A display that shows an Agent's workspace in place of
+        // the person's does not show the person's windows there.
         if self.window_thread(surface).is_some() {
-            return true;
+            return self.locked() || self.outputs_showing(surface).is_empty();
         }
         if self.locked() || self.agent_input.global_stop || self.window_is_shown(surface) {
             return false;
@@ -229,7 +240,7 @@ impl State {
         let Some(toplevel) = self.toplevel_of(surface) else {
             return Vec::new();
         };
-        if self.window_is_shown(toplevel) || !self.is_window_offscreen_active(toplevel) {
+        if !self.is_window_offscreen_active(toplevel) {
             return Vec::new();
         }
         let Some(corner) = self.xdg_location_any_workspace(surface, 0) else {

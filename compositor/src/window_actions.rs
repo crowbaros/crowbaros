@@ -285,7 +285,17 @@ impl State {
         let keyboard = self.keyboard_windows();
         match *action {
             Action::Show(workspace) => {
-                workspace != self.workspace && keyboard.iter().any(|window| self.workspace_of(*window).is_some())
+                // Showing any of the nine ends the person's visit to an
+                // Agent's workspace, which takes the keyboard from a window
+                // there.
+                let ends_visit = self.agent_workspaces.visit.is_some_and(|visit| {
+                    keyboard
+                        .iter()
+                        .any(|window| self.workspace_of(*window) == Some(visit.workspace))
+                });
+                ends_visit
+                    || (workspace != self.workspace
+                        && keyboard.iter().any(|window| self.workspace_of(*window).is_some()))
             }
             Action::Move(window, workspace) => {
                 keyboard.contains(&window) && self.workspace_of(window) != Some(workspace)

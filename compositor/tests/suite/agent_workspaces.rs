@@ -377,6 +377,13 @@ fn the_person_goes_to_an_agents_workspace_works_there_and_leaves() {
     let held = harness.thread("t-agent").text(&page, "x", 0).unwrap();
     assert_eq!(held.reason_str(), Some("stepped_in"), "{held:?}");
 
+    // While the person types there, a thread may not end their visit by
+    // showing the workspace beneath it: that would take their keyboard.
+    let path = harness.sockets["t-agent"].path.clone();
+    let mut actions = crate::common::windows::WindowsClient::connect(&path).unwrap();
+    assert_eq!(actions.show_workspace(1).unwrap().name(), "typing");
+    assert!(snapshot(&mut control).contains(r#""visiting":"t-agent""#));
+
     // Showing one of the nine ends the visit, the current one too.
     assert_eq!(
         reply(&mut control, r#"{"op":"focus_workspace","id":1}"#),
@@ -502,4 +509,89 @@ fn an_agents_workspace_needs_no_display() {
         reply(&mut control, r#"{"op":"show_agent_workspace","thread":"t-agent"}"#),
         r#"{"reply":"error","message":"no display to show it on"}"#
     );
+}
+
+#[test]
+fn locked_the_thread_clicks_its_own_window_under_the_lock_screen() {
+    use crowbar_probe::LayerRequest;
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut harness = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
+    let mut agents = open_threads_window(&mut harness, "t-agent", "Page");
+    agents.listen_to_pointer().unwrap();
+    let page = id_of(&snapshot(&mut control), "Page");
+    // On the person's workspace, under where the lock screen will be.
+    reply(
+        &mut control,
+        &format!(r#"{{"op":"move_window","id":"{page}","workspace":1}}"#),
+    );
+    let mut shell = compositor.shell();
+    shell
+        .open_layer(
+            LayerRequest {
+                namespace: crowbar_compositor::lock::LOCK_NAMESPACE,
+                layer: 3,
+                anchor: 1 | 2 | 4 | 8,
+                size: (0, 0),
+                exclusive_zone: -1,
+                keyboard: 1,
+            },
+            0xff00_00ff,
+        )
+        .unwrap();
+    shell.roundtrip().unwrap();
+    compositor.with(|state| state.lock("test"));
+    agents.roundtrip().unwrap();
+    agents.take_pointer_events().unwrap();
+
+    let clicked = harness.thread("t-agent").click(&page, 20, 20, LEFT, 1, 0).unwrap();
+    assert!(
+        clicked.is_done(),
+        "the lock screen does not cover a thread's own window: {clicked:?}"
+    );
+    agents.roundtrip().unwrap();
+    assert!(
+        !agents.take_pointer_events().unwrap().is_empty(),
+        "the window heard the click"
+    );
+}
+
+#[test]
+fn a_threads_window_no_display_shows_goes_on_drawing() {
+    // Two displays: the person goes to the Agent's workspace on the first,
+    // where the thread's other window sits on the person's workspace 1,
+    // which the second display still shows.
+    let compositor = Compositor::start_with(common::own_uid(), common::own_uid(), |state| {
+        state.add_output("TEST-1", (1600, 1000), 60_000);
+        state.add_output("TEST-2", (1600, 1000), 60_000);
+        state.set_backend(crowbar_compositor::backend::headless::Headless::default());
+    });
+    let mut control = Control::connect(&compositor);
+    let mut harness = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
+    let _first = open_threads_window(&mut harness, "t-agent", "Page");
+    let (mut brought, window) = open_threads_window_and_toplevel(&mut harness, "t-agent", "Brought");
+    let id = id_of(&snapshot(&mut control), "Brought");
+    reply(
+        &mut control,
+        &format!(r#"{{"op":"move_window","id":"{id}","workspace":1}}"#),
+    );
+    compositor.pointer(10, 10);
+    assert_eq!(
+        reply(&mut control, r#"{"op":"show_agent_workspace","thread":"t-agent"}"#),
+        r#"{"reply":"ok"}"#
+    );
+    assert!(entry(&snapshot(&mut control), "Brought").contains(r#""workspace":1"#));
+
+    let callback = brought.new_id("wl_callback");
+    brought
+        .request(window.surface, wl_surface::Request::Frame { callback })
+        .unwrap();
+    brought.request(window.surface, wl_surface::Request::Commit).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let mut answered = false;
+    while std::time::Instant::now() < deadline && !answered {
+        brought.wait_for_events(Duration::from_millis(50)).ok();
+        answered = brought.callback_done(callback.0);
+    }
+    assert!(answered, "a thread's window that no display shows still draws");
 }
