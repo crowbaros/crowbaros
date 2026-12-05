@@ -959,8 +959,20 @@ impl State {
 
     /// Cleans up Agent focus tracking when a surface is destroyed or unmapped.
     pub(crate) fn agent_input_surface_removed(&mut self, surface: SurfaceId) {
+        // A thread's keys in a window that goes leave with it, and so does
+        // its virtual keymap.
+        let left: Vec<ClientId> = self
+            .agent_input
+            .client_keyboard_focus
+            .iter()
+            .filter(|(_, (s, holder))| *s == surface && matches!(holder, FocusHolder::Agent(_)))
+            .map(|(cid, _)| *cid)
+            .collect();
         self.agent_input.client_keyboard_focus.retain(|_, (s, _)| *s != surface);
         self.agent_input.client_pointer_focus.retain(|_, (s, _)| *s != surface);
+        for client_id in left {
+            self.ensure_client_keymap(client_id, None);
+        }
     }
 
     /// Overrides the human-input hold quiet period (for tests).

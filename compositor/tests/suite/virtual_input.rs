@@ -2559,3 +2559,42 @@ fn a_key_state_that_is_neither_press_nor_release_lets_nothing_go() {
 fn window_info(lever: &mut LeverWayland, title: &str) -> ContextWindow {
     window(lever, title)
 }
+
+#[test]
+fn a_window_the_thread_typed_in_takes_its_keymap_when_it_closes() {
+    use fulcrum_wire::protocol::{
+        wayland::wl_surface,
+        xdg_shell::{xdg_surface, xdg_toplevel},
+    };
+    let mut desk = desk();
+    let mut app = desk.compositor.app();
+    app.listen_to_keyboard().unwrap();
+    let first = app.open_toplevel("First", "tool", (300, 200), 0xff30_5050).unwrap();
+    app.open_toplevel("Second", "tool", (300, 200), 0xff50_3050).unwrap();
+    let first_id = window(&mut desk.lever, "First").id;
+    grant_use(&desk.compositor, &mut desk.control, "t-v", &first_id);
+    let socket = desk.lever.create_thread_socket("t-v").unwrap();
+    let mut hands = Hands::connect(&socket.path);
+    assert_eq!(hands.give_keyboard(&first_id), None);
+    let keyboard = hands.keyboard();
+    hands.tap(keyboard, KEY_ALPHA);
+    keys_until(&mut app, |keys| presses(keys, KEY_ALPHA) > 0);
+    assert!(app.keymaps.last().is_some_and(|text| is_virtual_keymap(text)));
+
+    // First closes; Second stays.
+    app.request(first.toplevel, xdg_toplevel::Request::Destroy).unwrap();
+    app.request(first.xdg_surface, xdg_surface::Request::Destroy).unwrap();
+    app.request(first.surface, wl_surface::Request::Destroy).unwrap();
+    app.roundtrip().unwrap();
+    settle();
+    app.roundtrip().unwrap();
+    assert!(
+        app.keymaps.last().is_some_and(|text| !is_virtual_keymap(text)),
+        "the app was left reading keys in the thread's keymap"
+    );
+    // A keyboard the app makes now hears one keymap, the person's.
+    let before = app.keymaps.len();
+    app.listen_to_keyboard().unwrap();
+    assert_eq!(app.keymaps.len(), before + 1, "a new keyboard was sent two keymaps");
+    assert!(app.keymaps.last().is_some_and(|text| !is_virtual_keymap(text)));
+}

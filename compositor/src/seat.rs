@@ -219,7 +219,11 @@ impl State {
                     .get(&client_id)
                     .filter(|_| agent_has_keys)
                     .and_then(|keymap| keymap.file.try_clone().ok().map(|file| (file, keymap.size)));
-                let stale_keymap = !agent_has_keys && self.agent_input.client_keymap.contains_key(&client_id);
+                // A thread's keymap left on this client's other keyboards gives
+                // way to the person's first, so the new keyboard hears one.
+                if !agent_has_keys && self.agent_input.client_keymap.contains_key(&client_id) {
+                    self.ensure_client_keymap(client_id, None);
+                }
                 let (file, size) = virtual_keymap.unwrap_or((person_file, person_size));
                 let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
                 client.create(
@@ -265,11 +269,6 @@ impl State {
                     self.agent_input
                         .client_keyboard_focus
                         .insert(client_id, (focus, crate::agent_input::FocusHolder::Human));
-                }
-                // A thread's keymap left on this client's other keyboards
-                // gives way to the person's.
-                if stale_keymap {
-                    self.ensure_client_keymap(client_id, None);
                 }
                 Ok(())
             }
