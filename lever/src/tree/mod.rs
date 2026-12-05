@@ -3,5 +3,6 @@
 
 pub mod bridge;
 pub mod dbus;
+pub mod read;
 pub mod vocab;
 pub mod worker;

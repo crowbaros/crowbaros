@@ -49,6 +49,24 @@ pub trait Bus {
     fn node(&mut self, key: &NodeKey) -> Result<RawNode, String>;
 }
 
+/// A bus held in memory, as Lever's service tests give the bridge one: no
+/// test on a person's machine reads their own accessibility bus.
+#[derive(Clone, Debug, Default)]
+pub struct StaticBus {
+    pub apps: Vec<(NodeKey, u32)>,
+    pub nodes: HashMap<NodeKey, RawNode>,
+}
+
+impl Bus for StaticBus {
+    fn apps(&mut self) -> Result<Vec<(NodeKey, u32)>, String> {
+        Ok(self.apps.clone())
+    }
+
+    fn node(&mut self, key: &NodeKey) -> Result<RawNode, String> {
+        self.nodes.get(key).cloned().ok_or_else(|| format!("no node {key:?}"))
+    }
+}
+
 /// What Fulcrum says of a window it wants a tree for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Watch {
@@ -170,7 +188,10 @@ pub fn match_frame<B: Bus>(bus: &mut B, watch: &Watch) -> Result<(NodeKey, RawNo
     let count = titled.len();
     let sized: Vec<_> = titled
         .into_iter()
-        .filter(|(_, f)| f.extents.is_some_and(|(_, _, w, h)| near((w, h), window) || near((w, h), watch.surface)))
+        .filter(|(_, f)| {
+            f.extents
+                .is_some_and(|(_, _, w, h)| near((w, h), window) || near((w, h), watch.surface))
+        })
         .collect();
     if sized.len() == 1 {
         return Ok(sized.into_iter().next().expect("one"));
@@ -306,7 +327,12 @@ impl<B: Bus> BridgeCore<B> {
         window.frame.get_or_insert(frame);
         let first = window.sent.is_empty() || window.unavailable.is_some();
         window.unavailable = None;
-        let removes: Vec<u32> = window.sent.keys().filter(|id| !nodes.contains_key(id)).copied().collect();
+        let removes: Vec<u32> = window
+            .sent
+            .keys()
+            .filter(|id| !nodes.contains_key(id))
+            .copied()
+            .collect();
         let changed: Vec<OutNode> = nodes
             .values()
             .filter(|n| first || window.sent.get(&n.id) != Some(*n))
@@ -538,7 +564,11 @@ pub(crate) mod tests {
 
     fn given(outputs: &[Output]) -> (&[OutNode], &[u32], u32) {
         match outputs {
-            [Output::Give { nodes, removes, focus, .. }] => (nodes, removes, *focus),
+            [
+                Output::Give {
+                    nodes, removes, focus, ..
+                },
+            ] => (nodes, removes, *focus),
             other => panic!("one Give: {other:?}"),
         }
     }
@@ -554,7 +584,10 @@ pub(crate) mod tests {
         // The hidden popover is left out.
         assert_eq!(nodes.len(), 3, "{nodes:?}");
         let root = &nodes[0];
-        assert_eq!((root.parent, root.role.as_str(), root.name.as_str()), (0, "window", "Notes"));
+        assert_eq!(
+            (root.parent, root.role.as_str(), root.name.as_str()),
+            (0, "window", "Notes")
+        );
         let button = nodes.iter().find(|n| n.role == "button").unwrap();
         assert_eq!(button.name, "Press Notes");
         assert_eq!(button.parent, root.id);
@@ -618,9 +651,16 @@ pub(crate) mod tests {
         assert!(matches!(&outputs[..], [Output::Unavailable { message, .. }] if message.contains("titled \"Gone\"")));
         // An app not on the bus at all, as foot is.
         let outputs = bridge.watch(watch("0x7", 4242, "foot", (400, 300)));
-        assert!(matches!(&outputs[..], [Output::Unavailable { message, .. }] if message.contains("not on the accessibility bus")));
+        assert!(
+            matches!(&outputs[..], [Output::Unavailable { message, .. }] if message.contains("not on the accessibility bus"))
+        );
         // It is said once, not on every refresh.
-        assert!(bridge.refresh(None).iter().all(|o| !matches!(o, Output::Unavailable { window_id, .. } if window_id == "0x7")));
+        assert!(
+            bridge
+                .refresh(None)
+                .iter()
+                .all(|o| !matches!(o, Output::Unavailable { window_id, .. } if window_id == "0x7"))
+        );
     }
 
     #[test]
@@ -686,7 +726,10 @@ pub(crate) mod tests {
         let outputs = bridge.watch(watch("0x1", 700, "Big", (400, 300)));
         let (nodes, _, _) = given(&outputs);
         assert!(nodes.len() <= MAX_NODES);
-        let bytes: usize = nodes.iter().map(|n| 64 + n.role.len() + n.name.len() + n.value.len()).sum();
+        let bytes: usize = nodes
+            .iter()
+            .map(|n| 64 + n.role.len() + n.name.len() + n.value.len())
+            .sum();
         assert!(bytes <= MAX_BYTES, "{bytes}");
         // Names are cut on a character's boundary, within Fulcrum's bound.
         assert!(

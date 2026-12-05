@@ -359,7 +359,10 @@ mod tests {
         let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         // GTK 4's button and entry.
         assert_eq!(actions(&names(&["click"]), true, false), action::CLICK);
-        assert_eq!(actions(&names(&["activate"]), true, true), action::CLICK | action::SET_VALUE);
+        assert_eq!(
+            actions(&names(&["activate"]), true, true),
+            action::CLICK | action::SET_VALUE
+        );
         // GTK 4's check box names none.
         assert_eq!(actions(&[], true, false), 0);
         // Qt 6.
@@ -382,6 +385,9 @@ mod tests {
             action_names(action::CLICK | action::SET_VALUE),
             vec!["click".to_string(), "set_value".to_string()]
         );
-        assert_eq!(state_names(state::CHECKED | state::FOCUSABLE), vec!["focusable", "checked"]);
+        assert_eq!(
+            state_names(state::CHECKED | state::FOCUSABLE),
+            vec!["focusable", "checked"]
+        );
     }
 }

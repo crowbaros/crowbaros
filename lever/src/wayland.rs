@@ -8,7 +8,10 @@ use crate::fulcrum::{
 use fulcrum_wire::{
     ArgReader, ArgWriter, Connection, ConnectionError, DynamicNewId, Encode, Incoming, NewId, ObjectId,
     protocol::{
-        crowbar_agent_v1::{crowbar_agent_context_v1, crowbar_agent_manager_v1, crowbar_thread_socket_v1},
+        crowbar_agent_v1::{
+            crowbar_agent_context_v1, crowbar_agent_manager_v1, crowbar_agent_tree_bridge_v1,
+            crowbar_agent_tree_update_v1, crowbar_thread_socket_v1,
+        },
         ext_foreign_toplevel_list_v1::{ext_foreign_toplevel_handle_v1, ext_foreign_toplevel_list_v1},
         ext_image_capture_source_v1::{
             ext_foreign_toplevel_image_capture_source_manager_v1, ext_image_capture_source_v1,
@@ -574,6 +577,19 @@ struct ManagerConn {
     context: ContextCache,
     threads: HashMap<String, LiveThreadSocket>,
     ephemeral: HashMap<u32, PathBuf>,
+    /// The tree bridge's object, when Fulcrum offers it (#530).
+    tree_bridge_id: Option<u32>,
+    /// What Fulcrum told the tree bridge, not yet taken.
+    tree_events: VecDeque<TreeBridgeEvent>,
+    /// The tree updates sent and not yet answered.
+    tree_updates: HashMap<u32, String>,
+}
+
+/// What Fulcrum tells Lever's tree bridge (#530).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TreeBridgeEvent {
+    Watch(crate::tree::bridge::Watch),
+    Unwatch(String),
 }
 
 /// Lever's single persistent Wayland connection to Fulcrum's
@@ -710,6 +726,11 @@ impl FulcrumWaylandManager {
                 Err(WireError::MissingGlobal(_)) => None,
                 Err(e) => return Err(format!("Fulcrum Wayland context bind failed: {e}")),
             };
+            let tree_bridge_id = match raw.bind_global(crowbar_agent_tree_bridge_v1::NAME, 1, deadline) {
+                Ok(id) => Some(id),
+                Err(WireError::MissingGlobal(_)) => None,
+                Err(e) => return Err(format!("Fulcrum Wayland tree bridge bind failed: {e}")),
+            };
             self.conn = Some(ManagerConn {
                 raw,
                 manager_id,
@@ -717,6 +738,9 @@ impl FulcrumWaylandManager {
                 context: ContextCache::default(),
                 threads: HashMap::new(),
                 ephemeral: HashMap::new(),
+                tree_bridge_id,
+                tree_events: VecDeque::new(),
+                tree_updates: HashMap::new(),
             });
             self.reconnect_generation = self.reconnect_generation.wrapping_add(1);
         }
@@ -742,6 +766,46 @@ impl FulcrumWaylandManager {
             if let Ok(ev) = crowbar_agent_context_v1::Event::decode(msg.header.opcode, &mut reader) {
                 conn.context.apply(ev);
             }
+            return;
+        }
+        if conn.tree_bridge_id == Some(obj) {
+            match crowbar_agent_tree_bridge_v1::Event::decode(msg.header.opcode, &mut reader) {
+                Ok(crowbar_agent_tree_bridge_v1::Event::Watch {
+                    window_id,
+                    pid,
+                    title,
+                    x,
+                    y,
+                    width,
+                    height,
+                    surface_width,
+                    surface_height,
+                }) => conn
+                    .tree_events
+                    .push_back(TreeBridgeEvent::Watch(crate::tree::bridge::Watch {
+                        window_id,
+                        pid,
+                        title,
+                        geometry: (x, y, width, height),
+                        surface: (surface_width, surface_height),
+                    })),
+                Ok(crowbar_agent_tree_bridge_v1::Event::Unwatch { window_id }) => {
+                    conn.tree_events.push_back(TreeBridgeEvent::Unwatch(window_id))
+                }
+                Err(_) => {}
+            }
+            return;
+        }
+        if let Some(window_id) = conn.tree_updates.remove(&obj) {
+            if let Ok(crowbar_agent_tree_update_v1::Event::Refused { message, .. }) =
+                crowbar_agent_tree_update_v1::Event::decode(msg.header.opcode, &mut reader)
+            {
+                eprintln!("crowbar-lever: Fulcrum refused the tree of window {window_id}: {message}");
+            }
+            let deadline = Instant::now() + Duration::from_millis(50);
+            let _ = conn
+                .raw
+                .send(obj, crowbar_agent_tree_update_v1::Request::Destroy, deadline);
             return;
         }
         if let Ok(crowbar_thread_socket_v1::Event::Closed) =
@@ -1079,6 +1143,87 @@ impl FulcrumWaylandManager {
 
     pub fn shutdown(&mut self) {
         self.conn = None;
+    }
+
+    /// What Fulcrum has told the tree bridge since this was last asked.
+    pub fn take_tree_events(&mut self) -> Vec<TreeBridgeEvent> {
+        self.conn
+            .as_mut()
+            .map(|c| c.tree_events.drain(..).collect())
+            .unwrap_or_default()
+    }
+
+    /// Gives Fulcrum what the bridge has: a window's tree, or a change to it,
+    /// or that none can be read.
+    pub fn send_tree_output(&mut self, output: &crate::tree::bridge::Output, timeout: Duration) -> Result<(), String> {
+        use crate::tree::bridge::Output;
+        let Some(conn) = self.conn.as_mut() else {
+            return Err("Lever has no connection to Fulcrum".into());
+        };
+        let Some(bridge) = conn.tree_bridge_id else {
+            return Err("Fulcrum offers no tree bridge".into());
+        };
+        let deadline = Instant::now() + timeout;
+        let sent = match output {
+            Output::Unavailable { window_id, message } => conn.raw.send(
+                bridge,
+                crowbar_agent_tree_bridge_v1::Request::Unavailable {
+                    window_id: window_id.clone(),
+                    message: message.clone(),
+                },
+                deadline,
+            ),
+            Output::Give {
+                window_id,
+                nodes,
+                removes,
+                focus,
+            } => (|| {
+                let id = conn.raw.alloc_id();
+                conn.raw.send(
+                    bridge,
+                    crowbar_agent_tree_bridge_v1::Request::Update {
+                        id: NewId(id),
+                        window_id: window_id.clone(),
+                    },
+                    deadline,
+                )?;
+                conn.tree_updates.insert(id, window_id.clone());
+                for remove in removes {
+                    conn.raw.send(
+                        id,
+                        crowbar_agent_tree_update_v1::Request::Remove { id: *remove },
+                        deadline,
+                    )?;
+                }
+                for node in nodes {
+                    conn.raw.send(
+                        id,
+                        crowbar_agent_tree_update_v1::Request::Node {
+                            id: node.id,
+                            parent: node.parent,
+                            index: node.index,
+                            role: node.role.clone(),
+                            name: node.name.clone(),
+                            value: node.value.clone(),
+                            states: node.states,
+                            actions: node.actions,
+                            x: node.x,
+                            y: node.y,
+                            width: node.width,
+                            height: node.height,
+                        },
+                        deadline,
+                    )?;
+                }
+                conn.raw.send(
+                    id,
+                    crowbar_agent_tree_update_v1::Request::Commit { focus: *focus },
+                    deadline,
+                )
+            })(),
+        };
+        sent.map_err(|e| format!("Could not give Fulcrum a tree: {e}"))
     }
 }
 
@@ -2848,6 +2993,22 @@ const MAX_FULCRUM_CAPTURE_EDGE: u64 = 4096;
 
 /// Mirrors Fulcrum's `window_capture_pixel_size` to check whether a pre-capture
 /// snapshot's logical window rect still matches the actual captured frame size.
+/// The size of the image a capture of a window this size gives a harness:
+/// Fulcrum's pixels, scaled to at most [`MAX_CAPTURE_EDGE`] on the longest
+/// edge, as Lever's encoder scales them.
+pub fn expected_capture_size(logical_w: u32, logical_h: u32, scale_120: u32) -> (u32, u32) {
+    let (w, h) = expected_window_capture_pixel_size(logical_w, logical_h, scale_120);
+    let longest = w.max(h);
+    if longest <= MAX_CAPTURE_EDGE {
+        return (w, h);
+    }
+    let scale = f64::from(MAX_CAPTURE_EDGE) / f64::from(longest);
+    (
+        ((f64::from(w) * scale).round() as u32).clamp(1, MAX_CAPTURE_EDGE),
+        ((f64::from(h) * scale).round() as u32).clamp(1, MAX_CAPTURE_EDGE),
+    )
+}
+
 fn expected_window_capture_pixel_size(logical_w: u32, logical_h: u32, scale_120: u32) -> (u32, u32) {
     let scale = u64::from(scale_120.max(1));
     let pix_w = ((u64::from(logical_w) * scale + 60) / 120).max(1);

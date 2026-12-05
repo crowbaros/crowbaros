@@ -479,6 +479,13 @@ impl TurnTracker {
             .insert((thread_id.to_string(), norm), CaptureCoords::from_capture(cap));
     }
 
+    /// Remembers what a capture of the window would be, for the pointer
+    /// tools, when the Agent found a place in its tree before it captured.
+    pub(super) fn remember_window_coords(&mut self, thread_id: &str, window_id: &str, coords: CaptureCoords) {
+        let norm = super::shares::normalize_window_id(window_id);
+        self.last_window_captures.insert((thread_id.to_string(), norm), coords);
+    }
+
     pub(super) fn last_window_capture(&self, thread_id: &str, window_id: &str) -> Option<CaptureCoords> {
         let norm = super::shares::normalize_window_id(window_id);
         self.last_window_captures.get(&(thread_id.to_string(), norm)).copied()

@@ -18,6 +18,7 @@ mod root_asks;
 mod shares;
 mod subagents;
 mod terminal;
+mod trees;
 mod turns;
 mod waits;
 mod wire;
@@ -184,6 +185,8 @@ pub struct Service {
     request_peer: Option<crate::channel::PeerProcess>,
     /// A thread's acts as root waiting on the person's ask (ADR 0054, #566).
     root_asks: root_asks::RootAskCoordinator,
+    /// Lever's bridge from the accessibility bus to Fulcrum's trees (#530).
+    trees: trees::TreeBridgeState,
 }
 
 impl Service {
@@ -241,6 +244,7 @@ impl Service {
             later: later::LaterWaits::default(),
             request_peer: None,
             root_asks: root_asks::RootAskCoordinator::default(),
+            trees: trees::TreeBridgeState::default(),
         }
     }
 
@@ -258,6 +262,7 @@ impl Service {
             mgr.drain_events();
         }
         self.sync_fulcrum_wayland_generation();
+        self.pump_tree_bridge();
         let mut effects = self.process_waits();
         self.refresh_idle_timers();
         effects.broadcasts.extend(self.turns.activity_changed());
@@ -341,6 +346,7 @@ impl Service {
         if gen_now != self.fulcrum_wayland_gen {
             self.fulcrum_wayland_gen = gen_now;
             self.captures.clear_sessions();
+            self.clear_tree_bridge();
             self.waits.on_fulcrum_reconnected();
             for (key, slot) in &mut self.harnesses {
                 if matches!(key, HarnessKey::Thread(_)) {

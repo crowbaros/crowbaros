@@ -64,7 +64,13 @@ pub struct DbusBus {
 pub fn connect(changes: Sender<Command>) -> Result<DbusBus, String> {
     let session = Connection::session().map_err(|e| format!("the session bus: {e}"))?;
     let reply = session
-        .call_method(Some("org.a11y.Bus"), "/org/a11y/bus", Some("org.a11y.Bus"), "GetAddress", &())
+        .call_method(
+            Some("org.a11y.Bus"),
+            "/org/a11y/bus",
+            Some("org.a11y.Bus"),
+            "GetAddress",
+            &(),
+        )
         .map_err(|e| format!("the accessibility bus's address: {e}"))?;
     let address: String = reply
         .body()
@@ -202,8 +208,13 @@ impl Bus for DbusBus {
                     .ok()
                     .and_then(|v| i32::try_from(v).ok())
                     .unwrap_or(TEXT_CHARS);
-                self.call::<_, String>(key, "org.a11y.atspi.Text", "GetText", &(0i32, count.clamp(0, TEXT_CHARS)))
-                    .ok()
+                self.call::<_, String>(
+                    key,
+                    "org.a11y.atspi.Text",
+                    "GetText",
+                    &(0i32, count.clamp(0, TEXT_CHARS)),
+                )
+                .ok()
             })
             .flatten();
         let value = has("org.a11y.atspi.Value")

@@ -761,6 +761,9 @@ pub fn share_tool_kind(title: &str) -> Option<&'static str> {
     } else if matches_tool("capture_window")
         || matches_tool("capture")
         || matches_tool("zoom")
+        || matches_tool("read_tree")
+        || lower == "read tree"
+        || lower == "reading tree"
         || lower == "capture window"
         || lower == "capturing window"
     {

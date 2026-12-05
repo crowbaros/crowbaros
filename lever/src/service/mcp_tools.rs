@@ -474,7 +474,8 @@ impl Service {
             | mcp::TOOL_READ_SELECTION
             | mcp::TOOL_CAPTURE_WINDOW
             | mcp::TOOL_CAPTURE_DISPLAY
-            | mcp::TOOL_CAPTURE => {
+            | mcp::TOOL_CAPTURE
+            | mcp::TOOL_READ_TREE => {
                 let turn = if is_subagent {
                     let Some(sub_turn) = caller_session_id.as_deref().and_then(|sid| {
                         self.turns
@@ -535,6 +536,23 @@ impl Service {
                             _ => return mcp_error(&format!("{tool} 'fresh' must be a boolean.")),
                         };
                         (Some(id.to_string()), fresh)
+                    }
+                    mcp::TOOL_READ_TREE => {
+                        let Some(map) = arguments.as_object() else {
+                            return mcp_error("read_tree arguments must be a JSON object.");
+                        };
+                        if map.keys().any(|k| k != "id") {
+                            return mcp_error("read_tree only accepts the 'id' argument.");
+                        }
+                        let Some(id) = map
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        else {
+                            return mcp_error("read_tree requires a non-empty string 'id' argument.");
+                        };
+                        (Some(id.to_string()), false)
                     }
                     mcp::TOOL_CAPTURE_DISPLAY => {
                         let Some(map) = arguments.as_object() else {
