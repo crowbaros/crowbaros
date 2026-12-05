@@ -112,11 +112,10 @@ done
 install -D -m 644 "$DESKTOP/org.freedesktop.Notifications.service" \
   "$R/usr/share/dbus-1/services/org.freedesktop.Notifications.service"
 install -D -m 755 "$DESKTOP/zzz-lock" "$R/etc/zzz.d/suspend/50-crowbar-lock"
-# The person is in `wheel`, so sudo takes their password. Rebooting and powering
-# off take none, as on a desktop with logind: `reboot` and `poweroff` in
-# /usr/local/bin ask sudo for them.
+# The person is in `wheel`, so sudo takes their password, and no rule takes
+# none. `reboot` and `poweroff` in /usr/local/bin ask sudo for Void's own; on
+# the desktop, power goes through the root helper and Fulcrum's ask.
 install -m 440 "$DESKTOP/sudoers" "$R/etc/sudoers.d/10-crowbaros"
-sed -i "s/@PERSON@/$PERSON/" "$R/etc/sudoers.d/10-crowbaros"
 install -D -m 755 "$DESKTOP/power" "$R/usr/local/bin/reboot"
 ln -sfn reboot "$R/usr/local/bin/poweroff"
 chroot "$R" visudo -cq

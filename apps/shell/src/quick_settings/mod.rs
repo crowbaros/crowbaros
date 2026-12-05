@@ -62,35 +62,6 @@ pub struct QuickStatus {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PowerConfirm {
-    Reboot,
-    PowerOff,
-}
-
-impl PowerConfirm {
-    pub fn action_name(self) -> &'static str {
-        match self {
-            Self::Reboot => "reboot",
-            Self::PowerOff => "poweroff",
-        }
-    }
-
-    pub fn prompt(self) -> &'static str {
-        match self {
-            Self::Reboot => "Reboot this machine now?",
-            Self::PowerOff => "Power off this machine now?",
-        }
-    }
-
-    pub fn confirm_label(self) -> &'static str {
-        match self {
-            Self::Reboot => "Reboot",
-            Self::PowerOff => "Power Off",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OsdKind {
     Volume,
     Microphone,

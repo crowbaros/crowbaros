@@ -1,11 +1,15 @@
 //! Quick controls served to the shell: PipeWire audio (`wpctl`), Wi-Fi (`iwd`),
-//! Bluetooth (`bluez`), display backlight (`/sys/class/backlight`), and power
-//! actions (`sudo -n`). Every subprocess call goes through `CommandRunner` and
-//! every backlight read/write goes through `backlight_root`.
+//! Bluetooth (`bluez`), display backlight (`/sys/class/backlight`), and the
+//! machine's power acts (`power restart`, `power off`, `power sleep`), which
+//! go to Base's root helper as the person and wait for the person's yes at
+//! Fulcrum's ask (ADR 0054). Every subprocess call and power act goes through
+//! `CommandRunner` and every backlight read/write goes through
+//! `backlight_root`.
 
 use super::CommandRunner;
 use super::app::person_tool;
 use crate::sys::Account;
+use crowbar_actions::power::PowerAct;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -21,11 +25,12 @@ pub enum PowerAction {
 }
 
 impl PowerAction {
-    fn target(self) -> &'static str {
+    /// The OS action the shell's word names.
+    pub fn act(self) -> PowerAct {
         match self {
-            PowerAction::Suspend => "/usr/bin/zzz",
-            PowerAction::Reboot => "/usr/bin/reboot",
-            PowerAction::Poweroff => "/usr/bin/poweroff",
+            PowerAction::Suspend => PowerAct::Sleep,
+            PowerAction::Reboot => PowerAct::Restart,
+            PowerAction::Poweroff => PowerAct::Off,
         }
     }
 }
@@ -436,13 +441,24 @@ pub(super) fn quick_status(person: &Account, backlight_root: &Path, runner: &mut
     })
 }
 
-pub(super) fn run_power(
-    person: &Account,
-    action: PowerAction,
-    runner: &mut dyn CommandRunner,
-) -> Result<Value, String> {
-    let mut command = person_tool("/usr/bin/sudo", person);
-    command.args(["-n", action.target()]);
-    runner.launch(&mut command)?;
+/// Hands the power act to the runner, which asks the root helper and waits
+/// for the person's answer apart from this request: the shell has closed
+/// Quick Settings, and Fulcrum's ask is what the person sees next.
+pub(super) fn run_power(action: PowerAction, runner: &mut dyn CommandRunner) -> Result<Value, String> {
+    runner.power(action)?;
     Ok(json!({"ok": true}))
+}
+
+/// Asks Base's root helper for the power act, as the person, on a thread of
+/// its own, and logs how it ended: a no at the ask, or the act carried out.
+pub(super) fn ask_root_helper(action: PowerAction) -> Result<(), String> {
+    let act = action.act();
+    std::thread::Builder::new()
+        .name("power-act".into())
+        .spawn(move || match crowbar_actions::power::run_act(act) {
+            Ok(_) => eprintln!("crowbar-launcher: power {} carried out", act.name()),
+            Err(e) => eprintln!("crowbar-launcher: power {} not carried out: {}", act.name(), e.message),
+        })
+        .map(drop)
+        .map_err(|e| format!("Could not ask for power {}: {e}", act.name()))
 }

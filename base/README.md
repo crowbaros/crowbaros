@@ -273,10 +273,13 @@ says. Nothing in the desktop runs as root to start an app.
   the shell's service makes the shell's and the person's group's alone, and
   the shell takes the person's UID alone there. `notify-send`, from
   `libnotify`, sends one from a terminal.
-- The person's account is in `wheel`, so `sudo` takes their password.
-  `reboot` and `poweroff` take none, as on a desktop with logind: the ones in
-  `/usr/local/bin` run Void's own through sudo, which lets the person run
-  those two without a password (`desktop/sudoers`).
+- The person's account is in `wheel`, so `sudo` takes their password, and no
+  rule takes none (`desktop/sudoers`): no program running as the person
+  restarts, powers off, or sleeps the machine without an ask. On the desktop,
+  Quick Settings and `crowbar power restart`, `power off`, and `power sleep`
+  go to the root helper behind Fulcrum's ask. At a console or over SSH,
+  `reboot` and `poweroff` in `/usr/local/bin` run Void's own through `sudo`,
+  which takes the person's password.
 - `crowbar-ctrl-alt-del` is a root service. The
   compositor reads the keyboard itself, so the kernel never sees
   Ctrl+Alt+Del. The compositor says it at a socket only its group may reach,
@@ -293,8 +296,11 @@ says. Nothing in the desktop runs as root to start an app.
   `root:<person_group>` directory, accepts only the person's UID (`1003`) via
   `SO_PEERCRED` (refusing `crowbar-shell`, root, and every other account),
   attributes callers to a Lever thread or the person via their control group,
-  and serves read-only root queries (`snapshots list`, `status`) with no ask
-  and no `sudo` rule while refusing system changes until the ask slices land.
+  and serves read-only root queries (`snapshots list`, `status`) with no ask.
+  The person's own software, power (`power restart`, `power off`, `power
+  sleep`), and snapshot (`snapshots create`, `snapshots restore`) acts run
+  only on the person's yes at Fulcrum's ask; a thread's acts and other system
+  changes are refused until their slices land.
 - The person's secret store is `gnome-keyring`, with `libsecret` and its
   `secret-tool`
   ([ADR 0041](../docs/adr/0041-base-gives-every-app-a-session-bus-a-secret-store-notifications-and-a-portal.md)),

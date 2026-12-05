@@ -54,11 +54,21 @@ conventions:
        `lock_after_secs` (`0..=7200`) and `suspend_after_secs` (`0..=14400`),
        applies live via Fulcrum's settings bridge when configured, and saves
        `power.json` atomically under `power.lock`.
+     - `power restart`, `power off`, and `power sleep` (`mutates: true`,
+       `needs_root: true`) — run Void's `reboot`, `poweroff`, or `zzz` through
+       Base's root helper behind Fulcrum's ask. `power sleep` locks the desktop
+       first and returns when the machine wakes. Quick Settings reaches them
+       through Base's launcher (`crowbar_actions::power::run_act`).
    - Snapshot actions:
      - `snapshots list` (`mutates: false`, `needs_root: true`) — lists read-only
        Btrfs system snapshots and any pending rollback through Base's root
        helper (`/run/crowbar-root-helper/socket`, or
        `CROWBAR_ROOT_HELPER_SOCKET` for tests) with no password and no ask.
+     - `snapshots create <label>` and `snapshots restore <label>` (`mutates:
+       true`, `needs_root: true`) — make a read-only snapshot of the system
+       files, or stage one to restore at the next boot, through Base's root
+       helper behind one Fulcrum ask each. The person's home is never in a
+       snapshot and stays as it is on a restore.
    - Software actions:
      - `software install` (`mutates: true`, `needs_root: true`) — installs one
        or more Void packages through Base's root helper behind Fulcrum's ask
@@ -74,8 +84,10 @@ conventions:
    - When Lever turns an action into an MCP tool on its `crowbar` tool server,
      the tool name is `<thing>_<act>` with hyphens normalized to underscores
      (for example `appearance_get`, `appearance_set`, `apps_list`, `apps_start`,
-     `input_get`, `input_set`, `power_get`, `power_set`, `snapshots_list`,
-     `software_install`, `software_remove`, `software_update`; OpenCode prefixes
+     `input_get`, `input_set`, `power_get`, `power_set`, `power_restart`,
+     `power_off`, `power_sleep`, `snapshots_list`, `snapshots_create`,
+     `snapshots_restore`, `software_install`, `software_remove`,
+     `software_update`; OpenCode prefixes
      the server name as `crowbar_appearance_get`, `crowbar_apps_start`,
      `crowbar_software_install`, and so on).
 3. **Description format (`crowbar describe`).** `crowbar describe` prints a

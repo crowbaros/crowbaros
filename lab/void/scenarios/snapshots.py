@@ -21,7 +21,7 @@ def rollback(session):
     wait_root_helper()
 
     def confirmed(verb, answer):
-        # A real controlling terminal, as in Studio Settings' Foot window.
+        # A real controlling terminal, as at a console.
         return f"printf '%s\\n' {shlex.quote(answer)} | script -qec '{helper} {verb} {name}' /dev/null"
 
     # Overlay /home only in this private test mount namespace.

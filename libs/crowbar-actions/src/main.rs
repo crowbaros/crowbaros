@@ -70,8 +70,18 @@ fn action_help(id: ActionId) -> String {
              \x20                       [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
+        ActionId::PowerRestart | ActionId::PowerOff | ActionId::PowerSleep => format!(
+            "Usage: crowbar power {} [--json] [--input <json|->]\n\n{}\n",
+            id.act(),
+            desc.description
+        ),
         ActionId::SnapshotsList => format!(
             "Usage: crowbar snapshots list [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::SnapshotsCreate | ActionId::SnapshotsRestore => format!(
+            "Usage: crowbar snapshots {} <label> [--json] [--input <json|->]\n\n{}\n",
+            id.act(),
             desc.description
         ),
         ActionId::SoftwareInstall => format!(
@@ -341,6 +351,9 @@ fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErr
         | ActionId::AppsList
         | ActionId::InputGet
         | ActionId::PowerGet
+        | ActionId::PowerRestart
+        | ActionId::PowerOff
+        | ActionId::PowerSleep
         | ActionId::SnapshotsList => {
             if let Some(unexpected) = flags.first() {
                 return Err(ActionError::invalid_input(format!(
@@ -396,6 +409,13 @@ fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErr
             }
             Ok(Value::Object(map))
         }
+        ActionId::SnapshotsCreate | ActionId::SnapshotsRestore => match flags {
+            [label] if !label.starts_with('-') => Ok(json!({ "label": label })),
+            _ => Err(ActionError::invalid_input(format!(
+                "Usage: crowbar snapshots {} <label>",
+                id.act()
+            ))),
+        },
         ActionId::SoftwareRemove => {
             let mut packages = Vec::new();
             for arg in flags {

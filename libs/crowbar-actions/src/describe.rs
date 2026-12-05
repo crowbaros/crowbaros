@@ -28,7 +28,12 @@ pub enum ActionId {
     InputSet,
     PowerGet,
     PowerSet,
+    PowerRestart,
+    PowerOff,
+    PowerSleep,
     SnapshotsList,
+    SnapshotsCreate,
+    SnapshotsRestore,
     SoftwareInstall,
     SoftwareRemove,
     SoftwareUpdate,
@@ -36,7 +41,7 @@ pub enum ActionId {
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 12;
+    pub const COUNT: usize = 17;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -48,7 +53,12 @@ impl ActionId {
         Self::InputSet,
         Self::PowerGet,
         Self::PowerSet,
+        Self::PowerRestart,
+        Self::PowerOff,
+        Self::PowerSleep,
         Self::SnapshotsList,
+        Self::SnapshotsCreate,
+        Self::SnapshotsRestore,
         Self::SoftwareInstall,
         Self::SoftwareRemove,
         Self::SoftwareUpdate,
@@ -65,10 +75,15 @@ impl ActionId {
             Self::InputSet => 5,
             Self::PowerGet => 6,
             Self::PowerSet => 7,
-            Self::SnapshotsList => 8,
-            Self::SoftwareInstall => 9,
-            Self::SoftwareRemove => 10,
-            Self::SoftwareUpdate => 11,
+            Self::PowerRestart => 8,
+            Self::PowerOff => 9,
+            Self::PowerSleep => 10,
+            Self::SnapshotsList => 11,
+            Self::SnapshotsCreate => 12,
+            Self::SnapshotsRestore => 13,
+            Self::SoftwareInstall => 14,
+            Self::SoftwareRemove => 15,
+            Self::SoftwareUpdate => 16,
         }
     }
 
@@ -77,8 +92,8 @@ impl ActionId {
             Self::AppearanceGet | Self::AppearanceSet => "appearance",
             Self::AppsList | Self::AppsStart => "apps",
             Self::InputGet | Self::InputSet => "input",
-            Self::PowerGet | Self::PowerSet => "power",
-            Self::SnapshotsList => "snapshots",
+            Self::PowerGet | Self::PowerSet | Self::PowerRestart | Self::PowerOff | Self::PowerSleep => "power",
+            Self::SnapshotsList | Self::SnapshotsCreate | Self::SnapshotsRestore => "snapshots",
             Self::SoftwareInstall | Self::SoftwareRemove | Self::SoftwareUpdate => "software",
         }
     }
@@ -89,6 +104,11 @@ impl ActionId {
             Self::AppearanceSet | Self::InputSet | Self::PowerSet => "set",
             Self::AppsList | Self::SnapshotsList => "list",
             Self::AppsStart => "start",
+            Self::PowerRestart => "restart",
+            Self::PowerOff => "off",
+            Self::PowerSleep => "sleep",
+            Self::SnapshotsCreate => "create",
+            Self::SnapshotsRestore => "restore",
             Self::SoftwareInstall => "install",
             Self::SoftwareRemove => "remove",
             Self::SoftwareUpdate => "update",
@@ -546,6 +566,88 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
                 "additionalProperties": false
             }),
         },
+        ActionId::PowerRestart | ActionId::PowerOff | ActionId::PowerSleep => {
+            let (summary, description) = match id {
+                ActionId::PowerRestart => (
+                    "Restart the machine.",
+                    "Restart the machine now (/usr/bin/reboot) via Base's root helper behind Fulcrum's ask. Apps close without saving.",
+                ),
+                ActionId::PowerOff => (
+                    "Power off the machine.",
+                    "Power off the machine now (/usr/bin/poweroff) via Base's root helper behind Fulcrum's ask. Apps close without saving.",
+                ),
+                _ => (
+                    "Lock the desktop and sleep the machine.",
+                    "Lock the desktop and suspend the machine (/usr/bin/zzz) via Base's root helper behind Fulcrum's ask. Returns when the machine wakes.",
+                ),
+            };
+            ActionDescriptor {
+                thing: id.thing().to_string(),
+                act: id.act().to_string(),
+                summary: summary.to_string(),
+                description: description.to_string(),
+                mutates: true,
+                needs_root: true,
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                }),
+                output_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "action": { "type": "string", "enum": ["restart", "off", "sleep"] },
+                        "exit_code": { "type": "integer" }
+                    },
+                    "required": ["action", "exit_code"],
+                    "additionalProperties": false
+                }),
+            }
+        }
+        ActionId::SnapshotsCreate | ActionId::SnapshotsRestore => {
+            let (summary, description) = if id == ActionId::SnapshotsCreate {
+                (
+                    "Make a read-only system snapshot.",
+                    "Make a read-only Btrfs snapshot of the system files, named by its label, via Base's root helper behind Fulcrum's ask. The person's home is not in it.",
+                )
+            } else {
+                (
+                    "Restore the system from a snapshot at the next boot.",
+                    "Stage a read-only system snapshot so the system files return to it at the next boot, via Base's root helper behind Fulcrum's ask. The person's home stays as it is.",
+                )
+            };
+            ActionDescriptor {
+                thing: id.thing().to_string(),
+                act: id.act().to_string(),
+                summary: summary.to_string(),
+                description: description.to_string(),
+                mutates: true,
+                needs_root: true,
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "label": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 48,
+                            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+                            "description": "The snapshot's label: letters, digits, hyphens, or underscores, starting with a letter or digit."
+                        }
+                    },
+                    "required": ["label"],
+                    "additionalProperties": false
+                }),
+                output_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "action": { "type": "string", "enum": ["create", "restore"] },
+                        "label": { "type": "string" }
+                    },
+                    "required": ["action", "label"],
+                    "additionalProperties": false
+                }),
+            }
+        }
         ActionId::SoftwareInstall => ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
@@ -727,6 +829,11 @@ mod tests {
             ActionId::SoftwareInstall,
             ActionId::SoftwareRemove,
             ActionId::SoftwareUpdate,
+            ActionId::PowerRestart,
+            ActionId::PowerOff,
+            ActionId::PowerSleep,
+            ActionId::SnapshotsCreate,
+            ActionId::SnapshotsRestore,
         ] {
             let desc = descriptor_for(id);
             assert!(desc.mutates);

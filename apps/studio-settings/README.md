@@ -49,10 +49,12 @@ may temporarily have no size estimate while it rescans quotas.
 
 Enter a unique name and choose **Create snapshot…**, or choose **Restore…**
 beside the snapshot you want. Names start with a letter or digit and can
-also contain hyphens and underscores, up to 48 ASCII characters. In the
-terminal, authenticate with sudo if prompted, review the target, and type
-`yes` to confirm. Enter cancels. Studio Settings refreshes the inventory
-after the terminal closes.
+also contain hyphens and underscores, up to 48 ASCII characters. Studio
+Settings calls `snapshots create` or `snapshots restore` in `crowbar-actions`,
+and Base's root helper raises Fulcrum's ask with the exact change: no
+terminal and no password. Press `Ctrl+Alt+Enter` or click **Yes** once the
+ask is ready; `Escape` or **No** cancels and changes nothing. Studio Settings
+refreshes the inventory after the person answers.
 
 A staged restore takes effect at the next boot. The person's home stays
 mounted from its permanent subvolume, including changes made after staging.

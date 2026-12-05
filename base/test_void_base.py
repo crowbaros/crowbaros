@@ -726,8 +726,9 @@ class PersonSshCheck(unittest.TestCase):
         self.assertEqual(users['Void Linux'], 'root')
         self.assertEqual(users["the person's account takes the build's key over SSH"],
                          image.LAB_ACCOUNT['name'])
-        self.assertEqual(users['the person may reboot and power off from the terminal'],
+        self.assertEqual(users["the person's sudo takes their password, for power too"],
                          image.LAB_ACCOUNT['name'])
+        self.assertEqual(users['Base keeps no sudo rule that takes no password'], 'root')
 
 
 class SystemLogCheck(unittest.TestCase):
@@ -887,7 +888,6 @@ class RootHelperChecks(unittest.TestCase):
             'mutating': self.REFUSED_MUTATION,
             'list-rc': '0',
             'list-json': '{"snapshots":[],"pending":null}',
-            'sudo-list-rc': '1',
         }
         values.update({k.replace('_', '-'): v for k, v in overrides.items()})
         return ''.join(f'{k} {v}\n' for k, v in values.items())
@@ -914,6 +914,7 @@ class RootHelperChecks(unittest.TestCase):
         sudoers = (rootfs.HERE / 'desktop/sudoers').read_text()
         self.assertIn('%wheel ALL=(ALL:ALL) ALL', sudoers)
         self.assertNotIn('crowbar-snapshots', sudoers)
+        self.assertNotIn('NOPASSWD', sudoers)
 
     def test_root_helper_boot_check_passes_for_valid_output(self):
         self.assertTrue(boot_checks.root_helper_answers(self.sample()))
@@ -934,7 +935,6 @@ class RootHelperChecks(unittest.TestCase):
             {'mutating': f'ok {boot_checks.VERSION_FRAME} {{"reply":"ok","result":{{}}}}'},
             {'list_rc': '4'},
             {'list_json': 'not-json'},
-            {'sudo_list_rc': '0'},
         ):
             self.assertFalse(boot_checks.root_helper_answers(self.sample(**bad)), f'should fail for {bad}')
 
@@ -1784,25 +1784,70 @@ class NotificationChecks(unittest.TestCase):
         self.assertIn('CROWBAR_NOTIFY_SOCKET=/run/crowbar-notify/socket CROWBAR_NOTIFY_UID=1003', run)
 
 
-class RebootCheck(unittest.TestCase):
+class SudoChecks(unittest.TestCase):
+    """No sudo rule takes no password (ADR 0054, #567): power goes through the
+    root helper and Fulcrum's ask, and the person's sudo takes their password."""
+
+    GOOD_PERSON = (
+        'groups crowbar netdev wheel\n'
+        'reboot /usr/local/bin/reboot\n'
+        'poweroff /usr/local/bin/poweroff\n'
+        'no-password /usr/bin/reboot 1\n'
+        'no-password /usr/bin/poweroff 1\n'
+        'no-password /usr/bin/zzz 1\n'
+        'no-password true 1\n'
+        'password 0\n'
+    )
+
     def setUp(self):
-        self.person = boot_checks.person_may_reboot
+        self.checks = {name: (command, ok, *rest) for name, command, ok, *rest in boot_checks.CHECKS}
+        self.person = boot_checks.person_sudo_takes_a_password
+        self.rules = boot_checks.sudoers_has_no_rule_without_a_password
 
-    def test_wheel_and_both_commands_through_sudo_pass(self):
-        self.assertTrue(self.person('crowbar netdev wheel\n/usr/local/bin/reboot\n/usr/local/bin/poweroff\n'
-                                    '/usr/bin/reboot\n/usr/bin/poweroff\n'))
+    def test_the_person_check_asks_sudo_only_whether_power_would_run(self):
+        command, _, as_person = self.checks["the person's sudo takes their password, for power too"]
+        self.assertEqual(as_person, 'person')
+        for power in boot_checks.POWER_COMMANDS:
+            self.assertIn(f'sudo -n -l {power} ', command)
+        # Nothing in the check could restart, power off, or sleep the guest.
+        self.assertNotIn('sudo -n /usr/bin', command)
+        self.assertIn("sudo -S -k -p '' true", command)
 
-    def test_voids_own_commands_or_no_wheel_fail(self):
-        self.assertFalse(self.person('crowbar netdev wheel\n/usr/bin/reboot\n/usr/bin/poweroff\n'
-                                     '/usr/bin/reboot\n/usr/bin/poweroff\n'))
-        self.assertFalse(self.person('crowbar netdev\n/usr/local/bin/reboot\n/usr/local/bin/poweroff\n'
-                                     '/usr/bin/reboot\n/usr/bin/poweroff\n'))
+    def test_passworded_sudo_with_no_power_rule_passes(self):
+        self.assertTrue(self.person(self.GOOD_PERSON))
 
+    def test_a_power_command_with_no_password_or_a_failed_password_fails(self):
+        for bad in ('no-password /usr/bin/reboot 0', 'no-password /usr/bin/zzz 0', 'no-password true 0',
+                    'password 1', 'groups crowbar netdev', 'reboot /usr/bin/reboot'):
+            label = bad.rsplit(' ', 1)[0]
+            lines = [line for line in self.GOOD_PERSON.splitlines() if line.rsplit(' ', 1)[0] != label]
+            self.assertFalse(self.person('\n'.join(lines + [bad]) + '\n'), bad)
+        missing = self.GOOD_PERSON.replace('no-password /usr/bin/zzz 1\n', '')
+        self.assertFalse(self.person(missing))
+
+    def test_no_rule_without_a_password_and_a_valid_sudoers_pass(self):
+        self.assertTrue(self.rules('visudo 0\n'))
+        self.assertFalse(self.rules('rule crowbar ALL=(root) NOPASSWD: /usr/bin/reboot\nvisudo 0\n'))
+        self.assertFalse(self.rules('rule Defaults !authenticate\nvisudo 0\n'))
+        self.assertFalse(self.rules('visudo 1\n'))
+
+    def test_bases_sudoers_and_power_commands_take_a_password(self):
+        sudoers = (rootfs.HERE / 'desktop/sudoers').read_text()
+        rules = [line for line in sudoers.splitlines() if line.strip() and not line.lstrip().startswith('#')]
+        self.assertEqual(rules, ['%wheel ALL=(ALL:ALL) ALL'])
+        power = (rootfs.HERE / 'desktop/power').read_text()
+        self.assertIn('exec sudo "/usr/bin/$name" "$@"', power)
+        self.assertNotIn('sudo -n', power)
+        # The image installs Base's sudoers as it is, with no account's name put in.
+        image_sh = (rootfs.HERE / 'host/image.sh').read_text().splitlines()
+        self.assertFalse([line for line in image_sh if 'sed' in line and 'sudoers' in line])
+
+
+class ImageScriptCheck(unittest.TestCase):
     def test_image_script_unsets_host_tmpdir_before_chroot_grub(self):
         script = (Path(__file__).resolve().parent / 'host/image.sh').read_text()
         self.assertIn('\nunset TMPDIR\n', script)
         self.assertLess(script.index('\nunset TMPDIR\n'), script.index('chroot "$R" grub-mkstandalone'))
-        self.assertFalse(self.person('crowbar netdev wheel\n/usr/local/bin/reboot\n/usr/local/bin/poweroff\n'))
 
 
 class SshCheck(unittest.TestCase):
@@ -2419,9 +2464,49 @@ class CrowbarActionsChecks(unittest.TestCase):
                 'output_schema': {'type': 'object'},
             },
             {
+                'thing': 'power',
+                'act': 'restart',
+                'mutates': True,
+                'needs_root': True,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'power',
+                'act': 'off',
+                'mutates': True,
+                'needs_root': True,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'power',
+                'act': 'sleep',
+                'mutates': True,
+                'needs_root': True,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
                 'thing': 'snapshots',
                 'act': 'list',
                 'mutates': False,
+                'needs_root': True,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'snapshots',
+                'act': 'create',
+                'mutates': True,
+                'needs_root': True,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'snapshots',
+                'act': 'restore',
+                'mutates': True,
                 'needs_root': True,
                 'input_schema': {'type': 'object'},
                 'output_schema': {'type': 'object'},

@@ -1,4 +1,5 @@
-# CrowbarOS: who may use sudo. image.sh puts the person's account name in
-# place of @PERSON@.
+# CrowbarOS: who may use sudo. Every member of wheel, with their password.
+# No rule here takes no password: restarting, powering off, sleeping, and
+# changing system snapshots go to the root helper, which waits for the
+# person's yes at Fulcrum's ask (ADR 0054).
 %wheel ALL=(ALL:ALL) ALL
-@PERSON@ ALL=(root) NOPASSWD: /usr/bin/reboot, /usr/bin/poweroff, /usr/bin/zzz

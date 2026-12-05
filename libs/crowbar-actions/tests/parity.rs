@@ -186,6 +186,45 @@ const COVERED_SURFACES: &[ParityRule] = &[
         forbidden_files: &[],
     },
     ParityRule {
+        surface: "Studio Settings — Storage (Snapshots create, restore)",
+        actions: &[ActionId::SnapshotsCreate, ActionId::SnapshotsRestore],
+        required_calls: &[(
+            "apps/studio-settings/src/storage.rs",
+            &[
+                "crowbar_actions::snapshots::create(",
+                "crowbar_actions::snapshots::restore(",
+            ],
+        )],
+        // Storage opened a terminal running `sudo crowbar-snapshots` before
+        // the root helper took snapshot changes behind the ask (#567).
+        forbidden_writes: &[(
+            &["apps/studio-settings/src"],
+            &["/usr/bin/sudo", "/usr/bin/foot", "\"sudo\"", "crowbar-snapshots"],
+        )],
+        forbidden_files: &[],
+    },
+    ParityRule {
+        surface: "Quick Settings — power (restart, power off, sleep)",
+        actions: &[ActionId::PowerRestart, ActionId::PowerOff, ActionId::PowerSleep],
+        // The shell stays off the root helper's socket: Quick Settings asks
+        // Base's launcher, which runs as the person and calls the action.
+        required_calls: &[(
+            "base/helpers/src/launcher/quick_controls.rs",
+            &["crowbar_actions::power::run_act("],
+        )],
+        forbidden_writes: &[(
+            &["apps/shell/src", "base/helpers/src/launcher"],
+            &[
+                "/usr/bin/sudo",
+                "\"sudo\"",
+                "/usr/bin/reboot",
+                "/usr/bin/poweroff",
+                "/usr/bin/zzz",
+            ],
+        )],
+        forbidden_files: &[],
+    },
+    ParityRule {
         surface: "Software — Packages (install, remove, update)",
         actions: &[
             ActionId::SoftwareInstall,

@@ -7,9 +7,9 @@ use crate::describe::ActionId;
 use crate::error::ActionError;
 use crate::fulcrum::{FulcrumBridge, SocketFulcrumBridge};
 use crate::input::{self, Input, InputGetArgs, InputPaths, InputSetArgs};
-use crate::power::{self, Power, PowerGetArgs, PowerPaths, PowerSetArgs};
+use crate::power::{self, Power, PowerAct, PowerActArgs, PowerActResult, PowerGetArgs, PowerPaths, PowerSetArgs};
 use crate::root_helper;
-use crate::snapshots::{self, SnapshotInventory, SnapshotsListArgs};
+use crate::snapshots::{self, SnapshotChange, SnapshotInventory, SnapshotLabelArgs, SnapshotsListArgs};
 use crate::software::{self, SoftwareInstallArgs, SoftwareRemoveArgs, SoftwareResult, SoftwareUpdateArgs};
 use crowbar_ipc::root_helper::OutputStream;
 use serde_json::Value;
@@ -206,6 +206,28 @@ pub fn run_json_streaming_in(
             let result = power::set_with(paths, &parsed, ctx.fulcrum)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
+        ActionId::PowerRestart | ActionId::PowerOff | ActionId::PowerSleep => {
+            let act = match id {
+                ActionId::PowerRestart => PowerAct::Restart,
+                ActionId::PowerOff => PowerAct::Off,
+                _ => PowerAct::Sleep,
+            };
+            let _: PowerActArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for power {}: {e}", act.name())))?;
+            let result = power::run_act_at(ctx.root_helper_socket, act)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::SnapshotsCreate | ActionId::SnapshotsRestore => {
+            let parsed: SnapshotLabelArgs = serde_json::from_value(args).map_err(|e| {
+                ActionError::invalid_input(format!("Invalid arguments for snapshots {}: {e}", id.act()))
+            })?;
+            let result = if id == ActionId::SnapshotsCreate {
+                snapshots::create_at(ctx.root_helper_socket, &parsed.label)?
+            } else {
+                snapshots::restore_at(ctx.root_helper_socket, &parsed.label)?
+            };
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
         ActionId::SnapshotsList => {
             let _: SnapshotsListArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for snapshots list: {e}")))?;
@@ -340,6 +362,24 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                 lines.join("\n")
             } else {
                 serde_json::to_string_pretty(output).unwrap_or_default()
+            }
+        }
+        ActionId::PowerRestart | ActionId::PowerOff | ActionId::PowerSleep => {
+            match serde_json::from_value::<PowerActResult>(output.clone()) {
+                Ok(res) if res.action == "restart" => "Restarting.".to_string(),
+                Ok(res) if res.action == "off" => "Powering off.".to_string(),
+                Ok(res) if res.action == "sleep" => "Awake again.".to_string(),
+                _ => serde_json::to_string_pretty(output).unwrap_or_default(),
+            }
+        }
+        ActionId::SnapshotsCreate | ActionId::SnapshotsRestore => {
+            match serde_json::from_value::<SnapshotChange>(output.clone()) {
+                Ok(res) if res.action == "create" => format!("Created snapshot '{}'.", res.label),
+                Ok(res) if res.action == "restore" => format!(
+                    "Snapshot '{}' is staged: the system files return to it at the next boot.",
+                    res.label
+                ),
+                _ => serde_json::to_string_pretty(output).unwrap_or_default(),
             }
         }
         ActionId::SoftwareInstall | ActionId::SoftwareRemove | ActionId::SoftwareUpdate => {
