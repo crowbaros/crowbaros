@@ -3635,9 +3635,11 @@ impl State {
         if !held {
             return;
         }
-        let dragging = self.agent_input.threads.get(thread).is_some_and(|st| {
-            st.active_drag.as_ref().is_some_and(|drag| drag.window == window) && st.held_buttons.is_empty()
-        });
+        let dragging = self
+            .agent_input
+            .threads
+            .get(thread)
+            .is_some_and(|st| st.active_drag.as_ref().is_some_and(|drag| drag.window == window));
         if dragging {
             // The app made a drag-and-drop of the press: the refused
             // release ends it, as the stop and the lock do.

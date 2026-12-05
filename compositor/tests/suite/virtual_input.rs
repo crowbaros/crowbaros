@@ -275,12 +275,16 @@ impl Hands {
     }
 
     fn button(&mut self, pointer: u32, pressed: bool) {
+        self.button_code(pointer, BTN_LEFT, pressed);
+    }
+
+    fn button_code(&mut self, pointer: u32, button: u32, pressed: bool) {
         self.client
             .request(
                 pointer,
                 zwlr_virtual_pointer_v1::Request::Button {
                     time: 0,
-                    button: BTN_LEFT,
+                    button,
                     state: u32::from(pressed),
                 },
             )
@@ -1823,7 +1827,12 @@ fn a_windowless_pointers_drag_stays_in_the_window_it_was_pressed_in() {
     let events = pointer_until(&mut desk.work, "button");
     let names: Vec<&str> = events.iter().map(|e| e.name).collect();
     assert!(!names.contains(&"leave"), "the drag left Work: {names:?}");
-    assert!(names.contains(&"motion"), "the drag did not move in Work: {names:?}");
+    // Three quarters of Work's 300 by 200: the move, made in Work.
+    let moved = events.iter().any(|e| {
+        e.name == "motion"
+            && matches!(e.args.as_slice(), [_, Arg::Fixed(x), Arg::Fixed(y)] if x.to_f64() == 225.0 && y.to_f64() == 150.0)
+    });
+    assert!(moved, "the drag did not move in Work: {names:?}");
     assert!(names.contains(&"button"), "{names:?}");
     let theirs: Vec<&str> = other.take_pointer_events().unwrap().iter().map(|e| e.name).collect();
     assert!(theirs.is_empty(), "the drag went to Other: {theirs:?}");
@@ -1992,11 +2001,29 @@ fn a_move_dropped_at_the_queues_bound_leaves_no_click_for_the_window_before() {
     std::thread::sleep(Duration::from_millis(150));
     desk.work.take_pointer_events().unwrap();
     hands.click(pointer);
+    hands
+        .client
+        .request(
+            pointer,
+            zwlr_virtual_pointer_v1::Request::AxisDiscrete {
+                time: 0,
+                axis: 0,
+                value: fulcrum_wire::Fixed::from_f64(15.0),
+                discrete: 1,
+            },
+        )
+        .unwrap();
+    hands
+        .client
+        .request(pointer, zwlr_virtual_pointer_v1::Request::Frame)
+        .unwrap();
+    hands.client.roundtrip().unwrap();
     drained(&desk.compositor);
-    assert_eq!(
-        buttons(&mut desk.work),
-        0,
-        "the click went to the window the pointer had left"
+    let events = desk.work.take_pointer_events().unwrap();
+    let names: Vec<&str> = events.iter().map(|e| e.name).collect();
+    assert!(
+        !names.contains(&"button") && !names.contains(&"axis"),
+        "the window the pointer had left heard it: {names:?}"
     );
 }
 
@@ -2097,4 +2124,125 @@ fn a_refused_release_never_reaches_another_threads_window_of_the_same_app() {
     hands_a.button(pointer_a, false);
     settle();
     assert_eq!(buttons(&mut app), 0, "the release reached the other thread's window");
+}
+
+#[test]
+fn a_windowless_move_with_no_window_to_go_to_leaves_no_click_for_the_window_before() {
+    let mut desk = desk();
+    let (other, other_id) = two_shared(&mut desk);
+    let socket = desk.lever.create_thread_socket("t-v").unwrap();
+    let mut hands = Hands::connect(&socket.path);
+    assert_eq!(hands.give_keyboard(&desk.work_id), None);
+    let pointer = hands.pointer(None);
+    hands.move_to(pointer, (1, 1), (2, 2));
+    pointer_until(&mut desk.work, "enter");
+    assert_eq!(hands.give_keyboard(&other_id), None);
+    // Other closes: no window has the Agent's keyboard now.
+    drop(other);
+    settle();
+    desk.work.take_pointer_events().unwrap();
+    hands.move_to(pointer, (1, 1), (4, 4));
+    hands.click(pointer);
+    settle();
+    assert_eq!(
+        buttons(&mut desk.work),
+        0,
+        "the click went to the window the pointer was in before"
+    );
+}
+
+#[test]
+fn a_refused_release_ends_the_drag_and_drop_while_another_button_is_held() {
+    let mut desk = desk();
+    let mut shrinking = desk.compositor.app();
+    shrinking.listen_to_pointer().unwrap();
+    let window = shrinking
+        .open_toplevel("Shrinking", "files", (400, 300), 0xff30_5050)
+        .unwrap();
+    let seat = shrinking.bind("wl_seat", 5).unwrap();
+    let ddm = shrinking.bind(wl_data_device_manager::NAME, 3).unwrap();
+    let device = shrinking.new_id(wl_data_device::NAME);
+    shrinking
+        .request(
+            ddm,
+            wl_data_device_manager::Request::GetDataDevice {
+                id: device,
+                seat: ObjectId(seat),
+            },
+        )
+        .unwrap();
+    shrinking.roundtrip().unwrap();
+    let id = context(&mut desk.lever)
+        .window_by_title("Shrinking")
+        .unwrap()
+        .id
+        .clone();
+    grant_use(&desk.compositor, &mut desk.control, "t-v", &id);
+    let ctx = context(&mut desk.lever);
+    let w = ctx.window_by_title("Shrinking").unwrap().clone();
+    let display = ctx.displays.values().next().unwrap().clone();
+    let socket = desk.lever.create_thread_socket("t-v").unwrap();
+    let mut hands = Hands::connect(&socket.path);
+    let output = hands.client.bind("wl_output", 4).unwrap();
+    hands.client.roundtrip().unwrap();
+    let pointer = hands.pointer(Some(output));
+    let extent = (display.width as u32, display.height as u32);
+    hands.move_to(
+        pointer,
+        (
+            (w.x + w.width - 10 - display.x) as u32,
+            (w.y + w.height - 10 - display.y) as u32,
+        ),
+        extent,
+    );
+    // The right button is held, then the left starts the drag-and-drop.
+    hands.button_code(pointer, 0x111, true);
+    pointer_until(&mut shrinking, "button");
+    shrinking.take_pointer_events().unwrap();
+    hands.button(pointer, true);
+    let press = pointer_until(&mut shrinking, "button");
+    let serial = press
+        .iter()
+        .find_map(|e| match (e.name, e.args.first()) {
+            ("button", Some(Arg::Uint(serial))) => Some(*serial),
+            _ => None,
+        })
+        .expect("the press came");
+    let source = shrinking.new_id(wl_data_source::NAME);
+    shrinking
+        .request(ddm, wl_data_device_manager::Request::CreateDataSource { id: source })
+        .unwrap();
+    shrinking
+        .request(
+            source.0,
+            wl_data_source::Request::Offer {
+                mime_type: "text/plain".into(),
+            },
+        )
+        .unwrap();
+    shrinking
+        .request(
+            device.0,
+            wl_data_device::Request::StartDrag {
+                source: Some(ObjectId(source.0)),
+                origin: ObjectId(window.surface),
+                icon: None,
+                serial,
+            },
+        )
+        .unwrap();
+    shrinking.roundtrip().unwrap();
+    let small = shrinking.shm_buffer((100, 80), 0xff30_5050).unwrap();
+    shrinking.show(window.surface, Some(&small)).unwrap();
+    settle();
+    hands.button(pointer, false);
+    settle();
+    shrinking.roundtrip().unwrap();
+    assert!(
+        shrinking
+            .events
+            .iter()
+            .any(|e| e.object == source.0 && e.name == "cancelled"),
+        "the drag-and-drop was left going"
+    );
 }

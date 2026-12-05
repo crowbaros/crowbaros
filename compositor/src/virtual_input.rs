@@ -713,7 +713,12 @@ impl State {
             },
             (_, event) => event,
         };
-        if queue.pointer_lost && matches!(event, VirtualEvent::Button { pressed: true, .. }) {
+        if queue.pointer_lost
+            && matches!(
+                event,
+                VirtualEvent::Button { pressed: true, .. } | VirtualEvent::Scroll { .. }
+            )
+        {
             self.virtual_input.dropped += 1;
             return false;
         }
@@ -873,6 +878,7 @@ impl State {
                     None => self.virtual_keyboard_window(thread),
                 };
                 let Some((window, (width, height))) = in_window else {
+                    self.virtual_pointer_in_no_window(thread, pointer_window);
                     return self.virtual_dropped("not_found", "no window has the thread's Agent's keyboard");
                 };
                 let (x, y) = match at {
