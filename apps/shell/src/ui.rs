@@ -48,6 +48,7 @@ impl AssetSource for Assets {
             "check" => include_bytes!("../assets/check.svg"),
             "wrap" => include_bytes!("../assets/wrap.svg"),
             "shield-off" => include_bytes!("../assets/shield-off.svg"),
+            "shield-root" => include_bytes!("../assets/shield-root.svg"),
             "chevron-left" => include_bytes!("../assets/chevron-left.svg"),
             "chevron-right" => include_bytes!("../assets/chevron-right.svg"),
             "chevron-down" => include_bytes!("../assets/chevron-down.svg"),

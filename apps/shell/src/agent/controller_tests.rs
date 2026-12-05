@@ -2856,12 +2856,12 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
         ..Default::default()
     };
     assert_eq!(
-        fullscreen_mark_overlay_output(Mark::Using, &snap, false).as_deref(),
+        fullscreen_mark_overlay_output(Mark::Using, None, &snap, false).as_deref(),
         Some("DP-1")
     );
-    assert_eq!(fullscreen_mark_overlay_output(Mark::Using, &snap, true), None);
+    assert_eq!(fullscreen_mark_overlay_output(Mark::Using, None, &snap, true), None);
     snap.locked = true;
-    assert_eq!(fullscreen_mark_overlay_output(Mark::Using, &snap, false), None);
+    assert_eq!(fullscreen_mark_overlay_output(Mark::Using, None, &snap, false), None);
 
     // 4. Waiting still takes precedence over Using when a request needs the person.
     let _ = ctrl.handle_event(AgentEvent::Activity {
@@ -2998,7 +2998,7 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
         ..Default::default()
     };
     assert_eq!(
-        fullscreen_mark_overlay_output(ctrl.state().mark, &snap, false).as_deref(),
+        fullscreen_mark_overlay_output(ctrl.state().mark, None, &snap, false).as_deref(),
         Some("DP-1")
     );
 
@@ -3507,4 +3507,111 @@ fn a_threads_waiting_ask_shows_in_the_mark_until_fulcrum_says_it_is_answered() {
     assert_ne!(ctrl.state().mark, Mark::Waiting);
     assert!(effects.iter().any(|e| matches!(e, AgentEffect::SyncMarkOverlay)));
     assert!(ctrl.handle_intent(AgentIntent::AsksWaiting(Vec::new())).is_empty());
+}
+
+// YOLO mode and a thread's root allowance (ADR 0054, #569).
+
+#[test]
+fn yolo_modes_switch_asks_fulcrum_to_turn_it_on_and_turns_it_off_at_once() {
+    use super::controller::RootOp;
+    let mut ctrl = connected_controller();
+    assert_eq!(
+        ctrl.handle_intent(AgentIntent::SwitchYoloMode(true)),
+        vec![AgentEffect::Root(RootOp::AskYoloMode)],
+        "on raises Fulcrum's ask, and turns nothing on itself"
+    );
+    assert!(!ctrl.state().yolo_mode);
+    assert_eq!(
+        ctrl.handle_intent(AgentIntent::SwitchYoloMode(false)),
+        vec![AgentEffect::Root(RootOp::YoloModeOff)]
+    );
+}
+
+#[test]
+fn fulcrums_root_event_sets_yolo_mode_and_the_allowances_the_mark_shows() {
+    use super::types::RootSign;
+    let mut ctrl = connected_controller();
+    assert_eq!(ctrl.state().root_sign(), None);
+    let effects = ctrl.handle_intent(AgentIntent::RootState {
+        yolo: false,
+        allowances: vec!["t-1".into()],
+    });
+    assert_eq!(ctrl.state().root_sign(), Some(RootSign::Allowance));
+    assert!(effects.contains(&AgentEffect::SyncMarkOverlay), "{effects:?}");
+    assert!(effects.contains(&AgentEffect::NotifyMarkOverlay), "{effects:?}");
+
+    // YOLO mode shows over an allowance.
+    let _ = ctrl.handle_intent(AgentIntent::RootState {
+        yolo: true,
+        allowances: vec!["t-1".into()],
+    });
+    assert!(ctrl.state().yolo_mode);
+    assert_eq!(ctrl.state().root_sign(), Some(RootSign::Yolo));
+    // The same state again changes nothing.
+    assert!(
+        ctrl.handle_intent(AgentIntent::RootState {
+            yolo: true,
+            allowances: vec!["t-1".into()],
+        })
+        .is_empty()
+    );
+    let _ = ctrl.handle_intent(AgentIntent::RootState {
+        yolo: false,
+        allowances: Vec::new(),
+    });
+    assert_eq!(ctrl.state().root_sign(), None);
+}
+
+#[test]
+fn the_threads_root_allowance_control_acts_on_the_thread_in_front() {
+    use super::controller::RootOp;
+    use super::types::ResumedThread;
+    let mut ctrl = connected_controller();
+    // With no thread in front there is nothing to give an allowance to.
+    assert!(ctrl.handle_intent(AgentIntent::SwitchRootAllowance(true)).is_empty());
+
+    let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        thread: "t-1".into(),
+        title: "Install the tools".into(),
+        cwd: "/home/person".into(),
+        model: None,
+        effort: None,
+        mode: None,
+        working: false,
+        turns: Vec::new(),
+    }));
+    assert!(!ctrl.state().thread_has_root_allowance());
+    assert_eq!(
+        ctrl.handle_intent(AgentIntent::SwitchRootAllowance(true)),
+        vec![AgentEffect::Root(RootOp::AskRootAllowance("t-1".into()))]
+    );
+    // Another thread's allowance is not this one's.
+    let _ = ctrl.handle_intent(AgentIntent::RootState {
+        yolo: false,
+        allowances: vec!["t-2".into()],
+    });
+    assert!(!ctrl.state().thread_has_root_allowance());
+    let _ = ctrl.handle_intent(AgentIntent::RootState {
+        yolo: false,
+        allowances: vec!["t-1".into(), "t-2".into()],
+    });
+    assert!(ctrl.state().thread_has_root_allowance());
+    assert_eq!(
+        ctrl.handle_intent(AgentIntent::SwitchRootAllowance(false)),
+        vec![AgentEffect::Root(RootOp::EndRootAllowance("t-1".into()))]
+    );
+}
+
+#[test]
+fn an_ask_fulcrum_would_not_raise_is_said_in_the_drawer() {
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let effects = ctrl.handle_intent(AgentIntent::RootAskFailed(
+        "Could not ask for YOLO mode: cannot ask while the desktop is locked".into(),
+    ));
+    assert!(effects.contains(&AgentEffect::NotifyDrawer), "{effects:?}");
+    assert_eq!(
+        ctrl.state().error.as_deref(),
+        Some("Could not ask for YOLO mode: cannot ask while the desktop is locked")
+    );
 }

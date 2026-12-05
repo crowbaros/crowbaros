@@ -206,11 +206,79 @@ pub fn mark_shows_stop(mark: agent::Mark) -> bool {
     matches!(mark, agent::Mark::Using | agent::Mark::Working | agent::Mark::Waiting)
 }
 
+/// What the mark shows of root beside its state (ADR 0054). YOLO mode is a
+/// filled amber `YOLO ✕` that turns it off in one click; a thread's root
+/// allowance is a quiet amber-ringed `Root`, turned off in its thread.
+pub fn render_root_sign(
+    sign: agent::RootSign,
+    p: appearance::Palette,
+    track: Option<(std::sync::Arc<std::sync::Mutex<agent::AgentViewSnapshot>>, f32, f32)>,
+) -> Stateful<Div> {
+    let amber = crowbar_theme::ensure_contrast(p.warning(), p.canvas, 3.0);
+    let pill = div()
+        .h(px(18.))
+        .px(px(6.))
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .rounded(px(4.))
+        .text_size(px(10.5))
+        .font_weight(FontWeight::BOLD);
+    match sign {
+        agent::RootSign::Yolo => {
+            let hover = drawer::mix_color(amber, p.canvas, 0.18);
+            pill.id("agent-mark-yolo")
+                .relative()
+                .bg(rgb(amber))
+                .text_color(rgb(p.canvas))
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgb(hover)))
+                .child("YOLO")
+                .child(icon("close", p.canvas, 10.))
+                .when_some(track, |d, (view, ox, oy)| {
+                    d.child(
+                        canvas(
+                            move |bounds, _, _| record_mark_bounds(view.clone(), ox, oy, bounds, MarkControl::Yolo),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                    )
+                })
+        }
+        agent::RootSign::Allowance => pill
+            .id("agent-mark-root")
+            .bg(rgb(p.surface))
+            .border_1()
+            .border_color(rgb(amber))
+            .text_color(rgb(crowbar_theme::ensure_contrast(p.warning(), p.surface, 4.5)))
+            .child("Root"),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum MarkControl {
+    Stop,
+    Yolo,
+}
+
 fn record_mark_stop_bounds(
     agent_view: std::sync::Arc<std::sync::Mutex<agent::AgentViewSnapshot>>,
     offset_x: f32,
     offset_y: f32,
     bounds: Bounds<Pixels>,
+) {
+    record_mark_bounds(agent_view, offset_x, offset_y, bounds, MarkControl::Stop);
+}
+
+fn record_mark_bounds(
+    agent_view: std::sync::Arc<std::sync::Mutex<agent::AgentViewSnapshot>>,
+    offset_x: f32,
+    offset_y: f32,
+    bounds: Bounds<Pixels>,
+    control: MarkControl,
 ) {
     let round = |v: f32| (v * 10.).round() / 10.;
     let (x, y, w, h): (f32, f32, f32, f32) = (
@@ -220,8 +288,12 @@ fn record_mark_stop_bounds(
         bounds.size.height.into(),
     );
     if let Ok(mut view) = agent_view.lock() {
-        view.mark_stop = Some(agent::ControlBounds {
-            id: "agent-mark-stop".into(),
+        let (slot, id) = match control {
+            MarkControl::Stop => (&mut view.mark_stop, "agent-mark-stop"),
+            MarkControl::Yolo => (&mut view.mark_yolo, "agent-mark-yolo"),
+        };
+        *slot = Some(agent::ControlBounds {
+            id: id.into(),
             x: round(offset_x + x),
             y: round(offset_y + y),
             w: round(w),
@@ -281,6 +353,7 @@ impl Render for MarkOverlay {
         let show_stop = m.agent.state().mark_shows_stop();
         let mark_highlight = m.agent.state().take_highlight || m.agent.state().any_capture_stream_active();
         let pill = render_mark_pill(mark_state, mark_highlight, p);
+        let root_sign = m.agent.state().root_sign();
         let agent_view = m.agent_view.clone();
         // The overlay may be on another display than the bar, so the width
         // its Stop bounds are measured from is that of its own display.
@@ -297,7 +370,7 @@ impl Render for MarkOverlay {
             .items_center()
             .justify_end()
             .font_family("Manrope")
-            .when_some(pill, |d, mark| {
+            .when(pill.is_some() || root_sign.is_some(), |d| {
                 d.child(
                     div()
                         .px(px(4.))
@@ -309,7 +382,18 @@ impl Render for MarkOverlay {
                         .flex()
                         .items_center()
                         .gap(px(4.))
-                        .child(mark)
+                        .when_some(root_sign, |row, sign| {
+                            row.child(
+                                render_root_sign(sign, p, Some((agent_view.clone(), offset_x, 8.))).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        if sign == agent::RootSign::Yolo {
+                                            drawer::yolo_off_from_mark(&this.model, cx);
+                                        }
+                                    }),
+                                ),
+                            )
+                        })
+                        .when_some(pill, |row, mark| row.child(mark))
                         .when(show_stop, |row| {
                             row.child(
                                 render_mark_stop(p, Some((agent_view.clone(), offset_x, 8.))).on_click(
@@ -529,6 +613,16 @@ impl Render for Bar {
                     .items_center()
                     .justify_end()
                     .gap(px(4.))
+                    .when_some(m.agent.state().root_sign(), |d, sign| {
+                        let track = (m.mark_overlay.is_none()).then(|| (m.agent_view.clone(), 0., 0.));
+                        d.child(
+                            render_root_sign(sign, p, track).on_click(cx.listener(move |this, _, _, cx| {
+                                if sign == agent::RootSign::Yolo {
+                                    drawer::yolo_off_from_mark(&this.model, cx);
+                                }
+                            })),
+                        )
+                    })
                     .when_some(
                         render_mark_pill(
                             m.agent.state().mark,
@@ -923,6 +1017,23 @@ mod tests {
             DockPinState::Running { attention: false }
         );
         assert_eq!(dock_pin_state(Some(&foot), &no_active), DockPinState::Idle);
+    }
+
+    #[test]
+    fn yolo_modes_state_and_a_root_allowance_draw_as_their_own_pills() {
+        let palette = crate::appearance::Palette::default();
+        for sign in [crate::agent::RootSign::Yolo, crate::agent::RootSign::Allowance] {
+            let _ = super::render_root_sign(sign, palette, None);
+        }
+        // YOLO mode reads amber against the canvas, in both themes.
+        for theme in [crate::appearance::Theme::Dark, crate::appearance::Theme::Light] {
+            let p = crate::appearance::Palette::for_preferences(&crate::appearance::Preferences {
+                theme,
+                ..Default::default()
+            });
+            let amber = crowbar_theme::ensure_contrast(p.warning(), p.canvas, 3.0);
+            assert!(crowbar_theme::contrast_ratio(amber, p.canvas) >= 3.0, "{theme:?}");
+        }
     }
 
     #[test]

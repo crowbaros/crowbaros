@@ -109,6 +109,15 @@ pub struct SharesSnapshot {
     pub stopped: bool,
 }
 
+/// YOLO mode and the threads that hold a root allowance, as Fulcrum holds
+/// them in its memory (`root`, ADR 0054).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RootState {
+    pub yolo: bool,
+    #[serde(default)]
+    pub allowances: Vec<String>,
+}
+
 fn parse_shares_message(message: &serde_json::Value) -> Result<SharesSnapshot, serde_json::Error> {
     let mut shares: Vec<ShareAllowance> = serde_json::from_value(message["allowances"].clone())?;
     for s in &mut shares {
@@ -275,6 +284,23 @@ pub trait Adapter: Send + Sync {
     fn resume_agent(&self) -> Result<()> {
         Ok(())
     }
+    /// Asks Fulcrum to raise its own ask to turn YOLO mode on, after the
+    /// person's press on the Agent's surface.
+    fn ask_yolo_mode(&self) -> Result<()> {
+        bail!("This compositor has no YOLO mode")
+    }
+    /// Turns YOLO mode off, with no ask.
+    fn yolo_mode_off(&self) -> Result<()> {
+        Ok(())
+    }
+    /// Asks Fulcrum to raise its own ask to give `thread` a root allowance.
+    fn ask_root_allowance(&self, _thread: &str) -> Result<()> {
+        bail!("This compositor gives no root allowance")
+    }
+    /// Ends `thread`'s root allowance, with no ask.
+    fn end_root_allowance(&self, _thread: &str) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// One event the compositor sent, passed on to the interface.
@@ -323,6 +349,10 @@ pub(crate) fn shell_event(message: &serde_json::Value) -> Option<Event> {
         "shares_changed" => match parse_shares_message(message) {
             Ok(allowances) => Some(Event::SharesChanged(allowances)),
             Err(e) => unread("shares_changed", &e),
+        },
+        "root" => match serde_json::from_value::<RootState>(message.clone()) {
+            Ok(root) => Some(Event::RootState(root)),
+            Err(e) => unread("root", &e),
         },
         "asks" => match serde_json::from_value::<Vec<String>>(message["threads"].clone()) {
             Ok(threads) => Some(Event::AsksWaiting(threads)),
@@ -885,6 +915,24 @@ impl Adapter for Compositor {
         self.request(serde_json::json!({ "op": "resume_agent" })).map(drop)
     }
 
+    fn ask_yolo_mode(&self) -> Result<()> {
+        self.request(serde_json::json!({ "op": "ask_yolo_mode" })).map(drop)
+    }
+
+    fn yolo_mode_off(&self) -> Result<()> {
+        self.request(serde_json::json!({ "op": "yolo_mode_off" })).map(drop)
+    }
+
+    fn ask_root_allowance(&self, thread: &str) -> Result<()> {
+        self.request(serde_json::json!({ "op": "ask_root_allowance", "thread": thread }))
+            .map(drop)
+    }
+
+    fn end_root_allowance(&self, thread: &str) -> Result<()> {
+        self.request(serde_json::json!({ "op": "end_root_allowance", "thread": thread }))
+            .map(drop)
+    }
+
     fn pump(&self) {
         let Ok(mut guard) = self.channel.lock() else {
             return;
@@ -1108,6 +1156,22 @@ impl CompositorClient {
 
     pub fn bind_share(&self, from: &str, thread: &str) -> Result<()> {
         self.adapter()?.bind_share(from, thread)
+    }
+
+    pub fn ask_yolo_mode(&self) -> Result<()> {
+        self.adapter()?.ask_yolo_mode()
+    }
+
+    pub fn yolo_mode_off(&self) -> Result<()> {
+        self.adapter()?.yolo_mode_off()
+    }
+
+    pub fn ask_root_allowance(&self, thread: &str) -> Result<()> {
+        self.adapter()?.ask_root_allowance(thread)
+    }
+
+    pub fn end_root_allowance(&self, thread: &str) -> Result<()> {
+        self.adapter()?.end_root_allowance(thread)
     }
 
     pub fn list_shares(&self) -> Result<SharesSnapshot> {
@@ -1959,6 +2023,25 @@ mod tests {
             shell_event(&serde_json::json!({"event": "stop_agent"})),
             Some(Event::StopAgent)
         ));
+    }
+
+    #[test]
+    fn root_event_says_whether_yolo_mode_is_on_and_which_threads_hold_a_root_allowance() {
+        match shell_event(&serde_json::json!({"event": "root", "yolo": true, "allowances": ["t-1"]})) {
+            Some(Event::RootState(root)) => assert_eq!(
+                root,
+                RootState {
+                    yolo: true,
+                    allowances: vec!["t-1".into()]
+                }
+            ),
+            other => panic!("expected Event::RootState, got {other:?}"),
+        }
+        match shell_event(&serde_json::json!({"event": "root", "yolo": false, "allowances": []})) {
+            Some(Event::RootState(root)) => assert_eq!(root, RootState::default()),
+            other => panic!("expected Event::RootState, got {other:?}"),
+        }
+        assert!(shell_event(&serde_json::json!({"event": "root", "yolo": "yes"})).is_none());
     }
 
     #[test]

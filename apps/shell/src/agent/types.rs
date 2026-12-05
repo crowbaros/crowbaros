@@ -882,6 +882,15 @@ pub enum Mark {
     Done,
 }
 
+/// What the mark shows of root beside its state, for as long as it holds
+/// (ADR 0054): YOLO mode, which one click on it turns off, or that a thread
+/// holds a root allowance, which its thread's header turns off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootSign {
+    Yolo,
+    Allowance,
+}
+
 impl Mark {
     pub fn label(self) -> &'static str {
         match self {
@@ -1524,6 +1533,10 @@ pub struct AgentViewSnapshot {
     /// in the display's logical pixels, when shown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mark_stop: Option<ControlBounds>,
+    /// Bounds of YOLO mode's state on the mark, which turns it off, when
+    /// shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark_yolo: Option<ControlBounds>,
     /// Last rendered width of the top bar (display width), used to compute
     /// display-relative coordinates for `MarkOverlay`'s right-anchored stop button.
     #[serde(skip)]
@@ -1643,8 +1656,15 @@ pub fn calm_turn_error(raw: &str) -> String {
 
 /// Returns the display name where the floating fullscreen mark overlay should
 /// appear, or `None` when it should be hidden.
-pub fn fullscreen_mark_overlay_output(mark: Mark, snapshot: &compositor::Snapshot, drawer_up: bool) -> Option<String> {
-    if mark == Mark::Idle || drawer_up || snapshot.locked || !snapshot.connected {
+/// While YOLO mode or a root allowance is on, the overlay shows whatever the
+/// mark's state, so its sign is always in view.
+pub fn fullscreen_mark_overlay_output(
+    mark: Mark,
+    root_sign: Option<RootSign>,
+    snapshot: &compositor::Snapshot,
+    drawer_up: bool,
+) -> Option<String> {
+    if (mark == Mark::Idle && root_sign.is_none()) || drawer_up || snapshot.locked || !snapshot.connected {
         return None;
     }
     if snapshot.active.fullscreen && snapshot.active.workspace.id == snapshot.workspace {

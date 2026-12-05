@@ -282,6 +282,22 @@ pub enum AgentIntent {
     /// The threads whose asks wait over the Agent's surface, from Fulcrum:
     /// the mark shows them as waiting for the person.
     AsksWaiting(Vec<String>),
+    /// YOLO mode and the threads' root allowances, from Fulcrum's `root`
+    /// event (ADR 0054).
+    RootState {
+        yolo: bool,
+        allowances: Vec<String>,
+    },
+    /// The person pressed YOLO mode's switch in the Agent's surface header:
+    /// on raises Fulcrum's ask, off turns it off at once. The YOLO state on
+    /// the mark sends off too.
+    SwitchYoloMode(bool),
+    /// The person pressed the root allowance control in the thread's header:
+    /// on raises Fulcrum's ask for the thread in front, off ends its
+    /// allowance at once.
+    SwitchRootAllowance(bool),
+    /// Fulcrum raised no ask for YOLO mode or a root allowance.
+    RootAskFailed(String),
     /// Live `share_take` highlight turned on or off for the bar mark.
     ShareTakeHighlight(bool),
     /// Fulcrum desktop snapshot / display list changed (for Window/Display Share picker & auto-clear).
@@ -304,6 +320,17 @@ pub enum AgentIntent {
     SendNotSent {
         message: String,
     },
+}
+
+/// What the shell asks of Fulcrum for YOLO mode and a thread's root
+/// allowance (ADR 0054). Each turns on only through Fulcrum's own ask, and
+/// off with one act.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RootOp {
+    AskYoloMode,
+    YoloModeOff,
+    AskRootAllowance(String),
+    EndRootAllowance(String),
 }
 
 /// Declarative side effects returned by [`AgentController`] for the shell
@@ -345,6 +372,8 @@ pub enum AgentEffect {
     /// interrupts every active turn in Lever (`stop-all`) on the serialized share
     /// worker without revoking active shares or allowances.
     StopAgentHands,
+    /// Asks Fulcrum for YOLO mode or a root allowance, or ends one.
+    Root(RootOp),
     /// Optionally grants a Share in Fulcrum FIRST and then answers Lever's paused Share card.
     AnswerShareWithGrant {
         grant: Option<ShareGrant>,
@@ -1531,6 +1560,38 @@ impl AgentController {
                     if self.drawer_up {
                         effects.push(AgentEffect::NotifyDrawer);
                     }
+                }
+            }
+            AgentIntent::RootState { yolo, allowances } => {
+                if self.state.set_root_state(yolo, allowances) {
+                    effects.push(AgentEffect::SyncMarkOverlay);
+                    effects.push(AgentEffect::NotifyMarkOverlay);
+                    effects.push(AgentEffect::RefreshWindows);
+                    if self.drawer_up {
+                        effects.push(AgentEffect::NotifyDrawer);
+                    }
+                }
+            }
+            AgentIntent::SwitchYoloMode(on) => {
+                effects.push(AgentEffect::Root(if on {
+                    RootOp::AskYoloMode
+                } else {
+                    RootOp::YoloModeOff
+                }));
+            }
+            AgentIntent::SwitchRootAllowance(on) => {
+                if let Some(thread) = self.state.thread.clone() {
+                    effects.push(AgentEffect::Root(if on {
+                        RootOp::AskRootAllowance(thread)
+                    } else {
+                        RootOp::EndRootAllowance(thread)
+                    }));
+                }
+            }
+            AgentIntent::RootAskFailed(message) => {
+                self.state.error = Some(message);
+                if self.drawer_up {
+                    effects.push(AgentEffect::NotifyDrawer);
                 }
             }
             AgentIntent::ShareTakeHighlight(highlight) => {

@@ -180,7 +180,7 @@ impl Shares {
         h.finish()
     }
 
-    fn has_recent_human_input(&self, now: Instant) -> bool {
+    pub(crate) fn has_recent_human_input(&self, now: Instant) -> bool {
         self.last_human_input
             .is_some_and(|at| now.saturating_duration_since(at) <= HUMAN_INPUT_WINDOW)
     }
@@ -665,6 +665,8 @@ impl State {
         self.shares.once.clear();
         self.shares.allowances.clear();
         self.shares.agent_session = self.shares.agent_session.wrapping_add(1);
+        // A root allowance ends when Lever restarts (ADR 0054).
+        self.root_allowances_lever_gone();
         self.agent_input_all_disconnected();
         self.reconcile_capture_state();
     }
@@ -928,6 +930,9 @@ impl State {
     pub(crate) fn revoke_thread_shares_for_thread(&mut self, thread: &str) {
         self.shares.once.retain(|(t, _, _), _| t != thread);
         self.shares.allowances.retain(|(t, _), _| t != thread);
+        // The thread ended, or was archived or deleted: its root allowance
+        // ends with it, and its ask for one.
+        self.end_root_allowance(thread, true);
         self.agent_input_thread_ended(thread);
     }
 

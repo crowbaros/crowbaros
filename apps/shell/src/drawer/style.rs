@@ -216,8 +216,8 @@ pub(crate) fn ago(now: i64, then: i64) -> String {
 
 /// The small label that says what an icon's control does.
 pub(crate) struct Tip {
-    label: SharedString,
-    palette: Palette,
+    pub(crate) label: SharedString,
+    pub(crate) palette: Palette,
 }
 
 impl Tip {
@@ -253,10 +253,11 @@ impl Render for Tip {
 pub(crate) fn icon_button(
     id: impl Into<ElementId>,
     name: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     enabled: bool,
     p: Palette,
 ) -> Stateful<Div> {
+    let label: SharedString = label.into();
     div()
         .id(id)
         .relative()
@@ -275,7 +276,7 @@ pub(crate) fn icon_button(
         .child(icon(name, p.muted, 16.))
         .tooltip(move |_, cx| {
             cx.new(|_| Tip {
-                label: label.into(),
+                label: label.clone(),
                 palette: p,
             })
             .into()

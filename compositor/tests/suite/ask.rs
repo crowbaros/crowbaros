@@ -26,12 +26,12 @@ const KEY_UP: u32 = 103;
 const KEY_END: u32 = 107;
 const BTN_LEFT: u32 = 0x110;
 
-struct RootHelperClient {
+pub(super) struct RootHelperClient {
     stream: UnixStream,
 }
 
 impl RootHelperClient {
-    fn connect(path: &Path) -> Self {
+    pub(super) fn connect(path: &Path) -> Self {
         let mut stream = UnixStream::connect(path).expect("connect to root helper socket");
         stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -41,15 +41,15 @@ impl RootHelperClient {
         Self { stream }
     }
 
-    fn send(&mut self, json: &str) {
+    pub(super) fn send(&mut self, json: &str) {
         write_frame(&mut self.stream, json);
     }
 
-    fn recv(&mut self) -> String {
+    pub(super) fn recv(&mut self) -> String {
         read_frame(&mut self.stream).expect("reply frame")
     }
 
-    fn try_recv(&mut self, wait: Duration) -> Option<String> {
+    pub(super) fn try_recv(&mut self, wait: Duration) -> Option<String> {
         self.stream.set_read_timeout(Some(wait)).unwrap();
         let res = read_frame(&mut self.stream);
         self.stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -73,7 +73,7 @@ fn read_frame(stream: &mut UnixStream) -> Option<String> {
     String::from_utf8(body).ok()
 }
 
-fn start_with_root_helper(uid: u32) -> (Compositor, PathBuf) {
+pub(super) fn start_with_root_helper(uid: u32) -> (Compositor, PathBuf) {
     let compositor = Compositor::start();
     let socket = compositor.dir.join("root-helper");
     let path = socket.clone();
@@ -83,7 +83,7 @@ fn start_with_root_helper(uid: u32) -> (Compositor, PathBuf) {
     (compositor, socket)
 }
 
-fn wait_for_ask(compositor: &Compositor) -> crowbar_compositor::AskTestState {
+pub(super) fn wait_for_ask(compositor: &Compositor) -> crowbar_compositor::AskTestState {
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline {
         if let Some(state) = compositor.with(|s| s.ask_test_state()) {
@@ -94,7 +94,7 @@ fn wait_for_ask(compositor: &Compositor) -> crowbar_compositor::AskTestState {
     panic!("timed out waiting for ask to become active");
 }
 
-fn wait_for_ask_ready(compositor: &Compositor) -> crowbar_compositor::AskTestState {
+pub(super) fn wait_for_ask_ready(compositor: &Compositor) -> crowbar_compositor::AskTestState {
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline {
         if let Some(state) = compositor.with(|s| s.ask_test_state())
@@ -107,7 +107,7 @@ fn wait_for_ask_ready(compositor: &Compositor) -> crowbar_compositor::AskTestSta
     panic!("timed out waiting for ask to become ready");
 }
 
-fn wait_for_no_ask(compositor: &Compositor) {
+pub(super) fn wait_for_no_ask(compositor: &Compositor) {
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline {
         if compositor.with(|s| s.ask_test_state().is_none()) {
@@ -118,7 +118,7 @@ fn wait_for_no_ask(compositor: &Compositor) {
     panic!("timed out waiting for ask to clear");
 }
 
-fn press_confirm_chord(compositor: &Compositor, source: InputSource) {
+pub(super) fn press_confirm_chord(compositor: &Compositor, source: InputSource) {
     compositor.with(move |state| {
         state.handle_key_from(source, KEY_CTRL, true, 1);
         state.handle_key_from(source, KEY_ALT, true, 2);
@@ -129,7 +129,7 @@ fn press_confirm_chord(compositor: &Compositor, source: InputSource) {
     });
 }
 
-fn click_rect(compositor: &Compositor, rect: crowbar_compositor::geometry::Rect, source: InputSource) {
+pub(super) fn click_rect(compositor: &Compositor, rect: crowbar_compositor::geometry::Rect, source: InputSource) {
     let cx = f64::from(rect.x + rect.width / 2);
     let cy = f64::from(rect.y + rect.height / 2);
     compositor.with(move |state| {
@@ -1050,11 +1050,17 @@ fn ask_is_left_out_of_screencopy_and_a_threads_display_capture() {
     let whole =
         crowbar_compositor::geometry::Rect::new(0, 0, crate::common::OUTPUT_SIZE.0, crate::common::OUTPUT_SIZE.1);
     let mut rh = RootHelperClient::connect(&socket);
+    // YOLO mode lets the thread capture the display. Turned on with a yes it
+    // would let the act through with no ask too, so the tests' hook turns it
+    // off while each ask is raised.
     let raise = |rh: &mut RootHelperClient, id: &str| {
+        compositor.with(|state| state.set_yolo_mode(false));
         rh.send(&format!(
             r#"{{"op":"ask","id":"{id}","caller":"person","act":"action: software install\npackages: jq"}}"#
         ));
-        wait_for_ask_ready(&compositor)
+        let shown = wait_for_ask_ready(&compositor);
+        compositor.with(|state| state.set_yolo_mode(true));
+        shown
     };
     let refuse = |rh: &mut RootHelperClient| {
         compositor.with(|state| {
@@ -1122,7 +1128,6 @@ fn the_agents_click_and_keys_never_answer_an_ask() {
     use crate::common::agent_ops::WaylandAgentClient;
 
     let (compositor, socket) = start_with_root_helper(own_uid());
-    compositor.with(|state| state.set_yolo_mode(true));
     let mut agent = WaylandAgentClient::connect(&compositor.agent_wayland_socket());
     let mut app = compositor.app();
     app.listen_to_keyboard().unwrap();
@@ -1140,6 +1145,9 @@ fn the_agents_click_and_keys_never_answer_an_ask() {
     let mut rh = RootHelperClient::connect(&socket);
     rh.send(r#"{"op":"ask","id":"agent","caller":"person","act":"action: software install\npackages: jq"}"#);
     let shown = wait_for_ask_ready(&compositor);
+    // The Agent may use the window. YOLO mode turned on with a yes would let
+    // the act through with no ask; the tests' hook only lets the Agent in.
+    compositor.with(|state| state.set_yolo_mode(true));
 
     // The Agent clicks its window exactly where Yes is drawn above it, and
     // types the confirm chord and Escape into it.
@@ -1173,7 +1181,7 @@ fn the_agents_click_and_keys_never_answer_an_ask() {
     assert!(rh.recv().contains(r#""decision":"yes""#));
 }
 
-fn serde_escape(s: &str) -> String {
+pub(super) fn serde_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for ch in s.chars() {
@@ -1193,10 +1201,11 @@ fn serde_escape(s: &str) -> String {
 // A thread's ask (ADR 0054, #566): drawn only over the Agent's surface.
 
 const OVERLAY_LAYER: u32 = 3;
-const THREAD: &str = "t-0123456789ab";
-const THREAD_ACT: &str = "action: software install\npackages: ripgrep\ncommand: /usr/bin/xbps-install -y -- ripgrep";
+pub(super) const THREAD: &str = "t-0123456789ab";
+pub(super) const THREAD_ACT: &str =
+    "action: software install\npackages: ripgrep\ncommand: /usr/bin/xbps-install -y -- ripgrep";
 
-fn send_thread_ask(rh: &mut RootHelperClient, id: &str, thread: &str, act: &str) {
+pub(super) fn send_thread_ask(rh: &mut RootHelperClient, id: &str, thread: &str, act: &str) {
     rh.send(&format!(
         r#"{{"op":"ask","id":"{id}","caller":"thread","thread":"{thread}","act":{}}}"#,
         serde_escape(act)
@@ -1205,7 +1214,7 @@ fn send_thread_ask(rh: &mut RootHelperClient, id: &str, thread: &str, act: &str)
 
 /// The shell's drawer, the Agent's surface, 400 wide on the right, with the
 /// keyboard: the person has summoned it.
-fn open_drawer(compositor: &Compositor) -> crowbar_probe::Client {
+pub(super) fn open_drawer(compositor: &Compositor) -> crowbar_probe::Client {
     let shell = open_drawer_beside_work(compositor);
     compositor.click(drawer_rect().x + 20, 20);
     shell
@@ -1236,7 +1245,7 @@ fn open_drawer_beside_work(compositor: &Compositor) -> crowbar_probe::Client {
     shell
 }
 
-fn drawer_rect() -> crowbar_compositor::geometry::Rect {
+pub(super) fn drawer_rect() -> crowbar_compositor::geometry::Rect {
     let (w, h) = common::OUTPUT_SIZE;
     crowbar_compositor::geometry::Rect::new(w - 400, 0, 400, h)
 }
@@ -1254,7 +1263,7 @@ fn next_asks_event(control: &mut Control) -> String {
     panic!("the shell was told of no asks");
 }
 
-fn control_reply(control: &mut Control, request: &str) -> String {
+pub(super) fn control_reply(control: &mut Control, request: &str) -> String {
     control.send(request);
     loop {
         let message = control.frame().expect("a reply");

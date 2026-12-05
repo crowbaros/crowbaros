@@ -97,6 +97,9 @@ pub(crate) struct ControlConnection {
     told_shares: (String, String, String, String, bool),
     /// The threads whose asks wait, last sent as an `asks` event.
     told_asks: Option<Vec<String>>,
+    /// YOLO mode and the threads' root allowances, last sent as a `root`
+    /// event.
+    told_root: crate::ask::RootState,
     /// What it is sent while its `lock` waits for the displays to show the
     /// session locked, from that `lock`'s reply on, and the timer that ends
     /// the wait (see `lock.rs`).
@@ -219,6 +222,7 @@ impl State {
                     ),
                     // A shell that connects with no ask waiting is told of none.
                     told_asks: Some(Vec::new()),
+                    told_root: crate::ask::RootState::default(),
                     held: None,
                 },
             );
@@ -417,6 +421,31 @@ impl State {
                 self.send_control(id, &event);
                 if let Some(connection) = self.controls.connections.get_mut(&id) {
                     connection.told_asks = Some(asks.clone());
+                }
+                if !self.flush_control(id) {
+                    self.close_control(id);
+                }
+            }
+        }
+        let root = self.root_state();
+        let root_ids: Vec<u64> = self
+            .controls
+            .connections
+            .iter()
+            .filter(|(_, connection)| connection.hears_events() && connection.told_root != root)
+            .map(|(id, _)| *id)
+            .collect();
+        if !root_ids.is_empty() {
+            let threads: Vec<String> = root.allowances.iter().map(|thread| quote(thread)).collect();
+            let event = format!(
+                r#"{{"event":"root","yolo":{},"allowances":[{}]}}"#,
+                root.yolo,
+                threads.join(",")
+            );
+            for id in root_ids {
+                self.send_control(id, &event);
+                if let Some(connection) = self.controls.connections.get_mut(&id) {
+                    connection.told_root = root.clone();
                 }
                 if !self.flush_control(id) {
                     self.close_control(id);
@@ -651,6 +680,19 @@ impl State {
                 .and_then(|()| self.control_bind_share(&request))
                 .map(|()| ok_reply()),
             "list_shares" => only(&[], &request).map(|()| self.control_list_shares_reply()),
+            "ask_yolo_mode" => only(&[], &request)
+                .and_then(|()| self.control_ask_yolo_mode())
+                .map(|()| ok_reply()),
+            "yolo_mode_off" => only(&[], &request).map(|()| {
+                self.yolo_mode_off();
+                ok_reply()
+            }),
+            "ask_root_allowance" => only(&["thread"], &request)
+                .and_then(|()| self.control_ask_root_allowance(&request))
+                .map(|()| ok_reply()),
+            "end_root_allowance" => only(&["thread"], &request)
+                .and_then(|()| self.control_end_root_allowance(&request))
+                .map(|()| ok_reply()),
             "stop_agent" => only(&[], &request).map(|()| {
                 self.stop_all_agent_input();
                 ok_reply()

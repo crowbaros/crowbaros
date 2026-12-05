@@ -506,21 +506,33 @@ fn fullscreen_mark_overlay_visibility_and_output_rules() {
         }],
         ..Default::default()
     };
-    assert_eq!(fullscreen_mark_overlay_output(Mark::Idle, &snap, false), None);
+    assert_eq!(fullscreen_mark_overlay_output(Mark::Idle, None, &snap, false), None);
+    // YOLO mode or a root allowance keeps its sign over a fullscreen window
+    // while the Agent is idle.
+    for sign in [RootSign::Yolo, RootSign::Allowance] {
+        assert_eq!(
+            fullscreen_mark_overlay_output(Mark::Idle, Some(sign), &snap, false).as_deref(),
+            Some("Virtual-2")
+        );
+        assert_eq!(
+            fullscreen_mark_overlay_output(Mark::Idle, Some(sign), &snap, true),
+            None
+        );
+    }
     assert_eq!(
-        fullscreen_mark_overlay_output(Mark::Working, &snap, false).as_deref(),
+        fullscreen_mark_overlay_output(Mark::Working, None, &snap, false).as_deref(),
         Some("Virtual-2")
     );
     assert_eq!(
-        fullscreen_mark_overlay_output(Mark::Done, &snap, false).as_deref(),
+        fullscreen_mark_overlay_output(Mark::Done, None, &snap, false).as_deref(),
         Some("Virtual-2")
     );
-    assert_eq!(fullscreen_mark_overlay_output(Mark::Working, &snap, true), None);
+    assert_eq!(fullscreen_mark_overlay_output(Mark::Working, None, &snap, true), None);
     snap.locked = true;
-    assert_eq!(fullscreen_mark_overlay_output(Mark::Working, &snap, false), None);
+    assert_eq!(fullscreen_mark_overlay_output(Mark::Working, None, &snap, false), None);
     snap.locked = false;
     snap.workspace = 2;
-    assert_eq!(fullscreen_mark_overlay_output(Mark::Working, &snap, false), None);
+    assert_eq!(fullscreen_mark_overlay_output(Mark::Working, None, &snap, false), None);
 }
 
 #[test]
@@ -2435,10 +2447,10 @@ fn the_mark_overlay_shows_waiting_over_a_fullscreen_window() {
         ..Default::default()
     };
     assert_eq!(
-        fullscreen_mark_overlay_output(Mark::Waiting, &snap, false).as_deref(),
+        fullscreen_mark_overlay_output(Mark::Waiting, None, &snap, false).as_deref(),
         Some("Virtual-1")
     );
-    assert_eq!(fullscreen_mark_overlay_output(Mark::Waiting, &snap, true), None);
+    assert_eq!(fullscreen_mark_overlay_output(Mark::Waiting, None, &snap, true), None);
     assert_eq!(Mark::Waiting.label(), "waiting");
     assert_eq!(serde_json::to_value(Mark::Waiting).unwrap(), "waiting");
 }
