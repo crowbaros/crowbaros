@@ -623,36 +623,507 @@ pub fn become_subreaper() -> io::Result<()> {
     Ok(())
 }
 
-/// Lever's own children, read from `/proc`.
+/// Lever's own children, read from `/proc/self/task/*/children` when the kernel
+/// exposes `CONFIG_PROC_CHILDREN`, falling back to scanning `/proc` by `ppid`
+/// on kernels built without it.
 fn own_children() -> Vec<u32> {
-    let Ok(tasks) = std::fs::read_dir("/proc/self/task") else {
-        return Vec::new();
-    };
     let mut found = Vec::new();
-    for task in tasks.flatten() {
-        if let Ok(children) = std::fs::read_to_string(task.path().join("children")) {
-            found.extend(children.split_whitespace().filter_map(|p| p.parse::<u32>().ok()));
+    let mut saw_children_file = false;
+    if let Ok(tasks) = std::fs::read_dir("/proc/self/task") {
+        for task in tasks.flatten() {
+            if let Ok(children) = std::fs::read_to_string(task.path().join("children")) {
+                saw_children_file = true;
+                found.extend(children.split_whitespace().filter_map(|p| p.parse::<u32>().ok()));
+            }
+        }
+    }
+    if saw_children_file {
+        return found;
+    }
+    let self_pid = std::process::id();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
+            continue;
+        };
+        if let Some(fields) = stat_fields(pid)
+            && fields.get(1).and_then(|p| p.parse::<u32>().ok()) == Some(self_pid)
+        {
+            found.push(pid);
         }
     }
     found
+}
+
+/// Returns `true` when `pid` (alive or zombie) belongs to the POSIX process
+/// group `pgid` started at `started` (or has `ppid == pgid`).
+pub fn pid_in_process_group_including_zombie(pid: u32, pgid: u32, started: u64) -> bool {
+    if started == 0 {
+        return false;
+    }
+    if let Some(leader_start) = start_time(pgid)
+        && leader_start != started
+    {
+        return false;
+    }
+    let Some(fields) = stat_fields(pid) else {
+        return false;
+    };
+    let ppid = fields.get(1).and_then(|p| p.parse::<u32>().ok());
+    let pgrp = fields.get(2).and_then(|p| p.parse::<u32>().ok());
+    let proc_start = fields.get(19).and_then(|t| t.parse::<u64>().ok());
+    if pgrp == Some(pgid) {
+        if pid == pgid {
+            return proc_start == Some(started);
+        }
+        return proc_start.is_some_and(|t| t >= started);
+    }
+    ppid == Some(pgid) && proc_start.is_some_and(|t| t >= started)
+}
+
+/// How a process ended, decoded from a Linux wait status (`waitpid`,
+/// `PIDFD_INFO_EXIT`, or `/proc/<pid>/stat` field 52).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessExitStatus {
+    pub exit_code: Option<i32>,
+    pub signal: Option<i32>,
+}
+
+/// Decodes a raw Linux wait status integer into an exit code or terminating signal.
+pub fn decode_wait_status(raw: libc::c_int) -> ProcessExitStatus {
+    if libc::WIFEXITED(raw) {
+        ProcessExitStatus {
+            exit_code: Some(libc::WEXITSTATUS(raw)),
+            signal: None,
+        }
+    } else if libc::WIFSIGNALED(raw) {
+        ProcessExitStatus {
+            exit_code: None,
+            signal: Some(libc::WTERMSIG(raw)),
+        }
+    } else {
+        ProcessExitStatus {
+            exit_code: None,
+            signal: None,
+        }
+    }
+}
+
+/// Standard POSIX name for a terminating signal number, when known.
+pub fn signal_label(sig: i32) -> Option<&'static str> {
+    match sig {
+        libc::SIGHUP => Some("SIGHUP"),
+        libc::SIGINT => Some("SIGINT"),
+        libc::SIGQUIT => Some("SIGQUIT"),
+        libc::SIGILL => Some("SIGILL"),
+        libc::SIGTRAP => Some("SIGTRAP"),
+        libc::SIGABRT => Some("SIGABRT"),
+        libc::SIGBUS => Some("SIGBUS"),
+        libc::SIGFPE => Some("SIGFPE"),
+        libc::SIGKILL => Some("SIGKILL"),
+        libc::SIGUSR1 => Some("SIGUSR1"),
+        libc::SIGSEGV => Some("SIGSEGV"),
+        libc::SIGUSR2 => Some("SIGUSR2"),
+        libc::SIGPIPE => Some("SIGPIPE"),
+        libc::SIGALRM => Some("SIGALRM"),
+        libc::SIGTERM => Some("SIGTERM"),
+        _ => None,
+    }
+}
+
+/// Metadata captured for an orphaned descendant right before Lever reaps it
+/// via `waitpid`, so Lever can attribute its exit to the owning thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReapedOrphan {
+    pub pid: u32,
+    pub command: Option<String>,
+    pub pgrp: Option<u32>,
+    pub start_time: Option<u64>,
+    pub proc_cgroup: Option<String>,
+    pub status: ProcessExitStatus,
+}
+
+/// Waits for each child of Lever's that has ended, other than PIDs in `keep`,
+/// whose end is their own to wait for, returning metadata and exit status for
+/// every reaped orphan.
+pub fn reap_orphans_with_info(keep: &[u32]) -> Vec<ReapedOrphan> {
+    // Held while reaping, so a worker's child is known before it can be seen.
+    let workers = worker_children();
+    let mut reaped = Vec::new();
+    for pid in own_children() {
+        if keep.contains(&pid) || workers.contains(&pid) {
+            continue;
+        }
+        // Snapshot `/proc/<pid>` while the exited child is still a zombie (so
+        // its cgroup, process group, start time, and command remain readable)
+        // only when it has actually reached zombie/dead state, or before
+        // calling `waitpid(WNOHANG)` so a child that exits in the gap is still
+        // captured cleanly.
+        let command = process_command(pid);
+        let fields = stat_fields(pid);
+        let pgrp = fields.as_ref().and_then(|f| f.get(2)).and_then(|p| p.parse().ok());
+        let started = fields.as_ref().and_then(|f| f.get(19)).and_then(|t| t.parse().ok());
+        let proc_cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok();
+
+        let mut status = 0;
+        // SAFETY: waiting, without blocking, for a child of Lever's.
+        let rc = unsafe { libc::waitpid(pid as libc::pid_t, &mut status, libc::WNOHANG) };
+        if rc == pid as libc::pid_t {
+            reaped.push(ReapedOrphan {
+                pid,
+                command,
+                pgrp,
+                start_time: started,
+                proc_cgroup,
+                status: decode_wait_status(status),
+            });
+        }
+    }
+    reaped
 }
 
 /// Waits for each child of Lever's that has ended, other than PIDs in `keep`,
 /// whose end is their own to wait for. What a harness left behind comes to
 /// Lever, and is taken when it ends.
 pub fn reap_orphans(keep: &[u32]) {
-    // Held while reaping, so a worker's child is known before it can be seen.
-    let workers = worker_children();
-    for pid in own_children() {
-        if keep.contains(&pid) || workers.contains(&pid) {
-            continue;
+    let _ = reap_orphans_with_info(keep);
+}
+
+/// Command name of `pid` from `/proc/<pid>/comm`, trimmed of its trailing newline.
+pub fn process_command(pid: u32) -> Option<String> {
+    let raw = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+/// Reads the exit status of a zombie/dead process from `/proc/<pid>/stat`
+/// field 52 (`exit_code`, Linux 3.5+), returning `None` if the process is still
+/// running or already reaped.
+fn proc_exit_status(pid: u32) -> Option<ProcessExitStatus> {
+    let fields = stat_fields(pid)?;
+    let state = fields.first()?.chars().next()?;
+    if !matches!(state, 'Z' | 'X') {
+        return None;
+    }
+    // Field 52 in `/proc/<pid>/stat` is index 49 after `)` (field 3 is index 0).
+    let raw: libc::c_int = fields.get(49)?.parse().ok()?;
+    Some(decode_wait_status(raw))
+}
+
+/// Version-0 layout of `struct pidfd_info` (`PIDFD_INFO_SIZE_VER0 == 64`) from
+/// `<linux/pidfd.h>` for `PIDFD_GET_INFO` (`PIDFD_INFO_EXIT`, Linux 6.15+).
+#[repr(C)]
+struct PidfdInfoV0 {
+    mask: u64,
+    cgroupid: u64,
+    pid: u32,
+    tgid: u32,
+    ppid: u32,
+    ruid: u32,
+    rgid: u32,
+    euid: u32,
+    egid: u32,
+    suid: u32,
+    sgid: u32,
+    fsuid: u32,
+    fsgid: u32,
+    exit_code: i32,
+}
+
+const PIDFD_INFO_EXIT: u64 = 1 << 3;
+// `_IOWR(0xFF, 11, sizeof(PidfdInfoV0))` on Linux asm-generic ioctl encoding.
+const PIDFD_GET_INFO_VER0: libc::c_ulong =
+    (3u64 << 30 | (std::mem::size_of::<PidfdInfoV0>() as u64) << 16 | (0xFFu64 << 8) | 11u64) as libc::c_ulong;
+
+fn pidfd_get_exit_status(fd: RawFd) -> Option<ProcessExitStatus> {
+    let mut info = PidfdInfoV0 {
+        mask: PIDFD_INFO_EXIT,
+        cgroupid: 0,
+        pid: 0,
+        tgid: 0,
+        ppid: 0,
+        ruid: 0,
+        rgid: 0,
+        euid: 0,
+        egid: 0,
+        suid: 0,
+        sgid: 0,
+        fsuid: 0,
+        fsgid: 0,
+        exit_code: 0,
+    };
+    // SAFETY: `fd` is a valid open pidfd and `info` matches `PIDFD_INFO_SIZE_VER0`.
+    let rc = unsafe { libc::ioctl(fd, PIDFD_GET_INFO_VER0 as _, &mut info) };
+    if rc == 0 && (info.mask & PIDFD_INFO_EXIT) != 0 {
+        Some(decode_wait_status(info.exit_code))
+    } else {
+        None
+    }
+}
+
+/// Non-blocking Linux `pidfd` handle that becomes `POLLIN`-readable as soon as
+/// its process exits, allowing Lever to wait on a thread's process without
+/// busy-polling and read its exit status even after its parent reaps it on
+/// Linux 6.15+ (with `/proc/<pid>/stat` fallback on older kernels).
+pub struct PidFd {
+    fd: OwnedFd,
+    pid: u32,
+}
+
+impl PidFd {
+    /// Opens a non-blocking `pidfd` for `pid`.
+    pub fn open(pid: u32) -> io::Result<Self> {
+        let flags = libc::O_NONBLOCK as libc::c_uint;
+        // SAFETY: `SYS_pidfd_open` returns a new `O_CLOEXEC` file descriptor or -1.
+        let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, flags) };
+        if raw < 0 {
+            return Err(io::Error::last_os_error());
         }
-        let mut status = 0;
-        // SAFETY: waiting, without blocking, for a child of Lever's.
-        unsafe {
-            libc::waitpid(pid as libc::pid_t, &mut status, libc::WNOHANG);
+        // SAFETY: `raw` is a freshly opened valid descriptor owned by `Self`.
+        let fd = unsafe { OwnedFd::from_raw_fd(raw as RawFd) };
+        Ok(Self { fd, pid })
+    }
+
+    pub fn raw_fd(&self) -> RawFd {
+        self.fd.as_raw_fd()
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// Returns `true` if the watched process has already exited.
+    pub fn has_exited(&self) -> bool {
+        let mut pfd = [libc::pollfd {
+            fd: self.fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        }];
+        poll(&mut pfd, 0).is_ok() && (pfd[0].revents & (libc::POLLIN | libc::POLLHUP)) != 0
+    }
+
+    /// Reads the exited process's status via `PIDFD_GET_INFO` (`PIDFD_INFO_EXIT`)
+    /// or `/proc/<pid>/stat` fallback.
+    pub fn read_exit_status(&self) -> Option<ProcessExitStatus> {
+        pidfd_get_exit_status(self.fd.as_raw_fd()).or_else(|| proc_exit_status(self.pid))
+    }
+}
+
+/// A fork, an exec or an exit the kernel reported, by process ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcEvent {
+    /// `parent` started the process `child`.
+    Fork { parent: u32, child: u32 },
+    /// The process `pid` began to run another program.
+    Exec { pid: u32 },
+    /// The first thread of the process `pid` ended, with `status`.
+    Exit { pid: u32, status: ProcessExitStatus },
+}
+
+/// What one read of [`ProcEvents`] took.
+#[derive(Debug, Default)]
+pub struct ProcEventBatch {
+    pub events: Vec<ProcEvent>,
+    /// The kernel dropped events because Lever read too slowly.
+    pub lost: bool,
+}
+
+const CN_IDX_PROC: u32 = 1;
+const CN_VAL_PROC: u32 = 1;
+const PROC_CN_MCAST_LISTEN: u32 = 1;
+const PROC_CN_MCAST_IGNORE: u32 = 2;
+const PROC_EVENT_FORK: u32 = 0x1;
+const PROC_EVENT_EXEC: u32 = 0x2;
+const PROC_EVENT_EXIT: u32 = 0x8000_0000;
+/// `struct nlmsghdr`, then `struct cn_msg`, come before each `struct proc_event`.
+const NLMSG_HEADER_LEN: usize = 16;
+const CN_MSG_HEADER_LEN: usize = 20;
+/// `what`, `cpu` and `timestamp_ns` come before a `struct proc_event`'s data.
+const PROC_EVENT_DATA_OFFSET: usize = 16;
+
+/// The kernel's process-event connector (`NETLINK_CONNECTOR`, `CN_IDX_PROC`):
+/// every fork, exec and exit on the machine, each exit with its status, even
+/// for a process its own parent waits for at once. Linux 6.6 and later serve
+/// it to an unprivileged process in the first user and process ID namespaces.
+/// Where the kernel does not, opening fails or no event comes.
+pub struct ProcEvents {
+    fd: OwnedFd,
+}
+
+impl ProcEvents {
+    /// Opens the connector and asks the kernel to send events.
+    pub fn open() -> io::Result<Self> {
+        // SAFETY: `socket` returns a new descriptor or -1.
+        let raw = unsafe {
+            libc::socket(
+                libc::AF_NETLINK,
+                libc::SOCK_DGRAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
+                libc::NETLINK_CONNECTOR,
+            )
+        };
+        if raw < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `raw` is a freshly opened valid descriptor owned by `Self`.
+        let events = Self {
+            fd: unsafe { OwnedFd::from_raw_fd(raw) },
+        };
+        // SAFETY: an all-zero `sockaddr_nl` is valid.
+        let mut addr: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+        addr.nl_family = libc::AF_NETLINK as libc::sa_family_t;
+        addr.nl_groups = CN_IDX_PROC;
+        // SAFETY: `addr` is a valid `sockaddr_nl` of the length given.
+        let rc = unsafe {
+            libc::bind(
+                raw,
+                (&raw const addr).cast(),
+                std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t,
+            )
+        };
+        if rc < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        events.send_op(PROC_CN_MCAST_LISTEN)?;
+        Ok(events)
+    }
+
+    pub fn raw_fd(&self) -> RawFd {
+        self.fd.as_raw_fd()
+    }
+
+    /// Sends the kernel `op`: to listen, or to stop.
+    fn send_op(&self, op: u32) -> io::Result<()> {
+        let mut msg = Vec::with_capacity(NLMSG_HEADER_LEN + CN_MSG_HEADER_LEN + 4);
+        // `struct nlmsghdr`: length, type, flags, sequence, sender.
+        msg.extend_from_slice(&((NLMSG_HEADER_LEN + CN_MSG_HEADER_LEN + 4) as u32).to_ne_bytes());
+        msg.extend_from_slice(&(libc::NLMSG_DONE as u16).to_ne_bytes());
+        msg.extend_from_slice(&0u16.to_ne_bytes());
+        msg.extend_from_slice(&0u32.to_ne_bytes());
+        msg.extend_from_slice(&std::process::id().to_ne_bytes());
+        // `struct cn_msg`: id, sequence, ack, length of what follows, flags.
+        msg.extend_from_slice(&CN_IDX_PROC.to_ne_bytes());
+        msg.extend_from_slice(&CN_VAL_PROC.to_ne_bytes());
+        msg.extend_from_slice(&0u32.to_ne_bytes());
+        msg.extend_from_slice(&0u32.to_ne_bytes());
+        msg.extend_from_slice(&4u16.to_ne_bytes());
+        msg.extend_from_slice(&0u16.to_ne_bytes());
+        msg.extend_from_slice(&op.to_ne_bytes());
+        // SAFETY: `msg` is valid for its length.
+        let sent = unsafe { libc::send(self.fd.as_raw_fd(), msg.as_ptr().cast(), msg.len(), 0) };
+        if sent < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// Reads every event that waits, without blocking. The socket holds a
+    /// few hundred at most and a read is far quicker than a fork, so this
+    /// ends.
+    pub fn read(&self) -> ProcEventBatch {
+        let mut batch = ProcEventBatch::default();
+        let mut buf = [0u8; 4096];
+        loop {
+            // SAFETY: an all-zero `sockaddr_nl` is valid.
+            let mut from: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+            let mut from_len = std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t;
+            // SAFETY: `buf` and `from` are valid for the lengths given.
+            let got = unsafe {
+                libc::recvfrom(
+                    self.fd.as_raw_fd(),
+                    buf.as_mut_ptr().cast(),
+                    buf.len(),
+                    0,
+                    (&raw mut from).cast(),
+                    &mut from_len,
+                )
+            };
+            if got < 0 {
+                match io::Error::last_os_error().raw_os_error() {
+                    Some(libc::ENOBUFS) => {
+                        batch.lost = true;
+                        continue;
+                    }
+                    Some(libc::EINTR) => continue,
+                    // Nothing more waits.
+                    _ => return batch,
+                }
+            }
+            // Only the kernel's own messages count: its port ID is 0.
+            if from.nl_pid != 0 {
+                continue;
+            }
+            parse_proc_events(&buf[..got as usize], &mut batch.events);
         }
     }
+}
+
+impl Drop for ProcEvents {
+    fn drop(&mut self) {
+        // The kernel counts listeners and does not take one off when its
+        // socket closes, so say so.
+        let _ = self.send_op(PROC_CN_MCAST_IGNORE);
+    }
+}
+
+/// Reads each `struct proc_event` out of one datagram of netlink messages.
+fn parse_proc_events(mut datagram: &[u8], out: &mut Vec<ProcEvent>) {
+    let u32_at =
+        |bytes: &[u8], at: usize| -> Option<u32> { Some(u32::from_ne_bytes(bytes.get(at..at + 4)?.try_into().ok()?)) };
+    while let Some(len) = u32_at(datagram, 0) {
+        let len = len as usize;
+        if len < NLMSG_HEADER_LEN || len > datagram.len() {
+            return;
+        }
+        let event = datagram
+            .get(NLMSG_HEADER_LEN + CN_MSG_HEADER_LEN..len)
+            .unwrap_or_default();
+        let data = |at: usize| u32_at(event, PROC_EVENT_DATA_OFFSET + at);
+        match u32_at(event, 0) {
+            // `fork`: parent_pid, parent_tgid, child_pid, child_tgid. A new
+            // thread has a child_pid of its own and its process's child_tgid.
+            Some(PROC_EVENT_FORK) => {
+                if let (Some(parent), Some(child_pid), Some(child)) = (data(4), data(8), data(12))
+                    && child_pid == child
+                {
+                    out.push(ProcEvent::Fork { parent, child });
+                }
+            }
+            // `exec`: process_pid, process_tgid.
+            Some(PROC_EVENT_EXEC) => {
+                if let Some(pid) = data(4) {
+                    out.push(ProcEvent::Exec { pid });
+                }
+            }
+            // `exit`: process_pid, process_tgid, exit_code, exit_signal.
+            Some(PROC_EVENT_EXIT) => {
+                if let (Some(thread), Some(pid), Some(code)) = (data(0), data(4), data(8))
+                    && thread == pid
+                {
+                    out.push(ProcEvent::Exit {
+                        pid,
+                        status: decode_wait_status(code as libc::c_int),
+                    });
+                }
+            }
+            _ => {}
+        }
+        // Messages are aligned to 4 bytes.
+        let Some(rest) = datagram.get((len + 3) & !3..) else {
+            return;
+        };
+        datagram = rest;
+    }
+}
+
+/// Whether the process `pid` still has a thread besides its first. A process
+/// whose first thread ended is not over while another runs.
+pub fn has_other_threads(pid: u32) -> bool {
+    // The 20th field of the stat, `num_threads`; the 3rd after `)` is index 0.
+    stat_fields(pid)
+        .and_then(|fields| fields.get(17)?.parse::<u32>().ok())
+        .is_some_and(|threads| threads > 1)
 }
 
 /// The fields of a process's `/proc` stat after its command name, or `None`
@@ -1018,5 +1489,100 @@ mod tests {
         assert!(live_of_harness(pid, 0, &[]).is_empty());
         let _ = child.kill();
         let _ = child.wait();
+    }
+
+    #[test]
+    fn pidfd_wakes_on_exit_and_reads_exit_code_and_signal() {
+        let mut child = Command::new("sh").args(["-c", "sleep 0.05; exit 42"]).spawn().unwrap();
+        let pid = child.id();
+        let pidfd = PidFd::open(pid).unwrap();
+        assert_eq!(pidfd.pid(), pid);
+        let mut pfd = [libc::pollfd {
+            fd: pidfd.raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        }];
+        let rc = poll(&mut pfd, 3000).unwrap();
+        assert!(rc > 0 && (pfd[0].revents & libc::POLLIN) != 0);
+        assert!(pidfd.has_exited());
+        let status = pidfd.read_exit_status().expect("exit status readable before reap");
+        assert_eq!(status.exit_code, Some(42));
+        assert_eq!(status.signal, None);
+        let _ = child.wait();
+
+        let mut killed = Command::new("sleep").arg("30").spawn().unwrap();
+        let kpid = killed.id();
+        let kfd = PidFd::open(kpid).unwrap();
+        signal_pid(kpid, libc::SIGTERM);
+        let mut kpfd = [libc::pollfd {
+            fd: kfd.raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        }];
+        let rc = poll(&mut kpfd, 3000).unwrap();
+        assert!(rc > 0 && (kpfd[0].revents & libc::POLLIN) != 0);
+        let kstatus = kfd.read_exit_status().expect("signal status readable before reap");
+        assert_eq!(kstatus.exit_code, None);
+        assert_eq!(kstatus.signal, Some(libc::SIGTERM));
+        assert_eq!(signal_label(libc::SIGTERM), Some("SIGTERM"));
+        let _ = killed.wait();
+    }
+
+    /// One netlink message holding a `struct proc_event` of kind `what`.
+    fn proc_event_message(what: u32, data: &[u32]) -> Vec<u8> {
+        let len = NLMSG_HEADER_LEN + CN_MSG_HEADER_LEN + PROC_EVENT_DATA_OFFSET + data.len() * 4;
+        let mut msg = Vec::new();
+        msg.extend_from_slice(&(len as u32).to_ne_bytes());
+        msg.extend_from_slice(&[0u8; NLMSG_HEADER_LEN - 4]);
+        msg.extend_from_slice(&[0u8; CN_MSG_HEADER_LEN]);
+        msg.extend_from_slice(&what.to_ne_bytes());
+        msg.extend_from_slice(&[0u8; PROC_EVENT_DATA_OFFSET - 4]);
+        for word in data {
+            msg.extend_from_slice(&word.to_ne_bytes());
+        }
+        msg
+    }
+
+    #[test]
+    fn process_events_are_read_for_processes_and_not_for_their_threads() {
+        let mut datagram = Vec::new();
+        // A process forks a process, and then starts a thread.
+        datagram.extend(proc_event_message(PROC_EVENT_FORK, &[100, 100, 200, 200]));
+        datagram.extend(proc_event_message(PROC_EVENT_FORK, &[200, 200, 201, 200]));
+        datagram.extend(proc_event_message(PROC_EVENT_EXEC, &[200, 200]));
+        // The thread ends, then the process with status 7, then one by SIGKILL.
+        datagram.extend(proc_event_message(PROC_EVENT_EXIT, &[201, 200, 0, 17, 100, 100]));
+        datagram.extend(proc_event_message(PROC_EVENT_EXIT, &[200, 200, 7 << 8, 17, 100, 100]));
+        datagram.extend(proc_event_message(PROC_EVENT_EXIT, &[300, 300, 9, 17, 100, 100]));
+        // A kind Lever does not read, and a message cut short.
+        datagram.extend(proc_event_message(0x200, &[200, 200]));
+        datagram.extend_from_slice(&proc_event_message(PROC_EVENT_EXIT, &[400, 400, 0, 17])[..40]);
+
+        let mut events = Vec::new();
+        parse_proc_events(&datagram, &mut events);
+        assert_eq!(
+            events,
+            vec![
+                ProcEvent::Fork {
+                    parent: 100,
+                    child: 200
+                },
+                ProcEvent::Exec { pid: 200 },
+                ProcEvent::Exit {
+                    pid: 200,
+                    status: ProcessExitStatus {
+                        exit_code: Some(7),
+                        signal: None
+                    }
+                },
+                ProcEvent::Exit {
+                    pid: 300,
+                    status: ProcessExitStatus {
+                        exit_code: None,
+                        signal: Some(libc::SIGKILL)
+                    }
+                },
+            ]
+        );
     }
 }

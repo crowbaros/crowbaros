@@ -39,7 +39,7 @@ pub(super) struct CaptureEntry {
 }
 
 /// A parsed input or zoom tool call stored while waiting on an inline Share card.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum PendingInputOp {
     Click {
         id: String,
@@ -1293,9 +1293,27 @@ impl Service {
         {
             return self.start_mcp_zoom_capture(peer_id, thread_id, turn, id, x, y, width, height, None);
         }
+        let res = self.execute_input_op(thread_id, &op);
+        self.finish_input_op_result(peer_id, thread_id, turn, subagent_id, tool, op, res)
+    }
+
+    /// Completes an Agent input or draw-wait op result: launches post-wait
+    /// capture when requested, pauses on an inline share card on `NotShared`
+    /// when a surface is attached, or records the act and replies.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn finish_input_op_result(
+        &mut self,
+        peer_id: u64,
+        thread_id: &str,
+        turn: u64,
+        subagent_id: Option<String>,
+        tool: &str,
+        op: PendingInputOp,
+        result: Result<InputDonePayload, FulcrumError>,
+    ) -> RequestOutcome {
         let kind = op.share_kind();
         let target = Some(op.window_id().to_string());
-        match self.execute_input_op(thread_id, &op) {
+        match result {
             Ok(done) => {
                 if op.wants_capture() {
                     return self.start_post_input_capture(peer_id, thread_id, turn, subagent_id, op, done.drawn, None);
@@ -1484,6 +1502,12 @@ impl Service {
                     height,
                     Some(answer_ctx),
                 );
+            }
+            if let PendingInputOp::Wait { .. } = op {
+                if let Some(w) = self.turns.waiting_shares.get_mut(request_id) {
+                    w.resolving = true;
+                }
+                return self.start_draw_wait(waiting_peer_id, thread_id, turn, subagent_id, op, Some(answer_ctx));
             }
             return match self.execute_input_op(thread_id, &op) {
                 Ok(done) => {

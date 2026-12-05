@@ -40,6 +40,8 @@ impl Service {
                 broadcasts.extend(self.drop_queued(thread, None, log));
                 broadcasts.extend(self.withdraw_waiting_shares(|w| w.thread_id == thread, "This thread was archived."));
                 self.cancel_terminal_reads(|r| r.thread_id == thread, "This thread was archived.", true);
+                broadcasts.extend(self.cancel_waits(|t, _, _| t == thread, "This thread was archived.", true));
+                self.waits.drop_thread(thread);
                 self.captures.cancel_for_thread(thread, "This thread was archived.");
                 self.cleanup_thread_shares(thread);
                 // Archiving a thread ends its harness (if running) and every
@@ -64,6 +66,7 @@ impl Service {
             || self.turns.has_waiting_request(thread)
             || self.terminal_reads.has_work_for_thread(thread)
             || self.captures.has_work_for_thread(thread)
+            || self.waits.has_work_for_thread(thread)
             || self.turns.has_pending_steer(thread)
             || meta.working_turn.is_some()
             || self.journal.has_unsaved_for_thread(thread)
@@ -147,6 +150,7 @@ impl Service {
         self.turns.drain_wanted.remove(thread);
         self.turns.pending_session_resets.remove(thread);
         self.turns.purge_desktop_context(thread);
+        self.waits.drop_thread(thread);
         self.cleanup_thread_shares(thread);
         self.mcp.forget_thread(thread);
         if let Some(h) = self.thread_harness_mut(thread) {

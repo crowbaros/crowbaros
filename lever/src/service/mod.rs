@@ -16,6 +16,7 @@ mod shares;
 mod subagents;
 mod terminal;
 mod turns;
+mod waits;
 mod wire;
 
 pub use discovery::DEFAULT_DISCOVERY_DEBOUNCE;
@@ -38,7 +39,6 @@ use crate::fulcrum;
 use crate::harness::{Harness, HarnessConfig, HarnessEvent, HarnessFactory, HarnessLaunchOptions, HarnessSpawnError};
 use crate::log::{Event, Log};
 use crate::store::{Store, SubagentRecord};
-use crate::sys;
 use crate::wayland::FulcrumWaylandManager;
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -173,6 +173,8 @@ pub struct Service {
     share_request_timeout: Duration,
     /// Serialized in-flight `foot` terminal read and bounded wait queue (#529).
     terminal_reads: terminal::TerminalReadTracker,
+    /// In-turn event gathering and active `wait` tool calls (ADR 0052, #590).
+    waits: waits::WaitCoordinator,
 }
 
 impl Service {
@@ -226,6 +228,7 @@ impl Service {
             capture_runtime_override: None,
             share_request_timeout: shares::SHARE_REQUEST_TIMEOUT,
             terminal_reads: terminal::TerminalReadTracker::default(),
+            waits: waits::WaitCoordinator::default(),
         }
     }
 
@@ -236,12 +239,18 @@ impl Service {
     }
 
     /// Drains queued `crowbar_agent_context_v1` and `crowbar_thread_socket_v1`
-    /// events on Lever's persistent Fulcrum Wayland connection.
-    pub fn on_fulcrum_wayland_readable(&mut self) {
+    /// events on Lever's persistent Fulcrum Wayland connection and resolves
+    /// any in-turn waits woken by desktop window events.
+    pub fn on_fulcrum_wayland_readable(&mut self) -> Effects {
         if let Some(mgr) = self.fulcrum_wayland.as_mut() {
             mgr.drain_events();
         }
         self.sync_fulcrum_wayland_generation();
+        let mut effects = self.process_waits();
+        self.refresh_idle_timers();
+        effects.broadcasts.extend(self.turns.activity_changed());
+        effects.replies.extend(self.take_peer_replies());
+        effects
     }
 
     pub(super) fn fetch_fulcrum_snapshot(&mut self) -> Option<fulcrum::DesktopContext> {
@@ -302,6 +311,7 @@ impl Service {
         if gen_now != self.fulcrum_wayland_gen {
             self.fulcrum_wayland_gen = gen_now;
             self.captures.clear_sessions();
+            self.waits.on_fulcrum_reconnected();
             for (key, slot) in &mut self.harnesses {
                 if matches!(key, HarnessKey::Thread(_)) {
                     slot.env_stale = true;
@@ -463,7 +473,9 @@ impl Service {
     pub(super) fn slot_has_active_work(&self, key: &HarnessKey) -> bool {
         self.turns.has_active_work_for(key)
             || key.thread_id().is_some_and(|tid| {
-                self.terminal_reads.has_work_for_thread(tid) || self.captures.has_work_for_thread(tid)
+                self.terminal_reads.has_work_for_thread(tid)
+                    || self.captures.has_work_for_thread(tid)
+                    || self.waits.has_work_for_thread(tid)
             })
             || self.catalog.has_active_work_for(key)
             || self.discovery.has_active_work_for(key)
@@ -543,6 +555,7 @@ impl Service {
         let discovery = self.discovery.next_wait(Instant::now());
         let share_timeout = self.next_share_request_timeout();
         let terminal_timeout = self.terminal_reads.next_timeout();
+        let wait_timeout = self.waits.next_timeout();
         let capture_expiry = self.next_capture_expiry();
         let fulcrum_reconnect = self.next_fulcrum_reconnect();
         match [
@@ -553,6 +566,7 @@ impl Service {
             discovery,
             share_timeout,
             terminal_timeout,
+            wait_timeout,
             capture_expiry,
             fulcrum_reconnect,
         ]
@@ -571,7 +585,9 @@ impl Service {
     /// returning `None` while any act, waiting request, subagent, or terminal
     /// read still holds it.
     fn harness_turn_quiet_in(&self, tid: &str, active: &turns::WorkingTurn) -> Option<Duration> {
-        if self.terminal_reads.has_work_for_turn(tid, active.turn) || self.captures.has_work_for_turn(tid, active.turn)
+        if self.terminal_reads.has_work_for_turn(tid, active.turn)
+            || self.captures.has_work_for_turn(tid, active.turn)
+            || self.waits.has_work_for_turn(tid, active.turn)
         {
             return None;
         }
@@ -597,6 +613,8 @@ impl Service {
                 effects.extend(self.on_harness_exited_for(&key, log));
             }
         }
+        self.harvest_reaped_orphans();
+        effects.extend(self.process_waits());
         effects
     }
 
@@ -611,8 +629,7 @@ impl Service {
             replies: std::mem::take(&mut self.pending_peer_replies),
         };
         effects.extend(self.reap_exited_harnesses(log));
-        let keep = self.active_harness_pids(None);
-        sys::reap_orphans(&keep);
+        self.harvest_reaped_orphans();
         self.maybe_reconnect_fulcrum(false);
         self.give_up_unanswered_live_list(log);
         if self.discovery.take_due(Instant::now()) {
@@ -622,12 +639,14 @@ impl Service {
         self.sweep_expired_captures();
         let expired_shares = self.expire_waiting_shares();
         let expired_terminal = self.expire_terminal_reads();
+        let wait_effects = self.process_waits();
         effects
             .broadcasts
             .extend(std::mem::take(&mut self.pending_peer_broadcasts));
         effects.replies.extend(std::mem::take(&mut self.pending_peer_replies));
         effects.broadcasts.extend(expired_shares);
         effects.broadcasts.extend(expired_terminal);
+        effects.extend(wait_effects);
         effects.broadcasts.extend(self.send_held_prompts(log));
         // A turn the harness began that it has said nothing in since the
         // person stopped it, with nothing of it still working, has stopped:
@@ -660,6 +679,7 @@ impl Service {
                         .any(|w| &w.thread_id == *tid && w.turn == t.turn)
                     && !self.terminal_reads.has_work_for_turn(tid, t.turn)
                     && !self.captures.has_work_for_turn(tid, t.turn)
+                    && !self.waits.has_work_for_turn(tid, t.turn)
                     && !self
                         .turns
                         .working_subagents
@@ -767,6 +787,8 @@ impl Service {
         let withdrawn = self.withdraw_waiting_shares(|w| w.peer_id == peer_id, "The tool connection closed.");
         self.pending_peer_broadcasts.extend(withdrawn);
         self.cancel_terminal_reads(|r| r.peer_id == peer_id, "The tool connection closed.", false);
+        let cancelled_waits = self.cancel_waits_for_peer(peer_id, "The connection closed.");
+        self.pending_peer_broadcasts.extend(cancelled_waits);
         self.captures.cancel_for_peer(peer_id, "The connection closed.");
         if was_surface && self.surface_peers.is_empty() && !self.turns.waiting_shares.is_empty() {
             let no_surface = self.withdraw_waiting_shares(
@@ -1120,6 +1142,7 @@ impl Service {
         let mut broadcasts = self.withdraw_requests(|w| w.thread_id == tid, log);
         broadcasts.extend(self.withdraw_waiting_shares(|w| w.thread_id == tid, why));
         self.cancel_terminal_reads(|r| r.thread_id == tid, why, true);
+        broadcasts.extend(self.cancel_waits(|t, _, _| t == tid, why, true));
         self.captures.cancel_for_thread(tid, why);
         replies.extend(self.take_peer_replies());
 

@@ -177,6 +177,155 @@ impl CgroupManager {
             sys::reap_orphans(keep_pids);
         }
     }
+
+    /// Resolves which thread owns a reaped orphan using its `/proc/<pid>/cgroup`
+    /// snapshot (when control groups are active) or its fallback POSIX process
+    /// group `(pgid, start_time)`.
+    pub fn thread_id_for_orphan(&self, orphan: &sys::ReapedOrphan) -> Option<String> {
+        if let (Some(root), Some(proc_cgroup)) = (self.root_dir.as_deref(), orphan.proc_cgroup.as_deref())
+            && let Some(subtree) = ipc_cgroup::cgroup_path_from_dir(root)
+            && let Some(tid) = ipc_cgroup::thread_id_from_proc_cgroup_under(proc_cgroup, &subtree)
+        {
+            return Some(tid);
+        }
+        let pgrp = orphan.pgrp?;
+        let proc_start = orphan.start_time?;
+        for (tid, groups) in &self.fallback_groups {
+            for &(pgid, started) in groups {
+                if started == 0 || pgrp != pgid {
+                    continue;
+                }
+                let matches = if orphan.pid == pgid {
+                    proc_start == started
+                } else {
+                    proc_start >= started
+                };
+                if matches {
+                    return Some(tid.clone());
+                }
+            }
+        }
+        None
+    }
+
+    /// Returns the thread ID that owns `pid` according to control groups, if
+    /// `pid` is placed in any `threads/<tid>` control group under `self.root_dir`.
+    fn pid_cgroup_owner(&self, pid: u32) -> Option<String> {
+        let root = self.root_dir.as_deref()?;
+        if let Some(subtree) = ipc_cgroup::cgroup_path_from_dir(root) {
+            if let Ok(content) = fs::read_to_string(format!("/proc/{pid}/cgroup")) {
+                return ipc_cgroup::thread_id_from_proc_cgroup_under(&content, &subtree);
+            }
+            return None;
+        }
+        // Simulated test cgroup root outside `/sys/fs/cgroup`: inspect
+        // `threads/<tid>/cgroup.procs` across sibling thread directories.
+        let threads_dir = root.join(ipc_cgroup::THREADS_DIR_NAME);
+        let entries = fs::read_dir(&threads_dir).ok()?;
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+                continue;
+            }
+            let Some(tid) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            let mut group_pids = Vec::new();
+            collect_cgroup_pids(&entry.path(), &mut group_pids);
+            if group_pids.contains(&pid) {
+                return Some(tid);
+            }
+        }
+        None
+    }
+
+    /// Lists live PIDs belonging to `thread_id` (excluding Lever itself,
+    /// `harness_pid`, and `keep_harnesses`).
+    ///
+    /// For cgroup-backed threads, control-group membership (`cgroup.procs`
+    /// beneath `threads/<thread_id>`) is authoritative. POSIX process groups
+    /// are consulted only for recorded fallback launches when control-group
+    /// placement was unavailable, and never admit a PID whose control group
+    /// belongs to another thread.
+    pub fn thread_child_pids(&self, thread_id: &str, harness_pid: Option<u32>, keep_harnesses: &[u32]) -> Vec<u32> {
+        let self_pid = std::process::id();
+        let mut pids = Vec::new();
+        if let Some(dir) = self.thread_dir(thread_id)
+            && dir.is_dir()
+        {
+            collect_cgroup_pids(&dir, &mut pids);
+        }
+        if let Some(groups) = self.fallback_groups.get(thread_id) {
+            for &(pgid, started) in groups {
+                for pid in sys::live_of_harness(pgid, started, keep_harnesses) {
+                    if self.pid_cgroup_owner(pid).is_some_and(|owner| owner != thread_id) {
+                        continue;
+                    }
+                    pids.push(pid);
+                }
+            }
+        }
+        pids.retain(|&pid| pid != self_pid && Some(pid) != harness_pid && !keep_harnesses.contains(&pid));
+        pids.sort_unstable();
+        pids.dedup();
+        pids
+    }
+
+    /// Returns `true` when `pid` is a non-harness process belonging to `thread_id`.
+    ///
+    /// For cgroup-backed threads, control-group membership is authoritative so a
+    /// process moved to another control group is never accepted via POSIX
+    /// process-group fallback. Recorded fallback launches still match live and
+    /// un-reaped zombie processes in their recorded POSIX process groups unless
+    /// `/proc/<pid>/cgroup` identifies the PID as belonging to another thread.
+    pub fn pid_belongs_to_thread(
+        &self,
+        thread_id: &str,
+        pid: u32,
+        harness_pid: Option<u32>,
+        keep_harnesses: &[u32],
+    ) -> bool {
+        if pid == 0 || pid == std::process::id() || Some(pid) == harness_pid || keep_harnesses.contains(&pid) {
+            return false;
+        }
+        if let Some(owner) = self.pid_cgroup_owner(pid) {
+            return owner == thread_id;
+        }
+        if self
+            .thread_child_pids(thread_id, harness_pid, keep_harnesses)
+            .contains(&pid)
+        {
+            return true;
+        }
+        // For recorded fallback launches (when control groups were unavailable),
+        // also recognize an un-reaped zombie in the recorded POSIX process group
+        // so `wait(on="process_exited", pid=...)` can still open a pidfd without
+        // racing.
+        if let Some(groups) = self.fallback_groups.get(thread_id) {
+            for &(pgid, started) in groups {
+                if sys::pid_in_process_group_including_zombie(pid, pgid, started) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+fn collect_cgroup_pids(dir: &Path, out: &mut Vec<u32>) {
+    if let Ok(procs) = fs::read_to_string(dir.join("cgroup.procs")) {
+        for line in procs.lines() {
+            if let Ok(pid) = line.trim().parse::<u32>() {
+                out.push(pid);
+            }
+        }
+    }
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+                collect_cgroup_pids(&entry.path(), out);
+            }
+        }
+    }
 }
 
 /// Validates that `name` is a safe single cgroup directory component under the
@@ -462,6 +611,94 @@ mod tests {
         mgr.kill_thread_group("t-aaaa", &[]);
         assert_eq!(fs::read_to_string(dir_a.join("cgroup.kill")).unwrap(), "1\n");
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cgroup_backed_thread_does_not_accept_process_outside_cgroup_via_pgrp() {
+        let dir = temp_dir("cgroup-auth");
+        let log_path = dir.join("lever.log");
+        let mut log = Log::open(log_path).unwrap();
+        let root = dir.join("crowbar-lever");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("cgroup.procs"), "").unwrap();
+
+        let mut mgr = CgroupManager::init(root, &mut log);
+        let dir_a = mgr.prepare_thread_group("t-aaaa", &mut log).unwrap();
+
+        // Spawn a real process group leader (acting as a harness) with one child
+        // in the same POSIX process group.
+        let mut child = std::process::Command::new("/bin/sh");
+        child
+            .args(["-c", "sleep 30 & echo $!; wait"])
+            .stdout(std::process::Stdio::piped())
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        unsafe {
+            use std::os::unix::process::CommandExt;
+            child.pre_exec(|| {
+                libc::setpgid(0, 0);
+                Ok(())
+            });
+        }
+        let mut parent = child.spawn().expect("spawn sh");
+        let parent_pid = parent.id();
+        let mut line = String::new();
+        {
+            use std::io::BufRead;
+            let mut reader = std::io::BufReader::new(parent.stdout.take().unwrap());
+            reader.read_line(&mut line).unwrap();
+        }
+        let grandchild_pid: u32 = line.trim().parse().expect("grandchild pid");
+
+        // Cgroup-backed thread A lists only `parent_pid` in its `cgroup.procs`
+        // (simulating `grandchild_pid` having been placed in another cgroup).
+        fs::write(dir_a.join("cgroup.procs"), format!("{parent_pid}\n")).unwrap();
+        assert!(
+            !mgr.pid_belongs_to_thread("t-aaaa", grandchild_pid, Some(parent_pid), &[]),
+            "cgroup-backed thread must not accept a PID absent from its cgroup even in the harness's PGID"
+        );
+        assert!(
+            !mgr.thread_child_pids("t-aaaa", Some(parent_pid), &[])
+                .contains(&grandchild_pid),
+            "cgroup-backed thread_child_pids must not leak a PID absent from its cgroup"
+        );
+
+        // Once listed in `cgroup.procs`, cgroup membership accepts it.
+        fs::write(dir_a.join("cgroup.procs"), format!("{parent_pid}\n{grandchild_pid}\n")).unwrap();
+        assert!(mgr.pid_belongs_to_thread("t-aaaa", grandchild_pid, Some(parent_pid), &[]));
+        assert!(
+            mgr.thread_child_pids("t-aaaa", Some(parent_pid), &[])
+                .contains(&grandchild_pid)
+        );
+
+        // A recorded fallback launch (no cgroup) must STILL reject a PID owned
+        // by another thread's control group, even when it shares the fallback PGID.
+        let parent_started = sys::start_time(parent_pid).unwrap();
+        mgr.record_fallback_process("t-fallback", parent_pid, parent_started);
+        assert!(
+            !mgr.pid_belongs_to_thread("t-fallback", grandchild_pid, Some(parent_pid), &[]),
+            "fallback PGID must not admit a PID owned by another thread's cgroup"
+        );
+        assert!(
+            !mgr.thread_child_pids("t-fallback", Some(parent_pid), &[])
+                .contains(&grandchild_pid),
+            "fallback thread_child_pids must not admit a PID owned by another thread's cgroup"
+        );
+
+        // Once no other thread's cgroup owns `grandchild_pid`, the recorded
+        // fallback launch matches it via its POSIX process group.
+        fs::write(dir_a.join("cgroup.procs"), format!("{parent_pid}\n")).unwrap();
+        assert!(mgr.pid_belongs_to_thread("t-fallback", grandchild_pid, Some(parent_pid), &[]));
+        assert!(
+            mgr.thread_child_pids("t-fallback", Some(parent_pid), &[])
+                .contains(&grandchild_pid)
+        );
+
+        unsafe {
+            libc::kill(-(parent_pid as i32), libc::SIGKILL);
+        }
+        let _ = parent.wait();
         let _ = fs::remove_dir_all(&dir);
     }
 }

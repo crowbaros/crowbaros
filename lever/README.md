@@ -414,7 +414,54 @@ ACP today:
   `scroll(id, x, y, dx?, dy?, wait_ms?, capture?)`,
   `type(id, text, wait_ms?, capture?)`,
   `key(id, key, wait_ms?, capture?)`, and
-  `wait(id, wait_ms?, capture?)` (ADR 0046). Captures and input tools continue
+  unified `wait(on?, id?, app_id?, title?, pid?, command?, timeout_ms?, wait_ms?, capture?)` (ADR 0046, ADR 0052).
+  **Why one `wait` tool does both:** waiting for a shared window to draw is one
+  of the events a thread waits on in ADR 0052, so keeping one in-turn `wait`
+  tool avoids two overlapping wait verbs for Models to choose between and keeps
+  every existing `wait(id, wait_ms?, capture?)` call working unchanged as a
+  shorthand for `on: "window_drawn"`. For general in-turn waits, `on` names
+  `"window_opened"`, `"window_closed"`, `"window_drawn"`, or `"process_exited"`:
+  - `window_opened` / `window_closed` match optional `id`, `app_id`
+    (case-insensitive exact), or `title` (case-insensitive substring) on
+    windows visible in that thread's own desktop context (`crowbar_agent_context_v1`
+    on the thread's Fulcrum Wayland socket, primed before each turn is
+    dispatched so early window openings are not lost, and failing closed
+    without falling back to Lever's manager context if the thread watcher
+    cannot be established), returning only desktop-context metadata (`id`,
+    `app_id`, `title`, `workspace`) — never window contents — and never
+    delivering events for windows the thread cannot see.
+  - `window_drawn` (or shorthand `wait(id, wait_ms?, capture?)`) waits
+    asynchronously on Lever's `poll(2)` loop through Fulcrum's share-gated
+    `crowbar_agent_ops_v1.wait` up to 5 s (cancelling immediately on Stop) and
+    supports inline `capture: true`.
+  - `process_exited` waits for a non-harness process in the calling thread's
+    own control group (ADR 0050 — authoritative when control groups are active,
+    consulting POSIX process groups only for recorded fallback launches),
+    optionally filtered by `pid` or `command`, using subreaper `waitpid`
+    harvesting (for detached descendants) and non-blocking Linux `pidfd`s
+    (`PIDFD_GET_INFO` / `/proc/<pid>/stat` fallback, which also reads exit
+    status after a child is reaped by its own parent) so Lever returns the
+    exact `exit_code` or terminating `signal` (`signal_name`) and refuses PIDs
+    outside the calling thread's group. A wait with no `pid` looks at the
+    thread's processes every 50 ms, which alone would miss a child that starts,
+    ends and is reaped by its own parent in between. So while such a wait is
+    parked, Lever also reads the kernel's process events (`NETLINK_CONNECTOR`,
+    `CN_IDX_PROC`): it follows each fork by the thread's harness and processes,
+    and returns the exit, with its status, of any process that came from them.
+    The events cover the whole machine, so Lever reads them only while such a
+    wait is parked. Linux 6.6 and later send them to an unprivileged Lever
+    outside a container; where the kernel does not, a wait with no `pid` still
+    misses such a child. When the child is gone before Lever reads its fork,
+    the event carries no `command`, and a `command` filter does not match it.
+  All in-turn waits run asynchronously on Lever's `poll(2)` loop (event waits
+  capped at 180 s, default 30 s, bounded to 64 buffered events per kind/thread
+  and 8 active waits per thread), return `{ "matched": false, "timed_out": true, ... }`
+  when the time runs out, end immediately with an error when Stop (`stop` or
+  `stop-all`) or turn completion ends the turn, and remain allowed by default
+  in Ask first (`crowbar_wait`) because waiting changes nothing. A wait for a
+  window to open or close, or for a process to end, is an act of its turn that
+  shows as `working` while the wait is in progress and takes the wait's outcome
+  when it ends, so the person sees what the thread waits for. Captures and input tools continue
   working on a shared window after the person switches to another workspace
   (Fulcrum progresses the hidden window off screen at full speed while still
   refusing while locked). Every input tool requires a

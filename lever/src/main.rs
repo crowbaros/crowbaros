@@ -763,6 +763,16 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
             });
             i
         });
+        let wait_fds = service.wait_poll_fds();
+        let wait_fd_start = pollfds.len();
+        for fd in &wait_fds {
+            pollfds.push(libc::pollfd {
+                fd: *fd,
+                events: libc::POLLIN | libc::POLLRDHUP,
+                revents: 0,
+            });
+        }
+        let wait_fd_end = pollfds.len();
 
         // A peer whose requests wait, and who has made room for their
         // replies, is answered now and not at the next thing that happens.
@@ -840,7 +850,17 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         if let Some(i) = fulcrum_wayland_idx
             && pollfds[i].revents & (libc::POLLIN | libc::POLLRDHUP | libc::POLLHUP | libc::POLLERR) != 0
         {
-            service.on_fulcrum_wayland_readable();
+            let got = service.on_fulcrum_wayland_readable();
+            effects.broadcasts.extend(got.broadcasts);
+            effects.replies.extend(got.replies);
+        }
+        if pollfds[wait_fd_start..wait_fd_end]
+            .iter()
+            .any(|pfd| pfd.revents & (libc::POLLIN | libc::POLLRDHUP | libc::POLLHUP | libc::POLLERR) != 0)
+        {
+            let got = service.on_wait_fds_ready();
+            effects.broadcasts.extend(got.broadcasts);
+            effects.replies.extend(got.replies);
         }
         if let Some(i) = capture_worker_idx
             && pollfds[i].revents & libc::POLLIN != 0

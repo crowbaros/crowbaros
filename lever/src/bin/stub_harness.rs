@@ -427,14 +427,16 @@ enum Step {
     /// An act that asks first when the session's agent asks for its
     /// permission, and is carried out at once otherwise.
     Ask(AskStep),
-    /// Starts `sleep 600` as a child of the stub and writes its process ID
-    /// to `pid_file`. With `detach`, a shell starts it and ends at once, so
-    /// it is a child of no process of the stub's, as a command run in the
-    /// background is.
+    /// Starts `sleep 600` (or `command` via `sh -c` when set) as a child of the
+    /// stub and writes its process ID to `pid_file`. With `detach`, a shell
+    /// starts it and ends at once, so it is a child of no process of the
+    /// stub's, as a command run in the background is.
     Spawn {
         pid_file: String,
         #[serde(default)]
         detach: bool,
+        #[serde(default)]
+        command: Option<String>,
     },
     /// The session's mode changes to `mode` (a harness value), as when the
     /// harness changes it itself.
@@ -548,6 +550,10 @@ enum Step {
         /// Optional reply text template emitted after the call (`{mcp_result}`).
         #[serde(default)]
         reply: Option<String>,
+        /// Optional path to a file containing a PID to inject as `arguments.pid`
+        /// right before calling the MCP tool.
+        #[serde(default)]
+        pid_from_file: Option<String>,
     },
 }
 
@@ -1754,10 +1760,16 @@ fn emit_step(
             writer.send_raw_update(session_id, update.clone());
         }
         Step::Flood { bytes } => writer.send_unfinished(&vec![b'x'; *bytes]),
-        Step::Spawn { pid_file, detach: true } => {
+        Step::Spawn {
+            pid_file,
+            detach: true,
+            command,
+        } => {
+            let body = command.as_deref().unwrap_or("sleep 600");
+            let script = format!("({body}) >/dev/null 2>&1 & echo $! > \"$1\"");
             let _ = std::process::Command::new("sh")
                 .arg("-c")
-                .arg("sleep 600 >/dev/null 2>&1 & echo $! > \"$1\"")
+                .arg(&script)
                 .arg("sh")
                 .arg(pid_file)
                 .status();
@@ -1765,8 +1777,14 @@ fn emit_step(
         Step::Spawn {
             pid_file,
             detach: false,
+            command,
         } => {
-            if let Ok(child) = std::process::Command::new("sleep").arg("600").spawn() {
+            let spawned = if let Some(body) = command.as_deref() {
+                std::process::Command::new("sh").arg("-c").arg(body).spawn()
+            } else {
+                std::process::Command::new("sleep").arg("600").spawn()
+            };
+            if let Ok(child) = spawned {
                 let _ = std::fs::write(pid_file, child.id().to_string());
                 // Left running: the stub's own end must take it, or Lever.
                 std::mem::forget(child);
@@ -1931,6 +1949,9 @@ fn run_mcp_call(
         ToolCallStatus::Failed
     };
     act_update(writer, session_id, id, call.status, &outcome.1);
+    if cancel.is_cancelled() {
+        return Asked::Ended;
+    }
     if let Some(template) = reply {
         let text = template.replace("{mcp_result}", &outcome.1);
         writer.send_update(
@@ -2956,7 +2977,16 @@ fn run(options: Options) -> Result<(), String> {
                             send_meta_session,
                             shared_by_cwd,
                             reply,
+                            pid_from_file,
                         } => {
+                            let mut effective_args = arguments.clone();
+                            if let Some(path) = pid_from_file
+                                && let Ok(raw) = std::fs::read_to_string(path)
+                                && let Ok(pid) = raw.trim().parse::<u64>()
+                                && let Some(obj) = effective_args.as_object_mut()
+                            {
+                                obj.insert("pid".to_string(), json!(pid));
+                            }
                             let servers = if *shared_by_cwd {
                                 cwd_mcps_ref
                                     .lock()
@@ -2982,7 +3012,7 @@ fn run(options: Options) -> Result<(), String> {
                                 id,
                                 server,
                                 tool,
-                                arguments,
+                                &effective_args,
                                 *send_meta_session,
                                 reply.as_deref(),
                             );
@@ -3082,7 +3112,16 @@ fn run(options: Options) -> Result<(), String> {
                             send_meta_session,
                             shared_by_cwd,
                             reply,
+                            pid_from_file,
                         } => {
+                            let mut effective_args = arguments.clone();
+                            if let Some(path) = pid_from_file
+                                && let Ok(raw) = std::fs::read_to_string(path)
+                                && let Ok(pid) = raw.trim().parse::<u64>()
+                                && let Some(obj) = effective_args.as_object_mut()
+                            {
+                                obj.insert("pid".to_string(), json!(pid));
+                            }
                             let servers = if *shared_by_cwd {
                                 cwd_mcps_ref
                                     .lock()
@@ -3109,7 +3148,7 @@ fn run(options: Options) -> Result<(), String> {
                                 id,
                                 server,
                                 tool,
-                                arguments,
+                                &effective_args,
                                 *send_meta_session,
                                 reply.as_deref(),
                             );
