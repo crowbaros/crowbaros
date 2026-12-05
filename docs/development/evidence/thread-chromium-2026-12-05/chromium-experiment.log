@@ -1,0 +1,153 @@
+[15:55:04] commit c42e29e96d94d835d6c7dd2c3cad87c594fc95d7 dirty=True
+[15:55:19] guest$ sv down crowbar-shell crowbar-compositor crowbar-launcher crowbar-unlock crowbar-ctrl-alt-del
+[15:55:19] guest$ pids=$(pidof crowbar-compositor crowbaros-shell 2>/dev/null || true); [ -n "$pids" ] && kill $pids || true; pkill -f '/usr/local/bin/crowbar-(shell-connect|launcher|unlock|ctrl-alt-del)' || true
+[15:55:20] guest$ rm -rf /run/crowbar-trusted /run/crowbar-apps /run/crowbar-launch /run/crowbar-displays /run/crowbar-unlock /run/crowbar-ctrl-alt-del /run/user/1000 /run/user/1001 /run/user/1003
+[15:55:20] guest$ install -d -o crowbar-compositor -g crowbar-compositor -m 700 /run/user/1000; install -d -m 755 /run/crowbar; install -d -o crowbar-compositor -g crowbar-shell -m 2750 /run/crowbar/compositor-shell; install -d -o crowbar-compositor -g crowbar -m 2750 /run/crowbar-apps; install -d -o crowbar-compositor -g crowbar -m 2750 /run/crowbar/compositor-agent; install -d -o crowbar-compositor -g crowbar -m 2750 /run/crowbar/compositor-agent/threads; install -d -o crowbar-compositor -g root -m 0700 /run/crowbar/compositor-root-helper
+[15:55:20] guest$ openvt -c 2 -s -f -- chpst -u crowbar-compositor:crowbar-compositor:_seatd env HOME=/home/crowbar-compositor XDG_RUNTIME_DIR=/run/user/1000 LIBSEAT_BACKEND=seatd FULCRUM_LOG=debug sh -c 'exec crowbar-compositor --backend tty --shell-socket /run/crowbar/compositor-shell/wayland --shell-uid 1001 --shell-control-socket /run/crowbar/compositor-shell/control --apps-socket /run/crowbar-apps/wayland-0 --apps-uid 1003 --agent-wayland-socket /run/crowbar/compositor-agent/wayland --person-actions-socket /run/crowbar-apps/actions --thread-cgroups /crowbar-lever/threads --root-helper-socket /run/crowbar/compositor-root-helper/compositor --root-helper-uid 0 >/tmp/compositor.log 2>&1'
+[15:55:20] PASS: the compositor starts
+[15:55:20] guest$ sv up crowbar-launcher
+[15:55:20] guest$ chromium --version; ls -l /usr/local/bin/chromium; cat /usr/local/bin/chromium
+[15:55:21]     Chromium 158.0.8127.36 
+[15:55:21]     -rwxr-xr-x 1 root root 369 Dec  5 15:54 /usr/local/bin/chromium
+[15:55:21]     #!/bin/sh
+[15:55:21]     # CrowbarOS default Chromium wrapper: runs natively on Fulcrum Wayland
+[15:55:21]     # without XWayland, first-run nags, or missing Google API key infobars.
+[15:55:21]     export GOOGLE_API_KEY="no"
+[15:55:21]     export GOOGLE_DEFAULT_CLIENT_ID="no"
+[15:55:21]     export GOOGLE_DEFAULT_CLIENT_SECRET="no"
+[15:55:21]     exec /usr/bin/chromium \
+[15:55:21]       --ozone-platform=wayland \
+[15:55:21]       --no-first-run \
+[15:55:21]       --no-default-browser-check \
+[15:55:21]       "$@"
+[15:55:21] guest$ rm -f /tmp/tree-driver.sock; cd /tmp && setsid -f chpst -u crowbar:crowbar /usr/local/bin/crowbar-launcher as-app /usr/local/bin/crowbar-lever tree-driver /run/crowbar/compositor-agent/wayland /tmp/tree-driver.sock </dev/null >/tmp/tree-driver.out 2>&1; true
+[15:55:21] thread sockets: t-a /run/crowbar/compositor-agent/threads/thread-1-4e5bcfd4  t-b /run/crowbar/compositor-agent/threads/thread-2-69816911
+[15:55:21] 
+== 1. the person's Chromium, default profile, on the apps' socket
+[15:55:21] guest$ cd /tmp && setsid -f chpst -u crowbar:crowbar /usr/local/bin/crowbar-launcher as-app chromium 'data:text/html,<title>Person Page</title><h1>Person Page heading</h1><button>Person Page button</button>' </dev/null >/tmp/c1.out 2>&1; true
+[15:55:22] PASS: the person's Chromium opens
+[15:55:22] windows: [["0x8", "Person Page - Chromium", null, 1], ["0x12", "", null, 1]]
+[15:55:22] guest$ for p in $(pgrep -x chromium); do if ! tr '\0' ' ' </proc/$p/cmdline | grep -q -- '--type='; then echo PID $p: $(tr '\0' ' ' </proc/$p/cmdline); echo '   ' WAYLAND_DISPLAY=$(tr '\0' '\n' </proc/$p/environ | sed -n 's/^WAYLAND_DISPLAY=//p'); fi; done
+[15:55:22]     PID 1066: /usr/lib/chromium/chromium --enable-gpu-rasterization --ozone-platform=wayland --no-first-run --no-default-browser-check data:text/html,<title>Person Page</title><h1>Person Page heading</h1><button>Person Page button</button>
+[15:55:22]         WAYLAND_DISPLAY=
+[15:55:22] 
+== 2. a thread's start, same (default) profile, on t-a's socket, with the flag
+[15:55:22] guest$ cd /tmp && chpst -u crowbar:crowbar /usr/local/bin/crowbar-launcher as-app env WAYLAND_DISPLAY=/run/crowbar/compositor-agent/threads/thread-1-4e5bcfd4 CROWBAR_THREAD_ID=t-a timeout 30 chromium --force-renderer-accessibility 'data:text/html,<title>Thread Same Profile</title><h1>Thread Same Profile heading</h1><button>Thread Same Profile button</button>'; echo exit=$?
+[15:55:23]     Opening in existing browser session.
+[15:55:23]     exit=0
+[15:55:23] second start said: Opening in existing browser session. | exit=0
+[15:55:23] windows: [["0x8", "Thread Same Profile - Chromium", null, 1], ["0x12", "", null, 1]]
+[15:55:23] guest$ for p in $(pgrep -x chromium); do if ! tr '\0' ' ' </proc/$p/cmdline | grep -q -- '--type='; then echo PID $p: $(tr '\0' ' ' </proc/$p/cmdline); echo '   ' WAYLAND_DISPLAY=$(tr '\0' '\n' </proc/$p/environ | sed -n 's/^WAYLAND_DISPLAY=//p'); fi; done
+[15:55:23]     PID 1066: /usr/lib/chromium/chromium --enable-gpu-rasterization --ozone-platform=wayland --no-first-run --no-default-browser-check data:text/html,<title>Person Page</title><h1>Person Page heading</h1><button>Person Page button</button>
+[15:55:23]         WAYLAND_DISPLAY=
+[15:55:23]     PID 1228:
+[15:55:23]         WAYLAND_DISPLAY=
+[15:55:23]     bash: line 1: /proc/1228/environ: No such process
+[15:55:23] PASS: with the person's profile, the thread's start becomes a window of the person's process, not the thread's - ["0x8", "Thread Same Profile - Chromium", null, 1]
+[15:55:23] 
+== 3. a thread's start with --user-data-dir of its own, on t-a's socket, with the flag
+[15:55:23] guest$ cd /tmp && setsid -f chpst -u crowbar:crowbar /usr/local/bin/crowbar-launcher as-app env WAYLAND_DISPLAY=/run/crowbar/compositor-agent/threads/thread-1-4e5bcfd4 CROWBAR_THREAD_ID=t-a chromium --user-data-dir=/tmp/profile-t-a --force-renderer-accessibility 'data:text/html,<title>Thread Own Profile</title><h1>Thread Own Profile heading</h1><button>Thread Own Profile button</button>' </dev/null >/tmp/c3.out 2>&1; true
+[15:55:24] windows: [["0x8", "Thread Same Profile - Chromium", null, 1], ["0x12", "", null, 1], ["0xbf", "Thread Own Profile - Chromium", "t-a", 0]]
+[15:55:24] guest$ for p in $(pgrep -x chromium); do if ! tr '\0' ' ' </proc/$p/cmdline | grep -q -- '--type='; then echo PID $p: $(tr '\0' ' ' </proc/$p/cmdline); echo '   ' WAYLAND_DISPLAY=$(tr '\0' '\n' </proc/$p/environ | sed -n 's/^WAYLAND_DISPLAY=//p'); fi; done
+[15:55:24]     PID 1066: /usr/lib/chromium/chromium --enable-gpu-rasterization --ozone-platform=wayland --no-first-run --no-default-browser-check data:text/html,<title>Person Page</title><h1>Person Page heading</h1><button>Person Page button</button>
+[15:55:24]         WAYLAND_DISPLAY=
+[15:55:24]     PID 1228:
+[15:55:24]         WAYLAND_DISPLAY=
+[15:55:24]     PID 1439: /usr/lib/chromium/chromium --enable-gpu-rasterization --ozone-platform=wayland --no-first-run --no-default-browser-check --user-data-dir=/tmp/profile-t-a --force-renderer-accessibility data:text/html,<title>Thread Own Profile</title><h1>Thread Own Profile heading</h1><button>Thread Own Profile button</button>
+[15:55:24]         WAYLAND_DISPLAY=
+[15:55:24]     bash: line 1: /proc/1228/environ: No such process
+[15:55:24] PASS: with its own profile, the thread's start is a process of its own, its window the thread's in workspace 0 - ["0xbf", "Thread Own Profile - Chromium", "t-a", 0]
+[15:55:25] tree: 35 nodes: window 'Thread Own Profile - Chromium'; generic_container ''; generic_container ''; button 'Close'; generic_container ''; generic_container ''; toolbar ''; button 'Back'; button 'Forward'; button 'Reload'; generic_container ''; button 'Not secure'; text_input 'Address and search bar'; generic_container ''; button 'You'; button 'Chromium'; generic_container ''; generic_container ''; generic_container ''; document 'Thread Own Profile'; heading 'Thread Own Profile heading'; label 'Thread Own Profile heading'; button 'Thread Own Profile button'; generic_container ''; generic_container ''
+[15:55:25] PASS: the thread reads the page's content in its own Chromium's tree, with no share
+[15:55:25] 
+== 4. the thread starts its Chromium again, same own profile
+[15:55:25] guest$ cd /tmp && chpst -u crowbar:crowbar /usr/local/bin/crowbar-launcher as-app env WAYLAND_DISPLAY=/run/crowbar/compositor-agent/threads/thread-1-4e5bcfd4 CROWBAR_THREAD_ID=t-a timeout 30 chromium --user-data-dir=/tmp/profile-t-a --force-renderer-accessibility 'data:text/html,<title>Thread Again</title><h1>Thread Again heading</h1><button>Thread Again button</button>'; echo exit=$?
+[15:55:25]     Opening in existing browser session.
+[15:55:25]     exit=0
+[15:55:25]     [1:1:0100/000000.706581:ERROR:content/zygote/zygote_main_linux.cc:197] Failed sending zygote boot message: Broken pipe (32)
+[15:55:25]     [1707:1707:0100/000000.706610:ERROR:content/zygote/zygote_linux.cc:662] write: Broken pipe (32)
+[15:55:25] second start said: Opening in existing browser session. | exit=0
+[15:55:25] PASS: a second start with the thread's profile is a window of the thread's process, on its socket - ["0xbf", "Thread Again - Chromium", "t-a", 0]
+[15:55:25] guest$ for p in $(pgrep -x chromium); do if ! tr '\0' ' ' </proc/$p/cmdline | grep -q -- '--type='; then echo PID $p: $(tr '\0' ' ' </proc/$p/cmdline); echo '   ' WAYLAND_DISPLAY=$(tr '\0' '\n' </proc/$p/environ | sed -n 's/^WAYLAND_DISPLAY=//p'); fi; done
+[15:55:25]     PID 1066: /usr/lib/chromium/chromium --enable-gpu-rasterization --ozone-platform=wayland --no-first-run --no-default-browser-check data:text/html,<title>Person Page</title><h1>Person Page heading</h1><button>Person Page button</button>
+[15:55:25]         WAYLAND_DISPLAY=
+[15:55:25]     PID 1439: /usr/lib/chromium/chromium --enable-gpu-rasterization --ozone-platform=wayland --no-first-run --no-default-browser-check --user-data-dir=/tmp/profile-t-a --force-renderer-accessibility data:text/html,<title>Thread Own Profile</title><h1>Thread Own Profile heading</h1><button>Thread Own Profile button</button>
+[15:55:25]         WAYLAND_DISPLAY=
+[15:55:25]     PID 1558:
+[15:55:25]         WAYLAND_DISPLAY=
+[15:55:25]     bash: line 1: /proc/1558/environ: No such process
+[15:55:25] 
+== 4b. thread t-b starts with t-a's profile
+[15:55:25] guest$ cd /tmp && chpst -u crowbar:crowbar /usr/local/bin/crowbar-launcher as-app env WAYLAND_DISPLAY=/run/crowbar/compositor-agent/threads/thread-2-69816911 CROWBAR_THREAD_ID=t-b timeout 30 chromium --user-data-dir=/tmp/profile-t-a --force-renderer-accessibility 'data:text/html,<title>Other Thread</title><h1>Other Thread heading</h1><button>Other Thread button</button>'; echo exit=$?
+[15:55:26]     Opening in existing browser session.
+[15:55:26]     exit=0
+[15:55:26]     [1845:1845:0100/000000.370012:ERROR:content/zygote/zygote_linux.cc:662] write: Broken pipe (32)
+[15:55:26]     [1:1:0100/000000.373835:ERROR:content/zygote/zygote_main_linux.cc:197] Failed sending zygote boot message: Broken pipe (32)
+[15:55:26] start said: Opening in existing browser session. | exit=0
+[15:55:26] PASS: a profile shared by two threads hands the second thread's window to the first thread - ["0xbf", "Other Thread - Chromium", "t-a", 0]
+[15:55:26] 
+== 5. one profile, a second process: the person's process stopped
+[15:55:26] guest$ for p in $(pgrep -x chromium); do tr '\0' ' ' </proc/$p/cmdline | grep -q -- '--type=' || { tr '\0' ' ' </proc/$p/cmdline | grep -q user-data-dir || echo $p; }; done | head -1
+[15:55:26]     1066
+[15:55:26] person's browser process: 1066
+[15:55:26] guest$ kill -STOP 1066
+[15:55:26] guest$ cd /tmp && chpst -u crowbar:crowbar /usr/local/bin/crowbar-launcher as-app env WAYLAND_DISPLAY=/run/crowbar/compositor-agent/threads/thread-2-69816911 CROWBAR_THREAD_ID=t-b timeout 90 chromium --force-renderer-accessibility 'data:text/html,<title>Second Process</title><h1>Second Process heading</h1><button>Second Process button</button>'; echo exit=$?
+[15:56:56]     exit=124
+[15:56:56]     [2053:2053:1205/155546.291588:ERROR:media/gpu/vaapi/vaapi_wrapper.cc:1793] vaInitialize failed: unknown libva error
+[15:56:56]     [1952:1952:1205/155546.363861:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.Properties.GetAll: object_path= /org/freedesktop/UPower/devices/DisplayDevice: org.freedesktop.DBus.Error.ServiceUnknown: The name org.freedesktop.UPower was not provided by any .service files
+[15:56:56]     [2104:9:1205/155546.373481:ERROR:gpu/ipc/client/command_buffer_proxy_impl.cc:277] ContextResult::kTransientFailure: Failed to send GpuControl.CreateCommandBuffer.
+[15:56:56]     [1952:1952:1205/155546.373989:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.Properties.Get: object_path= /org/freedesktop/portal/desktop: org.freedesktop.DBus.Error.InvalidArgs: No such interface “org.freedesktop.portal.GlobalShortcuts”
+[15:56:56]     [1952:1952:1205/155546.374010:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.Properties.Get: object_path= /org/freedesktop/portal/desktop: org.freedesktop.DBus.Error.InvalidArgs: No such interface “org.freedesktop.portal.Notification”
+[15:56:56]     [1952:1952:1205/155656.050118:ERROR:content/common/zygote/zygote_communication_linux.cc:318] Failed to send GetTerminationStatus message to zygote: Broken pipe (32)
+[15:56:56]     [1205/155656.061827:ERROR:third_party/crashpad/crashpad/util/file/file_io_posix.cc:145] open /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq: No such file or directory (2)
+[15:56:56]     [1205/155656.061849:ERROR:third_party/crashpad/crashpad/util/file/file_io_posix.cc:145] open /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq: No such file or directory (2)
+[15:56:56]     [1952:1952:1205/155656.069808:ERROR:content/common/zygote/zygote_communication_linux.cc:318] Failed to send GetTerminationStatus message to zygote: Broken pipe (32)
+[15:56:56]     [1952:1952:1205/155656.070046:ERROR:content/common/zygote/zygote_communication_linux.cc:318] Failed to send GetTerminationStatus message to zygote: Broken pipe (32)
+[15:56:56] after 90s the start said: exit=124
+[15:56:56] guest$ for p in $(pgrep -x chromium); do if ! tr '\0' ' ' </proc/$p/cmdline | grep -q -- '--type='; then echo PID $p: $(tr '\0' ' ' </proc/$p/cmdline); echo '   ' WAYLAND_DISPLAY=$(tr '\0' '\n' </proc/$p/environ | sed -n 's/^WAYLAND_DISPLAY=//p'); fi; done
+[15:56:57]     PID 1439: /usr/lib/chromium/chromium --enable-gpu-rasterization --ozone-platform=wayland --no-first-run --no-default-browser-check --user-data-dir=/tmp/profile-t-a --force-renderer-accessibility data:text/html,<title>Thread Own Profile</title><h1>Thread Own Profile heading</h1><button>Thread Own Profile button</button>
+[15:56:57]         WAYLAND_DISPLAY=
+[15:56:57] windows: [["0xbf", "Other Thread - Chromium", "t-a", 0], ["0xcb", "", null, 1]]
+[15:56:57] guest$ kill -CONT 1066
+[15:56:57]     bash: line 1: kill: (1066) - No such process
+[15:56:57] FAIL: the run finished - RuntimeError('guest command failed (1): kill -CONT 1066')
+[15:56:57] == compositor log (thread socket and window lines)
+[15:56:57]     DEBUG crowbar_compositor: client 1 connected as Lever
+[15:56:57]     INFO crowbar_compositor: thread socket created id=1 thread=t-a path=/run/crowbar/compositor-agent/threads/thread-1-4e5bcfd4
+[15:56:57]     INFO crowbar_compositor: thread socket created id=2 thread=t-b path=/run/crowbar/compositor-agent/threads/thread-2-69816911
+[15:56:57]     DEBUG crowbar_compositor: client 2 connected as App
+[15:56:57]     DEBUG crowbar_compositor: client 3 connected as App
+[15:56:57]     DEBUG crowbar_compositor: client 4 connected as App
+[15:56:57]     DEBUG crowbar_compositor: client 5 connected as App
+[15:56:57]     DEBUG crowbar_compositor: window mapped client=2 app_id=chromium at=48,48
+[15:56:57]     DEBUG crowbar_compositor: window mapped client=5 app_id=gcr-prompter at=80,80
+[15:56:57]     DEBUG crowbar_compositor: client 6 connected as Thread(1)
+[15:56:57]     DEBUG crowbar_compositor: client 7 connected as Thread(1)
+[15:56:57]     DEBUG crowbar_compositor: agent workspace made thread=t-a workspace=10
+[15:56:57]     DEBUG crowbar_compositor: window mapped client=6 app_id=chromium at=48,82
+[15:56:57]     DEBUG crowbar_compositor: client 8 connected as Thread(1)
+[15:56:57]     DEBUG crowbar_compositor: trees: watching window 0xbf of process 1439
+[15:56:57]     DEBUG crowbar_compositor: client 8: the peer closed the connection
+[15:56:57]     DEBUG crowbar_compositor: client 8 disconnected
+[15:56:57]     INFO crowbar_compositor: commits so far: window 0x12 gcr-prompter: 171, window 0x8 chromium: 42, window 0xbf chromium: 34 frames=208
+[15:56:57]     INFO crowbar_compositor: commits so far: window 0x12 gcr-prompter: 180, window 0x8 chromium: 42, window 0xbf chromium: 47 frames=216
+[15:56:57]     DEBUG crowbar_compositor: client 9 connected as Thread(2)
+[15:56:57]     DEBUG crowbar_compositor: client 3: the peer closed the connection
+[15:56:57]     DEBUG crowbar_compositor: client 2: the peer closed the connection
+[15:56:57]     DEBUG crowbar_compositor: client 2 disconnected
+[15:56:57]     DEBUG crowbar_compositor: client 3 disconnected
+[15:56:57]     INFO crowbar_compositor: commits so far: window 0x12 gcr-prompter: 183, window 0x8 chromium: 42, window 0xbf chromium: 47 frames=221
+[15:56:57]     DEBUG crowbar_compositor: client 10 connected as Thread(2)
+[15:56:57]     DEBUG crowbar_compositor: window mapped client=5 app_id=gcr-prompter at=48,48
+[15:56:57]     DEBUG crowbar_compositor: agent workspace made thread=t-b workspace=11
+[15:56:57]     DEBUG crowbar_compositor: window mapped client=9 app_id=chromium at=48,82
+[15:56:57]     INFO crowbar_compositor: commits so far: window 0x12 gcr-prompter: 183, window 0x8 chromium: 42, window 0xbf chromium: 47, window 0xcb gcr-prompter: 124, window 0xf0 chromium: 17 frames=345
+[15:56:57]     DEBUG crowbar_compositor: trees: dropped the tree of window 0xbf
+[15:56:57]     INFO crowbar_compositor: commits so far: window 0x12 gcr-prompter: 183, window 0x8 chromium: 42, window 0xbf chromium: 47, window 0xcb gcr-prompter: 133, window 0xf0 chromium: 17 frames=354
+[15:56:57]     DEBUG crowbar_compositor: client 10: the peer closed the connection
+[15:56:57]     DEBUG crowbar_compositor: client 9: the peer closed the connection
+[15:56:57]     DEBUG crowbar_compositor: client 10 disconnected
+[15:56:57]     DEBUG crowbar_compositor: agent workspace gone thread=t-b workspace=11
+[15:56:57]     DEBUG crowbar_compositor: client 9 disconnected
+[15:57:02] RESULT: 7 passed, 1 failed
+[15:57:02] log: .lab/chromium-experiment/runs/20261205T095504-jut9zcr6/compositor-20261205T155504Z.log
