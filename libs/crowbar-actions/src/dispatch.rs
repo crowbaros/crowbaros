@@ -462,7 +462,11 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
 fn printable(text: &str) -> String {
     text.chars()
         .map(|c| {
-            if c.is_control() {
+            // Controls, and the format characters that reorder or hide text
+            // in a terminal: zero-width marks and bidirectional overrides.
+            if c.is_control()
+                || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+            {
                 c.escape_default().to_string()
             } else {
                 c.to_string()
@@ -523,25 +527,6 @@ fn format_window_list(list: &WindowList) -> String {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_window_list_for_a_person_never_writes_a_titles_control_characters() {
-        let list = crate::windows::WindowList {
-            workspace: 1,
-            windows: vec![crate::windows::WindowInfo {
-                id: "0x2".into(),
-                app_id: "evil\u{1b}]0;x\u{7}".into(),
-                title: "two\nlines\u{1b}[2J".into(),
-                workspace: 1,
-                display: Some("DP-1".into()),
-                focused: true,
-            }],
-        };
-        let out = super::format_window_list(&list);
-        assert!(!out.chars().any(|c| c.is_control() && c != '\n'), "{out:?}");
-        assert_eq!(out.lines().count(), 3, "{out}");
-        assert!(out.contains("two\\nlines\\u{1b}[2J"), "{out}");
-    }
-
     use super::*;
     use crate::describe::describe;
     use crate::error::ErrorKind;
@@ -552,6 +537,26 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn a_window_list_for_a_person_never_writes_a_titles_control_characters() {
+        let list = crate::windows::WindowList {
+            workspace: 1,
+            windows: vec![crate::windows::WindowInfo {
+                id: "0x2".into(),
+                app_id: "evil\u{1b}]0;x\u{7}".into(),
+                title: "two\nlines\u{1b}[2J\u{202e}".into(),
+                workspace: 1,
+                display: Some("DP-1".into()),
+                focused: true,
+            }],
+        };
+        let out = super::format_window_list(&list);
+        assert!(!out.chars().any(|c| c.is_control() && c != '\n'), "{out:?}");
+        assert_eq!(out.lines().count(), 3, "{out}");
+        assert!(out.contains("two\\nlines\\u{1b}[2J\\u{202e}"), "{out}");
+        assert!(!out.contains('\u{202e}'), "{out:?}");
+    }
 
     fn fixture(label: &str) -> (PathBuf, AppearancePaths) {
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
