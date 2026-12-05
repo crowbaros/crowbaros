@@ -3763,6 +3763,7 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
     });
     sender.dispatch(AgentCommand::Send {
         thread: None,
+        instance: None,
         text: "hello".into(),
         mode: Some("plan".into()),
         model: Some("acme/large".into()),

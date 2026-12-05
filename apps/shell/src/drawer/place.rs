@@ -101,24 +101,37 @@ pub enum Keeper {
 #[derive(Clone)]
 pub struct Saver {
     places: std::sync::mpsc::Sender<DrawerPlace>,
+    in_flight: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Saver {
     pub fn new(mut save: impl FnMut(DrawerPlace) + Send + 'static) -> Self {
         let (places, waiting) = std::sync::mpsc::channel::<DrawerPlace>();
+        let in_flight = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let worker_counter = std::sync::Arc::clone(&in_flight);
         std::thread::spawn(move || {
             while let Ok(mut place) = waiting.recv() {
+                let mut drained = 1usize;
                 while let Ok(newer) = waiting.try_recv() {
                     place = newer;
+                    drained += 1;
                 }
                 save(place);
+                worker_counter.fetch_sub(drained, std::sync::atomic::Ordering::Release);
             }
         });
-        Saver { places }
+        Saver { places, in_flight }
     }
 
     pub fn save(&self, place: DrawerPlace) {
-        let _ = self.places.send(place);
+        self.in_flight.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        if self.places.send(place).is_err() {
+            self.in_flight.fetch_sub(1, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    pub fn is_saving(&self) -> bool {
+        self.in_flight.load(std::sync::atomic::Ordering::Acquire) > 0
     }
 }
 
@@ -148,6 +161,14 @@ impl Keeper {
                 .drawer_place()
                 .map(|value| from_value(&value))
                 .unwrap_or_default(),
+        }
+    }
+
+    /// True while a local save is still being written to the launcher service.
+    pub fn is_saving(&self) -> bool {
+        match self {
+            Keeper::Launcher(_, saver) => saver.is_saving(),
+            Keeper::Nowhere | Keeper::File(_) => false,
         }
     }
 

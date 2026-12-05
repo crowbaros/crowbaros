@@ -257,6 +257,10 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                     refresh = true;
                 }
             }
+            Event::SettingsLaunch(result) => match result {
+                Ok(()) => log::info!("SHELL lever-settings launched=true"),
+                Err(error) => log::warn!("SHELL lever-settings launched=false error={error}"),
+            },
             Event::Apps(catalog) => {
                 let gone = model.update(cx, |m, _| {
                     m.apps = catalog.apps;
@@ -339,8 +343,9 @@ fn tick(model: &Entity<Model>, cx: &mut App) -> bool {
     if timer_changed && let Some(w) = calendar_handle {
         let _ = w.update(cx, |_, _, cx| cx.notify());
     }
+    let drawer_changed = drawer::sync_external_drawer_place(model, cx);
     notifications::follow_agent(model, cx);
-    refresh
+    refresh || drawer_changed
 }
 
 fn main() -> anyhow::Result<()> {

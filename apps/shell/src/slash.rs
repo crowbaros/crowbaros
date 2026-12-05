@@ -19,6 +19,7 @@ pub enum Own {
     DefaultMode,
     FreeModels,
     SignIn,
+    Settings,
     New,
     Threads,
     Project,
@@ -29,13 +30,14 @@ pub enum Own {
 
 impl Own {
     /// Every command of the drawer's, in the order the list has them.
-    pub const ALL: [Own; 12] = [
+    pub const ALL: [Own; 13] = [
         Own::Model,
         Own::Effort,
         Own::Mode,
         Own::DefaultMode,
         Own::FreeModels,
         Own::SignIn,
+        Own::Settings,
         Own::New,
         Own::Threads,
         Own::Project,
@@ -52,6 +54,7 @@ impl Own {
             Own::DefaultMode => "default-mode",
             Own::FreeModels => "free-models",
             Own::SignIn => "sign-in",
+            Own::Settings => "settings",
             Own::New => "new",
             Own::Threads => "threads",
             Own::Project => "project",
@@ -69,6 +72,7 @@ impl Own {
             Own::DefaultMode => "Pick the mode new threads start in",
             Own::FreeModels => "Turn free hosted Models on or off",
             Own::SignIn => "Sign in to a Model provider in a terminal",
+            Own::Settings => "Open Lever Settings",
             Own::New => "Start a new thread",
             Own::Threads => "Go to the list of threads",
             Own::Project => "Make this thread a project",
@@ -102,7 +106,7 @@ impl Own {
     /// Why the command cannot be taken now, when it cannot.
     fn refusal(self, state: &AgentState) -> Option<String> {
         const WORKING: &str = "The Agent is working on this thread. /stop ends the turn.";
-        if !state.connected && self != Own::Threads {
+        if !state.connected && !matches!(self, Own::Threads | Own::Settings) {
             return Some("The Agent is not reachable right now.".into());
         }
         match self {
@@ -191,11 +195,13 @@ pub enum Take {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Run {
     PickModel(String),
+    PickInstanceModel { instance: String, model: String },
     PickEffort(String),
     PickMode(String),
     PickDefaultMode(String),
     SetFreeModels(bool),
     SignIn,
+    Settings,
     New,
     Threads,
     MakeProject,
@@ -359,6 +365,7 @@ fn commands(query: &str, state: &AgentState) -> Menu {
             None if own.takes_choice() => Take::Fill(format!("/{} ", own.name())),
             None => Take::Run(match own {
                 Own::SignIn => Run::SignIn,
+                Own::Settings => Run::Settings,
                 Own::New => Run::New,
                 Own::Threads => Run::Threads,
                 Own::Project => Run::MakeProject,
@@ -679,6 +686,7 @@ pub fn resolve(text: &str, state: &AgentState) -> Resolve {
         }
         return Resolve::Run(match own {
             Own::SignIn => Run::SignIn,
+            Own::Settings => Run::Settings,
             Own::New => Run::New,
             Own::Threads => Run::Threads,
             Own::Project => Run::MakeProject,
@@ -813,13 +821,14 @@ mod tests {
                 "/default-mode",
                 "/free-models",
                 "/sign-in",
+                "/settings",
                 "/new",
                 "/threads",
                 "/review",
                 "/compact"
             ]
         );
-        let review = &menu.items[8];
+        let review = &menu.items[9];
         assert_eq!(
             (review.tag.as_deref(), review.detail.as_str()),
             (Some("OpenCode"), "review changes")
@@ -829,7 +838,8 @@ mod tests {
         assert_eq!(menu.items[0].take, Take::Fill("/model ".into()));
         assert_eq!(menu.items[4].take, Take::Fill("/free-models ".into()));
         assert_eq!(menu.items[5].take, Take::Run(Run::SignIn));
-        assert_eq!(menu.items[6].take, Take::Run(Run::New));
+        assert_eq!(menu.items[6].take, Take::Run(Run::Settings));
+        assert_eq!(menu.items[7].take, Take::Run(Run::New));
         assert_eq!(menu.start(), 0);
     }
 
@@ -909,7 +919,7 @@ mod tests {
             Resolve::Refuse(Own::Mode.refusal(&state).unwrap())
         );
 
-        // Out of reach, only the list of threads is at hand.
+        // Out of reach, only the list of threads and Lever Settings are at hand.
         state.sending = false;
         state.connected = false;
         let away = menu("/", &state, None).unwrap();
@@ -917,8 +927,9 @@ mod tests {
         assert!(own.clone().count() >= 7);
         assert!(
             own.into_iter()
-                .all(|item| item.refusal.is_some() == (item.label != "/threads"))
+                .all(|item| item.refusal.is_some() == !matches!(item.label.as_str(), "/threads" | "/settings"))
         );
+        assert_eq!(resolve("/settings", &state), Resolve::Run(Run::Settings));
     }
 
     #[test]
