@@ -94,6 +94,9 @@ pub(super) struct LaterWaits {
     start_retry: HashMap<String, Instant>,
     /// Waits with an event whose turn is to start once their thread is free.
     pending: HashSet<String>,
+    /// Threads the person stopped, until their next message: no wait is set
+    /// on one, even by a subagent the Stop left working.
+    stopped: HashSet<String>,
 }
 
 impl LaterWaits {
@@ -879,7 +882,8 @@ impl Service {
             broadcasts: Vec::new(),
         };
         // A Stop holds every wait: none is set after one.
-        if self.turns.held_stops.contains(thread_id)
+        if self.later.stopped.contains(thread_id)
+            || self.turns.held_stops.contains(thread_id)
             || self
                 .turns
                 .working_turns
@@ -1092,6 +1096,9 @@ impl Service {
     /// (ADR 0058).
     pub(super) fn hold_waits_for_stop(&mut self, thread_id: Option<&str>, log: &mut Log) -> Vec<Broadcast> {
         self.load_later_waits(log);
+        if let Some(tid) = thread_id {
+            self.later.stopped.insert(tid.to_string());
+        }
         match self.store.hold_waits(thread_id, HELD_FOR_STOP, unix_now()) {
             Ok(held) => held
                 .iter()
@@ -1112,6 +1119,7 @@ impl Service {
     /// was held, ends: what came then starts no turn.
     pub(super) fn lift_waits(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
         self.load_later_waits(log);
+        self.later.stopped.remove(thread_id);
         let now = unix_now();
         let lifted = match self.store.lift_waits(thread_id, now) {
             Ok(lifted) => lifted,
@@ -1159,6 +1167,8 @@ impl Service {
     /// Ends the waits of a thread that is archived or deleted.
     pub(super) fn end_thread_waits(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
         self.load_later_waits(log);
+        self.later.stopped.remove(thread_id);
+        self.later.watcher_tried.remove(thread_id);
         match self.store.delete_thread_waits(thread_id) {
             Ok(ended) => ended
                 .into_iter()
