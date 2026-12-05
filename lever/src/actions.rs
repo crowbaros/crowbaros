@@ -29,6 +29,11 @@ pub const ENV_CROWBAR_BIN: &str = "CROWBAR_BIN";
 /// attribute acts to that thread alongside its control group.
 pub const ENV_THREAD_ID: &str = "CROWBAR_THREAD_ID";
 
+/// Environment variable naming a Wayland socket. Lever sets it to the
+/// thread's own Fulcrum socket for each thread's `crowbar` call, so an action
+/// that reaches Fulcrum, such as one on windows, does so as that thread.
+pub const ENV_WAYLAND_DISPLAY: &str = "WAYLAND_DISPLAY";
+
 /// Default installed location of `crowbar` on Base.
 pub const DEFAULT_CROWBAR_BIN: &str = "/usr/local/bin/crowbar";
 
@@ -211,34 +216,24 @@ pub fn resolve_crowbar_bin() -> Option<PathBuf> {
 /// Runs `program` with `args` and optional stdin via [`WorkerChild`] (so
 /// Lever's orphan reaper and harness process-tree tracking never interfere with
 /// it), setting [`ENV_THREAD_ID`] and placing the child in `cgroup_dir` when
-/// invoked for a thread, and collecting bounded stdout and stderr within
-/// `timeout`.
+/// invoked for a thread, setting [`ENV_WAYLAND_DISPLAY`] to `wayland_display`
+/// (and removing Lever's own otherwise), and collecting bounded stdout and
+/// stderr within `timeout`.
+#[allow(clippy::too_many_arguments)]
 fn run_bounded(
     program: &Path,
     args: &[&str],
     stdin_bytes: Option<&[u8]>,
     thread_id: Option<&str>,
     cgroup_dir: Option<&Path>,
+    wayland_display: Option<&Path>,
     mut log: Option<&mut Log>,
     timeout: Duration,
 ) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
     let build_cmd = || {
         let mut cmd = Command::new(program);
         cmd.args(args);
-        // Strip Lever's internal MCP bridge secrets from external commands.
-        for key in [
-            mcp::ENV_MCP_SOCKET,
-            mcp::ENV_MCP_AUTH,
-            mcp::ENV_MCP_SESSION,
-            mcp::ENV_MCP_META_SESSION_KEY,
-        ] {
-            cmd.env_remove(key);
-        }
-        if let Some(tid) = thread_id {
-            cmd.env(ENV_THREAD_ID, tid);
-        } else {
-            cmd.env_remove(ENV_THREAD_ID);
-        }
+        set_child_env(&mut cmd, thread_id, wayland_display);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         if stdin_bytes.is_some() {
             cmd.stdin(Stdio::piped());
@@ -334,6 +329,32 @@ fn run_bounded(
     }
     let code = status.code().unwrap_or(-1);
     Ok((code, stdout, stderr))
+}
+
+/// Sets the environment of a `crowbar` child: strips Lever's internal MCP
+/// bridge secrets, and sets [`ENV_THREAD_ID`] and [`ENV_WAYLAND_DISPLAY`] for
+/// a thread's call, removing both otherwise.
+fn set_child_env(cmd: &mut Command, thread_id: Option<&str>, wayland_display: Option<&Path>) {
+    for key in [
+        mcp::ENV_MCP_SOCKET,
+        mcp::ENV_MCP_AUTH,
+        mcp::ENV_MCP_SESSION,
+        mcp::ENV_MCP_META_SESSION_KEY,
+    ] {
+        cmd.env_remove(key);
+    }
+    if let Some(tid) = thread_id {
+        cmd.env(ENV_THREAD_ID, tid);
+    } else {
+        cmd.env_remove(ENV_THREAD_ID);
+    }
+    // A thread's call speaks to Fulcrum only on that thread's socket, and
+    // never on whatever socket Lever itself was started with.
+    if let Some(display) = wayland_display.filter(|_| thread_id.is_some()) {
+        cmd.env(ENV_WAYLAND_DISPLAY, display);
+    } else {
+        cmd.env_remove(ENV_WAYLAND_DISPLAY);
+    }
 }
 
 fn read_bounded_pipe(pipe: Option<impl Read>, limit: usize) -> (Vec<u8>, bool) {
@@ -449,7 +470,7 @@ impl ActionCatalog {
             return Ok(changed);
         }
 
-        let (code, stdout, stderr) = run_bounded(bin, &["describe"], None, None, None, None, DESCRIBE_TIMEOUT)?;
+        let (code, stdout, stderr) = run_bounded(bin, &["describe"], None, None, None, None, None, DESCRIBE_TIMEOUT)?;
         if code != 0 {
             let err_text = String::from_utf8_lossy(&stderr).trim().to_string();
             return Err(format!("crowbar describe exited with status {code}: {err_text}"));
@@ -464,13 +485,17 @@ impl ActionCatalog {
     /// Invokes one discovered OS action via `crowbar <thing> <act> --json --input -`
     /// on behalf of `thread_id`, setting [`ENV_THREAD_ID`] and placing the child
     /// into `cgroup_dir` when available so the root helper (ADR 0054) attributes
-    /// the act to that thread.
+    /// the act to that thread, and setting [`ENV_WAYLAND_DISPLAY`] to the
+    /// thread's own Fulcrum socket when there is one, so an action that reaches
+    /// Fulcrum does so as that thread. With no socket, the child has no
+    /// `WAYLAND_DISPLAY`, and an action that needs one reports it unavailable.
     pub fn invoke(
         &self,
         action: &ActionTool,
         arguments: &Value,
         thread_id: &str,
         cgroup_dir: Option<&Path>,
+        wayland_display: Option<&Path>,
         log: Option<&mut Log>,
     ) -> (bool, String) {
         let Some(bin) = self.binary.as_ref() else {
@@ -494,6 +519,7 @@ impl ActionCatalog {
             Some(&bytes),
             Some(thread_id),
             cgroup_dir,
+            wayland_display,
             log,
             INVOKE_TIMEOUT,
         ) {
@@ -735,20 +761,20 @@ exit 1
 
         let catalog = ActionCatalog::new(Some(bin));
         let json_action = catalog.get("demo_jsonerr").unwrap();
-        let (ok, msg) = catalog.invoke(json_action, &json!({}), "t-test1", None, None);
+        let (ok, msg) = catalog.invoke(json_action, &json!({}), "t-test1", None, None, None);
         assert!(!ok);
         assert_eq!(msg, "invalid-input: bad theme");
 
-        let (ok, msg) = catalog.invoke(json_action, &json!(["not-an-object"]), "t-test1", None, None);
+        let (ok, msg) = catalog.invoke(json_action, &json!(["not-an-object"]), "t-test1", None, None, None);
         assert!(!ok);
         assert!(msg.contains("must be a JSON object"), "{msg}");
 
-        let (ok, msg) = catalog.invoke(json_action, &json!({}), "", None, None);
+        let (ok, msg) = catalog.invoke(json_action, &json!({}), "", None, None, None);
         assert!(!ok);
         assert!(msg.contains("Missing calling thread ID"), "{msg}");
 
         let plain_action = catalog.get("demo_plainerr").unwrap();
-        let (ok, msg) = catalog.invoke(plain_action, &Value::Null, "t-test1", None, None);
+        let (ok, msg) = catalog.invoke(plain_action, &Value::Null, "t-test1", None, None, None);
         assert!(!ok);
         assert_eq!(msg, "plain failure line");
 
@@ -842,7 +868,7 @@ printf '{{"thread":"%s","mcp_auth":"%s"}}\n' "${{CROWBAR_THREAD_ID:-UNSET}}" "${
 
         let log_path = dir.join("lever.log");
         let mut log = Log::open(log_path.clone()).unwrap();
-        let (ok, out) = catalog.invoke(action, &json!({}), "t-alpha123", Some(&cg_dir), Some(&mut log));
+        let (ok, out) = catalog.invoke(action, &json!({}), "t-alpha123", Some(&cg_dir), None, Some(&mut log));
         assert!(ok, "{out}");
         let parsed: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(parsed["thread"], "t-alpha123");
@@ -852,7 +878,7 @@ printf '{{"thread":"%s","mcp_auth":"%s"}}\n' "${{CROWBAR_THREAD_ID:-UNSET}}" "${
         // When `cgroup.procs` is missing/unwritable, invoke logs the error and
         // falls back cleanly while still passing `CROWBAR_THREAD_ID`.
         let missing_cg = dir.join("no-such-cgroup");
-        let (ok, out) = catalog.invoke(action, &json!({}), "t-beta456", Some(&missing_cg), Some(&mut log));
+        let (ok, out) = catalog.invoke(action, &json!({}), "t-beta456", Some(&missing_cg), None, Some(&mut log));
         assert!(ok, "{out}");
         let parsed: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(parsed["thread"], "t-beta456");
@@ -872,7 +898,7 @@ printf '{{"thread":"%s","mcp_auth":"%s"}}\n' "${{CROWBAR_THREAD_ID:-UNSET}}" "${
             fs::create_dir_all(&full_cg).unwrap();
             std::os::unix::fs::symlink("/dev/full", full_cg.join("cgroup.procs")).unwrap();
 
-            let (ok, out) = catalog.invoke(action, &json!({}), "t-gamma789", Some(&full_cg), Some(&mut log));
+            let (ok, out) = catalog.invoke(action, &json!({}), "t-gamma789", Some(&full_cg), None, Some(&mut log));
             assert!(ok, "{out}");
             let parsed: Value = serde_json::from_str(&out).unwrap();
             assert_eq!(parsed["thread"], "t-gamma789");
@@ -887,6 +913,75 @@ printf '{{"thread":"%s","mcp_auth":"%s"}}\n' "${{CROWBAR_THREAD_ID:-UNSET}}" "${
     }
 
     #[test]
+    fn a_threads_crowbar_runs_with_its_own_wayland_socket_and_others_with_none() {
+        let dir = temp_dir("wayland-display");
+        let bin = dir.join("crowbar");
+        let describe_env = dir.join("describe-wayland.txt");
+        let body = format!(
+            r#"#!/bin/sh
+if [ "$1" = describe ]; then
+  printf '%s' "${{WAYLAND_DISPLAY:-UNSET}}" > "{desc_env}"
+  echo '{{"schema_version":1,"actions":[{{"thing":"windows","act":"list","mutates":false,"needs_root":false,"input_schema":{{"type":"object"}}}}]}}'
+  exit 0
+fi
+printf '{{"thread":"%s","wayland":"%s"}}\n' "${{CROWBAR_THREAD_ID:-UNSET}}" "${{WAYLAND_DISPLAY:-UNSET}}"
+"#,
+            desc_env = describe_env.display()
+        );
+        fs::write(&bin, body).unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let catalog = ActionCatalog::new(Some(bin));
+        assert_eq!(fs::read_to_string(&describe_env).unwrap(), "UNSET");
+        let action = catalog.get("windows_list").unwrap();
+
+        let socket = dir.join("wayland-t-alpha");
+        let (ok, out) = catalog.invoke(action, &json!({}), "t-alpha", None, Some(&socket), None);
+        assert!(ok, "{out}");
+        let parsed: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed["thread"], "t-alpha");
+        assert_eq!(parsed["wayland"], socket.to_str().unwrap());
+
+        // No socket for the thread: the child has none, whatever Lever has.
+        let (ok, out) = catalog.invoke(action, &json!({}), "t-beta", None, None, None);
+        assert!(ok, "{out}");
+        let parsed: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed["thread"], "t-beta");
+        assert_eq!(parsed["wayland"], "UNSET");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_crowbar_child_never_inherits_levers_own_wayland_display() {
+        let env_of = |cmd: &Command, key: &str| {
+            cmd.get_envs()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+        };
+        let socket = Path::new("/run/fulcrum/threads/t-1");
+
+        let mut thread = Command::new("crowbar");
+        set_child_env(&mut thread, Some("t-1"), Some(socket));
+        assert_eq!(env_of(&thread, ENV_THREAD_ID), Some(Some("t-1".to_string())));
+        assert_eq!(
+            env_of(&thread, ENV_WAYLAND_DISPLAY),
+            Some(Some("/run/fulcrum/threads/t-1".to_string()))
+        );
+
+        // `Some(None)` is an explicit removal of what Lever's own environment holds.
+        let mut no_socket = Command::new("crowbar");
+        set_child_env(&mut no_socket, Some("t-1"), None);
+        assert_eq!(env_of(&no_socket, ENV_WAYLAND_DISPLAY), Some(None));
+
+        let mut describe = Command::new("crowbar");
+        set_child_env(&mut describe, None, Some(socket));
+        assert_eq!(env_of(&describe, ENV_THREAD_ID), Some(None));
+        assert_eq!(env_of(&describe, ENV_WAYLAND_DISPLAY), Some(None));
+        assert_eq!(env_of(&describe, mcp::ENV_MCP_AUTH), Some(None));
+    }
+
+    #[test]
     fn run_bounded_times_out_when_stdin_pipe_fills_and_child_stalls() {
         let large_stdin = vec![b'x'; 200 * 1024];
         let started = Instant::now();
@@ -894,6 +989,7 @@ printf '{{"thread":"%s","mcp_auth":"%s"}}\n' "${{CROWBAR_THREAD_ID:-UNSET}}" "${
             Path::new("/bin/sh"),
             &["-c", "sleep 5"],
             Some(&large_stdin),
+            None,
             None,
             None,
             None,
@@ -909,6 +1005,7 @@ printf '{{"thread":"%s","mcp_auth":"%s"}}\n' "${{CROWBAR_THREAD_ID:-UNSET}}" "${
         let err = run_bounded(
             Path::new("/bin/sh"),
             &["-c", "dd if=/dev/zero bs=1024 count=300 2>/dev/null | tr '\\0' 'a'"],
+            None,
             None,
             None,
             None,

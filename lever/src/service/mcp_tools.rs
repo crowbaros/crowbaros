@@ -684,9 +684,18 @@ impl Service {
                     return mcp_error(&msg);
                 }
                 let cgroup_dir = self.cgroups.prepare_thread_group(&thread_id, log);
-                let (ok, text) = self
-                    .actions
-                    .invoke(&action, arguments, &thread_id, cgroup_dir.as_deref(), Some(log));
+                // Every action runs with the thread's own Wayland socket, so
+                // one that reaches Fulcrum does so as this thread.
+                let wayland_display = self.thread_wayland_socket(&thread_id, log);
+                self.sync_fulcrum_wayland_generation();
+                let (ok, text) = self.actions.invoke(
+                    &action,
+                    arguments,
+                    &thread_id,
+                    cgroup_dir.as_deref(),
+                    wayland_display.as_deref(),
+                    Some(log),
+                );
                 RequestOutcome {
                     reply: Some(json!({
                         "reply": "mcp-result",
