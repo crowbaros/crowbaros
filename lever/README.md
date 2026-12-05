@@ -44,7 +44,7 @@ crowbar-lever \
   --surface-socket <path> --shell-uid <uid> \
   --person-socket <path> --person-uid <uid> \
   [--fulcrum-wayland-socket <path>] \
-  [--cgroup-dir <path>] [--services-report <path>] \
+  [--cgroup-dir <path>] [--services-report <path>] [--thread-files <dir>] \
   [--harness <program> [--harness-arg <arg>]... [--harness-env <KEY=VALUE>]... [--harness-name <name>] [--harness-dialect <opencode-acp|generic-acp>] [--harness-watch <dir>]...] \
   [--idle-timeout-ms <ms>] [--stop-timeout-ms <ms>] [--wake-quiet-ms <ms>] [--discovery-debounce-ms <ms>] [--discovery-timeout-ms <ms>]
 ```
@@ -60,6 +60,13 @@ On Base:
   report, which `crowbar-monitor-status` writes from `sv status` every five
   seconds and the person may read. Lever reads it for a thread's wait on a
   service. Without it, such a wait is refused.
+- `--thread-files` is `$HOME/.local/state/crowbaros/threads`, where a
+  thread's own files are kept, one directory a thread named by its ID. Base's
+  Chromium wrapper keeps a thread's Chromium profile there
+  ([ADR 0061](../docs/adr/0061-a-threads-chromium-has-a-profile-of-its-own-kept-until-the-thread-is-deleted.md)).
+  Deleting a thread removes `<thread-files>/<thread>`, after the thread's
+  processes have ended; archiving keeps it. Without the option, Lever removes
+  nothing there.
 - `--harness` is `/usr/local/bin/opencode` with `--harness-arg acp` and
   `--harness-name OpenCode`
 
