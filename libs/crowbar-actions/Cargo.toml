@@ -18,6 +18,8 @@ path = "src/main.rs"
 crowbar-fs = { path = "../crowbar-fs" }
 crowbar-ipc = { path = "../crowbar-ipc" }
 crowbar-theme = { path = "../crowbar-theme" }
+fulcrum-wire = { path = "../../compositor/wire" }
 libc = "0.2"
+rustix = { version = "1", default-features = false, features = ["std", "event", "net"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

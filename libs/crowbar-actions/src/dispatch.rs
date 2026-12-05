@@ -11,6 +11,10 @@ use crate::power::{self, Power, PowerAct, PowerActArgs, PowerActResult, PowerGet
 use crate::root_helper;
 use crate::snapshots::{self, SnapshotChange, SnapshotInventory, SnapshotLabelArgs, SnapshotsListArgs};
 use crate::software::{self, SoftwareInstallArgs, SoftwareRemoveArgs, SoftwareResult, SoftwareUpdateArgs};
+use crate::windows::{
+    self, SocketWindows, WindowCloseAsked, WindowFocused, WindowList, WindowMoved, WindowsCloseArgs, WindowsFocusArgs,
+    WindowsListArgs, WindowsMoveArgs, WindowsPort, WorkspaceShown, WorkspacesShowArgs,
+};
 use crowbar_ipc::root_helper::OutputStream;
 use serde_json::Value;
 use std::path::Path;
@@ -21,6 +25,7 @@ pub struct DispatchContext<'a> {
     pub input_paths: Option<&'a InputPaths>,
     pub power_paths: Option<&'a PowerPaths>,
     pub fulcrum: &'a dyn FulcrumBridge,
+    pub windows: &'a dyn WindowsPort,
     pub root_helper_socket: &'a Path,
 }
 
@@ -36,6 +41,7 @@ pub fn run_json(
     let input_paths = InputPaths::in_dir(paths.config_dir().to_path_buf());
     let power_paths = PowerPaths::in_dir(paths.config_dir().to_path_buf());
     let fulcrum = SocketFulcrumBridge::disabled();
+    let windows = SocketWindows::disabled();
     let socket = root_helper::default_socket_path();
     run_json_in(
         thing,
@@ -46,6 +52,7 @@ pub fn run_json(
             input_paths: Some(&input_paths),
             power_paths: Some(&power_paths),
             fulcrum: &fulcrum,
+            windows: &windows,
             root_helper_socket: &socket,
         },
     )
@@ -77,6 +84,7 @@ pub fn run_json_streaming_with(
     let input_paths = paths.map(|p| InputPaths::in_dir(p.config_dir().to_path_buf()));
     let power_paths = paths.map(|p| PowerPaths::in_dir(p.config_dir().to_path_buf()));
     let fulcrum = SocketFulcrumBridge::from_env();
+    let windows = SocketWindows::from_env();
     run_json_streaming_in(
         thing,
         act,
@@ -86,6 +94,7 @@ pub fn run_json_streaming_with(
             input_paths: input_paths.as_ref(),
             power_paths: power_paths.as_ref(),
             fulcrum: &fulcrum,
+            windows: &windows,
             root_helper_socket,
         },
         on_output,
@@ -252,6 +261,36 @@ pub fn run_json_streaming_in(
             let result = software::update_at(ctx.root_helper_socket, on_output)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
+        ActionId::WindowsList => {
+            let _: WindowsListArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for windows list: {e}")))?;
+            let result = windows::list(ctx.windows)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::WorkspacesShow => {
+            let parsed: WorkspacesShowArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for workspaces show: {e}")))?;
+            let result = windows::show_workspace(ctx.windows, &parsed)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::WindowsMove => {
+            let parsed: WindowsMoveArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for windows move: {e}")))?;
+            let result = windows::move_window(ctx.windows, &parsed)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::WindowsFocus => {
+            let parsed: WindowsFocusArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for windows focus: {e}")))?;
+            let result = windows::focus_window(ctx.windows, &parsed)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::WindowsClose => {
+            let parsed: WindowsCloseArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for windows close: {e}")))?;
+            let result = windows::close_window(ctx.windows, &parsed)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
     };
     Ok((id, value))
 }
@@ -394,7 +433,77 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                 serde_json::to_string_pretty(output).unwrap_or_default()
             }
         }
+        ActionId::WindowsList => match serde_json::from_value::<WindowList>(output.clone()) {
+            Ok(list) => format_window_list(&list),
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::WorkspacesShow => match serde_json::from_value::<WorkspaceShown>(output.clone()) {
+            Ok(shown) => format!("Workspace {} shows.", shown.workspace),
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::WindowsMove => match serde_json::from_value::<WindowMoved>(output.clone()) {
+            Ok(moved) => format!("Moved {} to workspace {}.", moved.window, moved.workspace),
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::WindowsFocus => match serde_json::from_value::<WindowFocused>(output.clone()) {
+            Ok(focused) => format!("{} has the keyboard.", focused.window),
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::WindowsClose => match serde_json::from_value::<WindowCloseAsked>(output.clone()) {
+            Ok(asked) => format!("Asked {} to close.", asked.window),
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
     }
+}
+
+/// A table of windows for a person: the workspace that shows, then one row
+/// per window, with `*` marking the one that has the keyboard.
+fn format_window_list(list: &WindowList) -> String {
+    let mut lines = vec![format!("Workspace {} shows.", list.workspace)];
+    if list.windows.is_empty() {
+        lines.push("No windows.".to_string());
+        return lines.join("\n");
+    }
+    let header = ["ID", "WORKSPACE", "DISPLAY", "APP", "TITLE"];
+    let rows: Vec<[String; 5]> = list
+        .windows
+        .iter()
+        .map(|w| {
+            [
+                w.id.clone(),
+                w.workspace.to_string(),
+                w.display.clone().unwrap_or_else(|| "-".to_string()),
+                if w.app_id.is_empty() {
+                    "-".to_string()
+                } else {
+                    w.app_id.clone()
+                },
+                w.title.clone(),
+            ]
+        })
+        .collect();
+    let mut widths = header.map(str::len);
+    for row in &rows {
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = (*width).max(cell.chars().count());
+        }
+    }
+    let line = |mark: &str, cells: [&str; 5]| {
+        let mut out = String::from(mark);
+        for (i, cell) in cells.iter().enumerate() {
+            out.push_str(cell);
+            if i + 1 < cells.len() {
+                out.push_str(&" ".repeat(widths[i] - cell.chars().count() + 2));
+            }
+        }
+        out.trim_end().to_string()
+    };
+    lines.push(line("  ", header));
+    for (window, row) in list.windows.iter().zip(&rows) {
+        let mark = if window.focused { "* " } else { "  " };
+        lines.push(line(mark, [&row[0], &row[1], &row[2], &row[3], &row[4]]));
+    }
+    lines.join("\n")
 }
 
 #[cfg(test)]
@@ -530,6 +639,111 @@ mod tests {
         assert_eq!(err.kind, ErrorKind::InvalidInput);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    struct FakeWindows {
+        sent: std::cell::RefCell<Vec<windows::WindowOp>>,
+    }
+
+    impl WindowsPort for FakeWindows {
+        fn list(&self) -> Result<windows::Answer<WindowList>, ActionError> {
+            Ok(windows::Answer::Done(WindowList {
+                workspace: 1,
+                windows: vec![
+                    windows::WindowInfo {
+                        id: "0x2".into(),
+                        app_id: "foot".into(),
+                        title: "~/src".into(),
+                        workspace: 1,
+                        display: Some("HDMI-A-1".into()),
+                        focused: true,
+                    },
+                    windows::WindowInfo {
+                        id: "0x1f".into(),
+                        app_id: String::new(),
+                        title: "Notes".into(),
+                        workspace: 4,
+                        display: None,
+                        focused: false,
+                    },
+                ],
+            }))
+        }
+
+        fn perform(&self, op: &windows::WindowOp) -> Result<windows::Answer<()>, ActionError> {
+            self.sent.borrow_mut().push(op.clone());
+            Ok(windows::Answer::Done(()))
+        }
+    }
+
+    #[test]
+    fn actions_on_windows_dispatch_through_the_port_and_refuse_bad_input_before_sending() {
+        let port = FakeWindows {
+            sent: Default::default(),
+        };
+        let fulcrum = SocketFulcrumBridge::disabled();
+        let socket = PathBuf::from("/nonexistent/root-helper");
+        let ctx = DispatchContext {
+            appearance_paths: None,
+            input_paths: None,
+            power_paths: None,
+            fulcrum: &fulcrum,
+            windows: &port,
+            root_helper_socket: &socket,
+        };
+
+        let (id, out) = run_json_in("windows", "list", json!({}), &ctx).unwrap();
+        assert_eq!(id, ActionId::WindowsList);
+        assert_eq!(
+            out,
+            json!({
+                "workspace": 1,
+                "windows": [
+                    {"id": "0x2", "app_id": "foot", "title": "~/src", "workspace": 1, "display": "HDMI-A-1", "focused": true},
+                    {"id": "0x1f", "app_id": "", "title": "Notes", "workspace": 4, "display": null, "focused": false}
+                ]
+            })
+        );
+        let human = format_human(id, &out);
+        assert_eq!(
+            human,
+            "Workspace 1 shows.\n  ID    WORKSPACE  DISPLAY   APP   TITLE\n* 0x2   1          HDMI-A-1  foot  ~/src\n  0x1f  4          -         -     Notes"
+        );
+
+        let (id, out) = run_json_in("workspaces", "show", json!({"workspace": 2}), &ctx).unwrap();
+        assert_eq!(out, json!({"workspace": 2, "shown": true}));
+        assert_eq!(format_human(id, &out), "Workspace 2 shows.");
+        let (id, out) = run_json_in("windows", "move", json!({"window": "0x2", "workspace": 3}), &ctx).unwrap();
+        assert_eq!(out, json!({"window": "0x2", "workspace": 3, "moved": true}));
+        assert_eq!(format_human(id, &out), "Moved 0x2 to workspace 3.");
+        let (id, out) = run_json_in("windows", "focus", json!({"window": "0x2"}), &ctx).unwrap();
+        assert_eq!(out, json!({"window": "0x2", "focused": true}));
+        assert_eq!(format_human(id, &out), "0x2 has the keyboard.");
+        let (id, out) = run_json_in("windows", "close", json!({"window": "0x1f"}), &ctx).unwrap();
+        assert_eq!(out, json!({"window": "0x1f", "asked_to_close": true}));
+        assert_eq!(format_human(id, &out), "Asked 0x1f to close.");
+        assert_eq!(port.sent.borrow().len(), 4);
+
+        for (thing, act, args) in [
+            ("windows", "list", json!({"all": true})),
+            ("workspaces", "show", json!({})),
+            ("workspaces", "show", json!({"workspace": 0})),
+            ("workspaces", "show", json!({"workspace": 10})),
+            ("workspaces", "show", json!({"workspace": -1})),
+            ("workspaces", "show", json!({"workspace": "2"})),
+            ("workspaces", "show", json!({"workspace": 2, "extra": 1})),
+            ("windows", "move", json!({"window": "0x2"})),
+            ("windows", "move", json!({"window": "0x2", "workspace": 12})),
+            ("windows", "move", json!({"window": "2", "workspace": 2})),
+            ("windows", "focus", json!({"window": "0xABC"})),
+            ("windows", "focus", json!({"window": "0x2", "workspace": 1})),
+            ("windows", "close", json!({})),
+            ("windows", "close", json!({"window": "0x123456789abcdef01"})),
+        ] {
+            let err = run_json_in(thing, act, args.clone(), &ctx).unwrap_err();
+            assert_eq!(err.kind, ErrorKind::InvalidInput, "{thing} {act} {args}");
+        }
+        assert_eq!(port.sent.borrow().len(), 4, "bad input must send nothing");
     }
 
     #[test]

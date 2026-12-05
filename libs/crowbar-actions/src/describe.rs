@@ -37,6 +37,11 @@ pub enum ActionId {
     SoftwareInstall,
     SoftwareRemove,
     SoftwareUpdate,
+    WindowsList,
+    WorkspacesShow,
+    WindowsMove,
+    WindowsFocus,
+    WindowsClose,
 }
 
 impl ActionId {
@@ -62,6 +67,11 @@ impl ActionId {
         Self::SoftwareInstall,
         Self::SoftwareRemove,
         Self::SoftwareUpdate,
+        Self::WindowsList,
+        Self::WorkspacesShow,
+        Self::WindowsMove,
+        Self::WindowsFocus,
+        Self::WindowsClose,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -84,6 +94,11 @@ impl ActionId {
             Self::SoftwareInstall => 14,
             Self::SoftwareRemove => 15,
             Self::SoftwareUpdate => 16,
+            Self::WindowsList => 17,
+            Self::WorkspacesShow => 18,
+            Self::WindowsMove => 19,
+            Self::WindowsFocus => 20,
+            Self::WindowsClose => 21,
         }
     }
 
@@ -95,6 +110,8 @@ impl ActionId {
             Self::PowerGet | Self::PowerSet | Self::PowerRestart | Self::PowerOff | Self::PowerSleep => "power",
             Self::SnapshotsList | Self::SnapshotsCreate | Self::SnapshotsRestore => "snapshots",
             Self::SoftwareInstall | Self::SoftwareRemove | Self::SoftwareUpdate => "software",
+            Self::WindowsList | Self::WindowsMove | Self::WindowsFocus | Self::WindowsClose => "windows",
+            Self::WorkspacesShow => "workspaces",
         }
     }
 
@@ -102,7 +119,7 @@ impl ActionId {
         match self {
             Self::AppearanceGet | Self::InputGet | Self::PowerGet => "get",
             Self::AppearanceSet | Self::InputSet | Self::PowerSet => "set",
-            Self::AppsList | Self::SnapshotsList => "list",
+            Self::AppsList | Self::SnapshotsList | Self::WindowsList => "list",
             Self::AppsStart => "start",
             Self::PowerRestart => "restart",
             Self::PowerOff => "off",
@@ -112,6 +129,10 @@ impl ActionId {
             Self::SoftwareInstall => "install",
             Self::SoftwareRemove => "remove",
             Self::SoftwareUpdate => "update",
+            Self::WorkspacesShow => "show",
+            Self::WindowsMove => "move",
+            Self::WindowsFocus => "focus",
+            Self::WindowsClose => "close",
         }
     }
 
@@ -712,7 +733,199 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
             }),
             output_schema: software_result_schema(),
         },
+        ActionId::WindowsList => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "List the person's windows and the workspace that shows.".to_string(),
+            description: format!("List every window on the desktop with its ID, app, title, workspace, and display, and whether it has the person's keyboard, as the desktop context gives them, and the workspace that shows. It never gives what a window holds. {WINDOWS_DOOR_NOTE}"),
+            mutates: false,
+            needs_root: false,
+            input_schema: empty_input_schema(),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "workspace": workspace_schema("The workspace that shows, from 1 to 9."),
+                    "windows": {
+                        "type": "array",
+                        "description": "Every window the actions may reach. The shell's bar, the Agent's surface, asks, and the lock screen are never listed.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": window_id_schema("The window's ID."),
+                                "app_id": {
+                                    "type": "string",
+                                    "description": "The app's ID (for example 'foot' or 'com.crowbaros.Editor'), empty when the app gave none."
+                                },
+                                "title": {
+                                    "type": "string",
+                                    "description": "The window's title."
+                                },
+                                "workspace": workspace_schema("The workspace the window is on."),
+                                "display": {
+                                    "type": ["string", "null"],
+                                    "description": "The display the window is on (for example 'HDMI-A-1'), or null when it is on none."
+                                },
+                                "focused": {
+                                    "type": "boolean",
+                                    "description": "Whether the window has the person's keyboard."
+                                }
+                            },
+                            "required": ["id", "app_id", "title", "workspace", "display", "focused"],
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "required": ["workspace", "windows"],
+                "additionalProperties": false
+            }),
+        },
+        ActionId::WorkspacesShow => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Show one of the person's workspaces.".to_string(),
+            description: format!("Show a workspace, from 1 to 9. Showing another workspace takes the keyboard from the window that had it. {WINDOWS_KEYBOARD_NOTE} {WINDOWS_DOOR_NOTE}"),
+            mutates: true,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "workspace": workspace_schema("The workspace to show, from 1 to 9.")
+                },
+                "required": ["workspace"],
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "workspace": workspace_schema("The workspace that now shows."),
+                    "shown": {
+                        "type": "boolean",
+                        "description": "Always true when Fulcrum showed the workspace."
+                    }
+                },
+                "required": ["workspace", "shown"],
+                "additionalProperties": false
+            }),
+        },
+        ActionId::WindowsMove => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Move one of the person's windows to a workspace.".to_string(),
+            description: format!("Move a window (by its ID from 'windows list') to a workspace, from 1 to 9. The workspace that shows does not change. {WINDOWS_KEYBOARD_NOTE} {WINDOWS_DOOR_NOTE}"),
+            mutates: true,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "window": window_id_schema("The window's ID from 'windows list'."),
+                    "workspace": workspace_schema("The workspace to move it to, from 1 to 9.")
+                },
+                "required": ["window", "workspace"],
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "window": window_id_schema("The window that moved."),
+                    "workspace": workspace_schema("The workspace it is now on."),
+                    "moved": {
+                        "type": "boolean",
+                        "description": "Always true when Fulcrum moved the window."
+                    }
+                },
+                "required": ["window", "workspace", "moved"],
+                "additionalProperties": false
+            }),
+        },
+        ActionId::WindowsFocus => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Give one of the person's windows the keyboard.".to_string(),
+            description: format!("Show a window's workspace, raise the window, and give it the person's keyboard. {WINDOWS_KEYBOARD_NOTE} {WINDOWS_DOOR_NOTE}"),
+            mutates: true,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "window": window_id_schema("The window's ID from 'windows list'.")
+                },
+                "required": ["window"],
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "window": window_id_schema("The window that has the keyboard."),
+                    "focused": {
+                        "type": "boolean",
+                        "description": "Always true when Fulcrum gave the window the keyboard."
+                    }
+                },
+                "required": ["window", "focused"],
+                "additionalProperties": false
+            }),
+        },
+        ActionId::WindowsClose => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Ask one of the person's windows to close.".to_string(),
+            description: format!("Ask a window to close, as its own close (Super+W) would. The app may ask the person first, for example to save, or refuse, so the window may still be open afterwards. {WINDOWS_KEYBOARD_NOTE} {WINDOWS_DOOR_NOTE}"),
+            mutates: true,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "window": window_id_schema("The window's ID from 'windows list'.")
+                },
+                "required": ["window"],
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "window": window_id_schema("The window asked to close."),
+                    "asked_to_close": {
+                        "type": "boolean",
+                        "description": "Always true when Fulcrum asked the window to close. The app decides whether it does."
+                    }
+                },
+                "required": ["window", "asked_to_close"],
+                "additionalProperties": false
+            }),
+        },
     }
+}
+
+/// What every action on windows says about where it is refused.
+const WINDOWS_DOOR_NOTE: &str = "Needs no share. Refused while the desktop is locked.";
+
+/// What every action that may move the keyboard says about typing.
+const WINDOWS_KEYBOARD_NOTE: &str =
+    "A thread's call that would move the person's keyboard while they type is refused; try again once they stop.";
+
+fn empty_input_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+    })
+}
+
+fn workspace_schema(description: &str) -> Value {
+    json!({
+        "type": "integer",
+        "minimum": crate::windows::MIN_WORKSPACE,
+        "maximum": crate::windows::MAX_WORKSPACE,
+        "description": description
+    })
+}
+
+fn window_id_schema(description: &str) -> Value {
+    json!({
+        "type": "string",
+        "pattern": crate::windows::WINDOW_ID_PATTERN,
+        "description": format!("{description} Fulcrum's window ID: 0x and 1 to 16 lowercase hex digits.")
+    })
 }
 
 fn software_result_schema() -> Value {
@@ -839,5 +1052,51 @@ mod tests {
             assert!(desc.mutates);
             assert!(desc.needs_root);
         }
+
+        let windows_list = descriptor_for(ActionId::WindowsList);
+        assert!(!windows_list.mutates);
+        assert!(!windows_list.needs_root);
+        for id in [
+            ActionId::WorkspacesShow,
+            ActionId::WindowsMove,
+            ActionId::WindowsFocus,
+            ActionId::WindowsClose,
+        ] {
+            let desc = descriptor_for(id);
+            assert!(desc.mutates, "{id:?}");
+            assert!(!desc.needs_root, "{id:?}");
+            assert_eq!(desc.input_schema["additionalProperties"], false, "{id:?}");
+        }
+    }
+
+    #[test]
+    fn the_actions_on_windows_have_their_names() {
+        let names: Vec<(&str, &str)> = [
+            ActionId::WindowsList,
+            ActionId::WorkspacesShow,
+            ActionId::WindowsMove,
+            ActionId::WindowsFocus,
+            ActionId::WindowsClose,
+        ]
+        .iter()
+        .map(|id| (id.thing(), id.act()))
+        .collect();
+        assert_eq!(
+            names,
+            [
+                ("windows", "list"),
+                ("workspaces", "show"),
+                ("windows", "move"),
+                ("windows", "focus"),
+                ("windows", "close"),
+            ]
+        );
+        let list = descriptor_for(ActionId::WindowsList);
+        assert!(list.description.contains("never gives what a window holds"));
+        let item = &list.output_schema["properties"]["windows"]["items"]["required"];
+        assert_eq!(
+            item,
+            &json!(["id", "app_id", "title", "workspace", "display", "focused"])
+        );
     }
 }

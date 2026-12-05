@@ -246,6 +246,34 @@ const COVERED_SURFACES: &[ParityRule] = &[
         )],
         forbidden_files: &[],
     },
+    ParityRule {
+        surface: "Windows and workspaces",
+        actions: &[
+            ActionId::WindowsList,
+            ActionId::WorkspacesShow,
+            ActionId::WindowsMove,
+            ActionId::WindowsFocus,
+            ActionId::WindowsClose,
+        ],
+        // No surface moves onto these actions. ADR 0057 keeps the shell on its
+        // control channel: its bar and its keys are the person's own hand, and
+        // nothing the shell does needs a thread's rules. What the rule holds
+        // is the other half: the windows protocol and the person's actions
+        // socket are spoken only by `crowbar_actions::windows`, so no desktop
+        // surface grows a second client of its own for them.
+        required_calls: &[],
+        forbidden_writes: &[(ALL_DESKTOP_SURFACES, WINDOWS_PROTOCOL_TOKENS)],
+        forbidden_files: &[],
+    },
+];
+
+/// What only `crowbar_actions::windows` may say: the `crowbar_windows_v1`
+/// interfaces and the person's actions socket.
+const WINDOWS_PROTOCOL_TOKENS: &[&str] = &[
+    "crowbar_windows_",
+    "crowbar-windows-v1",
+    "/run/crowbar-apps/actions",
+    "CROWBAR_ACTIONS_SOCKET",
 ];
 
 fn repo_root() -> PathBuf {
@@ -507,6 +535,60 @@ fn check_rule_against(root: &Path, rule: &ParityRule) -> Vec<String> {
     }
 
     violations
+}
+
+#[test]
+fn parity_checker_fails_when_a_surface_speaks_the_windows_protocol_itself() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let id = SEQ.fetch_add(1, Ordering::Relaxed);
+    let fake_root = std::env::temp_dir().join(format!("cb-parity-win-{}-{stamp}-{id}", std::process::id()));
+    for dir in ALL_DESKTOP_SURFACES {
+        fs::create_dir_all(fake_root.join(dir)).unwrap();
+        fs::write(fake_root.join(dir).join("main.rs"), "fn main() {}\n").unwrap();
+    }
+    let rule = COVERED_SURFACES
+        .iter()
+        .find(|r| r.actions.contains(&ActionId::WindowsFocus))
+        .unwrap();
+    assert!(check_rule_against(&fake_root, rule).is_empty());
+
+    // Calling the action through the library is what a surface may do.
+    fs::write(
+        fake_root.join("apps/monitor/src/main.rs"),
+        "use crowbar_actions::windows;\nfn main() { let _ = windows::list; }\n",
+    )
+    .unwrap();
+    assert!(check_rule_against(&fake_root, rule).is_empty());
+
+    for (rogue, token) in [
+        (
+            "use fulcrum_wire::protocol::crowbar_windows_v1::crowbar_windows_v1;\n",
+            "crowbar_windows_",
+        ),
+        (
+            "const S: &str = \"/run/crowbar-apps/actions\";\n",
+            "/run/crowbar-apps/actions",
+        ),
+        (
+            "fn s() -> Option<String> { std::env::var(\"CROWBAR_ACTIONS_SOCKET\").ok() }\n",
+            "CROWBAR_ACTIONS_SOCKET",
+        ),
+    ] {
+        fs::write(fake_root.join("apps/shell/src/main.rs"), rogue).unwrap();
+        let violations = check_rule_against(&fake_root, rule);
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.contains("apps/shell/src/main.rs") && v.contains(token)),
+            "the windows rule must fail when the shell says {token}: {violations:?}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&fake_root);
 }
 
 #[test]

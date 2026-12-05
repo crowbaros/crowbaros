@@ -18,6 +18,7 @@ pub mod root_helper;
 pub mod snapshots;
 pub mod software;
 pub mod watch;
+pub mod windows;
 
 pub use describe::{ActionDescriptor, ActionId, CatalogDescription, DESCRIPTION_SCHEMA_VERSION, describe};
 pub use error::{ActionError, ErrorKind};

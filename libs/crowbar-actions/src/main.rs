@@ -10,6 +10,7 @@ use crowbar_actions::fulcrum::SocketFulcrumBridge;
 use crowbar_actions::input::{self, InputPaths};
 use crowbar_actions::power::{self, PowerPaths};
 use crowbar_actions::root_helper;
+use crowbar_actions::windows::SocketWindows;
 use crowbar_ipc::root_helper::OutputStream;
 use serde_json::{Map, Value, json};
 use std::io::{self, Read, Write};
@@ -94,6 +95,30 @@ fn action_help(id: ActionId) -> String {
         ),
         ActionId::SoftwareUpdate => format!(
             "Usage: crowbar software update [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::WindowsList => format!(
+            "Usage: crowbar windows list [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::WorkspacesShow => format!(
+            "Usage: crowbar workspaces show <1..9> [--json]\n\
+             \x20      crowbar workspaces show --workspace <1..9> [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::WindowsMove => format!(
+            "Usage: crowbar windows move <window> <1..9> [--json]\n\
+             \x20      crowbar windows move --window <0x...> --workspace <1..9> [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::WindowsFocus => format!(
+            "Usage: crowbar windows focus <window> [--json]\n\
+             \x20      crowbar windows focus --window <0x...> [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::WindowsClose => format!(
+            "Usage: crowbar windows close <window> [--json]\n\
+             \x20      crowbar windows close --window <0x...> [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
     }
@@ -312,12 +337,14 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         _ => None,
     };
     let fulcrum = SocketFulcrumBridge::from_env();
+    let windows = SocketWindows::from_env();
     let socket = root_helper::default_socket_path();
     let ctx = DispatchContext {
         appearance_paths: appearance_paths.as_ref(),
         input_paths: input_paths.as_ref(),
         power_paths: power_paths.as_ref(),
         fulcrum: &fulcrum,
+        windows: &windows,
         root_helper_socket: &socket,
     };
     let (id, output) = run_json_streaming_in(thing, act, args_value, &ctx, |stream, text| {
@@ -354,7 +381,8 @@ fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErr
         | ActionId::PowerRestart
         | ActionId::PowerOff
         | ActionId::PowerSleep
-        | ActionId::SnapshotsList => {
+        | ActionId::SnapshotsList
+        | ActionId::WindowsList => {
             if let Some(unexpected) = flags.first() {
                 return Err(ActionError::invalid_input(format!(
                     "Unexpected argument '{unexpected}' for {} {}.",
@@ -364,6 +392,9 @@ fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErr
             }
             Ok(json!({}))
         }
+        ActionId::WorkspacesShow => parse_window_flags(id, flags, false, true),
+        ActionId::WindowsMove => parse_window_flags(id, flags, true, true),
+        ActionId::WindowsFocus | ActionId::WindowsClose => parse_window_flags(id, flags, true, false),
         ActionId::SoftwareUpdate => {
             if let Some(unexpected) = flags.first() {
                 return Err(ActionError::invalid_input(format!(
@@ -650,6 +681,90 @@ fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErr
             Ok(Value::Object(map))
         }
     }
+}
+
+/// Reads `--window` and `--workspace` for an action on windows, or the same
+/// as plain words in that order. The action checks the values.
+fn parse_window_flags(
+    id: ActionId,
+    flags: &[String],
+    wants_window: bool,
+    wants_workspace: bool,
+) -> Result<Value, ActionError> {
+    let name = format!("{} {}", id.thing(), id.act());
+    let mut window: Option<String> = None;
+    let mut workspace: Option<u32> = None;
+    let mut words: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < flags.len() {
+        let raw = &flags[i];
+        let (flag, inline_val) = split_flag(raw);
+        let take_val = |i: &mut usize| -> Result<String, ActionError> {
+            if let Some(v) = inline_val {
+                Ok(v.to_string())
+            } else {
+                *i += 1;
+                flags
+                    .get(*i)
+                    .cloned()
+                    .ok_or_else(|| ActionError::invalid_input(format!("Missing value for {flag}.")))
+            }
+        };
+        match flag {
+            "--window" if wants_window => {
+                if window.is_some() {
+                    return Err(ActionError::invalid_input("--window may only be given once."));
+                }
+                window = Some(take_val(&mut i)?);
+            }
+            "--workspace" if wants_workspace => {
+                if workspace.is_some() {
+                    return Err(ActionError::invalid_input("--workspace may only be given once."));
+                }
+                workspace = Some(parse_u32(flag, &take_val(&mut i)?)?);
+            }
+            _ if raw.starts_with('-') => {
+                return Err(ActionError::invalid_input(format!(
+                    "Unknown option '{raw}' for {name}."
+                )));
+            }
+            _ => words.push(raw.clone()),
+        }
+        i += 1;
+    }
+    let mut words = words.into_iter();
+    if wants_window && window.is_none() {
+        window = words.next();
+    }
+    if wants_workspace
+        && workspace.is_none()
+        && let Some(word) = words.next()
+    {
+        workspace = Some(parse_u32("the workspace", &word)?);
+    }
+    if let Some(extra) = words.next() {
+        return Err(ActionError::invalid_input(format!(
+            "Unexpected argument '{extra}' for {name}."
+        )));
+    }
+    let mut map = Map::new();
+    if wants_window {
+        let Some(window) = window else {
+            return Err(ActionError::invalid_input(format!(
+                "Missing window for {name}. Run 'crowbar windows list' to see each window's ID."
+            )));
+        };
+        map.insert("window".to_string(), Value::from(window));
+    }
+    if wants_workspace {
+        let Some(workspace) = workspace else {
+            return Err(ActionError::invalid_input(format!(
+                "Missing workspace (1 to 9) for {name}."
+            )));
+        };
+        map.insert("workspace".to_string(), Value::from(workspace));
+    }
+    Ok(Value::Object(map))
 }
 
 fn main() -> ExitCode {

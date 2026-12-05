@@ -81,13 +81,35 @@ conventions:
      - `software update` (`mutates: true`, `needs_root: true`) — syncs
        repositories and applies all pending system package updates
        (`xbps-install -Suy`) through Base's root helper behind Fulcrum's ask.
+   - Window and workspace actions ([ADR 0057](../../docs/adr/0057-arranging-the-persons-windows-needs-no-share-and-never-moves-the-keyboard-while-they-type.md)),
+     each one request on Fulcrum's `crowbar_windows_v1` (see
+     [Windows and workspaces](#windows-and-workspaces) below):
+     - `windows list` (`mutates: false`, `needs_root: false`) — each window's
+       ID, app, title, workspace, and display, and whether it has the
+       keyboard, as the desktop context gives them, never what a window holds,
+       and the workspace that shows (`crowbar windows list`).
+     - `workspaces show` (`mutates: true`, `needs_root: false`) — shows a
+       workspace, 1 to 9 (`crowbar workspaces show <1..9>` or
+       `--workspace <1..9>`).
+     - `windows move` (`mutates: true`, `needs_root: false`) — moves a window
+       to a workspace; the workspace that shows does not change
+       (`crowbar windows move <window> <1..9>` or
+       `--window <0x...> --workspace <1..9>`).
+     - `windows focus` (`mutates: true`, `needs_root: false`) — shows the
+       window's workspace, raises it, and gives it the keyboard
+       (`crowbar windows focus <window>` or `--window <0x...>`).
+     - `windows close` (`mutates: true`, `needs_root: false`) — asks the
+       window to close as its own close (Super+W) would; the app may ask the
+       person first, or refuse (`crowbar windows close <window>` or
+       `--window <0x...>`).
    - When Lever turns an action into an MCP tool on its `crowbar` tool server,
      the tool name is `<thing>_<act>` with hyphens normalized to underscores
      (for example `appearance_get`, `appearance_set`, `apps_list`, `apps_start`,
      `input_get`, `input_set`, `power_get`, `power_set`, `power_restart`,
      `power_off`, `power_sleep`, `snapshots_list`, `snapshots_create`,
      `snapshots_restore`, `software_install`, `software_remove`,
-     `software_update`; OpenCode prefixes
+     `software_update`, `windows_list`, `workspaces_show`, `windows_move`,
+     `windows_focus`, `windows_close`; OpenCode prefixes
      the server name as `crowbar_appearance_get`, `crowbar_apps_start`,
      `crowbar_software_install`, and so on).
 3. **Description format (`crowbar describe`).** `crowbar describe` prints a
@@ -183,6 +205,65 @@ atomically under `input.lock` / `power.lock`).
   `CROWBAR_DISPLAY_SOCKET=""` forces offline mode). Changes are staged in a
   private temp file before calling Fulcrum, and Fulcrum is restored if the
   atomic rename fails.
+
+## Windows and workspaces
+
+`windows list`, `workspaces show`, `windows move`, `windows focus`, and
+`windows close` ([`src/windows.rs`](src/windows.rs)) each make one request on
+Fulcrum's private Wayland protocol
+[`crowbar_windows_v1`](../../compositor/protocols/crowbar-windows-v1.xml),
+with a small blocking client on `fulcrum-wire` that connects, reads the
+registry, binds `crowbar_windows_v1` version 1, sends the request, and reads
+Fulcrum's answer, all within 4 seconds. A socket that does not offer the
+protocol is `unavailable`.
+
+**The door.** Who calls decides which socket the call goes to:
+
+- **A thread's call.** When `CROWBAR_THREAD_ID` is non-empty, the call is that
+  thread's, and goes to the thread's own Wayland socket in `WAYLAND_DISPLAY`
+  (an absolute path, or a name under `XDG_RUNTIME_DIR`, as Wayland resolves
+  it). Lever sets both for every thread's tool call. With no `WAYLAND_DISPLAY`
+  the call is `unavailable`: it never falls back to the person's door.
+- **The person's call.** Otherwise the call goes to `CROWBAR_ACTIONS_SOCKET`
+  when set, or to Fulcrum's person's actions socket,
+  `/run/crowbar-apps/actions`, which answers at a desktop terminal, at a
+  console, or over SSH while the desktop runs. An explicit empty
+  `CROWBAR_ACTIONS_SOCKET` means the person's door is not available here
+  (`unavailable`).
+
+**Input.** Workspaces are `1..=9`; window IDs are `0x` and 1 to 16 lowercase
+hex digits, as `windows list` and the desktop context give them; unknown fields
+are refused. Bad input is `invalid-input` (exit `2`) and nothing is sent.
+
+**Fulcrum's refusals.** Fulcrum's message is kept as the error's message:
+
+| Fulcrum's reason | Error kind | Exit |
+| --- | --- | --- |
+| `locked`: the desktop is locked (every action, listing too) | `unavailable` | `4` |
+| `typing`: the person is typing, and the action would move their keyboard | `conflict` | `3` |
+| `not_found`: no such window, or one no action may reach | `invalid-input` | `2` |
+| `invalid_request`: the request is not well formed | `invalid-input` | `2` |
+
+Arranging needs no share. A thread's action that would change where the
+person's keys go while the person is typing is refused `typing`; what counts
+as typing is defined in [Fulcrum's README](../../compositor/README.md) (the
+person pressed a key within the last 5 seconds). An action that leaves the
+keyboard where it is goes ahead. No action reaches the bar, the Agent's
+surface, an ask, or the lock screen: they are never listed, and an action that
+names one is refused `not_found`.
+
+**Answers.** `windows list` gives
+`{"workspace": n, "windows": [{"id", "app_id", "title", "workspace", "display" (string or null), "focused"}]}`.
+The changes echo what they did, as `apps start` does:
+`{"workspace": n, "shown": true}`,
+`{"window": "0x...", "workspace": n, "moved": true}`,
+`{"window": "0x...", "focused": true}`, and
+`{"window": "0x...", "asked_to_close": true}`.
+
+The shell keeps its control channel for its bar and the person's keys
+(ADR 0057), so no surface moves onto these actions. The parity rule for them
+holds that no desktop surface speaks `crowbar_windows_v1` or the person's
+actions socket with code of its own.
 
 ## Parity test (extending for new pages and apps)
 
