@@ -985,6 +985,17 @@ fn main() -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
+    if args.first().map(String::as_str) == Some("tree-driver") {
+        let [_, manager, listen] = args.as_slice() else {
+            eprintln!("usage: crowbar-lever tree-driver <fulcrum-agent-socket> <listen-socket>");
+            return ExitCode::from(2);
+        };
+        if let Err(err) = crowbar_lever::tree::driver::run(PathBuf::from(manager), Path::new(listen)) {
+            eprintln!("crowbar-lever tree-driver: {err}");
+            return ExitCode::from(1);
+        }
+        return ExitCode::SUCCESS;
+    }
     let Some(options) = parse_options(&args) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
