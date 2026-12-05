@@ -602,7 +602,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_READ_TREE,
-            "description": "Read the controls of an app window as text: each control's role, name, text, state, the acts it takes, and its place, in the same pixel coordinates the pointer tools take (those of the window's capture). Use it to find a button, field, or tab and then click or type there with the pointer tools; this tool takes no act itself. Requires a share that lets the Agent see the window (shared to look at or to use); if not yet shared, pauses on an inline share card in the Agent's surface. GTK and Qt apps give their controls, and a Chromium the thread started gives its pages too. Chromium started by the person gives its window alone, and foot and CrowbarOS's own apps give none yet: use capture there. Capped at 600 controls.",
+            "description": "Read the controls of an app window as text: each control's role, name, text, state, the acts it takes, and its place, in the same pixel coordinates the pointer tools take (those of the window's capture). Use it to find a button, field, or tab and then click or type there with the pointer tools; this tool takes no act itself. Requires a share that lets the Agent see the window (shared to look at or to use), except a window the thread opened, which needs none; if not yet shared, pauses on an inline share card in the Agent's surface. GTK and Qt apps give their controls, and a Chromium the thread started gives its pages too. Chromium started by the person gives its window alone, and foot and CrowbarOS's own apps give none yet: use capture there. Capped at 600 controls.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
