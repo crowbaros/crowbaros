@@ -25,7 +25,8 @@ bring up, so a service that keeps failing can be stopped. Each calls `services s
 Agent calls. The root helper shows the exact act at Fulcrum's ask and runs
 `sv` only on the person's yes, with no terminal and no password. While one
 waits or runs, the others wait, and the footer says what happened: done, a
-no ("Cancelled."), or what `sv` said when the service did not get there.
+no ("Cancelled."), or the root helper's reason, with what `sv` said when the
+service did not get there.
 A service Base keeps up (the desktop's own and what they stand on) offers
 Start alone, and says what it is. The list is read again with each sample
 while the view is open, so a change shows within about five seconds.

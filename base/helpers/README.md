@@ -172,8 +172,9 @@ are settled here:
      up to seven seconds for the service to get there and fails if it does
      not, with its own words in the error; its output streams to the caller.
      `sv` first waits, with no limit, on a service's own `check` program, so
-     the helper ends `sv` and all it began once it has run for 30 seconds:
-     no act as root waits behind one that hangs. The answer is
+     the helper ends `sv`'s process group, with the `check` program in it,
+     once it has run for 30 seconds: no act as root waits behind one that
+     hangs. A process `check` began in a group of its own may run on. The answer is
      `{"action":"stop","service":"<service>","exit_code":0}`.
 
 ### The services Base keeps up

@@ -172,7 +172,12 @@ pub fn show(name: &str) -> Result<Service, ActionError> {
 
 /// One enabled service's state, from the report at `path`.
 pub fn show_from(path: &Path, name: &str) -> Result<Service, ActionError> {
-    check_name(name)?;
+    if !is_listable_name(name) {
+        return Err(ActionError::invalid_input(format!(
+            "Invalid service name '{}'.",
+            name.escape_default()
+        )));
+    }
     list_from(path)?
         .services
         .into_iter()
@@ -211,6 +216,21 @@ pub fn run_act_at(
             act.name()
         ))
     })
+}
+
+/// Whether `name` is one runit may have in `/var/service` and `services list`
+/// may show: 1 to 255 bytes, no `/` or control character, and not starting
+/// with a dot, which runit passes over. Reading compares names and runs
+/// nothing, so it takes every service Base reports; start, stop, and restart
+/// take only names [`can_change`] allows.
+pub fn is_listable_name(name: &str) -> bool {
+    (1..=255).contains(&name.len()) && !name.starts_with('.') && !name.chars().any(|c| c == '/' || c.is_control())
+}
+
+/// Whether `start`, `stop`, and `restart` take `name` at all: the root
+/// helper's own rule, [`is_valid_service_name`].
+pub fn can_change(name: &str) -> bool {
+    is_valid_service_name(name)
 }
 
 fn check_name(name: &str) -> Result<(), ActionError> {
@@ -296,7 +316,7 @@ fn parse_line(line: &str) -> Option<Service> {
     };
     // A service in Base's directory; never another path.
     let name = path.strip_prefix(SERVICE_DIR)?.strip_prefix('/')?;
-    if !is_valid_service_name(name) {
+    if !is_listable_name(name) {
         return None;
     }
     let kept_up = kept_up_service(name).map(str::to_string);
@@ -517,6 +537,11 @@ run: /var/service/../etc: (pid 1) 1s
         );
         let names: Vec<&str> = services.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["_worker", "sshd"]);
+        // Every name runit shows is listed, though only some may be changed.
+        let odd = parse_report("run: /var/service/worker+metrics: (pid 6) 3s\n");
+        assert_eq!(odd[0].name, "worker+metrics");
+        assert!(!is_valid_service_name("worker+metrics"));
+        assert!(!is_listable_name(".hidden") && !is_listable_name("a/b") && !is_listable_name("a\nb"));
         assert!(parse_report("run: /var/service/sshd: (pid 9) 5s").is_empty());
     }
 

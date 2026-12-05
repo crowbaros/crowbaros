@@ -22,6 +22,10 @@ pub fn read() -> Result<Vec<Service>, String> {
 /// and `want up` between tries); restart one that runs. Never stop or
 /// restart one Base keeps up.
 pub fn offered(service: &Service, act: ServiceAct) -> bool {
+    // A name the change actions refuse is listed, with no button.
+    if !crowbar_actions::services::can_change(&service.name) {
+        return false;
+    }
     let running = service.state == ServiceState::Run;
     let allowed = || crowbar_actions::services::refusal(act, &service.name).is_none();
     match act {
@@ -180,6 +184,16 @@ mod tests {
         ];
         let keys: std::collections::HashSet<u64> = names.iter().map(|n| key(n)).collect();
         assert_eq!(keys.len(), names.len());
+    }
+
+    #[test]
+    fn a_service_whose_name_the_change_actions_refuse_offers_no_button() {
+        for state in [ServiceState::Run, ServiceState::Down] {
+            let odd = service("worker+metrics", state);
+            for act in [ServiceAct::Start, ServiceAct::Stop, ServiceAct::Restart] {
+                assert!(!offered(&odd, act), "{state:?} {act:?}");
+            }
+        }
     }
 
     #[test]

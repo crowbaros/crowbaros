@@ -237,10 +237,13 @@ seconds.
 `services start`, `services stop`, and `services restart` send
 `{"name": "<service>"}` to Base's root helper, which shows the exact act,
 `sv` command included, at Fulcrum's ask and runs it only on a yes. `sv`'s
-output streams back as it comes. A service name is 1 to 64 letters, digits,
-dots, hyphens, underscores, or `@`, starting with any of them but a dot
-or a hyphen; a name
-that is not enabled is `invalid-input` at the root helper, before any ask.
+output streams back as it comes. These three take a service name of 1 to 64
+letters, digits, dots, hyphens, underscores, or `@`, starting with any of them
+but a dot or a hyphen; a name that is not enabled is `invalid-input` at the
+root helper, before any ask. `services list` and `services show` compare names
+and run nothing, so they take every service Base reports: any name of 1 to 255
+bytes with no `/` or control character, not starting with a dot. Monitor lists
+one whose name the three refuse, with no button.
 
 Base keeps the desktop's services and what they stand on up
 (`crowbar_ipc::root_helper::KEPT_UP_SERVICES`, listed in

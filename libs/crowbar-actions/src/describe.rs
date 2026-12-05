@@ -786,7 +786,19 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
             description: "Show one runit service's state, process, and how long it has been in that state, as Base last published them. Needs no root and no ask. A service that is not enabled is invalid input.".to_string(),
             mutates: false,
             needs_root: false,
-            input_schema: service_name_input_schema("The service's name, as services list gives it."),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255,
+                        "description": "The service's name, as services list gives it."
+                    }
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            }),
             output_schema: service_schema(),
         },
         ActionId::ServicesStart | ActionId::ServicesStop | ActionId::ServicesRestart => {

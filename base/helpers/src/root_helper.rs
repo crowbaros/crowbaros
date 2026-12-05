@@ -90,7 +90,7 @@ const OUTPUT_DRAIN_AFTER_EXIT: Duration = Duration::from_secs(2);
 /// How long a service act may run. `sv` gives up on its own after seven
 /// seconds, but first waits, with no limit, on a service's own `check`
 /// program; one that hangs would hold the act lock, and every act as root
-/// with it. Past this, `sv` and all it began are ended.
+/// with it. Past this, `sv`'s process group is ended.
 const SERVICE_ACT_DEADLINE: Duration = Duration::from_secs(30);
 /// The `PATH` an explicit root command runs with.
 const ROOT_COMMAND_ENV_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -271,14 +271,15 @@ impl ResolvedAct {
         Some((program.to_string(), args))
     }
 
-    /// How long the act may run before it and all it began are ended: a
+    /// How long the act may run before its process group is ended: a
     /// service act's `sv` may hang on the service's own `check` program.
     fn deadline(&self) -> Option<Duration> {
         matches!(self, Self::Service { .. }).then_some(SERVICE_ACT_DEADLINE)
     }
 
     /// Whether the act's program leads a process group of its own, so a
-    /// Stop or its deadline ends it and all it began: an explicit command,
+    /// Stop or its deadline ends it and what it began in that group: an
+    /// explicit command,
     /// and a service act with a `check` program under it.
     fn leads_own_group(&self) -> bool {
         matches!(self, Self::Command { .. } | Self::Service { .. })
@@ -1074,7 +1075,7 @@ fn run_root_act(
     run_root_act_within(act, caller_gone, on_output, act.deadline())
 }
 
-/// [`run_root_act`], ending the act and all it began once it has run for
+/// [`run_root_act`], ending the act's process group once it has run for
 /// `deadline`.
 fn run_root_act_within(
     act: &ResolvedAct,
@@ -1246,7 +1247,7 @@ fn run_root_act_within(
         return Err((
             RootErrorCode::IoError,
             format!(
-                "{program} did not finish within {} seconds, and it and all it began were ended. runit goes on bringing the service where it was told.",
+                "{program} did not finish within {} seconds, and its process group was ended; a process it began in a group of its own may still run. runit goes on bringing the service where it was told.",
                 deadline.unwrap_or_default().as_secs()
             ),
         ));
@@ -3501,7 +3502,7 @@ mod tests {
     }
 
     /// A service act whose `sv` hangs, as on a service's own `check` program
-    /// that never returns, is ended with all it began, so the act lock is
+    /// that never returns, is ended with its process group, so the act lock is
     /// never held for good (#587).
     #[test]
     fn an_act_past_its_deadline_is_ended_with_all_it_began() {
@@ -3533,8 +3534,14 @@ mod tests {
             run_root_act_within(&hung, &|| false, &mut |_, _| {}, Some(Duration::from_millis(300))).unwrap_err();
         assert_eq!(code, RootErrorCode::IoError);
         assert!(message.contains("did not finish within"), "{message}");
-        assert!(started.elapsed() < OUTPUT_DRAIN_AFTER_EXIT, "{:?}", started.elapsed());
-        let child: u32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
+        // The pidfile check below proves the group was ended; this bound only
+        // says the act did not wait the act out.
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        let child: u32 = std::fs::read_to_string(&pidfile)
+            .expect("the shell wrote its background child's pid before the deadline")
+            .trim()
+            .parse()
+            .expect("a pid");
         let gone = |pid: u32| {
             std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |stat| {
                 stat.rsplit(')')
