@@ -2496,21 +2496,22 @@ def _agent_chromium_tree(stub):
     # Chromium's page joins its tree a moment after its window maps: ask again
     # if the first read came before it.
     answer = ''
-    for _ in range(3):
+    for attempt in range(3):
         s.type('please chromium-tree')
         s.key('ret')
         turns += 1
         read = s.wait(
             'the read_tree turn on the thread\'s Chromium finishes',
             lambda: (v := s.agent_view()) and len(v['state'].get('turns', [])) >= turns
-            and v['state']['turns'][-1]['state']['kind'] == 'done' and v,
+            and v['state']['turns'][-1]['state']['kind'] in ('done', 'failed') and v,
             timeout=60,
         )
         turns = len(read['state']['turns'])
         answer = read['state']['turns'][-1].get('answer', '')
         if gives_page(answer):
             break
-        time.sleep(2)
+        if attempt < 2:
+            time.sleep(2)
     s.check("the Agent's tree tool returns the page the thread's Chromium shows, with no share",
             'CHROMIUM_TREE' in answer and gives_page(answer), answer[:800])
     s.key('meta_l', 'spc')

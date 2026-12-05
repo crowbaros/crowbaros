@@ -1046,7 +1046,11 @@ def run_thread_chromium_checks(ev, tree, ask_shell_control, nodes_of, find, brie
     def start(env, command, out, wait=False):
         run = f"cd /tmp && {AS_LAUNCHED_APP} env {env} {command}"
         if wait:
-            return ev.run(f"{run} </dev/null 2>&1 | tail -3; true", check=False)
+            # A start handed to a running Chromium exits at once. One that
+            # was not, a regression, would keep running: stop it, and the
+            # check that follows says so.
+            return ev.run(f"{run.replace(command, 'timeout 30 ' + command, 1)} </dev/null 2>&1 | tail -3; true",
+                          check=False)
         return ev.run(f"{run.replace(AS_LAUNCHED_APP, 'setsid -f ' + AS_LAUNCHED_APP, 1)} "
                       f"</dev/null >{out} 2>&1; true", check=False)
 
