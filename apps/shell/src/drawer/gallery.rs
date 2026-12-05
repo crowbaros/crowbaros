@@ -47,7 +47,7 @@ impl Render for Nothing {
 }
 
 /// The scenes, by name.
-pub const SCENES: [&str; 25] = [
+pub const SCENES: [&str; 26] = [
     "thread",
     "request",
     "share",
@@ -73,6 +73,7 @@ pub const SCENES: [&str; 25] = [
     "long",
     "waits",
     "waits-list",
+    "waits-many",
 ];
 
 const HOME: &str = "/home/crowbar";
@@ -1483,6 +1484,36 @@ fn scene(name: &str) -> Scene {
             events: with(settled()),
             then: vec![action(ThreadAction::AskDelete)],
         },
+        "waits-many" => Scene {
+            events: {
+                let mut events = vec![
+                    connected(Some(waits_thread())),
+                    home(),
+                    threads_with_site("done"),
+                    offer(),
+                    efforts(),
+                    commands("t-site"),
+                ];
+                // As many waits as a thread may have.
+                let AgentEvent::Waits(mut many) = waits() else {
+                    unreachable!("waits lists waits");
+                };
+                for n in 0..5 {
+                    many.push(wait(
+                        &format!("w-f{n}a5b6c7d8e9"),
+                        "window_opened",
+                        &format!("A window opens (title with \"report {n}\")"),
+                        false,
+                        None,
+                        None,
+                        0,
+                    ));
+                }
+                events.push(AgentEvent::Waits(many));
+                events
+            },
+            then: Vec::new(),
+        },
         "waits" | "waits-list" => Scene {
             events: vec![
                 connected(Some(waits_thread())),
@@ -1545,6 +1576,7 @@ mod tests {
                 "first-run" => assert!(state.needs_model_choice(), "{name}"),
                 "list" => assert!(state.list_view, "{name}"),
                 "waits" => assert_eq!(state.waits_of("t-site").len(), 3, "{name}"),
+                "waits-many" => assert_eq!(state.waits_of("t-site").len(), 8, "{name}"),
                 "waits-list" => {
                     assert!(state.list_view, "{name}");
                     assert_eq!(state.waits_note("t-site").as_deref(), Some("3 waits, 1 held"), "{name}");

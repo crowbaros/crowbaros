@@ -30,7 +30,7 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
 
 Its scenes are `thread`, `request`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `empty`, `first-run`, `commands`,
 `models`, `picker`, `trouble`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `delete`, `long`,
-`waits`, and `waits-list`.
+`waits`, `waits-list`, and `waits-many`.
 
 GPUI 0.2.2 uses the existing verified layer-shell backport, a patch with
 which a still window commits nothing, and one with which a destroyed window
@@ -367,7 +367,9 @@ historical behavior evidence, not a current Fedora workflow.
   turns it has started, that it came and its turn starts when the thread is
   free, or that it is held, by a Stop until the person's next message or for
   coming too often, or that what it waited for passed while it was held, so
-  it will not come. **End** ends it at once. The thread list says, on each
+  it will not come. **End** ends it at once. Past three waits the rows
+  scroll, and the heading says how many there are, so the message box stays
+  in reach in the smallest window. The thread list says, on each
   thread's status line, how many waits it has and how many are held. The
   shell asks Lever for every wait when it connects, and follows each change.
   A turn a wait started shows what came, with a clock, where the person's

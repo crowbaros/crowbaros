@@ -3818,6 +3818,10 @@ fn wait_came_line(message: &str) -> String {
     }
 }
 
+/// The tallest the rows of the waits strip grow before they scroll: three
+/// rows and a part of the fourth, so it shows there are more.
+const WAITS_STRIP_MAX: f32 = 196.;
+
 /// How a wait's line in the strip reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WaitTone {
@@ -6053,6 +6057,11 @@ impl AgentSurface {
         }
         let enabled = state.connected;
         let today = chrono::Local::now().date_naive();
+        // More than the strip shows at once: the heading says how many.
+        let heading = match waits.len() {
+            n if n > 3 => format!("Waiting for · {n}"),
+            _ => "Waiting for".to_string(),
+        };
         let rows = waits.into_iter().map(|wait| {
             let (line, tone) = wait_line(wait, today);
             let title = wait_title(wait, today);
@@ -6122,9 +6131,20 @@ impl AgentSurface {
                         .text_size(px(style::META))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(p.muted))
-                        .child("Waiting for"),
+                        .child(heading),
                 )
-                .children(rows),
+                // Up to eight waits: past three, the rows scroll, so the
+                // message box stays in reach in the smallest window.
+                .child(
+                    div()
+                        .id("agent-waits-rows")
+                        .w_full()
+                        .max_h(px(WAITS_STRIP_MAX))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .children(rows),
+                ),
         )
     }
 
