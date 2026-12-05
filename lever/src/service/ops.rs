@@ -745,7 +745,11 @@ impl Service {
             Ok(turn) => {
                 self.turns.held_stops.remove(&target.thread_id);
                 // The person's message whose reply waited on a capture.
-                if peer_id != 0 && !from_queue && self.later.lift_on_begin.remove(&target.thread_id) {
+                if peer_id != 0
+                    && !from_queue
+                    && !self.request_from_thread()
+                    && self.later.lift_on_begin.remove(&target.thread_id)
+                {
                     broadcasts.extend(self.lift_waits(&target.thread_id, log));
                 }
                 turn

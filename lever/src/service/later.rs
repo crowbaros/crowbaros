@@ -50,6 +50,9 @@ const MAX_AHEAD_SECS: i64 = 366 * 24 * 60 * 60;
 const MAX_FILTER_BYTES: usize = 256;
 /// How often Lever tries again to watch a thread's windows when it could not.
 const WATCHER_RETRY: Duration = Duration::from_secs(2);
+/// Longest Lever sleeps before it looks at the clock's waits again, so a
+/// clock set forward does not make a schedule late.
+const CLOCK_LOOK: Duration = Duration::from_secs(60);
 /// How long Lever waits before trying again a turn it could not start.
 const START_RETRY: Duration = Duration::from_secs(5);
 
@@ -572,7 +575,9 @@ impl Service {
                 && record.held.is_none()
                 && let Some(next) = record.next_at
             {
-                take(Duration::from_secs((next - now).max(0) as u64));
+                // The clock may be set forward meanwhile: Lever looks again at
+                // least each minute.
+                take(Duration::from_secs((next - now).max(0) as u64).min(CLOCK_LOOK));
             }
             if let On::Window(_) = live.on
                 && !self.waits.has_thread_watcher(&live.thread_id)
@@ -811,7 +816,7 @@ impl Service {
             // An archived thread's waits are ended with it; one the record
             // kept, as when Lever stopped in between, starts nothing.
             if self.store.is_thread_archived(&record.thread_id).unwrap_or(true) {
-                self.later.pending.remove(&id);
+                broadcasts.extend(self.end_thread_waits(&record.thread_id, log));
                 continue;
             }
             // One turn at a time on a thread: a second wait's goes after it.
@@ -1166,13 +1171,17 @@ impl Service {
     /// (ADR 0058).
     pub(super) fn hold_waits_for_stop(&mut self, thread_id: Option<&str>, log: &mut Log) -> Vec<Broadcast> {
         self.load_later_waits(log);
+        // A message whose capture was still being taken when the person
+        // said stop lifts nothing when it goes.
         match thread_id {
             Some(tid) => {
                 self.later.stopped.insert(tid.to_string());
+                self.later.lift_on_begin.remove(tid);
             }
             None => {
                 let threads: Vec<String> = self.later.live.values().map(|l| l.thread_id.clone()).collect();
                 self.later.stopped.extend(threads);
+                self.later.lift_on_begin.clear();
             }
         }
         match self.store.hold_waits(thread_id, HELD_FOR_STOP, unix_now()) {
