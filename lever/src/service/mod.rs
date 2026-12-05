@@ -9,6 +9,7 @@ mod events;
 mod journal;
 mod later;
 mod lifecycle;
+mod machine_events;
 mod mcp_tools;
 mod ops;
 mod queue;
@@ -585,6 +586,7 @@ impl Service {
         let share_timeout = self.next_share_request_timeout();
         let terminal_timeout = self.terminal_reads.next_timeout();
         let wait_timeout = self.waits.next_timeout();
+        let machine_timeout = self.machine_next_timeout();
         let later_timeout = self.later_next_timeout();
         let root_ask_timeout = self.root_asks.next_timeout();
         let capture_expiry = self.next_capture_expiry();
@@ -598,6 +600,7 @@ impl Service {
             share_timeout,
             terminal_timeout,
             wait_timeout,
+            machine_timeout,
             later_timeout,
             root_ask_timeout,
             capture_expiry,
@@ -907,6 +910,8 @@ impl Service {
     }
 
     pub fn on_harness_readable_for(&mut self, key: &HarnessKey, log: &mut Log) -> Effects {
+        // What a turn changed before it ended is its own (#591).
+        self.mark_own_turn_changes();
         let mut effects = self.drain_harness_readable_only(key, log);
         // If the harness process itself already exited while a surviving child
         // still holds stdout open (no EOF), tear down its group before running

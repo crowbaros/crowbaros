@@ -9,6 +9,11 @@
 //!   (ADR 0050; falling back to its POSIX process group when cgroups are
 //!   unavailable) ends, returning its exit code or terminating signal.
 //!
+//! - `service_started` / `service_failed`: a service of Base starts or fails;
+//! - `notification_arrived`: an app's notification comes, never its text;
+//! - `file_changed`: a file in the thread's project folder changes
+//!   (`machine_events`, #591).
+//!
 //! Window events carry only desktop-context metadata (`id`, `app_id`, `title`,
 //! `workspace`), never window contents, and are delivered to a thread solely
 //! from windows visible in that thread's desktop context. All event waits run
@@ -16,6 +21,7 @@
 
 use super::Service;
 use super::captures::AnswerShareCtx;
+use super::machine_events::{MachineEvent, MachineEvents, format_machine_event_json};
 use super::shares::{PendingInputOp, describe_input_done, format_input_refusal, mcp_result_json, normalize_window_id};
 use super::wire::{
     Broadcast, Effects, PeerReply, RequestOutcome, act_event_json, error_outcome_for_request, share_request_event_json,
@@ -98,19 +104,79 @@ pub(super) enum EventMatcher {
         pid: Option<u32>,
         command: Option<String>,
     },
+    ServiceStarted {
+        service: Option<String>,
+    },
+    ServiceFailed {
+        service: Option<String>,
+    },
+    NotificationArrived {
+        app: Option<String>,
+    },
+    /// `path` is under the thread's project folder, relative to it, once
+    /// Lever has resolved it; `None` is the whole folder.
+    FileChanged {
+        path: Option<String>,
+    },
 }
 
 impl EventMatcher {
-    fn kind_name(&self) -> &'static str {
+    pub(super) fn kind_name(&self) -> &'static str {
         match self {
             Self::WindowOpened { .. } => "window_opened",
             Self::WindowClosed { .. } => "window_closed",
             Self::ProcessExited { .. } => "process_exited",
+            Self::ServiceStarted { .. } => "service_started",
+            Self::ServiceFailed { .. } => "service_failed",
+            Self::NotificationArrived { .. } => "notification_arrived",
+            Self::FileChanged { .. } => "file_changed",
         }
     }
 
-    fn is_window(&self) -> bool {
+    pub(super) fn is_window(&self) -> bool {
         matches!(self, Self::WindowOpened { .. } | Self::WindowClosed { .. })
+    }
+
+    /// An event from Base or the thread's project (`machine_events`).
+    pub(super) fn is_machine(&self) -> bool {
+        matches!(
+            self,
+            Self::ServiceStarted { .. }
+                | Self::ServiceFailed { .. }
+                | Self::NotificationArrived { .. }
+                | Self::FileChanged { .. }
+        )
+    }
+
+    pub(super) fn is_service(&self) -> bool {
+        matches!(self, Self::ServiceStarted { .. } | Self::ServiceFailed { .. })
+    }
+
+    pub(super) fn matches_machine_event(&self, ev: &MachineEvent) -> bool {
+        use crate::service_report::Change;
+        match (self, ev) {
+            (
+                Self::ServiceStarted { service },
+                MachineEvent::Service {
+                    name,
+                    change: Change::Started,
+                },
+            )
+            | (
+                Self::ServiceFailed { service },
+                MachineEvent::Service {
+                    name,
+                    change: Change::Failed,
+                },
+            ) => service.as_deref().is_none_or(|want| want == name),
+            (Self::NotificationArrived { app: want }, MachineEvent::Notification { app, .. }) => {
+                want.as_deref().is_none_or(|want| want.eq_ignore_ascii_case(app))
+            }
+            (Self::FileChanged { path: want }, MachineEvent::File { path, .. }) => {
+                super::machine_events::file_wanted(want.as_deref(), path)
+            }
+            _ => false,
+        }
     }
 
     fn is_unfiltered_process(&self) -> bool {
@@ -171,6 +237,14 @@ impl EventMatcher {
                 pid: None,
                 command: None,
             } => "Waited for process to end".to_string(),
+            Self::ServiceStarted { service: Some(s) } => format!("Waited for service {s} to start"),
+            Self::ServiceStarted { service: None } => "Waited for a service to start".to_string(),
+            Self::ServiceFailed { service: Some(s) } => format!("Waited for service {s} to fail"),
+            Self::ServiceFailed { service: None } => "Waited for a service to fail".to_string(),
+            Self::NotificationArrived { app: Some(app) } => format!("Waited for a notification from {app}"),
+            Self::NotificationArrived { app: None } => "Waited for a notification".to_string(),
+            Self::FileChanged { path: Some(path) } => format!("Waited for {path} to change"),
+            Self::FileChanged { path: None } => "Waited for a file in the project to change".to_string(),
         }
     }
 }
@@ -217,6 +291,18 @@ fn window_matches(win: &DesktopWindow, id: Option<&str>, app_id: Option<&str>, t
     true
 }
 
+/// What `wait` waits on.
+const WAIT_KINDS: &[&str] = &[
+    "'window_opened'",
+    "'window_closed'",
+    "'window_drawn'",
+    "'process_exited'",
+    "'service_started'",
+    "'service_failed'",
+    "'notification_arrived'",
+    "'file_changed'",
+];
+
 /// Parses and validates arguments for the unified `wait` MCP tool.
 pub(super) fn parse_wait_args(arguments: &Value) -> Result<ParsedWait, String> {
     let map = arguments
@@ -230,6 +316,9 @@ pub(super) fn parse_wait_args(arguments: &Value) -> Result<ParsedWait, String> {
         "title",
         "pid",
         "command",
+        "service",
+        "app",
+        "path",
         "timeout_ms",
         "wait_ms",
         "capture",
@@ -241,12 +330,16 @@ pub(super) fn parse_wait_args(arguments: &Value) -> Result<ParsedWait, String> {
     let on = match map.get("on") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) => match s.as_str() {
-            "window_opened" | "window_closed" | "window_drawn" | "process_exited" => Some(s.as_str()),
+            "window_opened"
+            | "window_closed"
+            | "window_drawn"
+            | "process_exited"
+            | "service_started"
+            | "service_failed"
+            | "notification_arrived"
+            | "file_changed" => Some(s.as_str()),
             _ => {
-                return Err(
-                    "wait 'on' must be 'window_opened', 'window_closed', 'window_drawn', or 'process_exited'."
-                        .to_string(),
-                );
+                return Err(format!("wait 'on' must be one of {}.", WAIT_KINDS.join(", ")));
             }
         },
         Some(_) => return Err("wait 'on' must be a string.".to_string()),
@@ -316,6 +409,23 @@ pub(super) fn parse_wait_args(arguments: &Value) -> Result<ParsedWait, String> {
     };
 
     let has_field = |k: &str| map.get(k).is_some_and(|v| !v.is_null());
+    // The arguments each kind takes, besides 'on' and the timeout.
+    let takes: &[&str] = match on {
+        Some("window_opened" | "window_closed") => &["id", "app_id", "title"],
+        Some("process_exited") => &["pid", "command"],
+        Some("service_started" | "service_failed") => &["service"],
+        Some("notification_arrived") => &["app"],
+        Some("file_changed") => &["path"],
+        _ => &["id", "capture"],
+    };
+    for key in ["service", "app", "path"] {
+        if has_field(key) && !takes.contains(&key) {
+            return Err(format!(
+                "wait for '{}' does not accept the '{key}' argument.",
+                on.unwrap_or("window_drawn")
+            ));
+        }
+    }
 
     // Effective mode: explicit `on`, or legacy shorthand `wait(id, wait_ms?, capture?)`
     // when `on` is omitted and `id` is provided.
@@ -323,10 +433,10 @@ pub(super) fn parse_wait_args(arguments: &Value) -> Result<ParsedWait, String> {
         Some(kind) => kind,
         None if has_field("id") => "window_drawn",
         None => {
-            return Err(
-                "wait requires 'on' ('window_opened', 'window_closed', 'window_drawn', or 'process_exited'), or 'id' as a shorthand for 'window_drawn'."
-                    .to_string(),
-            );
+            return Err(format!(
+                "wait requires 'on' ({}), or 'id' as a shorthand for 'window_drawn'.",
+                WAIT_KINDS.join(", ")
+            ));
         }
     };
 
@@ -403,6 +513,45 @@ pub(super) fn parse_wait_args(arguments: &Value) -> Result<ParsedWait, String> {
                 timeout: Duration::from_millis(timeout_ms),
             }))
         }
+        "service_started" | "service_failed" | "notification_arrived" | "file_changed" => {
+            for disallowed in ["id", "app_id", "title", "pid", "command", "capture"] {
+                if has_field(disallowed) {
+                    if disallowed == "capture" {
+                        return Err("wait 'capture' is only supported when waiting for 'window_drawn'.".to_string());
+                    }
+                    return Err(format!(
+                        "wait for '{mode}' does not accept the '{disallowed}' argument."
+                    ));
+                }
+            }
+            let matcher = match mode {
+                "service_started" | "service_failed" => {
+                    let service = parse_opt_filter("service")?;
+                    if let Some(name) = &service
+                        && !crate::service_report::valid_name(name)
+                    {
+                        return Err(format!("{name:?} is not the name of a service."));
+                    }
+                    if mode == "service_started" {
+                        EventMatcher::ServiceStarted { service }
+                    } else {
+                        EventMatcher::ServiceFailed { service }
+                    }
+                }
+                "notification_arrived" => EventMatcher::NotificationArrived {
+                    app: parse_opt_filter("app")?,
+                },
+                // Resolved against the thread's project folder when the wait starts.
+                _ => EventMatcher::FileChanged {
+                    path: parse_opt_filter("path")?,
+                },
+            };
+            let timeout_ms = parse_opt_timeout(MAX_EVENT_WAIT_MS)?.unwrap_or(DEFAULT_EVENT_WAIT_MS);
+            Ok(ParsedWait::Event(EventWaitSpec {
+                matcher,
+                timeout: Duration::from_millis(timeout_ms),
+            }))
+        }
         _ => unreachable!(),
     }
 }
@@ -462,6 +611,11 @@ struct ActiveWait {
     /// The act that shows this wait in the thread's record while it is in
     /// progress. The same act takes the wait's outcome when it ends.
     act_call_id: String,
+    /// For a wait on a file, the scope of the project files it holds.
+    file_owner: Option<String>,
+    /// Events up to this one came before the wait: for a wait on a file,
+    /// which hears only what changes once it waits.
+    after_seq: Option<u64>,
 }
 
 impl ActiveWait {
@@ -540,6 +694,8 @@ pub(super) struct WaitCoordinator {
     active: Vec<ActiveWait>,
     /// Active in-turn `window_drawn` waits parked awaiting Fulcrum or Stop.
     active_draws: Vec<ActiveDrawWait>,
+    /// Events from Base and the threads' projects (#591).
+    pub(super) machine: MachineEvents,
 }
 
 impl WaitCoordinator {
@@ -585,11 +741,59 @@ impl WaitCoordinator {
             .cloned()
     }
 
+    /// Whether an in-turn wait on a service is parked.
+    pub(super) fn has_service_wait(&self) -> bool {
+        self.active.iter().any(|w| w.matcher.is_service())
+    }
+
+    /// The threads with an in-turn wait on a file.
+    pub(super) fn file_threads(&self) -> HashSet<String> {
+        self.active
+            .iter()
+            .filter(|w| matches!(w.matcher, EventMatcher::FileChanged { .. }))
+            .map(|w| w.thread_id.clone())
+            .collect()
+    }
+
+    /// The scopes of the project files the in-turn waits hold.
+    pub(super) fn file_owners(&self) -> HashSet<String> {
+        self.active.iter().filter_map(|w| w.file_owner.clone()).collect()
+    }
+
+    /// The first event from Base or the thread's project an in-turn wait
+    /// matches, after its turn began, and not taken by another wait.
+    fn find_buffered_machine_match(
+        &mut self,
+        thread_id: &str,
+        matcher: &EventMatcher,
+        after_seq: Option<u64>,
+    ) -> Option<MachineEvent> {
+        let turn_start = self.turn_start_seq.get(thread_id).copied().unwrap_or(0);
+        let min_seq = after_seq.map_or(turn_start, |after| after.max(turn_start));
+        let consumed = self.machine.consumed.get(thread_id);
+        let found = self
+            .machine
+            .events_after(thread_id, min_seq)
+            .into_iter()
+            .find(|ev| !consumed.is_some_and(|s| s.contains(&ev.seq)) && matcher.matches_machine_event(&ev.event))
+            .cloned()?;
+        let taken = self.machine.consumed.entry(thread_id.to_string()).or_default();
+        taken.insert(found.seq);
+        // What has left the buffers needs no mark.
+        if taken.len() > MAX_BUFFERED_EVENTS * 4 {
+            let live: HashSet<u64> = self.machine.events_after(thread_id, 0).iter().map(|e| e.seq).collect();
+            if let Some(taken) = self.machine.consumed.get_mut(thread_id) {
+                taken.retain(|seq| live.contains(seq));
+            }
+        }
+        Some(found.event)
+    }
+
     pub(super) fn has_thread_watcher(&self, thread_id: &str) -> bool {
         self.thread_watchers.contains_key(thread_id)
     }
 
-    fn alloc_seq(&mut self) -> u64 {
+    pub(super) fn alloc_seq(&mut self) -> u64 {
         self.next_seq += 1;
         self.next_seq
     }
@@ -634,6 +838,7 @@ impl WaitCoordinator {
         if let Some(events) = &self.proc_events {
             fds.push(events.raw_fd());
         }
+        fds.extend(self.machine.poll_fds());
         for draw in &self.active_draws {
             if let Some(fd) = draw.pending.raw_fd() {
                 fds.push(fd);
@@ -905,6 +1110,7 @@ impl WaitCoordinator {
         self.delivered_process_instances.remove(thread_id);
         self.followed.remove(thread_id);
         self.followed_stale.remove(thread_id);
+        self.machine.drop_thread(thread_id);
     }
 
     /// Drops all per-thread Fulcrum context watchers when Fulcrum restarts or
@@ -1171,6 +1377,20 @@ fn format_event_act_detail(ev: &Value) -> String {
                 format!("Process {pid} ended")
             }
         }
+        Some(kind @ ("service_started" | "service_failed")) => {
+            let name = ev.pointer("/service/name").and_then(Value::as_str).unwrap_or("");
+            let did = if kind == "service_started" { "started" } else { "failed" };
+            format!("Service {name} {did}")
+        }
+        Some("notification_arrived") => {
+            let app = ev.pointer("/notification/app").and_then(Value::as_str).unwrap_or("");
+            format!("Notification from {app}")
+        }
+        Some("file_changed") => {
+            let path = ev.pointer("/file/path").and_then(Value::as_str).unwrap_or("");
+            let change = ev.pointer("/file/change").and_then(Value::as_str).unwrap_or("changed");
+            format!("{path} {change}")
+        }
         _ => "Event matched".to_string(),
     }
 }
@@ -1180,6 +1400,7 @@ impl Service {
     /// and per-thread `crowbar_agent_context_v1` watchers.
     pub fn wait_poll_fds(&self) -> Vec<RawFd> {
         let mut fds = self.waits.poll_fds();
+        // Read only by `process_waits`, which every wake runs.
         fds.extend(self.later.poll_fds());
         // An act as root's answer wakes Lever too (#566).
         fds.extend(self.root_ask_wake_fd());
@@ -1195,6 +1416,10 @@ impl Service {
         let _ = self.ensure_thread_context_watcher_with_timeout(thread_id, THREAD_CONTEXT_CONNECT_TIMEOUT);
         self.drain_thread_watchers();
         self.harvest_reaped_orphans();
+        // A turn works now: Lever reads Base's service report, so a wait in
+        // it hears what changed since it began.
+        self.sync_machine_sources();
+        self.drain_machine_sources();
         let primed = self.waits.thread_watchers.contains_key(thread_id);
         self.waits.on_turn_started(thread_id, primed);
     }
@@ -1570,6 +1795,10 @@ impl Service {
             };
         }
 
+        if spec.matcher.is_machine() {
+            return self.start_machine_wait(peer_id, thread_id, turn, subagent_id, spec);
+        }
+
         if spec.matcher.is_window() {
             if let Err(msg) = self.ensure_thread_context_watcher(thread_id) {
                 let broadcasts =
@@ -1619,6 +1848,8 @@ impl Service {
                 watched_pids: Vec::new(),
                 last_process_scan: Instant::now(),
                 act_call_id,
+                file_owner: None,
+                after_seq: None,
             });
             return RequestOutcome {
                 reply: None,
@@ -1823,6 +2054,104 @@ impl Service {
             watched_pids,
             last_process_scan: Instant::now(),
             act_call_id,
+            file_owner: None,
+            after_seq: None,
+        });
+        RequestOutcome {
+            reply: None,
+            subscribe: None,
+            broadcasts,
+        }
+    }
+
+    /// A wait in a turn on a service, a notification, or a file. It fails
+    /// closed: when Lever cannot hear such events now, it says so.
+    fn start_machine_wait(
+        &mut self,
+        peer_id: u64,
+        thread_id: &str,
+        turn: u64,
+        subagent_id: Option<String>,
+        mut spec: EventWaitSpec,
+    ) -> RequestOutcome {
+        let refuse = |this: &mut Self, matcher: &EventMatcher, msg: String| {
+            let broadcasts = this.record_wait_act(thread_id, turn, subagent_id.as_deref(), matcher, false, &msg);
+            RequestOutcome {
+                reply: Some(mcp_result_json(false, msg, None)),
+                subscribe: None,
+                broadcasts,
+            }
+        };
+        let mut file_owner = None;
+        match &spec.matcher {
+            m if m.is_service() => {
+                if let Err(msg) = self.ensure_services_report() {
+                    return refuse(self, &spec.matcher, msg);
+                }
+            }
+            EventMatcher::FileChanged { path } => {
+                let rel = match self
+                    .thread_project_root(thread_id)
+                    .and_then(|root| super::machine_events::project_path(&root, path.as_deref()))
+                {
+                    Ok(rel) => rel,
+                    Err(msg) => return refuse(self, &spec.matcher, msg),
+                };
+                spec.matcher = EventMatcher::FileChanged { path: rel.clone() };
+                let owner = format!("turn-{}", sys::random_hex(6));
+                if let Err(msg) = self.add_file_scope(&owner, thread_id, rel.as_deref()) {
+                    return refuse(self, &spec.matcher, msg);
+                }
+                file_owner = Some(owner);
+            }
+            _ => {}
+        }
+        self.drain_machine_sources();
+        // A file wait hears what changes once its folders are watched, so
+        // only a service's or a notification's event can be waiting already.
+        if file_owner.is_none()
+            && let Some(ev) = self.waits.find_buffered_machine_match(thread_id, &spec.matcher, None)
+        {
+            let payload = format_machine_event_json(&ev);
+            let detail = format_event_act_detail(&payload);
+            let broadcasts =
+                self.record_wait_act(thread_id, turn, subagent_id.as_deref(), &spec.matcher, true, &detail);
+            return RequestOutcome {
+                reply: Some(mcp_result_json(true, payload.to_string(), None)),
+                subscribe: None,
+                broadcasts,
+            };
+        }
+        if spec.timeout.is_zero() {
+            // No wait holds its scope now: the sync below lets it go.
+            let payload = format_timeout_json(&spec.matcher, 0, false);
+            let detail = format_event_act_detail(&payload);
+            let broadcasts =
+                self.record_wait_act(thread_id, turn, subagent_id.as_deref(), &spec.matcher, true, &detail);
+            let outcome = RequestOutcome {
+                reply: Some(mcp_result_json(true, payload.to_string(), None)),
+                subscribe: None,
+                broadcasts,
+            };
+            self.sync_machine_sources();
+            return outcome;
+        }
+        let (act_call_id, broadcasts) =
+            self.record_wait_in_progress(thread_id, turn, subagent_id.as_deref(), &spec.matcher);
+        self.waits.active.push(ActiveWait {
+            peer_id,
+            thread_id: thread_id.to_string(),
+            turn,
+            subagent_id,
+            matcher: spec.matcher,
+            started_at: Instant::now(),
+            deadline: spec.timeout,
+            baseline_incomplete: false,
+            watched_pids: Vec::new(),
+            last_process_scan: Instant::now(),
+            act_call_id,
+            after_seq: file_owner.is_some().then(|| self.waits.current_seq()),
+            file_owner,
         });
         RequestOutcome {
             reply: None,
@@ -1921,6 +2250,7 @@ impl Service {
     pub(super) fn process_waits(&mut self) -> Effects {
         self.drain_thread_watchers();
         self.harvest_reaped_orphans();
+        self.drain_machine_sources();
 
         let mut effects = Effects::default();
 
@@ -1980,6 +2310,7 @@ impl Service {
 
         if self.waits.active.is_empty() {
             self.waits.stop_following_idle_threads();
+            self.sync_machine_sources();
             return effects;
         }
 
@@ -2068,6 +2399,10 @@ impl Service {
                 self.waits
                     .find_buffered_window_match(&wait.thread_id, &wait.matcher)
                     .map(|ev| format_window_event_json(&ev))
+            } else if wait.matcher.is_machine() {
+                self.waits
+                    .find_buffered_machine_match(&wait.thread_id, &wait.matcher, wait.after_seq)
+                    .map(|ev| format_machine_event_json(&ev))
             } else {
                 self.waits
                     .find_buffered_process_match(&wait.thread_id, &wait.matcher)
@@ -2105,6 +2440,7 @@ impl Service {
         }
         self.waits.active = remaining;
         self.waits.stop_following_idle_threads();
+        self.sync_machine_sources();
         effects
     }
 
@@ -2226,6 +2562,7 @@ impl Service {
         }
         self.waits.active_draws = kept_draws;
         self.waits.stop_following_idle_threads();
+        self.sync_machine_sources();
         broadcasts
     }
 

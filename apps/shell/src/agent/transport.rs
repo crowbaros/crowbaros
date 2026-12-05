@@ -207,6 +207,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::FetchModes { .. } => "models",
                 AgentCommand::RefreshStatus => "status",
                 AgentCommand::EndWait { .. } => "end-wait",
+                AgentCommand::Notified { .. } => "notified",
             };
             let request = match cmd {
                 AgentCommand::Select { thread: None } => continue,
@@ -277,6 +278,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::StopAll => ClientRequest::StopAll,
                 AgentCommand::RefreshStatus => ClientRequest::Status,
                 AgentCommand::EndWait { wait } => ClientRequest::EndWait { wait },
+                AgentCommand::Notified { app } => ClientRequest::Notified { app },
             };
             let frame = encode_frame(&request);
             let write_outcome = {

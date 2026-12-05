@@ -44,7 +44,7 @@ crowbar-lever \
   --surface-socket <path> --shell-uid <uid> \
   --person-socket <path> --person-uid <uid> \
   [--fulcrum-wayland-socket <path>] \
-  [--cgroup-dir <path>] \
+  [--cgroup-dir <path>] [--services-report <path>] \
   [--harness <program> [--harness-arg <arg>]... [--harness-env <KEY=VALUE>]... [--harness-name <name>] [--harness-dialect <opencode-acp|generic-acp>] [--harness-watch <dir>]...] \
   [--idle-timeout-ms <ms>] [--stop-timeout-ms <ms>] [--wake-quiet-ms <ms>] [--discovery-debounce-ms <ms>] [--discovery-timeout-ms <ms>]
 ```
@@ -56,6 +56,10 @@ On Base:
 - `--person-socket` is `/run/user/1003/crowbar-lever/person`, for the person's UID
 - `--fulcrum-wayland-socket` is `/run/crowbar-trusted/agent/wayland`, Fulcrum's Wayland manager socket (`crowbar_agent_manager_v1` and `crowbar_agent_context_v1`, ADR 0047) where Lever receives live desktop context, creates one dedicated Wayland socket per active thread, sets `WAYLAND_DISPLAY` on that thread's harness process, sends per-thread input ops and descriptor-streamed clipboard/selection reads (`crowbar_agent_ops_v1`) and captures (`ext_image_copy_capture_manager_v1`), and cleans up thread sockets and Shares on turn end, archive, delete, or exit
 - `--cgroup-dir` is `/sys/fs/cgroup/crowbar-lever`, delegated to the person by `base/desktop/lever-run` (with Lever itself placed in `/sys/fs/cgroup/crowbar-lever/lever` and each thread's harness spawned in `/sys/fs/cgroup/crowbar-lever/threads/<thread_id>`)
+- `--services-report` is `/run/crowbar-monitor/services`, Base's service
+  report, which `crowbar-monitor-status` writes from `sv status` every five
+  seconds and the person may read. Lever reads it for a thread's wait on a
+  service. Without it, such a wait is refused.
 - `--harness` is `/usr/local/bin/opencode` with `--harness-arg acp` and
   `--harness-name OpenCode`
 
@@ -427,13 +431,15 @@ ACP today:
   `scroll(id, x, y, dx?, dy?, wait_ms?, capture?)`,
   `type(id, text, wait_ms?, capture?)`,
   `key(id, key, wait_ms?, capture?)`, and
-  unified `wait(on?, id?, app_id?, title?, pid?, command?, timeout_ms?, wait_ms?, capture?)` (ADR 0046, ADR 0052).
+  unified `wait(on?, id?, app_id?, title?, pid?, command?, service?, app?, path?, timeout_ms?, wait_ms?, capture?)` (ADR 0046, ADR 0052).
   **Why one `wait` tool does both:** waiting for a shared window to draw is one
   of the events a thread waits on in ADR 0052, so keeping one in-turn `wait`
   tool avoids two overlapping wait verbs for Models to choose between and keeps
   every existing `wait(id, wait_ms?, capture?)` call working unchanged as a
   shorthand for `on: "window_drawn"`. For general in-turn waits, `on` names
-  `"window_opened"`, `"window_closed"`, `"window_drawn"`, or `"process_exited"`:
+  `"window_opened"`, `"window_closed"`, `"window_drawn"`, `"process_exited"`,
+  `"service_started"`, `"service_failed"`, `"notification_arrived"`, or
+  `"file_changed"`:
   - `window_opened` / `window_closed` match optional `id`, `app_id`
     (case-insensitive exact), or `title` (case-insensitive substring) on
     windows visible in that thread's own desktop context (`crowbar_agent_context_v1`
@@ -466,9 +472,77 @@ ACP today:
     outside a container; where the kernel does not, a wait with no `pid` still
     misses such a child. When the child is gone before Lever reads its fork,
     the event carries no `command`, and a `command` filter does not match it.
+  - `service_started` and `service_failed` wait for a service of Base,
+    optionally one `service` by name (as `sv status` names it), and return
+    `{"event":"service_failed","service":{"name":"sshd"}}`: the name and
+    nothing more. Lever, as the person, cannot read runit's own supervision
+    files, so it reads Base's service report (`--services-report`), which
+    `crowbar-monitor-status` puts in place every five seconds, and compares
+    each report with the last. A service **started** when it runs now and did
+    not, or runs as a new process. It **failed** when it ran and now does not
+    while runit wants it up, or when it runs as a new process: runit starts a
+    service that ended again at once, so the next report shows only the new
+    process, and a restart the person asked for looks the same. A service
+    taken down on purpose (`sv down`) neither starts nor fails, while one
+    that ended and runs its `finish` failed. A report `sv status` was cut
+    short in leaves out services; Lever keeps what the last said of them, so
+    none seems to start again. So an event comes up to five seconds late. Lever watches the report's folder with
+    `inotify` while any turn works, so a wait in a turn hears what changed
+    since the turn began, and while a wait on a service is set; otherwise not
+    at all. Where Lever was not given the report, cannot watch it, or finds
+    it last written more than 20 s ago (no one is writing it), the wait is
+    refused, never left to time out.
+  - `notification_arrived` waits for an app's notification, optionally from
+    one `app` (case-insensitive), and returns
+    `{"event":"notification_arrived","notification":{"app":"Firefox","at":1796457600}}`:
+    which app sent it, and when, in seconds since 1970. Never its summary or
+    its body. The shell, which `crowbar-notify` gives each notification,
+    tells Lever which app sent it with `notified` on the surface socket,
+    which only the shell's account reaches, whether or not it draws the card
+    (it draws none while the desktop is locked). It sends the app's name,
+    bounded and cleaned as a card shows it, and nothing else, and Lever puts
+    its own time on it. A notification `crowbar-notify` drops as a flood
+    never reaches the shell, so it is no event either.
+  - `file_changed` waits for a file in the thread's project folder to
+    change, optionally under one `path` (a file or a folder, relative to the
+    project folder, or absolute within it), and returns
+    `{"event":"file_changed","file":{"path":"src/main.rs","change":"written"}}`,
+    the path relative to the project folder. `change` is `created` (made, or
+    moved in), `written` (closed after it was written), or `removed` (removed,
+    or moved away). Lever watches the folders the wait covers with `inotify`
+    from when the wait begins, so only what changes after counts, and stops
+    when no wait needs them. A file event reaches a thread only for a path
+    under its own project folder: Lever never follows a symbolic link, when
+    it walks the folder or when it watches one, so a link in the project to a
+    folder outside it is not entered; a `path` that leaves the folder, or
+    goes through a link, is refused, and is checked again whenever Lever
+    watches it again; before it passes an event on, the folder it came from
+    must still be the same folder its path names, through no link, so a
+    folder moved out of the project, by itself or with a parent, is no longer
+    watched, and every folder is looked at again when the kernel's queue
+    overflowed; and an event for a thread whose project moved since its wait
+    was set is dropped. A thread whose folder is the person's home, or
+    `/`, has no project, and its wait on a file is refused: it makes one
+    first, with `make_project`. A whole project's wait does not go into
+    `.git`; a wait whose `path` is in `.git` does. A wait hears only its own
+    `path`: another wait of the thread on a narrower or wider path adds
+    nothing to it, and Lever keeps a change only when a wait of the thread
+    wants it. A wait on a folder hears the folder itself `removed` when it
+    goes. One wait watches at most 1024 folders, and Lever at most 8192 for
+    every wait; a wait on more, or one Lever cannot watch all of, as when the
+    account's limit on watches is reached, is refused, and a wait on too many
+    is asked for a narrower `path`. A folder the person's account may not
+    read is not watched, and refuses nothing. A wait on a folder that is not
+    there yet watches the folder it would be in, which must be there, and
+    the folder itself, and all in it, once it is made; one made holding more
+    than 1024 folders is told as `created` and then not watched, as any wait
+    on more. A wait on a file whose folder is removed or
+    swapped hears the file `removed`. Lever reads at most 256 KiB of
+    changes each time it wakes.
   All in-turn waits run asynchronously on Lever's `poll(2)` loop (event waits
   capped at 180 s, default 30 s, bounded to 64 buffered events per kind/thread
-  and 8 active waits per thread), return `{ "matched": false, "timed_out": true, ... }`
+  — for services and notifications, 64 on the machine — and 8 active waits
+  per thread), return `{ "matched": false, "timed_out": true, ... }`
   when the time runs out, end immediately with an error when Stop (`stop` or
   `stop-all`) or turn completion ends the turn, and remain allowed by default
   in Ask first (`crowbar_wait`) because waiting changes nothing. A wait for a
@@ -658,6 +732,22 @@ ACP today:
     restart it watches the same process and not one given its ID since. A
     process that ended while Lever was not running comes when Lever starts,
     with its status unknown. A wait on a process is for once.
+  - `service_started` or `service_failed`, optionally with a `service`;
+    `notification_arrived`, optionally with an `app`; and `file_changed`,
+    optionally with a `path` in the thread's project folder. Each is matched
+    and bounded as the in-turn wait's is. With `repeat: true` it comes each
+    time; otherwise once. Lever reads the service report while such a wait
+    is set, and watches a wait's files between turns. After a restart it
+    watches them again, and what changed while Lever was not running is not
+    known. When the folder a wait watches goes, as a build folder removed
+    and made again, the wait comes, `removed`, and Lever watches the folder
+    again at once (the folder it would be in, until it is made again), and
+    every 5 s until it can; when its thread moves to
+    another project, Lever watches the same `path` under the new folder. What
+    changed while it was not watched is not known. What changes while the
+    turn a file wait started still works adds nothing to that wait: the turn
+    is already looking, and its own edits would start the next, and hold the
+    wait as coming too often. It comes again for what changes after.
   - `time`: a schedule. `at` (an RFC 3339 time with its offset, or seconds
     since 1970) or `in_minutes` for once; `every_minutes` for again and
     again, from `at`, or one interval from now. A time that passed while Lever
@@ -1507,7 +1597,8 @@ Reply:
 ```
 
 Each wait has Lever's `wait` ID, its `thread`, what it waits `on`
-(`window_opened`, `window_closed`, `process_exited`, or `time`), `what` it
+(`window_opened`, `window_closed`, `process_exited`, `service_started`,
+`service_failed`, `notification_arrived`, `file_changed`, or `time`), `what` it
 waits on in words, whether it waits again after its turn (`repeat`), when it
 was `set` and how many `turns` it has started, and when present: why it is
 `held` (`stop`, `too-often`, or `passed`), when a schedule comes `next`, and `came`
@@ -1526,6 +1617,19 @@ Ends a wait. Either socket may end one.
 
 Reply `{"reply":"ok"}`, and a `wait` event with `"state":"ended"` follows.
 Errors: `no-wait`, `invalid-request`, `storage-error`.
+
+#### `notified`
+
+The shell, on the surface socket alone, tells Lever which app sent a
+notification it was given, for a thread's wait on one. It carries the app's
+name and nothing else; Lever puts its own time on it. The person socket
+refuses it with `unsupported`.
+
+```json
+{"op":"notified","app":"Firefox"}
+```
+
+Reply `{"reply":"ok"}`. Errors: `invalid-request`.
 
 #### `error`
 

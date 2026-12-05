@@ -177,6 +177,8 @@ impl Service {
             "efforts" => self.handle_efforts(peer_id, value, log),
             "set-effort" => self.handle_set_effort(value, log),
             "terminal-text" if is_person => self.handle_terminal_text(value),
+            // Only the shell's account reaches the surface socket.
+            "notified" if !is_person => self.handle_notified(value, log),
             _ => error_outcome("unsupported", "This request is not supported."),
         }
     }

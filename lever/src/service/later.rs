@@ -22,6 +22,7 @@
 //!   event on each change, and `end-wait` ends one.
 
 use super::Service;
+use super::machine_events::{format_machine_event_json, project_path};
 use super::shares::mcp_result_json;
 use super::waits::{EventMatcher, format_process_event_json, format_window_event_json};
 use super::wire::{Broadcast, RequestOutcome, error_outcome, store_failed, unix_now};
@@ -55,6 +56,9 @@ const WATCHER_RETRY: Duration = Duration::from_secs(2);
 const CLOCK_LOOK: Duration = Duration::from_secs(60);
 /// How long Lever waits before trying again a turn it could not start.
 const START_RETRY: Duration = Duration::from_secs(5);
+/// How often Lever tries again to watch a wait's files when it could not.
+/// A wait whose folder went is tried again at once, then this often.
+const FILES_RETRY: Duration = Duration::from_secs(5);
 
 /// The subscription a `waits` op with `watch` puts a peer under. No thread has it.
 pub(super) const WAITS_SUBSCRIPTION: &str = "*waits";
@@ -69,7 +73,8 @@ pub(super) const HELD_PASSED: &str = "passed";
 /// What one wait waits on, as parsed from its record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum On {
-    Window(EventMatcher),
+    /// A window, a service, a notification, or a file.
+    Event(EventMatcher),
     Process {
         pid: u32,
         start_time: Option<u64>,
@@ -93,6 +98,10 @@ struct Live {
     /// An event the record did not take yet: it is offered again, so a
     /// write that failed loses nothing.
     unsaved: Option<Value>,
+    /// The turn this wait last started. For a wait on a file, what changes
+    /// while that turn works adds nothing to it: the turn is already
+    /// looking, and its own edits would start the next.
+    started_turn: Option<u64>,
 }
 
 /// Lever's waits that outlast their turn, as it watches them.
@@ -109,6 +118,8 @@ pub(super) struct LaterWaits {
     /// Threads the person stopped, until their next message: no wait is set
     /// on one, even by a subagent the Stop left working.
     stopped: HashSet<String>,
+    /// When Lever last tried, and failed, to watch a wait's files.
+    files_tried: HashMap<String, Instant>,
 }
 
 impl LaterWaits {
@@ -126,16 +137,24 @@ fn parse_on(record: &WaitRecord) -> Option<On> {
     let spec: Value = serde_json::from_str(&record.spec).ok()?;
     let text = |key: &str| spec.get(key).and_then(Value::as_str).map(str::to_string);
     match record.kind.as_str() {
-        "window_opened" => Some(On::Window(EventMatcher::WindowOpened {
+        "window_opened" => Some(On::Event(EventMatcher::WindowOpened {
             id: text("id"),
             app_id: text("app_id"),
             title: text("title"),
         })),
-        "window_closed" => Some(On::Window(EventMatcher::WindowClosed {
+        "window_closed" => Some(On::Event(EventMatcher::WindowClosed {
             id: text("id"),
             app_id: text("app_id"),
             title: text("title"),
         })),
+        "service_started" => Some(On::Event(EventMatcher::ServiceStarted {
+            service: text("service"),
+        })),
+        "service_failed" => Some(On::Event(EventMatcher::ServiceFailed {
+            service: text("service"),
+        })),
+        "notification_arrived" => Some(On::Event(EventMatcher::NotificationArrived { app: text("app") })),
+        "file_changed" => Some(On::Event(EventMatcher::FileChanged { path: text("path") })),
         "process_exited" => Some(On::Process {
             pid: u32::try_from(spec.get("pid")?.as_u64()?).ok()?,
             start_time: spec.get("start_time").and_then(Value::as_u64),
@@ -297,6 +316,17 @@ fn window_what(prefix: &str, id: &Option<String>, app_id: &Option<String>, title
     }
 }
 
+/// What `set_wait` waits on, in words.
+const SET_WAIT_KINDS: &str = "window_opened, window_closed, process_exited, service_started, service_failed, notification_arrived, file_changed, or time";
+
+/// What a wait on a file waits on, in words.
+fn file_what(rel: Option<&str>) -> String {
+    match rel {
+        Some(path) => format!("{path} changes"),
+        None => "A file in the project changes".to_string(),
+    }
+}
+
 /// A `set_wait` call, checked.
 #[derive(Debug)]
 struct NewWait {
@@ -322,6 +352,9 @@ fn parse_set_wait(args: &Value, now: i64) -> Result<NewWait, String> {
         "in_minutes",
         "every_minutes",
         "repeat",
+        "service",
+        "app",
+        "path",
     ];
     if let Some(extra) = map.keys().find(|k| !ALLOWED.contains(&k.as_str())) {
         return Err(format!("set_wait does not accept the '{extra}' argument."));
@@ -345,7 +378,7 @@ fn parse_set_wait(args: &Value, now: i64) -> Result<NewWait, String> {
     let on = map
         .get("on")
         .and_then(Value::as_str)
-        .ok_or_else(|| "set_wait needs 'on': window_opened, window_closed, process_exited, or time.".to_string())?;
+        .ok_or_else(|| format!("set_wait needs 'on': {}.", SET_WAIT_KINDS))?;
     let only = |keys: &[&str]| -> Result<(), String> {
         match map
             .keys()
@@ -384,7 +417,7 @@ fn parse_set_wait(args: &Value, now: i64) -> Result<NewWait, String> {
                 what,
                 repeat: repeat.unwrap_or(false),
                 next_at: None,
-                on: On::Window(matcher),
+                on: On::Event(matcher),
             })
         }
         "process_exited" => {
@@ -483,8 +516,67 @@ fn parse_set_wait(args: &Value, now: i64) -> Result<NewWait, String> {
                 on: On::Time { every },
             })
         }
+        "service_started" | "service_failed" => {
+            only(&["service", "repeat"])?;
+            let service = text("service")?;
+            if let Some(name) = &service
+                && !crate::service_report::valid_name(name)
+            {
+                return Err(format!("{name:?} is not the name of a service."));
+            }
+            let started = on == "service_started";
+            let what = match (&service, started) {
+                (Some(name), true) => format!("Service {name} starts"),
+                (Some(name), false) => format!("Service {name} fails"),
+                (None, true) => "A service starts".to_string(),
+                (None, false) => "A service fails".to_string(),
+            };
+            let spec = json!({ "service": service });
+            let matcher = if started {
+                EventMatcher::ServiceStarted { service }
+            } else {
+                EventMatcher::ServiceFailed { service }
+            };
+            Ok(NewWait {
+                kind: if started { "service_started" } else { "service_failed" },
+                spec,
+                what,
+                repeat: repeat.unwrap_or(false),
+                next_at: None,
+                on: On::Event(matcher),
+            })
+        }
+        "notification_arrived" => {
+            only(&["app", "repeat"])?;
+            let app = text("app")?;
+            let what = match &app {
+                Some(app) => format!("A notification comes from {app}"),
+                None => "A notification comes".to_string(),
+            };
+            Ok(NewWait {
+                kind: "notification_arrived",
+                spec: json!({ "app": app }),
+                what,
+                repeat: repeat.unwrap_or(false),
+                next_at: None,
+                on: On::Event(EventMatcher::NotificationArrived { app }),
+            })
+        }
+        "file_changed" => {
+            only(&["path", "repeat"])?;
+            // Resolved against the thread's project folder by the caller.
+            let path = text("path")?;
+            Ok(NewWait {
+                kind: "file_changed",
+                spec: json!({ "path": path }),
+                what: String::new(),
+                repeat: repeat.unwrap_or(false),
+                next_at: None,
+                on: On::Event(EventMatcher::FileChanged { path }),
+            })
+        }
         other => Err(format!(
-            "set_wait cannot wait on \"{other}\". It waits on window_opened, window_closed, process_exited, or time."
+            "set_wait cannot wait on \"{other}\". It waits on {SET_WAIT_KINDS}."
         )),
     }
 }
@@ -551,6 +643,10 @@ impl Service {
             }
             _ => None,
         };
+        let file = match &on {
+            On::Event(EventMatcher::FileChanged { path }) => Some(path.clone()),
+            _ => None,
+        };
         self.later.live.insert(
             record.id.clone(),
             Live {
@@ -560,8 +656,123 @@ impl Service {
                 pidfd,
                 came: false,
                 unsaved: None,
+                started_turn: None,
             },
         );
+        // After a restart, its files are watched again; what changed while
+        // Lever was not running is not known.
+        if let Some(path) = file
+            && !self.waits.machine.has_file_scope(&record.id)
+            && self
+                .add_file_scope(&record.id, &record.thread_id, path.as_deref())
+                .is_err()
+        {
+            self.later.files_tried.insert(record.id.clone(), Instant::now());
+        }
+    }
+
+    /// Reads what changed in the projects before a harness is heard, and
+    /// marks it as taken by each file wait whose turn still works: the
+    /// turn's last write and its end can come in one wake, and the write is
+    /// the turn's own.
+    pub(super) fn mark_own_turn_changes(&mut self) {
+        if self.later.live.values().all(|l| l.started_turn.is_none()) {
+            return;
+        }
+        // All of it, past one wake's bound: a turn's burst of writes is its own.
+        self.drain_machine_sources_fully();
+        let seq = self.waits.current_seq();
+        let working: HashMap<String, u64> = self
+            .turns
+            .working_turns
+            .iter()
+            .map(|(thread, t)| (thread.clone(), t.turn))
+            .collect();
+        for live in self.later.live.values_mut() {
+            if matches!(live.on, On::Event(EventMatcher::FileChanged { .. }))
+                && live.started_turn.is_some()
+                && working.get(&live.thread_id).copied() == live.started_turn
+            {
+                live.seen_seq = live.seen_seq.max(seq);
+            }
+        }
+    }
+
+    /// The threads with a wait on a file that outlasts its turn.
+    pub(super) fn later_file_threads(&self) -> HashSet<String> {
+        self.later
+            .live
+            .values()
+            .filter(|live| matches!(live.on, On::Event(EventMatcher::FileChanged { .. })))
+            .map(|live| live.thread_id.clone())
+            .collect()
+    }
+
+    /// Whether a wait on a service is set.
+    pub(super) fn later_has_service_wait(&self) -> bool {
+        self.later
+            .live
+            .values()
+            .any(|live| matches!(&live.on, On::Event(m) if m.is_service()))
+    }
+
+    /// The scopes of the project files the waits that outlast their turn hold.
+    pub(super) fn later_file_owners(&self) -> HashSet<String> {
+        self.later
+            .live
+            .iter()
+            .filter(|(_, live)| matches!(live.on, On::Event(EventMatcher::FileChanged { .. })))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    /// Watches the files of each wait on one whose folders are not watched,
+    /// as after a restart when its folder was not there, and reads what
+    /// Base and the projects say changed.
+    fn watch_later_machine(&mut self) {
+        // A wait whose folder went, or whose thread moved project, is tried
+        // again at once; what ended keeps no mark.
+        let lost = std::mem::take(&mut self.waits.machine.lost_scopes);
+        for owner in &lost {
+            self.later.files_tried.remove(owner);
+        }
+        let live = &self.later.live;
+        self.later.files_tried.retain(|id, _| live.contains_key(id));
+        let due: Vec<(String, String, Option<String>)> = self
+            .later
+            .live
+            .iter()
+            .filter_map(|(id, live)| match &live.on {
+                On::Event(EventMatcher::FileChanged { path }) if !self.waits.machine.has_file_scope(id) => {
+                    Some((id.clone(), live.thread_id.clone(), path.clone()))
+                }
+                _ => None,
+            })
+            .filter(|(id, _, _)| {
+                self.later
+                    .files_tried
+                    .get(id)
+                    .is_none_or(|at| at.elapsed() >= FILES_RETRY)
+            })
+            .collect();
+        for (id, thread_id, path) in due {
+            if self.add_file_scope(&id, &thread_id, path.as_deref()).is_err() {
+                self.later.files_tried.insert(id.clone(), Instant::now());
+            } else {
+                self.later.files_tried.remove(&id);
+                // What changed before its folders were first watched is none
+                // of its. Watched again after its folder went, what it heard
+                // before, as that folder going, is still its own.
+                let seq = self.waits.current_seq();
+                if !lost.contains(&id)
+                    && let Some(live) = self.later.live.get_mut(&id)
+                {
+                    live.seen_seq = live.seen_seq.max(seq);
+                }
+            }
+        }
+        self.sync_machine_sources();
+        self.drain_machine_sources();
     }
 
     /// How long until a wait on the clock comes, a turn a wait could not
@@ -586,7 +797,8 @@ impl Service {
                 // least each minute.
                 take(Duration::from_secs((next - now).max(0) as u64).min(CLOCK_LOOK));
             }
-            if let On::Window(_) = live.on
+            if let On::Event(m) = &live.on
+                && m.is_window()
                 && !self.waits.has_thread_watcher(&live.thread_id)
             {
                 let since = self
@@ -595,6 +807,15 @@ impl Service {
                     .get(&live.thread_id)
                     .map_or(WATCHER_RETRY, Instant::elapsed);
                 take(WATCHER_RETRY.saturating_sub(since));
+            }
+        }
+        // A wait whose files Lever could not watch is tried again.
+        for (id, live) in &self.later.live {
+            if let On::Event(EventMatcher::FileChanged { .. }) = live.on
+                && !self.waits.machine.has_file_scope(id)
+            {
+                let since = self.later.files_tried.get(id).map_or(FILES_RETRY, Instant::elapsed);
+                take(FILES_RETRY.saturating_sub(since));
             }
         }
         // An event the record did not take is offered again.
@@ -617,10 +838,13 @@ impl Service {
     pub(super) fn run_later_waits(&mut self, log: &mut Log) -> Vec<Broadcast> {
         self.load_later_waits(log);
         if self.later.live.is_empty() {
+            // What no wait needs any more is let go.
+            self.sync_machine_sources();
             return Vec::new();
         }
         let mut broadcasts = Vec::new();
         self.watch_later_windows();
+        self.watch_later_machine();
         let now = unix_now();
         let ids: Vec<String> = self.later.live.keys().cloned().collect();
         for id in ids {
@@ -639,7 +863,7 @@ impl Service {
             .later
             .live
             .values()
-            .filter(|live| matches!(live.on, On::Window(_)))
+            .filter(|live| matches!(&live.on, On::Event(m) if m.is_window()))
             .map(|live| live.thread_id.clone())
             .collect();
         for tid in threads {
@@ -658,7 +882,13 @@ impl Service {
             if self.ensure_thread_context_watcher(&tid).is_ok() {
                 // Events before the watcher was made are none of the wait's.
                 let seq = self.waits.current_seq();
-                for live in self.later.live.values_mut().filter(|l| l.thread_id == tid) {
+                // Its other waits keep what they have not looked at yet.
+                for live in self
+                    .later
+                    .live
+                    .values_mut()
+                    .filter(|l| l.thread_id == tid && matches!(&l.on, On::Event(m) if m.is_window()))
+                {
                     live.seen_seq = live.seen_seq.max(seq);
                 }
             }
@@ -674,7 +904,34 @@ impl Service {
         let pending = self.later.pending.contains(id);
         let live = self.later.live.get(id)?;
         match &live.on {
-            On::Window(matcher) => {
+            On::Event(matcher) if matcher.is_machine() => {
+                let own_turn_works = matches!(matcher, EventMatcher::FileChanged { .. })
+                    && live.started_turn.is_some()
+                    && self.turns.working_turns.get(&live.thread_id).map(|t| t.turn) == live.started_turn;
+                let events: Vec<(u64, Value)> = self
+                    .waits
+                    .machine
+                    .events_after(&live.thread_id, live.seen_seq)
+                    .into_iter()
+                    .map(|ev| {
+                        let payload = matcher
+                            .matches_machine_event(&ev.event)
+                            .then(|| format_machine_event_json(&ev.event));
+                        (ev.seq, payload.unwrap_or(Value::Null))
+                    })
+                    .collect();
+                let last = events.last().map(|(seq, _)| *seq);
+                // What comes while an event waits for the thread adds nothing
+                // to it, nor what changes while the wait's own turn works.
+                let found = (!pending && !own_turn_works)
+                    .then(|| events.into_iter().find(|(_, p)| !p.is_null()).map(|(_, p)| p))
+                    .flatten();
+                if let (Some(last), Some(live)) = (last, self.later.live.get_mut(id)) {
+                    live.seen_seq = last;
+                }
+                found
+            }
+            On::Event(matcher) => {
                 let events = self.waits.window_events_after(&live.thread_id, live.seen_seq);
                 let last = events.last().map(|(seq, _)| *seq);
                 // What comes while an event waits for the thread adds nothing to it.
@@ -923,6 +1180,9 @@ impl Service {
                 continue;
             };
             started_threads.insert(record.thread_id.clone());
+            if let Some(live) = self.later.live.get_mut(&id) {
+                live.started_turn = Some(turn);
+            }
             self.later.pending.remove(&id);
             self.later.start_retry.remove(&id);
             if let Err(err) = self.store.mark_turn_from_wait(&record.thread_id, turn) {
@@ -1020,13 +1280,37 @@ impl Service {
                 command,
             };
         }
-        if let On::Window(_) = on
-            && let Err(msg) = self.ensure_thread_context_watcher(thread_id)
-        {
-            return fail(msg);
+        let id = format!("w-{}", sys::random_hex(6));
+        match &on {
+            On::Event(m) if m.is_window() => {
+                if let Err(msg) = self.ensure_thread_context_watcher(thread_id) {
+                    return fail(msg);
+                }
+            }
+            On::Event(m) if m.is_service() => {
+                if let Err(msg) = self.ensure_services_report() {
+                    return fail(msg);
+                }
+            }
+            On::Event(EventMatcher::FileChanged { path }) => {
+                let rel = match self
+                    .thread_project_root(thread_id)
+                    .and_then(|root| project_path(&root, path.as_deref()))
+                {
+                    Ok(rel) => rel,
+                    Err(msg) => return fail(msg),
+                };
+                if let Err(msg) = self.add_file_scope(&id, thread_id, rel.as_deref()) {
+                    return fail(msg);
+                }
+                what = file_what(rel.as_deref());
+                spec = json!({ "path": rel });
+                on = On::Event(EventMatcher::FileChanged { path: rel });
+            }
+            _ => {}
         }
         let record = WaitRecord {
-            id: format!("w-{}", sys::random_hex(6)),
+            id,
             thread_id: thread_id.to_string(),
             kind: new.kind.to_string(),
             spec: spec.to_string(),
@@ -1284,6 +1568,7 @@ impl Service {
         // Window events Fulcrum sent while they were held are none of theirs,
         // whether or not Lever has read them yet.
         self.drain_thread_watchers();
+        self.drain_machine_sources_fully();
         let seq = self.waits.current_seq();
         let lifted = match self.store.lift_waits(thread_id, now) {
             Ok(lifted) => lifted,

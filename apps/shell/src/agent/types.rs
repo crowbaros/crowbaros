@@ -1504,6 +1504,11 @@ pub enum AgentCommand {
     EndWait {
         wait: String,
     },
+    /// Tell Lever which app sent a notification the shell was given, for a
+    /// thread's wait on one. Never its text.
+    Notified {
+        app: String,
+    },
 }
 
 /// Where a control the drawer drew is on its display, in the display's
