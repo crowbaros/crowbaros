@@ -8,6 +8,8 @@
   "opencode_sha256": "9ddd18e3faf64eaeccf6a0fcbc96a5c7a14520ae5fd5b61e5be51d894f478b47",
   "appimage_runtime_url": "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64",
   "appimage_runtime_sha256": "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d",
+  "rust_url": "https://static.rust-lang.org/dist/2026-11-27/rust-1.100.1-x86_64-unknown-linux-gnu.tar.xz",
+  "rust_sha256": "cf0d1dc00dbccc0bc63ec0bdb3da8bafe3e969cb3fbfa36dc5e6205467a50fea",
   "packages": [
     "base-minimal",
     "linux",
@@ -78,8 +80,6 @@
   "build_packages": [
     "base-minimal",
     "gcc",
-    "rust",
-    "cargo",
     "pkg-config",
     "libseat-devel",
     "libinput-devel",
@@ -102,7 +102,7 @@
   "root_label": "crowbaros-root",
   "esp_label": "CROWBAROS",
   "esp_mib": 64,
-  "root_gib": 8,
+  "root_gib": 10,
   "disk_gib": 12,
   "memory_mib": 4096,
   "vcpus": 4,

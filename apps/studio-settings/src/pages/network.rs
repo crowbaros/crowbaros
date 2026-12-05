@@ -186,7 +186,7 @@ impl NetworkPage {
             input.set_masked(true, cx);
         });
         if had_prompt && let Some(window) = window {
-            window.focus(&self.scan_focus);
+            window.focus(&self.scan_focus, cx);
         }
         had_prompt
     }
@@ -200,7 +200,7 @@ impl NetworkPage {
             input.set_masked(true, cx);
         });
         let handle = self.passphrase_input.focus_handle(cx);
-        window.focus(&handle);
+        window.focus(&handle, cx);
         cx.notify();
     }
 
@@ -402,7 +402,7 @@ impl NetworkPage {
                                 .h(px(32.))
                                 .px_3()
                                 .on_click(cx.listener(move |this, _, w, cx| {
-                                    w.focus(&scan_focus_click);
+                                    w.focus(&scan_focus_click, cx);
                                     this.pages.network.trigger_wifi_scan(dev_path_scan.clone(), cx);
                                 })),
                             ),
@@ -450,7 +450,7 @@ impl NetworkPage {
                                             input.set_masked(next_masked, cx);
                                             input.focus_handle(cx)
                                         });
-                                        w.focus(&handle);
+                                        w.focus(&handle, cx);
                                         cx.notify();
                                     })),
                                 ),

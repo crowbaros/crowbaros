@@ -1,0 +1,341 @@
+diff --git a/gpui/src/app.rs b/gpui/src/app.rs
+index e017195..b96a063 100644
+--- a/gpui/src/app.rs
++++ b/gpui/src/app.rs
+@@ -1989,6 +1989,18 @@ impl App {
+         self.platform.read_from_clipboard()
+     }
+ 
++    /// CrowbarOS: identifies the current clipboard selection until its owner
++    /// or offer changes.
++    pub fn clipboard_revision(&self) -> u64 {
++        self.platform.clipboard_revision()
++    }
++
++    /// CrowbarOS: opens one format of the clipboard as (owned by this
++    /// process, stream). Read the stream on a worker.
++    pub fn open_clipboard_mime(&self, mime: &str) -> Option<(bool, Box<dyn std::io::Read + Send>)> {
++        self.platform.open_clipboard_mime(mime)
++    }
++
+     /// Reads data from the platform clipboard, resolving once the contents
+     /// are available.
+     ///
+diff --git a/gpui/src/platform.rs b/gpui/src/platform.rs
+index ae10f6d..3dc6fee 100644
+--- a/gpui/src/platform.rs
++++ b/gpui/src/platform.rs
+@@ -631,6 +631,18 @@ pub trait Platform: 'static {
+     fn read_from_clipboard(&self) -> Option<ClipboardItem>;
+     fn write_to_clipboard(&self, item: ClipboardItem);
+ 
++    /// CrowbarOS: identifies the current clipboard selection until its
++    /// owner or offer changes.
++    fn clipboard_revision(&self) -> u64 {
++        0
++    }
++
++    /// CrowbarOS: opens one format of the clipboard as (owned by this
++    /// process, stream).
++    fn open_clipboard_mime(&self, _mime: &str) -> Option<(bool, Box<dyn std::io::Read + Send>)> {
++        None
++    }
++
+     /// Reads the clipboard, resolving once its contents are available.
+     ///
+     /// Most platforms read synchronously and return a ready task. Platforms
+@@ -3246,6 +3258,10 @@ pub enum ClipboardEntry {
+     Image(Image),
+     /// A file entry
+     ExternalPaths(crate::ExternalPaths),
++    /// CrowbarOS: an encoded representation offered by a Wayland clipboard
++    /// source, such as a list of file URIs or a cut marker.
++    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
++    Mime(&'static str, Vec<u8>),
+ }
+ 
+ impl ClipboardItem {
+diff --git a/gpui/src/window.rs b/gpui/src/window.rs
+index 3c0e551..51d5cc9 100644
+--- a/gpui/src/window.rs
++++ b/gpui/src/window.rs
+@@ -6392,6 +6392,13 @@ impl Window {
+         }
+     }
+ 
++    /// CrowbarOS: starts a native drag of `payload` from the pointer press
++    /// that is held now, without a GPUI drag first. Says whether it started.
++    pub fn start_external_drag(&self, payload: &crate::ExternalDragPayload) -> bool {
++        self.platform_window.can_start_external_drag()
++            && self.platform_window.start_external_drag(payload)
++    }
++
+     fn promote_external_drag_to_platform(&mut self, event: &PlatformInput, cx: &mut App) {
+         let PlatformInput::MouseMove(mouse_move) = event else {
+             return;
+diff --git a/gpui_linux/src/linux/display_connection.rs b/gpui_linux/src/linux/display_connection.rs
+index d7849d0..28a76fd 100644
+--- a/gpui_linux/src/linux/display_connection.rs
++++ b/gpui_linux/src/linux/display_connection.rs
+@@ -190,6 +190,29 @@ impl DisplayConnection {
+         dispatch!(self, connection => connection.read_from_clipboard(), headless => None)
+     }
+ 
++    /// CrowbarOS: Wayland's clipboard alone has a revision and formats to open.
++    pub(crate) fn clipboard_revision(&self) -> u64 {
++        match self {
++            #[cfg(feature = "wayland")]
++            DisplayConnection::Wayland(connection) => connection.clipboard_revision(),
++            _ => 0,
++        }
++    }
++
++    pub(crate) fn open_clipboard_mime(
++        &self,
++        mime: &str,
++    ) -> Option<(bool, Box<dyn std::io::Read + Send>)> {
++        match self {
++            #[cfg(feature = "wayland")]
++            DisplayConnection::Wayland(connection) => connection.open_clipboard_mime(mime),
++            _ => {
++                let _ = mime;
++                None
++            }
++        }
++    }
++
+     #[cfg(any(feature = "wayland", feature = "x11"))]
+     pub(crate) fn window_identifier(
+         &self,
+diff --git a/gpui_linux/src/linux/platform.rs b/gpui_linux/src/linux/platform.rs
+index ed77695..c7eec96 100644
+--- a/gpui_linux/src/linux/platform.rs
++++ b/gpui_linux/src/linux/platform.rs
+@@ -1185,6 +1185,14 @@ impl Platform for LinuxPlatform {
+         self.connection.borrow().read_from_clipboard()
+     }
+ 
++    fn clipboard_revision(&self) -> u64 {
++        self.connection.borrow().clipboard_revision()
++    }
++
++    fn open_clipboard_mime(&self, mime: &str) -> Option<(bool, Box<dyn std::io::Read + Send>)> {
++        self.connection.borrow().open_clipboard_mime(mime)
++    }
++
+     fn add_recent_document(&self, _path: &Path) {}
+ }
+ 
+diff --git a/gpui_linux/src/linux/wayland/client.rs b/gpui_linux/src/linux/wayland/client.rs
+index 184df58..19bcaa7 100644
+--- a/gpui_linux/src/linux/wayland/client.rs
++++ b/gpui_linux/src/linux/wayland/client.rs
+@@ -389,6 +389,9 @@ pub(crate) struct WaylandClientState {
+     compose_state: Option<xkb::compose::State>,
+     drag: DragState,
+     external_drag: Option<ExternalDrag>,
++    // CrowbarOS: earlier drags whose targets have not finished, each with its
++    // own list, which a target may still read after its drop.
++    earlier_drags: Vec<(wl_data_source::WlDataSource, Vec<u8>)>,
+     click: ClickState,
+     repeat: KeyRepeat,
+     pub modifiers: Modifiers,
+@@ -697,9 +700,14 @@ impl WaylandClientStatePtr {
+         let source =
+             data_device_manager.create_data_source(&state.globals.qh, DataSourceKind::Drag);
+         source.offer(FILE_LIST_MIME_TYPE.to_string());
+-        source.set_actions(DndAction::Copy | DndAction::Move);
++        // CrowbarOS: a drag offers Copy alone. A Move would leave the source
++        // to remove the files once the target has them, which nothing does.
++        source.set_actions(DndAction::Copy);
+         data_device.start_drag(Some(&source), surface, None, serial.as_raw());
+ 
++        if let Some(earlier) = state.external_drag.take() {
++            state.earlier_drags.push((earlier.source, earlier.bytes));
++        }
+         state.external_drag = Some(ExternalDrag {
+             source,
+             bytes: uri_list.into_bytes(),
+@@ -1094,6 +1102,7 @@ impl WaylandConnection {
+                 uri_read_generation: 0,
+             },
+             external_drag: None,
++            earlier_drags: Vec::new(),
+             click: ClickState {
+                 last_click: Instant::now(),
+                 last_mouse_button: None,
+@@ -1510,6 +1519,17 @@ impl WaylandConnection {
+         self.0.borrow_mut().clipboard.read()
+     }
+ 
++    pub(crate) fn clipboard_revision(&self) -> u64 {
++        self.0.borrow().clipboard.revision
++    }
++
++    pub(crate) fn open_clipboard_mime(
++        &self,
++        mime: &str,
++    ) -> Option<(bool, Box<dyn std::io::Read + Send>)> {
++        self.0.borrow().clipboard.open_clipboard_mime(mime)
++    }
++
+     pub(crate) fn active_window(&self) -> Option<AnyWindowHandle> {
+         self.0
+             .borrow_mut()
+@@ -3042,16 +3062,40 @@ impl Dispatch<wl_data_source::WlDataSource, DataSourceKind> for WaylandClientSta
+                 data_source.destroy();
+             }
+             (DataSourceKind::Drag, wl_data_source::Event::Send { fd, .. }) => {
+-                let Some(external_drag) = state.external_drag.as_ref() else {
+-                    return;
++                // CrowbarOS: each drag sends its own list, the drag in progress
++                // or an earlier one whose target reads it after its drop.
++                let bytes = match state
++                    .external_drag
++                    .as_ref()
++                    .filter(|drag| drag.source == *data_source)
++                {
++                    Some(drag) => drag.bytes.clone(),
++                    None => match state
++                        .earlier_drags
++                        .iter()
++                        .find(|(source, _)| source == data_source)
++                    {
++                        Some((_, bytes)) => bytes.clone(),
++                        None => return,
++                    },
+                 };
+-                let bytes = external_drag.bytes.clone();
+                 state.clipboard.send_bytes(fd, bytes);
+             }
+             (
+                 DataSourceKind::Drag,
+                 wl_data_source::Event::DndFinished | wl_data_source::Event::Cancelled,
+             ) => {
++                // CrowbarOS: an earlier drag's source ending leaves the drag in
++                // progress as it is.
++                if state
++                    .external_drag
++                    .as_ref()
++                    .is_none_or(|drag| drag.source != *data_source)
++                {
++                    state.earlier_drags.retain(|(source, _)| source != data_source);
++                    data_source.destroy();
++                    return;
++                }
+                 let Some(external_drag) = state.external_drag.take() else {
+                     return;
+                 };
+diff --git a/gpui_linux/src/linux/wayland/clipboard.rs b/gpui_linux/src/linux/wayland/clipboard.rs
+index 8e5713d..78ca7af 100644
+--- a/gpui_linux/src/linux/wayland/clipboard.rs
++++ b/gpui_linux/src/linux/wayland/clipboard.rs
+@@ -30,6 +30,9 @@ pub(crate) struct Clipboard {
+     contents: Option<ClipboardItem>,
+     primary_contents: Option<ClipboardItem>,
+ 
++    // CrowbarOS: counts each change of the clipboard's owner or offer.
++    pub(super) revision: u64,
++
+     // External clipboard
+     cached_read: Option<ClipboardItem>,
+     current_offer: Option<DataOffer<WlDataOffer>>,
+@@ -145,6 +148,8 @@ impl Clipboard {
+             contents: None,
+             primary_contents: None,
+ 
++            revision: 0,
++
+             cached_read: None,
+             current_offer: None,
+             cached_primary_read: None,
+@@ -153,6 +158,7 @@ impl Clipboard {
+     }
+ 
+     pub fn set(&mut self, item: ClipboardItem) {
++        self.revision += 1;
+         self.contents = Some(item);
+     }
+ 
+@@ -161,6 +167,7 @@ impl Clipboard {
+     }
+ 
+     pub fn set_offer(&mut self, data_offer: Option<DataOffer<WlDataOffer>>) {
++        self.revision += 1;
+         self.cached_read = None;
+         self.current_offer = data_offer;
+     }
+@@ -200,6 +207,31 @@ impl Clipboard {
+         }
+     }
+ 
++    /// CrowbarOS: one format of the current selection, as (owned by this
++    /// process, stream). Another program's is read from a socket on the
++    /// caller's worker, so the UI thread never waits on it.
++    pub fn open_clipboard_mime(&self, mime: &str) -> Option<(bool, Box<dyn std::io::Read + Send>)> {
++        use std::os::fd::AsFd;
++        use std::os::unix::net::UnixStream;
++
++        let offer = self.current_offer.as_ref()?;
++        if !offer.has_mime_type(mime) {
++            return None;
++        }
++        if offer.has_mime_type(&self.self_mime) {
++            let bytes =
++                data::bytes_for_mime(self.contents.as_ref()?.entries(), mime, &self.self_mime)?;
++            return Some((true, Box::new(std::io::Cursor::new(bytes))));
++        }
++        let (reader, writer) = UnixStream::pair().ok()?;
++        reader
++            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
++            .ok()?;
++        offer.inner.receive(mime.to_owned(), writer.as_fd());
++        self.connection.flush().ok()?;
++        Some((false, Box::new(reader)))
++    }
++
+     pub fn read(&mut self) -> Option<ClipboardItem> {
+         let offer = self.current_offer.as_ref()?;
+         if let Some(cached) = self.cached_read.clone() {
+@@ -237,6 +269,17 @@ impl Clipboard {
+     }
+ 
+     pub fn send_bytes(&self, fd: OwnedFd, bytes: Vec<u8>) {
++        // CrowbarOS: the receiver may hand over a blocking pipe. Writing to it
++        // here, on the event loop, must wait for room and not hold the loop.
++        // SAFETY: fcntl reads and sets the status flags of a descriptor this
++        // function owns.
++        unsafe {
++            let raw = fd.as_raw_fd();
++            let flags = libc::fcntl(raw, libc::F_GETFL);
++            if flags != -1 {
++                libc::fcntl(raw, libc::F_SETFL, flags | libc::O_NONBLOCK);
++            }
++        }
+         let mut written = 0;
+         self.loop_handle
+             .insert_source(
+diff --git a/gpui_linux/src/linux/wayland/clipboard/data.rs b/gpui_linux/src/linux/wayland/clipboard/data.rs
+index 9ba3231..15188e0 100644
+--- a/gpui_linux/src/linux/wayland/clipboard/data.rs
++++ b/gpui_linux/src/linux/wayland/clipboard/data.rs
+@@ -25,6 +25,11 @@ pub(super) fn mime_types(entries: &[ClipboardEntry]) -> Vec<&'static str> {
+                     types.push(mime);
+                 }
+             }
++            ClipboardEntry::Mime(mime, _) => {
++                if !types.contains(mime) {
++                    types.push(*mime);
++                }
++            }
+         }
+     }
+     types
+@@ -62,6 +67,7 @@ pub(super) fn bytes_for_mime(
+     }
+ 
+     entries.iter().find_map(|entry| match entry {
++        ClipboardEntry::Mime(mime, bytes) if *mime == mime_type => Some(bytes.clone()),
+         ClipboardEntry::Image(image) if image.format().mime_type() == mime_type => {
+             Some(image.bytes().to_vec())
+         }

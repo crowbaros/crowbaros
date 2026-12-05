@@ -7,7 +7,7 @@ use crowbar_ui::{
 use gpui::{actions, prelude::*, *};
 use gpui_component::{
     Root,
-    input::{Input, InputEvent, InputState},
+    input::{InputEvent, InputState},
 };
 use std::{path::PathBuf, sync::Arc};
 actions!(studio, [Quit, Tab, BackTab, CancelClose]);
@@ -128,14 +128,14 @@ impl Studio {
                 if s.draft.request_close() {
                     true
                 } else {
-                    s.controls.handle(StudioControl::KeepEditing, cx).focus(w);
+                    s.controls.handle(StudioControl::KeepEditing, cx).focus(w, cx);
                     cx.notify();
                     false
                 }
             })
             .unwrap_or(true)
         });
-        s.path.read(cx).focus_handle(cx).focus(w);
+        s.path.read(cx).focus_handle(cx).focus(w, cx);
         s.execute(Action::Refresh, w, cx);
         s
     }
@@ -148,14 +148,14 @@ impl Studio {
                     w.remove_window();
                     return;
                 } else {
-                    self.controls.handle(StudioControl::KeepEditing, cx).focus(w);
+                    self.controls.handle(StudioControl::KeepEditing, cx).focus(w, cx);
                 }
                 cx.notify();
                 return;
             }
             Action::KeepEditing => {
                 self.draft.keep_editing();
-                self.name.read(cx).focus_handle(cx).focus(w);
+                self.name.read(cx).focus_handle(cx).focus(w, cx);
                 cx.notify();
                 return;
             }
@@ -205,7 +205,7 @@ impl Studio {
         let path = PathBuf::from(self.path.read(cx).value().as_str());
         let name = self.name.read(cx).value().to_string();
         if matches!(action, Action::Save) && name.trim().is_empty() {
-            self.name.read(cx).focus_handle(cx).focus(w);
+            self.name.read(cx).focus_handle(cx).focus(w, cx);
             self.message = "Name your theme before saving.".into();
             self.error = true;
             cx.notify();
@@ -541,7 +541,7 @@ impl Render for Studio {
                     .child("Start with an image. Choose its colors. Make the desktop yours."),
             )
             .child(preview)
-            .child(Input::new(&self.path))
+            .child(crowbar_ui::component_input(&self.path, w, cx))
             .child(div().flex().gap(px(8.)).child(extract_btn).child(add_bg_btn))
             .child(div().flex().gap(px(8.)).child(dark_btn).child(light_btn))
             .child(accents)
@@ -567,7 +567,7 @@ impl Render for Studio {
                     )
                     .child(swatches(&c)),
             )
-            .child(Input::new(&self.name))
+            .child(crowbar_ui::component_input(&self.name, w, cx))
             .child(backgrounds);
         let editor = div()
             .id("editor")
@@ -649,8 +649,8 @@ impl Render for Studio {
                     s.execute(Action::KeepEditing, w, cx);
                 }
             }))
-            .on_action(cx.listener(|_, _: &Tab, w, _| w.focus_next()))
-            .on_action(cx.listener(|_, _: &BackTab, w, _| w.focus_prev()))
+            .on_action(cx.listener(|_, _: &Tab, w, cx| w.focus_next(cx)))
+            .on_action(cx.listener(|_, _: &BackTab, w, cx| w.focus_prev(cx)))
             .child(crowbar_ui::titlebar(
                 "Theme Studio",
                 div().flex().gap(px(8.)).child(refresh_btn).child(close_btn),
@@ -668,27 +668,29 @@ fn swatches(c: &ThemeColors) -> Div {
     )
 }
 pub fn run() {
-    Application::new().with_assets(gpui_component_assets::Assets).run(|cx| {
-        bootstrap_component_app(cx);
-        cx.bind_keys([
-            KeyBinding::new("ctrl-q", Quit, Some("ThemeStudio")),
-            KeyBinding::new("escape", CancelClose, Some("ThemeStudio")),
-            KeyBinding::new("tab", Tab, Some("ThemeStudio")),
-            KeyBinding::new("shift-tab", BackTab, Some("ThemeStudio")),
-        ]);
-        let bounds = Bounds::centered(None, size(px(1000.), px(850.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(820.), px(660.))),
-                app_id: Some("com.crowbaros.ThemeStudio".into()),
-                ..Default::default()
-            },
-            |w, cx| {
-                let studio = cx.new(|cx| Studio::new(w, cx));
-                cx.new(|cx| Root::new(studio, w, cx))
-            },
-        )
-        .expect("open Theme Studio window");
-    });
+    gpui_platform::application()
+        .with_assets(gpui_kit_assets::Assets)
+        .run(|cx| {
+            bootstrap_component_app(cx);
+            cx.bind_keys([
+                KeyBinding::new("ctrl-q", Quit, Some("ThemeStudio")),
+                KeyBinding::new("escape", CancelClose, Some("ThemeStudio")),
+                KeyBinding::new("tab", Tab, Some("ThemeStudio")),
+                KeyBinding::new("shift-tab", BackTab, Some("ThemeStudio")),
+            ]);
+            let bounds = Bounds::centered(None, size(px(1000.), px(850.)), cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(820.), px(660.))),
+                    app_id: Some("com.crowbaros.ThemeStudio".into()),
+                    ..Default::default()
+                },
+                |w, cx| {
+                    let studio = cx.new(|cx| Studio::new(w, cx));
+                    cx.new(|cx| Root::new(studio, w, cx))
+                },
+            )
+            .expect("open Theme Studio window");
+        });
 }

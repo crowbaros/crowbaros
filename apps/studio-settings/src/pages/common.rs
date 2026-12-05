@@ -99,7 +99,7 @@ pub fn page_header(
         false,
         !loading && !disabled,
         move |this, w, cx| {
-            w.focus(&focus_click);
+            w.focus(&focus_click, cx);
             on_refresh(this, w, cx);
         },
         cx,

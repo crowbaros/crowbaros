@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT AND Apache-2.0
-//! Shared single-line GPUI 0.2.2 text input backed by [`TextBuffer`], with clipboard,
+//! Shared single-line GPUI text input backed by [`TextBuffer`], with clipboard,
 //! IME composition, grapheme-cluster navigation, optional masking, best-effort secret
 //! zeroization, and configurable [`TextInputStyle`] (bordered form field or bare inline input).
 //!
@@ -60,7 +60,7 @@ pub enum TextInputStyle {
     Bare,
 }
 
-/// Single-line GPUI 0.2.2 text input supporting IME composition, clipboard
+/// Single-line GPUI text input supporting IME composition, clipboard
 /// paste, cursor/selection movement, masked password entry, and Field/Bare chrome.
 pub struct TextInput {
     pub palette: UiPalette,
@@ -346,7 +346,7 @@ impl TextInput {
         if self.disabled {
             return;
         }
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         self.is_selecting = true;
         let offset = self.index_for_mouse_position(event.position);
         if event.modifiers.shift {
@@ -515,14 +515,6 @@ struct PrepaintState {
     selection: Option<PaintQuad>,
 }
 
-impl IntoElement for TextElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for TextElement {
     type RequestLayoutState = ();
     type PrepaintState = PrepaintState;
@@ -684,6 +676,8 @@ impl Element for TextElement {
         line.paint(
             point(bounds.left() - prepaint.scroll_x, bounds.top()),
             window.line_height(),
+            gpui::TextAlign::Left,
+            None,
             window,
             cx,
         )
@@ -858,7 +852,7 @@ mod tests {
 
         cx.update(|window, cx| {
             let handle = view.read(cx).input.focus_handle(cx);
-            window.focus(&handle);
+            window.focus(&handle, cx);
         });
         cx.run_until_parked();
 
@@ -911,7 +905,7 @@ mod tests {
                 i.set_text_selected("report.pdf", 0..6, cx);
             });
             let handle = input.focus_handle(cx);
-            window.focus(&handle);
+            window.focus(&handle, cx);
         });
         cx.run_until_parked();
 

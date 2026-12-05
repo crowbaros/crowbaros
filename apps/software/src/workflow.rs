@@ -100,7 +100,7 @@ impl Packages {
     pub fn repository(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.workflow.start(Page::Repository);
         self.workflow.pending = false;
-        self.workflow.input.read(cx).focus_handle(cx).focus(w);
+        self.workflow.input.read(cx).focus_handle(cx).focus(w, cx);
         if !self.workflow.searched {
             self.search_repository(cx);
         }
@@ -193,10 +193,10 @@ impl Packages {
         .detach();
     }
 
-    pub fn focus_search(&self, w: &mut Window, cx: &Context<Self>) {
+    pub fn focus_search(&self, w: &mut Window, cx: &mut Context<Self>) {
         match self.workflow.page {
-            Page::Installed => self.input.read(cx).focus_handle(cx).focus(w),
-            Page::Repository => self.workflow.input.read(cx).focus_handle(cx).focus(w),
+            Page::Installed => self.input.read(cx).focus_handle(cx).focus(w, cx),
+            Page::Repository => self.workflow.input.read(cx).focus_handle(cx).focus(w, cx),
             _ => (),
         }
     }
@@ -280,7 +280,11 @@ impl Packages {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(div().flex_1().child(Input::new(&self.workflow.input)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(crowbar_ui::component_input(&self.workflow.input, w, cx)),
+                        )
                         .child(self.workflow_button(
                             "search".into(),
                             label,
@@ -352,7 +356,7 @@ impl Packages {
                             })
                         },
                     )
-                    .track_scroll(self.workflow.repository_scroll.clone())
+                    .track_scroll(&self.workflow.repository_scroll)
                     .w_full()
                     .flex_1()
                     .min_h_0(),

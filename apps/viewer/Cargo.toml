@@ -2,25 +2,29 @@
 name = "crowbaros-viewer"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.100"
 license = "MIT"
 publish = false
 
 [dependencies]
-libc = "=0.2.189"
+libc = "0.2"
 tempfile = "3"
 serde_json = "1"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp", "bmp", "tiff"] }
-resvg = "=0.45.1"
+resvg = "=0.49.0"
 kamadak-exif = "=0.6.1"
-gpui = { version = "=0.2.2", default-features = false, features = ["wayland"] }
-gpui-component = "=0.5.1"
-gpui-component-assets = "=0.5.1"
+gpui = { package = "gpui-pre", version = "=0.3.15", default-features = false, features = ["wayland"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", default-features = false, features = ["wayland"] }
+gpui-component = "=0.12.0"
+gpui-kit-assets = "=0.12.0"
 crowbar-fs = { path = "../../libs/crowbar-fs" }
 crowbar-ui = { path = "../../libs/crowbar-ui", features = ["gpui-component"] }
 crowbar-theme = { path = "../../libs/crowbar-theme" }
 
 [patch.crates-io]
-gpui = { path = "../shell/gpui-source" }
+gpui-pre = { path = "../shell/gpui-source/gpui" }
+gpui-pre-linux = { path = "../shell/gpui-source/gpui_linux" }
+gpui-pre-wgpu = { path = "../shell/gpui-source/gpui_wgpu" }
 
 [profile.release]
 opt-level = 2

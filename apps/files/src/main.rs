@@ -21,9 +21,8 @@ use fs_model::{
     archive::{Action as ArchiveAction, Format},
 };
 use gpui::{
-    App, Application, Bounds, Context, Entity, FocusHandle, Focusable, ImgResourceLoader, KeyBinding, Resource,
-    ScrollHandle, Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, prelude::*, px,
-    rgb, size,
+    App, Bounds, Context, Entity, FocusHandle, Focusable, ImgResourceLoader, KeyBinding, Resource, ScrollHandle,
+    Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size,
 };
 use launcher::SystemLauncher;
 use state::{Location, Overlay, PromptMode, SavedState, ViewMode};
@@ -85,7 +84,8 @@ actions!(
 
 struct PendingFileDrag {
     origin: gpui::Point<gpui::Pixels>,
-    paths: Vec<PathBuf>,
+    // Each path with whether it is a directory.
+    paths: Vec<(PathBuf, bool)>,
     // A plain click on a selected item narrows the selection only if released without dragging.
     collapse_to: Option<PathBuf>,
 }
@@ -122,7 +122,7 @@ impl FilesApp {
         let (controller, initial_job, sidebar_job) = FilesController::new(home, saved, initial_dir, launcher);
 
         let focus = cx.focus_handle();
-        window.focus(&focus);
+        window.focus(&focus, cx);
         window.set_window_title("Files");
 
         let palette = Palette::from_active(&active_theme);
@@ -381,7 +381,7 @@ impl FilesApp {
                 let reload = match result {
                     Ok(result) => {
                         if result.spent_selection == Some(cx.clipboard_revision()) {
-                            cx.write_to_clipboard(gpui::ClipboardItem::from_entries(Vec::new()));
+                            cx.write_to_clipboard(gpui::ClipboardItem { entries: Vec::new() });
                         }
                         this.controller.apply_mutation_result(result)
                     }
@@ -532,7 +532,7 @@ impl FilesApp {
         cx: &mut Context<Self>,
     ) {
         self.quick_preview_loads.cancel_slot(0);
-        self.end_prompt(window);
+        self.end_prompt(window, cx);
         let job = self.controller.navigate_active(target, select_path);
         self.spawn_pane_load(job, cx);
         self.sync_caches(cx);
@@ -589,7 +589,7 @@ impl FilesApp {
                     paths: pane
                         .selected_entries()
                         .into_iter()
-                        .map(|entry| entry.path.clone())
+                        .map(|entry| (entry.path.clone(), entry.is_dir))
                         .collect(),
                     collapse_to: keep_selection.then_some(entry.path),
                 });
@@ -599,7 +599,7 @@ impl FilesApp {
         }
     }
 
-    fn drag_selection(&mut self, event: &gpui::MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn drag_selection(&mut self, event: &gpui::MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.pressed_button != Some(gpui::MouseButton::Left) {
             self.pending_drag = None;
             return;
@@ -609,7 +609,7 @@ impl FilesApp {
             .as_ref()
             .is_some_and(|drag| (event.position - drag.origin).magnitude() > 4.0)
             && let Some(drag) = self.pending_drag.take()
-            && !cx.start_file_drag(transfer::uri_list(&drag.paths))
+            && !window.start_external_drag(&gpui::ExternalDragPayload::Files(gpui::FileDragPaths::new(drag.paths)))
         {
             self.controller.error = Some("Could not start the file drag.".into());
             cx.notify();
@@ -659,7 +659,7 @@ impl FilesApp {
         match self.controller.open_entry(entry) {
             OpenEntryAction::Navigate(job) => {
                 if had_prompt {
-                    window.focus(&self.focus);
+                    window.focus(&self.focus, cx);
                 }
                 self.spawn_pane_load(job, cx);
                 self.sync_caches(cx);
@@ -701,20 +701,20 @@ impl FilesApp {
             }
         });
         let handle = self.prompt_input.read(cx).focus_handle(cx);
-        window.focus(&handle);
+        window.focus(&handle, cx);
         cx.notify();
     }
 
     /// A rename or new folder belongs to the folder it was started in, so leaving the folder ends it.
-    fn end_prompt(&mut self, window: &mut Window) {
+    fn end_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.controller.cancel_prompt() {
-            window.focus(&self.focus);
+            window.focus(&self.focus, cx);
         }
     }
 
     pub(crate) fn close_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.controller.cancel_prompt();
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -722,7 +722,7 @@ impl FilesApp {
         let value = self.prompt_input.read(cx).text().to_string();
         let action = self.controller.submit_prompt(value);
         if self.controller.prompt.is_none() {
-            window.focus(&self.focus);
+            window.focus(&self.focus, cx);
         }
         match action {
             PromptSubmitAction::None => {}
@@ -905,7 +905,7 @@ impl FilesApp {
     fn apply_history_nav(&mut self, job: Option<PaneLoadJob>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(job) = job {
             self.quick_preview_loads.cancel_slot(0);
-            window.focus(&self.focus);
+            window.focus(&self.focus, cx);
             self.spawn_pane_load(job, cx);
             self.sync_caches(cx);
             self.sync_title(window);
@@ -1237,10 +1237,10 @@ impl FilesApp {
 impl Render for FilesApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.controller.active_pane != self.controller.prompt_pane {
-            self.end_prompt(window);
+            self.end_prompt(window, cx);
         }
         if self.controller.prompt.is_none() && self.prompt_input.read(cx).focus_handle(cx).is_focused(window) {
-            window.focus(&self.focus);
+            window.focus(&self.focus, cx);
         }
         self.sync_title(window);
         self.release_images_off_screen(window, cx);
@@ -1389,7 +1389,7 @@ fn parse_cli(args: &[OsString], home: &Path) -> Result<CliAction, String> {
         }
         [] => Ok(CliAction::Launch(home.to_path_buf())),
         [arg] if *arg == "--version" || *arg == "-V" => {
-            println!("crowbaros-files {} (GPUI 0.2.2; Wayland)", env!("CARGO_PKG_VERSION"));
+            println!("crowbaros-files {} (GPUI 0.3.15; Wayland)", env!("CARGO_PKG_VERSION"));
             Ok(CliAction::ExitOk)
         }
         [arg] if *arg == "--help" || *arg == "-h" => {
@@ -1494,7 +1494,8 @@ fn main() {
     let active_theme = theme::load_active_theme();
     let saved = SavedState::load();
 
-    Application::new().with_assets(Assets).run(move |cx: &mut App| {
+    let app = gpui_platform::application();
+    app.with_assets(Assets).run(move |cx: &mut App| {
         bootstrap_app(cx);
 
         bind_text_input_keys(cx);
@@ -1551,7 +1552,11 @@ mod tests {
             assert!(
                 bindings.iter().any(|b| {
                     b.predicate().is_some_and(|p| p.to_string() == context)
-                        && b.keystrokes().iter().map(|k| k.unparse()).collect::<Vec<_>>() == ["escape"]
+                        && b.keystrokes()
+                            .iter()
+                            .map(|k| k.unparse(gpui::OperatingSystem::Linux))
+                            .collect::<Vec<_>>()
+                            == ["escape"]
                 }),
                 "{context} has no Escape"
             );

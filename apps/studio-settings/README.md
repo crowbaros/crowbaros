@@ -10,8 +10,8 @@ the Fedora RPM and Hyprland startup hook are
 
 Use the dependencies and compositor command in the
 [Void development guide](../../docs/development/local-vms.md). Settings builds
-with the shell's patched GPUI 0.2.2, so a still window commits nothing
-([patches](../shell/patches/README.md)). From this directory:
+with the shell's copy of GPUI, `gpui-pre` 0.3.15 with our patches
+([patches](../shell/patches/README.md)), and needs Rust 1.100. From this directory:
 
 ```sh
 python3 ../shell/packaging/prepare-gpui.py

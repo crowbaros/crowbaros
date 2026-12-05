@@ -1,0 +1,22 @@
+//! A single-line text field from the component library, drawn as our apps
+//! drew it before the library's 0.12: 12px to each side, the window's own
+//! background, a faint shadow where the theme has shadows, and the focus
+//! colour on its border while it has focus, with no ring outside it.
+
+use gpui::{App, Entity, Focusable, Styled, Window, prelude::FluentBuilder};
+use gpui_component::{
+    ActiveTheme,
+    input::{Input, InputState},
+};
+
+/// The field for `state`, as every app of ours draws one.
+pub fn component_input(state: &Entity<InputState>, window: &Window, cx: &App) -> Input {
+    let theme = cx.theme();
+    let focused = state.read(cx).focus_handle(cx).is_focused(window);
+    Input::new(state)
+        .focus_bordered(false)
+        .px_3()
+        .bg(theme.background)
+        .when(theme.shadow, |input| input.shadow_xs())
+        .when(focused, |input| input.border_color(theme.ring))
+}

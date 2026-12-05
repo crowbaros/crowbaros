@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Standard themed CrowbarOS GPUI 0.2.2 UI primitives following `DESIGN.md`.
+//! Standard themed CrowbarOS GPUI UI primitives following `DESIGN.md`.
 
 use crate::{
     RADIUS_CARD, RADIUS_CONTROL, RADIUS_PREVIEW, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL,
@@ -402,9 +402,9 @@ mod tests {
                     window,
                     ButtonVariant::Secondary,
                     true,
-                    move |window, _| {
+                    move |window, cx| {
                         sf_hits.set(sf_hits.get() + 1);
-                        window.focus(&target_h);
+                        window.focus(&target_h, cx);
                     },
                 ))
                 .child(action_button(
@@ -420,11 +420,12 @@ mod tests {
         }
     }
 
-    fn press_and_release(cx: &mut VisualTestContext, key: &str) {
+    fn press_and_release(cx: &mut VisualTestContext, key: &'static str) {
         let keystroke = Keystroke::parse(key).unwrap();
         cx.simulate_event(KeyDownEvent {
             keystroke: keystroke.clone(),
             is_held: false,
+            prefer_character_input: false,
         });
         cx.run_until_parked();
         cx.simulate_event(KeyUpEvent { keystroke });
@@ -455,7 +456,7 @@ mod tests {
 
         cx.update(|window, cx| {
             let h = view.read(cx).enabled_handle.clone();
-            window.focus(&h);
+            window.focus(&h, cx);
         });
         cx.run_until_parked();
 
@@ -475,18 +476,20 @@ mod tests {
         // key-repeat (is_held) or on key-up.
         cx.update(|window, cx| {
             let h = view.read(cx).shift_focus_handle.clone();
-            window.focus(&h);
+            window.focus(&h, cx);
         });
         cx.run_until_parked();
         let enter = Keystroke::parse("enter").unwrap();
         cx.simulate_event(KeyDownEvent {
             keystroke: enter.clone(),
             is_held: false,
+            prefer_character_input: false,
         });
         cx.run_until_parked();
         cx.simulate_event(KeyDownEvent {
             keystroke: enter.clone(),
             is_held: true,
+            prefer_character_input: false,
         });
         cx.run_until_parked();
         cx.simulate_event(KeyUpEvent { keystroke: enter });
@@ -500,7 +503,7 @@ mod tests {
 
         cx.update(|window, cx| {
             let h = view.read(cx).disabled_handle.clone();
-            window.focus(&h);
+            window.focus(&h, cx);
         });
         cx.run_until_parked();
         press_and_release(cx, "enter");

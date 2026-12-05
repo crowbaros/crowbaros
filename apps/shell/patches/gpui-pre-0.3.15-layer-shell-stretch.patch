@@ -1,0 +1,48 @@
+diff --git a/gpui_linux/src/linux/wayland/window.rs b/gpui_linux/src/linux/wayland/window.rs
+index df2476d..75c969a 100644
+--- a/gpui_linux/src/linux/wayland/window.rs
++++ b/gpui_linux/src/linux/wayland/window.rs
+@@ -204,6 +204,8 @@ impl WaylandSurfaceState {
+             return Ok(WaylandSurfaceState::LayerShell(WaylandLayerSurfaceState {
+                 layer_surface,
+                 anchor: options.anchor,
++                stretch_width: width == 0.0,
++                stretch_height: height == 0.0,
+             }));
+         }
+ 
+@@ -314,6 +316,10 @@ pub struct WaylandXdgSurfaceState {
+ pub struct WaylandLayerSurfaceState {
+     layer_surface: zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+     anchor: Anchor,
++    // CrowbarOS: an axis asked for at zero is stretched by the compositor,
++    // and stays zero in every later request.
++    stretch_width: bool,
++    stretch_height: bool,
+ }
+ 
+ pub struct WaylandPopupSurfaceState {
+@@ -433,9 +439,20 @@ impl WaylandSurfaceState {
+             WaylandSurfaceState::Xdg(WaylandXdgSurfaceState { xdg_surface, .. }) => {
+                 xdg_surface.set_window_geometry(x, y, width, height);
+             }
+-            WaylandSurfaceState::LayerShell(WaylandLayerSurfaceState { layer_surface, .. }) => {
+-                // cannot set window position of a layer surface
+-                layer_surface.set_size(width as u32, height as u32);
++            WaylandSurfaceState::LayerShell(WaylandLayerSurfaceState {
++                layer_surface,
++                stretch_width,
++                stretch_height,
++                ..
++            }) => {
++                // cannot set window position of a layer surface. A stretched
++                // axis is asked for at zero again: feeding the configured
++                // size back would freeze it at that size after the output's
++                // mode changes.
++                layer_surface.set_size(
++                    if *stretch_width { 0 } else { width as u32 },
++                    if *stretch_height { 0 } else { height as u32 },
++                );
+             }
+             WaylandSurfaceState::Popup(WaylandPopupSurfaceState { xdg_surface, .. }) => {
+                 xdg_surface.set_window_geometry(x, y, width, height);

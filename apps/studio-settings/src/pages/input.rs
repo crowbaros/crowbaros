@@ -551,7 +551,7 @@ impl SettingsPage for InputPage {
                     )
                     .child(toggle_pill(nat, p))
                     .on_click(cx.listener(move |this, _, w, cx| {
-                        w.focus(&nat_focus_click);
+                        w.focus(&nat_focus_click, cx);
                         this.pages.input.apply_change(next_nat.clone(), cx);
                     })),
             );

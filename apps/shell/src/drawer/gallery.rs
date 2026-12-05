@@ -18,7 +18,7 @@
 
 use anyhow::{Context as _, bail};
 use crowbar_ipc::protocol::DesktopWindow;
-use gpui::{layer_shell::*, *};
+use gpui::{layer_shell::Anchor, layer_shell::*, *};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -167,7 +167,7 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
     let options = options(args)?;
     let scene = scene(&options.scene);
     let (tx, _rx) = events::channel();
-    Application::new().with_assets(Assets).run(move |cx| {
+    gpui_platform::application().with_assets(Assets).run(move |cx| {
         crowbar_ui::load_fonts(cx);
         crowbar_ui::bind_text_input_keys(cx);
         composer::bind(cx);
@@ -333,7 +333,7 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
         };
         cx.spawn(async move |cx| {
             cx.background_executor().timer(Duration::from_millis(400)).await;
-            let _ = cx.update(|cx| {
+            cx.update(|cx| {
                 apply_effects_from_app(&model, vec![place, AgentEffect::NotifyDrawer], cx);
             });
         })
@@ -1660,7 +1660,7 @@ fn bar_threads() -> AgentEvent {
 pub fn run_bar(args: Vec<String>) -> anyhow::Result<()> {
     let options = bar_options(args)?;
     let (tx, _rx) = events::channel();
-    Application::new().with_assets(Assets).run(move |cx| {
+    gpui_platform::application().with_assets(Assets).run(move |cx| {
         crowbar_ui::load_fonts(cx);
         ui::bind_keys(cx);
         let controller = AgentController::new(true, None, None);

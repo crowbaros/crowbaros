@@ -1,0 +1,16 @@
+diff --git a/gpui_wgpu/src/cosmic_text_system.rs b/gpui_wgpu/src/cosmic_text_system.rs
+index eafe974..cc5214e 100644
+--- a/gpui_wgpu/src/cosmic_text_system.rs
++++ b/gpui_wgpu/src/cosmic_text_system.rs
+@@ -425,7 +425,11 @@ impl CosmicTextSystemState {
+             // and emoji fonts often have no Latin glyphs, and they are exactly
+             // what cosmic-text falls back to when the primary font lacks a
+             // glyph.
++            // CrowbarOS: a color emoji face has no Latin glyphs by design.
++            // Asked for by name, as the shell's emoji picker does, it is
++            // still a primary font.
+             if font.as_swash().charmap().map('m') == 0
++                && !check_is_known_emoji_font(&postscript_name)
+                 && !allowed_bad_font_names.contains(&postscript_name.as_str())
+             {
+                 continue;

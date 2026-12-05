@@ -185,7 +185,7 @@ impl SettingsPage for AboutPage {
                             .font_family(FONT_MONO)
                             .text_size(px(TEXT_TECHNICAL))
                             .text_color(rgb(p.muted))
-                            .child("Rust / GPUI 0.2.2 / Wayland"),
+                            .child("Rust / GPUI 0.3.15 / Wayland"),
                     ),
             );
 

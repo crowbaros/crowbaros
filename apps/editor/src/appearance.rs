@@ -21,21 +21,20 @@ pub fn apply(p: UiPalette, cx: &mut App) {
     let accent = token(p.focus);
     let literal = token(p.success);
     let muted = token(p.muted);
-    style.syntax = SyntaxColors {
-        keyword: accent,
-        function: accent,
-        property: accent,
-        title: accent,
-        type_: accent,
-        string: literal,
-        text_literal: literal,
-        number: token(p.warning),
-        boolean: token(p.warning),
-        comment: muted,
-        comment_doc: muted,
-        punctuation: muted,
-        ..Default::default()
-    };
+    let mut syntax = SyntaxColors::default();
+    syntax.keyword = accent;
+    syntax.function = accent;
+    syntax.property = accent;
+    syntax.title = accent;
+    syntax.type_ = accent;
+    syntax.string = literal;
+    syntax.text_literal = literal;
+    syntax.number = token(p.warning);
+    syntax.boolean = token(p.warning);
+    syntax.comment = muted;
+    syntax.comment_doc = muted;
+    syntax.punctuation = muted;
+    style.syntax = syntax;
     style.editor_background = Some(rgb(p.canvas).into());
     style.editor_foreground = Some(rgb(p.text).into());
     style.editor_line_number = Some(rgb(p.muted).into());

@@ -264,6 +264,7 @@ rm -rf "$R/home"
 mkdir -m 755 "$R/home"
 truncate -s "${ROOT_GIB}G" "$WORK/root.img"
 mkfs.btrfs -q -f -L "$ROOT_LABEL" --rootdir "$R" "$WORK/root.img"
+sh "$REPO_ROOT/base/host/root-fits.sh" "$WORK/root.img" "$ROOT_GIB"
 
 # Both partitions into one GPT disk.
 ROOT_MIB=$((ROOT_GIB * 1024))

@@ -2,7 +2,7 @@
 //! Installed-application search and inline calculator launcher overlay.
 
 use crowbar_ui::{TextInput, TextInputStyle};
-use gpui::{layer_shell::*, prelude::*, *};
+use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use crate::{
     catalog::{self, AppEntry},
@@ -446,7 +446,7 @@ pub fn toggle(model: Entity<Model>, cx: &mut App) {
                     .with_tab_stop(false)
                     .with_submit_cancel_keys(false)
             });
-            w.focus(&input.focus_handle(cx));
+            w.focus(&input.focus_handle(cx), cx);
             cx.new(|cx| {
                 let subscription = cx.observe(&input, |this: &mut Launcher, input, cx| {
                     let query = input.read(cx).text().to_string();

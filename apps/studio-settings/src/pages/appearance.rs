@@ -387,7 +387,7 @@ impl AppearancePage {
             )
             .on_click(cx.listener(move |this, _, window, cx| {
                 if this.pages.appearance.state.select_theme(theme) {
-                    window.focus(&focus_click);
+                    window.focus(&focus_click, cx);
                     this.close_guard.keep_editing();
                     this.pages.appearance.log_preview();
                     cx.notify();
@@ -466,7 +466,7 @@ impl AppearancePage {
             )
             .on_click(cx.listener(move |this, _, window, cx| {
                 if this.pages.appearance.state.select_wallpaper(wallpaper) {
-                    window.focus(&focus_click);
+                    window.focus(&focus_click, cx);
                     this.close_guard.keep_editing();
                     this.pages.appearance.log_preview();
                     cx.notify();
@@ -524,7 +524,7 @@ impl AppearancePage {
                     AppearanceToggle::ReducedMotion => this.pages.appearance.state.toggle_reduced_motion(),
                 };
                 if changed {
-                    window.focus(&focus_click);
+                    window.focus(&focus_click, cx);
                     this.close_guard.keep_editing();
                     this.pages.appearance.log_preview();
                     cx.notify();

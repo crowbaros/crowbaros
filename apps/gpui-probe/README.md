@@ -1,7 +1,8 @@
 # CrowbarOS GPUI probe
 
-A small native Rust/GPUI 0.2.2 rendering and input reference. It uses Wayland
-with GPUI's Vulkan/Blade renderer, with default/X11 features disabled. It is
+A small native Rust/GPUI rendering and input reference, built on `gpui-pre`
+0.3.15, a crates.io snapshot of Zed's GPUI, with none of the shell's patches. It
+uses Wayland with GPUI's wgpu renderer, with default/X11 features disabled. It is
 not the production shell or Settings. The Fedora RPM workflow is
 [archived](../../docs/archive/fedora-workflow/README.md).
 
@@ -18,7 +19,7 @@ target/release/crowbaros-gpui-probe --version
 
 Run the binary as an ordinary user inside a development Wayland session.
 Rendering needs
-a working Vulkan driver. The probe is optional and is not installed by the
+a working Vulkan or OpenGL ES driver. The probe is optional and is not installed by the
 current graphical guest builder.
 
 The [original GPUI validation](../../docs/development/gpui-validation-2026-11-14.md)
@@ -43,10 +44,8 @@ request animation frames while idle. `--version` needs no display.
 
 ## Dependencies and licensing
 
-Cargo.lock pins the dependency graph. GPUI is exactly 0.2.2; results do not apply
-to every upstream revision. `libc = 0.2.189` retains the ENOATTR alias required by
-the pinned xattr dependency; it pins Rust bindings, not the system's C library.
-Reassess that constraint when upgrading GPUI or its archive dependencies.
+Cargo.lock pins the dependency graph. GPUI is exactly `gpui-pre` 0.3.15 and
+`gpui-pre-platform` 0.3.15; results do not apply to every upstream revision.
 
 Owned code is MIT. GPUI retains Apache-2.0 terms; the checked-in Manrope and IBM
 Plex Mono fonts retain OFL notices and [provenance](fonts/README.md). Portable

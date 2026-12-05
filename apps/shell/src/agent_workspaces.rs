@@ -9,7 +9,7 @@
 //! of the thread's windows to their own workspace, where it stays the
 //! thread's, and send it back.
 
-use gpui::{layer_shell::*, prelude::*, *};
+use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use crate::{
     agent::types::ThreadSummary,
@@ -331,7 +331,7 @@ pub fn toggle_menu(model: Entity<Model>, thread: String, left: f32, cx: &mut App
         ),
         move |w, cx| {
             let focus = cx.focus_handle();
-            w.focus(&focus);
+            w.focus(&focus, cx);
             cx.new(|_| WindowMenu {
                 model: model2,
                 focus,

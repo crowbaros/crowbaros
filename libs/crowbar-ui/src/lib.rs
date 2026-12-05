@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
-//! Shared CrowbarOS GPUI 0.2.2 UI library: typography, live theme following,
+//! Shared CrowbarOS GPUI UI library: typography, live theme following,
 //! text editing (`TextBuffer` / `TextInput`), `DraftGuard`, `FocusPool`,
 //! optional `gpui-component` theme synchronization, and standard primitives matching `DESIGN.md`.
 
 pub use crowbar_theme;
 
+#[cfg(feature = "gpui-component")]
+pub mod component_input;
 pub mod components;
 pub mod draft;
 pub mod focus;
@@ -12,6 +14,8 @@ pub mod text_buffer;
 pub mod text_input;
 pub mod theme;
 
+#[cfg(feature = "gpui-component")]
+pub use component_input::component_input;
 pub use components::{
     ButtonVariant, action_button, action_chip, badge, bind_activate, button, card, confirm_bar, divider,
     is_activate_key, prompt_bar, section_header, sidebar, status_footer, swatch_strip, titlebar,
@@ -74,7 +78,7 @@ pub fn load_fonts(cx: &mut gpui::App) {
 
 /// Quit the GPUI application automatically once its last window closes.
 pub fn quit_on_last_window(cx: &mut gpui::App) {
-    cx.on_window_closed(|cx| {
+    cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() {
             cx.quit();
         }

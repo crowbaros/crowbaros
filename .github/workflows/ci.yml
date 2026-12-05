@@ -248,7 +248,7 @@ jobs:
       - name: Show the free space
         run: df -h / | tail -n 1
 
-      # The host's Cargo only fetches the crates; Void's own Rust builds them.
+      # The host's Cargo only fetches the crates; Base's pinned Rust builds them.
       - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal

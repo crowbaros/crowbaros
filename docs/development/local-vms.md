@@ -49,10 +49,12 @@ diagnostics. Credentials and disks stay out of published evidence.
 
 Each app has its own Cargo project and lockfile. Build in a dedicated Void glibc
 development machine or build root, not the person's running desktop. The tested
-development packages include `gcc`, `rust`, `cargo`, `pkg-config`, `patch`,
+development packages include `gcc`, `pkg-config`, `patch`,
 `libxkbcommon-devel`, `libxkbcommon-x11`, `wayland-devel`, `fontconfig-devel`, and
 `freetype-devel`. The full build package list is in
-[`base/config.json`](../../base/config.json). Runtime rendering needs a
+[`base/config.json`](../../base/config.json). The apps need Rust 1.100 or
+later, newer than Void's `rust` package may be: Base's build takes Rust's own
+release, pinned there as `rust_url`, and elsewhere `rustup` gives it. Runtime rendering needs a
 working Vulkan loader/driver; software Vulkan is distinct from hardware GPU
 qualification.
 

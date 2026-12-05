@@ -27,7 +27,7 @@ mod ui;
 mod unlock;
 
 use futures::StreamExt;
-use gpui::{layer_shell::*, *};
+use gpui::{layer_shell::Anchor, layer_shell::*, *};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -433,7 +433,7 @@ fn main() -> anyhow::Result<()> {
         std::process::exit(1);
     }
 
-    Application::new().with_assets(Assets).run(move |cx| {
+    gpui_platform::application().with_assets(Assets).run(move |cx| {
         crowbar_ui::load_fonts(cx);
         crowbar_ui::bind_text_input_keys(cx);
         composer::bind(cx);
@@ -523,16 +523,11 @@ fn main() -> anyhow::Result<()> {
                 while let Ok(e) = rx.try_recv() {
                     waiting.push(e);
                 }
-                if cx
-                    .update(|cx| {
-                        if handle_events(&events_model, waiting, cx) {
-                            cx.refresh_windows();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+                cx.update(|cx| {
+                    if handle_events(&events_model, waiting, cx) {
+                        cx.refresh_windows();
+                    }
+                });
             }
         })
         .detach();
@@ -540,16 +535,11 @@ fn main() -> anyhow::Result<()> {
         cx.spawn(async move |cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                if cx
-                    .update(|cx| {
-                        if tick(&model, cx) {
-                            cx.refresh_windows();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+                cx.update(|cx| {
+                    if tick(&model, cx) {
+                        cx.refresh_windows();
+                    }
+                });
             }
         })
         .detach();

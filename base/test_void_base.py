@@ -219,13 +219,41 @@ class RootfsTrust(unittest.TestCase):
             for retired in ('reached', 'changes', 'reachable_source', 'config_read', 'ROOT_CODE'):
                 self.assertFalse(hasattr(mod, retired), f'{mod.__name__}.{retired}')
 
-    def test_a_build_root_installed_without_cargo_is_not_trusted(self):
+    def test_a_build_root_installed_without_its_linker_is_not_trusted(self):
         build_root = rootfs.WORK / 'buildroot'
         with patch.object(image, 'BUILD_ROOT', build_root), \
                 patch.object(rootfs, 'run', lambda *args, **kw: None):
             with self.assertRaises(SystemExit):
                 image.compile_desktop(force=False)
         self.assertFalse(build_root.with_name('buildroot.done').exists())
+
+
+class RootFits(unittest.TestCase):
+    """A root filesystem that grew past its partition stops the build, so no
+    image is written that cannot boot."""
+
+    def fits(self, size, gib):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / 'root.img'
+            with open(root, 'wb') as out:
+                out.truncate(size)
+            return subprocess.run(['sh', rootfs.HERE / 'host/root-fits.sh', root, str(gib)],
+                                  capture_output=True, text=True)
+
+    def test_a_root_as_large_as_its_partition_fits(self):
+        self.assertEqual(self.fits(10 << 30, 10).returncode, 0)
+
+    def test_a_root_larger_than_its_partition_stops_the_build(self):
+        # As mkfs.btrfs left it: 8.18 GiB for an 8 GiB partition.
+        result = self.fits(8788115456, 8)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('raise root_gib', result.stderr)
+
+    def test_the_image_step_checks_the_root_before_it_writes_the_disk(self):
+        script = (rootfs.HERE / 'host/image.sh').read_text()
+        check = script.index('base/host/root-fits.sh" "$WORK/root.img" "$ROOT_GIB"')
+        self.assertLess(script.index('mkfs.btrfs -q -f -L'), check)
+        self.assertLess(check, script.index('dd if="$WORK/root.img" of="$OUT"'))
 
 
 class PinFixture(unittest.TestCase):
@@ -257,6 +285,94 @@ class PinFixture(unittest.TestCase):
             info.size = len(data)
             tar.addfile(info, io.BytesIO(data))
         return out.getvalue()
+
+
+class RustToolchain(PinFixture):
+    """The desktop is built with the Rust the configuration pins, installed
+    once for each pin."""
+
+    URL = 'https://example.org/dist/rust-9.9.9-x86_64-unknown-linux-gnu.tar.xz'
+
+    def setUp(self):
+        super().setUp()
+        self.installs = []
+        curl = rootfs.run
+
+        def run(*args, **kw):
+            command = [str(a) for a in args]
+            if command[0] != 'bash':
+                return curl(*args, **kw)
+            self.assertTrue(command[1].endswith('rust-9.9.9-x86_64-unknown-linux-gnu/install.sh'))
+            prefix = Path(next(a for a in command if a.startswith('--prefix=')).split('=', 1)[1])
+            (prefix / 'bin').mkdir(parents=True)
+            (prefix / 'bin/cargo').write_text('cargo')
+            (prefix / 'bin/rustc').write_text('rustc')
+            (prefix / 'lib/rustlib/x86_64-unknown-linux-gnu/lib').mkdir(parents=True)
+            self.installs.append(command)
+
+        p = patch.object(rootfs, 'run', run)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def serve(self, data):
+        archive = self.tar('rust-9.9.9-x86_64-unknown-linux-gnu/install.sh', data)
+        rootfs.CFG['rust_url'] = self.URL
+        rootfs.CFG['rust_sha256'] = hashlib.sha256(archive).hexdigest()
+        self.downloads[self.URL] = archive
+
+    def test_the_pinned_rust_is_installed_once(self):
+        self.serve(b'#!/bin/bash\n')
+        toolchain = image.rust_toolchain()
+        self.assertTrue((toolchain / 'bin/cargo').exists())
+        self.assertIn('--components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu', self.installs[0])
+        self.assertEqual(image.rust_toolchain(), toolchain)
+        self.assertEqual(len(self.installs), 1)
+        # The archive and the toolchain are kept, and nothing else: no
+        # half-made install, and not the unpacked installer.
+        kept = sorted(p.name for p in self.cache.iterdir())
+        self.assertEqual(len(kept), 2, kept)
+        self.assertIn(toolchain.name, kept)
+        self.assertTrue(any(name.endswith('.tar.xz') for name in kept), kept)
+
+    def test_a_toolchain_left_without_its_rustc_is_installed_again(self):
+        self.serve(b'#!/bin/bash\n')
+        half = self.cache / f"rust-{rootfs.CFG['rust_sha256']}-toolchain"
+        # A cargo without its rustc is not a toolchain either.
+        (half / 'bin').mkdir(parents=True)
+        (half / 'bin/cargo').write_text('cargo')
+        (half / 'lib/rustlib/x86_64-unknown-linux-gnu/lib').mkdir(parents=True)
+        (half / 'left-over').write_text('from the half-made install')
+        toolchain = image.rust_toolchain()
+        self.assertEqual(toolchain, half)
+        self.assertTrue((toolchain / 'bin/rustc').exists())
+        self.assertFalse((toolchain / 'left-over').exists())
+
+    def test_a_toolchain_left_without_its_cargo_is_installed_again(self):
+        self.serve(b'#!/bin/bash\n')
+        half = self.cache / f"rust-{rootfs.CFG['rust_sha256']}-toolchain"
+        (half / 'bin').mkdir(parents=True)
+        (half / 'bin/rustc').write_text('rustc')
+        (half / 'lib/rustlib/x86_64-unknown-linux-gnu/lib').mkdir(parents=True)
+        toolchain = image.rust_toolchain()
+        self.assertTrue((toolchain / 'bin/cargo').exists())
+        self.assertEqual(len(self.installs), 1)
+
+    def test_a_toolchain_left_without_its_standard_library_is_installed_again(self):
+        self.serve(b'#!/bin/bash\n')
+        half = self.cache / f"rust-{rootfs.CFG['rust_sha256']}-toolchain"
+        (half / 'bin').mkdir(parents=True)
+        (half / 'bin/cargo').write_text('cargo')
+        (half / 'bin/rustc').write_text('rustc')
+        toolchain = image.rust_toolchain()
+        self.assertTrue((toolchain / 'lib/rustlib/x86_64-unknown-linux-gnu/lib').is_dir())
+        self.assertEqual(len(self.installs), 1)
+
+    def test_an_archive_that_is_not_the_pinned_one_is_refused(self):
+        self.serve(b'#!/bin/bash\n')
+        self.downloads[self.URL] = self.tar('rust-9.9.9-x86_64-unknown-linux-gnu/install.sh', b'other')
+        with self.assertRaises(SystemExit):
+            image.rust_toolchain()
+        self.assertEqual(self.installs, [])
 
 
 class StaticXbps(PinFixture):
@@ -379,6 +495,7 @@ class BuildFixture(unittest.TestCase):
             (image, [('TARGET', self.work / 'target'), ('BASE_DISK', self.work / 'base.raw'),
                      ('BUILD_ROOT', self.work / 'buildroot'), ('KEY', self.work / 'id_ed25519'),
                      ('preflight', lambda **kw: None), ('opencode', lambda: Path('/opencode')),
+                     ('rust_toolchain', lambda: Path('/rust')),
                      ('appimage_runtime', lambda: Path('/appimage-runtime')),
                      ('ACCOUNT_FILE', Path(temporary.name) / 'account.json')]),
         ]:
@@ -417,6 +534,17 @@ class Desktop(BuildFixture):
         image.compile_desktop(force=False)
         self.assertTrue((self.cargo_home / 'registry').is_dir())
         self.assertTrue((self.cargo_home / 'git').is_dir())
+
+    def test_the_desktop_builds_with_the_pinned_rust_and_not_voids(self):
+        image.compile_desktop(force=False)
+        build = next(env for command, env in zip(self.commands, self.envs)
+                     if any(str(arg).endswith('host/build.sh') for arg in command))
+        self.assertEqual(build['RUST'], '/rust')
+        self.assertNotIn('rust', rootfs.CFG['build_packages'])
+        self.assertNotIn('cargo', rootfs.CFG['build_packages'])
+        script = (rootfs.HERE / 'host/build.sh').read_text()
+        self.assertIn('mount --bind "$RUST" "$B/opt/rust"', script)
+        self.assertIn('PATH=/opt/rust/bin:/usr/bin:/usr/sbin', script)
 
     def test_no_image_is_written_when_the_image_kernel_lacks_nvidias_module(self):
         self.root(['6.18.9_1', '6.18.10_1'], nvidia=['6.18.9_1'])
@@ -756,32 +884,39 @@ class EarlyCpio(unittest.TestCase):
 
 
 class RootFillsDisk(unittest.TestCase):
-    IMAGE = (1 + 64 + 8 * 1024 + 1) * 2048  # sectors, from config.json
-    START = (1 + 64) * 2048
+    # Sectors, from config.json: the image's partitions, and the guest's disk.
+    ROOT = rootfs.CFG['root_gib'] * 1024 * 2048
+    START = (1 + rootfs.CFG['esp_mib']) * 2048
+    IMAGE = START + ROOT + 2048
+    DISK = rootfs.CFG['disk_gib'] * 1024 * 2048
 
     def output(self, disk, size, filesystem):
         return f'{disk}\n{self.START}\n{size}\n{filesystem}\n'
 
     def test_a_grown_root_passes(self):
-        disk = 12 * 1024 * 2048
-        size = disk - self.START - 2048
-        self.assertTrue(boot_checks.root_fills_disk(self.output(disk, size, size * 512)))
+        size = self.DISK - self.START - 2048
+        self.assertTrue(boot_checks.root_fills_disk(self.output(self.DISK, size, size * 512)))
 
     def test_btrfs_rounding_down_to_a_whole_block_passes(self):
-        self.assertTrue(boot_checks.root_fills_disk('25165824\n133120\n25032671\n12816723968\n'))
+        # The partition ends a little short of the disk, and Btrfs rounds its
+        # size down to a whole 4 KiB block.
+        size = self.DISK - self.START - 33
+        filesystem = size * 512 // 4096 * 4096
+        self.assertTrue(boot_checks.root_fills_disk(self.output(self.DISK, size, filesystem)))
 
     def test_a_root_left_at_the_images_size_fails(self):
-        disk, size = 12 * 1024 * 2048, 8 * 1024 * 2048
-        self.assertFalse(boot_checks.root_fills_disk(self.output(disk, size, size * 512)))
+        self.assertFalse(boot_checks.root_fills_disk(self.output(self.DISK, self.ROOT, self.ROOT * 512)))
 
     def test_a_partition_grown_without_its_filesystem_fails(self):
-        disk = 12 * 1024 * 2048
-        size = disk - self.START - 2048
-        self.assertFalse(boot_checks.root_fills_disk(self.output(disk, size, 8 << 30)))
+        size = self.DISK - self.START - 2048
+        self.assertFalse(boot_checks.root_fills_disk(self.output(self.DISK, size, self.ROOT * 512)))
 
     def test_a_disk_no_larger_than_the_image_shows_nothing(self):
         size = self.IMAGE - self.START - 2048
         self.assertFalse(boot_checks.root_fills_disk(self.output(self.IMAGE, size, size * 512)))
+
+    def test_the_guests_disk_is_larger_than_the_image(self):
+        self.assertGreater(self.DISK, self.IMAGE)
 
 
 class PersonCheck(unittest.TestCase):

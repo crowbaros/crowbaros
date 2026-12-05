@@ -2,7 +2,7 @@
 //! Shared GPUI shell primitives, global `Model`, and the `ActivePopover`
 //! coordinator that replaces cross-calling `close_*` paths between overlays.
 
-use gpui::{layer_shell::*, prelude::*, *};
+use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use std::{
     borrow::Cow,
     collections::HashMap,
@@ -190,6 +190,11 @@ pub fn layer_with_margin(
             keyboard_interactivity: keyboard,
             ..Default::default()
         }),
+        // GPUI holds an unfocused window, or one in low power, to 30 frames
+        // a second by default. The shell's layers draw every frame they ask for.
+        inactive_frame_interval: None,
+        low_power_frame_interval: None,
+        thermal_frame_interval: None,
         ..Default::default()
     }
 }

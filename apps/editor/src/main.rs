@@ -3,12 +3,12 @@ mod appearance;
 use crowbar_ui::{FONT_MONO, FONT_UI, UiPalette, bootstrap_component_app, prompt_bar, watch_user_palette};
 use crowbaros_editor::document;
 use gpui::{
-    Action, App, Application, Bounds, Context, Entity, EntityInputHandler, FocusHandle, Focusable, KeyBinding,
-    Subscription, Window, WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size,
+    Action, App, Bounds, Context, Entity, EntityInputHandler, FocusHandle, Focusable, KeyBinding, Subscription, Window,
+    WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size,
 };
 use gpui_component::{
     Root, Rope, RopeExt,
-    input::{Input, InputEvent, InputState, Position, Redo},
+    input::{EditorState, GutterStyle, InputEvent, InputState, Position, Redo},
     text::TextView,
 };
 use std::path::{Path, PathBuf};
@@ -36,7 +36,7 @@ actions!(
 
 struct Tab {
     path: Option<PathBuf>,
-    buffer: Entity<InputState>,
+    buffer: Entity<EditorState>,
     saved: Rope,
     preview: bool,
     _events: Subscription,
@@ -142,18 +142,22 @@ impl Editor {
     }
     fn focus_buffer(&self, w: &mut Window, cx: &mut Context<Self>) {
         if self.tab().preview {
-            self.focus.focus(w);
+            self.focus.focus(w, cx);
         } else {
-            self.tab().buffer.read(cx).focus_handle(cx).focus(w);
+            self.tab().buffer.read(cx).focus_handle(cx).focus(w, cx);
         }
     }
     fn add(&mut self, path: Option<PathBuf>, text: String, w: &mut Window, cx: &mut Context<Self>) {
         let buffer = cx.new(|cx| {
-            InputState::new(w, cx)
-                .code_editor(document::language(path.as_deref()))
+            // Folding, bracket closing, and smart indent are newer defaults; keep them off.
+            EditorState::new(w, cx)
+                .language(document::language(path.as_deref()))
                 .line_number(self.numbers)
                 .soft_wrap(self.wrap)
                 .searchable(true)
+                .folding(false)
+                .auto_close(false)
+                .smart_indent(false)
                 .default_value(text)
         });
         let saved = buffer.read(cx).text().clone();
@@ -193,7 +197,7 @@ impl Editor {
     }
     fn ask(&mut self, prompt: Prompt, initial: String, w: &mut Window, cx: &mut Context<Self>) {
         if prompt.confirmation() {
-            self.focus.focus(w);
+            self.focus.focus(w, cx);
         } else {
             self.field.update(cx, |input, cx| {
                 input.set_value(initial, w, cx);
@@ -451,20 +455,30 @@ impl Render for Editor {
                     p,
                 ));
             } else {
-                bar = bar.child(Input::new(&self.field)).child("Enter · Esc");
+                bar = bar
+                    .child(crowbar_ui::component_input(&self.field, w, cx))
+                    .child("Enter · Esc");
             }
             view = view.child(bar);
         }
         let t = self.tab();
         w.set_window_title(&format!("{} — Editor", t.name()));
         let body = if t.preview {
-            TextView::markdown("preview", t.buffer.read(cx).value(), w, cx)
+            TextView::markdown("preview", t.buffer.read(cx).value())
                 .scrollable(true)
                 .into_any_element()
         } else {
-            Input::new(&t.buffer)
+            // Keep the earlier spacing: the line band 24px in from the window's
+            // edge, 16px after line numbers, and GPUI's own row height (1.618 of
+            // the text). The earlier gutter was five digits wide whatever the
+            // file; this one is as wide as the file's longest line number.
+            gpui_component::input::Editor::new(&t.buffer)
                 .h_full()
                 .font_family(FONT_MONO)
+                .line_height(gpui::phi())
+                .pl(px(12.))
+                .pr(px(2.))
+                .gutter_style(GutterStyle::default().with_gap(px(16.)))
                 .appearance(false)
                 .into_any_element()
         };
@@ -513,6 +527,8 @@ fn init(cx: &mut App) {
         KeyBinding::new("ctrl-tab", NextTab, Some("Editor")),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, Some("Editor")),
         KeyBinding::new("ctrl-h", Replace, Some("Editor")),
+        // The text field binds ctrl-h to its own replace panel; keep ours.
+        KeyBinding::new("ctrl-h", Replace, Some("Editor > Input")),
         KeyBinding::new("ctrl-g", GoTo, Some("Editor")),
         KeyBinding::new("ctrl-shift-p", Preview, Some("Editor")),
         KeyBinding::new("alt-l", LineNumbers, Some("Editor")),
@@ -527,8 +543,8 @@ fn init(cx: &mut App) {
 
 fn main() {
     let paths = document::cli_paths(std::env::args_os().skip(1));
-    Application::new()
-        .with_assets(gpui_component_assets::Assets)
+    gpui_platform::application()
+        .with_assets(gpui_kit_assets::Assets)
         .run(move |cx| {
             init(cx);
             let bounds = Bounds::centered(None, size(px(900.), px(600.)), cx);
@@ -567,9 +583,10 @@ mod tests {
         let editor = editor_handle.unwrap();
         cx.simulate_keystrokes("ctrl-a");
         cx.simulate_keystrokes("d r a f t");
-        cx.simulate_keystrokes("ctrl-z ctrl-s");
+        // Typing over a selection is one undo step and the typing after it another.
+        cx.simulate_keystrokes("ctrl-z ctrl-z ctrl-s");
         assert_eq!(document::read(&path).unwrap(), "original");
-        cx.simulate_keystrokes("ctrl-shift-z ctrl-s");
+        cx.simulate_keystrokes("ctrl-shift-z ctrl-shift-z ctrl-s");
         assert_eq!(document::read(&path).unwrap(), "draft");
         cx.simulate_keystrokes("ctrl-h");
         cx.update(|_, cx| assert!(matches!(editor.read(cx).prompt, Some(Prompt::FindForReplace))));

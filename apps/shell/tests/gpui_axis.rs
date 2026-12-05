@@ -1,6 +1,6 @@
 //! Exercise the exact frame selector used by our maintained Wayland patch.
-use gpui::{Pixels, Point, ScrollDelta, point, px};
+//! The module names GPUI's types itself, as it does in GPUI.
 
-#[path = "../gpui-source/src/platform/linux/wayland/axis.rs"]
+#[path = "../gpui-source/gpui_linux/src/linux/wayland/axis.rs"]
 #[rustfmt::skip] // Generated dependency source keeps GPUI's formatting.
 mod axis;

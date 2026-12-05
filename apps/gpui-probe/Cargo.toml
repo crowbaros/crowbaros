@@ -2,17 +2,16 @@
 name = "crowbaros-gpui-probe"
 version = "0.1.1"
 edition = "2024"
+rust-version = "1.100"
 license = "MIT"
 publish = false
 description = "CrowbarOS native Wayland/GPUI integration probe"
 
 [dependencies]
-gpui = { version = "=0.2.2", default-features = false, features = ["wayland"] }
+gpui = { package = "gpui-pre", version = "=0.3.15", default-features = false, features = ["wayland"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", default-features = false, features = ["wayland"] }
 env_logger = "0.11"
 log = "0.4"
-# GPUI 0.2.2 -> zed-async-tar -> xattr 0.2.3 references ENOATTR, removed in
-# libc 0.2.190. This pins Rust FFI bindings, not Fedora's system glibc.
-libc = "=0.2.189"
 
 [profile.release]
 opt-level = 2

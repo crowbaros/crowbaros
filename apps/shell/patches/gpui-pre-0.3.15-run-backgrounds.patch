@@ -1,6 +1,8 @@
---- a/src/text_system/line.rs
-+++ b/src/text_system/line.rs
-@@ -472,11 +472,11 @@
+diff --git a/gpui/src/text_system/line.rs b/gpui/src/text_system/line.rs
+index 1b0c8e6..0f59d5c 100644
+--- a/gpui/src/text_system/line.rs
++++ b/gpui/src/text_system/line.rs
+@@ -838,11 +838,11 @@ fn paint_line_background(
                          if glyph_origin.x == background_origin.x {
                              background_origin.x -= max_glyph_size.width.half()
                          }
@@ -16,8 +18,8 @@
 +                            layout,
                              *background_color,
                          ));
-                         background_origin.x = origin.x;
-@@ -532,11 +532,11 @@
+                         if glyph.index < run_end {
+@@ -902,11 +902,11 @@ fn paint_line_background(
                      if background_origin.x == glyph_origin.x {
                          background_origin.x -= max_glyph_size.width.half();
                      };
@@ -34,7 +36,7 @@
                          background_color,
                      ));
                  }
-@@ -554,11 +554,11 @@
+@@ -924,11 +924,11 @@ fn paint_line_background(
              if last_line_end_x == background_origin.x {
                  background_origin.x -= max_glyph_size.width.half()
              };
@@ -51,7 +53,7 @@
                  background_color,
              ));
          }
-@@ -567,6 +567,27 @@
+@@ -937,6 +937,27 @@ fn paint_line_background(
      })
  }
  

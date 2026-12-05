@@ -1,8 +1,23 @@
---- a/src/platform/linux/wayland/clipboard.rs
-+++ b/src/platform/linux/wayland/clipboard.rs
-@@ -15,9 +15,9 @@
-     platform::linux::platform::read_fd,
- };
+diff --git a/gpui_linux/src/linux/wayland/client.rs b/gpui_linux/src/linux/wayland/client.rs
+index e8f1d22..184df58 100644
+--- a/gpui_linux/src/linux/wayland/client.rs
++++ b/gpui_linux/src/linux/wayland/client.rs
+@@ -1494,7 +1494,7 @@ impl WaylandConnection {
+             };
+             let data_source = data_device_manager
+                 .create_data_source(&state.globals.qh, DataSourceKind::Clipboard);
+-            for mime_type in TEXT_MIME_TYPES {
++            for mime_type in state.clipboard.mime_types() {
+                 data_source.offer(mime_type.to_string());
+             }
+             data_source.offer(state.clipboard.self_mime());
+diff --git a/gpui_linux/src/linux/wayland/clipboard.rs b/gpui_linux/src/linux/wayland/clipboard.rs
+index 86dc7da..8e5713d 100644
+--- a/gpui_linux/src/linux/wayland/clipboard.rs
++++ b/gpui_linux/src/linux/wayland/clipboard.rs
+@@ -13,9 +13,9 @@ use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection
+ use crate::linux::platform::{PIPE_READ_TIMEOUT, read_fd_with_timeout};
+ use gpui::{ClipboardEntry, ClipboardItem, Image, ImageFormat, hash};
  
 -/// Text mime types that we'll offer to other programs.
 -pub(crate) const TEXT_MIME_TYPES: [&str; 3] =
@@ -13,13 +28,14 @@
  pub(crate) const FILE_LIST_MIME_TYPE: &str = "text/uri-list";
  
  /// Text mime types that we'll accept from other programs.
-@@ -179,9 +179,18 @@
+@@ -174,9 +174,19 @@ impl Clipboard {
          self.self_mime.clone()
      }
  
 -    pub fn send(&self, _mime_type: String, fd: OwnedFd) {
 -        if let Some(text) = self.contents.as_ref().and_then(|contents| contents.text()) {
--            self.send_internal(fd, text.as_bytes().to_owned());
+-            self.send_bytes(fd, text.as_bytes().to_owned());
++    /// What the clipboard offers other programs: each entry's own formats.
 +    pub fn mime_types(&self) -> Vec<&'static str> {
 +        self.contents
 +            .as_ref()
@@ -31,28 +47,20 @@
 +        if let Some(bytes) = self.contents.as_ref().and_then(|contents| {
 +            data::bytes_for_mime(contents.entries(), &mime_type, &self.self_mime)
 +        }) {
-+            self.send_internal(fd, bytes);
++            self.send_bytes(fd, bytes);
          }
      }
  
---- a/src/platform/linux/wayland/client.rs
-+++ b/src/platform/linux/wayland/client.rs
-@@ -837,7 +837,7 @@
-             state.clipboard.set(item);
-             let serial = state.serial_tracker.get(SerialKind::KeyPress);
-             let data_source = data_device_manager.create_data_source(&state.globals.qh, ());
--            for mime_type in TEXT_MIME_TYPES {
-+            for mime_type in state.clipboard.mime_types() {
-                 data_source.offer(mime_type.to_string());
-             }
-             data_source.offer(state.clipboard.self_mime());
+diff --git a/gpui_linux/src/linux/wayland/clipboard/data.rs b/gpui_linux/src/linux/wayland/clipboard/data.rs
+new file mode 100644
+index 0000000..9ba3231
 --- /dev/null
-+++ b/src/platform/linux/wayland/clipboard/data.rs
-@@ -0,0 +1,160 @@
++++ b/gpui_linux/src/linux/wayland/clipboard/data.rs
+@@ -0,0 +1,173 @@
 +// CrowbarOS: keep Wayland's advertised formats and transferred bytes in step.
 +// This module is also compiled by the shell's gpui_clipboard integration test
 +// with the real GPUI clipboard types, without starting a display server.
-+use crate::ClipboardEntry;
++use gpui::ClipboardEntry;
 +
 +/// Text mime types that we'll offer to other programs.
 +pub(crate) const TEXT_MIME_TYPES: [&str; 3] =
@@ -62,7 +70,8 @@
 +    let mut types = Vec::new();
 +    for entry in entries {
 +        match entry {
-+            ClipboardEntry::String(_) => {
++            // Paths are offered as their text, as GPUI does.
++            ClipboardEntry::String(_) | ClipboardEntry::ExternalPaths(_) => {
 +                for mime in TEXT_MIME_TYPES {
 +                    if !types.contains(&mime) {
 +                        types.push(mime);
@@ -96,6 +105,18 @@
 +                    .extend_from_slice(text.text().as_bytes());
 +            }
 +        }
++        if bytes.is_none() {
++            // With no string, paths are their text, as ClipboardItem::text() gives them.
++            for entry in entries {
++                if let ClipboardEntry::ExternalPaths(paths) = entry {
++                    for path in paths.paths() {
++                        bytes
++                            .get_or_insert_with(Vec::new)
++                            .extend_from_slice(path.display().to_string().as_bytes());
++                    }
++                }
++            }
++        }
 +        return bytes;
 +    }
 +
@@ -110,7 +131,7 @@
 +#[cfg(test)]
 +mod tests {
 +    use super::*;
-+    use crate::{ClipboardItem, Image, ImageFormat};
++    use gpui::{ClipboardItem, Image, ImageFormat};
 +
 +    #[test]
 +    fn image_copy_advertises_png_and_sends_the_encoded_bytes() {

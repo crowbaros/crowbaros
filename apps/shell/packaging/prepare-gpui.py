@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
-"""Recreate the reviewed GPUI backport from its verified crates.io source.
+"""Make our copy of GPUI from its verified crates.io source and our patches.
 
-A source already prepared from the same archive and the same patches is left as
-it is. Cargo rebuilds a path crate whose files are newer than its last build,
-so writing the same source again would rebuild GPUI for nothing. A source
-that differs from what the script made, as when someone has edited it, is made
-again."""
+GPUI is three crates we patch: the framework, its Linux backend, and its
+renderer. Each is downloaded once, checked against its SHA-256, unpacked
+side by side under `gpui-source`, and the patches are applied in order with
+no fuzz. See patches/README.md.
+
+A source already prepared from the same crates and the same patches is left
+as it is. Cargo rebuilds a path crate whose files are newer than its last
+build, so writing the same source again would rebuild GPUI for nothing. A
+source that differs from what the script made, as when someone has edited
+it, is made again."""
 import hashlib
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -15,20 +21,35 @@ import tempfile
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
-URL = "https://static.crates.io/crates/gpui/gpui-0.2.2.crate"
-SHA = "979b45cfa6ec723b6f42330915a1b3769b930d02b2d505f9697f8ca602bee707"
-# Applied in this order. See patches/README.md.
-PATCHES = ["gpui-0.2.2-layer-shell.patch", "gpui-0.2.2-still-frames.patch",
-           "gpui-0.2.2-closed-windows.patch", "gpui-0.2.2-builds-without-warnings.patch",
-           "gpui-0.2.2-image-clipboard.patch", "gpui-0.2.2-optional-axis-source.patch",
-           "gpui-0.2.2-emoji-families.patch", "gpui-0.2.2-path-words.patch",
-           "gpui-0.2.2-run-backgrounds.patch", "gpui-0.2.2-file-clipboard.patch"]
+VERSION = "0.3.15"
+# Each crate: its name on crates.io, the directory it is unpacked to, and the
+# SHA-256 of its archive. `gpui-pre` is the crates.io snapshot of Zed's GPUI
+# at zed@a36d485, the one the component library our apps use is built on.
+CRATES = [
+    ("gpui-pre", "gpui", "933811cd383807da1024c6804f7edc070075d2459c36b2f6981e159f11407086"),
+    ("gpui-pre-linux", "gpui_linux", "e91cb845a791ee8ce6b8b150eb2214eda5ccbf23b84367cc366422e2269754cb"),
+    ("gpui-pre-wgpu", "gpui_wgpu", "84c135df80a9c3d2b359653561b47c2ff07658bfab0f87ca68ef2ee3ce44b696"),
+]
+# Applied in this order, from `gpui-source`. See patches/README.md.
+PATCHES = [
+    "gpui-pre-0.3.15-optional-axis-source.patch",
+    "gpui-pre-0.3.15-run-backgrounds.patch",
+    "gpui-pre-0.3.15-emoji-families.patch",
+    "gpui-pre-0.3.15-layer-shell-stretch.patch",
+    "gpui-pre-0.3.15-image-clipboard.patch",
+    "gpui-pre-0.3.15-file-clipboard.patch",
+    "gpui-pre-0.3.15-server-decorations.patch",
+]
 MARKER = ".crowbaros-generated"
 
 
-def recipe(root, sha, patches):
-    """What a prepared source is made from: the archive, then each patch by its content."""
-    lines = [sha]
+def url(name, version=VERSION):
+    return f"https://static.crates.io/crates/{name}/{name}-{version}.crate"
+
+
+def recipe(root, crates, patches):
+    """What a prepared source is made from: each archive, then each patch by its content."""
+    lines = [f"{name} {sha}" for name, _, sha in crates]
     for patch in patches:
         lines.append(f"{patch} {hashlib.sha256((root / 'patches' / patch).read_bytes()).hexdigest()}")
     return "\n".join(lines) + "\n"
@@ -51,39 +72,63 @@ def tree(directory):
     return f"tree {digest.hexdigest()}\n"
 
 
-def prepare(root=ROOT, url=URL, sha=SHA, patches=PATCHES):
-    """Make `root`/gpui-source, and say whether it had to be made again."""
+def archive(root, name, sha, version):
+    """The crate's archive in the cache, downloaded once and checked every time.
+
+    A download is written to a file of its own and kept only once it matches,
+    so one that stops partway is never kept. A kept archive that no longer
+    matches is removed, so the next run downloads it again."""
     cache = root / ".upstream-cache"
     cache.mkdir(exist_ok=True)
-    archive = cache / "gpui-0.2.2.crate"
-    if not archive.exists():
-        with urllib.request.urlopen(url, timeout=60) as response:
-            archive.write_bytes(response.read())
-    if hashlib.sha256(archive.read_bytes()).hexdigest() != sha:
-        raise SystemExit("GPUI archive checksum mismatch")
+    kept = cache / f"{name}-{version}.crate"
+    if not kept.exists():
+        with urllib.request.urlopen(url(name, version), timeout=60) as response:
+            data = response.read()
+        if hashlib.sha256(data).hexdigest() != sha:
+            raise SystemExit(f"{name} {version}: the download did not match its checksum")
+        handle, part = tempfile.mkstemp(prefix=kept.name + ".", dir=cache)
+        try:
+            with os.fdopen(handle, "wb") as out:
+                out.write(data)
+            Path(part).replace(kept)
+        finally:
+            Path(part).unlink(missing_ok=True)
+    if hashlib.sha256(kept.read_bytes()).hexdigest() != sha:
+        kept.unlink()
+        raise SystemExit(f"{name} {version}: the kept archive did not match its checksum; it was removed")
+    return kept
+
+
+def prepare(root=ROOT, crates=CRATES, patches=PATCHES, version=VERSION):
+    """Make `root`/gpui-source, and say whether it had to be made again."""
+    archives = [(archive(root, name, sha, version), name, directory) for name, directory, sha in crates]
     destination = root / "gpui-source"
     marker = destination / MARKER
     if destination.exists() and not marker.exists():
         raise SystemExit("Refusing to replace an unrecognized GPUI source directory")
-    wanted = recipe(root, sha, patches)
+    wanted = recipe(root, crates, patches)
     if marker.exists() and marker.read_text() == wanted + tree(destination):
         return False
     with tempfile.TemporaryDirectory(dir=root) as temp:
-        with tarfile.open(archive) as tar:
-            tar.extractall(temp, filter="data")
-        extracted = Path(temp) / "gpui-0.2.2"
+        made = Path(temp) / "gpui-source"
+        made.mkdir()
+        for kept, name, directory in archives:
+            with tarfile.open(kept) as tar:
+                tar.extractall(temp, filter="data")
+            (Path(temp) / f"{name}-{version}").rename(made / directory)
         for patch in patches:
-            subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "-d", str(extracted),
+            subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "-d", str(made),
                             "-i", str(root / "patches" / patch)], check=True)
-        (extracted / MARKER).write_text(wanted + tree(extracted))
+        (made / MARKER).write_text(wanted + tree(made))
         if destination.exists():
             shutil.rmtree(destination)
-        extracted.rename(destination)
+        made.rename(destination)
     return True
 
 
 if __name__ == "__main__":
     if prepare():
-        print(f"Prepared GPUI 0.2.2 with the pinned upstream layer-shell backport and our {len(PATCHES) - 1} patches")
+        print(f"Prepared GPUI {VERSION} ({', '.join(name for name, _, _ in CRATES)}) "
+              f"with our {len(PATCHES)} patches")
     else:
-        print("GPUI 0.2.2 is already prepared from these patches")
+        print(f"GPUI {VERSION} is already prepared from these patches")

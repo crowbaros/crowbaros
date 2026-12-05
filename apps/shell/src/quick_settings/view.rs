@@ -2,7 +2,7 @@
 //! Quick Settings popover, transient volume/brightness OSD pill, and media key
 //! handler.
 
-use gpui::{layer_shell::*, prelude::*, *};
+use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use std::time::Instant;
 
 use super::{AudioQuickState, OSD_DURATION, OsdKind, OsdState};
@@ -680,7 +680,7 @@ pub fn toggle(model: Entity<Model>, cx: &mut App) {
         ),
         move |w, cx| {
             let focus = cx.focus_handle();
-            w.focus(&focus);
+            w.focus(&focus, cx);
             cx.new(|_| QuickSettingsPopover {
                 model: model2,
                 focus,
@@ -812,7 +812,7 @@ pub fn show_osd(model: &Entity<Model>, kind: OsdKind, percent: u32, muted: bool,
     let dismiss_model = model.clone();
     cx.spawn(async move |cx| {
         cx.background_executor().timer(OSD_DURATION).await;
-        let _ = cx.update(|cx| {
+        cx.update(|cx| {
             let should_close = dismiss_model
                 .read(cx)
                 .osd_state

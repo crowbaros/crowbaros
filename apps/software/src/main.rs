@@ -7,12 +7,12 @@ use crowbar_ui::{
 use crowbaros_software::transactions::Operation;
 use crowbaros_software::{Filter, Package, installed};
 use gpui::{
-    Application, Bounds, Context, Entity, Focusable, KeyBinding, ScrollStrategy, Subscription, UniformListScrollHandle,
-    Window, WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size, uniform_list,
+    Bounds, Context, Entity, Focusable, KeyBinding, ScrollStrategy, Subscription, UniformListScrollHandle, Window,
+    WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size, uniform_list,
 };
 use gpui_component::{
     Root,
-    input::{Input, InputEvent, InputState},
+    input::{InputEvent, InputState},
 };
 use workflow::{Page, Workflow};
 
@@ -56,7 +56,7 @@ impl Packages {
                 this.refilter(cx);
             }
         });
-        input.read(cx).focus_handle(cx).focus(w);
+        input.read(cx).focus_handle(cx).focus(w, cx);
         let mut app = Self {
             workflow: Workflow::new(w, cx),
             inventory: Inventory::Loading,
@@ -162,8 +162,8 @@ impl Render for Packages {
             .font_family(FONT_UI)
             .on_action(cx.listener(|app, _: &Find, w, cx| app.focus_search(w, cx)))
             .on_action(|_: &Quit, w, _| w.remove_window())
-            .on_action(|_: &Tab, w, _| w.focus_next())
-            .on_action(|_: &BackTab, w, _| w.focus_prev())
+            .on_action(|_: &Tab, w, cx| w.focus_next(cx))
+            .on_action(|_: &BackTab, w, cx| w.focus_prev(cx))
             .child(titlebar("Packages", close, p));
         if !matches!(self.workflow.page, Page::Installed) {
             return frame.child(self.workflow_body(w, cx));
@@ -225,7 +225,7 @@ impl Render for Packages {
                     .collect::<Vec<_>>()
             })
         })
-        .track_scroll(self.scroll.clone())
+        .track_scroll(&self.scroll)
         .w_full()
         .flex_1()
         .min_h_0();
@@ -270,7 +270,7 @@ impl Render for Packages {
                             .child(div().text_xl().child("Installed packages"))
                             .child(self.control(Control::Refresh, w, cx)),
                     )
-                    .child(Input::new(&self.input))
+                    .child(crowbar_ui::component_input(&self.input, w, cx))
                     .child(div().flex().gap_2().children(filters)),
             )
             .child(div().px_4().pb_2().text_sm().text_color(rgb(p.muted)).child(summary))
@@ -287,27 +287,29 @@ fn main() {
         eprintln!("Open Packages as the person's account.");
         std::process::exit(1);
     }
-    Application::new().with_assets(gpui_component_assets::Assets).run(|cx| {
-        bootstrap_component_app(cx);
-        cx.bind_keys([
-            KeyBinding::new("ctrl-l", Find, Some("Packages")),
-            KeyBinding::new("ctrl-q", Quit, Some("Packages")),
-            KeyBinding::new("tab", Tab, Some("Packages")),
-            KeyBinding::new("shift-tab", BackTab, Some("Packages")),
-        ]);
-        let bounds = Bounds::centered(None, size(px(760.), px(580.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(440.), px(340.))),
-                app_id: Some("com.crowbaros.Software".into()),
-                ..Default::default()
-            },
-            |w, cx| {
-                let packages = cx.new(|cx| Packages::new(w, cx));
-                cx.new(|cx| Root::new(packages, w, cx))
-            },
-        )
-        .expect("open Packages window");
-    });
+    gpui_platform::application()
+        .with_assets(gpui_kit_assets::Assets)
+        .run(|cx| {
+            bootstrap_component_app(cx);
+            cx.bind_keys([
+                KeyBinding::new("ctrl-l", Find, Some("Packages")),
+                KeyBinding::new("ctrl-q", Quit, Some("Packages")),
+                KeyBinding::new("tab", Tab, Some("Packages")),
+                KeyBinding::new("shift-tab", BackTab, Some("Packages")),
+            ]);
+            let bounds = Bounds::centered(None, size(px(760.), px(580.)), cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(440.), px(340.))),
+                    app_id: Some("com.crowbaros.Software".into()),
+                    ..Default::default()
+                },
+                |w, cx| {
+                    let packages = cx.new(|cx| Packages::new(w, cx));
+                    cx.new(|cx| Root::new(packages, w, cx))
+                },
+            )
+            .expect("open Packages window");
+        });
 }
