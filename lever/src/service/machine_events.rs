@@ -70,6 +70,9 @@ struct FileScope {
     want: Option<String>,
     /// It watches a folder and all under it, not the folder a path is in.
     recursive: bool,
+    /// For a wait on a path in the folder it watches: whether something is
+    /// at that path, so its folder going tells it `removed` only then.
+    present: bool,
 }
 
 /// Whether a wait on `want` (relative to the project folder, `None` for all
@@ -416,6 +419,7 @@ impl Service {
         // when the wait was set may be a link now.
         project_path(&root, rel)?;
         let (dir, recursive) = scope_dir(&root, rel);
+        let present = std::fs::symlink_metadata(root.join(rel.unwrap_or(""))).is_ok();
         let machine = &mut self.waits.machine;
         if machine.files.is_none() {
             machine.files = Some(ProjectFiles::new().map_err(|e| format!("Lever cannot watch files: {e}"))?);
@@ -429,6 +433,7 @@ impl Service {
                 root,
                 want: rel.map(str::to_string),
                 recursive,
+                present,
             },
         );
         Ok(())
@@ -492,11 +497,31 @@ impl Service {
         let drained = files.drain();
         let more = drained.more;
         let mut changed = drained.events;
+        // Whether something is at the path a wait on a path in its folder wants.
+        for (ev, owners) in &changed {
+            for owner in owners {
+                if let Some(scope) = self.waits.machine.scopes.get_mut(owner)
+                    && !scope.recursive
+                    && scope
+                        .want
+                        .as_deref()
+                        .is_some_and(|want| scope.root.join(want) == ev.path)
+                {
+                    scope.present = ev.change != FileChange::Removed;
+                }
+            }
+        }
         for (owner, dir, folder) in drained.lost {
             // The folder a wait watched went: that is a change to it, as
             // removing a file is to a wait on the file. A wait on a file in
             // that folder hears its file removed.
             let path = match self.waits.machine.scopes.get(&owner) {
+                // Nothing was at the path a wait on a file wants: its folder
+                // going removes nothing of its.
+                Some(FileScope { present: false, .. }) if !folder => {
+                    self.waits.machine.lost_scopes.insert(owner);
+                    continue;
+                }
                 Some(FileScope {
                     root, want: Some(want), ..
                 }) if !folder => root.join(want),
@@ -523,7 +548,9 @@ impl Service {
                     && !scope.recursive
                     && let Some(want) = &scope.want
                     && scope.root.join(want) == ev.path
+                    && !made.iter().any(|(o, _, _)| o == owner)
                 {
+                    // Once per wait, however often the batch made it.
                     made.push((owner.clone(), scope.thread_id.clone(), want.clone()));
                 }
             }

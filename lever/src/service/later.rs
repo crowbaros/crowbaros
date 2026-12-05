@@ -679,7 +679,8 @@ impl Service {
         if self.later.live.values().all(|l| l.started_turn.is_none()) {
             return;
         }
-        self.drain_machine_sources();
+        // All of it, past one wake's bound: a turn's burst of writes is its own.
+        self.drain_machine_sources_fully();
         let seq = self.waits.current_seq();
         let working: HashMap<String, u64> = self
             .turns

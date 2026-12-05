@@ -708,6 +708,7 @@ fn a_wait_on_a_file_hears_its_folder_swapped_and_a_folder_it_cannot_read_refuses
     let report = report_path(&dir.0);
     let mine = project(&dir.0, "mine");
     std::fs::create_dir_all(mine.join("out")).unwrap();
+    std::fs::write(mine.join("out/app"), "x").unwrap();
     std::fs::create_dir_all(mine.join("locked")).unwrap();
     std::fs::set_permissions(mine.join("locked"), std::fs::Permissions::from_mode(0o000)).unwrap();
     let script = write_script(
@@ -733,5 +734,30 @@ fn a_wait_on_a_file_hears_its_folder_swapped_and_a_folder_it_cannot_read_refuses
     let text = message["text"].as_str().unwrap();
     assert!(text.contains(r#""path":"out/app","change":"removed""#), "{text}");
     std::fs::set_permissions(mine.join("locked"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    lever.kill_and_wait();
+}
+
+#[test]
+fn a_wait_on_a_file_not_there_hears_nothing_when_its_folder_goes() {
+    let dir = TempDir::new();
+    let report = report_path(&dir.0);
+    let mine = project(&dir.0, "mine");
+    std::fs::create_dir_all(mine.join("out")).unwrap();
+    let script = write_script(
+        &dir.0,
+        &json!({ "modes": true, "turns": [
+            came_turn(),
+            { "match": "set", "steps": [ set_wait_step("c1", json!({ "on": "file_changed", "path": "out/result.txt" }), "FILE") ] }
+        ] }),
+    );
+    let mut lever = start_lever(&dir.0, &script, &report);
+    let mut peer = handshake(&lever.person);
+    let (tid, turn) = send_in(&mut peer, None, "set", &mine);
+    turn_events(&mut peer, &tid, turn);
+    // Nothing is at out/result.txt: moving the empty folder away removes nothing of the wait's.
+    std::fs::rename(mine.join("out"), mine.join("out.old")).unwrap();
+    assert!(!a_turn_begins_within(&mut peer, &tid, 1000));
+    let waits = ask_lever(&mut peer, json!({ "op": "waits" }));
+    assert_eq!(waits["waits"].as_array().unwrap().len(), 1, "{waits}");
     lever.kill_and_wait();
 }
