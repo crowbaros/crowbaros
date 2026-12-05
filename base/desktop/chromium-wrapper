@@ -1,11 +1,31 @@
 #!/bin/sh
-# CrowbarOS default Chromium wrapper: runs natively on Fulcrum Wayland
-# without XWayland, first-run nags, or missing Google API key infobars.
+# CrowbarOS's Chromium: native on Fulcrum's Wayland, without XWayland,
+# first-run nags, or missing Google API key infobars.
+#
+# A Chromium a thread starts is told from the person's by CROWBAR_THREAD_ID,
+# which Lever sets on the thread's harness and on everything it starts
+# (ADR 0061). It gets a profile of the thread's own, kept until the thread is
+# deleted, so the start is not handed to the person's running Chromium, and
+# --force-renderer-accessibility, so each page's content is in its tree
+# (ADR 0047). The person's own Chromium gets neither: the flag slows every
+# page.
 export GOOGLE_API_KEY="no"
 export GOOGLE_DEFAULT_CLIENT_ID="no"
 export GOOGLE_DEFAULT_CLIENT_SECRET="no"
-exec /usr/bin/chromium \
-  --ozone-platform=wayland \
-  --no-first-run \
-  --no-default-browser-check \
-  "$@"
+set -- --ozone-platform=wayland --no-first-run --no-default-browser-check "$@"
+thread=${CROWBAR_THREAD_ID:-}
+if [ -n "$thread" ]; then
+  case "$thread" in
+    .*|*[!A-Za-z0-9._-]*)
+      echo "chromium: CROWBAR_THREAD_ID is not a thread's ID: $thread" >&2
+      exit 64 ;;
+  esac
+  if [ "${#thread}" -gt 128 ] || [ -z "${HOME:-}" ]; then
+    echo "chromium: no profile for thread $thread" >&2
+    exit 64
+  fi
+  profile="$HOME/.local/state/crowbaros/threads/$thread/chromium"
+  (umask 077 && mkdir -p "$profile") || exit 1
+  set -- --user-data-dir="$profile" --force-renderer-accessibility "$@"
+fi
+exec /usr/bin/chromium "$@"

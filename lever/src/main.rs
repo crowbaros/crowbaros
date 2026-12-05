@@ -37,7 +37,7 @@ const USAGE: &str = "usage: crowbar-lever \
   --surface-socket <path> --shell-uid <uid> \
   --person-socket <path> --person-uid <uid> \
   [--fulcrum-wayland-socket <path>] \
-  [--cgroup-dir <path>] [--services-report <path>] \
+  [--cgroup-dir <path>] [--services-report <path>] [--thread-files <dir>] \
   [--harness <program> [--harness-arg <arg>]... [--harness-env <KEY=VALUE>]... [--harness-watch <dir>]... [--harness-name <name>] [--harness-dialect <opencode-acp|generic-acp>]] \
   [--idle-timeout-ms <ms>] [--stop-timeout-ms <ms>] [--wake-quiet-ms <ms>] [--discovery-debounce-ms <ms>] [--discovery-timeout-ms <ms>]";
 
@@ -50,6 +50,7 @@ struct Options {
     fulcrum_wayland_socket: Option<PathBuf>,
     cgroup_dir: PathBuf,
     services_report: Option<PathBuf>,
+    thread_files: Option<PathBuf>,
     harness: Option<HarnessConfig>,
     idle_timeout: Duration,
     stop_timeout: Duration,
@@ -67,6 +68,7 @@ fn parse_options(args: &[String]) -> Option<Options> {
     let mut fulcrum_wayland_socket = None;
     let mut cgroup_dir = None;
     let mut services_report = None;
+    let mut thread_files = None;
     let mut harness_program = None;
     let mut harness_name = None;
     let mut harness_dialect = None;
@@ -96,6 +98,7 @@ fn parse_options(args: &[String]) -> Option<Options> {
             }
             "--cgroup-dir" if cgroup_dir.is_none() => cgroup_dir = Some(PathBuf::from(value)),
             "--services-report" if services_report.is_none() => services_report = Some(PathBuf::from(value)),
+            "--thread-files" if thread_files.is_none() => thread_files = Some(PathBuf::from(value)),
             "--harness" if harness_program.is_none() => harness_program = Some(value.clone()),
             "--harness-name" if harness_name.is_none() => harness_name = Some(value.clone()),
             "--harness-dialect" if harness_dialect.is_none() => {
@@ -172,6 +175,7 @@ fn parse_options(args: &[String]) -> Option<Options> {
         fulcrum_wayland_socket,
         cgroup_dir: cgroup_dir.unwrap_or_else(|| PathBuf::from(DEFAULT_CGROUP_DIR)),
         services_report,
+        thread_files,
         harness,
         idle_timeout: idle_timeout.unwrap_or(DEFAULT_IDLE_TIMEOUT),
         stop_timeout: stop_timeout.unwrap_or(DEFAULT_STOP_TIMEOUT),
@@ -635,6 +639,9 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
     service.set_cgroups(cgroups);
     if let Some(path) = options.services_report {
         service.set_services_report(path);
+    }
+    if let Some(dir) = options.thread_files {
+        service.set_thread_files(dir);
     }
     // The tree bridge reads the person's accessibility bus, which Base keeps
     // beside the session bus (#530). It connects when Fulcrum first asks for

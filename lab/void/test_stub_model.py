@@ -153,6 +153,24 @@ class StubModelTests(unittest.TestCase):
         body = json.loads(result["reply"][2])
         self.assertEqual(body["choices"][0]["message"]["tool_calls"][0]["function"]["name"], "read")
 
+    def test_a_tool_calls_arguments_come_from_its_file_when_the_call_is_made(self):
+        args_file = Path(self.tmp.name) / "args.json"
+        self.script["rules"].insert(0, {
+            "match": "read-later",
+            "tool_call": {"name": "crowbar_read_tree", "arguments": {"id": "unknown"},
+                          "arguments_file": str(args_file)},
+        })
+        body = {
+            "model": "stub-1",
+            "messages": [{"role": "user", "content": "please read-later"}],
+            "tools": [{"type": "function", "function": {"name": "crowbar_read_tree"}}],
+        }
+        before = stub_model.decide_response(self.script, body)
+        self.assertEqual(json.loads(before["arguments"]), {"id": "unknown"})
+        args_file.write_text('{"id": "0x2a"}\n')
+        after = stub_model.decide_response(self.script, body)
+        self.assertEqual(json.loads(after["arguments"]), {"id": "0x2a"})
+
     def test_title_generation_request_with_no_tools_never_emits_tool_call(self):
         status, _, raw = self._post("/v1/chat/completions", {
             "model": "stub-1",

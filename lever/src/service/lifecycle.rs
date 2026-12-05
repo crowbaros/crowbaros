@@ -6,6 +6,16 @@ use super::{HarnessKey, Service, session_owned_by_other_in};
 use crate::log::{Event, Log};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
+use std::path::PathBuf;
+
+/// Whether a thread ID names a directory of its own and nothing else: no
+/// separator, no `.` or `..`, nothing hidden, nothing that is not printable.
+fn is_plain_name(thread: &str) -> bool {
+    !thread.is_empty()
+        && thread.len() <= 128
+        && !thread.starts_with('.')
+        && thread.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
 
 impl Service {
     pub(super) fn handle_lifecycle(&mut self, peer_id: u64, op: &str, value: &Value, log: &mut Log) -> RequestOutcome {
@@ -166,6 +176,7 @@ impl Service {
         // process in its control group / process group (ADR 0050).
         let ended = self.end_thread_processes(thread, "on thread delete", log);
         self.pending_peer_replies.extend(ended.replies);
+        self.remove_thread_files(thread, log);
         self.catalog.thread_commands.remove(thread);
         let mut broadcasts = ended_waits;
         broadcasts.extend(ended.broadcasts);
@@ -177,6 +188,34 @@ impl Service {
             reply: Some(json!({"reply":"deleted", "thread":thread, "warning":warning})),
             subscribe: None,
             broadcasts,
+        }
+    }
+
+    /// Sets where each thread's own files are kept (`--thread-files`).
+    pub fn set_thread_files(&mut self, dir: PathBuf) {
+        self.thread_files = Some(dir);
+    }
+
+    /// Removes a deleted thread's own files, such as its Chromium's profile
+    /// (ADR 0061), once its processes have ended. A thread ID that is not a
+    /// plain name is never joined to the path.
+    fn remove_thread_files(&mut self, thread: &str, log: &mut Log) {
+        let Some(dir) = self.thread_files.as_ref() else {
+            return;
+        };
+        if !is_plain_name(thread) {
+            return;
+        }
+        let path = dir.join(thread);
+        match std::fs::remove_dir_all(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                let _ = log.write(
+                    Event::Error,
+                    &format!("could not remove {}'s files at {}: {e}", thread, path.display()),
+                );
+            }
         }
     }
 
@@ -310,5 +349,20 @@ impl Service {
             effects.extend(self.finish_delete(&thread, Ok(()), None, log));
         }
         effects
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_plain_name;
+
+    #[test]
+    fn only_a_plain_thread_id_names_a_directory() {
+        for id in ["t-0123456789ab", "t_1", "thread.2"] {
+            assert!(is_plain_name(id), "{id}");
+        }
+        for id in ["", ".", "..", ".hidden", "a/b", "../t-1", "t 1", "t\n1", &"t".repeat(129)] {
+            assert!(!is_plain_name(id), "{id:?}");
+        }
     }
 }
