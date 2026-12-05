@@ -31,7 +31,8 @@
     offered crowbar_agent_context_v1 for desktop context and its changes. A
     thread's socket alone is offered crowbar_agent_ops_v1 for window input ops,
     wait-for-draw, descriptor-based clipboard/selection reads, reads of a
-    window's tree of controls, and thread events (takes, holds, and stop).
+    window's tree of controls, giving a window the thread's Agent's keyboard,
+    and thread events (takes, holds, and stop).
     Lever's connection alone is offered crowbar_agent_tree_bridge_v1, by which
     Lever's bridge gives Fulcrum the tree it reads for a window from the
     accessibility bus. None of these globals is ever offered to the shell or
@@ -212,7 +213,7 @@
     </request>
   </interface>
 
-  <interface name="crowbar_agent_ops_v1" version="1">
+  <interface name="crowbar_agent_ops_v1" version="2">
     <description summary="per-thread Agent input ops, clipboard reads, and thread events">
       Offered only on a thread's Wayland socket; never offered to the shell,
       the person's apps, or Lever's manager connection. Every request is scoped
@@ -415,9 +416,24 @@
     <request name="destroy" type="destructor">
       <description summary="destroy the ops object"/>
     </request>
+
+    <request name="give_keyboard" since="2">
+      <description summary="give a window the thread's Agent's keyboard">
+        Gives window_id this thread's Agent's keyboard, as a window on the
+        thread's ext_foreign_toplevel_list_v1 names it in its identifier
+        event. The person's keyboard does not move. What the thread's
+        zwp_virtual_keyboard_v1 objects type goes to this window from then
+        on, and a zwlr_virtual_pointer_v1 made with no output moves within it.
+        Held to the same rules as the input ops: a use share or the thread's
+        own window, one thread to a window, the hold when the person steps
+        in, the lock, and the stop. Fulcrum sends done or refused once.
+      </description>
+      <arg name="id" type="new_id" interface="crowbar_agent_op_v1"/>
+      <arg name="window_id" type="string"/>
+    </request>
   </interface>
 
-  <interface name="crowbar_agent_op_v1" version="1">
+  <interface name="crowbar_agent_op_v1" version="2">
     <description summary="result of one Agent input or wait op">
       Created by each input or wait request on crowbar_agent_ops_v1. Fulcrum
       sends either done or refused exactly once. Destroying this object while
@@ -458,7 +474,7 @@
     </request>
   </interface>
 
-  <interface name="crowbar_agent_clipboard_read_v1" version="1">
+  <interface name="crowbar_agent_clipboard_read_v1" version="2">
     <description summary="result of one Agent clipboard or primary selection read">
       Created by crowbar_agent_ops_v1.read_clipboard. On success Fulcrum emits
       clipboard/clipboard_empty and/or selection/selection_empty according to
@@ -516,7 +532,7 @@
     </request>
   </interface>
 
-  <interface name="crowbar_agent_tree_v1" version="1">
+  <interface name="crowbar_agent_tree_v1" version="2">
     <description summary="a live read of one window's tree of controls">
       Created by crowbar_agent_ops_v1.read_tree. The tree's vocabulary is
       AccessKit's: a role is AccessKit's role name in snake_case, and the

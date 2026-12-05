@@ -101,7 +101,7 @@ pub(crate) fn pointer_speed_multiplier(speed: i32) -> f64 {
 }
 
 pub(crate) struct Seat {
-    keyboard: Option<Keyboard>,
+    pub(crate) keyboard: Option<Keyboard>,
     pub input: InputConfig,
     pub keyboard_focus: Option<SurfaceId>,
     /// The desktop's focus underneath a lock screen or an exclusive layer.
@@ -155,7 +155,7 @@ impl Seat {
         }
     }
 
-    fn modifiers(&self) -> Modifiers {
+    pub(crate) fn modifiers(&self) -> Modifiers {
         self.keyboard.as_ref().map(Keyboard::modifiers).unwrap_or_default()
     }
 
@@ -221,6 +221,23 @@ impl State {
                         size,
                     },
                 );
+                // A keyboard made while a thread's virtual keyboard's keymap
+                // is this client's reads keys in that keymap too.
+                if let Some(keymap) = self.agent_input.client_keymap.get(&client_id)
+                    && let Ok(file) = keymap.file.try_clone()
+                {
+                    let size = keymap.size;
+                    let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+                    client.send(
+                        id.0,
+                        wl_keyboard::Event::Keymap {
+                            format: wl_keyboard::keymap_format::XKB_V1,
+                            fd: file,
+                            size,
+                        },
+                    );
+                }
+                let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
                 if version >= 4 {
                     client.send(
                         id.0,
@@ -945,6 +962,8 @@ impl State {
         self.seat.input = next;
         if layout_changed {
             self.agent_input_layout_changed();
+            // Every client is sent the person's new keymap below.
+            self.agent_input.client_keymap.clear();
         }
 
         if layout_changed || repeat_changed {

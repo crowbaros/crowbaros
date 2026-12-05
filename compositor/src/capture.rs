@@ -161,11 +161,11 @@ pub(crate) struct Captures {
     pub gpu_readbacks: u64,
 }
 
-struct WindowVisMeta {
-    surface: SurfaceId,
+pub(crate) struct WindowVisMeta {
+    pub(crate) surface: SurfaceId,
     disp_ws: Option<(String, u32)>,
-    app_id: String,
-    title: String,
+    pub(crate) app_id: String,
+    pub(crate) title: String,
 }
 
 pub(crate) fn monotonic_timestamp() -> (u32, u32, u32) {
@@ -1648,7 +1648,7 @@ impl State {
         h.finish()
     }
 
-    fn collect_visible_window_meta(&self) -> Vec<WindowVisMeta> {
+    pub(crate) fn collect_visible_window_meta(&self) -> Vec<WindowVisMeta> {
         // While the desktop is locked, a thread still lists the windows it
         // opened, and nothing of the person's.
         let locked = self.locked();
@@ -1673,7 +1673,7 @@ impl State {
             .collect()
     }
 
-    fn thread_can_see_meta(&self, thread: &str, meta: &WindowVisMeta) -> bool {
+    pub(crate) fn thread_can_see_meta(&self, thread: &str, meta: &WindowVisMeta) -> bool {
         if self.thread_owns_window(thread, meta.surface) {
             return true;
         }
@@ -1723,6 +1723,7 @@ impl State {
         if self.captures.toplevel_lists.is_empty()
             && self.captures.toplevel_handles.is_empty()
             && self.captures.sessions.is_empty()
+            && self.wlr_toplevels.is_empty()
         {
             self.captures.last_fingerprint = None;
             self.captures.force_reconcile = false;
@@ -1740,6 +1741,7 @@ impl State {
                 self.reconcile_toplevel_list(list_id, &windows_meta);
             }
             self.reconcile_orphaned_toplevel_handles(&windows_meta);
+            self.reconcile_wlr_toplevels(&windows_meta);
 
             let session_ids: Vec<CaptureSessionId> = self
                 .captures

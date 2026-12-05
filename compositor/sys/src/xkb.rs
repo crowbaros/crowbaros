@@ -42,6 +42,13 @@ unsafe extern "C" {
     fn xkb_context_new(flags: c_int) -> *mut c_void;
     fn xkb_context_unref(context: *mut c_void);
     fn xkb_keymap_new_from_names(context: *mut c_void, names: *const RuleNames, flags: c_int) -> *mut c_void;
+    fn xkb_keymap_new_from_buffer(
+        context: *mut c_void,
+        buffer: *const c_char,
+        length: usize,
+        format: c_int,
+        flags: c_int,
+    ) -> *mut c_void;
     fn xkb_keymap_get_as_string(keymap: *mut c_void, format: c_int) -> *mut c_char;
     fn xkb_keymap_unref(keymap: *mut c_void);
     fn xkb_keymap_min_keycode(keymap: *mut c_void) -> xkb_keycode_t;
@@ -309,6 +316,48 @@ impl Drop for Keyboard {
     }
 }
 
+/// Compiles a keymap a client gave as text, such as a virtual keyboard's,
+/// and returns libxkbcommon's own text of it in a sealed memfd, with its
+/// size. What another client is then sent is the text the library wrote,
+/// never the bytes it was given, and a keymap that does not compile is an
+/// error.
+pub fn recompile_keymap(text: &[u8]) -> io::Result<(OwnedFd, u32)> {
+    // A client's size often counts the closing NUL; the parser wants none.
+    let end = text.iter().rposition(|&byte| byte != 0).map_or(0, |last| last + 1);
+    let text = &text[..end];
+    if text.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "an empty keymap"));
+    }
+    // SAFETY: the buffer is valid for `text.len()` bytes for the call, each
+    // result is checked for null before use, and each object made here is
+    // freed before returning.
+    unsafe {
+        let context = NonNull::new(xkb_context_new(0)).ok_or_else(|| io::Error::other("no xkb context"))?;
+        let keymap = xkb_keymap_new_from_buffer(
+            context.as_ptr(),
+            text.as_ptr().cast(),
+            text.len(),
+            XKB_KEYMAP_FORMAT_TEXT_V1,
+            0,
+        );
+        let Some(keymap) = NonNull::new(keymap) else {
+            xkb_context_unref(context.as_ptr());
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "the keymap did not compile"));
+        };
+        let written = xkb_keymap_get_as_string(keymap.as_ptr(), XKB_KEYMAP_FORMAT_TEXT_V1);
+        let result = if written.is_null() {
+            Err(io::Error::other("the keymap has no text"))
+        } else {
+            let bytes = CStr::from_ptr(written).to_bytes_with_nul().to_vec();
+            free(written.cast());
+            sealed_file(&bytes)
+        };
+        xkb_keymap_unref(keymap.as_ptr());
+        xkb_context_unref(context.as_ptr());
+        result
+    }
+}
+
 /// A memfd holding `bytes`, sealed against writes, shrinking, and growing,
 /// so that a client can map it and change nothing.
 fn sealed_file(bytes: &[u8]) -> io::Result<(OwnedFd, u32)> {
@@ -334,6 +383,29 @@ mod tests {
     const KEY_A: u32 = 30 + 8;
     const XKB_KEY_A: u32 = 0x41;
     const XKB_KEY_LOWER_A: u32 = 0x61;
+
+    #[test]
+    fn a_clients_keymap_is_recompiled_and_a_broken_one_is_refused() {
+        let text = b"xkb_keymap {\n\
+            xkb_keycodes \"t\" { minimum = 8; maximum = 10; <K1> = 9; <K2> = 10; };\n\
+            xkb_types \"t\" { include \"complete\" };\n\
+            xkb_compatibility \"t\" { include \"complete\" };\n\
+            xkb_symbols \"t\" { key <K1> {[Greek_alpha]}; key <K2> {[a]}; };\n\
+            };\n\0";
+        let (file, size) = recompile_keymap(text).unwrap();
+        let mut written = vec![0u8; size as usize];
+        rustix::io::pread(&file, &mut written, 0).unwrap();
+        let written = String::from_utf8_lossy(&written);
+        assert!(written.starts_with("xkb_keymap"), "{written}");
+        // The library may write the keysym by name or by number.
+        assert!(
+            written.contains("Greek_alpha") || written.contains("0x7e1"),
+            "{written}"
+        );
+        assert!(rustix::io::write(&file, b"x").is_err(), "the copy is sealed");
+        assert!(recompile_keymap(b"not a keymap").is_err());
+        assert!(recompile_keymap(b"\0\0").is_err());
+    }
 
     #[test]
     fn the_default_keymap_compiles_and_its_text_is_sealed() {

@@ -9,10 +9,12 @@
 
 use std::{
     collections::{HashMap, VecDeque},
+    os::fd::OwnedFd,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
-use fulcrum_sys::xkb::{KeyStroke, Keyboard, KeymapNames};
+use fulcrum_sys::xkb::{KeyStroke, Keyboard, KeymapNames, Modifiers};
 use fulcrum_wire::{
     Fixed, ObjectId,
     protocol::wayland::{wl_keyboard, wl_pointer},
@@ -79,6 +81,9 @@ const DRAG_HOLD_BEFORE_MOVE: Duration = Duration::from_millis(30);
 const MULTI_CLICK_INTERVAL: Duration = Duration::from_millis(40);
 /// Fast typist's per-character pacing interval on a visible workspace (40 chars/s).
 const TEXT_PACE_CHAR_MS: u64 = 25;
+/// The space between two keys a thread's virtual keyboard presses in a window
+/// on screen: the same fast typist's rate as the `text` op.
+pub(crate) const VIRTUAL_KEY_PACE: Duration = Duration::from_millis(TEXT_PACE_CHAR_MS);
 /// Upper bound on total visible typing duration for very long `input_text` bursts.
 const TEXT_PACE_MAX_TOTAL_MS: u64 = 10_000;
 /// Minimum per-character pacing interval when scaling down very long bursts.
@@ -103,6 +108,22 @@ pub(crate) enum HumanInput {
     Button(u32),
 }
 
+/// A keymap a thread's virtual keyboard gave, as libxkbcommon wrote it again
+/// into a sealed memfd (`fulcrum_sys::xkb::recompile_keymap`).
+pub(crate) struct SealedKeymap {
+    pub(crate) id: u64,
+    pub(crate) file: OwnedFd,
+    pub(crate) size: u32,
+}
+
+/// What one virtual key event carries to the core: the device's keymap, its
+/// modifiers, and the key, or `None` for a change of modifiers alone.
+pub(crate) struct VirtualKey {
+    pub(crate) keymap: Arc<SealedKeymap>,
+    pub(crate) modifiers: Modifiers,
+    pub(crate) key: Option<(u32, bool)>,
+}
+
 /// Who currently owns a client's wire `wl_keyboard` or `wl_pointer` focus.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum FocusHolder {
@@ -121,6 +142,14 @@ pub(crate) struct AgentThread {
     /// (`stop_all_agent_input`, `end_turn`, revocation, lock, step-in) always
     /// synthesize the matching `wl_pointer.button(RELEASED)`.
     pub(crate) held_buttons: Vec<(SurfaceId, u32)>,
+    /// Keys a thread's virtual keyboard holds down in a window
+    /// (`(toplevel_window, evdev_key)`), so the same cancellation paths
+    /// release them and no app is left repeating a key.
+    pub(crate) held_keys: Vec<(SurfaceId, u32)>,
+    /// The window that has this thread's Agent's keyboard, given by
+    /// `give_keyboard`, a wlr toplevel handle's `activate`, or a virtual
+    /// pointer's press. The thread's virtual keyboards type there.
+    pub(crate) keyboard_window: Option<SurfaceId>,
     pub(crate) active_drag: Option<crate::drag::AgentDrag>,
     pub(crate) keyboard: Option<Keyboard>,
     pub(crate) clipboard: Option<SourceId>,
@@ -230,6 +259,9 @@ pub(crate) struct AgentInput {
     pub(crate) pending_waits: HashMap<u64, PendingInputWait>,
     next_pace: u64,
     pub(crate) pending_paced: HashMap<u64, PendingPacedOp>,
+    /// The virtual keyboard keymap each client's `wl_keyboard`s were last
+    /// sent. A client with no entry has the person's keymap.
+    pub(crate) client_keymap: HashMap<ClientId, Arc<SealedKeymap>>,
 }
 
 impl Default for AgentInput {
@@ -250,6 +282,7 @@ impl Default for AgentInput {
             pending_waits: HashMap::new(),
             next_pace: 0,
             pending_paced: HashMap::new(),
+            client_keymap: HashMap::new(),
         }
     }
 }
@@ -699,8 +732,17 @@ impl State {
         let Some(client_id) = self.surfaces.get(&focus).map(|s| s.client) else {
             return;
         };
+        // The person's keys are read in the person's keymap, whatever a
+        // thread's virtual keyboard last sent this client.
+        let keymap_changed = self.ensure_client_keymap(client_id, None);
         if self.agent_input.client_keyboard_focus.get(&client_id) == Some(&(focus, FocusHolder::Human)) {
             self.ensure_human_selection_offer(client_id);
+            if keymap_changed {
+                let serial = self.next_serial();
+                self.agent_input.record_human_serial(serial);
+                let modifiers = self.seat.modifiers();
+                self.send_keyboard_modifiers(client_id, serial, modifiers);
+            }
             return;
         }
         self.leave_client_keyboard(client_id);
@@ -765,12 +807,36 @@ impl State {
     /// entered on that client and offering ONLY `thread`'s isolated clipboard
     /// and primary selection.
     fn ensure_agent_keyboard_focus(&mut self, thread: &str, client_id: ClientId, surface: SurfaceId) {
+        let modifiers = self
+            .ensure_agent_keyboard(thread)
+            .map(|kb| kb.modifiers())
+            .unwrap_or_default();
+        self.ensure_agent_keyboard_focus_with(thread, client_id, surface, None, modifiers);
+    }
+
+    /// As [`Self::ensure_agent_keyboard_focus`], with the keymap the keys
+    /// will be read in: the person's (`None`), or a thread's virtual
+    /// keyboard's. Sends the client that keymap first when it has another.
+    fn ensure_agent_keyboard_focus_with(
+        &mut self,
+        thread: &str,
+        client_id: ClientId,
+        surface: SurfaceId,
+        keymap: Option<&Arc<SealedKeymap>>,
+        modifiers: Modifiers,
+    ) {
         let Some(object) = self.surfaces.get(&surface).map(|s| s.object) else {
             return;
         };
+        let keymap_changed = self.ensure_client_keymap(client_id, keymap);
         let wanted = (surface, FocusHolder::Agent(thread.to_string()));
         if self.agent_input.client_keyboard_focus.get(&client_id) == Some(&wanted) {
             self.ensure_agent_selection_offer(thread, client_id);
+            if keymap_changed {
+                let serial = self.next_serial();
+                self.agent_input.record_serial(serial, thread);
+                self.send_keyboard_modifiers(client_id, serial, modifiers);
+            }
             return;
         }
         self.leave_client_keyboard(client_id);
@@ -785,10 +851,6 @@ impl State {
         self.agent_input
             .client_selection_holder
             .insert(client_id, FocusHolder::Agent(thread.to_string()));
-        let modifiers = self
-            .ensure_agent_keyboard(thread)
-            .map(|kb| kb.modifiers())
-            .unwrap_or_default();
         let serial = self.next_serial();
         self.agent_input.record_serial(serial, thread);
         for keyboard in self.objects_of(client_id, true) {
@@ -814,6 +876,63 @@ impl State {
             }
         }
         self.agent_input.client_keyboard_focus.insert(client_id, wanted);
+    }
+
+    /// Makes the keymap `client_id`'s `wl_keyboard`s read keys in the
+    /// person's (`None`) or a virtual keyboard's. Returns whether it sent one.
+    pub(crate) fn ensure_client_keymap(&mut self, client_id: ClientId, keymap: Option<&Arc<SealedKeymap>>) -> bool {
+        let current = self.agent_input.client_keymap.get(&client_id).map(|k| k.id);
+        if current == keymap.map(|k| k.id) {
+            return false;
+        }
+        let sent = match keymap {
+            Some(keymap) => keymap.file.try_clone().ok().map(|file| (file, keymap.size)),
+            None => self.seat.keyboard.as_ref().and_then(|keyboard| keyboard.keymap().ok()),
+        };
+        let Some((file, size)) = sent else {
+            return false;
+        };
+        for keyboard in self.objects_of(client_id, true) {
+            let Ok(file) = file.try_clone() else {
+                continue;
+            };
+            if let Some(client) = self.clients.get_mut(&client_id) {
+                client.send(
+                    keyboard,
+                    wl_keyboard::Event::Keymap {
+                        format: wl_keyboard::keymap_format::XKB_V1,
+                        fd: file,
+                        size,
+                    },
+                );
+            }
+        }
+        match keymap {
+            Some(keymap) => {
+                self.agent_input.client_keymap.insert(client_id, keymap.clone());
+            }
+            None => {
+                self.agent_input.client_keymap.remove(&client_id);
+            }
+        }
+        true
+    }
+
+    fn send_keyboard_modifiers(&mut self, client_id: ClientId, serial: u32, modifiers: Modifiers) {
+        for keyboard in self.objects_of(client_id, true) {
+            if let Some(client) = self.clients.get_mut(&client_id) {
+                client.send(
+                    keyboard,
+                    wl_keyboard::Event::Modifiers {
+                        serial,
+                        mods_depressed: modifiers.depressed,
+                        mods_latched: modifiers.latched,
+                        mods_locked: modifiers.locked,
+                        group: modifiers.group,
+                    },
+                );
+            }
+        }
     }
 
     fn ensure_agent_keyboard(&mut self, thread: &str) -> Option<&mut Keyboard> {
@@ -1024,6 +1143,16 @@ impl State {
         for thread in button_threads {
             self.release_held_agent_buttons(&thread, None);
         }
+        let key_threads: Vec<String> = self
+            .agent_input
+            .threads
+            .iter()
+            .filter(|(_, st)| !st.held_keys.is_empty())
+            .map(|(t, _)| t.clone())
+            .collect();
+        for thread in key_threads {
+            self.release_held_agent_keys(&thread, None);
+        }
         for st in self.agent_input.threads.values_mut() {
             st.drag_press = None;
         }
@@ -1066,6 +1195,7 @@ impl State {
         self.agent_input.client_keyboard_focus.remove(&client_id);
         self.agent_input.client_pointer_focus.remove(&client_id);
         self.agent_input.client_selection_holder.remove(&client_id);
+        self.agent_input.client_keymap.remove(&client_id);
         let live_pkeys: std::collections::HashSet<ProcessKey> = self
             .clients
             .keys()
@@ -1103,6 +1233,10 @@ impl State {
                 st.drag_press = None;
             }
             st.held_buttons.retain(|(win, _)| *win != surface);
+            st.held_keys.retain(|(win, _)| *win != surface);
+            if st.keyboard_window == Some(surface) {
+                st.keyboard_window = None;
+            }
         }
         if changed && was_shown {
             self.queue_redraw_all();
@@ -1276,6 +1410,7 @@ impl State {
             self.release_window_ownership(surface);
         }
         self.release_held_agent_buttons(thread, None);
+        self.release_held_agent_keys(thread, None);
         let kb_clients: Vec<ClientId> = self
             .agent_input
             .client_keyboard_focus
@@ -1421,6 +1556,16 @@ impl State {
             .collect();
         for (thread, window) in held {
             self.release_held_agent_buttons(&thread, Some(window));
+        }
+        let held_keys: Vec<(String, SurfaceId)> = self
+            .agent_input
+            .threads
+            .iter()
+            .flat_map(|(t, st)| st.held_keys.iter().map(move |&(window, _)| (t.clone(), window)))
+            .filter(|(t, window)| !is_owned(t, *window))
+            .collect();
+        for (thread, window) in held_keys {
+            self.release_held_agent_keys(&thread, Some(window));
         }
         for (thread, st) in self.agent_input.threads.iter_mut() {
             if st.drag_press.is_some_and(|(window, _)| !is_owned(thread, window)) {
@@ -1613,6 +1758,38 @@ impl State {
         }
     }
 
+    /// Releases the keys a thread's virtual keyboard holds down, optionally
+    /// in one window, as [`Self::release_held_agent_buttons`] does buttons.
+    fn release_held_agent_keys(&mut self, thread: &str, window_filter: Option<SurfaceId>) {
+        let keys: Vec<(SurfaceId, u32)> = {
+            let Some(st) = self.agent_input.threads.get_mut(thread) else {
+                return;
+            };
+            let mut released = Vec::new();
+            st.held_keys.retain(|&(win, key)| {
+                if window_filter.is_none_or(|target| target == win) {
+                    released.push((win, key));
+                    false
+                } else {
+                    true
+                }
+            });
+            released
+        };
+        for (win, key) in keys {
+            let Some(client_id) = self.surfaces.get(&win).map(|s| s.client) else {
+                continue;
+            };
+            let entered = matches!(
+                self.agent_input.client_keyboard_focus.get(&client_id),
+                Some((s, FocusHolder::Agent(t))) if *s == win && t == thread
+            );
+            if entered {
+                self.send_raw_agent_key(thread, client_id, key, false);
+            }
+        }
+    }
+
     fn release_window_ownership(&mut self, surface: SurfaceId) {
         let Some(thread) = self.agent_input.window_owner.remove(&surface) else {
             return;
@@ -1626,6 +1803,7 @@ impl State {
             self.cancel_agent_drag(&thread);
         }
         self.release_held_agent_buttons(&thread, Some(surface));
+        self.release_held_agent_keys(&thread, Some(surface));
         let clear_press = self
             .agent_input
             .threads
@@ -2452,8 +2630,13 @@ impl State {
                 }
             }
         }
-        if let Some((code, message)) = reply {
-            self.finish_agent_op(pending.target.reply, Err((code, message)));
+        match (reply, pending.target.reply) {
+            (Some((code, message)), _) => self.finish_agent_op(pending.target.reply, Err((code, message))),
+            // A virtual event's queue waits on its op, so it hears every end.
+            (None, AgentOpReplyTarget::Virtual { .. }) => {
+                self.finish_agent_op(pending.target.reply, Err(("unavailable", "the op was cancelled")));
+            }
+            (None, AgentOpReplyTarget::Wayland { .. }) => {}
         }
     }
 
@@ -3331,6 +3514,125 @@ impl State {
             Err(e) => return Some(Err(e)),
         };
         self.finish_or_wait_input(reply, thread, target.surface, wait_ms, false)
+    }
+
+    /// Gives `window_id` the thread's Agent's keyboard (#541): the window a
+    /// thread's virtual keyboards type into, and the one a virtual pointer
+    /// made with no output moves within. Held to every rule the input ops
+    /// are. The person's keyboard does not move.
+    pub(crate) fn agent_input_give_keyboard_op(
+        &mut self,
+        thread: &str,
+        window_id: &str,
+    ) -> Option<Result<bool, (&'static str, String)>> {
+        let target = match self.validate_authorized_window(thread, window_id, &[], true) {
+            Ok(t) => t,
+            Err(e) => return Some(Err(e)),
+        };
+        if self.objects_of(target.client_id, true).is_empty() {
+            return Some(Err((
+                "unavailable",
+                "target window client has not bound wl_keyboard".into(),
+            )));
+        }
+        self.claim_window_owner(target.surface, thread);
+        self.ensure_agent_keyboard_focus(thread, target.client_id, target.surface);
+        let st = self.agent_input.threads.entry(thread.to_string()).or_default();
+        st.keyboard_window = Some(target.surface);
+        self.captures.force_reconcile = true;
+        Some(Ok(false))
+    }
+
+    /// One key, or one change of modifiers, from a thread's virtual keyboard
+    /// into `window_id` (#541), read in that keyboard's own keymap. Held to
+    /// every rule the input ops are, and never one of Fulcrum's bindings: it
+    /// goes to the window or nowhere.
+    pub(crate) fn agent_input_virtual_key_op(
+        &mut self,
+        thread: &str,
+        window_id: &str,
+        key: &VirtualKey,
+    ) -> Option<Result<bool, (&'static str, String)>> {
+        let target = match self.validate_authorized_window(thread, window_id, &[], true) {
+            Ok(t) => t,
+            Err(e) => return Some(Err(e)),
+        };
+        if self.objects_of(target.client_id, true).is_empty() {
+            return Some(Err((
+                "unavailable",
+                "target window client has not bound wl_keyboard".into(),
+            )));
+        }
+        if let Some((evdev, false)) = key.key {
+            let held = self
+                .agent_input
+                .threads
+                .get(thread)
+                .is_some_and(|st| st.held_keys.contains(&(target.surface, evdev)));
+            if !held {
+                return Some(Err(("invalid_request", "that key is not held in this window".into())));
+            }
+        }
+        if self.may_hold_descriptor(target.client_id).is_err() {
+            return Some(Err((
+                "unavailable",
+                "target window client has not read the descriptors it was sent".into(),
+            )));
+        }
+        self.claim_window_owner(target.surface, thread);
+        self.ensure_agent_keyboard_focus_with(
+            thread,
+            target.client_id,
+            target.surface,
+            Some(&key.keymap),
+            key.modifiers,
+        );
+        match key.key {
+            Some((evdev, pressed)) => {
+                self.send_raw_agent_key(thread, target.client_id, evdev, pressed);
+                if let Some(st) = self.agent_input.threads.get_mut(thread) {
+                    if pressed {
+                        if !st.held_keys.contains(&(target.surface, evdev)) {
+                            st.held_keys.push((target.surface, evdev));
+                        }
+                    } else {
+                        st.held_keys.retain(|&held| held != (target.surface, evdev));
+                    }
+                }
+            }
+            None => {
+                let serial = self.next_serial();
+                self.agent_input.record_serial(serial, thread);
+                self.send_keyboard_modifiers(target.client_id, serial, key.modifiers);
+            }
+        }
+        Some(Ok(false))
+    }
+
+    /// Sends one key event as it came from a virtual keyboard, whose own
+    /// keymap the client was sent, with no state of Fulcrum's in between.
+    fn send_raw_agent_key(&mut self, thread: &str, client_id: ClientId, evdev: u32, pressed: bool) {
+        let time = self.start_time.elapsed().as_millis() as u32;
+        let serial = self.next_serial();
+        self.agent_input.record_serial(serial, thread);
+        let state = if pressed {
+            wl_keyboard::key_state::PRESSED
+        } else {
+            wl_keyboard::key_state::RELEASED
+        };
+        for keyboard in self.objects_of(client_id, true) {
+            if let Some(client) = self.clients.get_mut(&client_id) {
+                client.send(
+                    keyboard,
+                    wl_keyboard::Event::Key {
+                        serial,
+                        time,
+                        key: evdev,
+                        state,
+                    },
+                );
+            }
+        }
     }
 
     /// Parses a key or chord specification like `"Return"`, `"Ctrl+c"`,

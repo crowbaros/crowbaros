@@ -1,0 +1,890 @@
+//! The standard virtual keyboard and virtual pointer on a thread's Wayland
+//! socket (#541, ADR 0046, ADR 0047, ADR 0059).
+//!
+//! `zwp_virtual_keyboard_manager_v1` and `zwlr_virtual_pointer_manager_v1`
+//! are offered on a thread's socket alone (`policy.rs`). Their events drive
+//! that thread's Agent's pointer through the same ops Lever's
+//! `crowbar_agent_ops_v1` uses (`agent_input.rs`), so every rule that holds
+//! an op holds them: the use share, one thread to a window, the Agent's own
+//! clipboard, the pace, the hold when the person steps in, the lock, and the
+//! stop. These protocols cannot refuse aloud, so a refused event is dropped
+//! and touches no window.
+//!
+//! - **Where keys go.** A thread's virtual keyboards type into the window
+//!   that has the thread's Agent's keyboard: the one `give_keyboard`, a wlr
+//!   toplevel handle's `activate`, or a virtual pointer's press gave it.
+//!   Each key is read in the keymap the virtual keyboard gave, which
+//!   libxkbcommon compiles and writes again before the app is sent it. The
+//!   person's keymap goes back to the app when the person's keyboard does.
+//! - **Where the pointer goes.** A virtual pointer made with an output maps
+//!   its absolute motion onto that output, and its events go to the window
+//!   under it on the workspace showing there. One made with no output moves
+//!   within the window that has the thread's Agent's keyboard, at that
+//!   window's size, wherever the window is.
+//! - **One queue for each thread.** A thread's events run in the order they
+//!   came, one op at a time: a glide finishes before the click after it, and
+//!   in a window on screen keys are spaced at the `text` op's rate.
+
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Arc,
+    time::Instant,
+};
+
+use fulcrum_sys::xkb::Modifiers;
+use fulcrum_wire::protocol::{
+    virtual_keyboard_unstable_v1::{zwp_virtual_keyboard_manager_v1, zwp_virtual_keyboard_v1},
+    wayland::{wl_display, wl_keyboard, wl_pointer},
+    wlr_virtual_pointer_unstable_v1::{zwlr_virtual_pointer_manager_v1, zwlr_virtual_pointer_v1},
+};
+
+use crate::{
+    State,
+    agent_input::{SealedKeymap, VIRTUAL_KEY_PACE, VirtualKey},
+    agent_ops::AgentOpReplyTarget,
+    client::{ClientId, ObjectKind, ProtocolError},
+    control::window_id,
+    event_loop::{TimerId, TimerKey},
+    log,
+    surface::SurfaceId,
+};
+
+pub(crate) const VIRTUAL_KEYBOARD_MANAGER_VERSION: u32 = 1;
+pub(crate) const VIRTUAL_POINTER_MANAGER_VERSION: u32 = 2;
+
+/// The most events one thread's queue holds. Past it, events are dropped.
+pub const MAX_QUEUED_VIRTUAL_EVENTS: usize = 512;
+/// The largest keymap a virtual keyboard may give.
+const MAX_KEYMAP_BYTES: u64 = 1 << 20;
+/// Wheel motion in one step of the scroll op, as `wl_pointer.axis` gives it.
+const AXIS_STEP: f64 = 15.0;
+/// The pointer buttons a virtual pointer may press: `BTN_LEFT` to `BTN_TASK`.
+const BUTTONS: std::ops::RangeInclusive<u32> = 0x110..=0x117;
+
+pub(crate) type VirtualDeviceId = u64;
+
+/// Where a virtual pointer is, by how it maps its motion.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PointerAt {
+    /// On the desktop, for a pointer made with an output.
+    Desktop(f64, f64),
+    /// In a window's own logical coordinates, for a pointer made with none.
+    Window(SurfaceId, f64, f64),
+}
+
+struct VirtualKeyboard {
+    thread_socket: u64,
+    keymap: Option<Arc<SealedKeymap>>,
+    modifiers: Modifiers,
+    /// Keys this device holds down, released if it goes.
+    pressed: Vec<u32>,
+}
+
+struct VirtualPointer {
+    thread_socket: u64,
+    /// The output a pointer made with one maps onto.
+    output: Option<u64>,
+    at: Option<PointerAt>,
+    /// Wheel motion since the last frame, vertical then horizontal.
+    axis: [f64; 2],
+    discrete: [i32; 2],
+    has_discrete: [bool; 2],
+    /// Buttons this device holds down, released if it goes.
+    pressed: Vec<u32>,
+}
+
+enum VirtualEvent {
+    Key(VirtualKey),
+    Motion(PointerAt),
+    Button { button: u32, pressed: bool },
+    Scroll { dx: i32, dy: i32 },
+}
+
+struct Queue {
+    thread: String,
+    events: VecDeque<VirtualEvent>,
+    /// An op is in flight, or the pace holds the next key.
+    waiting: bool,
+    timer: Option<TimerId>,
+}
+
+#[derive(Default)]
+pub(crate) struct VirtualInput {
+    keyboards: HashMap<VirtualDeviceId, VirtualKeyboard>,
+    pointers: HashMap<VirtualDeviceId, VirtualPointer>,
+    queues: HashMap<u64, Queue>,
+    next_id: u64,
+    /// Events dropped, refused or past the queue's bound, for the tests.
+    pub(crate) dropped: u64,
+}
+
+impl VirtualInput {
+    fn next(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+}
+
+/// What running one event did.
+enum Ran {
+    /// It finished, and the next may run after this long.
+    Done(Option<std::time::Duration>),
+    /// Its op is in flight, and answers through `finish_agent_op`.
+    InFlight,
+}
+
+impl State {
+    /// How many virtual events Fulcrum has dropped.
+    #[doc(hidden)]
+    pub fn virtual_events_dropped(&self) -> u64 {
+        self.virtual_input.dropped
+    }
+
+    fn thread_socket_of(&self, client_id: ClientId) -> Option<u64> {
+        self.clients.get(&client_id)?.identity.thread_socket()
+    }
+
+    pub(crate) fn virtual_keyboard_manager_request(
+        &mut self,
+        client_id: ClientId,
+        object: u32,
+        version: u32,
+        request: zwp_virtual_keyboard_manager_v1::Request,
+    ) -> Result<(), ProtocolError> {
+        let zwp_virtual_keyboard_manager_v1::Request::CreateVirtualKeyboard { seat: _, id } = request;
+        let Some(thread_socket) = self.thread_socket_of(client_id) else {
+            return Err(ProtocolError {
+                object,
+                code: zwp_virtual_keyboard_manager_v1::error::UNAUTHORIZED,
+                message: "a virtual keyboard is for a thread's socket alone".into(),
+            });
+        };
+        let device = self.virtual_input.next();
+        let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+        client.create(
+            id,
+            std::borrow::Cow::Borrowed(zwp_virtual_keyboard_v1::NAME),
+            Some(&zwp_virtual_keyboard_v1::INFO),
+            version,
+            ObjectKind::VirtualKeyboard(device),
+        )?;
+        self.virtual_input.keyboards.insert(
+            device,
+            VirtualKeyboard {
+                thread_socket,
+                keymap: None,
+                modifiers: Modifiers::default(),
+                pressed: Vec::new(),
+            },
+        );
+        Ok(())
+    }
+
+    pub(crate) fn virtual_keyboard_request(
+        &mut self,
+        object: u32,
+        device: VirtualDeviceId,
+        request: zwp_virtual_keyboard_v1::Request,
+    ) -> Result<(), ProtocolError> {
+        let no_keymap = || ProtocolError {
+            object,
+            code: zwp_virtual_keyboard_v1::error::NO_KEYMAP,
+            message: "no keymap was set".into(),
+        };
+        match request {
+            zwp_virtual_keyboard_v1::Request::Keymap { format, fd, size } => {
+                if format != wl_keyboard::keymap_format::XKB_V1 {
+                    return Err(ProtocolError {
+                        object,
+                        code: wl_display::error::INVALID_METHOD,
+                        message: format!("keymap format {format} is not xkb_v1"),
+                    });
+                }
+                let keymap = read_keymap(&fd, size).and_then(|text| {
+                    fulcrum_sys::xkb::recompile_keymap(&text).map_err(|error| error.to_string())
+                });
+                match keymap {
+                    Ok((file, size)) => {
+                        let id = self.virtual_input.next();
+                        if let Some(keyboard) = self.virtual_input.keyboards.get_mut(&device) {
+                            keyboard.keymap = Some(Arc::new(SealedKeymap { id, file, size }));
+                            keyboard.modifiers = Modifiers::default();
+                        }
+                    }
+                    Err(error) => {
+                        return Err(ProtocolError {
+                            object,
+                            code: wl_display::error::INVALID_METHOD,
+                            message: format!("the keymap was refused: {error}"),
+                        });
+                    }
+                }
+            }
+            zwp_virtual_keyboard_v1::Request::Key { time: _, key, state } => {
+                let Some(keyboard) = self.virtual_input.keyboards.get_mut(&device) else {
+                    return Ok(());
+                };
+                let Some(keymap) = keyboard.keymap.clone() else {
+                    return Err(no_keymap());
+                };
+                let pressed = state == wl_keyboard::key_state::PRESSED;
+                if pressed {
+                    if !keyboard.pressed.contains(&key) {
+                        keyboard.pressed.push(key);
+                    }
+                } else {
+                    keyboard.pressed.retain(|held| *held != key);
+                }
+                let (socket, modifiers) = (keyboard.thread_socket, keyboard.modifiers);
+                self.enqueue_virtual(
+                    socket,
+                    VirtualEvent::Key(VirtualKey {
+                        keymap,
+                        modifiers,
+                        key: Some((key, pressed)),
+                    }),
+                );
+            }
+            zwp_virtual_keyboard_v1::Request::Modifiers {
+                mods_depressed,
+                mods_latched,
+                mods_locked,
+                group,
+            } => {
+                let Some(keyboard) = self.virtual_input.keyboards.get_mut(&device) else {
+                    return Ok(());
+                };
+                let Some(keymap) = keyboard.keymap.clone() else {
+                    return Err(no_keymap());
+                };
+                keyboard.modifiers = Modifiers {
+                    depressed: mods_depressed,
+                    latched: mods_latched,
+                    locked: mods_locked,
+                    group,
+                };
+                let (socket, modifiers) = (keyboard.thread_socket, keyboard.modifiers);
+                self.enqueue_virtual(
+                    socket,
+                    VirtualEvent::Key(VirtualKey {
+                        keymap,
+                        modifiers,
+                        key: None,
+                    }),
+                );
+            }
+            zwp_virtual_keyboard_v1::Request::Destroy => self.forget_virtual_keyboard(device),
+        }
+        Ok(())
+    }
+
+    pub(crate) fn virtual_pointer_manager_request(
+        &mut self,
+        client_id: ClientId,
+        object: u32,
+        version: u32,
+        request: zwlr_virtual_pointer_manager_v1::Request,
+    ) -> Result<(), ProtocolError> {
+        let (id, output) = match request {
+            zwlr_virtual_pointer_manager_v1::Request::Destroy => return Ok(()),
+            zwlr_virtual_pointer_manager_v1::Request::CreateVirtualPointer { seat: _, id } => (id, None),
+            zwlr_virtual_pointer_manager_v1::Request::CreateVirtualPointerWithOutput { seat: _, output, id } => {
+                let output = match output {
+                    None => None,
+                    Some(output) => match self
+                        .clients
+                        .get(&client_id)
+                        .and_then(|c| c.objects.get(&output.0))
+                        .map(|o| &o.kind)
+                    {
+                        Some(ObjectKind::Output(number)) => Some(*number),
+                        _ => {
+                            return Err(ProtocolError {
+                                object,
+                                code: wl_display::error::INVALID_OBJECT,
+                                message: format!("object {} is not a wl_output", output.0),
+                            });
+                        }
+                    },
+                };
+                (id, output)
+            }
+        };
+        let Some(thread_socket) = self.thread_socket_of(client_id) else {
+            return Err(ProtocolError {
+                object,
+                code: wl_display::error::INVALID_OBJECT,
+                message: "a virtual pointer is for a thread's socket alone".into(),
+            });
+        };
+        let device = self.virtual_input.next();
+        let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+        client.create(
+            id,
+            std::borrow::Cow::Borrowed(zwlr_virtual_pointer_v1::NAME),
+            Some(&zwlr_virtual_pointer_v1::INFO),
+            version,
+            ObjectKind::VirtualPointer(device),
+        )?;
+        self.virtual_input.pointers.insert(
+            device,
+            VirtualPointer {
+                thread_socket,
+                output,
+                at: None,
+                axis: [0.0; 2],
+                discrete: [0; 2],
+                has_discrete: [false; 2],
+                pressed: Vec::new(),
+            },
+        );
+        Ok(())
+    }
+
+    pub(crate) fn virtual_pointer_request(
+        &mut self,
+        object: u32,
+        device: VirtualDeviceId,
+        request: zwlr_virtual_pointer_v1::Request,
+    ) -> Result<(), ProtocolError> {
+        let invalid_axis = |axis: u32| ProtocolError {
+            object,
+            code: zwlr_virtual_pointer_v1::error::INVALID_AXIS,
+            message: format!("invalid axis {axis}"),
+        };
+        let valid_axis = |axis: u32| {
+            axis == wl_pointer::axis::VERTICAL_SCROLL || axis == wl_pointer::axis::HORIZONTAL_SCROLL
+        };
+        if !self.virtual_input.pointers.contains_key(&device) {
+            return Ok(());
+        }
+        match request {
+            zwlr_virtual_pointer_v1::Request::Motion { time: _, dx, dy } => {
+                if let Some(at) = self.virtual_pointer_moved_by(device, dx.to_f64(), dy.to_f64()) {
+                    self.virtual_pointer_moved_to(device, at);
+                } else {
+                    self.virtual_input.dropped += 1;
+                }
+            }
+            zwlr_virtual_pointer_v1::Request::MotionAbsolute {
+                time: _,
+                x,
+                y,
+                x_extent,
+                y_extent,
+            } => {
+                if let Some(at) = self.virtual_pointer_absolute(device, (x, y), (x_extent, y_extent)) {
+                    self.virtual_pointer_moved_to(device, at);
+                } else {
+                    self.virtual_input.dropped += 1;
+                }
+            }
+            zwlr_virtual_pointer_v1::Request::Button { time: _, button, state } => {
+                let pressed = state == wl_pointer::button_state::PRESSED;
+                let Some(pointer) = self.virtual_input.pointers.get_mut(&device) else {
+                    return Ok(());
+                };
+                if pressed {
+                    if !pointer.pressed.contains(&button) {
+                        pointer.pressed.push(button);
+                    }
+                } else {
+                    pointer.pressed.retain(|held| *held != button);
+                }
+                let socket = pointer.thread_socket;
+                self.enqueue_virtual(socket, VirtualEvent::Button { button, pressed });
+            }
+            zwlr_virtual_pointer_v1::Request::Axis { time: _, axis, value } => {
+                if !valid_axis(axis) {
+                    return Err(invalid_axis(axis));
+                }
+                if let Some(pointer) = self.virtual_input.pointers.get_mut(&device) {
+                    pointer.axis[axis as usize] += value.to_f64();
+                }
+            }
+            zwlr_virtual_pointer_v1::Request::AxisDiscrete {
+                time: _,
+                axis,
+                value: _,
+                discrete,
+            } => {
+                if !valid_axis(axis) {
+                    return Err(invalid_axis(axis));
+                }
+                if let Some(pointer) = self.virtual_input.pointers.get_mut(&device) {
+                    pointer.discrete[axis as usize] = pointer.discrete[axis as usize].saturating_add(discrete);
+                    pointer.has_discrete[axis as usize] = true;
+                }
+            }
+            zwlr_virtual_pointer_v1::Request::AxisSource { axis_source } => {
+                if axis_source > wl_pointer::axis_source::WHEEL_TILT {
+                    return Err(ProtocolError {
+                        object,
+                        code: zwlr_virtual_pointer_v1::error::INVALID_AXIS_SOURCE,
+                        message: format!("invalid axis source {axis_source}"),
+                    });
+                }
+            }
+            zwlr_virtual_pointer_v1::Request::AxisStop { time: _, axis } => {
+                if !valid_axis(axis) {
+                    return Err(invalid_axis(axis));
+                }
+            }
+            zwlr_virtual_pointer_v1::Request::Frame => self.virtual_pointer_frame(device),
+            zwlr_virtual_pointer_v1::Request::Destroy => self.forget_virtual_pointer(device),
+        }
+        Ok(())
+    }
+
+    /// Ends one frame of a virtual pointer: what the wheel did since the last
+    /// becomes one scroll op.
+    fn virtual_pointer_frame(&mut self, device: VirtualDeviceId) {
+        let Some(pointer) = self.virtual_input.pointers.get_mut(&device) else {
+            return;
+        };
+        let mut steps = [0i32; 2];
+        for axis in 0..2 {
+            if pointer.has_discrete[axis] {
+                steps[axis] = pointer.discrete[axis];
+                pointer.axis[axis] = 0.0;
+            } else {
+                let whole = (pointer.axis[axis] / AXIS_STEP).trunc();
+                steps[axis] = whole as i32;
+                pointer.axis[axis] -= whole * AXIS_STEP;
+            }
+            pointer.discrete[axis] = 0;
+            pointer.has_discrete[axis] = false;
+        }
+        if steps == [0, 0] {
+            return;
+        }
+        let socket = pointer.thread_socket;
+        let (dy, dx) = (steps[0].clamp(-100, 100), steps[1].clamp(-100, 100));
+        self.enqueue_virtual(socket, VirtualEvent::Scroll { dx, dy });
+    }
+
+    fn virtual_pointer_moved_to(&mut self, device: VirtualDeviceId, at: PointerAt) {
+        let Some(pointer) = self.virtual_input.pointers.get_mut(&device) else {
+            return;
+        };
+        pointer.at = Some(at);
+        let socket = pointer.thread_socket;
+        self.enqueue_virtual(socket, VirtualEvent::Motion(at));
+    }
+
+    /// The logical rectangle of the output a pointer made with one maps onto,
+    /// or `None` for a pointer made with none. `Some(None)` is an output
+    /// that has gone.
+    fn virtual_pointer_output(&self, device: VirtualDeviceId) -> Option<Option<crate::geometry::Rect>> {
+        let number = self.virtual_input.pointers.get(&device)?.output?;
+        Some(self.outputs.iter().find(|o| o.number == number).map(|o| o.rect()))
+    }
+
+    /// The window that has the thread's Agent's keyboard, with its size.
+    fn virtual_keyboard_window(&self, thread_socket: u64) -> Option<(SurfaceId, (i32, i32))> {
+        let thread = self.thread_id_for_socket(thread_socket)?;
+        let surface = self.agent_input.threads.get(thread)?.keyboard_window?;
+        let window = self.windows.iter().find(|w| w.surface == surface)?;
+        let rect = self.window_rect(window);
+        (rect.width > 0 && rect.height > 0).then_some((surface, (rect.width, rect.height)))
+    }
+
+    fn virtual_pointer_moved_by(&self, device: VirtualDeviceId, dx: f64, dy: f64) -> Option<PointerAt> {
+        let pointer = self.virtual_input.pointers.get(&device)?;
+        match self.virtual_pointer_output(device) {
+            Some(rect) => {
+                let rect = rect?;
+                let (x, y) = match pointer.at {
+                    Some(PointerAt::Desktop(x, y)) => (x, y),
+                    _ => (
+                        f64::from(rect.x) + f64::from(rect.width) / 2.0,
+                        f64::from(rect.y) + f64::from(rect.height) / 2.0,
+                    ),
+                };
+                Some(PointerAt::Desktop(
+                    clamp_into(x + dx, rect.x, rect.width),
+                    clamp_into(y + dy, rect.y, rect.height),
+                ))
+            }
+            None => {
+                let (window, (width, height)) = self.virtual_keyboard_window(pointer.thread_socket)?;
+                let (x, y) = match pointer.at {
+                    Some(PointerAt::Window(at, x, y)) if at == window => (x, y),
+                    _ => {
+                        let thread = self.thread_id_for_socket(pointer.thread_socket)?;
+                        self.agent_input
+                            .threads
+                            .get(thread)
+                            .filter(|st| st.pointer_window == Some(window))
+                            .and_then(|st| st.pointer_pos)
+                            .map_or((f64::from(width) / 2.0, f64::from(height) / 2.0), |(x, y)| {
+                                (f64::from(x), f64::from(y))
+                            })
+                    }
+                };
+                Some(PointerAt::Window(
+                    window,
+                    clamp_into(x + dx, 0, width),
+                    clamp_into(y + dy, 0, height),
+                ))
+            }
+        }
+    }
+
+    fn virtual_pointer_absolute(
+        &self,
+        device: VirtualDeviceId,
+        (x, y): (u32, u32),
+        (x_extent, y_extent): (u32, u32),
+    ) -> Option<PointerAt> {
+        if x_extent == 0 || y_extent == 0 {
+            return None;
+        }
+        let fx = (f64::from(x) / f64::from(x_extent)).clamp(0.0, 1.0);
+        let fy = (f64::from(y) / f64::from(y_extent)).clamp(0.0, 1.0);
+        let pointer = self.virtual_input.pointers.get(&device)?;
+        match self.virtual_pointer_output(device) {
+            Some(rect) => {
+                let rect = rect?;
+                Some(PointerAt::Desktop(
+                    clamp_into(f64::from(rect.x) + fx * f64::from(rect.width), rect.x, rect.width),
+                    clamp_into(f64::from(rect.y) + fy * f64::from(rect.height), rect.y, rect.height),
+                ))
+            }
+            None => {
+                let (window, (width, height)) = self.virtual_keyboard_window(pointer.thread_socket)?;
+                Some(PointerAt::Window(
+                    window,
+                    clamp_into(fx * f64::from(width), 0, width),
+                    clamp_into(fy * f64::from(height), 0, height),
+                ))
+            }
+        }
+    }
+
+    pub(crate) fn forget_virtual_keyboard(&mut self, device: VirtualDeviceId) {
+        let Some(keyboard) = self.virtual_input.keyboards.remove(&device) else {
+            return;
+        };
+        if let Some(keymap) = keyboard.keymap {
+            for key in keyboard.pressed {
+                self.enqueue_virtual(
+                    keyboard.thread_socket,
+                    VirtualEvent::Key(VirtualKey {
+                        keymap: keymap.clone(),
+                        modifiers: keyboard.modifiers,
+                        key: Some((key, false)),
+                    }),
+                );
+            }
+        }
+    }
+
+    pub(crate) fn forget_virtual_pointer(&mut self, device: VirtualDeviceId) {
+        let Some(pointer) = self.virtual_input.pointers.remove(&device) else {
+            return;
+        };
+        for button in pointer.pressed {
+            self.enqueue_virtual(pointer.thread_socket, VirtualEvent::Button { button, pressed: false });
+        }
+    }
+
+    /// Puts an event in its thread's queue, and runs the queue.
+    fn enqueue_virtual(&mut self, thread_socket: u64, event: VirtualEvent) {
+        let Some(thread) = self.thread_id_for_socket(thread_socket).map(str::to_string) else {
+            self.virtual_input.dropped += 1;
+            return;
+        };
+        let id = match self.virtual_input.queues.iter().find(|(_, q)| q.thread == thread) {
+            Some((id, _)) => *id,
+            None => {
+                let id = self.virtual_input.next();
+                self.virtual_input.queues.insert(
+                    id,
+                    Queue {
+                        thread,
+                        events: VecDeque::new(),
+                        waiting: false,
+                        timer: None,
+                    },
+                );
+                id
+            }
+        };
+        let queue = self.virtual_input.queues.get_mut(&id).expect("made above");
+        // A motion that has not run yet is passed by the next.
+        if let VirtualEvent::Motion(_) = event
+            && matches!(queue.events.back(), Some(VirtualEvent::Motion(_)))
+        {
+            queue.events.pop_back();
+        }
+        if queue.events.len() >= MAX_QUEUED_VIRTUAL_EVENTS {
+            self.virtual_input.dropped += 1;
+            return;
+        }
+        queue.events.push_back(event);
+        self.run_virtual_queue(id);
+    }
+
+    /// Runs a thread's queue until it is empty, an op is in flight, or the
+    /// pace holds the next key.
+    fn run_virtual_queue(&mut self, id: u64) {
+        loop {
+            let Some(queue) = self.virtual_input.queues.get_mut(&id) else {
+                return;
+            };
+            if queue.waiting {
+                return;
+            }
+            let Some(event) = queue.events.pop_front() else {
+                self.virtual_input.queues.remove(&id);
+                return;
+            };
+            let thread = queue.thread.clone();
+            match self.run_virtual_event(id, &thread, event) {
+                Ran::InFlight => {
+                    if let Some(queue) = self.virtual_input.queues.get_mut(&id) {
+                        queue.waiting = true;
+                    }
+                    return;
+                }
+                Ran::Done(None) => {}
+                Ran::Done(Some(delay)) => {
+                    let timer = self
+                        .event_loop
+                        .set_timer(Instant::now() + delay, TimerKey::VirtualInput(id));
+                    if let Some(queue) = self.virtual_input.queues.get_mut(&id) {
+                        queue.waiting = true;
+                        queue.timer = Some(timer);
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
+    /// A virtual event's op that was in flight has answered.
+    pub(crate) fn virtual_op_finished(&mut self, id: u64, done: bool) {
+        if !done {
+            self.virtual_input.dropped += 1;
+        }
+        let Some(queue) = self.virtual_input.queues.get_mut(&id) else {
+            return;
+        };
+        queue.waiting = false;
+        if queue.timer.is_none() && !queue.events.is_empty() {
+            // Run the rest from the loop, not from inside the code that
+            // ended this op.
+            queue.waiting = true;
+            queue.timer = Some(self.event_loop.set_timer(Instant::now(), TimerKey::VirtualInput(id)));
+        }
+    }
+
+    pub(crate) fn virtual_input_timer(&mut self, id: u64) {
+        if let Some(queue) = self.virtual_input.queues.get_mut(&id) {
+            queue.timer = None;
+            queue.waiting = false;
+        }
+        self.run_virtual_queue(id);
+    }
+
+    /// Runs one event through the Agent's pointer. A refusal drops it.
+    fn run_virtual_event(&mut self, queue: u64, thread: &str, event: VirtualEvent) -> Ran {
+        let reply = AgentOpReplyTarget::Virtual { queue };
+        // One op at a time for a thread, as for Lever's ops.
+        if self.agent_input.pending_paced.values().any(|p| p.target.thread == thread) {
+            return self.virtual_dropped("busy", "another paced op is in flight for this thread");
+        }
+        let st = self.agent_input.threads.get(thread);
+        let pointer_window = st.and_then(|st| st.pointer_window);
+        let pointer_pos = st.and_then(|st| st.pointer_pos);
+        let keyboard_window = st.and_then(|st| st.keyboard_window);
+        let grabbed = st.and_then(|st| st.held_buttons.first().map(|&(window, _)| window));
+        let result = match event {
+            VirtualEvent::Key(key) => {
+                let Some(window) = keyboard_window else {
+                    return self.virtual_dropped("not_found", "no window has the thread's Agent's keyboard");
+                };
+                let pressed = matches!(key.key, Some((_, true)));
+                let result = self.agent_input_virtual_key_op(thread, &window_id(window), &key);
+                if pressed && matches!(result, Some(Ok(_))) && self.should_pace_window(window) {
+                    return Ran::Done(Some(VIRTUAL_KEY_PACE));
+                }
+                result
+            }
+            VirtualEvent::Motion(PointerAt::Window(window, x, y)) => {
+                self.leave_virtual_pointer(thread, pointer_window, Some(window));
+                self.agent_input_pointer_move_op(reply, thread, &window_id(window), x as i32, y as i32, 0)
+            }
+            VirtualEvent::Motion(PointerAt::Desktop(x, y)) => {
+                let target = grabbed.or_else(|| self.virtual_window_at((x, y)));
+                self.leave_virtual_pointer(thread, pointer_window, target);
+                let Some(window) = target else {
+                    if let Some(st) = self.agent_input.threads.get_mut(thread) {
+                        st.pointer_window = None;
+                        st.pointer_pos = None;
+                    }
+                    return self.virtual_dropped("not_found", "no window of an app is there");
+                };
+                let Some(rect) = self
+                    .windows
+                    .iter()
+                    .find(|w| w.surface == window)
+                    .map(|w| self.window_rect(w))
+                else {
+                    return self.virtual_dropped("not_found", "window closed");
+                };
+                let local = ((x.floor() as i32) - rect.x, (y.floor() as i32) - rect.y);
+                self.agent_input_pointer_move_op(reply, thread, &window_id(window), local.0, local.1, 0)
+            }
+            VirtualEvent::Button { button, pressed } => {
+                let Some(window) = pointer_window else {
+                    return self.virtual_dropped("not_found", "the Agent's pointer is in no window");
+                };
+                if !BUTTONS.contains(&button) {
+                    return self.virtual_dropped("invalid_request", "not a pointer button");
+                }
+                let held = st_holds_button(self, thread, window, button);
+                if !pressed && !held {
+                    return self.virtual_dropped("invalid_request", "that button is not held");
+                }
+                let result = self.agent_input_pointer_button_op(reply, thread, &window_id(window), button, pressed, 0);
+                if pressed && matches!(result, Some(Ok(_))) {
+                    // A press gives the window the Agent's keyboard, as a
+                    // click gives the person's.
+                    if let Some(st) = self.agent_input.threads.get_mut(thread) {
+                        st.keyboard_window = Some(window);
+                    }
+                    self.captures.force_reconcile = true;
+                }
+                result
+            }
+            VirtualEvent::Scroll { dx, dy } => {
+                let (Some(window), Some(pos)) = (pointer_window, pointer_pos) else {
+                    return self.virtual_dropped("not_found", "the Agent's pointer is in no window");
+                };
+                self.agent_input_scroll_op(reply, thread, &window_id(window), pos, dx, dy, 0)
+            }
+        };
+        match result {
+            None => Ran::InFlight,
+            Some(Ok(_)) => Ran::Done(None),
+            Some(Err((code, message))) => self.virtual_dropped(code, &message),
+        }
+    }
+
+    fn virtual_dropped(&mut self, code: &str, message: &str) -> Ran {
+        self.virtual_input.dropped += 1;
+        log::debug!("a virtual input event was dropped: {code}: {message}");
+        Ran::Done(None)
+    }
+
+    /// The window of an app under a point on the desktop, on the workspace
+    /// showing there. `None` over the bar, the Agent's surface, an ask, the
+    /// lock screen, or nothing.
+    fn virtual_window_at(&self, (x, y): (f64, f64)) -> Option<SurfaceId> {
+        let (hit, _) = self.surface_under(x, y)?;
+        let root = self.root_of(hit);
+        if self.layers.iter().any(|l| l.surface == root) || self.is_agent_surface_root(hit) || self.is_lock_screen(root)
+        {
+            return None;
+        }
+        let toplevel = self.toplevel_of(root).unwrap_or(root);
+        self.windows
+            .iter()
+            .any(|w| w.surface == toplevel && !self.is_agent_window(toplevel))
+            .then_some(toplevel)
+    }
+
+    /// The Agent's pointer leaves the window it was in when a virtual pointer
+    /// takes it to another, or to none.
+    fn leave_virtual_pointer(&mut self, thread: &str, from: Option<SurfaceId>, to: Option<SurfaceId>) {
+        let Some(from) = from.filter(|from| Some(*from) != to) else {
+            return;
+        };
+        let Some(client_id) = self.surfaces.get(&from).map(|s| s.client) else {
+            return;
+        };
+        let held_by_thread = self
+            .agent_input
+            .client_pointer_focus
+            .get(&client_id)
+            .is_some_and(|(surface, holder)| {
+                let root = self.root_of(*surface);
+                self.toplevel_of(root).unwrap_or(root) == from
+                    && matches!(holder, crate::agent_input::FocusHolder::Agent(t) if t == thread)
+            });
+        if held_by_thread {
+            self.leave_client_pointer(client_id);
+        }
+    }
+}
+
+fn st_holds_button(state: &State, thread: &str, window: SurfaceId, button: u32) -> bool {
+    state
+        .agent_input
+        .threads
+        .get(thread)
+        .is_some_and(|st| st.held_buttons.contains(&(window, button)))
+}
+
+/// `value` held within `[start, start + length)`.
+fn clamp_into(value: f64, start: i32, length: i32) -> f64 {
+    let low = f64::from(start);
+    let high = f64::from(start) + f64::from(length.max(1)) - 1.0;
+    value.clamp(low, high)
+}
+
+/// Reads a keymap a virtual keyboard handed over. Only a regular file is
+/// read, so a pipe cannot keep Fulcrum waiting, and never more than
+/// [`MAX_KEYMAP_BYTES`].
+fn read_keymap(fd: &std::os::fd::OwnedFd, size: u32) -> Result<Vec<u8>, String> {
+    use rustix::fs::{FileType, fstat};
+    let stat = fstat(fd).map_err(|e| format!("fstat: {e}"))?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+        return Err("the keymap is not in a regular file".into());
+    }
+    let size = u64::from(size);
+    if size == 0 || size > MAX_KEYMAP_BYTES {
+        return Err(format!("a keymap of {size} bytes"));
+    }
+    if (stat.st_size as u64) < size {
+        return Err("the keymap's file is shorter than its size".into());
+    }
+    let mut text = vec![0u8; size as usize];
+    let mut read = 0;
+    while read < text.len() {
+        match rustix::io::pread(fd, &mut text[read..], read as u64) {
+            Ok(0) => return Err("the keymap's file ended early".into()),
+            Ok(count) => read += count,
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(error) => return Err(format!("read: {error}")),
+        }
+    }
+    Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamp_keeps_a_point_inside_its_rectangle() {
+        assert_eq!(clamp_into(-5.0, 0, 100), 0.0);
+        assert_eq!(clamp_into(150.0, 0, 100), 99.0);
+        assert_eq!(clamp_into(1950.0, 1920, 1280), 1950.0);
+        assert_eq!(clamp_into(5000.0, 1920, 1280), 3199.0);
+    }
+
+    #[test]
+    fn a_keymap_is_read_only_from_a_regular_file_of_its_size() {
+        use rustix::fs::{MemfdFlags, memfd_create};
+        let file = memfd_create("keymap", MemfdFlags::CLOEXEC).unwrap();
+        rustix::io::write(&file, b"xkb_keymap {};\0").unwrap();
+        assert_eq!(read_keymap(&file, 15).unwrap(), b"xkb_keymap {};\0");
+        assert!(read_keymap(&file, 4096).is_err(), "longer than the file");
+        assert!(read_keymap(&file, 0).is_err());
+        let (reader, _writer) = rustix::pipe::pipe().unwrap();
+        assert!(read_keymap(&reader, 15).is_err(), "a pipe could keep Fulcrum waiting");
+    }
+}

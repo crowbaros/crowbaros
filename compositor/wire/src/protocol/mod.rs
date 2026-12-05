@@ -15,9 +15,12 @@ pub mod linux_drm_syncobj_v1;
 pub mod presentation_time;
 pub mod primary_selection_unstable_v1;
 pub mod viewporter;
+pub mod virtual_keyboard_unstable_v1;
 pub mod wayland;
+pub mod wlr_foreign_toplevel_management_unstable_v1;
 pub mod wlr_layer_shell_unstable_v1;
 pub mod wlr_screencopy_unstable_v1;
+pub mod wlr_virtual_pointer_unstable_v1;
 pub mod xdg_foreign_unstable_v2;
 pub mod xdg_output_unstable_v1;
 pub mod xdg_shell;
@@ -67,6 +70,8 @@ pub static INTERFACES: &[&InterfaceInfo] = &[
     &primary_selection_unstable_v1::zwp_primary_selection_source_v1::INFO,
     &viewporter::wp_viewporter::INFO,
     &viewporter::wp_viewport::INFO,
+    &virtual_keyboard_unstable_v1::zwp_virtual_keyboard_v1::INFO,
+    &virtual_keyboard_unstable_v1::zwp_virtual_keyboard_manager_v1::INFO,
     &wayland::wl_display::INFO,
     &wayland::wl_registry::INFO,
     &wayland::wl_callback::INFO,
@@ -90,10 +95,14 @@ pub static INTERFACES: &[&InterfaceInfo] = &[
     &wayland::wl_subcompositor::INFO,
     &wayland::wl_subsurface::INFO,
     &wayland::wl_fixes::INFO,
+    &wlr_foreign_toplevel_management_unstable_v1::zwlr_foreign_toplevel_manager_v1::INFO,
+    &wlr_foreign_toplevel_management_unstable_v1::zwlr_foreign_toplevel_handle_v1::INFO,
     &wlr_layer_shell_unstable_v1::zwlr_layer_shell_v1::INFO,
     &wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::INFO,
     &wlr_screencopy_unstable_v1::zwlr_screencopy_manager_v1::INFO,
     &wlr_screencopy_unstable_v1::zwlr_screencopy_frame_v1::INFO,
+    &wlr_virtual_pointer_unstable_v1::zwlr_virtual_pointer_v1::INFO,
+    &wlr_virtual_pointer_unstable_v1::zwlr_virtual_pointer_manager_v1::INFO,
     &xdg_foreign_unstable_v2::zxdg_exporter_v2::INFO,
     &xdg_foreign_unstable_v2::zxdg_importer_v2::INFO,
     &xdg_foreign_unstable_v2::zxdg_exported_v2::INFO,
@@ -206,6 +215,10 @@ pub fn reencode(
         ("wp_viewporter", false) => viewporter::wp_viewporter::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("wp_viewport", true) => viewporter::wp_viewport::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("wp_viewport", false) => viewporter::wp_viewport::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("zwp_virtual_keyboard_v1", true) => virtual_keyboard_unstable_v1::zwp_virtual_keyboard_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("zwp_virtual_keyboard_v1", false) => virtual_keyboard_unstable_v1::zwp_virtual_keyboard_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("zwp_virtual_keyboard_manager_v1", true) => virtual_keyboard_unstable_v1::zwp_virtual_keyboard_manager_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("zwp_virtual_keyboard_manager_v1", false) => virtual_keyboard_unstable_v1::zwp_virtual_keyboard_manager_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("wl_display", true) => wayland::wl_display::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("wl_display", false) => wayland::wl_display::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("wl_registry", true) => wayland::wl_registry::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
@@ -252,6 +265,10 @@ pub fn reencode(
         ("wl_subsurface", false) => wayland::wl_subsurface::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("wl_fixes", true) => wayland::wl_fixes::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("wl_fixes", false) => wayland::wl_fixes::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("zwlr_foreign_toplevel_manager_v1", true) => wlr_foreign_toplevel_management_unstable_v1::zwlr_foreign_toplevel_manager_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("zwlr_foreign_toplevel_manager_v1", false) => wlr_foreign_toplevel_management_unstable_v1::zwlr_foreign_toplevel_manager_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("zwlr_foreign_toplevel_handle_v1", true) => wlr_foreign_toplevel_management_unstable_v1::zwlr_foreign_toplevel_handle_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("zwlr_foreign_toplevel_handle_v1", false) => wlr_foreign_toplevel_management_unstable_v1::zwlr_foreign_toplevel_handle_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("zwlr_layer_shell_v1", true) => wlr_layer_shell_unstable_v1::zwlr_layer_shell_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("zwlr_layer_shell_v1", false) => wlr_layer_shell_unstable_v1::zwlr_layer_shell_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("zwlr_layer_surface_v1", true) => wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
@@ -260,6 +277,10 @@ pub fn reencode(
         ("zwlr_screencopy_manager_v1", false) => wlr_screencopy_unstable_v1::zwlr_screencopy_manager_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("zwlr_screencopy_frame_v1", true) => wlr_screencopy_unstable_v1::zwlr_screencopy_frame_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("zwlr_screencopy_frame_v1", false) => wlr_screencopy_unstable_v1::zwlr_screencopy_frame_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("zwlr_virtual_pointer_v1", true) => wlr_virtual_pointer_unstable_v1::zwlr_virtual_pointer_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("zwlr_virtual_pointer_v1", false) => wlr_virtual_pointer_unstable_v1::zwlr_virtual_pointer_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("zwlr_virtual_pointer_manager_v1", true) => wlr_virtual_pointer_unstable_v1::zwlr_virtual_pointer_manager_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("zwlr_virtual_pointer_manager_v1", false) => wlr_virtual_pointer_unstable_v1::zwlr_virtual_pointer_manager_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("zxdg_exporter_v2", true) => xdg_foreign_unstable_v2::zxdg_exporter_v2::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("zxdg_exporter_v2", false) => xdg_foreign_unstable_v2::zxdg_exporter_v2::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("zxdg_importer_v2", true) => xdg_foreign_unstable_v2::zxdg_importer_v2::Request::decode(opcode, args).map(|message| message.encode(&mut out)),

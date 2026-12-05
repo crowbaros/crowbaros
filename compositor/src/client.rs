@@ -113,6 +113,18 @@ pub(crate) enum ObjectKind {
     WindowsList,
     /// The answer to one action on a window or a workspace (`crowbar_windows_op_v1`).
     WindowsOp,
+    /// `zwp_virtual_keyboard_manager_v1`, on a thread's socket.
+    VirtualKeyboardManager,
+    /// A `zwp_virtual_keyboard_v1`, for its device.
+    VirtualKeyboard(crate::virtual_input::VirtualDeviceId),
+    /// `zwlr_virtual_pointer_manager_v1`, on a thread's socket.
+    VirtualPointerManager,
+    /// A `zwlr_virtual_pointer_v1`, for its device.
+    VirtualPointer(crate::virtual_input::VirtualDeviceId),
+    /// `zwlr_foreign_toplevel_manager_v1`, on a thread's socket.
+    WlrToplevelManager(crate::wlr_toplevels::WlrManagerId),
+    /// A `zwlr_foreign_toplevel_handle_v1` the compositor made.
+    WlrToplevelHandle(crate::wlr_toplevels::WlrHandleId),
     /// `ext_foreign_toplevel_list_v1` bound on a thread's socket.
     ForeignToplevelList(crate::capture::ToplevelListId),
     /// `ext_foreign_toplevel_handle_v1` emitted on a thread's socket.
