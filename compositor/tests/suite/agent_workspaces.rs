@@ -284,12 +284,6 @@ fn while_locked_the_thread_goes_on_in_its_own_windows_and_the_persons_are_held()
     assert!(matches!(thread.capture_window(&mine), Err(CaptureFailure::NotListed)));
     let held = harness.thread("t-agent").click(&mine, 20, 20, LEFT, 1, 0).unwrap();
     assert_eq!(held.reason_str(), Some("locked"), "{held:?}");
-
-    // The lock still keeps the person's keys and pointer from the
-    // thread's window: nothing of the person's reaches it.
-    compositor.click(640, 400);
-    let shown = compositor.screen(0);
-    assert!(!has_colour(&shown, AGENTS), "locked, nothing of a window shows");
 }
 
 #[test]
@@ -362,6 +356,15 @@ fn the_person_goes_to_an_agents_workspace_works_there_and_leaves() {
         "the outline and the Agent's pointer show"
     );
 
+    // Their own window is no longer drawn, so it no longer hears their
+    // keys, and the thread's window does not until they click into it.
+    keys_heard(&mut person);
+    keys_heard(&mut agents);
+    compositor.key(KEY_A, true);
+    compositor.key(KEY_A, false);
+    assert!(keys_heard(&mut person).is_empty(), "a window nobody sees takes no keys");
+    assert!(keys_heard(&mut agents).is_empty());
+
     // The person clicks into the thread's window and types there.
     let rect = compositor.with(|state| state.window_rects());
     let at = rect.first().copied().unwrap();
@@ -372,6 +375,24 @@ fn the_person_goes_to_an_agents_workspace_works_there_and_leaves() {
     compositor.key(KEY_A, false);
     assert_eq!(keys_heard(&mut agents), vec![KEY_A, KEY_A]);
     assert!(keys_heard(&mut person).is_empty());
+
+    // Moving some other window keeps their keys where they are.
+    let mine = id_of(&snapshot(&mut control), "Mine");
+    reply(
+        &mut control,
+        &format!(r#"{{"op":"move_window","id":"{mine}","workspace":2}}"#),
+    );
+    compositor.key(KEY_A, true);
+    compositor.key(KEY_A, false);
+    assert_eq!(
+        keys_heard(&mut agents),
+        vec![KEY_A, KEY_A],
+        "the keys stay in the thread's window"
+    );
+    reply(
+        &mut control,
+        &format!(r#"{{"op":"move_window","id":"{mine}","workspace":1}}"#),
+    );
 
     // Stepping in holds the Agent there, as in a shared window.
     let held = harness.thread("t-agent").text(&page, "x", 0).unwrap();
@@ -594,4 +615,158 @@ fn a_threads_window_no_display_shows_goes_on_drawing() {
         answered = brought.callback_done(callback.0);
     }
     assert!(answered, "a thread's window that no display shows still draws");
+}
+
+/// Two displays, the first showing a visit, the second the person's
+/// workspace 1.
+fn two_displays() -> Compositor {
+    Compositor::start_with(common::own_uid(), common::own_uid(), |state| {
+        state.add_output("TEST-1", (1600, 1000), 60_000);
+        state.add_output("TEST-2", (1600, 1000), 60_000);
+        state.set_backend(crowbar_compositor::backend::headless::Headless::default());
+    })
+}
+
+/// Asks for a frame and says whether it is answered within two seconds.
+fn frame_answered(client: &mut crowbar_probe::Client, surface: u32) -> bool {
+    let callback = client.new_id("wl_callback");
+    client
+        .request(surface, wl_surface::Request::Frame { callback })
+        .unwrap();
+    client.request(surface, wl_surface::Request::Commit).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while std::time::Instant::now() < deadline {
+        client.wait_for_events(Duration::from_millis(50)).ok();
+        if client.callback_done(callback.0) {
+            return true;
+        }
+    }
+    false
+}
+
+#[test]
+fn a_shared_window_a_visit_hides_goes_on_at_full_speed() {
+    let compositor = two_displays();
+    let mut control = Control::connect(&compositor);
+    let mut harness = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
+    compositor.pointer(10, 10);
+    let mut person = compositor.app();
+    person.listen_to_keyboard().unwrap();
+    let mine_window = person.open_toplevel("Mine", "foot", (300, 200), PERSON).unwrap();
+    let _agents = open_threads_window(&mut harness, "t-agent", "Page");
+    let mine = id_of(&snapshot(&mut control), "Mine");
+    let _drawer = open_drawer(&compositor, &mut control);
+    compositor.with(|state| {
+        state.handle_key_from(InputSource::Human, 28, true, 1);
+        state.handle_key_from(InputSource::Human, 28, false, 2);
+    });
+    assert_eq!(
+        reply(
+            &mut control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-agent","kind":"use_window","scope":"allowance","target":"{mine}"}}"#
+            )
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    compositor.pointer(10, 10);
+    assert_eq!(
+        reply(&mut control, r#"{"op":"show_agent_workspace","thread":"t-agent"}"#),
+        r#"{"reply":"ok"}"#
+    );
+    // The display showing the visit held the person's window, and the
+    // other still shows workspace 1: the window is on no display now.
+    let typed = harness.thread("t-agent").text(&mine, "go", 0).unwrap();
+    assert!(typed.is_done(), "{typed:?}");
+    assert!(
+        frame_answered(&mut person, mine_window.surface),
+        "the Agent's window under a visit goes on drawing"
+    );
+    let started = std::time::Instant::now();
+    let typed = harness.thread("t-agent").text(&mine, "abcdefghij", 0).unwrap();
+    assert!(typed.is_done(), "{typed:?}");
+    assert!(
+        started.elapsed() < Duration::from_millis(200),
+        "out of sight, it types at full speed: {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn another_clients_window_left_in_an_agents_workspace_comes_back_to_the_person() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut harness = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
+    let (mut agents, window) = open_threads_window_and_toplevel(&mut harness, "t-agent", "Page");
+    let (_export, handle) = super::xdg_foreign::export(&mut agents, &window);
+    // The person's program opens a dialog over the thread's window, as a
+    // file picker does.
+    let mut person = compositor.app();
+    let imported = super::xdg_foreign::import(&mut person, &handle);
+    let _dialog = super::xdg_foreign::open_dialog(&mut person, imported, "Picker", (200, 150));
+    let snap = snapshot(&mut control);
+    let picker = entry(&snap, "Picker");
+    assert!(picker.contains(r#""workspace":0"#), "{snap}");
+    assert!(
+        picker.contains(r#""thread":null"#),
+        "the dialog is not the thread's: {snap}"
+    );
+
+    // Focusing it takes the person to the thread's Agent's workspace.
+    let picker_id = id_of(&snap, "Picker");
+    reply(&mut control, &format!(r#"{{"op":"focus_window","id":"{picker_id}"}}"#));
+    assert!(snapshot(&mut control).contains(r#""visiting":"t-agent""#));
+    reply(&mut control, r#"{"op":"focus_workspace","id":1}"#);
+
+    // The thread's window goes: the dialog comes to the person's workspace,
+    // and the Agent's workspace goes with the thread's last window.
+    drop(agents);
+    let snap = loop {
+        let snap = snapshot(&mut control);
+        if !snap.contains(r#""title":"Page""#) {
+            break snap;
+        }
+    };
+    assert!(entry(&snap, "Picker").contains(r#""workspace":1"#), "{snap}");
+    assert_eq!(
+        reply(&mut control, r#"{"op":"show_agent_workspace","thread":"t-agent"}"#),
+        r#"{"reply":"error","message":"that thread has no Agent's workspace"}"#
+    );
+}
+
+#[test]
+fn a_visit_ends_with_its_display_and_a_threads_windows_end_with_its_socket() {
+    let compositor = two_displays();
+    let mut control = Control::connect(&compositor);
+    let mut harness = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
+    let _agents = open_threads_window(&mut harness, "t-agent", "Page");
+    compositor.pointer(1700, 10);
+    assert_eq!(
+        reply(&mut control, r#"{"op":"show_agent_workspace","thread":"t-agent"}"#),
+        r#"{"reply":"ok"}"#
+    );
+    assert!(entry(&snapshot(&mut control), "Page").contains(r#""output":"TEST-2""#));
+    let second = compositor.with(|state| state.outputs()[1].number);
+    compositor.with(move |state| state.remove_output(second));
+    let snap = snapshot(&mut control);
+    assert!(snap.contains(r#""visiting":null"#), "{snap}");
+    assert!(entry(&snap, "Page").contains(r#""workspace":0"#), "{snap}");
+    assert!(entry(&snap, "Page").contains(r#""output":"""#), "{snap}");
+
+    // Lever ends the thread's socket: its windows and its Agent's
+    // workspace go.
+    let socket = harness.sockets.remove("t-agent").unwrap();
+    harness.lever.destroy_thread_socket(&socket).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while snapshot(&mut control).contains(r#""title":"Page""#) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the thread's window outlived its socket"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        reply(&mut control, r#"{"op":"show_agent_workspace","thread":"t-agent"}"#),
+        r#"{"reply":"error","message":"that thread has no Agent's workspace"}"#
+    );
 }

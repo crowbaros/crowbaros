@@ -423,8 +423,9 @@ impl State {
             xdg.mapped = false;
         }
         let thread = self.window_thread(surface).map(str::to_string);
+        let workspace = self.workspace_of(surface);
         self.windows.retain(|window| window.surface != surface);
-        self.agent_window_closed(thread.as_deref());
+        self.agent_window_closed(thread.as_deref(), workspace);
         self.pass_children_up(surface);
         self.drag_surface_unmapped(surface);
         if was_regular_window {

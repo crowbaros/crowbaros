@@ -786,8 +786,8 @@ impl State {
     /// keyboard.
     pub(crate) fn focus_window(&mut self, surface: SurfaceId) {
         if let Some(workspace) = self.workspace_of(surface) {
-            match self.window_thread(surface).map(str::to_string) {
-                Some(thread) if crate::agent_workspaces::is_agent_workspace(workspace) => {
+            match self.agent_workspace_thread(workspace).map(str::to_string) {
+                Some(thread) => {
                     // Shown where the person goes to look at its thread's
                     // Agent's workspace; refused only while locked, when
                     // nothing is focused anyway.

@@ -311,24 +311,50 @@ impl State {
             return;
         };
         let visited = self.agent_workspaces.visit.is_some_and(|visit| visit.workspace == id);
-        let has_windows = self
+        let threads_windows = self
             .windows
             .iter()
-            .any(|window| window.workspace == id || window.thread.as_deref() == Some(thread.as_str()));
-        if visited || has_windows {
+            .any(|window| window.thread.as_deref() == Some(thread.as_str()));
+        if visited || threads_windows {
             return;
+        }
+        // Another client's window left there, as a dialog over one of the
+        // thread's that has closed, goes to the person's workspace rather
+        // than stay where nobody can reach it.
+        let leftovers: Vec<SurfaceId> = self
+            .windows
+            .iter()
+            .filter(|window| window.workspace == id)
+            .map(|window| window.surface)
+            .collect();
+        let to = self.workspace;
+        for surface in leftovers {
+            if let Some(window) = self.windows.iter_mut().find(|window| window.surface == surface) {
+                window.workspace = to;
+            }
+            self.fit_moved_window(surface);
+            self.update_outputs_of_window_tree(surface);
+            self.queue_redraw_for(surface);
         }
         self.agent_workspaces.list.retain(|workspace| workspace.id != id);
         self.clear_offscreen_workspace(id);
         log::debug!("agent workspace gone thread={thread} workspace={id}");
     }
 
-    /// After a window closed: its thread's Agent's workspace goes if that
-    /// was the thread's last window.
-    pub(crate) fn agent_window_closed(&mut self, thread: Option<&str>) {
+    /// After a window closed: its thread's Agent's workspace, and the one it
+    /// was in, go if that was the thread's last window.
+    pub(crate) fn agent_window_closed(&mut self, thread: Option<&str>, workspace: Option<u32>) {
         if let Some(id) = thread.and_then(|thread| self.agent_workspace_of(thread)) {
             self.forget_agent_workspace_if_empty(id);
         }
+        if let Some(id) = workspace.filter(|workspace| is_agent_workspace(*workspace)) {
+            self.forget_agent_workspace_if_empty(id);
+        }
+    }
+
+    /// The thread whose Agent's workspace this is.
+    pub(crate) fn agent_workspace_thread(&self, id: u32) -> Option<&str> {
+        self.agent_workspace(id).map(|workspace| workspace.thread.as_str())
     }
 
     /// Sends a thread's window back to its thread's Agent's workspace, kept

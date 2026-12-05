@@ -79,7 +79,7 @@ impl State {
 
     /// A window moved between an Agent's workspace and the person's: kept
     /// inside the room where it landed, and fitted to its mode there.
-    fn fit_moved_window(&mut self, surface: SurfaceId) {
+    pub(crate) fn fit_moved_window(&mut self, surface: SurfaceId) {
         let Some(window) = self.windows.iter().find(|window| window.surface == surface) else {
             return;
         };
@@ -127,15 +127,13 @@ impl State {
         self.note_workspaces_changed();
         self.agent_input_workspace_changed();
         if let Some(focus) = self.seat.desktop_keyboard_focus {
+            // Hidden is drawn on no display: on a workspace that does not
+            // show, or under a visit to an Agent's workspace that took its
+            // display, or in an Agent's workspace the person has left.
             let root = self.root_of(focus);
-            let hidden = self
-                .windows
-                .iter()
-                .any(|window| window.surface == root && window.workspace != self.workspace);
+            let hidden = self.windows.iter().any(|window| window.surface == root) && !self.window_is_shown(root);
             let popup_of_hidden = self.toplevel_of(root).is_some_and(|toplevel| {
-                self.windows
-                    .iter()
-                    .any(|window| window.surface == toplevel && window.workspace != self.workspace)
+                self.windows.iter().any(|window| window.surface == toplevel) && !self.window_is_shown(toplevel)
             });
             if hidden || popup_of_hidden {
                 self.seat.desktop_keyboard_focus = None;
@@ -146,12 +144,12 @@ impl State {
         for surface in windows {
             self.update_outputs_of_window_tree(surface);
         }
-        // A thread's window that no display shows now goes on off screen,
-        // its pending frames answered, though nothing drives it.
+        // A window that no display shows now and the Agent drives, or a
+        // thread's own window, goes on off screen, its pending frames
+        // answered.
         let unseen: Vec<SurfaceId> = self
             .windows
             .iter()
-            .filter(|window| window.thread.is_some())
             .map(|window| window.surface)
             .filter(|surface| self.is_window_offscreen_active(*surface))
             .collect();
@@ -162,10 +160,19 @@ impl State {
         self.queue_redraw_all();
     }
 
-    /// Whether a surface is a window on the workspace showing.
+    /// Whether a surface is a window some display shows: its workspace
+    /// shows there, and it is on that display. A display that shows an
+    /// Agent's workspace in place of the person's does not show the
+    /// person's windows on it. With no display, a window on the workspace
+    /// showing counts as shown, as it always has.
     pub(crate) fn window_is_shown(&self, surface: SurfaceId) -> bool {
-        self.workspace_of(surface)
-            .is_some_and(|workspace| self.workspace_is_showing(workspace))
+        let Some(workspace) = self.workspace_of(surface) else {
+            return false;
+        };
+        if self.outputs.is_empty() {
+            return self.workspace_is_showing(workspace);
+        }
+        self.workspace_is_showing(workspace) && !self.outputs_showing(surface).is_empty()
     }
 
     /// The workspace each window is on, as the shell is told it.

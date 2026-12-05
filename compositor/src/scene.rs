@@ -309,11 +309,10 @@ impl State {
     /// Whether `surface` is on the active workspace and intersects at least one
     /// connected output, so Fulcrum can visibly outline any capture of it.
     pub(crate) fn is_window_visibly_on_screen(&self, surface: SurfaceId) -> bool {
-        let Some(window) = self
-            .windows
-            .iter()
-            .find(|w| w.surface == surface && self.workspace_is_showing(w.workspace))
-        else {
+        if !self.window_is_shown(surface) {
+            return false;
+        }
+        let Some(window) = self.windows.iter().find(|w| w.surface == surface) else {
             return false;
         };
         let rect = self.window_rect(window);

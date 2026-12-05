@@ -137,8 +137,12 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   the visit. The person moves a thread's window to one of their own
   workspaces with Super+Shift+1 to 9 or the shell's `move_window`, and back
   with Super+Shift+0 or `return_window`: it keeps its place and size, kept
-  inside where it lands, and stays the thread's. An Agent's workspace lasts
-  while its thread has a window anywhere, or while the person is there.
+  inside where it lands, and stays the thread's. A window of the person's on
+  the display a visit takes is shown nowhere, so it lets go of their keyboard,
+  and the Agent's work in it goes on off screen at full speed. An Agent's
+  workspace lasts while its thread has a window anywhere, or while the person
+  is there. Another client's window left in it, such as a dialog over one of
+  the thread's windows that has closed, comes to the person's workspace.
   Super tapped alone sends the shell a `launcher` event on its control
   channel. ADR 0032 accepts the launcher event, the `launching` request,
   and the snapshot's `attention`.

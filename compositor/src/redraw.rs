@@ -99,8 +99,7 @@ impl State {
         }
         let toplevel = self.toplevel_of(root).unwrap_or(root);
         if let Some(workspace) = self.workspace_of(toplevel)
-            && (!self.workspace_is_showing(workspace)
-                || (self.window_thread(toplevel).is_some() && self.is_window_offscreen_active(toplevel)))
+            && (!self.workspace_is_showing(workspace) || self.is_window_offscreen_active(toplevel))
         {
             if self.xdg.get(&root).is_some_and(|xdg| xdg.mapped) {
                 self.update_outputs_of(root);
@@ -309,11 +308,10 @@ impl State {
                 .any(|window| window.workspace == workspace && window.thread.is_some());
         }
         !self.workspace_is_showing(workspace)
-            || self.windows.iter().any(|window| {
-                window.workspace == workspace
-                    && window.thread.is_some()
-                    && self.is_window_offscreen_active(window.surface)
-            })
+            || self
+                .windows
+                .iter()
+                .any(|window| window.workspace == workspace && self.is_window_offscreen_active(window.surface))
     }
 
     /// Queues an off-screen frame pass for a hidden workspace that has active
