@@ -344,7 +344,7 @@ fn the_person_goes_to_an_agents_workspace_works_there_and_leaves() {
     let started = std::time::Instant::now();
     let moved = harness.thread("t-agent").pointer_move(&page, 380, 280, 0).unwrap();
     assert!(moved.is_done(), "{moved:?}");
-    let moved = harness.thread("t-agent").pointer_move(&page, 10, 10, 0).unwrap();
+    let moved = harness.thread("t-agent").pointer_move(&page, 100, 100, 0).unwrap();
     assert!(moved.is_done(), "{moved:?}");
     assert!(
         started.elapsed() >= Duration::from_millis(200),
@@ -362,6 +362,10 @@ fn the_person_goes_to_an_agents_workspace_works_there_and_leaves() {
         edge.contains(&0xff49_d7e8),
         "the outline stands on the window's edge: {edge:x?}"
     );
+    // The Agent's pointer is drawn where it went, well inside the window.
+    let near_pointer = (window_rect.x + 80..window_rect.x + 130)
+        .any(|x| (window_rect.y + 80..window_rect.y + 130).any(|y| screen.pixel(x, y) == Some(0xff49_d7e8)));
+    assert!(near_pointer, "the Agent's pointer is drawn where it is");
 
     // Their own window is no longer drawn, so it no longer hears their
     // keys, and the thread's window does not until they click into it.
@@ -1033,4 +1037,39 @@ fn a_thread_moves_its_own_window_to_the_persons_workspace_without_their_keyboard
         moved.contains(&format!(r#""active":"{mine}""#)),
         "the person keeps the keyboard: {moved}"
     );
+}
+
+#[test]
+fn a_display_shared_during_a_visit_is_pinned_to_what_it_shows() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut harness = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
+    let mut person = compositor.app();
+    person.open_toplevel("Mine", "foot", (300, 200), PERSON).unwrap();
+    let _theirs = open_threads_window(&mut harness, "t-other", "Theirs");
+    let mine = id_of(&snapshot(&mut control), "Mine");
+    assert_eq!(
+        reply(&mut control, r#"{"op":"show_agent_workspace","thread":"t-other"}"#),
+        r#"{"reply":"ok"}"#
+    );
+    // Looking at the other thread's Agent's workspace, the person shares
+    // the display's use with this thread.
+    let _drawer = open_drawer(&compositor, &mut control);
+    compositor.with(|state| {
+        state.handle_key_from(InputSource::Human, 28, true, 1);
+        state.handle_key_from(InputSource::Human, 28, false, 2);
+    });
+    assert_eq!(
+        reply(
+            &mut control,
+            r#"{"op":"grant_share","thread":"t-agent","kind":"use_display","scope":"allowance","target":"TEST-1"}"#
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    // Their own window, hidden beneath, is not what they shared.
+    let typed = harness.thread("t-agent").text(&mine, "x", 0).unwrap();
+    assert_eq!(typed.reason_str(), Some("not_shared"), "{typed:?}");
+    let path = harness.sockets["t-agent"].path.clone();
+    let mut thread = ThreadWayland::connect(&path).unwrap();
+    assert!(thread.capture_window(&mine).is_err(), "the hidden window is not seen");
 }

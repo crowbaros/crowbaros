@@ -705,7 +705,7 @@ impl State {
         self.shares.clear_human_input();
         let grant = ShareGrant {
             session_id,
-            workspace: self.workspace,
+            workspace: self.workspace_showing_for(&target),
         };
         match scope {
             ShareScope::Once => {
@@ -790,11 +790,11 @@ impl State {
         }
         // Single real human press authorizes this single atomic batch.
         self.shares.clear_human_input();
-        let grant = ShareGrant {
-            session_id,
-            workspace: self.workspace,
-        };
         for (target, scope, token) in grants {
+            let grant = ShareGrant {
+                session_id,
+                workspace: self.workspace_showing_for(&target),
+            };
             match scope {
                 ShareScope::Once => {
                     self.shares.once.insert((thread.clone(), target.clone(), token), grant);
@@ -809,6 +809,20 @@ impl State {
             );
         }
         Ok(())
+    }
+
+    /// The workspace a share is pinned to: the one its display shows, which
+    /// is an Agent's workspace while the person visits one there, and
+    /// otherwise the person's.
+    fn workspace_showing_for(&self, target: &ShareTarget) -> u32 {
+        match target {
+            ShareTarget::Display(name) | ShareTarget::UseDisplay(name) => self
+                .outputs
+                .iter()
+                .find(|output| output.name == *name)
+                .map_or(self.workspace, |output| self.workspace_on_output(output.number)),
+            _ => self.workspace,
+        }
     }
 
     /// Shell control op `revoke_share`.
