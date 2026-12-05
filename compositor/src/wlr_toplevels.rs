@@ -247,7 +247,10 @@ impl State {
 
         for m in visible {
             let activated = keyboard_window == Some(m.surface);
-            let existing = self.wlr_toplevels.managers[&manager_id].handles.get(&m.surface).copied();
+            let existing = self.wlr_toplevels.managers[&manager_id]
+                .handles
+                .get(&m.surface)
+                .copied();
             if let Some(handle) = existing {
                 let Some(h) = self.wlr_toplevels.handles.get_mut(&handle) else {
                     continue;

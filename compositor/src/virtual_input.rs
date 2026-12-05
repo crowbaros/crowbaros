@@ -200,9 +200,8 @@ impl State {
                         message: format!("keymap format {format} is not xkb_v1"),
                     });
                 }
-                let keymap = read_keymap(&fd, size).and_then(|text| {
-                    fulcrum_sys::xkb::recompile_keymap(&text).map_err(|error| error.to_string())
-                });
+                let keymap = read_keymap(&fd, size)
+                    .and_then(|text| fulcrum_sys::xkb::recompile_keymap(&text).map_err(|error| error.to_string()));
                 match keymap {
                     Ok((file, size)) => {
                         let id = self.virtual_input.next();
@@ -352,9 +351,8 @@ impl State {
             code: zwlr_virtual_pointer_v1::error::INVALID_AXIS,
             message: format!("invalid axis {axis}"),
         };
-        let valid_axis = |axis: u32| {
-            axis == wl_pointer::axis::VERTICAL_SCROLL || axis == wl_pointer::axis::HORIZONTAL_SCROLL
-        };
+        let valid_axis =
+            |axis: u32| axis == wl_pointer::axis::VERTICAL_SCROLL || axis == wl_pointer::axis::HORIZONTAL_SCROLL;
         if !self.virtual_input.pointers.contains_key(&device) {
             return Ok(());
         }
@@ -443,13 +441,13 @@ impl State {
             return;
         };
         let mut steps = [0i32; 2];
-        for axis in 0..2 {
+        for (axis, step) in steps.iter_mut().enumerate() {
             if pointer.has_discrete[axis] {
-                steps[axis] = pointer.discrete[axis];
+                *step = pointer.discrete[axis];
                 pointer.axis[axis] = 0.0;
             } else {
                 let whole = (pointer.axis[axis] / AXIS_STEP).trunc();
-                steps[axis] = whole as i32;
+                *step = whole as i32;
                 pointer.axis[axis] -= whole * AXIS_STEP;
             }
             pointer.discrete[axis] = 0;
@@ -692,7 +690,12 @@ impl State {
     fn run_virtual_event(&mut self, queue: u64, thread: &str, event: VirtualEvent) -> Ran {
         let reply = AgentOpReplyTarget::Virtual { queue };
         // One op at a time for a thread, as for Lever's ops.
-        if self.agent_input.pending_paced.values().any(|p| p.target.thread == thread) {
+        if self
+            .agent_input
+            .pending_paced
+            .values()
+            .any(|p| p.target.thread == thread)
+        {
             return self.virtual_dropped("busy", "another paced op is in flight for this thread");
         }
         let st = self.agent_input.threads.get(thread);

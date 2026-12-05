@@ -205,7 +205,10 @@ mod tests {
         for interface in THREAD_ONLY_INPUT {
             assert!(offers(&Identity::Thread(1), interface), "thread should get {interface}");
             for identity in [Identity::App, Identity::Shell, Identity::Lever, Identity::Person] {
-                assert!(!offers(&identity, interface), "{identity:?} must be refused {interface}");
+                assert!(
+                    !offers(&identity, interface),
+                    "{identity:?} must be refused {interface}"
+                );
             }
         }
     }

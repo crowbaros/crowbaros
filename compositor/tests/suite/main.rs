@@ -58,6 +58,7 @@ mod table;
 mod thread_capture;
 mod trees;
 mod viewporter;
+mod virtual_input;
 mod window_actions;
 mod windows;
 mod workspaces;

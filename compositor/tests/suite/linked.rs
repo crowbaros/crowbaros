@@ -70,6 +70,22 @@ fn the_binary_links_only_the_libraries_adr_0028_allows() {
     assert!(foreign.is_empty(), "the compositor links {foreign:?}");
 }
 
+/// The virtual keyboard and pointer on a thread's socket are Fulcrum's own
+/// code; libei waits for a record that brings it in (ADR 0046, ADR 0059).
+#[test]
+fn the_binary_links_no_libei() {
+    let needed = needed();
+    assert!(!ALLOWED.iter().any(|name| name.starts_with("libei")));
+    assert!(
+        !needed.iter().any(|name| name.starts_with("libei")),
+        "the compositor links libei: {needed:?}"
+    );
+    assert!(
+        !symbols().iter().any(|symbol| symbol.starts_with("ei_")),
+        "the compositor holds libei's code"
+    );
+}
+
 #[test]
 fn the_binary_holds_no_smithay_or_wayland_rs_code() {
     let symbols = symbols();
