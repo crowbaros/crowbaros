@@ -149,7 +149,10 @@ def rust_toolchain():
             except OSError:
                 # Another build installed the same pin first, or a toolchain
                 # was left without one of its parts, as a cache restored in
-                # part leaves it. That one is made again.
+                # part leaves it. That one is made again. Two builds repairing
+                # the same half-made toolchain at once could still remove the
+                # other's; that needs both a damaged cache and two builds, and
+                # is not guarded against.
                 if not whole():
                     shutil.rmtree(toolchain, ignore_errors=True)
                     try:
