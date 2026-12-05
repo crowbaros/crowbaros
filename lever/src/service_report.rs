@@ -171,7 +171,8 @@ impl ReportWatcher {
         let inotify = Inotify::new()?;
         inotify.add_watch(
             dir,
-            libc::IN_MOVED_TO | libc::IN_CLOSE_WRITE | libc::IN_CREATE | libc::IN_ONLYDIR,
+            // `crowbar-monitor-status` puts each report in place with a rename.
+            libc::IN_MOVED_TO | libc::IN_ONLYDIR,
         )?;
         Ok(Self {
             inotify,

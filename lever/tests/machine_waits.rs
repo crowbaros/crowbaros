@@ -536,3 +536,92 @@ fn a_wait_on_a_file_follows_its_thread_to_a_new_project() {
     assert!(text.contains(r#""path":"new.rs""#), "{text}");
     lever.kill_and_wait();
 }
+
+#[test]
+fn a_repeating_file_wait_is_not_held_for_what_changes_while_its_own_turn_works() {
+    let dir = TempDir::new();
+    let report = report_path(&dir.0);
+    let mine = project(&dir.0, "mine");
+    std::fs::create_dir_all(mine.join("out")).unwrap();
+    let script = write_script(
+        &dir.0,
+        &json!({ "modes": true, "turns": [
+            { "match": CAME, "steps": [ { "kind": "pause_ms", "ms": 600 }, { "kind": "text", "text": "Seen it." } ] },
+            { "match": "set", "steps": [ set_wait_step("c1", json!({ "on": "file_changed", "path": "out", "repeat": true }), "FILE") ] }
+        ] }),
+    );
+    let mut lever = start_lever(&dir.0, &script, &report);
+    let mut peer = handshake(&lever.person);
+    let (tid, turn) = send_in(&mut peer, None, "set", &mine);
+    turn_events(&mut peer, &tid, turn);
+    std::fs::write(mine.join("out/a"), "x").unwrap();
+    let message = next_wait_turn(&mut peer, &tid);
+    // A change while the turn it started works, as its own edits.
+    std::thread::sleep(Duration::from_millis(150));
+    std::fs::write(mine.join("out/b"), "x").unwrap();
+    turn_events(&mut peer, &tid, message["turn"].as_u64().unwrap());
+    assert!(
+        !a_turn_begins_within(&mut peer, &tid, 800),
+        "that change starts no turn"
+    );
+    let waits = ask_lever(&mut peer, json!({ "op": "waits" }));
+    let wait = &waits["waits"][0];
+    assert!(wait.get("held").is_none_or(Value::is_null), "{waits}");
+    assert_eq!(wait["turns"], 1, "{waits}");
+    lever.kill_and_wait();
+}
+
+#[test]
+fn a_wait_on_a_folder_hears_it_removed_and_made_again() {
+    let dir = TempDir::new();
+    let report = report_path(&dir.0);
+    let mine = project(&dir.0, "mine");
+    std::fs::create_dir_all(mine.join("out")).unwrap();
+    let script = write_script(
+        &dir.0,
+        &json!({ "modes": true, "turns": [
+            came_turn(),
+            { "match": "set", "steps": [ set_wait_step("c1", json!({ "on": "file_changed", "path": "out" }), "FILE") ] }
+        ] }),
+    );
+    let mut lever = start_lever(&dir.0, &script, &report);
+    let mut peer = handshake(&lever.person);
+    let (tid, turn) = send_in(&mut peer, None, "set", &mine);
+    turn_events(&mut peer, &tid, turn);
+    // A build that removes its folder, makes it again, and writes at once.
+    std::fs::remove_dir(mine.join("out")).unwrap();
+    std::fs::create_dir(mine.join("out")).unwrap();
+    std::fs::write(mine.join("out/app"), "x").unwrap();
+    let message = next_wait_turn(&mut peer, &tid);
+    let text = message["text"].as_str().unwrap();
+    assert!(text.contains(r#""path":"out","change":"removed""#), "{text}");
+    lever.kill_and_wait();
+}
+
+#[test]
+fn a_wait_on_a_service_is_refused_while_no_one_writes_the_report() {
+    let dir = TempDir::new();
+    let report = report_path(&dir.0);
+    write_report(&report, REPORT_BEFORE);
+    let old = std::time::SystemTime::now() - Duration::from_secs(120);
+    std::fs::File::options()
+        .write(true)
+        .open(&report)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    let script = write_script(
+        &dir.0,
+        &json!({ "modes": true, "turns": [{ "match": "services", "steps": [
+            wait_step("c1", json!({ "on": "service_failed", "timeout_ms": 5000 }), "STALE")
+        ] }] }),
+    );
+    let project_dir = project(&dir.0, "p");
+    let mut lever = start_lever(&dir.0, &script, &report);
+    let mut peer = handshake(&lever.person);
+    let (tid, turn) = send_in(&mut peer, None, "services", &project_dir);
+    let events = turn_events(&mut peer, &tid, turn);
+    let said = tool_result(&events, "STALE=");
+    assert!(said.as_str().is_some_and(|t| t.contains("last written")), "{said}");
+    lever.kill_and_wait();
+}

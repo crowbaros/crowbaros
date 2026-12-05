@@ -172,9 +172,9 @@ impl EventMatcher {
             (Self::NotificationArrived { app: want }, MachineEvent::Notification { app, .. }) => {
                 want.as_deref().is_none_or(|want| want.eq_ignore_ascii_case(app))
             }
-            (Self::FileChanged { path: want }, MachineEvent::File { path, .. }) => want
-                .as_deref()
-                .is_none_or(|want| path == want || path.strip_prefix(want).is_some_and(|rest| rest.starts_with('/'))),
+            (Self::FileChanged { path: want }, MachineEvent::File { path, .. }) => {
+                super::machine_events::file_wanted(want.as_deref(), path)
+            }
             _ => false,
         }
     }

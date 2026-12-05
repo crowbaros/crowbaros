@@ -108,8 +108,8 @@ pub struct Drained {
     /// Each change, with the scopes it is for.
     pub events: Vec<(FileEvent, Vec<String>)>,
     /// Scopes whose own folder is gone, moved, or no longer what its path
-    /// names. They are no longer watched.
-    pub lost: Vec<String>,
+    /// names, with that folder. They are no longer watched.
+    pub lost: Vec<(String, PathBuf)>,
     /// More changes wait to be read.
     pub more: bool,
 }
@@ -155,6 +155,10 @@ impl ProjectFiles {
 
     pub fn is_empty(&self) -> bool {
         self.scopes.is_empty()
+    }
+
+    pub fn has_scope(&self, owner: &str) -> bool {
+        self.scopes.contains_key(owner)
     }
 
     /// How many folders are watched.
@@ -213,7 +217,11 @@ impl ProjectFiles {
                     }
                 }
                 // A folder that went while Lever walked is not watched.
-                Err(_) if i > 0 => {}
+                // Anything else, as the account's limit on watches, leaves
+                // part of the folder unheard, so the wait is refused.
+                Err(err)
+                    if i > 0
+                        && (err.kind() == io::ErrorKind::NotFound || err.raw_os_error() == Some(libc::ENOTDIR)) => {}
                 Err(err) => {
                     self.remove_scope(owner);
                     return Err(format!("Lever cannot watch {}: {err}", path.display()));
@@ -232,11 +240,18 @@ impl ProjectFiles {
     }
 
     fn watch_dir(&mut self, path: &Path) -> io::Result<i32> {
-        use std::os::unix::fs::MetadataExt;
-        let wd = self.inotify.add_watch(path, MASK)?;
-        // What it is once watched: a folder swapped in between is caught
-        // by the first look at what it says.
-        let meta = std::fs::symlink_metadata(path)?;
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        // The folder is opened, never through a link at its end, and the
+        // watch is put on what was opened: what Lever records of it is the
+        // folder watched, whatever is put at its path meanwhile.
+        let folder = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC)
+            .open(path)?;
+        let meta = folder.metadata()?;
+        let opened = PathBuf::from(format!("/proc/self/fd/{}", folder.as_raw_fd()));
+        let wd = self.inotify.add_watch(&opened, MASK & !libc::IN_DONT_FOLLOW)?;
         self.dirs.entry(wd).or_insert_with(|| Watched {
             path: path.to_path_buf(),
             dev: meta.dev(),
@@ -335,15 +350,16 @@ impl ProjectFiles {
         }
     }
 
-    /// The scopes whose own folder is no longer watched, taken out.
-    fn take_lost(&mut self) -> Vec<String> {
-        let lost: Vec<String> = self
+    /// The scopes whose own folder is no longer watched, taken out, with
+    /// their folders.
+    fn take_lost(&mut self) -> Vec<(String, PathBuf)> {
+        let lost: Vec<(String, PathBuf)> = self
             .scopes
             .iter()
             .filter(|(_, s)| s.root_wd.is_none_or(|wd| !self.dirs.contains_key(&wd)))
-            .map(|(o, _)| o.clone())
+            .map(|(o, s)| (o.clone(), s.dir.clone()))
             .collect();
-        for owner in &lost {
+        for (owner, _) in &lost {
             self.remove_scope(owner);
         }
         lost
@@ -525,7 +541,7 @@ mod tests {
                     seen.push((ev.path, ev.change));
                 }
             }
-            lost.extend(drained.lost);
+            lost.extend(drained.lost.into_iter().map(|(owner, _)| owner));
             std::thread::sleep(Duration::from_millis(20));
         }
         (seen, lost)

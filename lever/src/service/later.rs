@@ -98,6 +98,10 @@ struct Live {
     /// An event the record did not take yet: it is offered again, so a
     /// write that failed loses nothing.
     unsaved: Option<Value>,
+    /// The turn this wait last started. For a wait on a file, what changes
+    /// while that turn works adds nothing to it: the turn is already
+    /// looking, and its own edits would start the next.
+    started_turn: Option<u64>,
 }
 
 /// Lever's waits that outlast their turn, as it watches them.
@@ -652,19 +656,18 @@ impl Service {
                 pidfd,
                 came: false,
                 unsaved: None,
+                started_turn: None,
             },
         );
         // After a restart, its files are watched again; what changed while
         // Lever was not running is not known.
         if let Some(path) = file
             && !self.waits.machine.has_file_scope(&record.id)
-        {
-            if self
+            && self
                 .add_file_scope(&record.id, &record.thread_id, path.as_deref())
                 .is_err()
-            {
-                self.later.files_tried.insert(record.id.clone(), Instant::now());
-            }
+        {
+            self.later.files_tried.insert(record.id.clone(), Instant::now());
         }
     }
 
@@ -692,8 +695,9 @@ impl Service {
     fn watch_later_machine(&mut self) {
         // A wait whose folder went, or whose thread moved project, is tried
         // again at once; what ended keeps no mark.
-        for owner in std::mem::take(&mut self.waits.machine.lost_scopes) {
-            self.later.files_tried.remove(&owner);
+        let lost = std::mem::take(&mut self.waits.machine.lost_scopes);
+        for owner in &lost {
+            self.later.files_tried.remove(owner);
         }
         let live = &self.later.live;
         self.later.files_tried.retain(|id, _| live.contains_key(id));
@@ -719,9 +723,13 @@ impl Service {
                 self.later.files_tried.insert(id.clone(), Instant::now());
             } else {
                 self.later.files_tried.remove(&id);
-                // What changed before its folders were watched is none of its.
+                // What changed before its folders were first watched is none
+                // of its. Watched again after its folder went, what it heard
+                // before, as that folder going, is still its own.
                 let seq = self.waits.current_seq();
-                if let Some(live) = self.later.live.get_mut(&id) {
+                if !lost.contains(&id)
+                    && let Some(live) = self.later.live.get_mut(&id)
+                {
                     live.seen_seq = live.seen_seq.max(seq);
                 }
             }
@@ -854,6 +862,9 @@ impl Service {
         let live = self.later.live.get(id)?;
         match &live.on {
             On::Event(matcher) if matcher.is_machine() => {
+                let own_turn_works = matches!(matcher, EventMatcher::FileChanged { .. })
+                    && live.started_turn.is_some()
+                    && self.turns.working_turns.get(&live.thread_id).map(|t| t.turn) == live.started_turn;
                 let events: Vec<(u64, Value)> = self
                     .waits
                     .machine
@@ -867,8 +878,9 @@ impl Service {
                     })
                     .collect();
                 let last = events.last().map(|(seq, _)| *seq);
-                // What comes while an event waits for the thread adds nothing to it.
-                let found = (!pending)
+                // What comes while an event waits for the thread adds nothing
+                // to it, nor what changes while the wait's own turn works.
+                let found = (!pending && !own_turn_works)
                     .then(|| events.into_iter().find(|(_, p)| !p.is_null()).map(|(_, p)| p))
                     .flatten();
                 if let (Some(last), Some(live)) = (last, self.later.live.get_mut(id)) {
@@ -1125,6 +1137,9 @@ impl Service {
                 continue;
             };
             started_threads.insert(record.thread_id.clone());
+            if let Some(live) = self.later.live.get_mut(&id) {
+                live.started_turn = Some(turn);
+            }
             self.later.pending.remove(&id);
             self.later.start_retry.remove(&id);
             if let Err(err) = self.store.mark_turn_from_wait(&record.thread_id, turn) {

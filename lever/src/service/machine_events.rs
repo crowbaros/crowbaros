@@ -35,6 +35,8 @@ pub const MAX_MACHINE_EVENTS: usize = 64;
 pub const MAX_APP_NAME: usize = crowbar_ipc::notifications::MAX_APP_NAME;
 /// How often Lever tries again to watch Base's service report when it could not.
 const REPORT_RETRY: Duration = Duration::from_secs(5);
+/// A report older than this is not being written: Monitor refuses one too.
+const REPORT_STALE: Duration = Duration::from_secs(20);
 
 /// One event from Base or a project.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +66,26 @@ pub(super) struct Sequenced {
 struct FileScope {
     thread_id: String,
     root: PathBuf,
+    /// The path its wait wants, relative to `root`; `None` for all of it.
+    want: Option<String>,
+}
+
+/// Whether a wait on `want` (relative to the project folder, `None` for all
+/// of it) hears a change at `path`: `want` itself, or under it, and never
+/// inside `.git` below it, as a wait on the whole project does not go there.
+pub(super) fn file_wanted(want: Option<&str>, path: &str) -> bool {
+    let rest = match want {
+        None => path,
+        Some(want) if path == want => return true,
+        Some(want) => match path.strip_prefix(want).and_then(|r| r.strip_prefix('/')) {
+            Some(rest) => rest,
+            None => return false,
+        },
+    };
+    // A `.git` folder itself may be told of; nothing inside it.
+    let mut parts: Vec<&str> = rest.split('/').collect();
+    parts.pop();
+    !parts.contains(&".git")
 }
 
 #[derive(Default)]
@@ -258,6 +280,18 @@ impl Service {
             return Ok(());
         }
         machine.report_tried = Some(Instant::now());
+        // A report no one writes any more would hold a wait that never comes.
+        let age = std::fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .map_err(|e| format!("Service events are not available right now: {}: {e}", path.display()))?
+            .elapsed()
+            .unwrap_or_default();
+        if age > REPORT_STALE {
+            return Err(format!(
+                "Service events are not available right now: Base's service report was last written {} s ago.",
+                age.as_secs()
+            ));
+        }
         let watcher = ReportWatcher::open(&path)
             .map_err(|e| format!("Service events are not available right now: {}: {e}", path.display()))?;
         // What the first report says is where Lever starts from.
@@ -387,6 +421,7 @@ impl Service {
             FileScope {
                 thread_id: thread_id.to_string(),
                 root,
+                want: rel.map(str::to_string),
             },
         );
         Ok(())
@@ -394,9 +429,12 @@ impl Service {
 
     /// Stops watching every scope no wait holds any more.
     fn sync_file_scopes(&mut self) {
+        let later = self.later_file_owners();
         let mut wanted: HashSet<String> = self.waits.file_owners();
-        wanted.extend(self.later_file_owners());
+        wanted.extend(later.iter().cloned());
         let machine = &mut self.waits.machine;
+        // Only a wait that outlasts its turn watches its files again.
+        machine.lost_scopes.retain(|owner| later.contains(owner));
         let gone: Vec<String> = machine
             .scopes
             .keys()
@@ -440,12 +478,20 @@ impl Service {
             return false;
         };
         let drained = files.drain();
-        for owner in drained.lost {
-            self.waits.machine.scopes.remove(&owner);
+        let more = drained.more;
+        let mut changed = drained.events;
+        for (owner, dir) in drained.lost {
+            // The folder a wait watched went: that is a change to it, as
+            // removing a file is to a wait on the file.
+            changed.push((
+                crate::project_files::FileEvent {
+                    path: dir,
+                    change: FileChange::Removed,
+                },
+                vec![owner.clone()],
+            ));
             self.waits.machine.lost_scopes.insert(owner);
         }
-        let more = drained.more;
-        let changed = drained.events;
         if changed.is_empty() {
             return more;
         }
@@ -453,16 +499,19 @@ impl Service {
         // nothing of the old one.
         let mut roots: HashMap<String, Option<PathBuf>> = HashMap::new();
         for (ev, owners) in changed {
-            let threads: HashSet<(String, PathBuf)> = owners
-                .iter()
-                .filter_map(|o| self.waits.machine.scopes.get(o))
-                .map(|s| (s.thread_id.clone(), s.root.clone()))
-                .collect();
+            // Each thread once, with what its waits on this change want.
+            let mut threads: HashMap<(String, PathBuf), Vec<Option<String>>> = HashMap::new();
+            for scope in owners.iter().filter_map(|o| self.waits.machine.scopes.get(o)) {
+                threads
+                    .entry((scope.thread_id.clone(), scope.root.clone()))
+                    .or_default()
+                    .push(scope.want.clone());
+            }
             if threads.is_empty() {
                 continue;
             }
             let seq = self.waits.alloc_seq();
-            for (thread_id, root) in threads {
+            for ((thread_id, root), wants) in threads {
                 let current = roots
                     .entry(thread_id.clone())
                     .or_insert_with(|| self.thread_project_root(&thread_id).ok());
@@ -478,6 +527,11 @@ impl Service {
                 else {
                     continue;
                 };
+                // Kept only for a wait that hears it, so the buffer is not
+                // filled with what no wait wants.
+                if !wants.iter().any(|want| file_wanted(want.as_deref(), rel)) {
+                    continue;
+                }
                 push_bounded(
                     self.waits.machine.file_events.entry(thread_id).or_default(),
                     Sequenced {
@@ -488,6 +542,12 @@ impl Service {
                         },
                     },
                 );
+            }
+        }
+        let lost: Vec<String> = self.waits.machine.lost_scopes.iter().cloned().collect();
+        for owner in lost {
+            if !self.waits.machine.files.as_ref().is_some_and(|f| f.has_scope(&owner)) {
+                self.waits.machine.scopes.remove(&owner);
             }
         }
         more
@@ -557,6 +617,19 @@ mod tests {
         assert!(err.contains("link"), "{err}");
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn a_wait_hears_its_path_and_under_it_and_nothing_inside_git_below_it() {
+        assert!(file_wanted(None, "src/main.rs"));
+        assert!(file_wanted(None, ".git"));
+        assert!(!file_wanted(None, ".git/HEAD"));
+        assert!(!file_wanted(None, "sub/.git/index"));
+        assert!(file_wanted(Some("out"), "out"));
+        assert!(file_wanted(Some("out"), "out/app"));
+        assert!(!file_wanted(Some("out"), "outside/app"));
+        assert!(!file_wanted(Some("out/app"), "out/b"));
+        assert!(file_wanted(Some(".git"), ".git/HEAD"));
     }
 
     #[test]
