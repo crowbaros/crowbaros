@@ -1,0 +1,230 @@
+[23:24:05] Evidence and new guest disk: /work/crowbaros/.lab/void-desktop-checks/20261205T232405-fjfu0k7j
+[23:24:05] Building the image with Base's build; its output goes to /work/crowbaros/.lab/void-desktop-checks/20261205T232405-fjfu0k7j/build.log
+[23:24:57] PASS: the transaction fixture starts absent
+[23:24:57] guest$ mktemp -d /tmp/packages-check-XXXXXXXX
+[23:24:57] /tmp/packages-check-UOcu1HQh
+[23:24:57] guest$ set -eu
+cd /tmp/packages-check-UOcu1HQh
+mkdir -p root/usr/share/crowbar-lab-fixture
+echo 1 >root/usr/share/crowbar-lab-fixture/version
+xbps-create -q -A noarch -n crowbar-lab-fixture-1_1 -s 'Desktop transaction fixture' -l MIT root
+xbps-rindex -a crowbar-lab-fixture-1_1.noarch.xbps
+[23:24:57] index: added `crowbar-lab-fixture-1_1' (noarch).
+index: 1 packages registered.
+[23:24:57] guest$ set -eu
+chmod 755 /tmp/packages-check-UOcu1HQh
+for conf in 00-repository-main 10-repository-nonfree; do
+    test ! -e /etc/xbps.d/$conf.conf
+done
+echo repository=/tmp/packages-check-UOcu1HQh >/tmp/packages-check-UOcu1HQh/main.conf
+touch /tmp/packages-check-UOcu1HQh/nonfree.conf
+ln -s /tmp/packages-check-UOcu1HQh/main.conf /etc/xbps.d/00-repository-main.conf
+ln -s /tmp/packages-check-UOcu1HQh/nonfree.conf /etc/xbps.d/10-repository-nonfree.conf
+[23:24:57] 
+[23:24:57] guest$ xbps-query -L
+[23:24:57]     1 /tmp/packages-check-UOcu1HQh (RSA unsigned)
+[23:24:57] PASS: the only configured XBPS repository is the local fixture — ['    1 /tmp/packages-check-UOcu1HQh (RSA unsigned)']
+[23:25:17] PASS: install preview leaves the installed version unchanged
+[23:25:18] PASS: XBPS registers the expected version after install — crowbar-lab-fixture-1_1
+[23:25:18] guest$ cat /usr/share/crowbar-lab-fixture/version
+[23:25:18] 1
+[23:25:18] PASS: confirmed install changes the fixture payload — crowbar-lab-fixture-1_1
+[23:25:19] guest$ set -eu
+cd /tmp/packages-check-UOcu1HQh
+mkdir -p root/usr/share/crowbar-lab-fixture
+echo 2 >root/usr/share/crowbar-lab-fixture/version
+xbps-create -q -A noarch -n crowbar-lab-fixture-2_1 -s 'Desktop transaction fixture' -l MIT root
+xbps-rindex -a crowbar-lab-fixture-2_1.noarch.xbps
+[23:25:19] index: added `crowbar-lab-fixture-2_1' (noarch).
+index: 1 packages registered.
+[23:25:23] PASS: update preview leaves the installed version unchanged
+[23:25:25] PASS: XBPS registers the expected version after update — crowbar-lab-fixture-2_1
+[23:25:25] guest$ cat /usr/share/crowbar-lab-fixture/version
+[23:25:25] 2
+[23:25:25] PASS: confirmed update changes the fixture payload — crowbar-lab-fixture-2_1
+[23:25:38] PASS: remove preview leaves the installed version unchanged
+[23:25:39] PASS: XBPS registers the expected version after remove — fixture absent
+[23:25:39] PASS: confirmed remove changes the fixture payload — fixture removed
+[23:25:41] guest$ set -eu
+for pair in '00-repository-main main' '10-repository-nonfree nonfree'; do
+    set -- $pair
+    path=/etc/xbps.d/$1.conf
+    if [ "$(readlink "$path")" = /tmp/packages-check-UOcu1HQh/$2.conf ]; then rm "$path"; fi
+done
+if xbps-query crowbar-lab-fixture >/dev/null 2>&1; then xbps-remove -y crowbar-lab-fixture; fi
+rm -r /tmp/packages-check-UOcu1HQh
+[23:25:41] 
+[23:25:41] guest$ getent passwd 1003
+[23:25:41] crowbar:x:1003:1003::/home/crowbar:/bin/bash
+[23:25:41] guest$ chpst -u crowbar:crowbar python3 -c 'import os, tempfile; os.makedirs('"'"'/home/crowbar/.cache'"'"', exist_ok=True); print(tempfile.mkdtemp(prefix='"'"'media-check-'"'"', dir='"'"'/home/crowbar/.cache'"'"'))'
+[23:25:42] /home/crowbar/.cache/media-check-13s9jarp
+[23:25:42] guest$ chpst -u crowbar:crowbar python3 -c '
+from pathlib import Path
+import json, shutil
+
+root = Path('"'"'/home/crowbar'"'"') / '"'"'.config'"'"'
+backup = Path('"'"'/home/crowbar/.cache/media-check-13s9jarp'"'"') / '"'"'original-config'"'"'
+paths = ['"'"'mpv/mpv.conf'"'"', '"'"'crowbaros/files.json'"'"']
+if False:
+    manifest = json.loads((backup / '"'"'manifest.json'"'"').read_text())
+    for rel, kind in manifest.items():
+        target = root / rel
+        saved = backup / '"'"'items'"'"' / rel
+        if kind is None:
+            if target.is_dir() and not target.is_symlink():
+                shutil.rmtree(target)
+            else:
+                target.unlink(missing_ok=True)
+        elif kind == '"'"'dir'"'"':
+            if target.exists() or target.is_symlink():
+                if target.is_dir() and not target.is_symlink():
+                    shutil.rmtree(target)
+                else:
+                    target.unlink()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(saved, target)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(saved, target)
+else:
+    items = backup / '"'"'items'"'"'
+    items.mkdir(parents=True, exist_ok=True)
+    manifest = {}
+    for rel in paths:
+        source = root / rel
+        dest = items / rel
+        if not source.exists():
+            manifest[rel] = None
+        elif source.is_dir():
+            manifest[rel] = '"'"'dir'"'"'
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(source, dest)
+        else:
+            manifest[rel] = '"'"'file'"'"'
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, dest)
+    (backup / '"'"'manifest.json'"'"').write_text(json.dumps(manifest))
+'
+[23:25:42] 
+[23:25:42] guest$ chpst -u crowbar:crowbar python3 -c '
+from pathlib import Path
+conf = Path('"'"'/home/crowbar'"'"')/'"'"'.config/mpv/mpv.conf'"'"'
+conf.parent.mkdir(parents=True, exist_ok=True)
+with conf.open('"'"'a'"'"') as stream:
+    print('"'"'\ninput-ipc-server='"'"' + '"'"'/home/crowbar/.cache/media-check-13s9jarp/mpv.sock'"'"', file=stream)
+'
+[23:25:42] 
+[23:25:42] guest$ chpst -u crowbar:crowbar python3 -c 'import os; os.mkdir('"'"'/home/crowbar/.cache/media-check-13s9jarp/audio'"'"')'
+[23:25:42] 
+[23:25:42] guest$ cd /home/crowbar && setsid -f chpst -u "crowbar:$(id -Gn crowbar | tr " " :)" env -i HOME=/home/crowbar PATH=/usr/local/bin:/usr/bin:/bin XDG_RUNTIME_DIR=/run/user/1003 WAYLAND_DISPLAY=wayland-0 crowbaros-files /home/crowbar/.cache/media-check-13s9jarp/audio >/tmp/files-playback.log 2>&1 </dev/null
+[23:25:42] 
+[23:25:47] guest$ chpst -u crowbar:crowbar python3 -c '
+import json, socket, time
+sock = socket.socket(socket.AF_UNIX)
+sock.settimeout(3)
+sock.connect('"'"'/home/crowbar/.cache/media-check-13s9jarp/mpv.sock'"'"')
+stream = sock.makefile('"'"'rwb'"'"', buffering=0)
+def command(*args):
+    stream.write((json.dumps({'"'"'command'"'"': args}) + '"'"'\n'"'"').encode())
+    while True:
+        reply = json.loads(stream.readline())
+        if '"'"'error'"'"' in reply:
+            return reply.get('"'"'data'"'"')
+path = command('"'"'get_property'"'"', '"'"'path'"'"')
+tracks = command('"'"'get_property'"'"', '"'"'track-list'"'"') or []
+driver = command('"'"'get_property'"'"', '"'"'current-ao'"'"')
+start = command('"'"'get_property'"'"', '"'"'time-pos'"'"')
+time.sleep(0.7)
+end = command('"'"'get_property'"'"', '"'"'time-pos'"'"')
+ok = (path == '"'"'/home/crowbar/.cache/media-check-13s9jarp/audio/Tone.wav'"'"' and driver and driver != '"'"'null'"'"'
+      and any(t['"'"'type'"'"'] == '"'"'audio'"'"' and t.get('"'"'selected'"'"') for t in tracks)
+      and start is not None and end is not None and end > start)
+if ok:
+    stream.write(b'"'"'{"command":["quit"]}\n'"'"')
+print(json.dumps([bool(ok), start, end, driver]))
+'
+[23:25:47] [true, 0.292345, 0.875664, "pipewire"]
+[23:25:47] PASS: double-clicking Tone.wav in Files plays the selected audio track in mpv — 0.29s to 0.88s via pipewire
+[23:25:48] guest$ chpst -u crowbar:crowbar python3 -c 'import os; os.mkdir('"'"'/home/crowbar/.cache/media-check-13s9jarp/video'"'"')'
+[23:25:49] 
+[23:25:49] guest$ cd /home/crowbar && setsid -f chpst -u "crowbar:$(id -Gn crowbar | tr " " :)" env -i HOME=/home/crowbar PATH=/usr/local/bin:/usr/bin:/bin XDG_RUNTIME_DIR=/run/user/1003 WAYLAND_DISPLAY=wayland-0 crowbaros-files /home/crowbar/.cache/media-check-13s9jarp/video >/tmp/files-playback.log 2>&1 </dev/null
+[23:25:49] 
+[23:25:52] guest$ chpst -u crowbar:crowbar python3 -c '
+import json, socket, time
+sock = socket.socket(socket.AF_UNIX)
+sock.settimeout(3)
+sock.connect('"'"'/home/crowbar/.cache/media-check-13s9jarp/mpv.sock'"'"')
+stream = sock.makefile('"'"'rwb'"'"', buffering=0)
+def command(*args):
+    stream.write((json.dumps({'"'"'command'"'"': args}) + '"'"'\n'"'"').encode())
+    while True:
+        reply = json.loads(stream.readline())
+        if '"'"'error'"'"' in reply:
+            return reply.get('"'"'data'"'"')
+path = command('"'"'get_property'"'"', '"'"'path'"'"')
+tracks = command('"'"'get_property'"'"', '"'"'track-list'"'"') or []
+driver = command('"'"'get_property'"'"', '"'"'current-vo'"'"')
+start = command('"'"'get_property'"'"', '"'"'time-pos'"'"')
+time.sleep(0.7)
+end = command('"'"'get_property'"'"', '"'"'time-pos'"'"')
+ok = (path == '"'"'/home/crowbar/.cache/media-check-13s9jarp/video/Motion.webm'"'"' and driver and driver != '"'"'null'"'"'
+      and any(t['"'"'type'"'"'] == '"'"'video'"'"' and t.get('"'"'selected'"'"') for t in tracks)
+      and start is not None and end is not None and end > start)
+if ok:
+    stream.write(b'"'"'{"command":["quit"]}\n'"'"')
+print(json.dumps([bool(ok), start, end, driver]))
+'
+[23:25:53] [true, 0.0, 0.75, "gpu"]
+[23:25:53] PASS: double-clicking Motion.webm in Files plays the selected video track in mpv — 0.00s to 0.75s via gpu
+[23:25:54] guest$ chpst -u crowbar:crowbar python3 -c '
+from pathlib import Path
+import json, shutil
+
+root = Path('"'"'/home/crowbar'"'"') / '"'"'.config'"'"'
+backup = Path('"'"'/home/crowbar/.cache/media-check-13s9jarp'"'"') / '"'"'original-config'"'"'
+paths = ['"'"'mpv/mpv.conf'"'"', '"'"'crowbaros/files.json'"'"']
+if True:
+    manifest = json.loads((backup / '"'"'manifest.json'"'"').read_text())
+    for rel, kind in manifest.items():
+        target = root / rel
+        saved = backup / '"'"'items'"'"' / rel
+        if kind is None:
+            if target.is_dir() and not target.is_symlink():
+                shutil.rmtree(target)
+            else:
+                target.unlink(missing_ok=True)
+        elif kind == '"'"'dir'"'"':
+            if target.exists() or target.is_symlink():
+                if target.is_dir() and not target.is_symlink():
+                    shutil.rmtree(target)
+                else:
+                    target.unlink()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(saved, target)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(saved, target)
+else:
+    items = backup / '"'"'items'"'"'
+    items.mkdir(parents=True, exist_ok=True)
+    manifest = {}
+    for rel in paths:
+        source = root / rel
+        dest = items / rel
+        if not source.exists():
+            manifest[rel] = None
+        elif source.is_dir():
+            manifest[rel] = '"'"'dir'"'"'
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(source, dest)
+        else:
+            manifest[rel] = '"'"'file'"'"'
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, dest)
+    (backup / '"'"'manifest.json'"'"').write_text(json.dumps(manifest))
+'
+[23:25:54] 
+[23:25:54] guest$ chpst -u crowbar:crowbar python3 -c 'import shutil; shutil.rmtree('"'"'/home/crowbar/.cache/media-check-13s9jarp'"'"', ignore_errors=True)'
+[23:25:54] 
+[23:26:00] RESULT: 13 passed, 0 failed
+[23:26:00] Evidence: /work/crowbaros/.lab/void-desktop-checks/20261205T232405-fjfu0k7j

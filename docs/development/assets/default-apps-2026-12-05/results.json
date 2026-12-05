@@ -1,0 +1,67 @@
+[
+  {
+    "name": "the transaction fixture starts absent",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "the only configured XBPS repository is the local fixture",
+    "passed": true,
+    "detail": "['    1 /tmp/packages-check-UOcu1HQh (RSA unsigned)']"
+  },
+  {
+    "name": "install preview leaves the installed version unchanged",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "XBPS registers the expected version after install",
+    "passed": true,
+    "detail": "crowbar-lab-fixture-1_1"
+  },
+  {
+    "name": "confirmed install changes the fixture payload",
+    "passed": true,
+    "detail": "crowbar-lab-fixture-1_1"
+  },
+  {
+    "name": "update preview leaves the installed version unchanged",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "XBPS registers the expected version after update",
+    "passed": true,
+    "detail": "crowbar-lab-fixture-2_1"
+  },
+  {
+    "name": "confirmed update changes the fixture payload",
+    "passed": true,
+    "detail": "crowbar-lab-fixture-2_1"
+  },
+  {
+    "name": "remove preview leaves the installed version unchanged",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "XBPS registers the expected version after remove",
+    "passed": true,
+    "detail": "fixture absent"
+  },
+  {
+    "name": "confirmed remove changes the fixture payload",
+    "passed": true,
+    "detail": "fixture removed"
+  },
+  {
+    "name": "double-clicking Tone.wav in Files plays the selected audio track in mpv",
+    "passed": true,
+    "detail": "0.29s to 0.88s via pipewire"
+  },
+  {
+    "name": "double-clicking Motion.webm in Files plays the selected video track in mpv",
+    "passed": true,
+    "detail": "0.00s to 0.75s via gpu"
+  }
+]
