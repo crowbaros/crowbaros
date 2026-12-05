@@ -124,7 +124,7 @@ are settled here:
      The person's own software, power, and snapshot acts run behind Fulcrum's
      ask with no password and no terminal. Thread-attributed writes, explicit
      commands, and remaining root actions stay refused with
-     `permission-denied` until their slices land.
+     `permission-denied` until their slices (#566, #568) land.
 
 The launcher also serves Viewer's fixed `wallpaper.rgba` preference through
 `wallpaper_info` (revision and dimensions) and `wallpaper_data` (pixels for

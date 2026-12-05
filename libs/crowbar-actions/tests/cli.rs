@@ -1065,6 +1065,9 @@ fn power_and_snapshot_changes_reach_the_root_helper_and_refuse_bad_arguments_fir
         RootReply::Ok {
             result: json!({ "action": "restart", "exit_code": 0 }),
         },
+        RootReply::Ok {
+            result: json!({ "action": "off", "exit_code": 0 }),
+        },
         RootReply::Error {
             code: RootErrorCode::PermissionDenied,
             message: "Refused at Fulcrum's ask.".into(),
@@ -1124,6 +1127,11 @@ fn power_and_snapshot_changes_reach_the_root_helper_and_refuse_bad_arguments_fir
     assert!(restart.status.success(), "{}", String::from_utf8_lossy(&restart.stderr));
     assert_eq!(String::from_utf8(restart.stdout).unwrap().trim(), "Restarting.");
 
+    let off = home.run_with_env(&["power", "off", "--json"], None, &env);
+    assert!(off.status.success(), "{}", String::from_utf8_lossy(&off.stderr));
+    let val: Value = serde_json::from_slice(&off.stdout).unwrap();
+    assert_eq!(val, json!({ "action": "off", "exit_code": 0 }));
+
     let refused = home.run_with_env(&["power", "sleep", "--json"], None, &env);
     assert_eq!(
         refused.status.code(),
@@ -1144,6 +1152,7 @@ fn power_and_snapshot_changes_reach_the_root_helper_and_refuse_bad_arguments_fir
             act("snapshots", "create", json!({ "label": "before-update" })),
             act("snapshots", "restore", json!({ "label": "before-update" })),
             act("power", "restart", json!({})),
+            act("power", "off", json!({})),
             act("power", "sleep", json!({})),
         ]
     );
