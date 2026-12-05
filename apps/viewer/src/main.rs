@@ -6,14 +6,14 @@ use crowbaros_viewer::{
     pdf_document::{PdfDocument, SearchHit},
 };
 use gpui::{
-    Action, AnyElement, AnyWindowHandle, Application, Bounds, ClipboardItem, Context, Entity, FocusHandle, Image,
-    ImageFormat, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, Point, RenderImage,
-    ScrollHandle, ScrollStrategy, Size, Subscription, UniformListScrollHandle, Window, WindowBounds, WindowOptions,
-    actions, div, img, prelude::*, px, rgb, size, uniform_list,
+    Action, AnyElement, AnyWindowHandle, Bounds, ClipboardItem, Context, Entity, FocusHandle, Image, ImageFormat,
+    KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, Point, RenderImage, ScrollHandle,
+    ScrollStrategy, Size, Subscription, UniformListScrollHandle, Window, WindowBounds, WindowOptions, actions, div,
+    img, prelude::*, px, rgb, size, uniform_list,
 };
 use gpui_component::{
     Root,
-    input::{Input, InputState, RopeExt},
+    input::{InputState, RopeExt, Textarea, TextareaState},
 };
 use std::{
     collections::BTreeMap,
@@ -81,7 +81,7 @@ enum Prompt {
 struct Viewer {
     focus: FocusHandle,
     field: Entity<InputState>,
-    text_field: Entity<InputState>,
+    text_field: Entity<TextareaState>,
     window: AnyWindowHandle,
     palette: UiPalette,
     path: Option<PathBuf>,
@@ -123,7 +123,7 @@ impl Viewer {
         let mut s = Self {
             focus: cx.focus_handle(),
             field: cx.new(|cx| InputState::new(w, cx)),
-            text_field: cx.new(|cx| InputState::new(w, cx).multi_line(true)),
+            text_field: cx.new(|cx| TextareaState::new(w, cx)),
             window: w.window_handle(),
             palette,
             path: None,
@@ -160,7 +160,7 @@ impl Viewer {
             image_scroll: ScrollHandle::new(),
             drag: None,
         };
-        s.focus.focus(w);
+        s.focus.focus(w, cx);
         if let Some(path) = path {
             s.open(path, cx);
         }
@@ -470,7 +470,7 @@ impl Viewer {
         let Some(prompt) = self.prompt.take() else {
             return;
         };
-        self.focus.focus(w);
+        self.focus.focus(w, cx);
         match prompt {
             Prompt::Open => self.open(PathBuf::from(value), cx),
             Prompt::Page => {
@@ -789,7 +789,7 @@ impl Render for Viewer {
                     })
                     .collect::<Vec<_>>()
             })
-            .track_scroll(self.scroll.clone())
+            .track_scroll(&self.scroll)
             .h_full()
             .w_full();
             let mut row = div().flex().size_full().min_h_0();
@@ -812,7 +812,7 @@ impl Render for Viewer {
                         .h_full()
                         .flex_shrink_0()
                         .bg(rgb(p.surface))
-                        .on_scroll_wheel(cx.listener(|_, _, _, cx| {
+                        .on_scroll(cx.listener(|_, _, _, cx| {
                             let entity = cx.entity();
                             cx.defer(move |cx| {
                                 entity.update(cx, |s, cx| {
@@ -874,7 +874,7 @@ impl Render for Viewer {
                                     })
                                     .collect::<Vec<_>>()
                             })
-                            .track_scroll(self.thumbnail_scroll.clone())
+                            .track_scroll(&self.thumbnail_scroll)
                             .w(px(144.))
                             .h_full()
                             .flex_shrink_0()
@@ -888,7 +888,7 @@ impl Render for Viewer {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .on_scroll_wheel(cx.listener(|_, _, _, cx| {
+                    .on_scroll(cx.listener(|_, _, _, cx| {
                         let entity = cx.entity();
                         cx.defer(move |cx| {
                             entity.update(cx, |s, cx| {
@@ -961,8 +961,9 @@ impl Render for Viewer {
                                 .flex_1()
                                 .min_h_0()
                                 .child(
-                                    Input::new(&self.text_field)
-                                        .disabled(true)
+                                    // Read-only keeps focus, selection, and copy, as disabled did before.
+                                    Textarea::new(&self.text_field)
+                                        .readonly(true)
                                         .appearance(false)
                                         .h_full()
                                         .text_color(rgb(p.text))
@@ -1127,7 +1128,7 @@ impl Render for Viewer {
                     s.text_field.update(cx, |field, cx| field.focus(w, cx));
                     s.text_focus_pending = s.text_page != Some(s.page);
                 } else {
-                    s.focus.focus(w);
+                    s.focus.focus(w, cx);
                 }
                 cx.notify();
             }))
@@ -1136,7 +1137,7 @@ impl Render for Viewer {
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(|s, _: &Dismiss, w, cx| {
                 s.prompt = None;
-                s.focus.focus(w);
+                s.focus.focus(w, cx);
                 cx.notify();
             }))
             .child(
@@ -1224,7 +1225,7 @@ impl Render for Viewer {
                         Prompt::Find => "Find in document",
                         Prompt::Page => "Page number",
                     })
-                    .child(Input::new(&self.field))
+                    .child(crowbar_ui::component_input(&self.field, w, cx))
                     .child(self.button("confirm", "Go", Confirm, true, w))
                     .child(self.button("cancel", "Cancel", Dismiss, true, w)),
             );
@@ -1306,8 +1307,8 @@ fn main() {
         return;
     }
     let path = first.map(PathBuf::from);
-    Application::new()
-        .with_assets(gpui_component_assets::Assets)
+    gpui_platform::application()
+        .with_assets(gpui_kit_assets::Assets)
         .run(move |cx| {
             bootstrap_component_app(cx);
             cx.bind_keys([

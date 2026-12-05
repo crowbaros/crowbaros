@@ -3,7 +3,7 @@
 //! through `ActivePopover` with explicit imports (no `use super::*`).
 
 use crowbar_ui::{FocusPool, bind_activate};
-use gpui::{layer_shell::*, prelude::*, *};
+use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use crate::launcher_client::{LauncherClient, THEME_STUDIO_DESKTOP};
 use crate::ui::{ActivePopover, BAR_HEIGHT, Close, Model, clear_active_popover_if, close_active_popover, layer};
@@ -76,7 +76,7 @@ impl ThemeSwitcher {
                 cx.notify();
             });
             if launched {
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     if model.read(cx).is_theme_switcher_open() {
                         close_active_popover(&model, cx);
                     }
@@ -257,9 +257,9 @@ impl Render for ThemeSwitcher {
             .on_key_down(|e, w, cx| {
                 if e.keystroke.key == "tab" {
                     if e.keystroke.modifiers.shift {
-                        w.focus_prev();
+                        w.focus_prev(cx);
                     } else {
-                        w.focus_next();
+                        w.focus_next(cx);
                     }
                     cx.stop_propagation();
                 }
@@ -288,7 +288,7 @@ pub fn toggle(model: Entity<Model>, cx: &mut App) {
         ),
         move |w, cx| {
             let focus = cx.focus_handle();
-            w.focus(&focus);
+            w.focus(&focus, cx);
             cx.new(|_| ThemeSwitcher {
                 model: shared,
                 focus,

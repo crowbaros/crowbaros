@@ -979,7 +979,6 @@ dependencies = [
  "crowbar-theme",
  "gpui-component",
  "gpui-pre",
- "libc",
  "unicode-segmentation",
 ]
 

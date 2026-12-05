@@ -6,12 +6,12 @@ use crowbar_ui::{
 };
 use crowbaros_calc::{Calculator, Page};
 use gpui::{
-    App, Application, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyBinding, Subscription, Window,
+    App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyBinding, Subscription, Window,
     WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size,
 };
 use gpui_component::{
     Root,
-    input::{Input, InputEvent, InputState},
+    input::{InputEvent, InputState},
 };
 
 actions!(
@@ -70,7 +70,7 @@ impl Calc {
             InputEvent::PressEnter { .. } => this.execute(Control::Evaluate, w, cx),
             _ => (),
         });
-        input.read(cx).focus_handle(cx).focus(w);
+        input.read(cx).focus_handle(cx).focus(w, cx);
         Self {
             calculator: Calculator::default(),
             input,
@@ -143,7 +143,7 @@ impl Calc {
                 return;
             }
         }
-        self.input.read(cx).focus_handle(cx).focus(w);
+        self.input.read(cx).focus_handle(cx).focus(w, cx);
         cx.notify();
     }
     // Each argument is one fact about the control; a struct for them would only rename them.
@@ -253,7 +253,11 @@ impl Render for Calc {
             .gap_2()
             .pb_3()
             .child(div().text_color(rgb(p.muted)).text_size(px(12.)).child("Expression"))
-            .child(div().font_family(FONT_MONO).child(Input::new(&self.input)))
+            .child(
+                div()
+                    .font_family(FONT_MONO)
+                    .child(crowbar_ui::component_input(&self.input, w, cx)),
+            )
             .child(
                 div()
                     .id("result")
@@ -461,10 +465,10 @@ impl Render for Calc {
             .capture_action(cx.listener(|m, _: &CopyResult, w, cx| m.execute(Control::Copy, w, cx)))
             .capture_action(cx.listener(|m, _: &gpui_component::input::Copy, w, cx| m.execute(Control::Copy, w, cx)))
             .on_action(cx.listener(|m, _: &Clear, w, cx| m.execute(Control::Clear, w, cx)))
-            .on_action(cx.listener(|m, _: &Expression, w, cx| m.input.read(cx).focus_handle(cx).focus(w)))
+            .on_action(cx.listener(|m, _: &Expression, w, cx| m.input.read(cx).focus_handle(cx).focus(w, cx)))
             .on_action(cx.listener(|m, _: &Quit, w, cx| m.execute(Control::Close, w, cx)))
-            .on_action(|_: &Tab, w, _| w.focus_next())
-            .on_action(|_: &BackTab, w, _| w.focus_prev())
+            .on_action(|_: &Tab, w, cx| w.focus_next(cx))
+            .on_action(|_: &BackTab, w, cx| w.focus_prev(cx))
             .child(crowbar_ui::titlebar("Calculator", close_btn, p))
             .child(mode_bar)
             .child(
@@ -511,38 +515,43 @@ impl Render for Calc {
             )
     }
 }
+// GPUI Kit pads an input 10px, tints its fill in a dark theme, and rings it
+// when focused. Keep the look it had before: 12px, the window's background, a
+// faint shadow, and a border in the ring color while focused.
 fn main() {
     if std::env::args().any(|a| a == "--version") {
         println!("crowbaros-calc {}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    Application::new().with_assets(gpui_component_assets::Assets).run(|cx| {
-        bootstrap_component_app(cx);
-        cx.bind_keys([
-            KeyBinding::new("alt-1", Standard, Some("Calculator")),
-            KeyBinding::new("alt-2", Scientific, Some("Calculator")),
-            KeyBinding::new("alt-3", Programmer, Some("Calculator")),
-            KeyBinding::new("ctrl-enter", Evaluate, Some("Calculator")),
-            KeyBinding::new("ctrl-c", CopyResult, Some("Calculator")),
-            KeyBinding::new("escape", Clear, Some("Calculator")),
-            KeyBinding::new("ctrl-l", Expression, Some("Calculator")),
-            KeyBinding::new("ctrl-q", Quit, Some("Calculator")),
-            KeyBinding::new("tab", Tab, Some("Calculator")),
-            KeyBinding::new("shift-tab", BackTab, Some("Calculator")),
-        ]);
-        let bounds = Bounds::centered(None, size(px(900.), px(760.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(780.), px(620.))),
-                app_id: Some("com.crowbaros.Calc".into()),
-                ..Default::default()
-            },
-            |w, cx| {
-                let calc = cx.new(|cx| Calc::new(w, cx));
-                cx.new(|cx| Root::new(calc, w, cx))
-            },
-        )
-        .expect("open Calculator window");
-    });
+    gpui_platform::application()
+        .with_assets(gpui_kit_assets::Assets)
+        .run(|cx| {
+            bootstrap_component_app(cx);
+            cx.bind_keys([
+                KeyBinding::new("alt-1", Standard, Some("Calculator")),
+                KeyBinding::new("alt-2", Scientific, Some("Calculator")),
+                KeyBinding::new("alt-3", Programmer, Some("Calculator")),
+                KeyBinding::new("ctrl-enter", Evaluate, Some("Calculator")),
+                KeyBinding::new("ctrl-c", CopyResult, Some("Calculator")),
+                KeyBinding::new("escape", Clear, Some("Calculator")),
+                KeyBinding::new("ctrl-l", Expression, Some("Calculator")),
+                KeyBinding::new("ctrl-q", Quit, Some("Calculator")),
+                KeyBinding::new("tab", Tab, Some("Calculator")),
+                KeyBinding::new("shift-tab", BackTab, Some("Calculator")),
+            ]);
+            let bounds = Bounds::centered(None, size(px(900.), px(760.)), cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(780.), px(620.))),
+                    app_id: Some("com.crowbaros.Calc".into()),
+                    ..Default::default()
+                },
+                |w, cx| {
+                    let calc = cx.new(|cx| Calc::new(w, cx));
+                    cx.new(|cx| Root::new(calc, w, cx))
+                },
+            )
+            .expect("open Calculator window");
+        });
 }

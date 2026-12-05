@@ -146,12 +146,14 @@ pub(crate) fn popover_shadow(p: Palette) -> Vec<BoxShadow> {
                 offset: point(px(0.), px(12.)),
                 blur_radius: px(28.),
                 spread_radius: px(-2.),
+                inset: false,
             },
             BoxShadow {
                 color: hsla(0., 0., 0., 0.35),
                 offset: point(px(0.), px(2.)),
                 blur_radius: px(6.),
                 spread_radius: px(0.),
+                inset: false,
             },
         ]
     } else {
@@ -161,12 +163,14 @@ pub(crate) fn popover_shadow(p: Palette) -> Vec<BoxShadow> {
                 offset: point(px(0.), px(10.)),
                 blur_radius: px(26.),
                 spread_radius: px(-2.),
+                inset: false,
             },
             BoxShadow {
                 color: hsla(0.58, 0.25, 0.12, 0.08),
                 offset: point(px(0.), px(2.)),
                 blur_radius: px(6.),
                 spread_radius: px(0.),
+                inset: false,
             },
         ]
     }

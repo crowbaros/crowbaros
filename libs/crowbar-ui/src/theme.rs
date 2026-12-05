@@ -227,17 +227,20 @@ pub fn sync_component_theme(palette: UiPalette, cx: &mut gpui::App) {
         None,
         cx,
     );
-    let theme = Theme::global_mut(cx);
-    theme.font_family = crate::FONT_UI.into();
-    theme.mono_font_family = crate::FONT_MONO.into();
-    theme.colors.background = rgb(palette.canvas).into();
-    theme.colors.foreground = rgb(palette.text).into();
-    theme.colors.border = rgb(palette.line).into();
-    theme.colors.ring = rgb(palette.focus).into();
-    theme.colors.caret = rgb(palette.focus).into();
-    theme.colors.selection = rgba(palette.selection_bg()).into();
-    theme.colors.input = rgb(palette.surface).into();
-    theme.colors.muted_foreground = rgb(palette.muted).into();
+    // Through `Theme::update`, so the library's tokens, which its `Root` and
+    // controls draw with, take these colours too.
+    Theme::update(cx, |theme| {
+        theme.font_family = crate::FONT_UI.into();
+        theme.mono_font_family = crate::FONT_MONO.into();
+        theme.colors.background = rgb(palette.canvas).into();
+        theme.colors.foreground = rgb(palette.text).into();
+        theme.colors.border = rgb(palette.line).into();
+        theme.colors.ring = rgb(palette.focus).into();
+        theme.colors.caret = rgb(palette.focus).into();
+        theme.colors.selection = rgba(palette.selection_bg()).into();
+        theme.colors.input = rgb(palette.surface).into();
+        theme.colors.muted_foreground = rgb(palette.muted).into();
+    });
 }
 
 /// Load the initial user [`ActiveTheme`], sync `gpui_component::Theme`, and spawn a live watcher
@@ -529,6 +532,11 @@ mod tests {
             assert_eq!(theme.colors.selection, rgba(light.selection_bg()).into());
             assert_eq!(theme.colors.input, rgb(light.surface).into());
             assert_eq!(theme.colors.muted_foreground, rgb(light.muted).into());
+            // The library's `Root` paints its tokens' background, not `colors`.
+            let canvas: gpui::Hsla = rgb(light.canvas).into();
+            assert_eq!(theme.tokens.background, canvas.into());
+            let surface: gpui::Hsla = rgb(light.surface).into();
+            assert_eq!(theme.tokens.input, surface.into());
         });
     }
 }

@@ -15,16 +15,13 @@ gpui-component = ["dep:gpui-component"]
 gpui = { package = "gpui-pre", version = "=0.3.15", default-features = false, features = ["wayland"] }
 crowbar-theme = { path = "../crowbar-theme" }
 unicode-segmentation = "1"
-# GPUI 0.2.2 -> zed-async-tar -> xattr 0.2.3 references ENOATTR, removed in
-# libc 0.2.190. Keep the same pin as CrowbarOS native apps.
-libc = "=0.2.189"
 gpui-component = { version = "=0.12.0", optional = true }
 
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.15", features = ["test-support"] }
 
-# The shell's GPUI 0.2.2, with its patches: among them, a still window
-# commits nothing. apps/shell/packaging/prepare-gpui.py makes it.
+# The shell's GPUI: gpui-pre 0.3.15 with our patches.
+# apps/shell/packaging/prepare-gpui.py makes it.
 [patch.crates-io]
 gpui-pre = { path = "../../apps/shell/gpui-source/gpui" }
 gpui-pre-linux = { path = "../../apps/shell/gpui-source/gpui_linux" }

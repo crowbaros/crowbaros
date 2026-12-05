@@ -17,7 +17,7 @@ pub(crate) fn mix_color(a: u32, b: u32, t: f32) -> u32 {
     style::mix(a, b, t)
 }
 
-use gpui::{layer_shell::*, prelude::*, *};
+use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use std::{
     cell::RefCell,
     rc::Rc,
@@ -1064,7 +1064,7 @@ impl AgentSurface {
     }
 
     pub(crate) fn near_bottom(&self) -> bool {
-        self.scroll.max_offset().height + self.scroll.offset().y <= px(2.)
+        self.scroll.max_offset().y + self.scroll.offset().y <= px(2.)
     }
 
     /// Dispatches an `AgentIntent` from a view handler where `window` is at
@@ -1131,21 +1131,21 @@ impl AgentSurface {
             ViewEffect::Focus(target) => {
                 if let Some(window) = window {
                     match target {
-                        FocusTarget::Surface => window.focus(&self.focus),
-                        FocusTarget::Composer => window.focus(&self.input.focus_handle(cx)),
+                        FocusTarget::Surface => window.focus(&self.focus, cx),
+                        FocusTarget::Composer => window.focus(&self.input.focus_handle(cx), cx),
                         // The name's field shows only at its step of the popup;
                         // until then the keyboard is in the popup's search.
                         FocusTarget::ProjectName if self.project_step == ProjectStep::Name => {
-                            window.focus(&self.project_name_input.focus_handle(cx))
+                            window.focus(&self.project_name_input.focus_handle(cx), cx)
                         }
                         // Its first step has no field: the keys go to the popup.
                         FocusTarget::ProjectName | FocusTarget::ProjectFolder
                             if self.project_step == ProjectStep::Sources =>
                         {
-                            window.focus(&self.focus)
+                            window.focus(&self.focus, cx)
                         }
                         FocusTarget::ProjectName | FocusTarget::ProjectFolder => {
-                            window.focus(&self.project_search.focus_handle(cx))
+                            window.focus(&self.project_search.focus_handle(cx), cx)
                         }
                     }
                 } else {
@@ -1188,7 +1188,7 @@ impl AgentSurface {
     pub(crate) fn send_again(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
         self.dispatch_intent(AgentIntent::DraftChanged(message), window, cx);
         self.dispatch_intent(AgentIntent::Enter, window, cx);
-        window.focus(&self.input.focus_handle(cx));
+        window.focus(&self.input.focus_handle(cx), cx);
     }
 
     /// Takes one of the project popup's ways: a new folder from a name, or
@@ -1200,14 +1200,14 @@ impl AgentSurface {
             "new" => {
                 self.project_step = ProjectStep::Name;
                 self.action(ThreadAction::PickProjectPlace("~/Projects".into()), window, cx);
-                window.focus(&self.project_name_input.focus_handle(cx));
+                window.focus(&self.project_name_input.focus_handle(cx), cx);
             }
             _ => {
                 self.project_step = ProjectStep::Folder;
                 if !self.model.read(cx).agent.project().browse_open {
                     self.action(ThreadAction::ToggleProjectBrowse, window, cx);
                 }
-                window.focus(&self.project_search.focus_handle(cx));
+                window.focus(&self.project_search.focus_handle(cx), cx);
             }
         }
         cx.notify();
@@ -1231,7 +1231,7 @@ impl AgentSurface {
                 self.project_step = ProjectStep::Sources;
                 self.project_row = 0;
                 self.project_search.update(cx, |input, cx| input.set_text("", cx));
-                window.focus(&self.focus);
+                window.focus(&self.focus, cx);
                 cx.notify();
             }
         }
@@ -1261,7 +1261,7 @@ impl AgentSurface {
         self.picker_provider = None;
         self.picker_search.update(cx, |input, cx| input.set_text("", cx));
         self.dispatch_intent(AgentIntent::PickerOpened, window, cx);
-        window.focus(&self.picker_search.focus_handle(cx));
+        window.focus(&self.picker_search.focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -1273,7 +1273,7 @@ impl AgentSurface {
         self.picker_open = false;
         self.picker_closed = from_outside.then(std::time::Instant::now);
         self.dispatch_intent(AgentIntent::PickerClosed, window, cx);
-        window.focus(&self.input.focus_handle(cx));
+        window.focus(&self.input.focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -1391,7 +1391,7 @@ impl AgentSurface {
         cx.defer(move |cx| {
             cx.spawn(async move |cx| {
                 cx.background_executor().timer(Duration::from_millis(40)).await;
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     model.update(cx, |m, _| {
                         m.drawer_place.popped = popped;
                         m.drawer_place_keeper.keep(m.drawer_place);
@@ -1503,6 +1503,10 @@ fn agent_window_options() -> WindowOptions {
             size(px(width), px(height)),
         ))),
         window_min_size: Some(size(px(min_width), px(min_height))),
+        // As the shell's layers: no frame limit when unfocused or in low power.
+        inactive_frame_interval: None,
+        low_power_frame_interval: None,
+        thermal_frame_interval: None,
         ..Default::default()
     }
 }

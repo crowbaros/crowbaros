@@ -6,13 +6,13 @@ use crowbar_ui::{
 use crowbaros_monitor::services::{self as service_actions, ServiceAct, ServiceState};
 use crowbaros_monitor::{metrics::*, system::*};
 use gpui::{
-    App, Application, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding, PathBuilder, ScrollStrategy,
-    Subscription, Task, UniformListScrollHandle, Window, WindowBounds, WindowOptions, actions, canvas, div, point,
-    prelude::*, px, rgb, size, uniform_list,
+    App, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding, PathBuilder, ScrollStrategy, Subscription, Task,
+    UniformListScrollHandle, Window, WindowBounds, WindowOptions, actions, canvas, div, point, prelude::*, px, rgb,
+    size, uniform_list,
 };
 use gpui_component::{
     Root,
-    input::{Input, InputEvent, InputState},
+    input::{InputEvent, InputState},
 };
 use std::{collections::BTreeMap, time::Duration};
 
@@ -85,7 +85,7 @@ impl Monitor {
                 let Some(entity) = this.upgrade() else {
                     break;
                 };
-                let details = entity.read_with(cx, |m, _| m.page == Page::Services).unwrap_or(false);
+                let details = entity.read_with(cx, |m, _| m.page == Page::Services);
                 drop(entity);
                 let (next, result) = cx
                     .background_executor()
@@ -111,7 +111,7 @@ impl Monitor {
             }
         });
         let focus = cx.focus_handle();
-        focus.focus(w);
+        focus.focus(w, cx);
         Self {
             page: Page::Overview,
             palette,
@@ -220,7 +220,7 @@ impl Monitor {
             Control::Page(page) => {
                 self.page = page;
                 self.message.clear();
-                self.focus.focus(w);
+                self.focus.focus(w, cx);
             }
             Control::Sort(sort) => {
                 if self.sort == sort {
@@ -245,19 +245,19 @@ impl Monitor {
                 {
                     self.message.clear();
                     self.confirmation = Some(p);
-                    self.controls.handle(Control::Cancel, cx).focus(w);
+                    self.controls.handle(Control::Cancel, cx).focus(w, cx);
                 }
             }
             Control::Confirm => {
                 if let Some(p) = self.confirmation.take() {
                     self.signal(p, Signal::Kill, cx);
-                    self.focus.focus(w);
+                    self.focus.focus(w, cx);
                 }
             }
             Control::Cancel => {
                 self.confirmation = None;
                 self.message.clear();
-                self.focus.focus(w);
+                self.focus.focus(w, cx);
             }
             Control::Close => w.remove_window(),
             Control::Service(key, act) => self.service_act(key, act, cx),
@@ -600,7 +600,7 @@ impl Monitor {
                                 .on_click(cx.listener(move |m, _, w, cx| {
                                     if m.confirmation.is_none() {
                                         m.selected = Some(id);
-                                        m.focus.focus(w);
+                                        m.focus.focus(w, cx);
                                         cx.notify();
                                     }
                                 }))
@@ -628,7 +628,7 @@ impl Monitor {
                     .collect::<Vec<_>>()
             })
         })
-        .track_scroll(self.scroll.clone())
+        .track_scroll(&self.scroll)
         .w_full()
         .flex_1()
         .min_h_0();
@@ -647,7 +647,7 @@ impl Monitor {
             .flex_col()
             .gap_3()
             .child(div().text_size(px(28.)).child("Processes"))
-            .child(Input::new(&self.query))
+            .child(crowbar_ui::component_input(&self.query, w, cx))
             .child(div().text_color(rgb(p.muted)).child(format!(
                 "{} processes · CPU uses 100% per core · ↑/↓ select · Ctrl+E end · Ctrl+K force quit",
                 self.rows.len()
@@ -870,7 +870,7 @@ impl Render for Monitor {
                 if m.confirmation.is_none() {
                     m.page = Page::Processes;
                     m.message.clear();
-                    m.query.read(cx).focus_handle(cx).focus(w);
+                    m.query.read(cx).focus_handle(cx).focus(w, cx);
                     cx.notify();
                 }
             }))
@@ -881,8 +881,8 @@ impl Render for Monitor {
             .on_action(cx.listener(|m, _: &Next, _, cx| m.move_selection(1, cx)))
             .on_action(cx.listener(|m, _: &Previous, _, cx| m.move_selection(-1, cx)))
             .on_action(cx.listener(|m, _: &Quit, w, cx| m.execute(Control::Close, w, cx)))
-            .on_action(|_: &Tab, w, _| w.focus_next())
-            .on_action(|_: &BackTab, w, _| w.focus_prev())
+            .on_action(|_: &Tab, w, cx| w.focus_next(cx))
+            .on_action(|_: &BackTab, w, cx| w.focus_prev(cx))
             .child(crowbar_ui::titlebar("Monitor", close_btn, p))
             .child(
                 div()
@@ -964,38 +964,40 @@ fn main() {
         }
         return;
     }
-    Application::new().with_assets(gpui_component_assets::Assets).run(|cx| {
-        bootstrap_component_app(cx);
-        cx.bind_keys([
-            KeyBinding::new("alt-1", Overview, Some("Monitor")),
-            KeyBinding::new("alt-2", Processes, Some("Monitor")),
-            KeyBinding::new("alt-3", Services, Some("Monitor")),
-            KeyBinding::new("ctrl-f", Search, Some("Monitor")),
-            KeyBinding::new("ctrl-e", End, Some("Monitor")),
-            KeyBinding::new("ctrl-k", Force, Some("Monitor")),
-            KeyBinding::new("ctrl-enter", Confirm, Some("Monitor")),
-            KeyBinding::new("escape", Dismiss, Some("Monitor")),
-            KeyBinding::new("down", Next, Some("Monitor && !Input")),
-            KeyBinding::new("up", Previous, Some("Monitor && !Input")),
-            KeyBinding::new("ctrl-q", Quit, Some("Monitor")),
-            KeyBinding::new("tab", Tab, Some("Monitor")),
-            KeyBinding::new("shift-tab", BackTab, Some("Monitor")),
-        ]);
-        let bounds = Bounds::centered(None, size(px(1000.), px(760.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(840.), px(560.))),
-                app_id: Some("com.crowbaros.Monitor".into()),
-                ..Default::default()
-            },
-            |w, cx| {
-                let monitor = cx.new(|cx| Monitor::new(w, cx));
-                cx.new(|cx| Root::new(monitor, w, cx))
-            },
-        )
-        .expect("open Monitor window");
-    });
+    gpui_platform::application()
+        .with_assets(gpui_kit_assets::Assets)
+        .run(|cx| {
+            bootstrap_component_app(cx);
+            cx.bind_keys([
+                KeyBinding::new("alt-1", Overview, Some("Monitor")),
+                KeyBinding::new("alt-2", Processes, Some("Monitor")),
+                KeyBinding::new("alt-3", Services, Some("Monitor")),
+                KeyBinding::new("ctrl-f", Search, Some("Monitor")),
+                KeyBinding::new("ctrl-e", End, Some("Monitor")),
+                KeyBinding::new("ctrl-k", Force, Some("Monitor")),
+                KeyBinding::new("ctrl-enter", Confirm, Some("Monitor")),
+                KeyBinding::new("escape", Dismiss, Some("Monitor")),
+                KeyBinding::new("down", Next, Some("Monitor && !Input")),
+                KeyBinding::new("up", Previous, Some("Monitor && !Input")),
+                KeyBinding::new("ctrl-q", Quit, Some("Monitor")),
+                KeyBinding::new("tab", Tab, Some("Monitor")),
+                KeyBinding::new("shift-tab", BackTab, Some("Monitor")),
+            ]);
+            let bounds = Bounds::centered(None, size(px(1000.), px(760.)), cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(840.), px(560.))),
+                    app_id: Some("com.crowbaros.Monitor".into()),
+                    ..Default::default()
+                },
+                |w, cx| {
+                    let monitor = cx.new(|cx| Monitor::new(w, cx));
+                    cx.new(|cx| Root::new(monitor, w, cx))
+                },
+            )
+            .expect("open Monitor window");
+        });
 }
 
 #[cfg(test)]

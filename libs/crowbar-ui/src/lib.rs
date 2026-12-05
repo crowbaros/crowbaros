@@ -5,6 +5,8 @@
 
 pub use crowbar_theme;
 
+#[cfg(feature = "gpui-component")]
+pub mod component_input;
 pub mod components;
 pub mod draft;
 pub mod focus;
@@ -12,6 +14,8 @@ pub mod text_buffer;
 pub mod text_input;
 pub mod theme;
 
+#[cfg(feature = "gpui-component")]
+pub use component_input::component_input;
 pub use components::{
     ButtonVariant, action_button, action_chip, badge, bind_activate, button, card, confirm_bar, divider,
     is_activate_key, prompt_bar, section_header, sidebar, status_footer, swatch_strip, titlebar,

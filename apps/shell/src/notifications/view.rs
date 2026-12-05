@@ -5,7 +5,7 @@
 //! with no shadow, blur, or motion. It moves left of the Agent's surface
 //! while that is up, so it never covers it.
 
-use gpui::{layer_shell::*, prelude::*, *};
+use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use super::{Card, Hide};
 use crate::ui::{BAR_HEIGHT, Model, layer_with_margin};
@@ -249,7 +249,7 @@ pub fn receive(model: &Entity<Model>, number: u64, message: ToShell, cx: &mut Ap
                 let expire = model.clone();
                 cx.spawn(async move |cx| {
                     cx.background_executor().timer(timeout).await;
-                    let _ = cx.update(|cx| {
+                    cx.update(|cx| {
                         if expire.update(cx, |m, _| m.notifications.expire(id, seq)) {
                             hidden(&expire, id, Hide::Expired, cx);
                             sync(&expire, cx);

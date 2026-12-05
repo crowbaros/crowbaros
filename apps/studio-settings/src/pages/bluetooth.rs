@@ -198,7 +198,7 @@ impl BluetoothPage {
                             .h(px(34.))
                             .px_3()
                             .on_click(cx.listener(move |this, _, w, cx| {
-                                w.focus(&scan_focus_click);
+                                w.focus(&scan_focus_click, cx);
                                 let path = adapter_path_scan.clone();
                                 this.pages.bluetooth.mutate_bluetooth(
                                     if next_discover {
@@ -248,7 +248,7 @@ impl BluetoothPage {
                                     p.text
                                 })))
                                 .on_click(cx.listener(move |this, _, w, cx| {
-                                    w.focus(&power_focus_click);
+                                    w.focus(&power_focus_click, cx);
                                     let path = adapter_path_power.clone();
                                     this.pages.bluetooth.mutate_bluetooth(
                                         if next_power { "power-on" } else { "power-off" },

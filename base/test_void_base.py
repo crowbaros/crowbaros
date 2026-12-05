@@ -219,7 +219,7 @@ class RootfsTrust(unittest.TestCase):
             for retired in ('reached', 'changes', 'reachable_source', 'config_read', 'ROOT_CODE'):
                 self.assertFalse(hasattr(mod, retired), f'{mod.__name__}.{retired}')
 
-    def test_a_build_root_installed_without_cargo_is_not_trusted(self):
+    def test_a_build_root_installed_without_its_linker_is_not_trusted(self):
         build_root = rootfs.WORK / 'buildroot'
         with patch.object(image, 'BUILD_ROOT', build_root), \
                 patch.object(rootfs, 'run', lambda *args, **kw: None):
@@ -257,6 +257,55 @@ class PinFixture(unittest.TestCase):
             info.size = len(data)
             tar.addfile(info, io.BytesIO(data))
         return out.getvalue()
+
+
+class RustToolchain(PinFixture):
+    """The desktop is built with the Rust the configuration pins, installed
+    once for each pin."""
+
+    URL = 'https://example.org/dist/rust-9.9.9-x86_64-unknown-linux-gnu.tar.xz'
+
+    def setUp(self):
+        super().setUp()
+        self.installs = []
+        curl = rootfs.run
+
+        def run(*args, **kw):
+            command = [str(a) for a in args]
+            if command[0] != 'bash':
+                return curl(*args, **kw)
+            self.assertTrue(command[1].endswith('rust-9.9.9-x86_64-unknown-linux-gnu/install.sh'))
+            prefix = Path(next(a for a in command if a.startswith('--prefix=')).split('=', 1)[1])
+            (prefix / 'bin').mkdir(parents=True)
+            (prefix / 'bin/cargo').write_text('cargo')
+            self.installs.append(command)
+
+        p = patch.object(rootfs, 'run', run)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def serve(self, data):
+        archive = self.tar('rust-9.9.9-x86_64-unknown-linux-gnu/install.sh', data)
+        rootfs.CFG['rust_url'] = self.URL
+        rootfs.CFG['rust_sha256'] = hashlib.sha256(archive).hexdigest()
+        self.downloads[self.URL] = archive
+
+    def test_the_pinned_rust_is_installed_once(self):
+        self.serve(b'#!/bin/bash\n')
+        toolchain = image.rust_toolchain()
+        self.assertTrue((toolchain / 'bin/cargo').exists())
+        self.assertIn('--components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu', self.installs[0])
+        self.assertEqual(image.rust_toolchain(), toolchain)
+        self.assertEqual(len(self.installs), 1)
+        # No half-made install is left beside it.
+        self.assertEqual([p.name for p in self.cache.iterdir() if '-toolchain.' in p.name], [])
+
+    def test_an_archive_that_is_not_the_pinned_one_is_refused(self):
+        self.serve(b'#!/bin/bash\n')
+        self.downloads[self.URL] = self.tar('rust-9.9.9-x86_64-unknown-linux-gnu/install.sh', b'other')
+        with self.assertRaises(SystemExit):
+            image.rust_toolchain()
+        self.assertEqual(self.installs, [])
 
 
 class StaticXbps(PinFixture):
@@ -379,6 +428,7 @@ class BuildFixture(unittest.TestCase):
             (image, [('TARGET', self.work / 'target'), ('BASE_DISK', self.work / 'base.raw'),
                      ('BUILD_ROOT', self.work / 'buildroot'), ('KEY', self.work / 'id_ed25519'),
                      ('preflight', lambda **kw: None), ('opencode', lambda: Path('/opencode')),
+                     ('rust_toolchain', lambda: Path('/rust')),
                      ('appimage_runtime', lambda: Path('/appimage-runtime')),
                      ('ACCOUNT_FILE', Path(temporary.name) / 'account.json')]),
         ]:
@@ -417,6 +467,17 @@ class Desktop(BuildFixture):
         image.compile_desktop(force=False)
         self.assertTrue((self.cargo_home / 'registry').is_dir())
         self.assertTrue((self.cargo_home / 'git').is_dir())
+
+    def test_the_desktop_builds_with_the_pinned_rust_and_not_voids(self):
+        image.compile_desktop(force=False)
+        build = next(env for command, env in zip(self.commands, self.envs)
+                     if any(str(arg).endswith('host/build.sh') for arg in command))
+        self.assertEqual(build['RUST'], '/rust')
+        self.assertNotIn('rust', rootfs.CFG['build_packages'])
+        self.assertNotIn('cargo', rootfs.CFG['build_packages'])
+        script = (rootfs.HERE / 'host/build.sh').read_text()
+        self.assertIn('mount --bind "$RUST" "$B/opt/rust"', script)
+        self.assertIn('PATH=/opt/rust/bin:/usr/bin:/usr/sbin', script)
 
     def test_no_image_is_written_when_the_image_kernel_lacks_nvidias_module(self):
         self.root(['6.18.9_1', '6.18.10_1'], nvidia=['6.18.9_1'])

@@ -323,7 +323,7 @@ impl Composer {
         if self.list_open {
             cx.propagate();
         } else {
-            window.focus_next();
+            window.focus_next(cx);
         }
     }
 
@@ -382,7 +382,7 @@ impl Composer {
         self.is_selecting = false;
     }
 
-    fn on_scroll_wheel(&mut self, event: &ScrollWheelEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_scroll(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let delta = event.delta.pixel_delta(px(LINE_HEIGHT)).y;
         let max_scroll = px((self.rows as f32 - MAX_LINES as f32).max(0.) * LINE_HEIGHT);
         if max_scroll <= px(0.) {
@@ -510,14 +510,6 @@ struct PrepaintState {
     scroll_y: Pixels,
     cursor: Option<PaintQuad>,
     selection: Vec<PaintQuad>,
-}
-
-impl IntoElement for ComposerElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for ComposerElement {
@@ -773,7 +765,7 @@ impl Render for Composer {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
+            .on_scroll(cx.listener(Self::on_scroll))
             .text_color(rgb(self.palette.text))
             .line_height(px(LINE_HEIGHT))
             .text_size(px(TEXT_SIZE))

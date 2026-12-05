@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Bar clock month calendar and quick timer popover.
 
-use gpui::{layer_shell::*, prelude::*, *};
+use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use super::{CalendarMonth, TIMER_PRESETS_SECS, WEEKDAY_HEADERS, month_grid};
 use crate::ui::{
@@ -299,7 +299,7 @@ pub fn toggle(model: Entity<Model>, cx: &mut App) {
         ),
         move |w, cx| {
             let focus = cx.focus_handle();
-            w.focus(&focus);
+            w.focus(&focus, cx);
             cx.new(|_| CalendarPopover {
                 model: model2,
                 focus,

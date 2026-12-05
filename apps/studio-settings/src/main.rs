@@ -22,8 +22,8 @@ use crowbar_ui::{
     titlebar,
 };
 use gpui::{
-    App, Application, Bounds, Context, FocusHandle, KeyBinding, TitlebarOptions, Window, WindowBounds, WindowOptions,
-    actions, div, prelude::*, px, rgb, size,
+    App, Bounds, Context, FocusHandle, KeyBinding, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div,
+    prelude::*, px, rgb, size,
 };
 use pages::common::{page_action_button, page_button, tab_focus};
 use pages::{Backends, FooterMode, PageId, Pages, SettingsPage};
@@ -133,7 +133,7 @@ impl Settings {
                 }
             };
         let pages = Pages::new(paths, backends, window, cx);
-        window.focus(pages.appearance.initial_focus());
+        window.focus(pages.appearance.initial_focus(), cx);
 
         Self {
             root: cx.focus_handle(),
@@ -159,7 +159,7 @@ impl Settings {
             self.pages.active_mut(self.page).on_leave(cx);
         }
         self.page = next;
-        window.focus(&self.sidebar_focus[next.index()]);
+        window.focus(&self.sidebar_focus[next.index()], cx);
         self.pages.active_mut(next).on_enter(cx);
         cx.notify();
     }
@@ -171,7 +171,7 @@ impl Settings {
         } else {
             &self.sidebar_focus[self.page.index()]
         };
-        window.focus(target);
+        window.focus(target, cx);
         cx.notify();
     }
 
@@ -207,7 +207,7 @@ impl Settings {
             return;
         }
         if !self.close_guard.request_close_if(self.pages.has_unsaved_edits()) {
-            window.focus(&self.keep_editing_focus);
+            window.focus(&self.keep_editing_focus, cx);
             cx.notify();
         } else {
             cx.quit();
@@ -219,7 +219,7 @@ impl Settings {
             return false;
         }
         if !self.close_guard.request_close_if(self.pages.has_unsaved_edits()) {
-            window.focus(&self.keep_editing_focus);
+            window.focus(&self.keep_editing_focus, cx);
             cx.notify();
             false
         } else {
@@ -344,13 +344,13 @@ impl Render for Settings {
             .on_action(cx.listener(Self::reload))
             .on_action(cx.listener(Self::quit))
             .on_action(cx.listener(|this, _: &Next, w, cx| {
-                w.focus_next();
+                w.focus_next(cx);
                 cx.notify();
                 log::info!("STUDIO event=focus-next");
                 this.pages.active_mut(this.page).clear_transient_status();
             }))
             .on_action(cx.listener(|_, _: &Previous, w, cx| {
-                w.focus_prev();
+                w.focus_prev(cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &CancelClose, window, cx| {
@@ -439,7 +439,7 @@ fn cli() -> Result<bool, String> {
     }
     match args.as_slice() {
         [arg] if arg == "--version" => println!(
-            "crowbaros-studio-settings {} (GPUI 0.2.2; Wayland)",
+            "crowbaros-studio-settings {} (GPUI 0.3.15; Wayland)",
             env!("CARGO_PKG_VERSION")
         ),
         [arg] if arg == "--print-settings" => {
@@ -476,7 +476,7 @@ fn main() {
         eprintln!("Studio Settings: {e}");
         std::process::exit(1)
     });
-    Application::new().run(move |cx: &mut App| {
+    gpui_platform::application().run(move |cx: &mut App| {
         bootstrap_app(cx);
         bind_text_input_keys(cx);
         cx.bind_keys([

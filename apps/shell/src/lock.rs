@@ -2,7 +2,7 @@
 //! Lock screen view, Nightwatch layout geometry, person label discovery, and
 //! lock-screen lifecycle.
 
-use gpui::{layer_shell::*, prelude::*, *};
+use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use crate::{
     compositor, notifications, quick_settings,
@@ -506,7 +506,7 @@ pub fn set_lock_screen(model: &Entity<Model>, locked: bool, cx: &mut App) {
         ),
         move |w, cx| {
             let focus = cx.focus_handle();
-            w.focus(&focus);
+            w.focus(&focus, cx);
             cx.new(|_| LockScreen {
                 model: screen,
                 focus,

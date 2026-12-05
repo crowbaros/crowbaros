@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 import rootfs
 
@@ -114,14 +115,45 @@ def binaries():
     return {name: TARGET / parts[project] / "release" / name for name, project in PROGRAMS.items()}
 
 
+def rust_toolchain():
+    """Where the Rust that builds the desktop is installed: Rust's own release
+    at `rust_url`, checked against its pin. Void's `rust` package can trail
+    the Rust that GPUI needs, so the build root takes this one and links with
+    Void's gcc. It is installed once for each pin, beside the archive."""
+    name = rootfs.CFG["rust_url"].rsplit("/", 1)[1].removesuffix(".tar.xz")
+    unpacked = rootfs.pinned("rust", rootfs.CFG["rust_url"], rootfs.CFG["rust_sha256"],
+                             f"{name}/install.sh")
+    toolchain = unpacked.with_name(unpacked.name + "-toolchain")
+    if (toolchain / "bin/cargo").exists():
+        return toolchain
+    # Installed beside its place and moved there whole, so an install that
+    # stops partway is never taken for the toolchain.
+    installing = Path(tempfile.mkdtemp(prefix=toolchain.name + ".", dir=rootfs.CACHE))
+    try:
+        rootfs.run("bash", unpacked / name / "install.sh", f"--prefix={installing}",
+                   "--components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu",
+                   "--disable-ldconfig")
+        try:
+            installing.rename(toolchain)
+        except OSError:
+            # Another build installed the same pin first.
+            if not (toolchain / "bin/cargo").exists():
+                raise
+    finally:
+        shutil.rmtree(installing, ignore_errors=True)
+    return toolchain
+
+
 def compile_desktop(force):
-    """Build the desktop in the Void build root, against Void's libraries.
+    """Build the desktop in the Void build root, against Void's libraries,
+    with the pinned Rust bound in.
 
     The host's Cargo registry and git checkouts are bound in, so the build runs
     offline from the crates the lockfiles name. The build root and the target
     directory are kept, so the next build starts from them."""
     rootfs.install(BUILD_ROOT, rootfs.CFG["build_packages"], "Void build root", force,
-                   missing=lambda: None if (BUILD_ROOT / "usr/bin/cargo").exists() else "no cargo")
+                   missing=lambda: None if (BUILD_ROOT / "usr/bin/gcc").exists() else "no gcc")
+    toolchain = rust_toolchain()
     rootfs.run(sys.executable, rootfs.ROOT / "apps/shell/packaging/prepare-gpui.py")
     for project, _ in PROJECTS:
         rootfs.run("cargo", "fetch", "--locked", "--target", "x86_64-unknown-linux-gnu",
@@ -131,7 +163,7 @@ def compile_desktop(force):
     # The build binds both in. Cargo makes `git` only for a git dependency.
     for cache in ("registry", "git"):
         (cargo_home / cache).mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ, B=str(BUILD_ROOT), SRC=str(rootfs.ROOT), TARGET=str(TARGET),
+    env = dict(os.environ, B=str(BUILD_ROOT), SRC=str(rootfs.ROOT), TARGET=str(TARGET), RUST=str(toolchain),
                PROJECTS=" ".join(f"{project}:{part}" for project, part in PROJECTS),
                CARGO_REGISTRY=str(cargo_home / "registry"), CARGO_GIT=str(cargo_home / "git"))
     rootfs.run(*rootfs.userns(), "--mount", "sh", rootfs.HERE / "host/build.sh", env=env)

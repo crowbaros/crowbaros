@@ -2,7 +2,7 @@
 //! The launcher's keyboard-first companions: volatile history and characters.
 
 use crowbar_ui::{TextInput, TextInputStyle};
-use gpui::{layer_shell::*, prelude::*, *};
+use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use crate::{
     picker_history, symbols,
@@ -79,7 +79,7 @@ impl Picker {
         if self.input.read(cx).is_composing() {
             return;
         }
-        w.focus(&self.input.focus_handle(cx));
+        w.focus(&self.input.focus_handle(cx), cx);
         let len = self.rows().len();
         if len > 0 {
             self.selected = (self.selected as i32 + delta).rem_euclid(len as i32) as usize;
@@ -179,9 +179,9 @@ impl Render for Picker {
                 }
                 if event.keystroke.key == "tab" {
                     if this.kind == Kind::History && !this.clear_focus.is_focused(w) {
-                        w.focus(&this.clear_focus);
+                        w.focus(&this.clear_focus, cx);
                     } else {
-                        w.focus(&this.input.focus_handle(cx));
+                        w.focus(&this.input.focus_handle(cx), cx);
                     }
                     cx.stop_propagation();
                 }
@@ -312,7 +312,7 @@ impl Render for Picker {
                                     )
                                     .on_click(cx.listener(move |this, _, w, cx| {
                                         this.selected = i;
-                                        w.focus(&this.input.focus_handle(cx));
+                                        w.focus(&this.input.focus_handle(cx), cx);
                                         this.copy(w, cx);
                                     }))
                             })),
@@ -431,7 +431,7 @@ pub fn toggle(model: Entity<Model>, kind: Kind, cx: &mut App) {
                 .with_tab_stop(false)
                 .with_submit_cancel_keys(false)
             });
-            w.focus(&input.focus_handle(cx));
+            w.focus(&input.focus_handle(cx), cx);
             cx.new(|cx| {
                 let subscription = cx.observe(&input, |this: &mut Picker, input, cx| {
                     let query = input.read(cx).text().to_string();

@@ -520,7 +520,7 @@ impl AgentSurface {
             .child(tracked(&self.frame, control, true))
             .on_click(cx.listener(move |this, _, w, cx| {
                 this.action(action.clone(), w, cx);
-                w.focus(&this.input.focus_handle(cx));
+                w.focus(&this.input.focus_handle(cx), cx);
             }))
     }
 
@@ -705,7 +705,7 @@ impl AgentSurface {
                                 w,
                                 cx,
                             );
-                            w.focus(&this.input.focus_handle(cx));
+                            w.focus(&this.input.focus_handle(cx), cx);
                         })),
                 );
             }
@@ -968,7 +968,7 @@ impl AgentSurface {
                                 w,
                                 cx,
                             );
-                            w.focus(&this.input.focus_handle(cx));
+                            w.focus(&this.input.focus_handle(cx), cx);
                         }))
                         .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
                             cx.stop_propagation();
@@ -983,7 +983,7 @@ impl AgentSurface {
                                 w,
                                 cx,
                             );
-                            w.focus(&this.input.focus_handle(cx));
+                            w.focus(&this.input.focus_handle(cx), cx);
                         })),
                 );
             }
@@ -1026,7 +1026,7 @@ impl AgentSurface {
                         .child(tracked(&self.frame, id, true))
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.action(toggle.clone(), w, cx);
-                            w.focus(&this.input.focus_handle(cx));
+                            w.focus(&this.input.focus_handle(cx), cx);
                         }))
                 })
                 .child(
@@ -1218,7 +1218,7 @@ impl AgentSurface {
                     .child(tracked(&self.frame, control, true))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         this.action(action.clone(), w, cx);
-                        w.focus(&this.input.focus_handle(cx));
+                        w.focus(&this.input.focus_handle(cx), cx);
                     })),
             );
         if open {
@@ -6390,7 +6390,7 @@ impl AgentSurface {
                 .child(tracked(&self.frame, "stop".into(), false))
                 .on_click(cx.listener(|this, _, w, cx| {
                     this.dispatch_intent(AgentIntent::StopTurn, w, cx);
-                    w.focus(&this.input.focus_handle(cx));
+                    w.focus(&this.input.focus_handle(cx), cx);
                 }))
         } else {
             div()
@@ -6415,7 +6415,7 @@ impl AgentSurface {
                 .child(tracked(&self.frame, "send".into(), false))
                 .on_click(cx.listener(|this, _, w, cx| {
                     this.dispatch_intent(AgentIntent::Enter, w, cx);
-                    w.focus(&this.input.focus_handle(cx));
+                    w.focus(&this.input.focus_handle(cx), cx);
                 }))
         };
         div().flex_none().w_full().pt(px(4.)).pb(px(12.)).child(
@@ -7189,7 +7189,7 @@ impl Render for AgentSurface {
                             .when(controller.share_menu.is_some() && !self.picker_open, |d| {
                                 d.opacity(0.62)
                             })
-                            .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
+                            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
                             .child(body),
                     )
                     .child(
@@ -7263,7 +7263,7 @@ impl Render for AgentSurface {
                                         .child(tracked(&self.frame, "newest".into(), false))
                                         .on_click(cx.listener(|this, _, w, cx| {
                                             this.scroll_to_bottom = true;
-                                            w.focus(&this.input.focus_handle(cx));
+                                            w.focus(&this.input.focus_handle(cx), cx);
                                             cx.notify();
                                         })),
                                 ),
@@ -7315,8 +7315,8 @@ impl Render for AgentSurface {
             .flex()
             .key_context("AgentSurface")
             .track_focus(&self.focus)
-            .on_action(cx.listener(|_, _: &Next, w, _| w.focus_next()))
-            .on_action(cx.listener(|_, _: &Previous, w, _| w.focus_prev()))
+            .on_action(cx.listener(|_, _: &Next, w, cx| w.focus_next(cx)))
+            .on_action(cx.listener(|_, _: &Previous, w, cx| w.focus_prev(cx)))
             .on_action(cx.listener(|this, _: &composer::Up, w, cx| {
                 if !this.step_share_menu(true, cx) {
                     this.dispatch_intent(AgentIntent::StepMenu(-1), w, cx);

@@ -12,16 +12,6 @@ pub const GNOME_FILES: &str = "x-special/gnome-copied-files";
 pub const FILES_CUT: &str = "application/vnd.crowbaros.files.cut+json";
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 
-pub fn uri_list(paths: &[PathBuf]) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    for path in paths {
-        bytes.extend_from_slice(b"file://");
-        bytes.extend_from_slice(percent_encode_path(path).as_bytes());
-        bytes.extend_from_slice(b"\r\n");
-    }
-    bytes
-}
-
 pub fn offer(clips: &[FileClipboard]) -> ClipboardItem {
     let cut = clips.first().is_some_and(|clip| clip.op == ClipboardOp::Cut);
     let files: Vec<_> = clips
@@ -48,7 +38,7 @@ pub fn offer(clips: &[FileClipboard]) -> ClipboardItem {
             data.expect("URIs and integer pairs serialize"),
         ));
     }
-    ClipboardItem::from_entries(entries)
+    ClipboardItem { entries }
 }
 
 pub enum Transfer {
