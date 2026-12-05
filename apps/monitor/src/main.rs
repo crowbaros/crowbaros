@@ -741,8 +741,13 @@ impl Monitor {
     fn service_row(&mut self, service: &service_actions::Service, w: &Window, cx: &mut Context<Self>) -> gpui::Div {
         let p = self.palette;
         let running = service.state == ServiceState::Run;
+        let changeable = service_actions::can_change(&service.name);
         let mut buttons = div().flex().flex_shrink_0().gap_2();
-        for act in [ServiceAct::Start, ServiceAct::Stop, ServiceAct::Restart] {
+        // A name the service actions do not take gets no buttons at all.
+        for act in [ServiceAct::Start, ServiceAct::Stop, ServiceAct::Restart]
+            .into_iter()
+            .filter(|_| changeable)
+        {
             let enabled = !self.service_busy && service_actions::offered(service, act);
             buttons = buttons.child(self.control(
                 gpui::ElementId::named_usize(format!("service-{}", service.name), act as usize),
@@ -802,6 +807,15 @@ impl Monitor {
                         .child(format!(
                             "Base keeps this up: it is {what}. It can be started here, never stopped or restarted."
                         )),
+                )
+            })
+            .when(!changeable, |d| {
+                d.child(
+                    div()
+                        .pl(px(20.))
+                        .text_size(px(12.))
+                        .text_color(rgb(p.muted))
+                        .child("Its name is not one the service actions take, so it cannot be changed here."),
                 )
             })
     }

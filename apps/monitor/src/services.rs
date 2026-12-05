@@ -6,7 +6,7 @@
 //! waits for the person's yes at Fulcrum's ask; Monitor opens no terminal and
 //! takes no password.
 
-pub use crowbar_actions::services::{Service, ServiceAct, ServiceState, describe_state};
+pub use crowbar_actions::services::{Service, ServiceAct, ServiceState, can_change, describe_state};
 use crowbar_actions::{ActionError, ErrorKind};
 
 /// Every enabled service, or why they cannot be read.
@@ -237,7 +237,7 @@ mod tests {
                 ServiceAct::Start,
                 "sshd",
                 Err(ActionError::io(
-                    "/usr/bin/sv did not finish within 30 seconds, and it and all it began were ended."
+                    "/usr/bin/sv did not finish within 30 seconds, and its process group was ended."
                 )),
             )
             .contains("did not finish within 30 seconds")

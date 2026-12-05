@@ -277,10 +277,10 @@ impl ResolvedAct {
         matches!(self, Self::Service { .. }).then_some(SERVICE_ACT_DEADLINE)
     }
 
-    /// Whether the act's program leads a process group of its own, so a
-    /// Stop or its deadline ends it and what it began in that group: an
-    /// explicit command,
-    /// and a service act with a `check` program under it.
+    /// Whether the act's program leads a process group of its own: an
+    /// explicit command, which a Stop ends with what it began in that group,
+    /// and a service act, which its deadline ends with the `check` program
+    /// under it. A Stop lets a service act finish.
     fn leads_own_group(&self) -> bool {
         matches!(self, Self::Command { .. } | Self::Service { .. })
     }
@@ -3505,7 +3505,7 @@ mod tests {
     /// that never returns, is ended with its process group, so the act lock is
     /// never held for good (#587).
     #[test]
-    fn an_act_past_its_deadline_is_ended_with_all_it_began() {
+    fn an_act_past_its_deadline_is_ended_with_its_process_group() {
         // A service act has a deadline and leads its own group, so the
         // deadline reaches `sv` and the `check` program under it.
         let service = ResolvedAct::Service {
@@ -3518,8 +3518,8 @@ mod tests {
             assert_eq!(other.deadline(), None, "{other:?}");
         }
 
-        // What the deadline does: the program and what it began both end,
-        // well before the drain that follows a program's exit would.
+        // What the deadline does: the program and what it began in its group
+        // both end.
         let dir = std::env::temp_dir().join(format!("cb-rh-deadline-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let pidfile = dir.join("child.pid");
@@ -3535,7 +3535,7 @@ mod tests {
         assert_eq!(code, RootErrorCode::IoError);
         assert!(message.contains("did not finish within"), "{message}");
         // The pidfile check below proves the group was ended; this bound only
-        // says the act did not wait the act out.
+        // says the act did not run on to the child's own end.
         assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
         let child: u32 = std::fs::read_to_string(&pidfile)
             .expect("the shell wrote its background child's pid before the deadline")

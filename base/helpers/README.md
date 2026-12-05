@@ -150,7 +150,7 @@ are settled here:
      with a plain environment (`PATH`, `HOME=/root`, `LANG=C.UTF-8`) and
      nothing of the caller's, in a process group of its own, and fails on a
      non-zero exit status. If its caller goes while it runs (a Stop), the
-     command and all it began are ended; a software, power, or snapshot act
+     command and all it began are ended; a software, power, snapshot, or service act
      finishes. In a list, a Stop lets the act under way end so, and no later
      act starts. Its output is read for at most 2 seconds after it exits, so a
      child left holding its output open cannot keep the act lock.

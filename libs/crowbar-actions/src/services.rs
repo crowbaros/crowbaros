@@ -310,8 +310,19 @@ pub fn parse_report(text: &str) -> Vec<Service> {
 
 fn parse_line(line: &str) -> Option<Service> {
     let (word, rest) = line.split_once(": ")?;
-    let (path, rest) = match rest.split_once(": ") {
-        Some((path, rest)) => (path, rest),
+    // A name may hold ": " itself, so on a status line the path ends at the
+    // ": " that comes before `(pid N)` or the seconds in the state.
+    let status_at = matches!(word, "run" | "down" | "finish")
+        .then(|| {
+            rest.match_indices(": ").map(|(at, _)| at).find(|&at| {
+                let after = &rest[at + 2..];
+                after.starts_with("(pid ") || after.starts_with(|c: char| c.is_ascii_digit())
+            })
+        })
+        .flatten()
+        .or_else(|| rest.find(": "));
+    let (path, rest) = match status_at {
+        Some(at) => (&rest[..at], &rest[at + 2..]),
         None => (rest.strip_suffix(':').unwrap_or(rest), ""),
     };
     // A service in Base's directory; never another path.
@@ -543,6 +554,28 @@ run: /var/service/../etc: (pid 1) 1s
         assert!(!is_valid_service_name("worker+metrics"));
         assert!(!is_listable_name(".hidden") && !is_listable_name("a/b") && !is_listable_name("a\nb"));
         assert!(parse_report("run: /var/service/sshd: (pid 9) 5s").is_empty());
+        // A name holding ": " is read whole.
+        let colon = parse_report("run: /var/service/worker: metrics: (pid 7) 4s\ndown: /var/service/a: b: 2s\n");
+        let names: Vec<&str> = colon.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["a: b", "worker: metrics"]);
+        assert_eq!((colon[1].pid, colon[1].seconds), (Some(7), Some(4)));
+        assert_eq!(colon[0].seconds, Some(2));
+    }
+
+    #[test]
+    fn show_takes_every_name_list_shows() {
+        let report = Temp::new("odd-names");
+        std::fs::write(
+            &report.0,
+            "run: /var/service/worker+metrics: (pid 6) 3s\nrun: /var/service/worker: metrics: (pid 7) 4s\n",
+        )
+        .unwrap();
+        for name in ["worker+metrics", "worker: metrics"] {
+            assert_eq!(show_from(&report.0, name).unwrap().name, name);
+        }
+        let schema = crate::describe::descriptor_for(crate::ActionId::ServicesShow).input_schema;
+        assert!(schema["properties"]["name"].get("pattern").is_none(), "{schema}");
+        assert_eq!(schema["properties"]["name"]["maxLength"], 255);
     }
 
     #[test]

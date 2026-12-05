@@ -28,7 +28,8 @@ waits or runs, the others wait, and the footer says what happened: done, a
 no ("Cancelled."), or the root helper's reason, with what `sv` said when the
 service did not get there.
 A service Base keeps up (the desktop's own and what they stand on) offers
-Start alone, and says what it is. The list is read again with each sample
+Start alone, and says what it is. One whose name the service actions do not
+take, which only root can make, is listed with no buttons, and says so. The list is read again with each sample
 while the view is open, so a change shows within about five seconds.
 
 The view also shows root filesystem space from `statvfs` (including Btrfs),
