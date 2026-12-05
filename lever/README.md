@@ -476,8 +476,9 @@ ACP today:
     none seems to start again. So an event comes up to five seconds late. Lever watches the report's folder with
     `inotify` while any turn works, so a wait in a turn hears what changed
     since the turn began, and while a wait on a service is set; otherwise not
-    at all. Where Lever was not given the report, or cannot watch it, the
-    wait is refused, never left to time out.
+    at all. Where Lever was not given the report, cannot watch it, or finds
+    it last written more than 20 s ago (no one is writing it), the wait is
+    refused, never left to time out.
   - `notification_arrived` waits for an app's notification, optionally from
     one `app` (case-insensitive), and returns
     `{"event":"notification_arrived","notification":{"app":"Firefox","at":1796457600}}`:
@@ -510,9 +511,14 @@ ACP today:
     was set is dropped. A thread whose folder is the person's home, or
     `/`, has no project, and its wait on a file is refused: it makes one
     first, with `make_project`. A whole project's wait does not go into
-    `.git`; a wait whose `path` is in `.git` does. One wait watches at most
-    1024 folders, and Lever at most 8192 for every wait; a wait on more is
-    refused and asked for a narrower `path`. Lever reads at most 256 KiB of
+    `.git`; a wait whose `path` is in `.git` does. A wait hears only its own
+    `path`: another wait of the thread on a narrower or wider path adds
+    nothing to it, and Lever keeps a change only when a wait of the thread
+    wants it. A wait on a folder hears the folder itself `removed` when it
+    goes. One wait watches at most 1024 folders, and Lever at most 8192 for
+    every wait; a wait on more, or one Lever cannot watch all of, as when the
+    account's limit on watches is reached, is refused, and a wait on too many
+    is asked for a narrower `path`. Lever reads at most 256 KiB of
     changes each time it wakes.
   All in-turn waits run asynchronously on Lever's `poll(2)` loop (event waits
   capped at 180 s, default 30 s, bounded to 64 buffered events per kind/thread
@@ -715,9 +721,13 @@ ACP today:
     is set, and watches a wait's files between turns. After a restart it
     watches them again, and what changed while Lever was not running is not
     known. When the folder a wait watches goes, as a build folder removed
-    and made again, or its thread moves to another project, Lever watches
-    the folder under the thread's project folder again at once, and every
-    5 s until it can; what changed in between is not known.
+    and made again, the wait comes, `removed`, and Lever watches the folder
+    again at once, and every 5 s until it can; when its thread moves to
+    another project, Lever watches the same `path` under the new folder. What
+    changed while it was not watched is not known. What changes while the
+    turn a file wait started still works adds nothing to that wait: the turn
+    is already looking, and its own edits would start the next, and hold the
+    wait as coming too often. It comes again for what changes after.
   - `time`: a schedule. `at` (an RFC 3339 time with its offset, or seconds
     since 1970) or `in_minutes` for once; `every_minutes` for again and
     again, from `at`, or one interval from now. A time that passed while Lever
