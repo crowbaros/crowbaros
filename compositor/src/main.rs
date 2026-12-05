@@ -38,6 +38,18 @@ required:
                          context and per-thread Wayland sockets (ADR 0047).
                          Without it there is none.
 
+  --person-actions-socket PATH
+                         Where the person's `crowbar` command connects, from
+                         the person's user ID (--apps-uid), for the actions
+                         on windows and workspaces (ADR 0057). Without it
+                         there is none.
+
+  --thread-cgroups PATH  The control group of Lever's threads, as
+                         /proc/PID/cgroup names it. A caller on the person's
+                         actions socket in a thread's group under it acts for
+                         that thread. Without it, every caller there is the
+                         person.
+
   --lock-after SECONDS   Locks the session after this long without input,
                          unless a shown surface inhibits idle. Without it,
                          only the shell and Super+L lock it.
@@ -88,6 +100,8 @@ struct Args {
     backend: BackendKind,
     shell_control: Option<PathBuf>,
     agent_wayland: Option<PathBuf>,
+    person_actions: Option<PathBuf>,
+    thread_cgroups: Option<String>,
     layout: Option<PathBuf>,
     lock_after: Option<std::time::Duration>,
     unlock: Option<TrustedPart>,
@@ -101,6 +115,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut backend = BackendKind::Tty;
     let mut shell_control = None;
     let mut agent_wayland = None;
+    let mut person_actions = None;
+    let mut thread_cgroups = None;
     let mut layout = None;
     let mut lock_after = None;
     let (mut unlock_socket, mut unlock_uid) = (None, None);
@@ -118,6 +134,16 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--apps-uid" => apps_uid = Some(uid(value()?)?),
             "--shell-control-socket" => shell_control = Some(PathBuf::from(value()?)),
             "--agent-wayland-socket" => agent_wayland = Some(PathBuf::from(value()?)),
+            "--person-actions-socket" => person_actions = Some(PathBuf::from(value()?)),
+            "--thread-cgroups" => {
+                let path = value()?;
+                if !path.starts_with('/') {
+                    return Err(format!(
+                        "--thread-cgroups takes a control group path from /, not {path}"
+                    ));
+                }
+                thread_cgroups = Some(path);
+            }
             "--layout" => layout = Some(PathBuf::from(value()?)),
             "--unlock-socket" => unlock_socket = Some(PathBuf::from(value()?)),
             "--unlock-uid" => unlock_uid = Some(uid(value()?)?),
@@ -173,6 +199,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
         backend,
         shell_control,
         agent_wayland,
+        person_actions,
+        thread_cgroups,
         layout,
         lock_after,
         unlock,
@@ -221,6 +249,10 @@ fn main() {
         }
         if let Some(socket) = &args.agent_wayland {
             state.listen_for_agent_wayland(socket, args.parts.apps.uid)?;
+        }
+        state.set_thread_cgroups(args.thread_cgroups.clone());
+        if let Some(socket) = &args.person_actions {
+            state.listen_for_person_actions(socket, args.parts.apps.uid)?;
         }
         if let Some(authority) = &args.unlock {
             state.listen_for_unlock_authority(&authority.socket, authority.uid)?;
@@ -324,6 +356,25 @@ mod tests {
             parsed.agent_wayland,
             Some(PathBuf::from("/run/crowbar-trusted/agent/wayland"))
         );
+    }
+
+    #[test]
+    fn the_persons_actions_socket_and_thread_cgroups_are_read_from_the_command_line() {
+        let parsed = parse(&PARTS).unwrap();
+        assert_eq!((parsed.person_actions, parsed.thread_cgroups), (None, None));
+        let mut args = PARTS.to_vec();
+        args.extend([
+            "--person-actions-socket",
+            "/run/crowbar-apps/actions",
+            "--thread-cgroups",
+            "/crowbar-lever/threads",
+        ]);
+        let parsed = parse(&args).unwrap();
+        assert_eq!(parsed.person_actions, Some(PathBuf::from("/run/crowbar-apps/actions")));
+        assert_eq!(parsed.thread_cgroups.as_deref(), Some("/crowbar-lever/threads"));
+        let mut relative = PARTS.to_vec();
+        relative.extend(["--thread-cgroups", "crowbar-lever/threads"]);
+        assert!(parse(&relative).is_err());
     }
 
     #[test]

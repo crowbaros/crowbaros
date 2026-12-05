@@ -65,6 +65,7 @@ mod surface;
 pub mod text;
 mod thread_sockets;
 mod viewporter;
+mod window_actions;
 mod windows;
 pub mod workspaces;
 mod xcursor;
@@ -80,6 +81,7 @@ pub use shares::InputSource;
 pub use shm::MAX_POOL_SIZE;
 pub use state::State;
 pub use surface::MAX_SUBSURFACE_DEPTH;
+pub use window_actions::{TYPING_QUIET, thread_of_cgroup};
 pub use windows::{BACKGROUND, NEW_WINDOW_OFFSET};
 #[doc(hidden)]
 pub use xcursor::file_for_tests as xcursor_file_for_tests;

@@ -9,6 +9,7 @@
 pub mod agent_ops;
 pub mod capture;
 pub mod control;
+pub mod windows;
 
 use std::{
     path::{Path, PathBuf},
@@ -115,6 +116,7 @@ impl Compositor {
         let listen_on = parts.clone();
         let control_socket = dir.join("control");
         let agent_wayland_socket = dir.join("agent-wl");
+        let person_actions_socket = dir.join("actions");
         let thread = std::thread::spawn(move || {
             // The tests provoke refusals on purpose; their warnings are noise.
             crowbar_compositor::log::set_level(crowbar_compositor::log::Level::Error);
@@ -125,6 +127,9 @@ impl Compositor {
             state.listen_for_control(&control_socket, listen_on.shell.uid).unwrap();
             state
                 .listen_for_agent_wayland(&agent_wayland_socket, listen_on.apps.uid)
+                .unwrap();
+            state
+                .listen_for_person_actions(&person_actions_socket, listen_on.apps.uid)
                 .unwrap();
             ready_tx.send(state.remote()).unwrap();
             state.run().unwrap();
@@ -170,6 +175,11 @@ impl Compositor {
     /// Path of Lever's Wayland manager socket.
     pub fn agent_wayland_socket(&self) -> PathBuf {
         self.dir.join("agent-wl")
+    }
+
+    /// Path of the person's actions socket (ADR 0057).
+    pub fn person_actions_socket(&self) -> PathBuf {
+        self.dir.join("actions")
     }
 
     /// Connects Lever's Wayland manager client to `--agent-wayland-socket`.

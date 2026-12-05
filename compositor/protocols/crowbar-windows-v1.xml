@@ -1,0 +1,165 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="crowbar_windows_v1">
+  <copyright>
+    Copyright © 2026 CrowbarOS contributors
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice (including the next
+    paragraph) shall be included in all copies or substantial portions of the
+    Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+    THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+  </copyright>
+
+  <description summary="CrowbarOS actions on windows and workspaces">
+    Fulcrum's private Wayland protocol for the actions on windows and
+    workspaces (ADR 0049, ADR 0057). The `crowbar` command speaks it for
+    `windows list`, `workspaces show`, `windows move`, `windows focus`, and
+    `windows close`. It is offered on each thread's Wayland socket, where a
+    call is that thread's, and on the person's actions socket, where a call is
+    the person's own unless the caller's control group is a thread's. It is
+    never offered to the shell, to the person's apps, or to Lever's manager
+    connection.
+
+    Arranging needs no share. No request reaches the bar, the Agent's surface,
+    an ask, or the lock screen: the shell's windows are never listed, and a
+    request that names one is refused not_found. Every request is refused
+    locked while the desktop is locked. A thread's request that would change
+    where the person's keys go is refused typing while the person types.
+  </description>
+
+  <interface name="crowbar_windows_v1" version="1">
+    <description summary="arrange the person's windows and workspaces">
+      Each request makes an object that is answered exactly once. Window IDs
+      are Fulcrum's stable IDs (0x...), as the desktop context gives them.
+      Workspaces are numbered 1 to 9.
+    </description>
+
+    <request name="list">
+      <description summary="list every window">
+        Fulcrum answers on the new object with a window event for each window
+        and then done, or with refused.
+      </description>
+      <arg name="id" type="new_id" interface="crowbar_windows_list_v1"/>
+    </request>
+
+    <request name="show_workspace">
+      <description summary="show a workspace"/>
+      <arg name="id" type="new_id" interface="crowbar_windows_op_v1"/>
+      <arg name="workspace" type="uint"/>
+    </request>
+
+    <request name="move_window">
+      <description summary="move a window to a workspace">
+        The workspace that shows does not change.
+      </description>
+      <arg name="id" type="new_id" interface="crowbar_windows_op_v1"/>
+      <arg name="window" type="string"/>
+      <arg name="workspace" type="uint"/>
+    </request>
+
+    <request name="focus_window">
+      <description summary="give a window the keyboard">
+        Shows the window's workspace, raises the window, and gives it the
+        person's keyboard.
+      </description>
+      <arg name="id" type="new_id" interface="crowbar_windows_op_v1"/>
+      <arg name="window" type="string"/>
+    </request>
+
+    <request name="close_window">
+      <description summary="ask a window to close">
+        Sends the window xdg_toplevel.close, as Super+W does. The app may
+        ask the person first, or refuse.
+      </description>
+      <arg name="id" type="new_id" interface="crowbar_windows_op_v1"/>
+      <arg name="window" type="string"/>
+    </request>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the windows object"/>
+    </request>
+  </interface>
+
+  <interface name="crowbar_windows_list_v1" version="1">
+    <description summary="the answer to one list request">
+      Fulcrum sends a window event for each window and then done, or sends
+      refused, and nothing after.
+    </description>
+
+    <event name="window">
+      <description summary="one window">
+        Its ID, app ID, title, workspace, the display it is on (null when it
+        is on none), and whether it has the person's keyboard (0 or 1). Never
+        what the window holds.
+      </description>
+      <arg name="id" type="string"/>
+      <arg name="app_id" type="string"/>
+      <arg name="title" type="string"/>
+      <arg name="workspace" type="uint"/>
+      <arg name="display" type="string" allow-null="true"/>
+      <arg name="focused" type="uint"/>
+    </event>
+
+    <event name="done">
+      <description summary="the list is complete">
+        The workspace that shows, from 1 to 9.
+      </description>
+      <arg name="workspace" type="uint"/>
+    </event>
+
+    <event name="refused">
+      <description summary="the list was refused">
+        reason is one of crowbar_windows_op_v1's reasons.
+      </description>
+      <arg name="reason" type="uint"/>
+      <arg name="message" type="string"/>
+    </event>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the list object"/>
+    </request>
+  </interface>
+
+  <interface name="crowbar_windows_op_v1" version="1">
+    <description summary="the answer to one action">
+      Fulcrum sends done or refused exactly once.
+    </description>
+
+    <enum name="reason">
+      <entry name="locked" value="0" summary="the desktop is locked"/>
+      <entry name="typing" value="1" summary="the person is typing, and the action would move their keyboard"/>
+      <entry name="not_found" value="2" summary="no such window, or one no action may reach"/>
+      <entry name="invalid_request" value="3" summary="the request is not well formed"/>
+    </enum>
+
+    <event name="done">
+      <description summary="the action was carried out"/>
+    </event>
+
+    <event name="refused">
+      <description summary="the action was refused">
+        reason is one of the reason values, and message says why for a
+        person to read.
+      </description>
+      <arg name="reason" type="uint"/>
+      <arg name="message" type="string"/>
+    </event>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the op object"/>
+    </request>
+  </interface>
+</protocol>

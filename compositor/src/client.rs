@@ -101,6 +101,12 @@ pub(crate) enum ObjectKind {
     AgentOp,
     /// One clipboard/selection descriptor read (`crowbar_agent_clipboard_read_v1`).
     AgentClipboardRead,
+    /// The actions on windows and workspaces (`crowbar_windows_v1`, ADR 0057).
+    Windows,
+    /// The answer to one list of windows (`crowbar_windows_list_v1`).
+    WindowsList,
+    /// The answer to one action on a window or a workspace (`crowbar_windows_op_v1`).
+    WindowsOp,
     /// `ext_foreign_toplevel_list_v1` bound on a thread's socket.
     ForeignToplevelList(crate::capture::ToplevelListId),
     /// `ext_foreign_toplevel_handle_v1` emitted on a thread's socket.
@@ -143,6 +149,9 @@ pub(crate) struct Client {
     pub identity: Identity,
     /// Peer process ID reported by `SO_PEERCRED` on connect, when known.
     pub pid: Option<u32>,
+    /// On the person's actions socket, the thread whose control group the
+    /// peer is in, if any (ADR 0057).
+    pub acting_thread: Option<String>,
     pub objects: HashMap<u32, Object>,
     /// The client broke the protocol, or its connection failed. It is
     /// disconnected once what is queued for it has been sent.
@@ -180,6 +189,7 @@ impl Client {
             conn: Connection::new(stream)?,
             identity,
             pid: None,
+            acting_thread: None,
             objects,
             doomed: false,
             watching_writes: false,

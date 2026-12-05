@@ -126,6 +126,8 @@ jobs:
           python3 -m unittest discover -s apps/shell/packaging -p "test_*.py"
 
   # Lever, crowbar-install, Base's services, and the libraries with no GPUI.
+  # Lever and crowbar-actions build the compositor's fulcrum-wire, so a change
+  # to compositor/wire/ or compositor/protocols/ runs them, as any code does.
   # The helpers' and the portal's bus tests start the runner's own
   # dbus-daemon, which they do only where asked: never on a person's desktop
   # by chance.

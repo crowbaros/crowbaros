@@ -3,6 +3,7 @@
 //! Every protocol Fulcrum speaks, generated from `protocols/`.
 
 pub mod crowbar_agent_v1;
+pub mod crowbar_windows_v1;
 pub mod cursor_shape_v1;
 pub mod ext_foreign_toplevel_list_v1;
 pub mod ext_image_capture_source_v1;
@@ -31,6 +32,9 @@ pub static INTERFACES: &[&InterfaceInfo] = &[
     &crowbar_agent_v1::crowbar_agent_ops_v1::INFO,
     &crowbar_agent_v1::crowbar_agent_op_v1::INFO,
     &crowbar_agent_v1::crowbar_agent_clipboard_read_v1::INFO,
+    &crowbar_windows_v1::crowbar_windows_v1::INFO,
+    &crowbar_windows_v1::crowbar_windows_list_v1::INFO,
+    &crowbar_windows_v1::crowbar_windows_op_v1::INFO,
     &cursor_shape_v1::wp_cursor_shape_manager_v1::INFO,
     &cursor_shape_v1::wp_cursor_shape_device_v1::INFO,
     &ext_foreign_toplevel_list_v1::ext_foreign_toplevel_list_v1::INFO,
@@ -129,6 +133,12 @@ pub fn reencode(
         ("crowbar_agent_op_v1", false) => crowbar_agent_v1::crowbar_agent_op_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("crowbar_agent_clipboard_read_v1", true) => crowbar_agent_v1::crowbar_agent_clipboard_read_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("crowbar_agent_clipboard_read_v1", false) => crowbar_agent_v1::crowbar_agent_clipboard_read_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("crowbar_windows_v1", true) => crowbar_windows_v1::crowbar_windows_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("crowbar_windows_v1", false) => crowbar_windows_v1::crowbar_windows_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("crowbar_windows_list_v1", true) => crowbar_windows_v1::crowbar_windows_list_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("crowbar_windows_list_v1", false) => crowbar_windows_v1::crowbar_windows_list_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("crowbar_windows_op_v1", true) => crowbar_windows_v1::crowbar_windows_op_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("crowbar_windows_op_v1", false) => crowbar_windows_v1::crowbar_windows_op_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("wp_cursor_shape_manager_v1", true) => cursor_shape_v1::wp_cursor_shape_manager_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("wp_cursor_shape_manager_v1", false) => cursor_shape_v1::wp_cursor_shape_manager_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("wp_cursor_shape_device_v1", true) => cursor_shape_v1::wp_cursor_shape_device_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),

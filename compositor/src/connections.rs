@@ -93,6 +93,19 @@ impl State {
         )
     }
 
+    /// Starts listening on the person's actions socket, checked against
+    /// `uid` (`--apps-uid`), where the person's `crowbar` command reaches the
+    /// actions on windows and workspaces (ADR 0057).
+    pub fn listen_for_person_actions(&mut self, socket: &Path, uid: u32) -> io::Result<()> {
+        self.listen_for(
+            &TrustedPart {
+                socket: socket.to_path_buf(),
+                uid,
+            },
+            Identity::Person,
+        )
+    }
+
     fn listen_for(&mut self, part: &TrustedPart, identity: Identity) -> io::Result<()> {
         match fs::remove_file(&part.socket) {
             Ok(()) => {}
@@ -146,6 +159,10 @@ impl State {
                                 }
                             }
                             self.add_client(stream, identity, pid);
+                            if identity == Identity::Person {
+                                let id = self.next_client;
+                                self.attribute_person_client(id);
+                            }
                         }
                         // Dropping the stream closes it. The peer learns
                         // nothing else.

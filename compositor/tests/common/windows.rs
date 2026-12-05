@@ -1,0 +1,219 @@
+//! A real client of `crowbar_windows_v1` (ADR 0057), on the person's actions
+//! socket or on a thread's socket, as the `crowbar` command is.
+#![allow(dead_code)]
+
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
+
+use fulcrum_wire::{
+    ArgReader, ConnectionError, NewId,
+    protocol::{
+        crowbar_windows_v1::{crowbar_windows_list_v1, crowbar_windows_op_v1, crowbar_windows_v1},
+        wayland::wl_display,
+    },
+};
+
+use super::capture::{RawWayland, WireFailure};
+
+const DISPLAY_ID: u32 = 1;
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+/// One window, as a list gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedWindow {
+    pub id: String,
+    pub app_id: String,
+    pub title: String,
+    pub workspace: u32,
+    pub display: Option<String>,
+    pub focused: bool,
+}
+
+/// What a list answered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Listed {
+    Windows { workspace: u32, windows: Vec<ListedWindow> },
+    Refused { reason: u32, message: String },
+}
+
+/// What an action answered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Done,
+    Refused { reason: u32, message: String },
+}
+
+impl Answer {
+    /// The refusal's reason by name, or `done`.
+    pub fn name(&self) -> &'static str {
+        use crowbar_windows_op_v1::reason;
+        match self {
+            Answer::Done => "done",
+            Answer::Refused { reason: r, .. } => match *r {
+                reason::LOCKED => "locked",
+                reason::TYPING => "typing",
+                reason::NOT_FOUND => "not_found",
+                reason::INVALID_REQUEST => "invalid_request",
+                _ => "unknown",
+            },
+        }
+    }
+}
+
+pub struct WindowsClient {
+    raw: RawWayland,
+    windows: u32,
+}
+
+impl WindowsClient {
+    /// Connects, and binds `crowbar_windows_v1`.
+    pub fn connect(path: &Path) -> Result<Self, WireFailure> {
+        let mut raw = RawWayland::connect(path)?;
+        Self::sync(&mut raw)?;
+        let windows = raw.bind_global(crowbar_windows_v1::NAME, 1)?;
+        Ok(Self { raw, windows })
+    }
+
+    /// The globals a client of `path` is offered.
+    pub fn globals_at(path: &Path) -> Result<Vec<String>, WireFailure> {
+        let mut raw = RawWayland::connect(path)?;
+        Self::sync(&mut raw)?;
+        Ok(raw.globals.iter().map(|global| global.interface.clone()).collect())
+    }
+
+    fn sync(raw: &mut RawWayland) -> Result<(), WireFailure> {
+        let callback = raw.alloc_id();
+        raw.send(
+            DISPLAY_ID,
+            wl_display::Request::Sync {
+                callback: NewId(callback),
+            },
+        )?;
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match raw.next_event(left)? {
+                Some(msg) if msg.header.object == callback => return Ok(()),
+                Some(_) => {}
+                None => return Err(WireFailure::Timeout("windows sync")),
+            }
+        }
+    }
+
+    pub fn list(&mut self) -> Result<Listed, WireFailure> {
+        let id = self.raw.alloc_id();
+        self.raw
+            .send(self.windows, crowbar_windows_v1::Request::List { id: NewId(id) })?;
+        let mut windows = Vec::new();
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Some(msg) = self.raw.next_event(left)? else {
+                return Err(WireFailure::Timeout("windows list"));
+            };
+            if msg.header.object != id {
+                continue;
+            }
+            let mut reader = ArgReader::new(&msg.body, self.raw.fds());
+            let event = crowbar_windows_list_v1::Event::decode(msg.header.opcode, &mut reader)
+                .map_err(|e| WireFailure::Connection(ConnectionError::Decode(e)))?;
+            match event {
+                crowbar_windows_list_v1::Event::Window {
+                    id,
+                    app_id,
+                    title,
+                    workspace,
+                    display,
+                    focused,
+                } => windows.push(ListedWindow {
+                    id,
+                    app_id,
+                    title,
+                    workspace,
+                    display,
+                    focused: focused != 0,
+                }),
+                crowbar_windows_list_v1::Event::Done { workspace } => {
+                    self.raw.send(id, crowbar_windows_list_v1::Request::Destroy)?;
+                    return Ok(Listed::Windows { workspace, windows });
+                }
+                crowbar_windows_list_v1::Event::Refused { reason, message } => {
+                    self.raw.send(id, crowbar_windows_list_v1::Request::Destroy)?;
+                    return Ok(Listed::Refused { reason, message });
+                }
+            }
+        }
+    }
+
+    fn answer(&mut self, id: u32) -> Result<Answer, WireFailure> {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Some(msg) = self.raw.next_event(left)? else {
+                return Err(WireFailure::Timeout("windows op"));
+            };
+            if msg.header.object != id {
+                continue;
+            }
+            let mut reader = ArgReader::new(&msg.body, self.raw.fds());
+            let event = crowbar_windows_op_v1::Event::decode(msg.header.opcode, &mut reader)
+                .map_err(|e| WireFailure::Connection(ConnectionError::Decode(e)))?;
+            self.raw.send(id, crowbar_windows_op_v1::Request::Destroy)?;
+            return Ok(match event {
+                crowbar_windows_op_v1::Event::Done => Answer::Done,
+                crowbar_windows_op_v1::Event::Refused { reason, message } => Answer::Refused { reason, message },
+            });
+        }
+    }
+
+    pub fn show_workspace(&mut self, workspace: u32) -> Result<Answer, WireFailure> {
+        let id = self.raw.alloc_id();
+        self.raw.send(
+            self.windows,
+            crowbar_windows_v1::Request::ShowWorkspace {
+                id: NewId(id),
+                workspace,
+            },
+        )?;
+        self.answer(id)
+    }
+
+    pub fn move_window(&mut self, window: &str, workspace: u32) -> Result<Answer, WireFailure> {
+        let id = self.raw.alloc_id();
+        self.raw.send(
+            self.windows,
+            crowbar_windows_v1::Request::MoveWindow {
+                id: NewId(id),
+                window: window.to_string(),
+                workspace,
+            },
+        )?;
+        self.answer(id)
+    }
+
+    pub fn focus_window(&mut self, window: &str) -> Result<Answer, WireFailure> {
+        let id = self.raw.alloc_id();
+        self.raw.send(
+            self.windows,
+            crowbar_windows_v1::Request::FocusWindow {
+                id: NewId(id),
+                window: window.to_string(),
+            },
+        )?;
+        self.answer(id)
+    }
+
+    pub fn close_window(&mut self, window: &str) -> Result<Answer, WireFailure> {
+        let id = self.raw.alloc_id();
+        self.raw.send(
+            self.windows,
+            crowbar_windows_v1::Request::CloseWindow {
+                id: NewId(id),
+                window: window.to_string(),
+            },
+        )?;
+        self.answer(id)
+    }
+}

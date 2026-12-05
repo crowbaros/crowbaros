@@ -23,6 +23,7 @@ in its `<copyright>` element. `fulcrum-codegen` turns them into
 | `wlr-layer-shell-unstable-v1.xml` | [wlr-protocols](https://gitlab.freedesktop.org/wlroots/wlr-protocols) `1106a4a1c57562ddd438c547da4c0d6dc150d624`, `unstable/` |
 | `xdg-output-unstable-v1.xml` | wayland-protocols 1.50, `unstable/xdg-output/`. Reports logical output geometry to desktop clients |
 | `wlr-screencopy-unstable-v1.xml` | wlr-protocols, `unstable/`, as distributed with wayland-protocols-wlr 0.3.12. Fulcrum serves version 1 on the shell and apps sockets |
+| `crowbar-windows-v1.xml` | CrowbarOS's own protocol (ADR 0057): the actions on windows and workspaces (`crowbar_windows_v1`), offered on each thread's Wayland socket and on the person's actions socket, never to an app, the shell, or Lever's manager connection |
 | `crowbar-agent-v1.xml` | CrowbarOS's own protocol (ADR 0047): Lever's manager interface (`crowbar_agent_manager_v1`) for per-thread Wayland sockets and thread lifecycle, live desktop context (`crowbar_agent_context_v1`), and per-thread Agent input ops and descriptor-streamed clipboard reads (`crowbar_agent_ops_v1`) |
 
 Speaking a protocol is not offering it. CrowbarOS's ADR 0032 decides which

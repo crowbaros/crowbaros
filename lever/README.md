@@ -521,7 +521,16 @@ ACP today:
   `CROWBAR_THREAD_ID` alone if control-group placement fails). Lever strips
   `CROWBAR_THREAD_ID` when running `crowbar describe`, thread-less probe
   harnesses, and one-shot discovery commands, and strips its internal
-  `CROWBAR_MCP_*` bridge variables from every `crowbar` invocation. A thread's
+  `CROWBAR_MCP_*` bridge variables from every `crowbar` invocation. For every
+  thread's call, Lever also sets `WAYLAND_DISPLAY` to that thread's own
+  Fulcrum Wayland socket (made then if the thread has none yet), so an action
+  that reaches Fulcrum, such as `windows list`, `workspaces show`,
+  `windows move`, `windows focus`, and `windows close`
+  ([ADR 0057](../docs/adr/0057-arranging-the-persons-windows-needs-no-share-and-never-moves-the-keyboard-while-they-type.md)),
+  does so as that thread, with no code of its own in Lever. It removes Lever's
+  own `WAYLAND_DISPLAY` from `crowbar describe` and from a call for which no
+  socket could be made; `crowbar` then reports such an action `unavailable`
+  rather than reaching the person's door. A thread's
   harness process also runs in `<cgroup-dir>/threads/<thread_id>` with
   `CROWBAR_THREAD_ID=<thread_id>` set, so `crowbar` run from a harness shell
   carries the same identity; the root helper takes the `threads/<thread_id>`

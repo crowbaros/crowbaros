@@ -40,7 +40,8 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   Every queue is bounded, and nothing a peer sends can make it panic.
 - **The server core**: an event loop on `epoll`; path sockets for the shell,
   the person's apps, Lever's Wayland manager connection (`--agent-wayland-socket`),
-  and each active thread's dedicated Wayland socket (ADR 0032, ADR 0047), each
+  each active thread's dedicated Wayland socket (ADR 0032, ADR 0047), and the
+  person's actions socket (`--person-actions-socket`, ADR 0057), each
   taking one user ID as the kernel reports it; and the registry, which
   advertises and binds a global only if the policy offers it. Each client is
   offered every global the compositor has, less a short list (except Lever's
@@ -52,7 +53,9 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   socket is offered `ext_foreign_toplevel_list_v1`,
   `ext_image_capture_source_v1` (output and foreign toplevel),
   `ext_image_copy_capture_v1`, `crowbar_agent_context_v1`, and
-  `crowbar_agent_ops_v1` on its thread socket. The shell and ordinary apps get version 1 of
+  `crowbar_agent_ops_v1` on its thread socket, with `crowbar_windows_v1`, which
+  the person's actions socket (`--person-actions-socket`) is offered alone
+  (ADR 0057). The shell and ordinary apps get version 1 of
   `zwlr_screencopy_manager_v1` for output and region screenshots, with an
   optional cursor. `zxdg_output_manager_v1` supplies the logical layout.
   Fulcrum checks the lock again before writing pixels. A client
@@ -618,6 +621,83 @@ on the shell's or the person's apps' socket), Fulcrum offers:
     clients informed of share consumption, human step-in holds, and global
     Agent stops.
 
+### The actions on windows and workspaces
+
+[ADR 0057](../docs/adr/0057-arranging-the-persons-windows-needs-no-share-and-never-moves-the-keyboard-while-they-type.md)
+gives a caller that is not the shell the actions on windows and workspaces
+([ADR 0049](../docs/adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md)):
+`crowbar windows list`, `workspaces show`, `windows move`, `windows focus`, and
+`windows close`. `src/window_actions.rs` serves them, over
+`crowbar_windows_v1` (`protocols/crowbar-windows-v1.xml`).
+
+**How `crowbar` reaches Fulcrum.** One protocol, on two sockets:
+
+- **A thread's Wayland socket.** It is offered `crowbar_windows_v1` beside the
+  Agent's other globals, and a call there is that thread's. Lever runs a
+  thread's `crowbar` with `WAYLAND_DISPLAY` set to the thread's socket, and a
+  harness's own shell has it already. With `CROWBAR_THREAD_ID` set, `crowbar`
+  uses that socket and never another.
+- **The person's actions socket**, at `--person-actions-socket`
+  (`/run/crowbar-apps/actions` in Base, beside the apps' socket, in the
+  directory only the compositor and the person's group can enter). It takes
+  `--apps-uid` alone and offers `crowbar_windows_v1` and nothing else, not even
+  `wl_compositor`. The person's `crowbar` reaches it at a desktop terminal, at
+  a console, or over SSH while the desktop runs. Where `--thread-cgroups`
+  names the control group of Lever's threads (`/crowbar-lever/threads` in
+  Base, as `/proc/<pid>/cgroup` names it), Fulcrum reads the control group of
+  each peer, by the process ID the kernel reports, when it connects, and holds
+  a peer in `<that group>/<thread ID>` to that thread's rules. A peer whose
+  control group cannot be read is held to a thread's rules too. As with the
+  root helper, this tells the Agent's mistakes from the person's acts and is
+  no wall: a thread's process runs as the person and could move itself out of
+  its group, and where Lever could not place a thread in a group of its own,
+  its processes count as the person's here.
+
+No app and not the shell is offered the global, and Lever's manager
+connection is not. The shell arranges windows over [its control
+channel](#the-control-channel), as before: its bar and its keys are the
+person's own hand, and nothing the shell does moves onto this path.
+
+**What each request does.** Each answers once, `done` or
+`refused(reason, message)` with a reason of `locked`, `typing`, `not_found`,
+or `invalid_request`:
+
+| Request | What it does |
+| --- | --- |
+| `list` | Sends a `window` event for each window, with its ID (`0x...`), app ID, title, workspace, display (or null), and whether it has the person's keyboard, then `done` with the workspace that shows. Never what a window holds |
+| `show_workspace(workspace)` | Shows a workspace, from 1 to 9 |
+| `move_window(window, workspace)` | Moves a window to a workspace. The workspace that shows stays |
+| `focus_window(window)` | Shows the window's workspace, raises it, and gives it the keyboard, as the shell's `focus_window` does |
+| `close_window(window)` | Sends the window `xdg_toplevel.close`, as Super+W does. The app may ask the person first, or refuse |
+
+**What no request reaches.** The shell's windows, the Agent's surface among
+them, are never listed, and a request that names one, or any ID that is no
+app's window, is refused `not_found`. The bar, an ask, and the lock screen are
+not windows. While the desktop is locked every request is refused `locked`,
+`list` too. Arranging needs no share: it uses nothing a window holds. A window
+a thread moves or shows onto a display that thread has the use of, on the
+workspace the share is pinned to, is under that use share, as any window there
+is.
+
+**What counts as the person typing.** The person is typing while a key from
+their own keyboard that went to a window or a shell layer, such as the
+Agent's surface or the launcher, is down, and for five seconds
+(`TYPING_QUIET`) after the last such key went down or came up. Keys Fulcrum
+keeps for itself do not count: Super and every chord with it, the confirm
+chord, and the media keys. Nor does the pointer, nor anything from the
+Agent's pointer or a thread's virtual keyboard. While the person types, a
+thread's request that would change where their keys go is refused `typing`,
+with the message "the person is typing, and this would move their keyboard".
+That is `focus_window` on a window without the keyboard, `show_workspace` of
+another workspace while a window has the keyboard, `move_window` of the
+window with the keyboard, and `close_window` of any window, since the app may
+answer a close with a window of its own that takes the keyboard. While the
+launcher, the Agent's surface, or an ask holds the keyboard, the window the
+keys go back to when it lets go counts as having it. A request that leaves
+the keyboard where it is goes ahead. The person's own call, on the person's
+actions socket from outside every thread's control group, is their own hand
+and is never refused for typing.
+
 ## Layout
 
 | Path | Contents |
@@ -630,6 +710,7 @@ on the shell's or the person's apps' socket), Fulcrum offers:
 | `src/identity.rs` | Who a client is: the shell, an app, Lever's manager connection, or a client on a thread's socket |
 | `src/policy.rs` | The one place that says which client is offered which global |
 | `src/thread_sockets.rs` | Per-thread Wayland sockets managed by Lever via `crowbar_agent_manager_v1` (ADR 0047) |
+| `src/window_actions.rs` | `crowbar_windows_v1`: the actions on windows and workspaces for a thread and for the person's `crowbar`, the shell's surfaces out of reach, the lock, and the note of the person typing (ADR 0057) |
 | `src/agent_ops.rs` | Wayland `crowbar_agent_context_v1` desktop context push/refresh, `crowbar_agent_ops_v1` input ops, and descriptor-streamed clipboard/selection reads (ADR 0047) |
 | `src/capture.rs` | Thread-scoped `ext_foreign_toplevel_list_v1`, `ext_image_capture_source_v1`, and `ext_image_copy_capture_v1` SHM frame capture (ADR 0047) |
 | `src/globals.rs` | Globals and the registry |
@@ -674,7 +755,7 @@ on the shell's or the person's apps' socket), Fulcrum offers:
 | `sys/` | `fulcrum-sys`: the only crate with `unsafe` code. Every binding to the kernel and to C goes here: `dl.rs` (libraries loaded at run time), `gles.rs` (EGL and GLES: the context, textures, targets, and draws), `gbm.rs`, `dmabuf.rs` (telling a dma-buf from other files, and reading one with the CPU), `syncobj.rs` (DRM timelines), `drm.rs` (mode setting, dumb buffers, and framebuffers, by ioctl), `libinput.rs`, `xkb.rs` (libxkbcommon), and `shm.rs` (copying client pixel rows) |
 | `src/log.rs` | One line per event to standard error, at the level `FULCRUM_LOG` sets |
 | `probe/` | `crowbar-probe`: test clients, and apps that copy, paste, drag, and drop (`probe/src/apps.rs`). Base's image carries it for its desktop check |
-| `tests/` | Tests that run the compositor in-process against real client connections. The files in `suite/` are the modules of one test binary, `suite/main.rs`, and their tests run side by side in one process; a file directly in `tests/` is a binary of its own, for a test that needs the process to itself. `suite/table.rs`, `suite/connections.rs`, `suite/attacks.rs`, and `descriptors.rs` are ported from the baseline; `suite/protocol.rs` covers what the compositor refuses; `suite/surfaces.rs` checks pixels, held commits, and the shared-memory attacks; `exhaustion.rs` checks the limits on each client; `suite/redraw.rs` is the baseline's, ported; `suite/windows.rs` covers xdg-shell; `suite/layers.rs` covers layer shell; `suite/keyboard.rs` covers who gets the keys, and `suite/focus.rs` which new window takes them; `suite/seat.rs` covers the pointer and activation; `suite/cursor.rs` and `suite/cursor_shape.rs` cover the pointer's image; `suite/outputs.rs` covers outputs that change size; `suite/data_device.rs`, `suite/primary_selection.rs`, and `suite/viewporter.rs` cover those protocols; `suite/nested.rs` runs Fulcrum nested in Fulcrum; `suite/workspaces.rs` and `suite/control.rs` cover the workspaces and the shell's control channel, with its framing; `suite/summon.rs` covers the summon gesture and the Agent's surface; `suite/agent_socket.rs`, `suite/agent_input.rs`, and `suite/agent_ops.rs` cover `crowbar_agent_v1` desktop context, descriptor-streamed clipboard reads, and per-thread input ops (including non-Lever thread clients); `suite/thread_capture.rs` covers per-thread Wayland sockets, `ext_foreign_toplevel_list_v1`, and `ext_image_copy_capture_v1`; `suite/modes.rs` covers maximized, fullscreen, and snapped windows and their frames; `suite/grabs.rs` covers moving and resizing; `suite/gles.rs` draws each scene with both renderers and compares them; `suite/scale.rs` covers outputs at other scales; `suite/layout.rs` covers the layout of displays and the scale a display starts at; `suite/dmabuf.rs` covers linux-dmabuf; `suite/idle_inhibit.rs` covers idle inhibit; `suite/xdg_foreign.rs` covers dialogs whose parent is another client's window; `suite/lock.rs` covers the locked session; `suite/ask.rs` covers self-rendered unthemed asks, root-helper peer checks, 500 ms dwell, scroll-to-end, input-source rejection (through the Agent's own input ops too), lock/cover/output resets, held keys and buttons, the refusal with no trusted font, and capture exclusion; `suite/gpu_import.rs` covers dma-bufs the GPU draws where they are; `suite/damage.rs` holds each frame drawn where it changed beside the frame drawn whole; `suite/probe_apps.rs` runs the probe's apps as the desktop check does; `shell_outputs.rs` runs the real shell while its only output goes away and comes back, when `CROWBAR_SHELL` names its binary; `suite/linked.rs` reads the built binary for what it links; `suite/dependencies.rs` fails if a crate [the plan](docs/PLAN.md) rules out enters `Cargo.lock` |
+| `tests/` | Tests that run the compositor in-process against real client connections. The files in `suite/` are the modules of one test binary, `suite/main.rs`, and their tests run side by side in one process; a file directly in `tests/` is a binary of its own, for a test that needs the process to itself. `suite/table.rs`, `suite/connections.rs`, `suite/attacks.rs`, and `descriptors.rs` are ported from the baseline; `suite/protocol.rs` covers what the compositor refuses; `suite/surfaces.rs` checks pixels, held commits, and the shared-memory attacks; `exhaustion.rs` checks the limits on each client; `suite/redraw.rs` is the baseline's, ported; `suite/windows.rs` covers xdg-shell; `suite/layers.rs` covers layer shell; `suite/keyboard.rs` covers who gets the keys, and `suite/focus.rs` which new window takes them; `suite/seat.rs` covers the pointer and activation; `suite/cursor.rs` and `suite/cursor_shape.rs` cover the pointer's image; `suite/outputs.rs` covers outputs that change size; `suite/data_device.rs`, `suite/primary_selection.rs`, and `suite/viewporter.rs` cover those protocols; `suite/nested.rs` runs Fulcrum nested in Fulcrum; `suite/workspaces.rs` and `suite/control.rs` cover the workspaces and the shell's control channel, with its framing; `suite/summon.rs` covers the summon gesture and the Agent's surface; `suite/agent_socket.rs`, `suite/agent_input.rs`, and `suite/agent_ops.rs` cover `crowbar_agent_v1` desktop context, descriptor-streamed clipboard reads, and per-thread input ops (including non-Lever thread clients); `suite/window_actions.rs` covers `crowbar_windows_v1`: who is offered it, each action, the refusal while the person types, the shell's surfaces out of reach, a locked desktop, a window moved onto a used display, and a thread's process on the person's actions socket; `suite/thread_capture.rs` covers per-thread Wayland sockets, `ext_foreign_toplevel_list_v1`, and `ext_image_copy_capture_v1`; `suite/modes.rs` covers maximized, fullscreen, and snapped windows and their frames; `suite/grabs.rs` covers moving and resizing; `suite/gles.rs` draws each scene with both renderers and compares them; `suite/scale.rs` covers outputs at other scales; `suite/layout.rs` covers the layout of displays and the scale a display starts at; `suite/dmabuf.rs` covers linux-dmabuf; `suite/idle_inhibit.rs` covers idle inhibit; `suite/xdg_foreign.rs` covers dialogs whose parent is another client's window; `suite/lock.rs` covers the locked session; `suite/ask.rs` covers self-rendered unthemed asks, root-helper peer checks, 500 ms dwell, scroll-to-end, input-source rejection (through the Agent's own input ops too), lock/cover/output resets, held keys and buttons, the refusal with no trusted font, and capture exclusion; `suite/gpu_import.rs` covers dma-bufs the GPU draws where they are; `suite/damage.rs` holds each frame drawn where it changed beside the frame drawn whole; `suite/probe_apps.rs` runs the probe's apps as the desktop check does; `shell_outputs.rs` runs the real shell while its only output goes away and comes back, when `CROWBAR_SHELL` names its binary; `suite/linked.rs` reads the built binary for what it links; `suite/dependencies.rs` fails if a crate [the plan](docs/PLAN.md) rules out enters `Cargo.lock` |
 | `docs/` | [The plan](docs/PLAN.md), [picking up the work](docs/picking-up.md), [how to run Fulcrum on real hardware](docs/hardware-runs.md), and dated records of what was run |
 
 Only `sys/` may hold `unsafe` code. Every other crate forbids it.
@@ -703,6 +784,10 @@ channel](#the-control-channel), from the shell's user ID.
 ID (`--apps-uid`).
 `--root-helper-socket PATH` with `--root-helper-uid UID` (`0` in Base; the two
 come together) adds [the root helper's ask socket](#the-root-helpers-ask-socket).
+`--person-actions-socket PATH` adds the person's actions socket, from the
+person's user ID, and `--thread-cgroups PATH` says where Lever's threads'
+control groups are ([the actions on windows and
+workspaces](#the-actions-on-windows-and-workspaces)).
 
 For development, a build with the nested feature runs in a window on the
 session it is started from:

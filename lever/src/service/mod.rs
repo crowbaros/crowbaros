@@ -297,6 +297,24 @@ impl Service {
         res
     }
 
+    /// The thread's own Fulcrum Wayland socket, made if it has none yet: the
+    /// `WAYLAND_DISPLAY` of its harness and of every `crowbar` it runs. `None`
+    /// when Lever has no Fulcrum connection or Fulcrum made no socket, which
+    /// is logged.
+    pub(super) fn thread_wayland_socket(&mut self, thread_id: &str, log: &mut Log) -> Option<PathBuf> {
+        let mgr = self.fulcrum_wayland.as_mut()?;
+        match mgr.ensure_thread_socket(thread_id, fulcrum::SNAPSHOT_TIMEOUT) {
+            Ok(path) => Some(path),
+            Err(err) => {
+                let _ = log.write(
+                    Event::Error,
+                    &format!("could not create Wayland socket for {thread_id}: {err}"),
+                );
+                None
+            }
+        }
+    }
+
     /// Marks running per-thread harnesses stale whenever Fulcrum's Wayland
     /// manager connection dropped or reconnected (e.g. Fulcrum restarted), so
     /// harnesses pick up fresh `WAYLAND_DISPLAY` sockets once idle.
@@ -939,19 +957,9 @@ impl Service {
         let cgroup_dir = thread_id
             .as_deref()
             .and_then(|tid| self.cgroups.prepare_thread_group(tid, log));
-        let wayland_display = thread_id.as_deref().and_then(|tid| {
-            let mgr = self.fulcrum_wayland.as_mut()?;
-            match mgr.ensure_thread_socket(tid, fulcrum::SNAPSHOT_TIMEOUT) {
-                Ok(path) => Some(path),
-                Err(err) => {
-                    let _ = log.write(
-                        Event::Error,
-                        &format!("could not create Wayland socket for {tid}: {err}"),
-                    );
-                    None
-                }
-            }
-        });
+        let wayland_display = thread_id
+            .as_deref()
+            .and_then(|tid| self.thread_wayland_socket(tid, log));
         self.sync_fulcrum_wayland_generation();
         let mcp_server = self.mcp.register_harness(&key, self.actions.permission_specs());
 

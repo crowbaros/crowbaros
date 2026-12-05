@@ -97,6 +97,7 @@ fn lever_and_thread_sockets_offer_only_their_policy_globals() {
     expected.extend([
         "crowbar_agent_context_v1",
         "crowbar_agent_ops_v1",
+        "crowbar_windows_v1",
         "ext_foreign_toplevel_image_capture_source_manager_v1",
         "ext_foreign_toplevel_list_v1",
         "ext_image_copy_capture_manager_v1",

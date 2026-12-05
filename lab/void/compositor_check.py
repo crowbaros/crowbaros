@@ -43,6 +43,9 @@ SHELL_SOCKET = "/run/crowbar/compositor-shell/wayland"
 CONTROL_SOCKET = "/run/crowbar/compositor-shell/control"
 APPS_SOCKET = "/run/crowbar-apps/wayland-0"
 AGENT_WAYLAND_SOCKET = "/run/crowbar/compositor-agent/wayland"
+# The person's `crowbar` command reaches the actions on windows and workspaces
+# here, beside the apps' socket, as on Base (ADR 0057).
+PERSON_ACTIONS_SOCKET = "/run/crowbar-apps/actions"
 ROOT_HELPER_SOCKET = "/run/crowbar/compositor-root-helper/compositor"
 SHELL_DIR, APPS_DIR, AGENT_DIR, ROOT_HELPER_DIR = (
     path.rsplit("/", 1)[0]
@@ -80,6 +83,7 @@ GPU = {"wp_linux_drm_syncobj_manager_v1", "zwp_linux_dmabuf_v1"}
 APP_ROW = EVERY_CLIENT | GPU
 SHELL_ALONE = {"zwlr_layer_shell_v1"}
 LEVER_ROW = {"crowbar_agent_manager_v1", "crowbar_agent_context_v1"}
+PERSON_ACTIONS_ROW = {"crowbar_windows_v1"}
 CAPTURE_AND_AGENT = {
     "ext_foreign_toplevel_list_v1",
     "ext_image_copy_capture_manager_v1",
@@ -88,6 +92,7 @@ CAPTURE_AND_AGENT = {
     "crowbar_agent_manager_v1",
     "crowbar_agent_context_v1",
     "crowbar_agent_ops_v1",
+    "crowbar_windows_v1",
 }
 APPS_REFUSED_EXPECTED = {"zwlr_layer_shell_v1", "ext_session_lock_manager_v1",
                          "wp_security_context_manager_v1"} | CAPTURE_AND_AGENT
@@ -344,6 +349,7 @@ def run_checks(ev, built):
                f"'echo /proc/$$/fd/* >/tmp/started-with; exec crowbar-compositor --backend tty --shell-socket {SHELL_SOCKET} --shell-uid {SHELL_UID} "
                f"--shell-control-socket {CONTROL_SOCKET} --apps-socket {APPS_SOCKET} --apps-uid {PERSON_UID} "
                f"--agent-wayland-socket {AGENT_WAYLAND_SOCKET} "
+               f"--person-actions-socket {PERSON_ACTIONS_SOCKET} --thread-cgroups /crowbar-lever/threads "
                f"--root-helper-socket {ROOT_HELPER_SOCKET} --root-helper-uid 0 "
                ">/tmp/compositor.log 2>&1'")
         up = wait_for(ev, "the compositor", lambda: "compositor is up" in ev.compositor_log())
@@ -406,22 +412,25 @@ def run_checks(ev, built):
         ev.run("cat /proc/sys/kernel/yama/ptrace_scope 2>&1 || echo 'no Yama ptrace_scope'", check=False)
 
         ev.log()
-        ev.log("== the compositor's sockets: only the apps' and Lever manager sockets answer the person's account")
+        ev.log("== the compositor's sockets: only the apps', Lever manager, and person's actions sockets answer the person's account")
         sockets = ev.run("find / -xdev -type s 2>/dev/null; find /run /tmp /dev -type s 2>/dev/null").split()
         sockets = sorted(set(sockets))
-        ours = (SHELL_SOCKET, CONTROL_SOCKET, APPS_SOCKET, AGENT_WAYLAND_SOCKET, ROOT_HELPER_SOCKET)
-        ev.check("the compositor made its five sockets and no other",
+        ours = (SHELL_SOCKET, CONTROL_SOCKET, APPS_SOCKET, AGENT_WAYLAND_SOCKET, ROOT_HELPER_SOCKET,
+                PERSON_ACTIONS_SOCKET)
+        ev.check("the compositor made its six sockets and no other",
                  all(path in sockets for path in ours)
                  and not ev.run("ls -A /run/user/1000").strip()
                  and not [path for path in sockets if "wayland" in path and path not in ours])
         # Each socket on the machine, asked for a Wayland registry by the person's
-        # account. Only the apps' socket and Lever's manager socket may answer.
+        # account. Only the apps' socket, Lever's manager socket, and the
+        # person's actions socket may answer.
         answered = ev.run("for s in " + " ".join(sockets) + f"; do {AS_APP} WAYLAND_DISPLAY=$s timeout 3 "
                           "crowbar-probe globals >/dev/null 2>&1 && echo ANSWERED $s; done; echo asked", check=False)
-        ev.check(f"of the {len(sockets)} sockets on the machine, only the apps' and Lever manager sockets answer the person's account",
+        ev.check(f"of the {len(sockets)} sockets on the machine, only the apps', Lever manager, and person's actions sockets answer the person's account",
                  f"ANSWERED {APPS_SOCKET}" in answered
                  and f"ANSWERED {AGENT_WAYLAND_SOCKET}" in answered
-                 and answered.count("ANSWERED") == 2 and "asked" in answered)
+                 and f"ANSWERED {PERSON_ACTIONS_SOCKET}" in answered
+                 and answered.count("ANSWERED") == 3 and "asked" in answered)
         # The shell's directory keeps the person's account out. Open it, to test the
         # check behind it: the peer's user ID, as the kernel reports it.
         try:
@@ -472,6 +481,24 @@ def run_checks(ev, built):
         ev.check("a peer that is not the person, root or the shell, is refused at Fulcrum's Agent Wayland socket",
                  "ANSWERED" not in agent_wl_others and "asked" in agent_wl_others
                  and refused >= 2,
+                 f"the compositor logged {refused}")
+        # The person's actions socket (ADR 0057): offers the actions on
+        # windows and workspaces alone, to the person's user ID alone.
+        person_actions = interfaces(ev.run(f"{AS_APP} WAYLAND_DISPLAY={PERSON_ACTIONS_SOCKET} wayland-info | grep ^interface"))
+        exactly(ev, "the person's actions socket", person_actions, PERSON_ACTIONS_ROW)
+        try:
+            ev.run(f"chmod o+rx {APPS_DIR}; chmod o+rw {PERSON_ACTIONS_SOCKET}")
+            before = ev.compositor_log().count("refused a peer with the wrong user ID")
+            actions_others = ev.run(
+                f"for as in '' 'chpst -u {SHELL}:{SHELL}'; do $as env WAYLAND_DISPLAY={PERSON_ACTIONS_SOCKET} "
+                "timeout 3 crowbar-probe globals >/dev/null 2>&1 && echo ANSWERED \"$as\"; done; echo asked",
+                check=False,
+            )
+        finally:
+            ev.run(f"chmod 2750 {APPS_DIR}; chmod 660 {PERSON_ACTIONS_SOCKET}")
+        refused = ev.compositor_log().count("refused a peer with the wrong user ID") - before
+        ev.check("a peer that is not the person, root or the shell, is refused at the person's actions socket",
+                 "ANSWERED" not in actions_others and "asked" in actions_others and refused >= 2,
                  f"the compositor logged {refused}")
         # Fulcrum's root-helper ask socket (ADR 0054): serves root (UID 0)
         # alone, refuses the person and shell even when opened, and renders
@@ -678,6 +705,7 @@ def run_checks(ev, built):
         ev.run("pkill -x foot; true")
 
         check_apps_start(ev)
+        check_window_actions(ev, qmp)
         run_agent_input_checks(ev, qmp)
     finally:
         qmp.close()
@@ -815,6 +843,112 @@ def check_apps_start(ev):
             lambda: "run:" not in vm.ssh("sv status crowbar-launcher", check=False).stdout,
             timeout=15,
         )
+
+
+def check_window_actions(ev, qmp):
+    """Drive the actions on windows and workspaces with the real `crowbar`
+    command, as the person and as a thread's process on the person's actions
+    socket, and hold a key down on the guest's keyboard to show a thread is
+    refused while the person types (ADR 0057)."""
+    vm = ev.vm
+    ev.log()
+    ev.log("== the actions on windows and workspaces with crowbar windows and workspaces (ADR 0057)")
+    as_person = (f"chpst -u {PERSON}:{PERSON} env HOME=/home/{PERSON} XDG_RUNTIME_DIR=/run/user/{PERSON_UID} "
+                 f"CROWBAR_ACTIONS_SOCKET={PERSON_ACTIONS_SOCKET} /usr/local/bin/crowbar")
+    thread_cg = "/sys/fs/cgroup/crowbar-lever/threads/t-windows001"
+
+    def crowbar(args, in_thread=False):
+        """Runs crowbar as the person, or from inside a thread's control group,
+        and returns its exit status and output."""
+        command = f"{as_person} {args} --json"
+        if in_thread:
+            command = f"sh -c 'printf \"%s\\n\" \"$$\" > {thread_cg}/cgroup.procs && exec {command}'"
+        out = ev.run(f"{command} >/tmp/wa.out 2>/tmp/wa.err; echo exit=$?; cat /tmp/wa.out; "
+                     "echo ==stderr; cat /tmp/wa.err", check=False)
+        status = re.match(r"\s*exit=(\d+)", out)
+        body = out.split("==stderr", 1)[0][status.end():] if status else ""
+        try:
+            reply = json.loads(body) if body.strip() else {}
+        except ValueError:
+            reply = {}
+        return (int(status.group(1)) if status else -1), reply, out
+
+    def windows():
+        code, reply, _ = crowbar("windows list")
+        if code != 0:
+            return {}, 0
+        return {w.get("title"): w for w in reply.get("windows", [])}, reply.get("workspace", 0)
+
+    try:
+        ev.run(f"chpst -u {PERSON}:{PERSON} mkdir -p {thread_cg}")
+        # Two of the probe's windows, each logging the keys it hears.
+        for title in ("wa-one", "wa-two"):
+            ev.run(f"({AS_CLIENT} crowbar-probe keylog {title} >/tmp/{title}.out 2>&1 &); true")
+            wait_for(ev, title, lambda title=title: "window mapped" in vm.ssh(
+                f"cat /tmp/{title}.out 2>/dev/null", check=False).stdout)
+        listed, shows = windows()
+        one, two = listed.get("wa-one", {}), listed.get("wa-two", {})
+        ev.check("crowbar windows list gives each window's ID, app, workspace, and display, and which has the keyboard",
+                 shows == 1 and one.get("workspace") == 1 and two.get("workspace") == 1
+                 and str(one.get("id", "")).startswith("0x") and one.get("display") in ("Virtual-1", "Virtual-2")
+                 and two.get("focused") is True and one.get("focused") is False,
+                 f"workspace={shows} windows={listed}")
+        one_id, two_id = one.get("id", "0x0"), two.get("id", "0x0")
+
+        code, reply, out = crowbar(f"windows move {one_id} 3")
+        listed, shows = windows()
+        ev.check("crowbar windows move moves a window and leaves the workspace that shows",
+                 code == 0 and reply.get("moved") is True
+                 and listed.get("wa-one", {}).get("workspace") == 3 and shows == 1, out)
+        code, reply, out = crowbar("workspaces show 3")
+        ev.check("crowbar workspaces show shows a workspace",
+                 code == 0 and reply.get("shown") is True and windows()[1] == 3, out)
+        code, reply, out = crowbar(f"windows focus {two_id}")
+        listed, shows = windows()
+        ev.check("crowbar windows focus shows the window's workspace and gives it the keyboard",
+                 code == 0 and shows == 1 and listed.get("wa-two", {}).get("focused") is True, out)
+
+        # The person holds a key down in wa-two. A thread's process, on the
+        # person's actions socket from its own control group, is refused what
+        # would move the keyboard, and the person's own call is not.
+        qmp.key("a", True)
+        try:
+            t_code, _, t_out = crowbar(f"windows focus {one_id}", in_thread=True)
+            m_code, _, m_out = crowbar(f"windows move {one_id} 1", in_thread=True)
+        finally:
+            qmp.key("a", False)
+        heard = ev.run("cat /tmp/wa-two.out", check=False)
+        ev.check("the held key went to the window with the keyboard",
+                 "key 30 pressed" in heard and "key 30 released" in heard, heard)
+        ev.check("while the person types, a thread is refused a focus that would move their keyboard",
+                 t_code == 3 and "typing" in t_out, t_out)
+        ev.check("while the person types, a thread may move a window that does not have the keyboard",
+                 m_code == 0 and windows()[0].get("wa-one", {}).get("workspace") == 1, m_out)
+        p_code, _, p_out = crowbar(f"windows focus {one_id}")
+        ev.check("the person's own crowbar call moves the keyboard while they type",
+                 p_code == 0 and windows()[0].get("wa-one", {}).get("focused") is True, p_out)
+        time.sleep(5.5)
+        q_code, _, q_out = crowbar(f"windows focus {two_id}", in_thread=True)
+        ev.check("five seconds after the person's last key, the thread's focus goes ahead",
+                 q_code == 0 and windows()[0].get("wa-two", {}).get("focused") is True, q_out)
+
+        # The probe does not close when asked; Fulcrum logs that it asked.
+        asked = ev.compositor_log().count("window close requested")
+        code, reply, out = crowbar(f"windows close {one_id}")
+        ev.check("crowbar windows close asks the window to close, as its own close would",
+                 code == 0 and reply.get("asked_to_close") is True
+                 and ev.compositor_log().count("window close requested") == asked + 1, out)
+
+        bad_code, _, bad_out = crowbar("workspaces show 10")
+        ev.check("crowbar refuses a workspace that is not 1 to 9 before it asks Fulcrum", bad_code == 2, bad_out)
+        log = ev.compositor_log()
+        ev.check("Fulcrum logs who arranged each window, the person or the thread",
+                 "windows: the person moves" in log and "acts for thread t-windows001" in log
+                 and "refused typing" in log)
+    finally:
+        ev.run("pkill -f 'crowbar-probe keylog wa-[ot]'; rm -f /tmp/wa-one.out /tmp/wa-two.out /tmp/wa.out /tmp/wa.err; true",
+               check=False)
+        ev.run(f"rmdir {thread_cg} 2>/dev/null || true", check=False)
 
 
 def format_driver_cmd(payload):

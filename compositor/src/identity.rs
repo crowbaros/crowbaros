@@ -19,6 +19,10 @@ pub enum Identity {
     /// A client connected to one thread's Wayland socket, identified by that
     /// listening socket's internal ID (ADR 0047).
     Thread(u64),
+    /// The person's `crowbar` command on the person's actions socket, offered
+    /// the actions on windows and workspaces alone (ADR 0057). A caller whose
+    /// control group is a thread's is held to that thread's rules.
+    Person,
 }
 
 impl Identity {
