@@ -263,9 +263,10 @@ def monitor_check(session, theme):
     session.check(f'Monitor reads live metrics without root in {theme}',
                   sample['memory']['total'] > 0 and 'cpu' in sample['cpu']
                   and len(sample['processes']) > 0 and bool(sample['details']['storage']))
-    session.check('Monitor reads runit status without access to its controls',
-                  any(line.startswith('run: /var/service/crowbar-compositor:')
-                      for line in sample['details']['services']))
+    session.check('Monitor reads runit status through services list without access to its controls',
+                  any(service['name'] == 'crowbar-compositor' and service['state'] == 'run'
+                      and service['kept_up']
+                      for service in sample['details']['services'].get('Ok', [])))
     access = session.run(
         f"su -s /bin/sh {person} -c 'test -r /run/crowbar-monitor/services && "
         "test ! -w /run/crowbar-monitor/services && "

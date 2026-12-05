@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: MIT
+//! Base's services for Monitor's Services & Storage view, through the OS
+//! actions (ADR 0049): Monitor reads them with `services list`, and starts,
+//! stops, and restarts one with the same actions the person runs at a
+//! terminal and the Agent calls. A change goes to Base's root helper and
+//! waits for the person's yes at Fulcrum's ask; Monitor opens no terminal and
+//! takes no password.
+
+pub use crowbar_actions::services::{Service, ServiceAct, ServiceState, describe_state};
+use crowbar_actions::{ActionError, ErrorKind};
+
+/// Every enabled service, or why they cannot be read.
+pub fn read() -> Result<Vec<Service>, String> {
+    crowbar_actions::services::list()
+        .map(|list| list.services)
+        .map_err(|e| e.message)
+}
+
+/// Whether `act` makes sense for `service` now, and is not one Base refuses:
+/// start one that is not running, and stop or restart one that runs and is
+/// not kept up.
+pub fn offered(service: &Service, act: ServiceAct) -> bool {
+    let running = service.state == ServiceState::Run;
+    match act {
+        ServiceAct::Start => !running,
+        ServiceAct::Stop | ServiceAct::Restart => {
+            running && crowbar_actions::services::refusal(act, &service.name).is_none()
+        }
+    }
+}
+
+/// The button's label for `act`.
+pub const fn label(act: ServiceAct) -> &'static str {
+    match act {
+        ServiceAct::Start => "Start",
+        ServiceAct::Stop => "Stop",
+        ServiceAct::Restart => "Restart",
+    }
+}
+
+/// What Monitor says while `act` on `name` waits for the person's yes.
+pub fn waiting(act: ServiceAct, name: &str) -> String {
+    format!("Waiting for your yes to {} {name}…", act.name())
+}
+
+/// Starts, stops, or restarts `name` behind the ask, and says how it went in
+/// one line for Monitor's footer.
+pub fn run(act: ServiceAct, name: &str) -> String {
+    let mut last = String::new();
+    let socket = crowbar_actions::root_helper::default_socket_path();
+    let result = crowbar_actions::services::run_act_at(&socket, act, name, |_, text| {
+        if let Some(line) = text.lines().rev().find(|line| !line.trim().is_empty()) {
+            last = line.trim().to_string();
+        }
+    });
+    outcome(act, name, result.map(|_| ()), &last)
+}
+
+/// How an act ended, in one line: what was done, a no at the ask, a refusal
+/// with its reason, or what `sv` said when the service did not get there.
+pub fn outcome(act: ServiceAct, name: &str, result: Result<(), ActionError>, sv_said: &str) -> String {
+    let done = match act {
+        ServiceAct::Start => "Started",
+        ServiceAct::Stop => "Stopped",
+        ServiceAct::Restart => "Restarted",
+    };
+    match result {
+        Ok(()) => format!("{done} {name}. The list catches up within five seconds."),
+        Err(e) if e.kind == ErrorKind::PermissionDenied && e.message.starts_with("Refused at Fulcrum's ask") => {
+            format!("Cancelled. {name} was left as it was.")
+        }
+        Err(e) if e.kind == ErrorKind::IoError && !sv_said.is_empty() => {
+            format!("Could not {} {name}: {}", act.name(), printable(sv_said))
+        }
+        Err(e) => format!("Could not {} {name}: {}", act.name(), printable(&e.message)),
+    }
+}
+
+/// One line as the footer may show it: no control characters from `sv` or a
+/// service's name.
+fn printable(text: &str) -> String {
+    text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn service(name: &str, state: ServiceState) -> Service {
+        Service {
+            name: name.into(),
+            state,
+            pid: (state == ServiceState::Run).then_some(42),
+            seconds: Some(10),
+            normally_up: true,
+            paused: false,
+            want: None,
+            kept_up: crowbar_ipc_kept_up(name),
+            detail: None,
+        }
+    }
+
+    fn crowbar_ipc_kept_up(name: &str) -> Option<String> {
+        crowbar_actions::services::parse_report(&format!("run: /var/service/{name}: (pid 1) 1s"))
+            .pop()
+            .and_then(|s| s.kept_up)
+    }
+
+    #[test]
+    fn a_running_service_offers_stop_and_restart_and_one_that_is_down_offers_start() {
+        let running = service("crowbar-pipewire", ServiceState::Run);
+        assert!(!offered(&running, ServiceAct::Start));
+        assert!(offered(&running, ServiceAct::Stop));
+        assert!(offered(&running, ServiceAct::Restart));
+        for state in [ServiceState::Down, ServiceState::Finish, ServiceState::Unknown] {
+            let down = service("sshd", state);
+            assert!(offered(&down, ServiceAct::Start), "{state:?}");
+            assert!(!offered(&down, ServiceAct::Stop), "{state:?}");
+            assert!(!offered(&down, ServiceAct::Restart), "{state:?}");
+        }
+    }
+
+    #[test]
+    fn a_service_base_keeps_up_offers_start_alone() {
+        let lever = service("crowbar-lever", ServiceState::Run);
+        assert!(lever.kept_up.is_some());
+        assert!(!offered(&lever, ServiceAct::Stop));
+        assert!(!offered(&lever, ServiceAct::Restart));
+        let down = service("crowbar-lever", ServiceState::Down);
+        assert!(offered(&down, ServiceAct::Start));
+    }
+
+    #[test]
+    fn each_outcome_reads_as_one_plain_line() {
+        assert_eq!(
+            outcome(ServiceAct::Restart, "sshd", Ok(()), ""),
+            "Restarted sshd. The list catches up within five seconds."
+        );
+        assert_eq!(
+            outcome(
+                ServiceAct::Stop,
+                "sshd",
+                Err(ActionError::permission_denied("Refused at Fulcrum's ask.")),
+                ""
+            ),
+            "Cancelled. sshd was left as it was."
+        );
+        assert_eq!(
+            outcome(
+                ServiceAct::Start,
+                "sshd",
+                Err(ActionError::io("/usr/bin/sv exited with exit status: 1")),
+                "timeout: down: /var/service/sshd: 1s, normally up, want up"
+            ),
+            "Could not start sshd: timeout: down: /var/service/sshd: 1s, normally up, want up"
+        );
+        assert_eq!(
+            outcome(
+                ServiceAct::Stop,
+                "crowbar-lever",
+                Err(ActionError::permission_denied("Base keeps 'crowbar-lever' up.")),
+                ""
+            ),
+            "Could not stop crowbar-lever: Base keeps 'crowbar-lever' up."
+        );
+        assert_eq!(
+            outcome(
+                ServiceAct::Start,
+                "sshd",
+                Err(ActionError::unavailable("Could not confirm act\nwith Fulcrum")),
+                ""
+            ),
+            "Could not start sshd: Could not confirm act with Fulcrum"
+        );
+        assert_eq!(waiting(ServiceAct::Stop, "sshd"), "Waiting for your yes to stop sshd…");
+    }
+}

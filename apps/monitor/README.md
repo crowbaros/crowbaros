@@ -14,21 +14,31 @@ to processes owned by the person, excluding Monitor itself and exited processes.
 Monitor opens a pidfd and rechecks the process's start time and ownership before
 signalling, so a stale row cannot target a reused PID. It never elevates privileges.
 
-Services & Storage is read-only: Base publishes `sv status` every five seconds
-through `crowbar-monitor-status`, leaving runit’s supervision directories and
-control FIFOs private. Monitor reads that root-owned report from
-`/run/crowbar-monitor/services` and rejects reports older than 20 seconds.
-It also shows root filesystem space from
-`statvfs` (including Btrfs), and the last 30 lines of
-`/var/log/socklog/everything/current`. Permission errors remain visible. Monitor
-changes no service or log permissions and does not ask for root access. Base
-adds the person to Void’s `socklog` group so existing system logs are readable
-without elevating Monitor.
+Services & Storage lists Base's runit services through the `services list`
+action ([`crowbar-actions`](../../libs/crowbar-actions/README.md#services)),
+which reads the report Base publishes every five seconds, and refuses one
+older than 20 seconds. Each service shows its state and how long it has been
+in it, with Start, Stop, and Restart: Start for one that is not running, Stop
+and Restart for one that is. Each calls `services start`, `services stop`, or
+`services restart`, the same action the person runs at a terminal and the
+Agent calls. The root helper shows the exact act at Fulcrum's ask and runs
+`sv` only on the person's yes, with no terminal and no password. While one
+waits or runs, the others wait, and the footer says what happened: done, a
+no ("Cancelled."), or what `sv` said when the service did not get there.
+A service Base keeps up (the desktop's own and what they stand on) offers
+Start alone, and says what it is. The list is read again with each sample
+while the view is open, so a change shows within about five seconds.
+
+The view also shows root filesystem space from `statvfs` (including Btrfs),
+and the last 30 lines of `/var/log/socklog/everything/current`. Permission
+errors remain visible. Monitor changes no service or log permissions itself.
+Base adds the person to Void’s `socklog` group so existing system logs are
+readable without elevating Monitor.
 
 Samples run outside the UI thread, once a second while focused and once every
 five seconds when inactive (including a hidden workspace). Only one sample is
-in flight. Charts retain 60 samples; system details refresh at most every ten
-seconds while their view is open. Disk totals count whole leaf devices once,
+in flight. Charts retain 60 samples; storage and logs refresh at most every
+ten seconds while their view is open, and the service list with each sample. Disk totals count whole leaf devices once,
 excluding RAM/loop devices and stacked volumes; network totals exclude loopback.
 New devices, reset counters, and the initial sample do not produce rate spikes.
 
@@ -64,7 +74,8 @@ From the repository root, `lab/void/desktop_check.py` builds and tests Monitor
 in Base's Void build root, installs its desktop entry, and exercises the actual
 window on Fulcrum in Dark and Light. It verifies live CPU/memory samples and
 process listing, searches for disposable owned children, ends them with SIGTERM
-and confirmed SIGKILL, checks cancellation, and opens Services & Storage. It
+and confirmed SIGKILL, checks cancellation, and opens Services & Storage, whose
+services it reads through `services list`. It
 saves before/after, process, confirmation, and services captures plus a six-second
 recording of live chart updates in each theme. The desktop check needs `ffmpeg`
 on the development machine to encode those recordings.

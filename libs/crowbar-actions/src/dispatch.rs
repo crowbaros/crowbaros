@@ -9,6 +9,7 @@ use crate::fulcrum::{FulcrumBridge, SocketFulcrumBridge};
 use crate::input::{self, Input, InputGetArgs, InputPaths, InputSetArgs};
 use crate::power::{self, Power, PowerAct, PowerActArgs, PowerActResult, PowerGetArgs, PowerPaths, PowerSetArgs};
 use crate::root_helper;
+use crate::services::{self, Service, ServiceAct, ServiceActResult, ServiceList, ServiceNameArgs, ServicesListArgs};
 use crate::snapshots::{self, SnapshotChange, SnapshotInventory, SnapshotLabelArgs, SnapshotsListArgs};
 use crate::software::{self, SoftwareInstallArgs, SoftwareRemoveArgs, SoftwareResult, SoftwareUpdateArgs};
 use crate::windows::{
@@ -261,6 +262,30 @@ pub fn run_json_streaming_in(
             let result = software::update_at(ctx.root_helper_socket, on_output)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
+        ActionId::ServicesList => {
+            let _: ServicesListArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for services list: {e}")))?;
+            let result = services::list()?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::ServicesShow => {
+            let parsed: ServiceNameArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for services show: {e}")))?;
+            let result = services::show(&parsed.name)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::ServicesStart | ActionId::ServicesStop | ActionId::ServicesRestart => {
+            let act = match id {
+                ActionId::ServicesStart => ServiceAct::Start,
+                ActionId::ServicesStop => ServiceAct::Stop,
+                _ => ServiceAct::Restart,
+            };
+            let parsed: ServiceNameArgs = serde_json::from_value(args).map_err(|e| {
+                ActionError::invalid_input(format!("Invalid arguments for services {}: {e}", act.name()))
+            })?;
+            let result = services::run_act_at(ctx.root_helper_socket, act, &parsed.name, on_output)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
         ActionId::WindowsList => {
             let _: WindowsListArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for windows list: {e}")))?;
@@ -431,6 +456,44 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                 }
             } else {
                 serde_json::to_string_pretty(output).unwrap_or_default()
+            }
+        }
+        ActionId::ServicesList => match serde_json::from_value::<ServiceList>(output.clone()) {
+            Ok(list) => {
+                let width = list.services.iter().map(|s| s.name.len()).max().unwrap_or(0);
+                list.services
+                    .iter()
+                    .map(|s| {
+                        let kept = if s.kept_up.is_some() { "\tkept up" } else { "" };
+                        format!("{:<width$}\t{}{kept}", s.name, printable(&services::describe_state(s)))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::ServicesShow => match serde_json::from_value::<Service>(output.clone()) {
+            Ok(s) => {
+                let mut lines = vec![
+                    format!("{}: {}", s.name, printable(&services::describe_state(&s))),
+                    format!("pid: {}", s.pid.map_or_else(|| "none".to_string(), |p| p.to_string())),
+                    format!("at boot: {}", if s.normally_up { "up" } else { "down" }),
+                ];
+                if let Some(what) = &s.kept_up {
+                    lines.push(format!(
+                        "kept up: {what}; it may be started, never stopped or restarted"
+                    ));
+                }
+                lines.join("\n")
+            }
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::ServicesStart | ActionId::ServicesStop | ActionId::ServicesRestart => {
+            match serde_json::from_value::<ServiceActResult>(output.clone()) {
+                Ok(res) if res.action == "start" => format!("Started {}.", res.service),
+                Ok(res) if res.action == "stop" => format!("Stopped {}.", res.service),
+                Ok(res) if res.action == "restart" => format!("Restarted {}.", res.service),
+                _ => serde_json::to_string_pretty(output).unwrap_or_default(),
             }
         }
         ActionId::WindowsList => match serde_json::from_value::<WindowList>(output.clone()) {

@@ -51,7 +51,10 @@ Shared local IPC primitives for CrowbarOS Rust components (`base/helpers`, `base
   `RootErrorCode`, and `RootReply` (`status`, `running`, `output`, `ok`, `error`); and
   the root helper's frames to Fulcrum, `FulcrumAskRequest` (`ask`, marked
   `caller` `person` or `thread` with the thread's ID, and `cancel`) and
-  `FulcrumAskReply`.
+  `FulcrumAskReply`. It holds the argument rules both ends check: package
+  names, snapshot labels, and service names (`is_valid_service_name`), and
+  the services Base keeps up (`KEPT_UP_SERVICES`, `service_act_refusal`),
+  which may be started and never stopped or restarted.
 
 ## Test
 

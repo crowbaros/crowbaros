@@ -1249,10 +1249,33 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
+name = "crowbar-actions"
+version = "0.1.0"
+dependencies = [
+ "crowbar-fs",
+ "crowbar-ipc",
+ "crowbar-theme",
+ "fulcrum-wire",
+ "libc",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "crowbar-fs"
 version = "0.1.0"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "crowbar-ipc"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1279,6 +1302,7 @@ dependencies = [
 name = "crowbaros-monitor"
 version = "0.1.0"
 dependencies = [
+ "crowbar-actions",
  "crowbar-ui",
  "gpui",
  "gpui-component",
@@ -1914,6 +1938,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "76ee7a02da4d231650c7cea31349b889be2f45ddb3ef3032d2ec8185f6313fd2"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "fulcrum-wire"
+version = "0.1.0"
+dependencies = [
+ "rustix 1.1.6",
 ]
 
 [[package]]

@@ -954,6 +954,87 @@ class RootHelperChecks(unittest.TestCase):
         }
         missing_sw = 'path /usr/local/bin/crowbar\n' + json.dumps(catalog_no_sw)
         self.assertFalse(boot_checks.crowbar_describes_its_actions(missing_sw))
+        for act in ('list', 'show', 'start', 'stop', 'restart'):
+            catalog_no_service = {
+                'schema_version': CrowbarActionsChecks.GOOD_CATALOG['schema_version'],
+                'actions': [dict(a) for a in CrowbarActionsChecks.GOOD_CATALOG['actions']
+                            if (a['thing'], a['act']) != ('services', act)],
+            }
+            missing = 'path /usr/local/bin/crowbar\n' + json.dumps(catalog_no_service)
+            self.assertFalse(boot_checks.crowbar_describes_its_actions(missing), act)
+        stop_without_root = {
+            'schema_version': 1,
+            'actions': [dict(a, needs_root=False) if (a['thing'], a['act']) == ('services', 'stop') else dict(a)
+                        for a in CrowbarActionsChecks.GOOD_CATALOG['actions']],
+        }
+        self.assertFalse(boot_checks.crowbar_describes_its_actions(
+            'path /usr/local/bin/crowbar\n' + json.dumps(stop_without_root)))
+
+
+class ServicesChecks(unittest.TestCase):
+    """Base's services as actions (#587): `crowbar services list` as the
+    person, and a stop of a service Base keeps up refused before any ask."""
+
+    NAME = ("crowbar services list reads Base's services as the person, "
+            "and a service Base keeps up is refused before any ask")
+    REFUSED = "Base keeps 'crowbar-lever' up: it is Lever, which every thread runs in."
+
+    def listed(self, **changes):
+        services = [
+            {'name': name, 'state': 'run', 'kept_up': 'what it is'}
+            for name in ('crowbar-compositor', 'crowbar-root-helper', 'crowbar-lever',
+                         'crowbar-monitor-status', 'seatd')
+        ] + [{'name': 'sshd', 'state': 'down', 'kept_up': None}]
+        for name, change in changes.items():
+            for service in services:
+                if service['name'] == name.replace('_', '-'):
+                    service.update(change)
+        return json.dumps({'services': services, 'report_age_secs': 3})
+
+    def sample(self, **overrides):
+        values = {
+            'list-rc': '0',
+            'list-json': self.listed(),
+            'kept-rc': '5',
+            'kept-json': json.dumps({'error': {'kind': 'permission-denied', 'message': self.REFUSED}}),
+            'helper-kept': (f'ok {boot_checks.VERSION_FRAME} '
+                            + json.dumps({'reply': 'error', 'code': 'permission-denied', 'message': self.REFUSED})),
+            'lever': 'run',
+        }
+        values.update({k.replace('_', '-'): v for k, v in overrides.items()})
+        return ''.join(f'{k} {v}\n' for k, v in values.items())
+
+    def test_the_check_lists_as_the_person_and_asks_the_root_helper_itself(self):
+        checks = {name: (command, ok) for name, command, ok, *_ in boot_checks.CHECKS}
+        command, ok = checks[self.NAME]
+        self.assertIn('chpst -u "$u" /usr/local/bin/crowbar services list --json', command)
+        self.assertIn('crowbar services stop crowbar-lever --json', command)
+        self.assertIn(boot_checks.ROOT_HELPER_KEPT_UP_REQ.replace('"', ''), command.replace('"', '').replace("'", ''))
+        self.assertTrue(ok(self.sample()))
+
+    def test_it_fails_when_any_part_breaks(self):
+        self.assertTrue(boot_checks.services_are_listed(self.sample()))
+        for bad in (
+            {'list_rc': '4'},
+            {'list_json': 'not-json'},
+            {'list_json': json.dumps({'services': [], 'report_age_secs': 3})},
+            {'list_json': json.dumps({'services': json.loads(self.listed())['services'], 'report_age_secs': 30})},
+            {'list_json': self.listed(crowbar_lever={'state': 'down'})},
+            {'list_json': self.listed(crowbar_compositor={'kept_up': None})},
+            {'kept_rc': '0'},
+            {'kept_json': json.dumps({'error': {'kind': 'unavailable', 'message': self.REFUSED}})},
+            {'kept_json': json.dumps({'action': 'stop', 'service': 'crowbar-lever', 'exit_code': 0})},
+            {'helper_kept': 'refused'},
+            {'helper_kept': f'ok {boot_checks.VERSION_FRAME} {{"reply":"ok","result":{{}}}}'},
+            {'helper_kept': (f'ok {boot_checks.VERSION_FRAME} '
+                             '{"reply":"error","code":"permission-denied","message":"Refused at Fulcrum\'s ask."}')},
+            {'lever': 'down'},
+        ):
+            self.assertFalse(boot_checks.services_are_listed(self.sample(**bad)), f'should fail for {bad}')
+
+    def test_the_root_helpers_own_refusal_probe_names_an_action_it_never_carries_out(self):
+        probe = json.loads(boot_checks.ROOT_HELPER_MUTATING_REQ)
+        self.assertNotEqual(probe['act']['thing'], 'services')
 
 
 class LeverChecks(unittest.TestCase):
@@ -2574,6 +2655,46 @@ class CrowbarActionsChecks(unittest.TestCase):
                 'act': 'close',
                 'mutates': True,
                 'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'services',
+                'act': 'list',
+                'mutates': False,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'services',
+                'act': 'show',
+                'mutates': False,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'services',
+                'act': 'start',
+                'mutates': True,
+                'needs_root': True,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'services',
+                'act': 'stop',
+                'mutates': True,
+                'needs_root': True,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'services',
+                'act': 'restart',
+                'mutates': True,
+                'needs_root': True,
                 'input_schema': {'type': 'object'},
                 'output_schema': {'type': 'object'},
             },
