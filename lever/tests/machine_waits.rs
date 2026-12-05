@@ -760,5 +760,15 @@ fn a_wait_on_a_file_not_there_hears_nothing_when_its_folder_goes() {
     assert!(!a_turn_begins_within(&mut peer, &tid, 1000));
     let waits = ask_lever(&mut peer, json!({ "op": "waits" }));
     assert_eq!(waits["waits"].as_array().unwrap().len(), 1, "{waits}");
+    // It still waits: once the folder is made again, Lever watches it again
+    // (within 5 s), and the file written there is heard.
+    std::fs::create_dir(mine.join("out")).unwrap();
+    std::thread::sleep(Duration::from_millis(5600));
+    std::fs::write(mine.join("out/result.txt"), "x").unwrap();
+    let message = next_wait_turn(&mut peer, &tid);
+    assert!(
+        message["text"].as_str().unwrap().contains(r#""path":"out/result.txt""#),
+        "{message}"
+    );
     lever.kill_and_wait();
 }

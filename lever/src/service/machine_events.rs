@@ -568,6 +568,9 @@ impl Service {
             }
         }
         if changed.is_empty() {
+            // A scope lost with nothing to tell is still let go, so its wait
+            // watches its folder again.
+            self.forget_lost_scopes();
             return more;
         }
         // A thread moved to another folder since its wait was set hears
@@ -626,13 +629,18 @@ impl Service {
                 self.waits.machine.lost_scopes.insert(owner);
             }
         }
+        self.forget_lost_scopes();
+        more
+    }
+
+    /// Lets go of what Lever keeps of each scope it no longer watches.
+    fn forget_lost_scopes(&mut self) {
         let lost: Vec<String> = self.waits.machine.lost_scopes.iter().cloned().collect();
         for owner in lost {
             if !self.waits.machine.files.as_ref().is_some_and(|f| f.has_scope(&owner)) {
                 self.waits.machine.scopes.remove(&owner);
             }
         }
-        more
     }
 
     /// Reads what Base and the projects say changed.
