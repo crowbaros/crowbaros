@@ -135,6 +135,12 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                     refresh = true;
                 }
             }
+            Event::AsksWaiting(threads) => {
+                let effects = model.update(cx, |m, _| m.agent.handle_intent(AgentIntent::AsksWaiting(threads)));
+                if drawer::apply_effects_from_app(model, effects, cx) {
+                    refresh = true;
+                }
+            }
             Event::SharesChanged(shares) => {
                 let effects = model.update(cx, |m, _| {
                     m.agent.handle_intent(AgentIntent::SharesState {

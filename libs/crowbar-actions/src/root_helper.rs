@@ -100,7 +100,7 @@ pub fn call(socket: &Path, request: &RootRequest) -> Result<RootReply, ActionErr
             .read_frame_before::<RootReply>(deadline)
             .map_err(|e| map_frame_error(e, "reply"))?
         {
-            RootReply::Output { .. } => continue,
+            RootReply::Output { .. } | RootReply::Running => continue,
             terminal => return Ok(terminal),
         }
     }
@@ -143,6 +143,7 @@ fn call_streaming_with_handshake_timeout(
             .map_err(|e| map_frame_error(e, "reply"))?
         {
             RootReply::Output { stream, text } => on_output(stream, &text),
+            RootReply::Running => {}
             terminal => return Ok(terminal),
         }
     }
@@ -174,7 +175,7 @@ pub fn run_action_with_thread(
     match call(socket, &req)? {
         RootReply::Ok { result } => Ok(result),
         RootReply::Error { code, message } => Err(ActionError::new(map_error_code(code), message)),
-        RootReply::Status { .. } | RootReply::Output { .. } => {
+        RootReply::Status { .. } | RootReply::Output { .. } | RootReply::Running => {
             Err(ActionError::internal("Unexpected reply from the root helper."))
         }
     }
@@ -213,7 +214,7 @@ pub fn run_action_streaming_with_thread(
     match call_streaming(socket, &req, on_output)? {
         RootReply::Ok { result } => Ok(result),
         RootReply::Error { code, message } => Err(ActionError::new(map_error_code(code), message)),
-        RootReply::Status { .. } | RootReply::Output { .. } => {
+        RootReply::Status { .. } | RootReply::Output { .. } | RootReply::Running => {
             Err(ActionError::internal("Unexpected reply from the root helper."))
         }
     }

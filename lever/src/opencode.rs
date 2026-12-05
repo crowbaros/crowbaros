@@ -246,6 +246,10 @@ fn ask_first_permission_for_with_actions(
         crate::mcp::TOOL_READ_TERMINAL,
         crate::mcp::TOOL_LIST_WAITS,
         crate::mcp::TOOL_END_WAIT,
+        // Fulcrum asks the person before any act as root runs (ADR 0054):
+        // the harness does not ask a second time.
+        crate::mcp::TOOL_RUN_AS_ROOT,
+        crate::mcp::TOOL_RUN_AS_ROOT_IN_ORDER,
     ] {
         let key = format!("{}_{tool}", crate::mcp::MCP_SERVER_NAME);
         permission.insert(key.clone(), rules_for_default_allow(documents, agent_name, &key));
@@ -255,8 +259,6 @@ fn ask_first_permission_for_with_actions(
         // Per ADR 0049 and ADR 0054, root actions are gated by Fulcrum's ask
         // through the root helper in every mode (so the harness does not ask a
         // second time), while non-root mutating actions follow the thread's mode.
-        // Note: no action sets `needs_root: true` yet, and none should until
-        // ADR 0054's root helper is in place.
         let rules = if action.mutates && !action.needs_root {
             rules_for(documents, agent_name, &key)
         } else {
@@ -1074,7 +1076,10 @@ mod tests {
                 "crowbar_zoom": { "*": "allow" },
                 "crowbar_read_terminal": { "*": "allow" },
                 "crowbar_list_waits": { "*": "allow" },
-                "crowbar_end_wait": { "*": "allow" }
+                "crowbar_end_wait": { "*": "allow" },
+                // Fulcrum asks before any act as root: no second ask here.
+                "crowbar_run_as_root": { "*": "allow" },
+                "crowbar_run_as_root_in_order": { "*": "allow" }
             })
         );
 
@@ -1112,7 +1117,9 @@ mod tests {
                 "crowbar_zoom": { "*": "allow" },
                 "crowbar_read_terminal": { "*": "allow" },
                 "crowbar_list_waits": { "*": "allow" },
-                "crowbar_end_wait": { "*": "allow" }
+                "crowbar_end_wait": { "*": "allow" },
+                "crowbar_run_as_root": { "*": "allow" },
+                "crowbar_run_as_root_in_order": { "*": "allow" }
             })
         );
         // Order is what decides, so it is kept.
@@ -1195,7 +1202,9 @@ mod tests {
                 "crowbar_zoom": { "*": "deny" },
                 "crowbar_read_terminal": { "*": "deny" },
                 "crowbar_list_waits": { "*": "deny" },
-                "crowbar_end_wait": { "*": "deny" }
+                "crowbar_end_wait": { "*": "deny" },
+                "crowbar_run_as_root": { "*": "deny" },
+                "crowbar_run_as_root_in_order": { "*": "deny" }
             })
         );
         let listed = json!({ "permissions": [
@@ -1227,7 +1236,9 @@ mod tests {
                 "crowbar_zoom": { "*": "allow" },
                 "crowbar_read_terminal": { "*": "allow" },
                 "crowbar_list_waits": { "*": "allow" },
-                "crowbar_end_wait": { "*": "allow" }
+                "crowbar_end_wait": { "*": "allow" },
+                "crowbar_run_as_root": { "*": "allow" },
+                "crowbar_run_as_root_in_order": { "*": "allow" }
             })
         );
 
@@ -1354,7 +1365,9 @@ mod tests {
                 "crowbar_zoom": { "*": "allow" },
                 "crowbar_read_terminal": { "*": "allow" },
                 "crowbar_list_waits": { "*": "allow" },
-                "crowbar_end_wait": { "*": "allow" }
+                "crowbar_end_wait": { "*": "allow" },
+                "crowbar_run_as_root": { "*": "allow" },
+                "crowbar_run_as_root_in_order": { "*": "allow" }
             })
         );
         // Older names are renamed whole before any pattern is matched: `ba*`
@@ -1386,7 +1399,9 @@ mod tests {
                 "crowbar_zoom": { "*": "allow" },
                 "crowbar_read_terminal": { "*": "allow" },
                 "crowbar_list_waits": { "*": "allow" },
-                "crowbar_end_wait": { "*": "allow" }
+                "crowbar_end_wait": { "*": "allow" },
+                "crowbar_run_as_root": { "*": "allow" },
+                "crowbar_run_as_root_in_order": { "*": "allow" }
             })
         );
         assert!(matches_wildcard("shell", "*"));

@@ -50,6 +50,9 @@ pub enum Event {
     Agent(crate::agent::AgentEvent),
     /// Fulcrum's active thread allowances or active window uses changed.
     SharesChanged(crate::compositor::SharesSnapshot),
+    /// The threads whose asks to act as root wait over the Agent's surface,
+    /// from Fulcrum's `asks` event.
+    AsksWaiting(Vec<String>),
     /// Fulcrum served a clipboard or primary selection read for a thread.
     ShareTake(crate::compositor::ShareTake),
     /// The brief take highlight on the bar mark finished.

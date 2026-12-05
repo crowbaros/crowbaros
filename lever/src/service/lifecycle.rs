@@ -43,6 +43,7 @@ impl Service {
                 broadcasts.extend(self.cancel_waits(|t, _, _| t == thread, "This thread was archived.", true));
                 self.waits.drop_thread(thread);
                 broadcasts.extend(self.end_thread_waits(thread, log));
+                self.withdraw_root_asks(thread, "This thread was archived.", log);
                 self.captures.cancel_for_thread(thread, "This thread was archived.");
                 self.cleanup_thread_shares(thread);
                 // Archiving a thread ends its harness (if running) and every
@@ -155,6 +156,7 @@ impl Service {
         self.turns.pending_session_resets.remove(thread);
         self.turns.purge_desktop_context(thread);
         self.waits.drop_thread(thread);
+        self.withdraw_root_asks(thread, "This thread was deleted.", log);
         self.cleanup_thread_shares(thread);
         self.mcp.forget_thread(thread);
         if let Some(h) = self.thread_harness_mut(thread) {

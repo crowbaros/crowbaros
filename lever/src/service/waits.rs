@@ -1181,6 +1181,8 @@ impl Service {
     pub fn wait_poll_fds(&self) -> Vec<RawFd> {
         let mut fds = self.waits.poll_fds();
         fds.extend(self.later.poll_fds());
+        // An act as root's answer wakes Lever too (#566).
+        fds.extend(self.root_ask_wake_fd());
         fds
     }
 

@@ -497,7 +497,8 @@ ACP today:
   `crowbar_read_clipboard`, `crowbar_read_selection`, `crowbar_capture_window`,
   `crowbar_capture_display`, `crowbar_capture`, `crowbar_zoom`, `crowbar_read_terminal`,
   `crowbar_click`, `crowbar_double_click`, `crowbar_drag`, `crowbar_scroll`, `crowbar_type`,
-  `crowbar_key`, and `crowbar_wait`
+  `crowbar_key`, `crowbar_wait`, `crowbar_run_as_root`, and
+  `crowbar_run_as_root_in_order`
   by default (Fulcrum enforces human-verified shares and allowances) unless the person's OpenCode rules say otherwise (top-level rules
   cover Ask first and its General subagent—Explore starts with a blanket deny
   and reads user rules only for shell commands—while rules under a specific
@@ -509,10 +510,10 @@ ACP today:
   [`libs/crowbar-actions`](../libs/crowbar-actions/README.md)), exposing each OS
   action `<thing> <act>` as `<thing>_<act>` on the same `crowbar` MCP server and
   running it via `crowbar <thing> <act> --json --input -` from Lever's service
-  process (currently run
-  synchronously with a 10 s timeout for fast settings actions; moving action
-  execution off Lever's poll loop is planned before slow actions such as
-  software install or snapshots land). Because Lever's own service process runs
+  process (run synchronously with a 10 s timeout, for fast actions). An
+  action that changes the system as root (`mutates` and `needs_root`, such as
+  `software_install`) is not run through `crowbar`: it is a thread's act as
+  root, below. Because Lever's own service process runs
   in `<cgroup-dir>/lever` rather than inside a thread's control group, Lever
   passes the calling thread's ID to every `crowbar` tool invocation in two ways
   so the root helper ([ADR 0054](../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md))
@@ -546,7 +547,40 @@ ACP today:
   double-prompt) are allowed by default in Ask first (and its General subagent)
   unless the person's own OpenCode rules override them, while non-root
   mutating actions (`mutates: true`, `needs_root: false`) remain `ask` in Ask
-  first. Explicit clipboard, window, and display Shares attached on `send` (`shares`) are
+  first.
+- **A thread's acts as root** ([ADR 0054](../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md),
+  `src/service/root_asks.rs`): an action that changes the system as root,
+  `run_as_root` (`{"argv":[...],"cwd":"/"}`: one explicit command, never a
+  shell string), and `run_as_root_in_order` (`{"acts":[...]}`: commands and
+  actions such as `{"action":"software install","args":{...}}` behind one
+  ask, stopping at the first that fails and saying which) reach the root
+  helper from Lever itself, tagged with the thread's ID (for a subagent, its
+  owning thread's), which the root helper honours from `<cgroup-dir>/lever`.
+  The root helper sends the act to Fulcrum as the thread's, and Fulcrum draws
+  the ask over the Agent's surface alone, never bringing it up; the mark
+  shows it waiting. Lever never answers an ask. Each act runs on a worker
+  thread of its own, off Lever's poll loop, and its answer wakes the loop.
+  The tool waits within its turn for the person's answer and for the act to
+  run, up to 170 seconds (inside the MCP bridge's 210). On a yes it returns
+  what the act did and the end of its output; on a no, that the person
+  refused and nothing ran. Past that, the act is **parked**: the tool says
+  the ask still waits and the turn may end, and when the person answers, the
+  answer and what the act did go to the thread as its next message, which
+  begins a turn once nothing else holds the thread. An act is kept in
+  Lever's record (`root_asks`) from the moment it is asked until the person
+  says yes and it begins (the root helper's `running`), so if Lever restarts
+  it sends every kept act again, as parked, and Fulcrum shows each afresh
+  with its half-second wait; one that had begun is never asked for again. A
+  kept act Lever cannot send because the root helper is not there yet, as
+  at boot, stays kept and is tried again every 2 seconds. A Stop of the
+  thread or of every thread, archiving it, or deleting it withdraws its
+  acts as root: Lever closes their connections, the root helper cancels
+  each ask with Fulcrum, nothing runs (of one that had begun, a command is ended, and a
+  software, power, or snapshot change finishes), and a tool that waits is told. A Stop at Fulcrum begins no turn
+  from a parked act. A thread may have 4 acts as
+  root waiting, and Lever 8 in all. A thread's act never falls back to a
+  password.
+- Explicit clipboard, window, and display Shares attached on `send` (`shares`) are
   fetched once from Fulcrum on send — including when a message is queued or
   steered, so one-shot shares stay bound to send time — wrapping UTF-8 text in
   escaped untrusted fences and delivering validated PNGs (for clipboard images,
@@ -1702,7 +1736,8 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   `notes` (with `raw_json` keeping the JSON of each update shown as a note),
   `subagents`, `subagent_messages`, and `subagent_acts`, the `waits` that
   outlast their turn (each with its hold, its next time, and when it last
-  started turns), and the starting mode.
+  started turns), `root_asks` (a thread's acts as root that wait on the
+  person's answer), and the starting mode.
   A request that waits when Lever starts is withdrawn, as any turn or subagent
   that was still working is interrupted. A write the database does not take is
   logged as an `error` that names what could not be done and nothing a thread

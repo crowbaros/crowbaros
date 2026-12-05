@@ -155,8 +155,10 @@ OpenCode process started while idle, then drives a thread in the drawer against
 the local stub Model: a new thread in Ask first asking before the Model's
 command runs, with the exact command, the request waiting with the drawer put
 away and the desktop locked while the mark shows `waiting`, answered once in
-the drawer; a second command answered no, which does not run and which the
-Model is told of; Full access and the starting mode chosen from the drawer's
+the drawer; a thread installing a package as root, whose ask waits with the
+drawer down while the mark shows `waiting`, and which, with the drawer opened
+over it, the confirm chord through QEMU lets run; a second command answered
+no, which does not run and which the Model is told of; Full access and the starting mode chosen from the drawer's
 mode menu, where the same command runs with no request;
 desktop context reaching the Model without window or
 clipboard contents, a command's output and streamed answer in the drawer, work

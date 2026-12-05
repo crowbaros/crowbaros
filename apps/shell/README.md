@@ -302,7 +302,10 @@ historical behavior evidence, not a current Fedora workflow.
   reported`, in place of a message, and a message sent meanwhile takes that
   turn over.
 - The mark covers every thread, from Lever's `activity` and Fulcrum's
-  `shares_changed`: `Waiting` while any request waits, else `Using` while the
+  `shares_changed` and `asks`: `Waiting` while any request waits, or while
+  Fulcrum holds a thread's ask to act as root (it draws that ask over the
+  Agent's surface alone, and never brings the surface up, so the mark is how
+  the person finds out; Stop refuses it), else `Using` while the
   Agent's pointer is actively using a window, else `Working` while any thread
   works, else `Looking` while any thread holds a live Allowance, else `Done`
   once the last working thread ends with the drawer put away, until the drawer

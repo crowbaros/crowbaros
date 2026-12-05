@@ -60,6 +60,13 @@ pub const TOOL_LIST_WAITS: &str = "list_waits";
 /// The MCP tool that ends one of the calling thread's waits that outlast their turn.
 pub const TOOL_END_WAIT: &str = "end_wait";
 
+/// The MCP tool that runs one explicit command as root behind the person's
+/// ask over the Agent's surface (ADR 0054).
+pub const TOOL_RUN_AS_ROOT: &str = "run_as_root";
+/// The MCP tool that runs an ordered list of acts as root behind one ask,
+/// stopping at the first that fails (ADR 0054).
+pub const TOOL_RUN_AS_ROOT_IN_ORDER: &str = "run_as_root_in_order";
+
 /// Environment variable holding Lever's private tool Unix socket path.
 pub const ENV_MCP_SOCKET: &str = "CROWBAR_MCP_SOCKET";
 /// Environment variable holding the harness-lifetime authentication secret.
@@ -429,6 +436,48 @@ pub fn tool_definitions() -> Value {
                 "destructiveHint": false,
                 "idempotentHint": false,
                 "openWorldHint": false
+            }
+        },
+        {
+            "name": TOOL_RUN_AS_ROOT,
+            "description": "Run one command as root on this machine, behind the person's yes. CrowbarOS shows the person the exact command in an ask over the Agent's surface, and it runs only if they say yes; it never brings the surface up, so the person may answer later. Give 'argv' as the program and each argument as its own string (never a shell string: no pipes, redirections, or globs), and 'cwd' as an absolute path (default '/'). A program named without '/' is found in the usual root paths. Returns the person's answer and the command's result and output. If the person has not answered within about three minutes, the tool says the ask still waits: end your turn, and the answer comes as your next message. Prefer a named action (such as software_install) where one exists.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "argv": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "minItems": 1,
+                        "description": "The program and its arguments, one string each."
+                    },
+                    "cwd": { "type": "string", "description": "Absolute working directory. Default '/'." }
+                },
+                "required": ["argv"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": TOOL_RUN_AS_ROOT_IN_ORDER,
+            "description": "Run an ordered list of acts as root behind one yes from the person. Each act is a command ({\"argv\": [...], \"cwd\": \"/...\"}) or a named action ({\"action\": \"software install\", \"args\": {\"packages\": [\"ripgrep\"]}}). The person sees the whole list in one ask over the Agent's surface. The acts run in order and stop at the first that fails, naming which. Returns as run_as_root does.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "acts": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "argv": { "type": "array", "items": { "type": "string" } },
+                                "cwd": { "type": "string" },
+                                "action": { "type": "string" },
+                                "args": { "type": "object" }
+                            }
+                        }
+                    }
+                },
+                "required": ["acts"],
+                "additionalProperties": false
             }
         },
         {
@@ -953,7 +1002,11 @@ fn call_lever_tool_inner(
             | TOOL_ZOOM
             | TOOL_READ_TERMINAL
             | TOOL_WAIT
-    ) {
+            | TOOL_RUN_AS_ROOT
+            | TOOL_RUN_AS_ROOT_IN_ORDER
+    ) || !is_builtin_tool(tool)
+    {
+        // An OS action that needs root waits on the person's ask too (#566).
         let _ = stream.set_read_timeout(Some(Duration::from_secs(210)));
     }
 

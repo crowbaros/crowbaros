@@ -11,14 +11,20 @@
 //! attribute the request to a Lever thread or the person's own program.
 //!
 //! Read-only root queries (`snapshots list` and `status`) run with no ask.
-//! For the person's own system-changing acts (`software install`, `software
-//! remove`, `software update`, `power restart`, `power off`, `power sleep`,
-//! `snapshots create`, `snapshots restore`, and batches of them), the helper
-//! builds the exact canonical act, sends it to Fulcrum's root-only ask socket,
-//! carries it out only on Fulcrum's matching `yes` (exact ID and exact act
-//! bytes), and streams any output directly back to the caller. Thread writes,
-//! explicit commands, and other root actions remain refused until subsequent
-//! slices.
+//! For system-changing acts (`software install`, `software remove`,
+//! `software update`, `power restart`, `power off`, `power sleep`,
+//! `snapshots create`, `snapshots restore`, an explicit root command of
+//! `argv` and a working directory, and ordered lists of them), the helper
+//! builds the exact canonical act, sends it to Fulcrum's root-only ask socket
+//! marked as the person's or as a thread's, carries it out only on Fulcrum's
+//! matching `yes` (exact ID and exact act bytes), and streams any output
+//! directly back to the caller. A list stops at the first act that fails,
+//! and says which.
+//!
+//! A thread's ask draws over the Agent's surface and waits for the person: if
+//! Fulcrum is not there yet, or goes away while the ask waits, the helper
+//! connects again and sends the ask again, for as long as the thread's caller
+//! stays connected. A thread's act never falls back to a password.
 
 use crate::snapshots::{self, Change};
 use crate::sys;
@@ -61,6 +67,27 @@ static NEXT_ASK_ID: AtomicU64 = AtomicU64::new(1);
 /// restarts, powers off, or sleeps partway through one, and no other act runs
 /// between two acts of a batch the person said yes to as one.
 static ACT_LOCK: Mutex<()> = Mutex::new(());
+
+/// How often a thread's waiting ask tries Fulcrum again while Fulcrum is away.
+const FULCRUM_RETRY_INTERVAL: Duration = Duration::from_millis(250);
+/// Most arguments in one explicit root command.
+const MAX_COMMAND_ARGS: usize = 256;
+/// Most bytes in one argument or working directory of an explicit root command.
+const MAX_COMMAND_ARG_BYTES: usize = 4096;
+/// Where a root command named without a `/` is looked for, in order. The ask
+/// shows the path it was found at.
+const ROOT_COMMAND_PATH: &[&str] = &[
+    "/usr/local/sbin",
+    "/usr/local/bin",
+    "/usr/sbin",
+    "/usr/bin",
+    "/sbin",
+    "/bin",
+];
+/// How long the rest of an act's output is read once its program has exited.
+const OUTPUT_DRAIN_AFTER_EXIT: Duration = Duration::from_secs(2);
+/// The `PATH` an explicit root command runs with.
+const ROOT_COMMAND_ENV_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 /// Parsed CLI configuration for `crowbar-root-helper`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -144,21 +171,37 @@ pub fn parse_args(args: &[String]) -> Result<Config, String> {
 #[allow(clippy::enum_variant_names)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResolvedAct {
-    SoftwareInstall { packages: Vec<String>, sync: bool },
-    SoftwareRemove { packages: Vec<String> },
+    SoftwareInstall {
+        packages: Vec<String>,
+        sync: bool,
+    },
+    SoftwareRemove {
+        packages: Vec<String>,
+    },
     SoftwareUpdate,
     PowerRestart,
     PowerOff,
     PowerSleep,
-    SnapshotsCreate { label: String },
-    SnapshotsRestore { label: String },
+    SnapshotsCreate {
+        label: String,
+    },
+    SnapshotsRestore {
+        label: String,
+    },
+    /// An explicit root command: the absolute program it runs, its arguments,
+    /// and its working directory. Never a shell string.
+    Command {
+        program: String,
+        args: Vec<String>,
+        cwd: String,
+    },
 }
 
 impl ResolvedAct {
     /// Exact executable path and argv spawned as root on yes, or `None` for a
     /// snapshot change, which the root helper makes itself.
-    pub fn command_spec(&self) -> Option<(&'static str, Vec<String>)> {
-        Some(match self {
+    pub fn command_spec(&self) -> Option<(String, Vec<String>)> {
+        let (program, args) = match self {
             Self::SoftwareInstall { packages, sync } => {
                 let mut args = Vec::with_capacity(packages.len() + 2);
                 args.push(if *sync { "-Sy".into() } else { "-y".into() });
@@ -166,6 +209,7 @@ impl ResolvedAct {
                 args.extend(packages.iter().cloned());
                 ("/usr/bin/xbps-install", args)
             }
+            Self::Command { program, args, .. } => return Some((program.clone(), args.clone())),
             Self::SoftwareRemove { packages } => {
                 let mut args = Vec::with_capacity(packages.len() + 2);
                 args.push("-Ry".into());
@@ -178,7 +222,8 @@ impl ResolvedAct {
             Self::PowerOff => ("/usr/bin/poweroff", Vec::new()),
             Self::PowerSleep => ("/usr/bin/zzz", Vec::new()),
             Self::SnapshotsCreate { .. } | Self::SnapshotsRestore { .. } => return None,
-        })
+        };
+        Some((program.to_string(), args))
     }
 
     pub fn audit_label(&self) -> &'static str {
@@ -191,6 +236,7 @@ impl ResolvedAct {
             Self::PowerSleep => "act:power.sleep",
             Self::SnapshotsCreate { .. } => "act:snapshots.create",
             Self::SnapshotsRestore { .. } => "act:snapshots.restore",
+            Self::Command { .. } => "act:command",
         }
     }
 
@@ -199,13 +245,15 @@ impl ResolvedAct {
         let command = self
             .command_spec()
             .map(|(program, args)| {
-                std::iter::once(program.to_string())
+                std::iter::once(program)
                     .chain(args)
+                    .map(|word| quote_word(&word))
                     .collect::<Vec<_>>()
                     .join(" ")
             })
             .unwrap_or_default();
         match self {
+            Self::Command { cwd, .. } => vec![format!("command: {command}"), format!("in: {}", quote_word(cwd))],
             Self::SoftwareInstall { packages, .. } => vec![
                 "action: software install".into(),
                 format!("packages: {}", packages.join(" ")),
@@ -304,7 +352,9 @@ impl ResolvedAct {
                 }
                 Ok(Self::SoftwareUpdate)
             }
-            RootAct::Action { thing, act, args } if thing == "power" && matches!(act.as_str(), "restart" | "off" | "sleep") => {
+            RootAct::Action { thing, act, args }
+                if thing == "power" && matches!(act.as_str(), "restart" | "off" | "sleep") =>
+            {
                 if !no_arguments(args) {
                     return Err((
                         RootErrorCode::InvalidInput,
@@ -317,7 +367,9 @@ impl ResolvedAct {
                     _ => Self::PowerSleep,
                 })
             }
-            RootAct::Action { thing, act, args } if thing == "snapshots" && matches!(act.as_str(), "create" | "restore") => {
+            RootAct::Action { thing, act, args }
+                if thing == "snapshots" && matches!(act.as_str(), "create" | "restore") =>
+            {
                 let label = parse_snapshot_label(args, act)?;
                 Ok(if act == "create" {
                     Self::SnapshotsCreate { label }
@@ -331,12 +383,101 @@ impl ResolvedAct {
                     "The root helper does not carry out system-changing or unsupported action '{thing} {act}' yet; only read-only root queries and the software, power, and snapshot actions are allowed."
                 ),
             )),
-            RootAct::Command { .. } => Err((
-                RootErrorCode::PermissionDenied,
-                "The root helper does not carry out explicit root commands yet; only read-only root queries and the software, power, and snapshot actions are allowed.".into(),
-            )),
+            RootAct::Command { argv, cwd } => resolve_command(argv, cwd),
         }
     }
+}
+
+/// Quotes one word of a command for the ask so the person sees exactly where
+/// each argument begins and ends: a word of only plain characters stands as
+/// it is, and any other is put in single quotes. A word holding a control
+/// character or a backslash is written `$'...'`, with each of them escaped,
+/// so no argument can break a line of the ask, hide in white space, or pose
+/// as another field of it.
+fn quote_word(word: &str) -> String {
+    let plain = !word.is_empty()
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(&b));
+    if plain {
+        return word.to_string();
+    }
+    if !word.chars().any(|c| c.is_control() || c == '\\') {
+        return format!("'{}'", word.replace('\'', "'\\''"));
+    }
+    let mut out = String::from("$'");
+    for c in word.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            c if c.is_control() => out.push_str(&format!("\\u{{{:04X}}}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// Validates an explicit root command into a [`ResolvedAct::Command`]: one
+/// to [`MAX_COMMAND_ARGS`] arguments with no NUL byte, a program that is an
+/// absolute path or a name found on [`ROOT_COMMAND_PATH`], and an absolute
+/// working directory. An absolute program or directory need not be there
+/// yet: an earlier step of a list may make it, and the step that uses it
+/// fails if it is not there when it runs.
+fn resolve_command(argv: &[String], cwd: &str) -> Result<ResolvedAct, (RootErrorCode, String)> {
+    let invalid = |message: String| (RootErrorCode::InvalidInput, message);
+    let Some(first) = argv.first() else {
+        return Err(invalid("A root command needs at least the program to run.".into()));
+    };
+    if argv.len() > MAX_COMMAND_ARGS {
+        return Err(invalid(format!(
+            "A root command takes at most {MAX_COMMAND_ARGS} arguments."
+        )));
+    }
+    for word in argv.iter().map(String::as_str).chain(std::iter::once(cwd)) {
+        if word.len() > MAX_COMMAND_ARG_BYTES {
+            return Err(invalid(format!(
+                "An argument or working directory of a root command is longer than {MAX_COMMAND_ARG_BYTES} bytes."
+            )));
+        }
+        if word.contains('\0') {
+            return Err(invalid("A root command's arguments must not hold a NUL byte.".into()));
+        }
+    }
+    let program = if first.contains('/') {
+        if !first.starts_with('/') {
+            return Err(invalid(format!(
+                "The program '{first}' must be an absolute path or a name with no '/'."
+            )));
+        }
+        first.clone()
+    } else if first.is_empty() || first == "." || first == ".." {
+        return Err(invalid("A root command's program must be named.".into()));
+    } else {
+        ROOT_COMMAND_PATH
+            .iter()
+            .map(|dir| format!("{dir}/{first}"))
+            .find(|candidate| is_executable_file(Path::new(candidate)))
+            .ok_or_else(|| invalid(format!("No program named '{first}' was found to run as root.")))?
+    };
+    if !cwd.starts_with('/') {
+        return Err(invalid(format!(
+            "The working directory '{cwd}' of a root command must be an absolute path."
+        )));
+    }
+    Ok(ResolvedAct::Command {
+        program,
+        args: argv[1..].to_vec(),
+        cwd: cwd.to_string(),
+    })
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
 fn no_arguments(args: &Value) -> bool {
@@ -446,6 +587,8 @@ pub enum AskOutcome {
     Approved,
     /// The person refused (`no`, Escape, or No button).
     Refused,
+    /// A Stop refused it at Fulcrum (`no` with the reason `stopped`).
+    Stopped,
     /// The caller disconnected before the person decided; ask was cancelled.
     CallerDisconnected,
     /// Fulcrum replied `yes` with a mismatched ID or mismatched act bytes.
@@ -460,6 +603,7 @@ pub fn ask_fulcrum_on_socket(
     fulcrum_socket: &Path,
     caller_closed: &dyn Fn() -> bool,
     canonical_act: &str,
+    caller: &CallerIdentity,
 ) -> AskOutcome {
     let deadline = Instant::now() + FULCRUM_HANDSHAKE_TIMEOUT;
     let mut fulcrum = match FramedStream::connect_before(fulcrum_socket, MAX_REPLY_FRAME, deadline) {
@@ -474,11 +618,7 @@ pub fn ask_fulcrum_on_socket(
         std::process::id(),
         NEXT_ASK_ID.fetch_add(1, Ordering::Relaxed)
     );
-    let req = FulcrumAskRequest::Ask {
-        id: ask_id.clone(),
-        caller: "person".to_string(),
-        act: canonical_act.to_string(),
-    };
+    let req = FulcrumAskRequest::ask_for(ask_id.clone(), caller, canonical_act.to_string());
     if let Err(err) = fulcrum.write_frame_before(&req, deadline) {
         return AskOutcome::FulcrumUnavailable(format!("Failed sending ask to Fulcrum: {err}"));
     }
@@ -500,7 +640,13 @@ pub fn ask_fulcrum_on_socket(
             }
         };
         return match reply {
-            FulcrumAskReply::Ask { id, decision, act, .. } => match decision {
+            FulcrumAskReply::Ask {
+                id,
+                decision,
+                act,
+                reason,
+            } => match decision {
+                FulcrumAskDecision::No if reason.as_deref() == Some("stopped") => AskOutcome::Stopped,
                 FulcrumAskDecision::No => AskOutcome::Refused,
                 FulcrumAskDecision::Yes => {
                     if id == ask_id && act == canonical_act {
@@ -514,6 +660,48 @@ pub fn ask_fulcrum_on_socket(
             FulcrumAskReply::Ok => AskOutcome::FulcrumUnavailable("Unexpected ok frame from Fulcrum".into()),
         };
     }
+}
+
+/// Asks Fulcrum for `caller`'s act. The person's ask ends if Fulcrum is away
+/// or goes away. A thread's ask waits through it: while the thread's caller
+/// stays connected, the helper connects again every
+/// [`FULCRUM_RETRY_INTERVAL`] and sends the ask again, which Fulcrum shows
+/// afresh, with its half-second wait from the start (ADR 0054).
+pub fn ask_fulcrum_waiting_for_thread(
+    ask_once: &dyn Fn() -> AskOutcome,
+    caller_closed: &dyn Fn() -> bool,
+    caller: &CallerIdentity,
+    mut on_retry: impl FnMut(&str),
+) -> AskOutcome {
+    loop {
+        let outcome = ask_once();
+        let AskOutcome::FulcrumUnavailable(detail) = &outcome else {
+            return outcome;
+        };
+        if !matches!(caller, CallerIdentity::Thread { .. }) || is_protocol_refusal(detail) {
+            return outcome;
+        }
+        on_retry(detail);
+        let until = Instant::now() + FULCRUM_RETRY_INTERVAL;
+        while Instant::now() < until {
+            if caller_closed() {
+                return AskOutcome::CallerDisconnected;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        if caller_closed() {
+            return AskOutcome::CallerDisconnected;
+        }
+    }
+}
+
+/// Whether Fulcrum answered the ask with an error of its own (it is there,
+/// and said why it would not show the ask), as against being away.
+fn is_protocol_refusal(detail: &str) -> bool {
+    !(detail.starts_with("Fulcrum ask socket unavailable")
+        || detail.starts_with("Fulcrum ask handshake failed")
+        || detail.starts_with("Failed sending ask to Fulcrum")
+        || detail.starts_with("Lost connection to Fulcrum while waiting"))
 }
 
 /// One structured audit record written for every connection or request.
@@ -536,20 +724,29 @@ pub trait Backend: Send + Sync {
     fn list_snapshots(&self) -> Result<Value, (RootErrorCode, String)>;
     /// Whether XBPS needs a repository index sync before installing.
     fn needs_xbps_index(&self) -> bool;
-    /// Consults Fulcrum's root-only ask socket for `canonical_act`.
-    fn ask_fulcrum(&self, caller_closed: &dyn Fn() -> bool, canonical_act: &str) -> AskOutcome;
+    /// Consults Fulcrum's root-only ask socket once for `canonical_act`,
+    /// marked as `caller`'s.
+    fn ask_fulcrum(&self, caller_closed: &dyn Fn() -> bool, canonical_act: &str, caller: &CallerIdentity)
+    -> AskOutcome;
     /// Executes one approved [`ResolvedAct`] as root, streaming output chunks
-    /// directly via `on_output`.
+    /// directly via `on_output`. An explicit command ends when `caller_gone`
+    /// says its caller went (a Stop); a software, power, or snapshot act
+    /// finishes.
     fn run_resolved_act(
         &self,
         act: &ResolvedAct,
+        caller_gone: &dyn Fn() -> bool,
         on_output: &mut dyn FnMut(OutputStream, &str),
     ) -> Result<Value, (RootErrorCode, String)>;
     /// Records an audit event.
     fn record(&self, event: AuditEvent);
+    /// How many threads' acts as root are under way, waiting on their asks
+    /// or running: at most [`MAX_THREAD_ACTS`].
+    fn thread_acts(&self) -> &AtomicUsize;
 }
 
 struct SystemBackend {
+    thread_acts: AtomicUsize,
     cgroup_dir: PathBuf,
     lever_subtree: String,
     fulcrum_socket: PathBuf,
@@ -585,13 +782,19 @@ impl Backend for SystemBackend {
             .any(|line| line.split_whitespace().next() == Some("-1"))
     }
 
-    fn ask_fulcrum(&self, caller_closed: &dyn Fn() -> bool, canonical_act: &str) -> AskOutcome {
-        ask_fulcrum_on_socket(&self.fulcrum_socket, caller_closed, canonical_act)
+    fn ask_fulcrum(
+        &self,
+        caller_closed: &dyn Fn() -> bool,
+        canonical_act: &str,
+        caller: &CallerIdentity,
+    ) -> AskOutcome {
+        ask_fulcrum_on_socket(&self.fulcrum_socket, caller_closed, canonical_act, caller)
     }
 
     fn run_resolved_act(
         &self,
         act: &ResolvedAct,
+        caller_gone: &dyn Fn() -> bool,
         on_output: &mut dyn FnMut(OutputStream, &str),
     ) -> Result<Value, (RootErrorCode, String)> {
         match act {
@@ -603,8 +806,12 @@ impl Backend for SystemBackend {
                 snapshots::change(Change::Restore, label)?;
                 Ok(json!({ "action": "restore", "label": label }))
             }
-            _ => run_act_command(act, on_output),
+            _ => run_root_act(act, caller_gone, on_output),
         }
+    }
+
+    fn thread_acts(&self) -> &AtomicUsize {
+        &self.thread_acts
     }
 
     fn record(&self, event: AuditEvent) {
@@ -714,20 +921,48 @@ impl StderrScanner {
     }
 }
 
-/// Runs a software or power act's command as root, streaming its output.
-fn run_act_command(
+/// Runs a software, power, or explicit command act as root, streaming its
+/// output.
+fn run_root_act(
     act: &ResolvedAct,
+    caller_gone: &dyn Fn() -> bool,
     on_output: &mut dyn FnMut(OutputStream, &str),
 ) -> Result<Value, (RootErrorCode, String)> {
+    let explicit = matches!(act, ResolvedAct::Command { .. });
     let Some((program, args)) = act.command_spec() else {
         return Err((RootErrorCode::Internal, "This act runs no command.".into()));
     };
-    let mut child = Command::new(program)
+    let mut command = Command::new(&program);
+    command
         .args(&args)
-        .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    match act {
+        // An explicit command runs where it was asked to, with a plain root
+        // environment: nothing of the root helper's own, or of the caller's.
+        ResolvedAct::Command { cwd, .. } => {
+            // A process group of its own, so a Stop ends it and all it began.
+            std::os::unix::process::CommandExt::process_group(&mut command, 0);
+            command
+                .current_dir(cwd)
+                .env_clear()
+                .env("PATH", ROOT_COMMAND_ENV_PATH)
+                .env("HOME", "/root")
+                .env("LANG", "C.UTF-8");
+        }
+        _ => {
+            command.env("LC_ALL", "C");
+        }
+    }
+    // A caller gone since the last look (a Stop) starts nothing.
+    if explicit && caller_gone() {
+        return Err((
+            RootErrorCode::Unavailable,
+            format!("{program} did not start: its caller went (a Stop)."),
+        ));
+    }
+    let mut child = command
         .spawn()
         .map_err(|e| (RootErrorCode::IoError, format!("Failed starting {program}: {e}")))?;
 
@@ -767,24 +1002,75 @@ fn run_act_command(
     let t_err = stderr.map(|s| spawn_reader(Box::new(s), OutputStream::Stderr, tx.clone()));
     drop(tx);
 
+    // The act's exit is waited on apart from its output: a program that
+    // leaves a child holding its output open still ends, and the act lock
+    // with it, once the rest of its output is read or the drain runs out.
     let mut stderr_scan = StderrScanner::default();
-    while let Ok((stream, text)) = rx.recv() {
-        if stream == OutputStream::Stderr {
-            stderr_scan.push(&text);
+    let mut exited = None;
+    let mut drain_until = None;
+    let mut stopped = false;
+    let mut readers_done = false;
+    loop {
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok((stream, text)) => {
+                if stream == OutputStream::Stderr {
+                    stderr_scan.push(&text);
+                }
+                on_output(stream, &text);
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                // Its output is closed, but it may run on: keep watching for
+                // its exit and for its caller going.
+                readers_done = true;
+                if exited.is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
         }
-        on_output(stream, &text);
+        if exited.is_none()
+            && let Ok(Some(status)) = child.try_wait()
+        {
+            exited = Some(status);
+            drain_until = Some(Instant::now() + OUTPUT_DRAIN_AFTER_EXIT);
+        }
+        if drain_until.is_some_and(|until| Instant::now() >= until) {
+            break;
+        }
+        if explicit && !stopped && exited.is_none() && caller_gone() {
+            // The child leads its own process group: it and all it began end.
+            sys::kill_process_group(child.id());
+            stopped = true;
+        }
     }
-    if let Some(h) = t_out {
-        let _ = h.join();
+    // Readers still blocked when the drain ran out are left on purpose: a
+    // process outside the group may hold the pipe for as long as it lives,
+    // and joining them would hold the act lock with it.
+    if readers_done {
+        if let Some(h) = t_out {
+            let _ = h.join();
+        }
+        if let Some(h) = t_err {
+            let _ = h.join();
+        }
     }
-    if let Some(h) = t_err {
-        let _ = h.join();
+    let status = match exited {
+        Some(status) => status,
+        None => child
+            .wait()
+            .map_err(|e| (RootErrorCode::IoError, format!("Waiting for {program}: {e}")))?,
+    };
+    if stopped {
+        return Err((
+            RootErrorCode::Unavailable,
+            format!("{program} was ended: its caller went (a Stop) before it finished."),
+        ));
     }
-
-    let status = child
-        .wait()
-        .map_err(|e| (RootErrorCode::IoError, format!("Waiting for {program}: {e}")))?;
     let (stderr_failed, detail) = stderr_scan.finish();
+    // XBPS can say it failed on stderr and still exit 0; another program's
+    // stderr is its own business, and its exit status says how it went.
+    let stderr_failed = stderr_failed && !matches!(act, ResolvedAct::Command { .. });
     if !status.success() || stderr_failed {
         let message = if detail.is_empty() {
             format!("{program} exited with {status}")
@@ -807,6 +1093,9 @@ fn run_act_command(
         ResolvedAct::PowerSleep => json!({ "action": "sleep", "exit_code": 0 }),
         ResolvedAct::SnapshotsCreate { .. } | ResolvedAct::SnapshotsRestore { .. } => {
             return Err((RootErrorCode::Internal, "This act runs no command.".into()));
+        }
+        ResolvedAct::Command { program, args, cwd } => {
+            json!({ "command": std::iter::once(program).chain(args).collect::<Vec<_>>(), "cwd": cwd, "exit_code": 0 })
         }
     };
     Ok(result)
@@ -879,7 +1168,7 @@ pub fn handle_request(
     caller: CallerIdentity,
     caller_closed: &dyn Fn() -> bool,
     backend: &dyn Backend,
-    emit_output: &mut dyn FnMut(OutputStream, &str),
+    emit_output: &mut dyn FnMut(Option<OutputStream>, &str),
 ) -> (RootReply, String, String) {
     match request {
         RootRequest::Status { .. } => (
@@ -927,16 +1216,6 @@ pub fn handle_request(
                     }
                     RootAct::Command { .. } => "act:command".to_string(),
                 };
-                if matches!(caller, CallerIdentity::Thread { .. }) {
-                    return (
-                        RootReply::Error {
-                            code: RootErrorCode::PermissionDenied,
-                            message: "Thread acts as root over the Agent's surface are not enabled yet; only read-only root queries are allowed for threads.".into(),
-                        },
-                        label,
-                        "refused:thread_not_enabled".to_string(),
-                    );
-                }
                 let resolved = match ResolvedAct::resolve(&other, &|| backend.needs_xbps_index()) {
                     Ok(resolved) => resolved,
                     Err((code, message)) => {
@@ -948,21 +1227,17 @@ pub fn handle_request(
                         return (RootReply::Error { code, message }, label, outcome);
                     }
                 };
-                execute_plan_behind_ask(ResolvedPlan::Single(resolved), caller_closed, backend, emit_output)
+                execute_plan_behind_ask(
+                    ResolvedPlan::Single(resolved),
+                    &caller,
+                    caller_closed,
+                    backend,
+                    emit_output,
+                )
             }
         },
         RootRequest::Batch { acts, .. } => {
             let label = format!("batch:{}", acts.len());
-            if matches!(caller, CallerIdentity::Thread { .. }) {
-                return (
-                    RootReply::Error {
-                        code: RootErrorCode::PermissionDenied,
-                        message: "Thread acts as root over the Agent's surface are not enabled yet; only read-only root queries are allowed for threads.".into(),
-                    },
-                    label,
-                    "refused:thread_not_enabled".to_string(),
-                );
-            }
             if acts.is_empty() || acts.len() > MAX_BATCH_ACTS {
                 return (
                     RootReply::Error {
@@ -989,16 +1264,23 @@ pub fn handle_request(
                     }
                 }
             }
-            execute_plan_behind_ask(ResolvedPlan::Batch(resolved), caller_closed, backend, emit_output)
+            execute_plan_behind_ask(
+                ResolvedPlan::Batch(resolved),
+                &caller,
+                caller_closed,
+                backend,
+                emit_output,
+            )
         }
     }
 }
 
 fn execute_plan_behind_ask(
     plan: ResolvedPlan,
+    caller: &CallerIdentity,
     caller_closed: &dyn Fn() -> bool,
     backend: &dyn Backend,
-    emit_output: &mut dyn FnMut(OutputStream, &str),
+    emit_output: &mut dyn FnMut(Option<OutputStream>, &str),
 ) -> (RootReply, String, String) {
     let op = plan.audit_op();
     let canonical = plan.canonical_act_text();
@@ -1015,7 +1297,21 @@ fn execute_plan_behind_ask(
             "error:act_too_long".to_string(),
         );
     }
-    match backend.ask_fulcrum(caller_closed, &canonical) {
+    let ask_once = || backend.ask_fulcrum(caller_closed, &canonical, caller);
+    let on_retry = |detail: &str| {
+        // Once a second at most, so a long wait leaves a trace and no flood.
+        static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
+            *last = Some(Instant::now());
+            println!(
+                "ROOT_HELPER caller={} op={op} waiting=fulcrum detail={}",
+                caller.audit_label(),
+                sanitize_token(detail)
+            );
+        }
+    };
+    match ask_fulcrum_waiting_for_thread(&ask_once, caller_closed, caller, on_retry) {
         AskOutcome::Approved => {}
         AskOutcome::Refused => {
             return (
@@ -1025,6 +1321,16 @@ fn execute_plan_behind_ask(
                 },
                 op,
                 "refused:person_no".to_string(),
+            );
+        }
+        AskOutcome::Stopped => {
+            return (
+                RootReply::Error {
+                    code: RootErrorCode::PermissionDenied,
+                    message: "Stopped at Fulcrum's ask: the person stopped the Agent.".into(),
+                },
+                op,
+                "refused:stopped".to_string(),
             );
         }
         AskOutcome::CallerDisconnected => {
@@ -1060,8 +1366,26 @@ fn execute_plan_behind_ask(
     }
 
     let _running = ACT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // The caller learns the act no longer waits on the ask: Lever then keeps
+    // it no more, so a restart never asks for it again.
+    emit_output(None, "");
+    // An act that waited for another to finish runs only if its caller is
+    // still there, having been told it begins: one withdrawn meanwhile (a
+    // Stop) was told nothing ran.
+    if caller_closed() {
+        return (
+            RootReply::Error {
+                code: RootErrorCode::Unavailable,
+                message: "Caller disconnected before the act began; nothing ran.".into(),
+            },
+            op,
+            "cancelled:caller_disconnected_before_run".to_string(),
+        );
+    }
+    let mut emit_output = |stream: OutputStream, text: &str| emit_output(Some(stream), text);
+    let emit_output: &mut dyn FnMut(OutputStream, &str) = &mut emit_output;
     match plan {
-        ResolvedPlan::Single(act) => match backend.run_resolved_act(&act, emit_output) {
+        ResolvedPlan::Single(act) => match backend.run_resolved_act(&act, caller_closed, emit_output) {
             Ok(result) => (RootReply::Ok { result }, op, "ok".to_string()),
             Err((code, message)) => (
                 RootReply::Error { code, message },
@@ -1073,7 +1397,21 @@ fn execute_plan_behind_ask(
             let total = acts.len();
             let mut results = Vec::with_capacity(total);
             for (idx, act) in acts.iter().enumerate() {
-                match backend.run_resolved_act(act, emit_output) {
+                // A Stop lets the act under way finish, and starts no more.
+                if idx > 0 && caller_closed() {
+                    return (
+                        RootReply::Error {
+                            code: RootErrorCode::Unavailable,
+                            message: format!(
+                                "Batch stopped before act {} of {total}: its caller went, and nothing more ran.",
+                                idx + 1
+                            ),
+                        },
+                        op,
+                        format!("cancelled:batch_stopped_before_{}", idx + 1),
+                    );
+                }
+                match backend.run_resolved_act(act, caller_closed, emit_output) {
                     Ok(value) => results.push(value),
                     Err((code, message)) => {
                         return (
@@ -1215,15 +1553,50 @@ pub fn serve_connection(stream: UnixStream, cred: PeerCred, expected_uid: u32, b
         }
     };
 
+    // Threads' acts may hold no more than half the connections, waiting on
+    // their asks for as long as the person leaves the Agent's surface down:
+    // the person's own asks always have room.
+    let _thread_act = if matches!(caller, CallerIdentity::Thread { .. })
+        && matches!(request, RootRequest::Act { .. } | RootRequest::Batch { .. })
+    {
+        match ThreadActSlot::take(backend.thread_acts()) {
+            Some(slot) => Some(slot),
+            None => {
+                backend.record(AuditEvent {
+                    uid: cred.uid,
+                    pid: cred.pid,
+                    caller: Some(caller),
+                    op: "act".to_string(),
+                    outcome: "refused:too_many_thread_acts".to_string(),
+                });
+                let reply = RootReply::Error {
+                    code: RootErrorCode::Unavailable,
+                    message: format!(
+                        "{MAX_THREAD_ACTS} of the Agent's acts as root are under way already. Wait for the person's answers first."
+                    ),
+                };
+                let _ = framed.write_frame_before(&reply, Instant::now() + REPLY_TIMEOUT);
+                return;
+            }
+        }
+    } else {
+        None
+    };
+
     let caller_closed = || probe_stream.as_ref().is_some_and(FramedStream::is_peer_closed);
     let mut client_broken = false;
-    let mut emit_output = |stream: OutputStream, text: &str| {
-        if text.is_empty() || client_broken {
+    let mut emit_output = |stream: Option<OutputStream>, text: &str| {
+        if client_broken {
             return;
         }
-        let frame = RootReply::Output {
-            stream,
-            text: text.to_string(),
+        // `None` says the act begins; otherwise a chunk of its output.
+        let frame = match stream {
+            None => RootReply::Running,
+            Some(_) if text.is_empty() => return,
+            Some(stream) => RootReply::Output {
+                stream,
+                text: text.to_string(),
+            },
         };
         if framed
             .write_frame_before(&frame, Instant::now() + REPLY_TIMEOUT)
@@ -1280,6 +1653,33 @@ pub fn serve_one(listener: &UnixListener, expected_uid: u32, backend: &dyn Backe
     serve_connection(stream, cred, expected_uid, backend);
 }
 
+/// Most threads' acts as root under way at once: half the connections.
+const MAX_THREAD_ACTS: usize = MAX_CONCURRENT_CONNECTIONS / 2;
+
+/// One thread's act's place among [`MAX_THREAD_ACTS`], given back when it ends.
+struct ThreadActSlot<'a>(&'a AtomicUsize);
+
+impl<'a> ThreadActSlot<'a> {
+    fn take(count: &'a AtomicUsize) -> Option<Self> {
+        let mut cur = count.load(Ordering::Acquire);
+        loop {
+            if cur >= MAX_THREAD_ACTS {
+                return None;
+            }
+            match count.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return Some(Self(count)),
+                Err(next) => cur = next,
+            }
+        }
+    }
+}
+
+impl Drop for ThreadActSlot<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 struct ActiveSlot(Arc<AtomicUsize>);
 
 impl Drop for ActiveSlot {
@@ -1310,6 +1710,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
     )?;
     let listener = sys::listen_as(&cfg.socket, sys::uid(), person.gid).map_err(|e| e.to_string())?;
     let backend: Arc<dyn Backend> = Arc::new(SystemBackend {
+        thread_acts: AtomicUsize::new(0),
         cgroup_dir: cfg.cgroup_dir,
         lever_subtree: cfg.lever_subtree,
         fulcrum_socket: cfg.fulcrum_socket.clone(),
@@ -1407,6 +1808,9 @@ mod tests {
         fail_on_act: Option<usize>,
         /// How long each act takes to run.
         act_takes: Duration,
+        /// Who each ask to Fulcrum was marked as, in order.
+        asked_as: Mutex<Vec<CallerIdentity>>,
+        thread_acts: AtomicUsize,
     }
 
     impl FakeBackend {
@@ -1432,7 +1836,13 @@ mod tests {
                 executed: Mutex::new(Vec::new()),
                 fail_on_act: None,
                 act_takes: Duration::ZERO,
+                asked_as: Mutex::new(Vec::new()),
+                thread_acts: AtomicUsize::new(0),
             }
+        }
+
+        fn asked_as(&self) -> Vec<CallerIdentity> {
+            self.asked_as.lock().unwrap().clone()
         }
 
         fn events(&self) -> Vec<AuditEvent> {
@@ -1463,9 +1873,15 @@ mod tests {
             self.needs_index
         }
 
-        fn ask_fulcrum(&self, caller_closed: &dyn Fn() -> bool, canonical_act: &str) -> AskOutcome {
+        fn ask_fulcrum(
+            &self,
+            caller_closed: &dyn Fn() -> bool,
+            canonical_act: &str,
+            caller: &CallerIdentity,
+        ) -> AskOutcome {
+            self.asked_as.lock().unwrap().push(caller.clone());
             if let Some(socket) = &self.fulcrum_socket {
-                ask_fulcrum_on_socket(socket, caller_closed, canonical_act)
+                ask_fulcrum_on_socket(socket, caller_closed, canonical_act, caller)
             } else {
                 self.ask_outcome.clone()
             }
@@ -1474,6 +1890,7 @@ mod tests {
         fn run_resolved_act(
             &self,
             act: &ResolvedAct,
+            _caller_gone: &dyn Fn() -> bool,
             on_output: &mut dyn FnMut(OutputStream, &str),
         ) -> Result<Value, (RootErrorCode, String)> {
             let idx = {
@@ -1492,6 +1909,10 @@ mod tests {
 
         fn record(&self, event: AuditEvent) {
             self.events.lock().unwrap().push(event);
+        }
+
+        fn thread_acts(&self) -> &AtomicUsize {
+            &self.thread_acts
         }
     }
 
@@ -1830,7 +2251,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_system_changing_actions_explicit_commands_and_batches_with_reasons() {
+    fn refuses_root_actions_outside_this_slice_with_reasons_before_any_ask() {
         let person_cred = PeerCred {
             pid: 5555,
             uid: PERSON_UID,
@@ -1842,24 +2263,8 @@ mod tests {
             RootRequest::Act {
                 act: RootAct::Action {
                     thing: "snapshots".into(),
-                    act: "create".into(),
-                    args: json!({"label": "before"}),
-                },
-                thread_id: None,
-            },
-            RootRequest::Act {
-                act: RootAct::Action {
-                    thing: "snapshots".into(),
                     act: "rollback".into(),
                     args: json!({"label": "before"}),
-                },
-                thread_id: None,
-            },
-            RootRequest::Act {
-                act: RootAct::Action {
-                    thing: "software".into(),
-                    act: "install".into(),
-                    args: json!({"packages": ["ripgrep"]}),
                 },
                 thread_id: None,
             },
@@ -1868,13 +2273,6 @@ mod tests {
                     thing: "power".into(),
                     act: "reboot".into(),
                     args: json!({}),
-                },
-                thread_id: None,
-            },
-            RootRequest::Act {
-                act: RootAct::Command {
-                    argv: vec!["/usr/bin/xbps-install".into(), "-Su".into()],
-                    cwd: "/".into(),
                 },
                 thread_id: None,
             },
@@ -1900,7 +2298,7 @@ mod tests {
                 RootReply::Error { code, message } => {
                     assert_eq!(code, RootErrorCode::PermissionDenied);
                     assert!(
-                        message.contains("only read-only root queries are allowed"),
+                        message.contains("does not carry out"),
                         "expected clear refusal reason, got: {message}"
                     );
                 }
@@ -1908,8 +2306,12 @@ mod tests {
             }
         }
         assert_eq!(backend.snapshots_calls.load(Ordering::Relaxed), 0);
+        assert!(
+            backend.asked_as().is_empty(),
+            "nothing outside this slice reaches Fulcrum"
+        );
         let events = backend.events();
-        assert_eq!(events.len(), 6);
+        assert_eq!(events.len(), 3);
         assert!(events.iter().all(|e| {
             e.caller
                 == Some(CallerIdentity::Thread {
@@ -2029,6 +2431,7 @@ mod tests {
             loop {
                 match client.read_frame_before::<RootReply>(deadline)? {
                     RootReply::Output { stream, text } => outputs.push((stream, text)),
+                    RootReply::Running => {}
                     terminal => return Ok((outputs, terminal)),
                 }
             }
@@ -2061,10 +2464,18 @@ mod tests {
     #[test]
     fn exact_fulcrum_yes_runs_software_install_and_streams_output() {
         let (sock, fulcrum) = spawn_mock_fulcrum(|mut framed, req| {
-            let FulcrumAskRequest::Ask { id, caller, act } = req else {
+            let FulcrumAskRequest::Ask {
+                id,
+                caller,
+                thread,
+                act,
+                ..
+            } = req
+            else {
                 panic!("expected ask request, got {req:?}");
             };
             assert_eq!(caller, "person");
+            assert_eq!(thread, None);
             assert!(act.contains("action: software install"));
             assert!(act.contains("packages: ripgrep"));
             assert!(act.contains("/usr/bin/xbps-install -y -- ripgrep"));
@@ -2385,6 +2796,50 @@ mod tests {
     }
 
     #[test]
+    fn a_confirmed_act_whose_caller_goes_while_it_waits_for_another_never_runs() {
+        let mut backend = FakeBackend::new("0::/crowbar-lever/threads/t-0123456789ab\n");
+        backend.ask_outcome = AskOutcome::Approved;
+        backend.act_takes = Duration::from_millis(400);
+        let backend = &backend;
+        let cred = |pid| PeerCred {
+            pid,
+            uid: PERSON_UID,
+            gid: PERSON_UID,
+        };
+        std::thread::scope(|scope| {
+            let first = scope.spawn(move || {
+                exchange_stream(cred(9201), PERSON_UID, backend, install_request("ripgrep", None)).unwrap()
+            });
+            while backend.executed().is_empty() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // The second is confirmed, waits for the first, and its caller
+            // goes (as a Stop makes Lever's go) before the first ends.
+            let (client_stream, server_stream) = UnixStream::pair().unwrap();
+            let client = scope.spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(3);
+                let mut framed = FramedStream::from_stream(client_stream, MAX_REPLY_FRAME);
+                framed.handshake_before(PROTOCOL_VERSION, deadline).unwrap();
+                framed
+                    .write_frame_before(&install_request("jq", None), deadline)
+                    .unwrap();
+                std::thread::sleep(Duration::from_millis(100));
+                drop(framed);
+            });
+            serve_connection(server_stream, cred(9202), PERSON_UID, backend);
+            client.join().unwrap();
+            assert!(matches!(first.join().unwrap().1, RootReply::Ok { .. }));
+        });
+        assert_eq!(backend.executed().len(), 1, "the withdrawn act ran");
+        assert!(
+            backend
+                .events()
+                .iter()
+                .any(|e| e.outcome == "cancelled:caller_disconnected_before_run")
+        );
+    }
+
+    #[test]
     fn invalid_package_names_are_rejected_before_asking_fulcrum() {
         let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
         backend.ask_outcome = AskOutcome::Approved;
@@ -2415,6 +2870,568 @@ mod tests {
             );
         }
         assert!(backend.executed().is_empty());
+    }
+
+    fn thread_cred() -> PeerCred {
+        PeerCred {
+            pid: 7001,
+            uid: PERSON_UID,
+            gid: PERSON_UID,
+        }
+    }
+
+    fn install_request(package: &str, tag: Option<&str>) -> RootRequest {
+        RootRequest::Act {
+            act: RootAct::Action {
+                thing: "software".into(),
+                act: "install".into(),
+                args: json!({ "packages": [package] }),
+            },
+            thread_id: tag.map(str::to_string),
+        }
+    }
+
+    /// Answers one ask on `listener` with yes, after checking it is marked
+    /// as `thread`'s; returns the act it was shown.
+    fn answer_yes_as_fulcrum(listener: &UnixListener, thread: &str) -> String {
+        let (stream, _) = listener.accept().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
+        let hello = framed.read_frame_bytes_before(deadline).unwrap();
+        assert!(frames::states_version(&hello, PROTOCOL_VERSION));
+        framed
+            .write_frame_before(&json!({ "version": PROTOCOL_VERSION }), deadline)
+            .unwrap();
+        let req: FulcrumAskRequest = framed.read_frame_before(deadline).unwrap();
+        let FulcrumAskRequest::Ask {
+            id,
+            caller,
+            thread: asked_thread,
+            act,
+        } = req
+        else {
+            panic!("expected an ask, got {req:?}");
+        };
+        assert_eq!(caller, "thread");
+        assert_eq!(asked_thread.as_deref(), Some(thread));
+        framed
+            .write_frame(&FulcrumAskReply::Ask {
+                id,
+                decision: FulcrumAskDecision::Yes,
+                reason: None,
+                act: act.clone(),
+            })
+            .unwrap();
+        act
+    }
+
+    #[test]
+    fn a_threads_act_reaches_fulcrum_as_that_threads_and_runs_on_yes() {
+        // The control group names the thread; a disagreeing tag changes nothing.
+        let (sock, fulcrum) = spawn_mock_fulcrum(|mut framed, req| {
+            let FulcrumAskRequest::Ask {
+                id,
+                caller,
+                thread,
+                act,
+            } = req
+            else {
+                panic!("expected ask, got {req:?}");
+            };
+            assert_eq!(caller, "thread");
+            assert_eq!(thread.as_deref(), Some("t-0123456789ab"));
+            assert!(act.contains("packages: ripgrep"), "{act}");
+            framed
+                .write_frame(&FulcrumAskReply::Ask {
+                    id,
+                    decision: FulcrumAskDecision::Yes,
+                    reason: None,
+                    act,
+                })
+                .unwrap();
+        });
+        let mut backend = FakeBackend::new("0::/crowbar-lever/threads/t-0123456789ab\n");
+        backend.fulcrum_socket = Some(sock.0.clone());
+        let (_, reply) = exchange_stream(
+            thread_cred(),
+            PERSON_UID,
+            &backend,
+            install_request("ripgrep", Some("t-ffffffffffff")),
+        )
+        .unwrap();
+        fulcrum.join().unwrap();
+        assert!(matches!(reply, RootReply::Ok { .. }), "{reply:?}");
+        assert_eq!(backend.executed().len(), 1);
+        let thread = CallerIdentity::Thread {
+            thread_id: "t-0123456789ab".into(),
+        };
+        assert_eq!(backend.asked_as(), vec![thread.clone()]);
+        assert_eq!(backend.events()[0].caller, Some(thread));
+
+        // Lever's own leaf, calling on a thread's behalf, is attributed by its tag.
+        let (sock, fulcrum) = spawn_mock_fulcrum(|mut framed, req| {
+            let FulcrumAskRequest::Ask { id, thread, act, .. } = req else {
+                panic!("expected ask");
+            };
+            assert_eq!(thread.as_deref(), Some("t-aaaaaaaaaaaa"));
+            framed
+                .write_frame(&FulcrumAskReply::Ask {
+                    id,
+                    decision: FulcrumAskDecision::No,
+                    reason: Some("refused".into()),
+                    act,
+                })
+                .unwrap();
+        });
+        let mut lever = FakeBackend::new("0::/crowbar-lever/lever\n");
+        lever.fulcrum_socket = Some(sock.0.clone());
+        let (_, reply) = exchange_stream(
+            thread_cred(),
+            PERSON_UID,
+            &lever,
+            install_request("jq", Some("t-aaaaaaaaaaaa")),
+        )
+        .unwrap();
+        fulcrum.join().unwrap();
+        assert!(
+            matches!(&reply, RootReply::Error { code: RootErrorCode::PermissionDenied, message } if message.contains("Refused")),
+            "{reply:?}"
+        );
+        assert!(lever.executed().is_empty());
+        assert_eq!(lever.events()[0].outcome, "refused:person_no");
+    }
+
+    /// Every frame a caller is sent for `req`, in order.
+    fn frames_for(backend: &FakeBackend, req: RootRequest) -> Vec<RootReply> {
+        let (client_stream, server_stream) = UnixStream::pair().unwrap();
+        let client = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut framed = FramedStream::from_stream(client_stream, MAX_REPLY_FRAME);
+            framed.handshake_before(PROTOCOL_VERSION, deadline).unwrap();
+            framed.write_frame_before(&req, deadline).unwrap();
+            let mut frames = Vec::new();
+            while let Ok(frame) = framed.read_frame_before::<RootReply>(deadline) {
+                frames.push(frame);
+            }
+            frames
+        });
+        serve_connection(server_stream, thread_cred(), PERSON_UID, backend);
+        client.join().unwrap()
+    }
+
+    #[test]
+    fn a_yes_says_the_act_runs_before_any_output_and_a_no_never_does() {
+        let mut yes = FakeBackend::new("0::/crowbar-lever/threads/t-0123456789ab\n");
+        yes.ask_outcome = AskOutcome::Approved;
+        let frames = frames_for(&yes, install_request("ripgrep", None));
+        assert_eq!(frames.first(), Some(&RootReply::Running), "{frames:?}");
+        assert!(matches!(frames.get(1), Some(RootReply::Output { .. })), "{frames:?}");
+        assert!(matches!(frames.last(), Some(RootReply::Ok { .. })), "{frames:?}");
+        assert_eq!(frames.iter().filter(|f| **f == RootReply::Running).count(), 1);
+
+        let no = FakeBackend::new("0::/crowbar-lever/threads/t-0123456789ab\n");
+        let frames = frames_for(&no, install_request("ripgrep", None));
+        assert!(!frames.contains(&RootReply::Running), "{frames:?}");
+    }
+
+    #[test]
+    fn a_stop_at_fulcrum_is_told_apart_from_the_persons_no() {
+        let (sock, fulcrum) = spawn_mock_fulcrum(|mut framed, req| {
+            let FulcrumAskRequest::Ask { id, act, .. } = req else {
+                panic!("expected ask");
+            };
+            framed
+                .write_frame(&FulcrumAskReply::Ask {
+                    id,
+                    decision: FulcrumAskDecision::No,
+                    reason: Some("stopped".into()),
+                    act,
+                })
+                .unwrap();
+        });
+        let mut backend = FakeBackend::new("0::/crowbar-lever/threads/t-0123456789ab\n");
+        backend.fulcrum_socket = Some(sock.0.clone());
+        let (_, reply) = exchange_stream(thread_cred(), PERSON_UID, &backend, install_request("jq", None)).unwrap();
+        fulcrum.join().unwrap();
+        assert!(
+            matches!(&reply, RootReply::Error { code: RootErrorCode::PermissionDenied, message }
+                if message.starts_with("Stopped at Fulcrum's ask")),
+            "{reply:?}"
+        );
+        assert!(backend.executed().is_empty());
+        assert_eq!(backend.events()[0].outcome, "refused:stopped");
+    }
+
+    #[test]
+    fn a_threads_ask_waits_through_fulcrum_restarting_and_is_sent_again() {
+        let sock = TempSocket::new("restart");
+        let path = sock.0.clone();
+        let fulcrum = std::thread::spawn(move || {
+            // Fulcrum is not there when the thread asks. It comes up, takes the
+            // ask, and goes away before the person answers.
+            std::thread::sleep(Duration::from_millis(300));
+            let listener = UnixListener::bind(&path).unwrap();
+            {
+                let (stream, _) = listener.accept().unwrap();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
+                let _hello = framed.read_frame_bytes_before(deadline).unwrap();
+                framed
+                    .write_frame_before(&json!({ "version": PROTOCOL_VERSION }), deadline)
+                    .unwrap();
+                let first: FulcrumAskRequest = framed.read_frame_before(deadline).unwrap();
+                assert!(matches!(first, FulcrumAskRequest::Ask { .. }));
+            }
+            drop(listener);
+            let _ = std::fs::remove_file(&path);
+            // The new Fulcrum gets the same act again, as the same thread's.
+            std::thread::sleep(Duration::from_millis(200));
+            let listener = UnixListener::bind(&path).unwrap();
+            answer_yes_as_fulcrum(&listener, "t-0123456789ab")
+        });
+        let mut backend = FakeBackend::new("0::/crowbar-lever/threads/t-0123456789ab\n");
+        backend.fulcrum_socket = Some(sock.0.clone());
+        let (client_stream, server_stream) = UnixStream::pair().unwrap();
+        let client = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut framed = FramedStream::from_stream(client_stream, MAX_REPLY_FRAME);
+            framed.handshake_before(PROTOCOL_VERSION, deadline).unwrap();
+            framed
+                .write_frame_before(&install_request("ripgrep", None), deadline)
+                .unwrap();
+            loop {
+                match framed.read_frame_before::<RootReply>(deadline).unwrap() {
+                    RootReply::Output { .. } | RootReply::Running => {}
+                    terminal => return terminal,
+                }
+            }
+        });
+        serve_connection(server_stream, thread_cred(), PERSON_UID, &backend);
+        let reply = client.join().unwrap();
+        let act = fulcrum.join().unwrap();
+        assert!(matches!(reply, RootReply::Ok { .. }), "{reply:?}");
+        assert!(act.contains("packages: ripgrep"));
+        assert_eq!(backend.executed().len(), 1);
+        assert!(backend.asked_as().len() >= 3, "asked while away, then twice more");
+    }
+
+    #[test]
+    fn the_persons_ask_ends_when_fulcrum_is_away_and_a_threads_ends_when_its_caller_goes() {
+        let sock = TempSocket::new("away");
+        let mut person = FakeBackend::new("0::/user.slice/user-1003.slice\n");
+        person.fulcrum_socket = Some(sock.0.clone());
+        let (_, reply) = exchange_stream(thread_cred(), PERSON_UID, &person, install_request("jq", None)).unwrap();
+        assert!(
+            matches!(
+                &reply,
+                RootReply::Error {
+                    code: RootErrorCode::Unavailable,
+                    ..
+                }
+            ),
+            "{reply:?}"
+        );
+        assert_eq!(person.asked_as(), vec![CallerIdentity::Person]);
+
+        // A thread's ask waits for Fulcrum, never for a password, and ends
+        // when the thread's caller goes (as a Stop makes it go).
+        let mut thread = FakeBackend::new("0::/crowbar-lever/threads/t-0123456789ab\n");
+        thread.fulcrum_socket = Some(sock.0.clone());
+        let (client_stream, server_stream) = UnixStream::pair().unwrap();
+        let client = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut framed = FramedStream::from_stream(client_stream, MAX_REPLY_FRAME);
+            framed.handshake_before(PROTOCOL_VERSION, deadline).unwrap();
+            framed
+                .write_frame_before(&install_request("jq", None), deadline)
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(600));
+            drop(framed);
+        });
+        let started = Instant::now();
+        serve_connection(server_stream, thread_cred(), PERSON_UID, &thread);
+        client.join().unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(500));
+        assert!(thread.executed().is_empty());
+        assert_eq!(thread.events()[0].outcome, "cancelled:caller_disconnected");
+    }
+
+    #[test]
+    fn a_root_command_resolves_its_program_and_shows_each_argument_exactly() {
+        let resolved = ResolvedAct::resolve(
+            &RootAct::Command {
+                argv: vec!["true".into(), "two words".into(), "it's".into(), "--flag=x".into()],
+                cwd: "/".into(),
+            },
+            &|| false,
+        )
+        .unwrap();
+        let ResolvedAct::Command { program, args, cwd } = &resolved else {
+            panic!("expected a command, got {resolved:?}");
+        };
+        assert!(program.starts_with('/') && program.ends_with("/true"), "{program}");
+        assert_eq!(args, &vec!["two words".to_string(), "it's".into(), "--flag=x".into()]);
+        assert_eq!(cwd, "/");
+        assert_eq!(
+            ResolvedPlan::Single(resolved.clone()).canonical_act_text(),
+            format!("command: {program} 'two words' 'it'\\''s' --flag=x\nin: /")
+        );
+
+        // A newline, tab, or backslash in a word cannot break or forge a line.
+        let forged = ResolvedAct::resolve(
+            &RootAct::Command {
+                argv: vec![
+                    "/usr/bin/true".into(),
+                    "x\naction: software update".into(),
+                    "a\tb\\n".into(),
+                ],
+                cwd: "/".into(),
+            },
+            &|| false,
+        )
+        .unwrap();
+        let text = ResolvedPlan::Single(forged).canonical_act_text();
+        assert_eq!(text.lines().count(), 2, "{text}");
+        assert!(text.contains("$'x\\naction: software update'"), "{text}");
+        assert!(text.contains("$'a\\tb\\\\n'"), "{text}");
+        assert!(!text.contains('\t'), "{text}");
+
+        // An absolute program or directory an earlier step of a list makes
+        // need not be there before the ask: the step fails if it is not.
+        assert!(
+            ResolvedAct::resolve(
+                &RootAct::Command {
+                    argv: vec!["/opt/tool-not-yet/bin/tool".into()],
+                    cwd: "/opt/dir-not-yet".into(),
+                },
+                &|| false,
+            )
+            .is_ok()
+        );
+        let missing_dir = ResolvedAct::Command {
+            program: "/usr/bin/true".into(),
+            args: Vec::new(),
+            cwd: "/no/such/dir-for-root-helper-test".into(),
+        };
+        assert!(run_root_act(&missing_dir, &|| false, &mut |_, _| {}).is_err());
+
+        let bad = [
+            (vec![], "/"),
+            (vec!["bin/true".to_string()], "/"),
+            (vec!["no-such-program-anywhere".to_string()], "/"),
+            (vec!["/usr/bin/true".to_string()], "tmp"),
+            (vec!["/usr/bin/true".to_string(), "a\0b".to_string()], "/"),
+            (vec!["/usr/bin/true".to_string(); MAX_COMMAND_ARGS + 1], "/"),
+        ];
+        for (argv, cwd) in bad {
+            let err = ResolvedAct::resolve(
+                &RootAct::Command {
+                    argv: argv.clone(),
+                    cwd: cwd.into(),
+                },
+                &|| false,
+            )
+            .unwrap_err();
+            assert_eq!(err.0, RootErrorCode::InvalidInput, "{argv:?} in {cwd}: {}", err.1);
+        }
+    }
+
+    #[test]
+    fn a_root_command_runs_in_its_directory_with_a_plain_environment_and_fails_on_its_exit_status() {
+        let dir = std::env::temp_dir();
+        let dir = dir.canonicalize().unwrap();
+        let act = ResolvedAct::Command {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "pwd; printf '%s' \"${CROWBAR_ROOT_HELPER_SOCKET:-none}\"".into(),
+            ],
+            cwd: dir.to_string_lossy().into_owned(),
+        };
+        let mut out = String::new();
+        let result = run_root_act(&act, &|| false, &mut |_, text| out.push_str(text)).unwrap();
+        assert_eq!(out, format!("{}\nnone", dir.display()));
+        assert_eq!(result["exit_code"], 0);
+        assert_eq!(result["cwd"], dir.to_string_lossy().as_ref());
+
+        let failing = ResolvedAct::Command {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "echo nope >&2; exit 3".into()],
+            cwd: "/".into(),
+        };
+        let (code, message) = run_root_act(&failing, &|| false, &mut |_, _| {}).unwrap_err();
+        assert_eq!(code, RootErrorCode::IoError);
+        assert!(message.contains("nope"), "{message}");
+        // A program's own stderr is no failure while it exits 0.
+        let noisy = ResolvedAct::Command {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "echo 'ERROR: only a word' >&2".into()],
+            cwd: "/".into(),
+        };
+        assert!(run_root_act(&noisy, &|| false, &mut |_, _| {}).is_ok());
+    }
+
+    #[test]
+    fn threads_acts_keep_room_for_the_persons_own() {
+        let mut backend = FakeBackend::new("0::/crowbar-lever/threads/t-0123456789ab\n");
+        backend.ask_outcome = AskOutcome::Approved;
+        backend.thread_acts.store(MAX_THREAD_ACTS, Ordering::Release);
+        let (_, reply) = exchange_stream(thread_cred(), PERSON_UID, &backend, install_request("jq", None)).unwrap();
+        assert!(
+            matches!(&reply, RootReply::Error { code: RootErrorCode::Unavailable, message } if message.contains("under way already")),
+            "{reply:?}"
+        );
+        assert!(backend.asked_as().is_empty(), "the thread's act reached Fulcrum");
+
+        let mut person = FakeBackend::new("0::/user.slice/user-1003.slice\n");
+        person.ask_outcome = AskOutcome::Approved;
+        person.thread_acts.store(MAX_THREAD_ACTS, Ordering::Release);
+        let (_, reply) = exchange_stream(thread_cred(), PERSON_UID, &person, install_request("jq", None)).unwrap();
+        assert!(matches!(reply, RootReply::Ok { .. }), "{reply:?}");
+        assert_eq!(person.thread_acts.load(Ordering::Acquire), MAX_THREAD_ACTS);
+    }
+
+    #[test]
+    fn a_stop_during_a_list_lets_the_act_under_way_finish_and_starts_no_more() {
+        let mut backend = FakeBackend::new("0::/crowbar-lever/threads/t-0123456789ab\n");
+        backend.ask_outcome = AskOutcome::Approved;
+        backend.act_takes = Duration::from_millis(400);
+        let (client_stream, server_stream) = UnixStream::pair().unwrap();
+        let client = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut framed = FramedStream::from_stream(client_stream, MAX_REPLY_FRAME);
+            framed.handshake_before(PROTOCOL_VERSION, deadline).unwrap();
+            framed
+                .write_frame_before(
+                    &RootRequest::Batch {
+                        acts: vec![
+                            RootAct::Action {
+                                thing: "software".into(),
+                                act: "install".into(),
+                                args: json!({ "packages": ["ripgrep"], "sync": false }),
+                            },
+                            RootAct::Action {
+                                thing: "power".into(),
+                                act: "restart".into(),
+                                args: json!({}),
+                            },
+                        ],
+                        thread_id: None,
+                    },
+                    deadline,
+                )
+                .unwrap();
+            // The person stops the thread while the install runs: once it
+            // has begun (the act lock is shared with other tests).
+            while framed.read_frame_before::<RootReply>(deadline).unwrap() != RootReply::Running {}
+            std::thread::sleep(Duration::from_millis(100));
+            drop(framed);
+        });
+        serve_connection(server_stream, thread_cred(), PERSON_UID, &backend);
+        client.join().unwrap();
+        assert_eq!(
+            backend.executed().len(),
+            1,
+            "a step after the Stop ran: {:?}",
+            backend.executed()
+        );
+        assert_eq!(backend.events()[0].outcome, "cancelled:batch_stopped_before_2");
+    }
+
+    #[test]
+    fn a_stop_ends_a_command_that_closed_its_output_and_runs_on() {
+        let act = ResolvedAct::Command {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "exec >&- 2>&-; sleep 30".into()],
+            cwd: "/".into(),
+        };
+        let started = Instant::now();
+        let gone_after = started + Duration::from_millis(300);
+        let (code, message) = run_root_act(&act, &|| Instant::now() >= gone_after, &mut |_, _| {}).unwrap_err();
+        assert_eq!(code, RootErrorCode::Unavailable);
+        assert!(message.contains("ended"), "{message}");
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_command_that_leaves_a_child_holding_its_output_still_ends() {
+        let act = ResolvedAct::Command {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "sleep 30 & echo started".into()],
+            cwd: "/".into(),
+        };
+        let started = Instant::now();
+        let mut out = String::new();
+        let result = run_root_act(&act, &|| false, &mut |_, text| out.push_str(text));
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(out, "started\n");
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_stop_ends_an_explicit_command_and_all_it_began() {
+        let marker = std::env::temp_dir().join(format!("cb-rh-stop-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let act = ResolvedAct::Command {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), format!("(sleep 2; touch {}) & sleep 30", marker.display())],
+            cwd: "/".into(),
+        };
+        let started = Instant::now();
+        let gone_after = started + Duration::from_millis(300);
+        let result = run_root_act(&act, &|| Instant::now() >= gone_after, &mut |_, _| {});
+        let (code, message) = result.unwrap_err();
+        assert_eq!(code, RootErrorCode::Unavailable);
+        assert!(message.contains("ended"), "{message}");
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        std::thread::sleep(Duration::from_millis(2500));
+        assert!(!marker.exists(), "a child the command began went on after the Stop");
+    }
+
+    #[test]
+    fn a_threads_list_of_a_command_and_an_action_names_the_act_that_failed() {
+        let (sock, fulcrum) = spawn_mock_fulcrum(|mut framed, req| {
+            let FulcrumAskRequest::Ask { id, act, thread, .. } = req else {
+                panic!("expected ask");
+            };
+            assert_eq!(thread.as_deref(), Some("t-0123456789ab"));
+            assert!(
+                act.starts_with("batch (2 acts):\n1. command: /usr/bin/true\n   in: /\n2. action: software install"),
+                "{act}"
+            );
+            framed
+                .write_frame(&FulcrumAskReply::Ask {
+                    id,
+                    decision: FulcrumAskDecision::Yes,
+                    reason: None,
+                    act,
+                })
+                .unwrap();
+        });
+        let mut backend = FakeBackend::new("0::/crowbar-lever/threads/t-0123456789ab\n");
+        backend.fulcrum_socket = Some(sock.0.clone());
+        backend.fail_on_act = Some(1);
+        let req = RootRequest::Batch {
+            acts: vec![
+                RootAct::Command {
+                    argv: vec!["/usr/bin/true".into()],
+                    cwd: "/".into(),
+                },
+                RootAct::Action {
+                    thing: "software".into(),
+                    act: "install".into(),
+                    args: json!({ "packages": ["ripgrep"] }),
+                },
+            ],
+            thread_id: None,
+        };
+        let (_, reply) = exchange_stream(thread_cred(), PERSON_UID, &backend, req).unwrap();
+        fulcrum.join().unwrap();
+        match reply {
+            RootReply::Error { message, .. } => assert!(message.starts_with("Batch failed at act 2 of 2"), "{message}"),
+            other => panic!("expected the list to stop, got {other:?}"),
+        }
+        assert_eq!(backend.executed().len(), 2);
     }
 
     /// The person's power and snapshot acts each reach Fulcrum as the exact
@@ -2468,7 +3485,7 @@ mod tests {
                 let heading = format!("action: {thing} {act}");
                 let shown = shown.to_string();
                 let (sock, fulcrum) = spawn_mock_fulcrum(move |mut framed, req| {
-                    let FulcrumAskRequest::Ask { id, caller, act } = req else {
+                    let FulcrumAskRequest::Ask { id, caller, act, .. } = req else {
                         panic!("expected ask request, got {req:?}");
                     };
                     assert_eq!(caller, "person");
@@ -2553,15 +3570,15 @@ mod tests {
     fn power_and_snapshot_acts_show_what_they_do_and_power_runs_voids_own_commands() {
         assert_eq!(
             ResolvedAct::PowerRestart.command_spec(),
-            Some(("/usr/bin/reboot", Vec::new()))
+            Some(("/usr/bin/reboot".to_string(), Vec::new()))
         );
         assert_eq!(
             ResolvedAct::PowerOff.command_spec(),
-            Some(("/usr/bin/poweroff", Vec::new()))
+            Some(("/usr/bin/poweroff".to_string(), Vec::new()))
         );
         assert_eq!(
             ResolvedAct::PowerSleep.command_spec(),
-            Some(("/usr/bin/zzz", Vec::new()))
+            Some(("/usr/bin/zzz".to_string(), Vec::new()))
         );
         assert_eq!(
             ResolvedPlan::Single(ResolvedAct::PowerSleep).canonical_act_text(),

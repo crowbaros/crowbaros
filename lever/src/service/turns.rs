@@ -1135,6 +1135,9 @@ impl Service {
             .chain(self.turns.queued_shares.values().map(|s| s.thread_id.clone()))
             .chain(self.turns.pending_steers.iter().map(|s| s.thread_id.clone()))
             .chain(self.discovery.pending_sends.iter().map(|s| s.thread_id.clone()))
+            // A thread whose only work is an act as root waiting on the
+            // person is stopped too: its ask is withdrawn.
+            .chain(self.root_ask_thread_ids())
             .collect();
         threads.sort();
         threads.dedup();
@@ -1170,7 +1173,8 @@ impl Service {
             || self.turns.has_waiting_request(thread_id)
             || self.terminal_reads.has_work_for_thread(thread_id)
             || self.captures.has_work_for_thread(thread_id)
-            || self.waits.has_work_for_thread(thread_id);
+            || self.waits.has_work_for_thread(thread_id)
+            || self.has_root_ask(thread_id);
         if !live {
             match self.store.thread_meta(thread_id) {
                 Ok(None) => return error_outcome("no-thread", &format!("There is no thread {thread_id}.")),
@@ -1211,6 +1215,9 @@ impl Service {
         ));
         self.captures
             .cancel_for_stop(thread_id, requested_turn, "This turn was stopped.");
+        // A Stop refuses the thread's acts as root that wait on the person,
+        // from this turn or one before it (ADR 0054).
+        self.withdraw_root_asks(thread_id, "The person stopped the thread.", log);
 
         // Stop drops what waits on the thread, behind the turn it stops or
         // the ones before it, and what the harness has yet to say it took:

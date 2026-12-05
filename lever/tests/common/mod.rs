@@ -3,6 +3,7 @@
 
 pub mod fake_fulcrum;
 pub mod fake_harness;
+pub mod fake_root_helper;
 
 use serde_json::{Value, json};
 use std::io::{self, Read, Write};

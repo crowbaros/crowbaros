@@ -3488,3 +3488,23 @@ fn end_on_a_wait_asks_lever_to_end_it_even_while_the_thread_works() {
         "{effects:?}"
     );
 }
+
+#[test]
+fn a_threads_waiting_ask_shows_in_the_mark_until_fulcrum_says_it_is_answered() {
+    let mut ctrl = connected_controller();
+    assert_ne!(ctrl.state().mark, Mark::Waiting);
+    let effects = ctrl.handle_intent(AgentIntent::AsksWaiting(vec!["t-root".into()]));
+    assert_eq!(ctrl.state().mark, Mark::Waiting);
+    assert!(ctrl.state().mark_shows_stop(), "a Stop is at hand while an ask waits");
+    assert!(effects.iter().any(|e| matches!(e, AgentEffect::SyncMarkOverlay)));
+    // Fulcrum, not Lever, holds the ask: a quiet Lever leaves the mark waiting.
+    let _ = ctrl.handle_event(AgentEvent::Activity {
+        working: Vec::new(),
+        waiting: Vec::new(),
+    });
+    assert_eq!(ctrl.state().mark, Mark::Waiting);
+    let effects = ctrl.handle_intent(AgentIntent::AsksWaiting(Vec::new()));
+    assert_ne!(ctrl.state().mark, Mark::Waiting);
+    assert!(effects.iter().any(|e| matches!(e, AgentEffect::SyncMarkOverlay)));
+    assert!(ctrl.handle_intent(AgentIntent::AsksWaiting(Vec::new())).is_empty());
+}

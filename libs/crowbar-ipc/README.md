@@ -48,7 +48,10 @@ Shared local IPC primitives for CrowbarOS Rust components (`base/helpers`, `base
 - **`root_helper`**: Strongly typed version-1 framed wire contract for Base's
   root helper (`/run/crowbar-root-helper/socket`, ADR 0054): `RootRequest`
   (`status`, `act`, `batch`), `RootAct` (`action`, `command`), `CallerIdentity`,
-  `RootErrorCode`, and `RootReply` (`status`, `ok`, `error`).
+  `RootErrorCode`, and `RootReply` (`status`, `running`, `output`, `ok`, `error`); and
+  the root helper's frames to Fulcrum, `FulcrumAskRequest` (`ask`, marked
+  `caller` `person` or `thread` with the thread's ID, and `cancel`) and
+  `FulcrumAskReply`.
 
 ## Test
 

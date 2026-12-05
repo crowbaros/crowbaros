@@ -1,0 +1,79 @@
+//! A thread's acts as root that wait on the person's answer to an ask
+//! (ADR 0054). Lever keeps each until it is answered, stopped, or its thread
+//! goes, so an ask waits through Lever's restart: Lever sends it again then.
+
+use super::Store;
+use rusqlite::params;
+
+/// One act as root a thread asked for, as Lever keeps it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RootAskRecord {
+    pub id: String,
+    pub thread_id: String,
+    /// The turn that asked.
+    pub turn: u64,
+    /// The root helper request, as JSON.
+    pub request: String,
+    /// What the act is, in a few words, for the thread's next turn.
+    pub title: String,
+}
+
+impl Store {
+    /// Keeps an act as root that waits on an ask.
+    pub fn insert_root_ask(&self, record: &RootAskRecord, now: i64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO root_asks (id, thread_id, turn_number, request, title, created_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    record.id,
+                    record.thread_id,
+                    record.turn as i64,
+                    record.request,
+                    record.title,
+                    now
+                ],
+            )
+            .map_err(|e| format!("could not keep the act as root: {e}"))?;
+        Ok(())
+    }
+
+    /// Every act as root that waits, oldest first.
+    pub fn root_asks(&self) -> Result<Vec<RootAskRecord>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, thread_id, turn_number, request, title FROM root_asks ORDER BY created_at ASC, rowid ASC",
+            )
+            .map_err(|e| format!("could not prepare the acts as root query: {e}"))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(RootAskRecord {
+                    id: r.get(0)?,
+                    thread_id: r.get(1)?,
+                    turn: r.get::<_, i64>(2)? as u64,
+                    request: r.get(3)?,
+                    title: r.get(4)?,
+                })
+            })
+            .map_err(|e| format!("could not read the acts as root: {e}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("could not read an act as root: {e}"))
+    }
+
+    /// Forgets every act as root of a thread: it was stopped or archived.
+    pub fn forget_root_asks_of(&self, thread_id: &str) -> Result<(), String> {
+        self.conn
+            .execute("DELETE FROM root_asks WHERE thread_id = ?1", params![thread_id])
+            .map_err(|e| format!("could not forget the thread's acts as root: {e}"))?;
+        Ok(())
+    }
+
+    /// Forgets an act as root: it was answered, stopped, or its thread went.
+    pub fn forget_root_ask(&self, id: &str) -> Result<(), String> {
+        self.conn
+            .execute("DELETE FROM root_asks WHERE id = ?1", params![id])
+            .map_err(|e| format!("could not forget the act as root: {e}"))?;
+        Ok(())
+    }
+}

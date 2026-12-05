@@ -543,6 +543,56 @@ def run_checks(ev, built):
                  '"reply": "ok"' in rh_roundtrip
                  and bool(re.search(r"loaded [1-9]\d* root-owned system fonts for asks", ev.compositor_log())),
                  rh_roundtrip.strip())
+        # A thread's ask (#566): with no Agent's surface it draws nothing and
+        # brings nothing up, the shell is told it waits, for the mark, and a
+        # cancel takes it away again.
+        events_file = "/tmp/compositor-check-asks-events"
+        surfaces_before = ev.compositor_log().count("agent surface shown")
+        ev.run(f"rm -f {events_file}; touch {events_file}; chown {SHELL}:{SHELL} {events_file}")
+        ev.run(
+            f"setsid -f chpst -u {SHELL}:{SHELL} timeout 20 python3 -c '\n"
+            "import socket, struct, json\n"
+            f's = socket.socket(socket.AF_UNIX); s.settimeout(15); s.connect(\"{CONTROL_SOCKET}\")\n'
+            "b = json.dumps({\"version\": 1}).encode(); s.sendall(struct.pack(\">I\", len(b)) + b)\n"
+            f'out = open(\"{events_file}\", \"a\")\n'
+            "seen = 0\n"
+            "while seen < 2:\n"
+            "    n = struct.unpack(\">I\", s.recv(4, socket.MSG_WAITALL))[0]\n"
+            "    m = s.recv(n, socket.MSG_WAITALL).decode()\n"
+            "    if m.startswith(\"{\\\"event\\\":\\\"asks\\\"\"):\n"
+            "        out.write(m + \"\\n\"); out.flush(); seen += 1\n"
+            "' >/dev/null 2>&1 </dev/null"
+        )
+        time.sleep(1)
+        thread_ask = ev.run(
+            "python3 -c '\n"
+            "import socket, struct, json, time\n"
+            f's = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect(\"{ROOT_HELPER_SOCKET}\")\n'
+            "def send(obj):\n"
+            "    b = json.dumps(obj, separators=(\",\", \":\")).encode()\n"
+            "    s.sendall(struct.pack(\">I\", len(b)) + b)\n"
+            "def recv():\n"
+            "    h = s.recv(4, socket.MSG_WAITALL); n = struct.unpack(\">I\", h)[0]\n"
+            "    return json.loads(s.recv(n, socket.MSG_WAITALL).decode())\n"
+            "send({\"version\": 1}); assert recv() == {\"version\": 1}\n"
+            "send({\"op\": \"ask\", \"id\": \"check-t1\", \"caller\": \"thread\", \"thread\": \"t-check0000001\", \"act\": \"command: /usr/bin/true\\nin: /\"})\n"
+            "time.sleep(1.5)\n"
+            "send({\"op\": \"cancel\", \"id\": \"check-t1\"})\n"
+            "print(json.dumps(recv()))\n"
+            "'",
+            check=False,
+        )
+        time.sleep(1)
+        asks_events = ev.run(f"cat {events_file}", check=False)
+        compositor_log = ev.compositor_log()
+        ev.check("a thread's ask waits with no Agent's surface: the shell is told, for the mark, and nothing is drawn",
+                 '"reply": "ok"' in thread_ask
+                 and '{"event":"asks","threads":["t-check0000001"]}' in asks_events
+                 and "a thread's ask waits id=check-t1" in compositor_log
+                 and compositor_log.count("agent surface shown") == surfaces_before,
+                 (thread_ask + asks_events).strip())
+        ev.check("a cancelled thread's ask leaves the mark",
+                 '{"event":"asks","threads":[]}' in asks_events, asks_events.strip())
 
         ev.log()
         ev.log("== what the shell is offered, and its control channel (wayland-info inside the guest)")

@@ -113,7 +113,7 @@ pub(crate) struct Seat {
     /// Keys held, as evdev codes.
     keys: Vec<u32>,
     /// Buttons held. While any is, the pointer stays with its surface.
-    buttons: Vec<u32>,
+    pub(crate) buttons: Vec<u32>,
     /// The first press of the current implicit grab, as sent to the client.
     pub(crate) drag_press: Option<(SurfaceId, u32)>,
     /// Keys the compositor took: pressed with Super held. Their releases are
@@ -428,7 +428,7 @@ impl State {
     pub(crate) fn refresh_keyboard_focus(&mut self) {
         let focus = if self.locked() {
             self.lock_screen()
-        } else if self.ask_active_unlocked() {
+        } else if self.ask_takes_keyboard() {
             None
         } else {
             self.exclusive_layer_keyboard_focus()
@@ -532,7 +532,7 @@ impl State {
         if SUPER.contains(&key) {
             if pressed {
                 self.seat.super_alone = self.seat.keys.is_empty() && self.seat.buttons.is_empty();
-            } else if std::mem::take(&mut self.seat.super_alone) && !self.locked() && !self.ask_active_unlocked() {
+            } else if std::mem::take(&mut self.seat.super_alone) && !self.locked() && !self.ask_takes_keyboard() {
                 self.control_event("launcher");
             }
         } else if pressed {
@@ -547,7 +547,11 @@ impl State {
         // Agent's pointer, virtual input, or any client may answer or scroll
         // an ask, and no key leaks to apps underneath.
         let held = |keys: &[u32; 2]| self.seat.keys.iter().any(|held| keys.contains(held));
-        if self.ask_active_unlocked() {
+        // A thread's ask has the keyboard only while the Agent's surface had
+        // it, and the summon gesture and every other Super chord still work
+        // over it: the person can put the surface away, and the ask waits.
+        let thread_ask_lets_super = self.ask_is_threads() && held(&SUPER) && !MODIFIERS.contains(&key);
+        if self.ask_takes_keyboard() && !thread_ask_lets_super {
             if source != InputSource::Human {
                 return;
             }
@@ -613,7 +617,10 @@ impl State {
             return;
         }
         // The confirm chord, Ctrl+Alt+Enter, is kept by the compositor and
-        // never reaches any client. With no ask showing, it does nothing.
+        // never reaches any client. Here no ask has the keyboard: a thread's
+        // ask answers it only from the Agent's surface, so a chord pressed in
+        // another window, perhaps for the person's own ask to come, can never
+        // say yes to a thread's act. With no ask showing, it does nothing.
         if pressed && ENTER.contains(&key) && held(&CTRL) && held(&ALT) {
             if !self.seat.withheld.contains(&key) {
                 self.seat.withheld.push(key);
@@ -886,7 +893,11 @@ impl State {
         self.input_seen();
         let (x, y) = self.clamp_to_outputs(x, y);
         self.pointer = (x, y);
-        if self.ask_active_unlocked() {
+        if self.ask_is_threads() {
+            // Its buttons light up, or go dark, as the pointer comes and goes.
+            self.ask_pointer_motion();
+        }
+        if self.ask_takes_pointer() {
             self.leave_pointer_focus();
             self.reset_cursor();
             self.ask_pointer_motion();
@@ -986,7 +997,7 @@ impl State {
     fn update_pointer_focus(&mut self, time: u32) {
         // An ask has the pointer: no client under it may take the pointer or
         // set the cursor's image over the card, whatever asked to look again.
-        if self.ask_active_unlocked() {
+        if self.ask_takes_pointer() {
             self.leave_pointer_focus();
             self.reset_cursor();
             return;
@@ -1100,7 +1111,7 @@ impl State {
         if pressed {
             self.seat.super_alone = false;
         }
-        if self.ask_active_unlocked() {
+        if self.ask_takes_pointer() {
             if source != InputSource::Human {
                 return;
             }
@@ -1113,6 +1124,11 @@ impl State {
                 // heard `leave` when the ask took the pointer.
                 self.seat.withheld_buttons.retain(|held| *held != button);
                 self.seat.buttons.retain(|held| *held != button);
+            }
+            if pressed && self.ask_is_threads() {
+                // A press on a thread's ask is a press on the Agent's surface
+                // under it: the surface takes the keyboard, so the ask does.
+                self.ask_give_agent_surface_the_keyboard();
             }
             self.ask_pointer_button(button, pressed);
             return;
@@ -1243,7 +1259,7 @@ impl State {
         if source == InputSource::Human {
             self.input_seen();
         }
-        if self.ask_active_unlocked() {
+        if self.ask_takes_pointer() {
             if source == InputSource::Human {
                 self.ask_pointer_axis(vertical);
             }

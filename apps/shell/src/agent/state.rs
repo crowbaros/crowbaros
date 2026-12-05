@@ -99,6 +99,10 @@ pub struct AgentState {
     /// were set (ADR 0052, ADR 0058).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waits: Vec<WaitWire>,
+    /// The threads whose asks to act as root wait over the Agent's surface,
+    /// from Fulcrum's `asks` event. Fulcrum draws each; the mark shows them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ask_threads: Vec<String>,
     /// Active Fulcrum Allowances across all threads (`shares_changed` / `list_shares`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub active_allowances: Vec<ShareAllowance>,
@@ -385,6 +389,16 @@ impl AgentState {
         changed || self.mark != before_mark
     }
 
+    /// Sets the threads whose asks wait over the Agent's surface. Returns
+    /// whether anything the person sees changed.
+    pub fn set_ask_threads(&mut self, threads: Vec<String>) -> bool {
+        let before_mark = self.mark;
+        let changed = self.ask_threads != threads;
+        self.ask_threads = threads;
+        self.refresh_mark();
+        changed || self.mark != before_mark
+    }
+
     /// Sets or clears the transient live-take highlight on the bar mark.
     pub fn set_take_highlight(&mut self, highlight: bool) -> bool {
         if self.take_highlight == highlight {
@@ -608,6 +622,11 @@ impl AgentState {
     }
 
     fn base_mark(&self) -> Mark {
+        // An ask Fulcrum holds for a thread waits for the person whatever
+        // Lever says: the mark is how they find out (ADR 0054).
+        if !self.ask_threads.is_empty() {
+            return Mark::Waiting;
+        }
         if self.watching {
             if !self.waiting_threads.is_empty() {
                 Mark::Waiting
