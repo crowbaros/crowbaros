@@ -179,7 +179,7 @@ pub struct Service {
     /// Waits that outlast their turn, and schedules (ADR 0052, ADR 0058, #592).
     later: later::LaterWaits,
     /// The process that sent the request in hand, when Lever knows it.
-    request_pid: Option<u32>,
+    request_peer: Option<crate::channel::PeerProcess>,
 }
 
 impl Service {
@@ -235,7 +235,7 @@ impl Service {
             terminal_reads: terminal::TerminalReadTracker::default(),
             waits: waits::WaitCoordinator::default(),
             later: later::LaterWaits::default(),
-            request_pid: None,
+            request_peer: None,
         }
     }
 

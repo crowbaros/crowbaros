@@ -476,7 +476,8 @@ fn after_a_stop_no_wait_starts_a_turn_until_the_persons_next_message_and_the_wai
     assert!(waits.iter().all(|w| w["held"] == "stop"));
 
     // The person's next message lifts the hold. The wait for once whose
-    // time passed while it was held ends; it starts no turn later.
+    // time passed while it was held starts no turn, now or later: it stays
+    // listed as passed until the person or the Agent ends it.
     let (_, turn2) = send_in(&mut peer, Some(&tid), "hello", "full-access");
     let events = turn_events(&mut peer, &tid, turn2);
     assert_eq!(text_of(&events), "Hello.");
@@ -487,8 +488,8 @@ fn after_a_stop_no_wait_starts_a_turn_until_the_persons_next_message_and_the_wai
     let (lifted, passed) = (&after[0], &after[1]);
     assert_eq!(passed["wait"]["wait"], soon["wait"]);
     assert_eq!(
-        (passed["state"].as_str(), passed["why"].as_str()),
-        (Some("ended"), Some("passed"))
+        (passed["state"].as_str(), passed["wait"]["held"].as_str()),
+        (Some("held"), Some("passed"))
     );
     assert_eq!(lifted["wait"]["wait"], win["wait"]);
     assert_eq!(lifted["state"], "waiting");
@@ -517,8 +518,12 @@ fn after_a_stop_no_wait_starts_a_turn_until_the_persons_next_message_and_the_wai
     lever.wait();
     let mut lever = start_lever(&dir.0, &script, Some(&fulcrum.socket));
     let waits = list_waits(&lever.person);
-    assert_eq!(waits.len(), 1);
-    assert_eq!(waits[0]["held"], "stop");
+    let held: Vec<(&Value, &Value)> = waits.iter().map(|w| (&w["wait"], &w["held"])).collect();
+    assert_eq!(
+        held,
+        vec![(&win["wait"], &json!("stop")), (&soon["wait"], &json!("passed"))],
+        "{waits:?}"
+    );
 
     lever.kill_and_wait();
 }
@@ -713,12 +718,26 @@ fn a_process_that_ends_while_its_wait_is_held_does_not_spin_lever() {
     );
     assert!(a_turn_begins_within(&mut peer, &tid, 200).is_none());
 
-    // The person's message: the wait it held is over, and ends.
+    // The person's message: what the wait waited for is over. It stays
+    // listed as passed, starts no turn, and keeps Lever still.
     let (_, turn) = send_in(&mut peer, Some(&tid), "hello", "full-access");
     turn_events(&mut peer, &tid, turn);
-    let ended = next_wait_event(&mut watcher, "ended");
-    assert_eq!(ended["why"], "passed");
-    assert!(list_waits(&lever.person).is_empty());
+    let passed = next_wait_event(&mut watcher, "held");
+    assert_eq!(passed["wait"]["held"], "passed");
+    let waits = list_waits(&lever.person);
+    assert_eq!(waits.len(), 1);
+    assert_eq!(waits[0]["held"], "passed");
+    assert!(a_turn_begins_within(&mut peer, &tid, 500).is_none());
+    let before = cpu_ticks(lever.pid());
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(cpu_ticks(lever.pid()) - before < 15);
+
+    // Another Stop and message leave it passed.
+    write_frame(&mut peer, &json!({ "op": "stop", "thread": tid })).unwrap();
+    read_until(&mut peer, |f| f.get("reply").is_some());
+    let (_, turn) = send_in(&mut peer, Some(&tid), "hello", "full-access");
+    turn_events(&mut peer, &tid, turn);
+    assert_eq!(list_waits(&lever.person)[0]["held"], "passed");
 
     lever.kill_and_wait();
 }

@@ -674,7 +674,9 @@ pub struct WaitWire {
     /// Whether it waits again after its turn starts.
     #[serde(default)]
     pub repeat: bool,
-    /// Why it is held, when it is: `stop` or `too-often`.
+    /// Why it is held, when it is: `stop`, `too-often`, or `passed` (it was
+    /// for once, and what it waited for came while a Stop held it: it comes
+    /// never, and is kept until it is ended).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<String>,
     /// For a wait on the clock, when it next comes, in seconds since 1970.
@@ -1108,9 +1110,8 @@ pub enum Event {
     },
     /// A wait was set, came, was held or lifted, or ended. `state` is
     /// `waiting`, `held`, or `ended`; an ended wait says `why`: `came`,
-    /// `ended` (the person or the Agent ended it), `passed` (what it waited
-    /// for came while it was held), or `thread` (its thread was archived or
-    /// deleted).
+    /// `ended` (the person or the Agent ended it), or `thread` (its thread
+    /// was archived or deleted).
     Wait {
         state: String,
         wait: WaitWire,

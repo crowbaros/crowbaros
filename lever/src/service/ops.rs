@@ -9,7 +9,7 @@ use super::wire::{
     initial_title, store_failed, thread_record_json, thread_summary_json, unix_now,
 };
 use super::{HarnessKey, Service};
-use crate::channel::{Channel, DispatchResult, RequestDispatcher};
+use crate::channel::{Channel, DispatchResult, PeerProcess, RequestDispatcher};
 use crate::fulcrum;
 use crate::handoff;
 use crate::log::Log;
@@ -64,11 +64,11 @@ impl RequestDispatcher for Service {
         &mut self,
         peer_id: u64,
         channel: Channel,
-        pid: Option<u32>,
+        peer: Option<PeerProcess>,
         request: &Value,
         log: &mut Log,
     ) -> DispatchResult<Broadcast> {
-        let outcome = self.handle_request_from(peer_id, channel.is_person, channel.is_tool, pid, request, log);
+        let outcome = self.handle_request_from(peer_id, channel.is_person, channel.is_tool, peer, request, log);
         DispatchResult {
             reply: outcome.reply,
             subscribe: outcome.subscribe,
@@ -96,13 +96,13 @@ impl Service {
         peer_id: u64,
         is_person: bool,
         is_tool: bool,
-        pid: Option<u32>,
+        peer: Option<PeerProcess>,
         value: &Value,
         log: &mut Log,
     ) -> RequestOutcome {
-        self.request_pid = pid;
+        self.request_peer = peer;
         let mut outcome = self.handle_op(peer_id, is_person, is_tool, value, log);
-        self.request_pid = None;
+        self.request_peer = None;
         outcome.broadcasts.extend(self.drain_queues(log));
         // An answer can free a prompt that waited on it.
         outcome.broadcasts.extend(self.send_held_prompts(log));
@@ -184,10 +184,10 @@ impl Service {
     /// Whether the request in hand came from inside a thread's control group:
     /// from the Agent, not the person.
     pub(super) fn request_from_thread(&self) -> bool {
-        // A sender that is gone by now cannot be told from a thread's: it
-        // lifts nothing.
-        self.request_pid.is_some_and(|pid| {
-            !std::path::Path::new(&format!("/proc/{pid}")).exists() || self.cgroups.thread_id_for_pid(pid).is_some()
+        self.request_peer.is_some_and(|peer| {
+            sender_is_a_thread(peer.start_time, crate::sys::start_time(peer.pid), || {
+                self.cgroups.thread_id_for_pid(peer.pid).is_some()
+            })
         })
     }
 
@@ -891,5 +891,35 @@ impl Service {
             prompt: Some(prompt),
             snapshot: Some((seq, snapshot)),
         }
+    }
+}
+
+/// Whether a message's sender counts as a thread's, not the person's: it is
+/// in a thread's control group, or it is not the process that connected any
+/// more (it is gone, or its ID is another's now), and so cannot be told from
+/// a thread's. Such a sender lifts no hold (ADR 0058).
+fn sender_is_a_thread(
+    started_at_connect: Option<u64>,
+    started_now: Option<u64>,
+    in_thread: impl FnOnce() -> bool,
+) -> bool {
+    match (started_at_connect, started_now) {
+        (Some(then), Some(now)) if then == now => in_thread(),
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+mod sender_tests {
+    use super::sender_is_a_thread;
+
+    #[test]
+    fn only_the_process_that_connected_and_is_in_no_thread_counts_as_the_person() {
+        assert!(!sender_is_a_thread(Some(7), Some(7), || false));
+        assert!(sender_is_a_thread(Some(7), Some(7), || true));
+        // Gone, or its ID given to another process since it connected.
+        assert!(sender_is_a_thread(Some(7), None, || false));
+        assert!(sender_is_a_thread(Some(7), Some(9), || false));
+        assert!(sender_is_a_thread(None, Some(7), || false));
     }
 }

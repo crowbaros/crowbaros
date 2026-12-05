@@ -181,7 +181,8 @@ impl Store {
             let held: Vec<WaitRecord> = self
                 .waits(Some(thread_id))?
                 .into_iter()
-                .filter(|w| w.held.is_some())
+                // A wait that passed while held stays as it is.
+                .filter(|w| w.held.is_some() && w.held.as_deref() != Some("passed"))
                 .collect();
             for wait in &held {
                 self.conn

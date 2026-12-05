@@ -110,6 +110,7 @@ pub fn waits(lever: &mut Connection) -> Result<Ended> {
         let mut how = Vec::new();
         match wait.held.as_deref() {
             Some("too-often") => how.push("held: it came too often".to_string()),
+            Some("passed") => how.push("passed while it was held: it will not come".to_string()),
             Some(_) => how.push("held until your next message to the thread".to_string()),
             None => {}
         }

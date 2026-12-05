@@ -9,12 +9,15 @@
 //!   machine [`MAX_WAITS`]. A wait starts at most one turn in
 //!   [`MIN_TURN_GAP_SECS`] and [`MAX_TURNS_PER_HOUR`] in an hour. One that
 //!   would start more is held (`too-often`), and the record says so. A
-//!   schedule comes no more often than every [`MIN_EVERY_SECS`].
+//!   schedule is bounded where it is set: it comes no more often than every
+//!   [`MIN_EVERY_SECS`], and its times stay on their grid.
 //! - **A Stop holds every wait** of the threads it stops (`stop`), until the
 //!   person's next message to that thread. A message from inside a thread's
 //!   control group lifts no hold. A held wait starts no turn, and what came
 //!   while it was held starts none later: a wait for once whose time passed,
-//!   or whose process ended, while it was held ends when the hold lifts.
+//!   or whose process ended, while it was held stays listed as `passed`,
+//!   and starts nothing, until the person or the Agent ends it. A sender that
+//!   is not the process that connected any more lifts nothing either.
 //! - **The person sees every wait.** The `waits` op lists them, with a `wait`
 //!   event on each change, and `end-wait` ends one.
 
@@ -56,6 +59,9 @@ pub(super) const WAITS_SUBSCRIPTION: &str = "*waits";
 /// What a held wait is held for.
 pub(super) const HELD_FOR_STOP: &str = "stop";
 pub(super) const HELD_FOR_TOO_OFTEN: &str = "too-often";
+/// A wait for once whose time passed, or whose process ended, while a Stop
+/// held it. No hold lifts it: it is kept, and comes never, until it is ended.
+pub(super) const HELD_PASSED: &str = "passed";
 
 /// What one wait waits on, as parsed from its record.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -407,13 +413,13 @@ fn parse_set_wait(args: &Value, now: i64) -> Result<NewWait, String> {
                     let mins = v
                         .as_i64()
                         .ok_or_else(|| "'every_minutes' must be a whole number.".to_string())?;
-                    if mins * 60 < MIN_EVERY_SECS {
+                    if mins < MIN_EVERY_SECS / 60 {
                         return Err(format!(
                             "A schedule comes no more often than every {} minutes.",
                             MIN_EVERY_SECS / 60
                         ));
                     }
-                    if mins * 60 > MAX_AHEAD_SECS {
+                    if mins > MAX_AHEAD_SECS / 60 {
                         return Err("'every_minutes' is too long.".to_string());
                     }
                     Some(mins * 60)
@@ -437,6 +443,9 @@ fn parse_set_wait(args: &Value, now: i64) -> Result<NewWait, String> {
                         .as_f64()
                         .filter(|m| m.is_finite() && *m > 0.0)
                         .ok_or_else(|| "'in_minutes' must be a number above 0.".to_string())?;
+                    if mins * 60.0 > MAX_AHEAD_SECS as f64 {
+                        return Err("A wait on the clock may be set at most a year ahead.".to_string());
+                    }
                     Some(now + (mins * 60.0).ceil() as i64)
                 }
                 (None, None) => None,
@@ -451,7 +460,7 @@ fn parse_set_wait(args: &Value, now: i64) -> Result<NewWait, String> {
             if next_at <= now {
                 return Err(format!("{} has passed.", format_utc(next_at)));
             }
-            if next_at - now > MAX_AHEAD_SECS {
+            if next_at.saturating_sub(now) > MAX_AHEAD_SECS {
                 return Err("A wait on the clock may be set at most a year ahead.".to_string());
             }
             let what = match every {
@@ -472,6 +481,15 @@ fn parse_set_wait(args: &Value, now: i64) -> Result<NewWait, String> {
             "set_wait cannot wait on \"{other}\". It waits on window_opened, window_closed, process_exited, or time."
         )),
     }
+}
+
+/// Whether a wait whose turns started at `fired` (within the last hour)
+/// would start one too many now. A wait on the clock is bounded where it is
+/// set, at every five minutes, and its times stay on their grid: one turn
+/// that started late does not make the next too soon.
+fn comes_too_often(kind: &str, fired: &[i64], now: i64) -> bool {
+    kind != "time"
+        && (fired.last().is_some_and(|last| now - last < MIN_TURN_GAP_SECS) || fired.len() >= MAX_TURNS_PER_HOUR)
 }
 
 /// The next time of a schedule after `now`, from the one that came at `at`.
@@ -790,9 +808,7 @@ impl Service {
             }
             let now = unix_now();
             let fired: Vec<i64> = record.fired.iter().copied().filter(|t| *t > now - 3600).collect();
-            let too_often =
-                fired.last().is_some_and(|last| now - last < MIN_TURN_GAP_SECS) || fired.len() >= MAX_TURNS_PER_HOUR;
-            if too_often {
+            if comes_too_often(&record.kind, &fired, now) {
                 self.later.pending.remove(&id);
                 match self.store.hold_wait(&id, HELD_FOR_TOO_OFTEN, now) {
                     Ok(Some(held)) => broadcasts.push(wait_event(&held, "held", None)),
@@ -939,7 +955,13 @@ impl Service {
             if !self.cgroups.pid_belongs_to_thread(thread_id, pid, harness_pid, &others) {
                 return fail(format!("Process {pid} is not running in this thread's control group."));
             }
-            let start_time = sys::start_time(pid);
+            // Its start time tells it from a process given its ID later.
+            let Some(start_time) = sys::start_time(pid) else {
+                return fail(format!(
+                    "Lever could not read when process {pid} started. It may have ended already."
+                ));
+            };
+            let start_time = Some(start_time);
             let command = sys::process_command(pid);
             if let Some(cmd) = &command {
                 what = format!("Process {pid} ({cmd}) ends");
@@ -1186,8 +1208,14 @@ impl Service {
                 _ => false,
             };
             if gone {
-                if let Ok(ended) = self.end_later_wait(record.clone(), "passed", log) {
-                    broadcasts.extend(ended);
+                // It can never come now. It stays listed as passed, and
+                // starts nothing, until the person or the Agent ends it.
+                if record.held.as_deref() != Some(HELD_PASSED) {
+                    match self.store.hold_wait(&record.id, HELD_PASSED, now) {
+                        Ok(Some(passed)) => broadcasts.push(wait_event(&passed, "held", None)),
+                        Ok(None) => {}
+                        Err(err) => store_failed(log, &err),
+                    }
                 }
                 continue;
             }
@@ -1257,6 +1285,40 @@ mod tests {
         assert_eq!(parse_rfc3339("2026-13-05T09:00:00Z"), None);
         assert_eq!(parse_rfc3339("tomorrow"), None);
         assert_eq!(format_utc(1_796_457_600), "2026-12-05 08:00 UTC");
+    }
+
+    #[test]
+    fn a_schedule_is_bounded_where_it_is_set_and_other_waits_by_how_often_they_start_turns() {
+        let now = 10_000;
+        // A schedule every five minutes whose last turn started late is not too often.
+        assert!(!comes_too_often("time", &[now - 30], now));
+        assert!(!comes_too_often(
+            "time",
+            &(0..12).map(|n| now - 3000 + n * 240).collect::<Vec<_>>(),
+            now
+        ));
+        // Any other wait: one turn a minute, twelve an hour.
+        assert!(comes_too_often("window_opened", &[now - 30], now));
+        assert!(!comes_too_often("window_opened", &[now - 61], now));
+        assert!(comes_too_often(
+            "window_opened",
+            &(0..12).map(|n| now - 3500 + n * 120).collect::<Vec<_>>(),
+            now
+        ));
+        assert!(!comes_too_often(
+            "window_opened",
+            &(0..11).map(|n| now - 3500 + n * 120).collect::<Vec<_>>(),
+            now
+        ));
+    }
+
+    #[test]
+    fn huge_numbers_from_the_agent_are_refused_not_overflowed() {
+        let now = 1_796_457_600;
+        assert!(parse_set_wait(&json!({ "on": "time", "every_minutes": i64::MAX }), now).is_err());
+        assert!(parse_set_wait(&json!({ "on": "time", "in_minutes": 1e300 }), now).is_err());
+        assert!(parse_set_wait(&json!({ "on": "time", "at": i64::MAX }), now).is_err());
+        assert!(parse_set_wait(&json!({ "on": "time", "at": i64::MIN }), now).is_err());
     }
 
     #[test]

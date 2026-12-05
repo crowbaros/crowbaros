@@ -617,6 +617,10 @@ ACP today:
     or the machine was not running comes once when Lever starts, and a
     schedule then moves on to its next time after now.
 
+  A shared window drawing is not one: Fulcrum waits for a draw only under a
+  use or capture share, which lasts a turn or is an allowance of its own, so
+  the in-turn `wait` takes it and `set_wait` does not.
+
   `list_waits` lists the thread's waits, and `end_wait(wait)` ends one of
   them. Both are allowed by default in Ask first. `set_wait` is the Agent
   setting itself to work later, so the thread's mode judges it: Ask first asks
@@ -631,9 +635,12 @@ ACP today:
   - A wait starts at most **one turn a minute**, and **12 turns an hour**. A
     wait that comes more often is held (`"held":"too-often"`) and starts no
     turn, and the record says so, until the person's next message to the
-    thread or until they end it.
+    thread or until they end it. A Stop and that message do not reset how
+    often it has started turns; lifting a `too-often` hold does.
   - A schedule comes no more often than **every 5 minutes**, and is set at
-    most a year ahead.
+    most a year ahead. That bounds it: its times stay on their grid, so a
+    turn of it that started late, behind another turn, does not count
+    against the next.
   - When a wait's event comes while its thread works, it waits for the
     thread to be free, after any queued message. What else comes for that
     wait meanwhile adds nothing to it. Two waits of one thread start their
@@ -643,15 +650,21 @@ ACP today:
   stops, whether or not a turn works, and `stop-all` holds every thread's.
   Held (`"held":"stop"`), a wait starts no turn, and what comes while it is
   held starts none later: a schedule moves past its times, and a wait for once
-  whose time passed, or whose process ended, while it was held ends when the
-  hold lifts (`"why":"passed"`). The waits are kept. The person's next message
+  whose time passed, or whose process ended, while it was held stays listed,
+  held as `"passed"`: no message lifts that, and it starts nothing until the
+  person or the Agent ends it. The waits are kept. The person's next message
   to the thread lifts the hold on that thread's waits, and only those, whether
-  it came from the Agent's surface or a terminal. A message whose sender
-  (`SO_PEERCRED`) is in a thread's control group, or in a thread's process
-  group where control groups are not there, goes as any message does, and
-  lifts no hold, so a thread cannot undo the person's Stop. No wait is set
-  after a Stop, until that message. A hold is kept in the database, and
-  outlasts a restart.
+  it came from the Agent's surface or a terminal, and whether it goes as a
+  turn, into one, behind one, or once a capture it carries is taken. A
+  message whose sender (`SO_PEERCRED`, with the start time Lever read when it
+  connected) is in a thread's control group, or in a thread's process group
+  where control groups are not there, goes as any message does, and lifts no
+  hold, so a thread cannot undo the person's Stop. So does one whose sender is
+  gone, or whose process ID another process has now: Lever cannot tell it
+  from a thread's. Where control groups are not there, a thread's process that
+  leaves its process group (`setsid`) is not told from the person's. No wait
+  is set after a Stop, until that message. A hold is kept in the database,
+  and outlasts a restart.
 - **A Stop the harness does not carry out is carried out by Lever.** Lever
   sends `session/cancel` and waits up to `--stop-timeout-ms` (5 seconds) for
   the turn to end. When it has not, Lever ends the turn as `stopped`, withdraws
@@ -1443,7 +1456,7 @@ Each wait has Lever's `wait` ID, its `thread`, what it waits `on`
 (`window_opened`, `window_closed`, `process_exited`, or `time`), `what` it
 waits on in words, whether it waits again after its turn (`repeat`), when it
 was `set` and how many `turns` it has started, and when present: why it is
-`held` (`stop` or `too-often`), when a schedule comes `next`, and `came`
+`held` (`stop`, `too-often`, or `passed`), when a schedule comes `next`, and `came`
 when its event came and its turn starts once the thread is free. Times are in
 seconds since 1970.
 
@@ -1665,9 +1678,8 @@ Pushed to every connection that sent `waits` with `watch`:
 - **`wait`** — a wait was set, came, was held, was lifted, or ended. `state`
   is `waiting`, `held`, or `ended`, and `wait` is the wait as `waits` lists
   it. An ended wait says `why`: `came` (it was for once and its turn
-  started), `ended` (the person or the Agent ended it), `passed` (what it
-  waited for came while it was held), or `thread` (its thread was archived or
-  deleted).
+  started), `ended` (the person or the Agent ended it), or `thread` (its
+  thread was archived or deleted).
 
   ```json
   {"event":"wait","state":"held","wait":{"wait":"w-01a2b3c4d5e6","thread":"t-01a2b3c4d5e6","on":"window_opened","what":"A window opens (app foot)","repeat":true,"held":"stop","set":1796450000,"turns":1}}
