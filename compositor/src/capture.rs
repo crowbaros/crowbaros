@@ -1616,6 +1616,10 @@ impl State {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.locked().hash(&mut h);
         self.workspace.hash(&mut h);
+        self.agent_workspaces
+            .visit
+            .map(|visit| (visit.workspace, visit.output))
+            .hash(&mut h);
         self.shares.state_fingerprint().hash(&mut h);
         self.thread_sockets.next_id.hash(&mut h);
         self.thread_sockets.sockets.len().hash(&mut h);

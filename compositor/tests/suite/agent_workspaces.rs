@@ -1134,3 +1134,49 @@ fn a_display_shared_during_a_visit_is_pinned_to_what_it_shows() {
     let left = harness.thread("t-agent").text(&theirs, "y", 0).unwrap();
     assert_eq!(left.reason_str(), Some("not_shared"), "{left:?}");
 }
+
+/// The person, looking at `thread`'s Agent's workspace, gives `to` the use
+/// of the display.
+fn share_display_during_visit(compositor: &Compositor, control: &mut Control, thread: &str, to: &str) {
+    assert_eq!(
+        reply(
+            control,
+            &format!(r#"{{"op":"show_agent_workspace","thread":"{thread}"}}"#)
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let _drawer = open_drawer(compositor, control);
+    compositor.with(|state| {
+        state.handle_key_from(InputSource::Human, 28, true, 1);
+        state.handle_key_from(InputSource::Human, 28, false, 2);
+    });
+    assert_eq!(
+        reply(
+            control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"{to}","kind":"use_display","scope":"allowance","target":"TEST-1"}}"#
+            )
+        ),
+        r#"{"reply":"ok"}"#
+    );
+}
+
+#[test]
+fn a_thread_no_longer_lists_what_a_display_showed_once_the_visit_ends() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut harness = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
+    let _theirs = open_threads_window(&mut harness, "t-other", "Theirs");
+    let theirs = id_of(&snapshot(&mut control), "Theirs");
+    share_display_during_visit(&compositor, &mut control, "t-other", "t-agent");
+    harness.thread("t-agent");
+    let path = harness.sockets["t-agent"].path.clone();
+    let mut thread = ThreadWayland::connect(&path).unwrap();
+    assert_eq!(thread.visible_window_ids().unwrap(), vec![theirs.clone()]);
+
+    reply(&mut control, r#"{"op":"focus_workspace","id":1}"#);
+    assert!(
+        thread.visible_window_ids().unwrap().is_empty(),
+        "a live list lets go of what the display no longer shows"
+    );
+}
