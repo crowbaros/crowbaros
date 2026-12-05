@@ -999,9 +999,7 @@ impl State {
                     self.finish_agent_op(target, Err(("unavailable", "thread socket is closed")));
                     return Ok(());
                 };
-                if let Some(res) = self.agent_input_give_keyboard_op(&thread, &window_id) {
-                    self.finish_agent_op(target, res.as_ref().copied().map_err(|(c, m)| (*c, m.as_str())));
-                }
+                self.give_keyboard_in_order(&thread, &window_id, Some(target));
             }
             crowbar_agent_ops_v1::Request::ReadTree { id, window_id } => {
                 let version = self

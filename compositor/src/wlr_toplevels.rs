@@ -30,7 +30,6 @@ use crate::{
     client::{ClientId, ObjectKind, ProtocolError},
     control::window_id,
     limits::CLIENT_TOPLEVEL_LISTS,
-    log,
     surface::SurfaceId,
 };
 
@@ -175,10 +174,7 @@ impl State {
                 let Some(thread) = self.thread_id_for_socket(thread_socket).map(str::to_string) else {
                     return;
                 };
-                if let Some(Err((code, message))) = self.agent_input_give_keyboard_op(&thread, &window_id(surface)) {
-                    self.virtual_input.dropped += 1;
-                    log::debug!("a toplevel handle's activate was dropped: {code}: {message}");
-                }
+                self.give_keyboard_in_order(&thread, &window_id(surface), None);
             }
             zwlr_foreign_toplevel_handle_v1::Request::Destroy => self.forget_wlr_toplevel_handle(handle),
             // Arranging is not this protocol's on a thread's socket.

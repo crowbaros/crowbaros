@@ -1115,7 +1115,9 @@ impl State {
             Request::VirtualKeyboardManager(request) => {
                 self.virtual_keyboard_manager_request(client_id, id, version, request)?
             }
-            Request::VirtualKeyboard(device, request) => self.virtual_keyboard_request(id, device, request)?,
+            Request::VirtualKeyboard(device, request) => {
+                self.virtual_keyboard_request(client_id, id, device, request)?
+            }
             Request::VirtualPointerManager(request) => {
                 self.virtual_pointer_manager_request(client_id, id, version, request)?
             }

@@ -94,10 +94,36 @@ struct VirtualPointer {
 }
 
 enum VirtualEvent {
+    /// `give_keyboard` or a wlr handle's `activate`, in order with the
+    /// thread's keys, answered on `reply` where it can be.
+    GiveKeyboard {
+        window: String,
+        reply: Option<AgentOpReplyTarget>,
+    },
     Key(VirtualKey),
     Motion(PointerAt),
-    Button { button: u32, pressed: bool },
-    Scroll { dx: i32, dy: i32 },
+    Button {
+        button: u32,
+        pressed: bool,
+    },
+    Scroll {
+        dx: i32,
+        dy: i32,
+    },
+}
+
+impl VirtualEvent {
+    /// A key or button let go. It is never dropped for the queue's bound or a
+    /// paced op in flight, so no app is left holding what it was given.
+    fn is_release(&self) -> bool {
+        matches!(
+            self,
+            VirtualEvent::Key(VirtualKey {
+                key: Some((_, false)),
+                ..
+            }) | VirtualEvent::Button { pressed: false, .. }
+        )
+    }
 }
 
 struct Queue {
@@ -182,6 +208,7 @@ impl State {
 
     pub(crate) fn virtual_keyboard_request(
         &mut self,
+        client_id: ClientId,
         object: u32,
         device: VirtualDeviceId,
         request: zwp_virtual_keyboard_v1::Request,
@@ -193,6 +220,13 @@ impl State {
         };
         match request {
             zwp_virtual_keyboard_v1::Request::Keymap { format, fd, size } => {
+                if let Err(over) = self.may_hold_descriptor(client_id) {
+                    return Err(ProtocolError {
+                        object,
+                        code: wl_display::error::NO_MEMORY,
+                        message: format!("no keymap: {over}"),
+                    });
+                }
                 if format != wl_keyboard::keymap_format::XKB_V1 {
                     return Err(ProtocolError {
                         object,
@@ -427,6 +461,10 @@ impl State {
                 if !valid_axis(axis) {
                     return Err(invalid_axis(axis));
                 }
+                // A gesture's end: what is left of it is not carried into the next.
+                if let Some(pointer) = self.virtual_input.pointers.get_mut(&device) {
+                    pointer.axis[axis as usize] = 0.0;
+                }
             }
             zwlr_virtual_pointer_v1::Request::Frame => self.virtual_pointer_frame(device),
             zwlr_virtual_pointer_v1::Request::Destroy => self.forget_virtual_pointer(device),
@@ -591,8 +629,31 @@ impl State {
     fn enqueue_virtual(&mut self, thread_socket: u64, event: VirtualEvent) {
         let Some(thread) = self.thread_id_for_socket(thread_socket).map(str::to_string) else {
             self.virtual_input.dropped += 1;
+            self.refuse_give_keyboard(&event, "unavailable", "thread socket is closed");
             return;
         };
+        self.enqueue_for_thread(thread, event);
+    }
+
+    /// `give_keyboard` and a wlr handle's `activate`: they go in the thread's
+    /// queue, so keys sent before them still go where they were aimed.
+    pub(crate) fn give_keyboard_in_order(&mut self, thread: &str, window: &str, reply: Option<AgentOpReplyTarget>) {
+        self.enqueue_for_thread(
+            thread.to_string(),
+            VirtualEvent::GiveKeyboard {
+                window: window.to_string(),
+                reply,
+            },
+        );
+    }
+
+    fn refuse_give_keyboard(&mut self, event: &VirtualEvent, code: &str, message: &str) {
+        if let VirtualEvent::GiveKeyboard { reply: Some(reply), .. } = event {
+            self.finish_agent_op(*reply, Err((code, message)));
+        }
+    }
+
+    fn enqueue_for_thread(&mut self, thread: String, event: VirtualEvent) {
         let id = match self.virtual_input.queues.iter().find(|(_, q)| q.thread == thread) {
             Some((id, _)) => *id,
             None => {
@@ -616,8 +677,9 @@ impl State {
         {
             queue.events.pop_back();
         }
-        if queue.events.len() >= MAX_QUEUED_VIRTUAL_EVENTS {
+        if queue.events.len() >= MAX_QUEUED_VIRTUAL_EVENTS && !event.is_release() {
             self.virtual_input.dropped += 1;
+            self.refuse_give_keyboard(&event, "busy", "too many virtual events are waiting");
             return;
         }
         queue.events.push_back(event);
@@ -689,13 +751,20 @@ impl State {
     /// Runs one event through the Agent's pointer. A refusal drops it.
     fn run_virtual_event(&mut self, queue: u64, thread: &str, event: VirtualEvent) -> Ran {
         let reply = AgentOpReplyTarget::Virtual { queue };
-        // One op at a time for a thread, as for Lever's ops.
-        if self
-            .agent_input
-            .pending_paced
-            .values()
-            .any(|p| p.target.thread == thread)
+        // One op at a time for a thread, as for Lever's ops. A release is
+        // never held back: it only undoes what was already given.
+        if !event.is_release()
+            && self
+                .agent_input
+                .pending_paced
+                .values()
+                .any(|p| p.target.thread == thread)
         {
+            self.refuse_give_keyboard(
+                &event,
+                "busy",
+                "another paced input op is already in flight for this thread",
+            );
             return self.virtual_dropped("busy", "another paced op is in flight for this thread");
         }
         let st = self.agent_input.threads.get(thread);
@@ -704,6 +773,13 @@ impl State {
         let keyboard_window = st.and_then(|st| st.keyboard_window);
         let grabbed = st.and_then(|st| st.held_buttons.first().map(|&(window, _)| window));
         let result = match event {
+            VirtualEvent::GiveKeyboard { window, reply } => {
+                let result = self.agent_input_give_keyboard_op(thread, &window);
+                if let (Some(reply), Some(result)) = (reply, result.as_ref()) {
+                    self.finish_agent_op(reply, result.as_ref().copied().map_err(|(c, m)| (*c, m.as_str())));
+                }
+                result
+            }
             VirtualEvent::Key(key) => {
                 let Some(window) = keyboard_window else {
                     return self.virtual_dropped("not_found", "no window has the thread's Agent's keyboard");
@@ -717,20 +793,17 @@ impl State {
             }
             VirtualEvent::Motion(PointerAt::Window(window, x, y)) => {
                 self.leave_virtual_pointer(thread, pointer_window, Some(window));
-                self.agent_input_pointer_move_op(reply, thread, &window_id(window), x as i32, y as i32, 0)
+                let result = self.agent_input_pointer_move_op(reply, thread, &window_id(window), x as i32, y as i32, 0);
+                if matches!(result, Some(Err(_))) {
+                    self.virtual_pointer_in_no_window(thread, pointer_window);
+                }
+                result
             }
             VirtualEvent::Motion(PointerAt::Desktop(x, y)) => {
                 let target = grabbed.or_else(|| self.virtual_window_at((x, y)));
                 self.leave_virtual_pointer(thread, pointer_window, target);
                 let Some(window) = target else {
-                    if let Some(st) = self.agent_input.threads.get_mut(thread) {
-                        st.pointer_window = None;
-                        st.pointer_pos = None;
-                    }
-                    // The drawn pointer goes with it.
-                    if pointer_window.is_some_and(|from| self.window_is_shown(from)) {
-                        self.queue_redraw_all();
-                    }
+                    self.virtual_pointer_in_no_window(thread, pointer_window);
                     return self.virtual_dropped("not_found", "no window of an app is there");
                 };
                 let Some(rect) = self
@@ -742,7 +815,13 @@ impl State {
                     return self.virtual_dropped("not_found", "window closed");
                 };
                 let local = ((x.floor() as i32) - rect.x, (y.floor() as i32) - rect.y);
-                self.agent_input_pointer_move_op(reply, thread, &window_id(window), local.0, local.1, 0)
+                let result = self.agent_input_pointer_move_op(reply, thread, &window_id(window), local.0, local.1, 0);
+                // A move that was refused leaves the pointer nowhere, so the
+                // click after it lands in no window, not the one it left.
+                if matches!(result, Some(Err(_))) {
+                    self.virtual_pointer_in_no_window(thread, pointer_window);
+                }
+                result
             }
             VirtualEvent::Button { button, pressed } => {
                 let Some(window) = pointer_window else {
@@ -759,10 +838,7 @@ impl State {
                 if pressed && matches!(result, Some(Ok(_))) {
                     // A press gives the window the Agent's keyboard, as a
                     // click gives the person's.
-                    if let Some(st) = self.agent_input.threads.get_mut(thread) {
-                        st.keyboard_window = Some(window);
-                    }
-                    self.captures.force_reconcile = true;
+                    self.set_agent_keyboard_window(thread, window);
                 }
                 result
             }
@@ -778,6 +854,62 @@ impl State {
             Some(Ok(_)) => Ran::Done(None),
             Some(Err((code, message))) => self.virtual_dropped(code, &message),
         }
+    }
+
+    /// The Agent's pointer is in no window, and its drawn pointer goes.
+    fn virtual_pointer_in_no_window(&mut self, thread: &str, from: Option<SurfaceId>) {
+        if let Some(st) = self.agent_input.threads.get_mut(thread) {
+            st.pointer_window = None;
+            st.pointer_pos = None;
+        }
+        if from.is_some_and(|from| self.window_is_shown(from)) {
+            self.queue_redraw_all();
+        }
+    }
+
+    /// A thread's socket is closing: what waits in its queue is dropped, and
+    /// every key and button it holds down is let go while the thread can
+    /// still be named.
+    pub(crate) fn virtual_input_socket_closing(&mut self, thread_socket: u64) {
+        self.virtual_input
+            .keyboards
+            .retain(|_, k| k.thread_socket != thread_socket);
+        self.virtual_input
+            .pointers
+            .retain(|_, p| p.thread_socket != thread_socket);
+        let Some(thread) = self.thread_id_for_socket(thread_socket).map(str::to_string) else {
+            return;
+        };
+        let queues: Vec<u64> = self
+            .virtual_input
+            .queues
+            .iter()
+            .filter(|(_, q)| q.thread == thread)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in queues {
+            if let Some(queue) = self.virtual_input.queues.remove(&id) {
+                if let Some(timer) = queue.timer {
+                    self.event_loop.cancel_timer(timer);
+                }
+                self.virtual_input.dropped += queue.events.len() as u64;
+            }
+        }
+        self.release_everything_agent_holds(&thread);
+    }
+
+    /// The descriptors the virtual keyboards' keymaps hold, each counted once.
+    pub(crate) fn virtual_keymap_descriptors(&self) -> usize {
+        let mut ids: Vec<u64> = self
+            .virtual_input
+            .keyboards
+            .values()
+            .filter_map(|k| k.keymap.as_ref().map(|keymap| keymap.id))
+            .chain(self.agent_input.client_keymap.values().map(|keymap| keymap.id))
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids.len()
     }
 
     fn virtual_dropped(&mut self, code: &str, message: &str) -> Ran {
@@ -842,14 +974,23 @@ fn clamp_into(value: f64, start: i32, length: i32) -> f64 {
     value.clamp(low, high)
 }
 
-/// Reads a keymap a virtual keyboard handed over. Only a regular file is
-/// read, so a pipe cannot keep Fulcrum waiting, and never more than
-/// [`MAX_KEYMAP_BYTES`].
+/// `TMPFS_MAGIC` and `HUGETLBFS_MAGIC` from `linux/magic.h`: the file
+/// systems of a memfd and of `XDG_RUNTIME_DIR`, which live in memory.
+const MEMORY_FILE_SYSTEMS: [u64; 2] = [0x0102_1994, 0x9584_58f6];
+
+/// Reads a keymap a virtual keyboard handed over. Only a regular file in
+/// memory is read, a memfd or one in `XDG_RUNTIME_DIR`, so neither a pipe
+/// nor a file on a slow or user-served file system can keep Fulcrum
+/// waiting, and never more than [`MAX_KEYMAP_BYTES`].
 fn read_keymap(fd: &std::os::fd::OwnedFd, size: u32) -> Result<Vec<u8>, String> {
-    use rustix::fs::{FileType, fstat};
+    use rustix::fs::{FileType, fstat, fstatfs};
     let stat = fstat(fd).map_err(|e| format!("fstat: {e}"))?;
     if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
         return Err("the keymap is not in a regular file".into());
+    }
+    let fs = fstatfs(fd).map_err(|e| format!("fstatfs: {e}"))?;
+    if !MEMORY_FILE_SYSTEMS.contains(&(fs.f_type as u64)) {
+        return Err("the keymap is not in a file in memory".into());
     }
     let size = u64::from(size);
     if size == 0 || size > MAX_KEYMAP_BYTES {
@@ -893,5 +1034,15 @@ mod tests {
         assert!(read_keymap(&file, 0).is_err());
         let (reader, _writer) = rustix::pipe::pipe().unwrap();
         assert!(read_keymap(&reader, 15).is_err(), "a pipe could keep Fulcrum waiting");
+        // A file on disk, as the build's own directory is.
+        let on_disk = std::fs::File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
+        let on_disk = std::os::fd::OwnedFd::from(on_disk);
+        let fs = rustix::fs::fstatfs(&on_disk).unwrap();
+        if !MEMORY_FILE_SYSTEMS.contains(&(fs.f_type as u64)) {
+            assert!(
+                read_keymap(&on_disk, 15).is_err(),
+                "a file on disk could keep Fulcrum waiting"
+            );
+        }
     }
 }

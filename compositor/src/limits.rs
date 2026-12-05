@@ -169,7 +169,8 @@ impl State {
     /// The descriptors the compositor holds now: its event loop's, its
     /// listeners, its per-thread listeners, its connections, the descriptors
     /// waiting in connections to be read as requests or to be sent, its pools,
-    /// the dma-bufs it reads, and the eventfds of held commits.
+    /// the dma-bufs it reads, the eventfds of held commits, and the keymaps
+    /// of a thread's virtual keyboards.
     pub fn descriptors_held(&self) -> usize {
         // The event loop's epoll and its waker.
         let own = 2;
@@ -191,7 +192,7 @@ impl State {
                 .map(|params| self.params_descriptors(*params))
                 .sum::<usize>();
         let held_commits = self.explicit_sync.held.len();
-        own + listeners + connections + self.pools.len() + dmabufs + held_commits
+        own + listeners + connections + self.pools.len() + dmabufs + held_commits + self.virtual_keymap_descriptors()
     }
 
     pub(crate) fn descriptors_left(&self) -> usize {

@@ -266,13 +266,15 @@ impl Hands {
                 },
             )
             .unwrap();
-        self.client.roundtrip().unwrap();
-        let answer = self
-            .client
-            .events
-            .iter()
-            .find(|event| event.object == id.0)
-            .unwrap_or_else(|| panic!("give_keyboard({window}) was not answered"));
+        // It waits its turn behind the thread's keys, so the answer may
+        // come after a roundtrip.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !self.client.events.iter().any(|event| event.object == id.0) {
+            assert!(Instant::now() < deadline, "give_keyboard({window}) was not answered");
+            self.client.roundtrip().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let answer = self.client.events.iter().find(|event| event.object == id.0).unwrap();
         match (answer.name, answer.args.as_slice()) {
             ("done", _) => None,
             ("refused", [Arg::Uint(reason), _]) => Some(*reason),
@@ -1016,4 +1018,365 @@ fn a_wlr_handle_hears_its_window_leave_the_threads_sight_after_its_manager_stops
             .any(|e| e.object == handle && e.name == "closed"),
         "the handle was not told its window left the thread's sight"
     );
+}
+
+/// Two shared windows of two apps, side by side, for the tests of where
+/// the Agent's keyboard and pointer go.
+fn two_shared(desk: &mut Desk) -> (Client, String) {
+    let mut other = desk.compositor.app();
+    other.listen_to_keyboard().unwrap();
+    other.listen_to_pointer().unwrap();
+    other.open_toplevel("Other", "editor", (300, 200), 0xff40_2080).unwrap();
+    let other_id = window(&mut desk.lever, "Other").id;
+    grant_use(&desk.compositor, &mut desk.control, "t-v", &desk.work_id);
+    grant_use(&desk.compositor, &mut desk.control, "t-v", &other_id);
+    other.take_keys().unwrap();
+    (other, other_id)
+}
+
+#[test]
+fn a_move_refused_over_an_unshared_window_leaves_no_click_for_the_window_before() {
+    let mut desk = desk();
+    let mut other = desk.compositor.app();
+    other.listen_to_pointer().unwrap();
+    other.open_toplevel("Other", "editor", (300, 200), 0xff40_2080).unwrap();
+    grant_use(&desk.compositor, &mut desk.control, "t-v", &desk.work_id);
+    let ctx = context(&mut desk.lever);
+    let work = ctx.window_by_title("Work").unwrap().clone();
+    let unshared = ctx.window_by_title("Other").unwrap().clone();
+    let display = ctx.displays.values().next().unwrap().clone();
+    let inside =
+        |w: &ContextWindow, (x, y): (i32, i32)| x >= w.x && y >= w.y && x < w.x + w.width && y < w.y + w.height;
+    let on_other = (unshared.x + unshared.width - 15, unshared.y + unshared.height - 15);
+    assert!(!inside(&work, on_other), "the windows overlap: {work:?} {unshared:?}");
+    let socket = desk.lever.create_thread_socket("t-v").unwrap();
+    let mut hands = Hands::connect(&socket.path);
+    let output = hands.client.bind("wl_output", 4).unwrap();
+    hands.client.roundtrip().unwrap();
+    let pointer = hands.pointer(Some(output));
+    let extent = (display.width as u32, display.height as u32);
+    let at = |(x, y): (i32, i32)| ((x - display.x) as u32, (y - display.y) as u32);
+
+    hands.move_to(pointer, at((work.x + 15, work.y + 15)), extent);
+    pointer_until(&mut desk.work, "enter");
+    settle();
+    desk.work.take_pointer_events().unwrap();
+    other.take_pointer_events().unwrap();
+
+    hands.move_to(pointer, at(on_other), extent);
+    hands.click(pointer);
+    settle();
+    let work_buttons = desk
+        .work
+        .take_pointer_events()
+        .unwrap()
+        .iter()
+        .filter(|e| e.name == "button")
+        .count();
+    assert_eq!(work_buttons, 0, "a click aimed at the unshared window landed in Work");
+    let other_buttons = other
+        .take_pointer_events()
+        .unwrap()
+        .iter()
+        .filter(|e| e.name == "button")
+        .count();
+    assert_eq!(other_buttons, 0, "the unshared window was clicked");
+}
+
+#[test]
+fn keys_sent_before_give_keyboard_go_where_they_were_aimed() {
+    let mut desk = desk();
+    let (mut other, other_id) = two_shared(&mut desk);
+    let socket = desk.lever.create_thread_socket("t-v").unwrap();
+    let mut hands = Hands::connect(&socket.path);
+    assert_eq!(hands.give_keyboard(&desk.work_id), None);
+    let keyboard = hands.keyboard();
+    desk.work.take_keys().unwrap();
+    // Paced on screen: these three still wait in the queue when the
+    // keyboard is given to Other.
+    for _ in 0..3 {
+        hands.key(keyboard, KEY_ALPHA, true);
+        hands.key(keyboard, KEY_ALPHA, false);
+    }
+    assert_eq!(hands.give_keyboard(&other_id), None);
+    let keys = keys_until(&mut desk.work, |keys| presses(keys, KEY_ALPHA) >= 3);
+    assert_eq!(presses(&keys, KEY_ALPHA), 3, "{keys:?}");
+    assert_eq!(presses(&other.take_keys().unwrap(), KEY_ALPHA), 0);
+    hands.tap(keyboard, KEY_ALPHA);
+    let keys = keys_until(&mut other, |keys| presses(keys, KEY_ALPHA) > 0);
+    assert_eq!(presses(&keys, KEY_ALPHA), 1, "{keys:?}");
+}
+
+#[test]
+fn a_key_held_when_the_keyboard_moves_to_another_window_is_let_go_where_it_was_pressed() {
+    let mut desk = desk();
+    let (_other, other_id) = two_shared(&mut desk);
+    let socket = desk.lever.create_thread_socket("t-v").unwrap();
+    let mut hands = Hands::connect(&socket.path);
+    assert_eq!(hands.give_keyboard(&desk.work_id), None);
+    let keyboard = hands.keyboard();
+    hands.key(keyboard, KEY_ALPHA, true);
+    hands.client.roundtrip().unwrap();
+    keys_until(&mut desk.work, |keys| presses(keys, KEY_ALPHA) > 0);
+    assert_eq!(hands.give_keyboard(&other_id), None);
+    let keys = keys_until(&mut desk.work, |keys| {
+        keys.iter().any(|e| {
+            matches!(
+                e,
+                KeyEvent::Key {
+                    key: KEY_ALPHA,
+                    pressed: false
+                }
+            )
+        })
+    });
+    assert!(
+        keys.iter().any(|e| matches!(
+            e,
+            KeyEvent::Key {
+                key: KEY_ALPHA,
+                pressed: false
+            }
+        )),
+        "Work was left holding the key: {keys:?}"
+    );
+}
+
+#[test]
+fn a_virtual_release_is_never_dropped_while_levers_paced_op_runs() {
+    let mut desk = desk();
+    grant_use(&desk.compositor, &mut desk.control, "t-v", &desk.work_id);
+    let socket = desk.lever.create_thread_socket("t-v").unwrap();
+    let mut hands = Hands::connect(&socket.path);
+    let mut lever_ops = common::agent_ops::ThreadOpsClient::connect(&socket.path).unwrap();
+    assert_eq!(hands.give_keyboard(&desk.work_id), None);
+    let keyboard = hands.keyboard();
+    hands.key(keyboard, KEY_ALPHA, true);
+    hands.client.roundtrip().unwrap();
+    keys_until(&mut desk.work, |keys| presses(keys, KEY_ALPHA) > 0);
+
+    // Lever types for over a second, paced, while the virtual key is held.
+    let op = lever_ops.start_text(&desk.work_id, &"b".repeat(60), 0).unwrap();
+    lever_ops.roundtrip().unwrap();
+    hands.key(keyboard, KEY_ALPHA, false);
+    hands.client.roundtrip().unwrap();
+    let keys = keys_until(&mut desk.work, |keys| {
+        keys.iter().any(|e| {
+            matches!(
+                e,
+                KeyEvent::Key {
+                    key: KEY_ALPHA,
+                    pressed: false
+                }
+            )
+        })
+    });
+    assert!(
+        keys.iter().any(|e| matches!(
+            e,
+            KeyEvent::Key {
+                key: KEY_ALPHA,
+                pressed: false
+            }
+        )),
+        "the release was dropped as busy: {keys:?}"
+    );
+    lever_ops.destroy_op(op).unwrap();
+}
+
+#[test]
+fn closing_the_threads_socket_lets_go_of_the_keys_its_virtual_keyboard_held() {
+    let mut desk = desk();
+    grant_use(&desk.compositor, &mut desk.control, "t-v", &desk.work_id);
+    let socket = desk.lever.create_thread_socket("t-v").unwrap();
+    let mut hands = Hands::connect(&socket.path);
+    assert_eq!(hands.give_keyboard(&desk.work_id), None);
+    let keyboard = hands.keyboard();
+    hands.key(keyboard, KEY_ALPHA, true);
+    hands.client.roundtrip().unwrap();
+    keys_until(&mut desk.work, |keys| presses(keys, KEY_ALPHA) > 0);
+
+    desk.lever.destroy_thread_socket(&socket).unwrap();
+    desk.lever.roundtrip().unwrap();
+    let keys = keys_until(&mut desk.work, |keys| {
+        keys.iter().any(|e| {
+            matches!(
+                e,
+                KeyEvent::Key {
+                    key: KEY_ALPHA,
+                    pressed: false
+                }
+            )
+        })
+    });
+    assert!(
+        keys.iter().any(|e| matches!(
+            e,
+            KeyEvent::Key {
+                key: KEY_ALPHA,
+                pressed: false
+            }
+        )),
+        "Work was left holding the key: {keys:?}"
+    );
+}
+
+#[test]
+fn a_virtual_keyboards_keymap_counts_against_the_descriptor_budget() {
+    let mut desk = desk();
+    let socket = desk.lever.create_thread_socket("t-v").unwrap();
+    let mut hands = Hands::connect(&socket.path);
+    let before = desk.compositor.with(|state| state.descriptors_held());
+    hands.keyboard();
+    let after = desk.compositor.with(|state| state.descriptors_held());
+    assert_eq!(after, before + 1, "the keymap Fulcrum keeps is a descriptor it holds");
+}
+
+#[test]
+fn a_scroll_gesture_that_stopped_is_not_carried_into_the_next() {
+    let mut desk = desk();
+    let socket = desk.lever.create_thread_socket("t-v").unwrap();
+    let mut own = common::connect(&socket.path).unwrap();
+    own.listen_to_pointer().unwrap();
+    own.listen_to_keyboard().unwrap();
+    own.open_toplevel("Own", "tool", (200, 100), 0xff30_3030).unwrap();
+    let own_id = window(&mut desk.lever, "Own").id;
+    let mut hands = Hands::connect(&socket.path);
+    assert_eq!(hands.give_keyboard(&own_id), None);
+    let pointer = hands.pointer(None);
+    hands.move_to(pointer, (1, 1), (2, 2));
+    pointer_until(&mut own, "enter");
+    own.take_pointer_events().unwrap();
+
+    for stop in [true, false] {
+        hands
+            .client
+            .request(
+                pointer,
+                zwlr_virtual_pointer_v1::Request::Axis {
+                    time: 0,
+                    axis: 0,
+                    value: fulcrum_wire::Fixed::from_f64(10.0),
+                },
+            )
+            .unwrap();
+        if stop {
+            hands
+                .client
+                .request(pointer, zwlr_virtual_pointer_v1::Request::AxisStop { time: 0, axis: 0 })
+                .unwrap();
+        }
+        hands
+            .client
+            .request(pointer, zwlr_virtual_pointer_v1::Request::Frame)
+            .unwrap();
+    }
+    hands.client.roundtrip().unwrap();
+    settle();
+    let axis = own
+        .take_pointer_events()
+        .unwrap()
+        .iter()
+        .filter(|e| e.name == "axis")
+        .count();
+    assert_eq!(axis, 0, "two short gestures made a wheel step");
+}
+
+#[test]
+fn the_agents_keyboard_leaves_a_window_when_its_use_ends() {
+    let mut desk = desk();
+    // Seeing Work stays; only its use ends.
+    assert_eq!(
+        ask_reply(&mut desk.control, r#"{"op":"focus_agent"}"#),
+        r#"{"reply":"ok"}"#
+    );
+    desk.compositor
+        .with(|state| state.handle_key_from(InputSource::Human, 28, true, 1));
+    desk.compositor
+        .with(|state| state.handle_key_from(InputSource::Human, 28, false, 2));
+    assert_eq!(
+        ask_reply(
+            &mut desk.control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-v","kind":"window","scope":"allowance","target":"{}"}}"#,
+                desk.work_id
+            ),
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    grant_use(&desk.compositor, &mut desk.control, "t-v", &desk.work_id);
+    let socket = desk.lever.create_thread_socket("t-v").unwrap();
+    let mut hands = Hands::connect(&socket.path);
+    let manager = hands.client.bind(zwlr_foreign_toplevel_manager_v1::NAME, 3).unwrap();
+    hands.client.roundtrip().unwrap();
+    let handle = hands
+        .client
+        .events
+        .iter()
+        .find(|e| e.object == manager && e.name == "toplevel")
+        .and_then(|e| match e.args.first() {
+            Some(Arg::NewId(id)) => Some(id.0),
+            _ => None,
+        })
+        .expect("Work is listed");
+    assert_eq!(hands.give_keyboard(&desk.work_id), None);
+    hands.client.roundtrip().unwrap();
+    let states = |hands: &Hands| -> Vec<Vec<u8>> {
+        hands
+            .client
+            .events
+            .iter()
+            .filter(|e| e.object == handle && e.name == "state")
+            .filter_map(|e| match e.args.first() {
+                Some(Arg::Array(state)) => Some(state.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(states(&hands).last(), Some(&2u32.to_ne_bytes().to_vec()));
+
+    assert_eq!(
+        ask_reply(
+            &mut desk.control,
+            &format!(
+                r#"{{"op":"revoke_share","thread":"t-v","kind":"use_window","target":"{}"}}"#,
+                desk.work_id
+            ),
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    hands.client.roundtrip().unwrap();
+    hands.client.roundtrip().unwrap();
+    assert_eq!(
+        states(&hands).last(),
+        Some(&Vec::new()),
+        "the handle still shows the Agent's keyboard"
+    );
+    assert!(
+        !hands
+            .client
+            .events
+            .iter()
+            .any(|e| e.object == handle && e.name == "closed"),
+        "Work is still seen"
+    );
+}
+
+#[test]
+fn giving_the_keyboard_enters_the_window_with_the_first_key_not_before() {
+    let mut desk = desk();
+    grant_use(&desk.compositor, &mut desk.control, "t-v", &desk.work_id);
+    let socket = desk.lever.create_thread_socket("t-v").unwrap();
+    let mut hands = Hands::connect(&socket.path);
+    desk.work.take_keys().unwrap();
+    assert_eq!(hands.give_keyboard(&desk.work_id), None);
+    let early = desk.work.take_keys().unwrap();
+    assert!(
+        !early.iter().any(|e| matches!(e, KeyEvent::Enter { .. })),
+        "entered before any key: {early:?}"
+    );
+    let keyboard = hands.keyboard();
+    hands.tap(keyboard, KEY_ALPHA);
+    let keys = keys_until(&mut desk.work, |keys| presses(keys, KEY_ALPHA) > 0);
+    assert!(matches!(keys.first(), Some(KeyEvent::Enter { .. })), "{keys:?}");
 }

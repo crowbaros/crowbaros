@@ -1302,6 +1302,7 @@ impl State {
     /// workspace, cancels any unauthorized paced ops/waits and clears its
     /// standing outline, drawn pointer, and `Using` mark immediately.
     pub(crate) fn agent_input_reconcile_owners(&mut self) {
+        self.reconcile_agent_keyboard_windows();
         if self.agent_input.window_owner.is_empty()
             && self.agent_input.pending_paced.is_empty()
             && self.agent_input.pending_waits.is_empty()
@@ -1329,6 +1330,26 @@ impl State {
         }
         if !self.agent_input.pending_waits.is_empty() {
             self.cancel_unauthorized_waits(None, "window left the shared display or workspace");
+        }
+    }
+
+    /// Takes the Agent's keyboard from a window the thread may no longer use,
+    /// as when its use share ends. A hold, a stop, or the lock leave it,
+    /// since the Agent goes on there afterwards.
+    fn reconcile_agent_keyboard_windows(&mut self) {
+        let ended: Vec<(String, SurfaceId)> = self
+            .agent_input
+            .threads
+            .iter()
+            .filter_map(|(thread, st)| st.keyboard_window.map(|window| (thread.clone(), window)))
+            .filter(|(thread, window)| matches!(self.authorize_window_use(thread, *window), UseAuthorization::Denied))
+            .collect();
+        for (thread, window) in ended {
+            self.release_held_agent_keys(&thread, Some(window));
+            if let Some(st) = self.agent_input.threads.get_mut(&thread) {
+                st.keyboard_window = None;
+            }
+            self.captures.force_reconcile = true;
         }
     }
 
@@ -3536,11 +3557,41 @@ impl State {
             )));
         }
         self.claim_window_owner(target.surface, thread);
-        self.ensure_agent_keyboard_focus(thread, target.client_id, target.surface);
-        let st = self.agent_input.threads.entry(thread.to_string()).or_default();
-        st.keyboard_window = Some(target.surface);
-        self.captures.force_reconcile = true;
+        // The window is entered with the first key, as for Lever's key ops, so
+        // a window of the same app the person has keeps its focus till then.
+        self.set_agent_keyboard_window(thread, target.surface);
         Some(Ok(false))
+    }
+
+    /// Gives `surface` the thread's Agent's keyboard. Keys its virtual
+    /// keyboards hold down in another window are let go there first, since
+    /// their release will go to this one.
+    pub(crate) fn set_agent_keyboard_window(&mut self, thread: &str, surface: SurfaceId) {
+        let elsewhere: Vec<SurfaceId> = self
+            .agent_input
+            .threads
+            .get(thread)
+            .map(|st| {
+                st.held_keys
+                    .iter()
+                    .map(|&(window, _)| window)
+                    .filter(|&window| window != surface)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for window in elsewhere {
+            self.release_held_agent_keys(thread, Some(window));
+        }
+        let st = self.agent_input.threads.entry(thread.to_string()).or_default();
+        st.keyboard_window = Some(surface);
+        self.captures.force_reconcile = true;
+    }
+
+    /// Lets go of every key and button the thread's Agent's pointer holds
+    /// down, in every window.
+    pub(crate) fn release_everything_agent_holds(&mut self, thread: &str) {
+        self.release_held_agent_keys(thread, None);
+        self.release_held_agent_buttons(thread, None);
     }
 
     /// One key, or one change of modifiers, from a thread's virtual keyboard

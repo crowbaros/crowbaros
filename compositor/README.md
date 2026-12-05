@@ -785,7 +785,12 @@ on the shell's or the person's apps' socket), Fulcrum offers:
     window this thread's Agent's keyboard, by the ID its lists give, without
     moving the person's. A thread's virtual keyboards type there, and a
     virtual pointer made with no output moves within it. Held to the input
-    ops' rules, and answered `done` or `refused` with their reasons.
+    ops' rules, and answered `done` or `refused` with their reasons. It waits
+    its turn in the thread's queue of virtual events, so keys sent before it
+    go where they were aimed. The window is entered with the first key, and
+    a key held down in the window that had the keyboard is let go there. The
+    keyboard leaves a window when the thread's use of it ends, and stays
+    through a hold, a stop, or the lock.
   - **Spontaneous events**: `share_take`, `hold`, and `stop` keep thread
     clients informed of share consumption, human step-in holds, and global
     Agent stops.
@@ -797,12 +802,17 @@ on the shell's or the person's apps' socket), Fulcrum offers:
   Agent's pointer through the same ops as `crowbar_agent_ops_v1`, one thread
   queue at a time and in order, so every rule above holds them. They cannot
   refuse aloud: a refused event is dropped and touches no window, as is one
-  past the queue's 512 events.
+  past the queue's 512 events. A release is never dropped for the bound or
+  for a paced op in flight, since it only undoes what was given. Closing a
+  thread's socket drops what waits in its queue and lets go of every key and
+  button the thread holds down.
   - **Keys** go to the window with the thread's Agent's keyboard: the one
     `give_keyboard`, a wlr handle's `activate`, or a virtual pointer's press
     gave it. Each is read in the virtual keyboard's own keymap, which must be
-    a regular file of at most 1 MiB; Fulcrum compiles it with libxkbcommon
-    and sends the app the text the library writes, in a sealed memfd. The
+    a regular file in memory (a memfd, or one in `XDG_RUNTIME_DIR`) of at
+    most 1 MiB, so no file system can keep Fulcrum waiting; Fulcrum compiles
+    it with libxkbcommon and sends the app the text the library writes, in a
+    sealed memfd, which counts against the descriptor budget. The
     app is sent the person's keymap again before the person's next key, or a
     key from Lever's ops, reaches it, and a new `wl_keyboard` of that app
     hears the keymap its keys are read in. In a window on screen and
@@ -820,8 +830,10 @@ on the shell's or the person's apps' socket), Fulcrum offers:
     own size, wherever the window is, the Agent's workspace included. A move
     glides as `pointer_move` does, buttons are `pointer_button`, and the
     wheel, summed over a frame (15 per step where no step count is given),
-    is one `scroll`. Motion while a button is held stays in the window it was
-    pressed in. A press gives its window the Agent's keyboard.
+    is one `scroll`, and `axis_stop` ends a gesture's remainder. Motion while
+    a button is held stays in the window it was pressed in. A move that is
+    refused leaves the Agent's pointer in no window, so the click after it
+    is dropped. A press gives its window the Agent's keyboard.
 - **`zwlr_foreign_toplevel_manager_v1`** (version 3, `src/wlr_toplevels.rs`,
   ADR 0059): the windows `ext_foreign_toplevel_list_v1` lists, for tools
   written for the wlr list. `activate` is `give_keyboard`, dropped when
