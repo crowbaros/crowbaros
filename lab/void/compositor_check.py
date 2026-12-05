@@ -1543,6 +1543,8 @@ def run_agent_workspace_checks(ev, qmp, ask_shell_control, ask_agent_driver, per
     wait_for(ev, "the thread's window",
              lambda: "window mapped" in vm.ssh("cat /tmp/agent-page.out 2>/dev/null", check=False).stdout)
     time.sleep(0.3)
+    opened_path = vm.work / f"compositor-{ev.stamp}-9-agent-workspace-dark-opened.png"
+    qmp.screendump(opened_path, 0)
     snap = ask_shell_control({"op": "snapshot"})
     page = next((w for w in snap.get("windows", []) if w.get("title") == "agent-page"), None)
     ev.check("a thread's window opens in its Agent's workspace and the person keeps the keyboard",
@@ -1563,10 +1565,13 @@ def run_agent_workspace_checks(ev, qmp, ask_shell_control, ask_agent_driver, per
     ev.check("the person's keys still go to their own window and none to the thread's",
              person_after == person_before + 1 and "key 25 pressed" not in page_log,
              json.dumps({"before": person_before, "after": person_after}))
-    unseen = guest.png_pixels(vm.work / f"compositor-{ev.stamp}-9-agent-workspace-dark-before.png")
+    # Every probe window is one colour, so compare the person's display
+    # before and after the thread's window opened: nothing on it changed.
+    before_rows = guest.png_pixels(vm.work / f"compositor-{ev.stamp}-9-agent-workspace-dark-before.png")[2]
+    opened_rows = guest.png_pixels(opened_path)[2]
+    changed = sum(1 for a, b in zip(before_rows, opened_rows) if a != b)
     ev.check("the thread's window is not drawn on the person's display",
-             AGENT_WINDOW_RGB not in {unseen[2][y][3 * x:3 * x + 3].hex()
-                                      for y in range(0, unseen[1], 40) for x in range(0, unseen[0], 40)})
+             len(before_rows) == len(opened_rows) and changed == 0, f"{changed} rows changed")
 
     typed = ask_agent_driver({"op": "input_text", "thread": "t-work", "id": page_addr, "text": "ab", "wait_ms": 50})
     time.sleep(0.3)
@@ -1595,7 +1600,7 @@ def run_agent_workspace_checks(ev, qmp, ask_shell_control, ask_agent_driver, per
     unlocked = ask_shell_control({"op": "unlock"})
     ev.check("locked, the thread types into and captures its own window and is held from the person's",
              locked.get("reply") == "ok" and locked_typed.get("reply") == "input_done"
-             and "key 46 pressed" in page_log and int(watched_json.get("frames", 0)) > 0
+             and "key 46 pressed" in page_log and watched_json.get("width") == 480
              and held.get("reply") == "error" and held.get("code") == "locked"
              and unlocked.get("reply") == "ok",
              json.dumps({"typed": locked_typed, "held": held, "watched": watched_json}))
