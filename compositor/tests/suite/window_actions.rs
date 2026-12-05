@@ -520,3 +520,52 @@ fn no_surface_but_an_apps_window_is_in_reach() {
         }
     }
 }
+
+#[test]
+fn a_thread_never_hides_the_window_the_keys_go_back_to_while_the_person_types_to_the_agent() {
+    let compositor = Compositor::start();
+    compositor.with(|state| state.set_typing_quiet(QUIET));
+    let mut control = Control::connect(&compositor);
+    let mut app = compositor.app();
+    let _one = app.open_toplevel("one", "foot", (200, 120), 0xff20_4080).unwrap();
+    app.roundtrip().unwrap();
+    let mut person = person(&compositor);
+    let one_id = id_of(&mut person, "one");
+
+    // The person opens the Agent's drawer and types to the Agent.
+    let mut shell = compositor.shell();
+    shell.listen_to_keyboard().unwrap();
+    let _drawer = shell
+        .open_layer(
+            LayerRequest {
+                layer: OVERLAY,
+                namespace: AGENT_NAMESPACE,
+                size: (400, 0),
+                anchor: TOP | BOTTOM | RIGHT,
+                exclusive_zone: -1,
+                keyboard: ON_DEMAND,
+            },
+            0xff10_2030,
+        )
+        .unwrap();
+    assert_eq!(reply(&mut control, r#"{"op":"focus_agent"}"#), r#"{"reply":"ok"}"#);
+    shell.roundtrip().unwrap();
+    assert!(!window(&mut person, "one").focused, "the drawer has the keyboard");
+    compositor.key(KEY_A, true);
+    compositor.key(KEY_A, false);
+
+    let mut lever = compositor.lever_wayland();
+    let socket = lever.create_thread_socket("t-1").unwrap();
+    let mut thread = WindowsClient::connect(&socket.path).unwrap();
+    for answer in [
+        thread.show_workspace(2).unwrap(),
+        thread.move_window(&one_id, 2).unwrap(),
+    ] {
+        assert_eq!(answer.name(), "typing", "{answer:?}");
+    }
+    assert_eq!(workspace(&compositor), 1);
+
+    // Put away, the drawer gives the keys back to one.
+    assert_eq!(reply(&mut control, r#"{"op":"unfocus_agent"}"#), r#"{"reply":"ok"}"#);
+    assert!(window(&mut person, "one").focused);
+}

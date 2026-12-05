@@ -869,7 +869,7 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Ask one of the person's windows to close.".to_string(),
-            description: format!("Ask a window to close, as its own close (Super+W) would. The app may ask the person first, for example to save, or refuse, so the window may still be open afterwards. {WINDOWS_KEYBOARD_NOTE} {WINDOWS_DOOR_NOTE}"),
+            description: format!("Ask a window to close, as its own close (Super+W) would. The app may ask the person first, for example to save, or refuse, so the window may still be open afterwards. Since that answer may be a window that takes the keyboard, a thread's close always waits while the person types. {WINDOWS_KEYBOARD_NOTE} {WINDOWS_DOOR_NOTE}"),
             mutates: true,
             needs_root: false,
             input_schema: json!({

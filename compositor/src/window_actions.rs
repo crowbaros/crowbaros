@@ -231,7 +231,8 @@ impl State {
             .and_then(|pid| std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok());
         client.acting_thread = attribute(file.as_deref(), &threads);
         if let Some(thread) = &client.acting_thread {
-            log::info!("person's actions socket: pid {:?} acts for thread {thread}", client.pid);
+            let pid = client.pid.map_or_else(|| "unknown".to_string(), |pid| pid.to_string());
+            log::info!("person's actions socket: pid {pid} acts for thread {thread}");
         }
     }
 
@@ -252,9 +253,14 @@ impl State {
 
     /// The windows the person's keys go to: the one that has the keyboard
     /// now, and the one they go back to when the launcher, the Agent's
-    /// surface, or an ask lets go of it.
+    /// surface, or an ask lets go of it. The Agent's drawer keeps the window
+    /// before it apart, for `unfocus_agent`.
     fn keyboard_windows(&self) -> Vec<SurfaceId> {
-        [self.seat.keyboard_focus, self.seat.desktop_keyboard_focus]
+        let before_agent = self
+            .agent_surface()
+            .filter(|agent| self.seat.desktop_keyboard_focus == Some(*agent))
+            .and(self.agent_keyboard_before());
+        [self.seat.keyboard_focus, self.seat.desktop_keyboard_focus, before_agent]
             .into_iter()
             .flatten()
             .filter_map(|focus| self.window_of_focus(focus))

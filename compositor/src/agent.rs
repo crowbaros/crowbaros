@@ -115,6 +115,12 @@ impl State {
         Ok(())
     }
 
+    /// The window the keyboard goes back to when the Agent's surface lets
+    /// go of it.
+    pub(crate) fn agent_keyboard_before(&self) -> Option<SurfaceId> {
+        self.agent.keyboard_before
+    }
+
     /// The shell's `unfocus_agent`: the keyboard leaves the Agent's surface
     /// for the window that had it before, if that window is still shown,
     /// and for nothing otherwise. The shell asks as it puts the surface

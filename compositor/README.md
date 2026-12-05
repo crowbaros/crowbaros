@@ -690,11 +690,11 @@ thread's request that would change where their keys go is refused `typing`,
 with the message "the person is typing, and this would move their keyboard".
 That is `focus_window` on a window without the keyboard, `show_workspace` of
 another workspace while a window has the keyboard, `move_window` of the
-window with the keyboard, and `close_window` of any window, since the app may answer a close with a window
-of its own that takes the keyboard. While the launcher, the
-Agent's surface, or an ask holds the keyboard, the window the keys go back to
-when it lets go counts as having it. A request that leaves the
-keyboard where it is goes ahead. The person's own call, on the person's
+window with the keyboard, and `close_window` of any window, since the app may
+answer a close with a window of its own that takes the keyboard. While the
+launcher, the Agent's surface, or an ask holds the keyboard, the window the
+keys go back to when it lets go counts as having it. A request that leaves
+the keyboard where it is goes ahead. The person's own call, on the person's
 actions socket from outside every thread's control group, is their own hand
 and is never refused for typing.
 
