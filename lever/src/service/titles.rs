@@ -33,9 +33,9 @@ const CLAUDE_CODE_SMALL_MODEL: &str = "haiku";
 /// A title someone asked for.
 struct TitleAsk {
     thread_id: String,
-    /// The peer that asked for a new title, which hears how it went.
-    /// With none, the title is the thread's first, and Lever asked.
-    asker: Option<u64>,
+    /// The person asked for a new title, and is told when none is written.
+    /// Otherwise the title is the thread's first, and Lever asked.
+    asked: bool,
     /// The thread's title when it was asked for.
     was: String,
 }
@@ -69,6 +69,8 @@ struct TitleRun {
     /// The title is no longer wanted: the run is ended as any other, and
     /// what it wrote goes nowhere.
     unwanted: bool,
+    /// The harness was asked for a session and has not said how that went.
+    opening: bool,
 }
 
 pub(super) struct TitleCoordinator {
@@ -232,19 +234,33 @@ pub(super) fn title_prompt(record: &ThreadRecord, regenerate: bool) -> String {
     prompt
 }
 
-/// A thread as Markdown: its title, then each message and its answer.
+/// A thread as Markdown: its title, then each message and its answer. A
+/// message the person sent while a turn worked is put where the harness
+/// took it into the answer.
 pub(super) fn thread_markdown(record: &ThreadRecord) -> String {
     let title = one_line(&record.title);
     let mut out = format!("# {}\n", if title.is_empty() { "Untitled thread" } else { &title });
+    let mut says = |who: &str, text: &str| {
+        let text = text.trim();
+        if !text.is_empty() {
+            out.push_str(&format!("\n**{who}**\n\n{text}\n"));
+        }
+    };
     for turn in &record.turns {
-        let message = turn.message.trim();
-        if !message.is_empty() {
-            out.push_str(&format!("\n**You**\n\n{message}\n"));
+        says("You", &turn.message);
+        let answer = turn.answer.as_str();
+        let mut from = 0;
+        for steer in &turn.steered {
+            // Where it was taken, on a whole character of the answer.
+            let mut at = (steer.at as usize).clamp(from, answer.len());
+            while !answer.is_char_boundary(at) {
+                at -= 1;
+            }
+            says("Agent", &answer[from..at]);
+            says("You", &steer.text);
+            from = at;
         }
-        let answer = turn.answer.trim();
-        if !answer.is_empty() {
-            out.push_str(&format!("\n**Agent**\n\n{answer}\n"));
-        }
+        says("Agent", &answer[from..]);
     }
     out
 }
@@ -268,6 +284,21 @@ fn thread_of(value: &Value) -> Result<&str, RequestOutcome> {
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| error_outcome("invalid-request", "Expected a non-empty thread ID."))
+}
+
+/// Says a refusal is of a request about a thread in the list: a client that
+/// has another thread open, or a message on its way, does not take the
+/// refusal to be about those.
+pub(super) fn refused_for_thread(mut outcome: RequestOutcome, request: &Value) -> RequestOutcome {
+    if let Some(reply) = outcome.reply.as_mut()
+        && reply["reply"] == "error"
+    {
+        reply["reply"] = json!("thread-refused");
+        if let Some(thread) = request.get("thread").and_then(Value::as_str) {
+            reply["thread"] = json!(thread);
+        }
+    }
+    outcome
 }
 
 fn ok_with(broadcasts: Vec<Broadcast>) -> RequestOutcome {
@@ -330,32 +361,17 @@ impl Service {
         ok_with(broadcasts)
     }
 
-    /// The person asks a Model for the thread's title again.
-    /// The reply waits for the title: `ok` once the thread has it, or why
-    /// none was written.
-    pub(super) fn handle_regenerate_title(&mut self, peer_id: u64, value: &Value, log: &mut Log) -> RequestOutcome {
+    /// The person asks a Model for the thread's title again. The reply says
+    /// the title was asked for, at once: a peer's next request, a Stop among
+    /// them, never waits on a Model. The title comes as `thread-updated`,
+    /// and that none was written as `title-failed`.
+    pub(super) fn handle_regenerate_title(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
         let thread = match thread_of(value) {
             Ok(thread) => thread,
             Err(outcome) => return outcome,
         };
-        let replies_before = self.pending_peer_replies.len();
-        match self.ask_for_title(thread, Some(peer_id), log) {
-            // One is being written already, and whoever asked first hears.
-            Ok((false, broadcasts)) => ok_with(broadcasts),
-            Ok((true, broadcasts)) => {
-                // A run that could not start has answered already.
-                let answered = self
-                    .pending_peer_replies
-                    .iter()
-                    .skip(replies_before)
-                    .position(|reply| reply.peer_id == peer_id)
-                    .map(|at| self.pending_peer_replies.remove(replies_before + at).message);
-                RequestOutcome {
-                    reply: answered,
-                    subscribe: None,
-                    broadcasts,
-                }
-            }
+        match self.ask_for_title(thread, true, log) {
+            Ok(broadcasts) => ok_with(broadcasts),
             Err(outcome) => outcome,
         }
     }
@@ -492,8 +508,8 @@ impl Service {
         if kind != Some(HarnessKind::ClaudeCode) {
             return Vec::new();
         }
-        match self.ask_for_title(thread, None, log) {
-            Ok((_, broadcasts)) => broadcasts,
+        match self.ask_for_title(thread, false, log) {
+            Ok(broadcasts) => broadcasts,
             Err(outcome) => {
                 let why = outcome
                     .reply
@@ -507,17 +523,12 @@ impl Service {
         }
     }
 
-    /// Queues a title to be written, and says whether it did: one that is
-    /// being written already is not asked for again.
-    fn ask_for_title(
-        &mut self,
-        thread: &str,
-        asker: Option<u64>,
-        log: &mut Log,
-    ) -> Result<(bool, Vec<Broadcast>), RequestOutcome> {
+    /// Queues a title to be written. One that is being written already is
+    /// not asked for again.
+    fn ask_for_title(&mut self, thread: &str, asked: bool, log: &mut Log) -> Result<Vec<Broadcast>, RequestOutcome> {
         let meta = self.thread_meta_or_refuse(thread)?;
         if self.titles.is_writing(thread) {
-            return Ok((false, Vec::new()));
+            return Ok(Vec::new());
         }
         if meta.needs_history {
             return Err(error_outcome(
@@ -538,12 +549,12 @@ impl Service {
         };
         self.titles.waiting.push_back(TitleAsk {
             thread_id: thread.to_string(),
-            asker,
+            asked,
             was,
         });
         let mut broadcasts = vec![thread_updated(thread, json!({ "titling": true }))];
         broadcasts.extend(self.start_waiting_titles(log));
-        Ok((true, broadcasts))
+        Ok(broadcasts)
     }
 
     /// Starts a run for each title that waits, up to as many as run at once.
@@ -597,6 +608,7 @@ impl Service {
             deadline: Instant::now() + self.titles.timeout,
             outcome: None,
             unwanted: false,
+            opening: false,
         };
         if run.harness.is_initialized() {
             Self::open_title_session(&mut run);
@@ -619,7 +631,7 @@ impl Service {
         let meta = self.store.thread_meta(&ask.thread_id)?.ok_or_else(gone)?;
         let (instance_id, model) = self.title_writer(&meta).map_err(message_of)?;
         let record = self.store.get_thread(&ask.thread_id)?.ok_or_else(gone)?;
-        let prompt = title_prompt(&record, ask.asker.is_some());
+        let prompt = title_prompt(&record, ask.asked);
         let config = self
             .harness_config_for(&instance_id)
             .ok_or_else(|| format!("Harness instance '{instance_id}' is not configured."))?;
@@ -628,6 +640,7 @@ impl Service {
 
     fn open_title_session(run: &mut TitleRun) {
         run.phase = Phase::Session;
+        run.opening = true;
         run.harness
             .ensure_session(&run.name, 1, &super::wire::default_cwd(), None, &[]);
     }
@@ -661,8 +674,11 @@ impl Service {
         let Some(run) = self.titles.runs.get_mut(&id) else {
             return Vec::new();
         };
-        if !run.harness.on_writable() && run.outcome.is_none() {
-            run.outcome = Some(Err("The harness ended before it wrote a title.".to_string()));
+        if !run.harness.on_writable() {
+            run.opening = false;
+            if run.outcome.is_none() {
+                run.outcome = Some(Err("The harness ended before it wrote a title.".to_string()));
+            }
         }
         self.settle_title_run(id, log)
     }
@@ -682,10 +698,14 @@ impl Service {
                 HarnessEvent::Initialized if matches!(run.phase, Phase::Starting) && run.outcome.is_none() => {
                     Self::open_title_session(run)
                 }
-                HarnessEvent::InitializeFailed { message } => run.outcome = Some(Err(message)),
+                HarnessEvent::InitializeFailed { message } => {
+                    run.opening = false;
+                    run.outcome = Some(Err(message));
+                }
                 HarnessEvent::SessionReady { session_id, .. } if matches!(run.phase, Phase::Session) => {
                     own_sessions.push(session_id.clone());
                     run.session = Some(session_id.clone());
+                    run.opening = false;
                     // A run that ended while its session was being opened
                     // goes no further: the session is known now, to delete.
                     if run.outcome.is_some() {
@@ -699,9 +719,12 @@ impl Service {
                         None => Self::send_title_prompt(run),
                     }
                 }
-                HarnessEvent::SessionFailed { message, .. } | HarnessEvent::ModelSetFailed { message, .. } => {
+                // No session was opened, so there is none to wait for.
+                HarnessEvent::SessionFailed { message, .. } => {
+                    run.opening = false;
                     run.outcome = Some(Err(message));
                 }
+                HarnessEvent::ModelSetFailed { message, .. } => run.outcome = Some(Err(message)),
                 HarnessEvent::ModelSet { .. } if matches!(run.phase, Phase::Model) => Self::send_title_prompt(run),
                 HarnessEvent::TextChunk { text, .. } if matches!(run.phase, Phase::Writing) => {
                     run.text.push_str(&text);
@@ -724,6 +747,7 @@ impl Service {
                 }
                 HarnessEvent::Exited => {
                     run.session = None;
+                    run.opening = false;
                     if run.outcome.is_none() {
                         run.outcome = Some(Err(ended.to_string()));
                     }
@@ -757,7 +781,7 @@ impl Service {
         }
         // A session the harness is still opening is waited for, so that it
         // can be deleted and is never taken for a thread.
-        if matches!(run.phase, Phase::Session) && run.session.is_none() && Instant::now() < run.deadline {
+        if run.opening && Instant::now() < run.deadline {
             return Vec::new();
         }
         if !matches!(run.phase, Phase::Deleting)
@@ -775,7 +799,8 @@ impl Service {
         let Some(run) = self.titles.runs.remove(&id) else {
             return Vec::new();
         };
-        run.harness.stop();
+        let keep = self.pids_to_keep();
+        run.harness.kill_tree(&keep);
         let mut broadcasts = match run.outcome {
             _ if run.unwanted => Vec::new(),
             Some(Ok(answer)) => self.title_written(&run.ask, &answer, log),
@@ -793,74 +818,60 @@ impl Service {
         let thread = ask.thread_id.as_str();
         let current = match self.store.thread_title(thread) {
             Ok(Some(current)) => current,
-            Ok(None) => {
-                self.answer_title_asker(ask, Err("This thread no longer exists."));
-                return Vec::new();
-            }
+            // The thread was deleted while its title was written.
+            Ok(None) => return Vec::new(),
             Err(err) => {
                 store_failed(log, &err);
-                self.answer_title_asker(ask, Err(&err));
-                return vec![thread_updated(thread, json!({ "titling": false }))];
+                return self.title_failed(ask, &err, log);
             }
         };
         // A first title gives way to any title given since. One the person
         // asked for stands over the harness's own, as a Model's does.
-        let stands = ask.asker.is_none() && (current.0 != ask.was || current.1.is_some());
+        let stands = !ask.asked && (current.0 != ask.was || current.1.is_some());
         if stands {
-            self.answer_title_asker(ask, Ok(()));
             return vec![thread_updated(thread, json!({ "titling": false }))];
         }
         match self.store.set_thread_title(thread, &title, TitleBy::Model, unix_now()) {
-            Ok(true) => {
-                self.answer_title_asker(ask, Ok(()));
-                vec![thread_updated(thread, json!({ "title": title, "titling": false }))]
-            }
-            Ok(false) => {
-                self.answer_title_asker(ask, Err("This thread no longer exists."));
-                Vec::new()
-            }
+            Ok(true) => vec![thread_updated(thread, json!({ "title": title, "titling": false }))],
+            Ok(false) => Vec::new(),
             Err(err) => {
                 store_failed(log, &err);
-                self.answer_title_asker(ask, Err(&err));
-                vec![thread_updated(thread, json!({ "titling": false }))]
+                self.title_failed(ask, &err, log)
             }
         }
     }
 
     /// A first title that does not come leaves the thread its first line,
-    /// and the log says why. The person hears why where they asked.
+    /// and the log says why. Where the person asked for the title, whoever
+    /// watches the thread list is told why none was written.
     fn title_failed(&mut self, ask: &TitleAsk, why: &str, log: &mut Log) -> Vec<Broadcast> {
         let _ = log.write(Event::Harness, &format!("no title for {}: {why}", ask.thread_id));
-        self.answer_title_asker(ask, Err(why));
-        vec![thread_updated(&ask.thread_id, json!({ "titling": false }))]
-    }
-
-    /// Answers the peer that asked for a title, where one did.
-    fn answer_title_asker(&mut self, ask: &TitleAsk, result: Result<(), &str>) {
-        let Some(peer_id) = ask.asker else {
-            return;
-        };
-        let message = match result {
-            Ok(()) => json!({ "reply": "ok" }),
-            Err(why) => super::wire::error_json("title-failed", &format!("No title was written: {why}")),
-        };
-        self.pending_peer_replies.push(super::wire::PeerReply {
-            peer_id,
-            message,
-            subscribe: None,
-        });
-    }
-
-    /// Ends the runs and the asks for `thread`'s title. Whoever asked for
-    /// one hears that the thread has a title, which it has.
-    fn end_title_runs_for(&mut self, thread: &str, log: &mut Log) -> Vec<Broadcast> {
-        let (ended, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.titles.waiting)
-            .into_iter()
-            .partition(|ask| ask.thread_id == thread);
-        self.titles.waiting = waiting.into();
-        for ask in &ended {
-            self.answer_title_asker(ask, Ok(()));
+        let mut broadcasts = vec![thread_updated(&ask.thread_id, json!({ "titling": false }))];
+        if ask.asked {
+            broadcasts.push(Broadcast {
+                thread_id: super::wire::THREAD_LIST_SUBSCRIPTION.to_string(),
+                message: json!({
+                    "event": "title-failed",
+                    "thread": ask.thread_id,
+                    "message": format!("No title was written: {why}"),
+                }),
+            });
         }
+        broadcasts
+    }
+
+    /// The processes a title run's end must leave alone: every harness of a
+    /// thread, and every other title's.
+    fn pids_to_keep(&self) -> Vec<u32> {
+        let mut keep = self.active_harness_pids(None);
+        keep.extend(self.titles.runs.values().filter_map(|run| run.harness.pid()));
+        keep
+    }
+
+    /// Ends the runs and the asks for `thread`'s title, which is no longer
+    /// wanted: the person named the thread, archived it, or deleted it.
+    pub(super) fn end_title_runs_for(&mut self, thread: &str, log: &mut Log) -> Vec<Broadcast> {
+        self.titles.waiting.retain(|ask| ask.thread_id != thread);
         let ids: Vec<u64> = self
             .titles
             .runs
@@ -870,7 +881,7 @@ impl Service {
             .collect();
         let mut broadcasts = Vec::new();
         for id in ids {
-            let asker = self.titles.runs.get_mut(&id).map(|run| {
+            if let Some(run) = self.titles.runs.get_mut(&id) {
                 run.unwanted = true;
                 if run.outcome.is_none() {
                     run.outcome = Some(Err("The title is no longer wanted.".to_string()));
@@ -880,14 +891,6 @@ impl Service {
                 }
                 // The run has as long to end as a session has to be deleted.
                 run.deadline = run.deadline.min(Instant::now() + DELETE_TIMEOUT);
-                TitleAsk {
-                    thread_id: run.ask.thread_id.clone(),
-                    asker: run.ask.asker.take(),
-                    was: String::new(),
-                }
-            });
-            if let Some(ask) = asker {
-                self.answer_title_asker(&ask, Ok(()));
             }
             let _ = log.write(Event::Harness, &format!("ended the run writing a title for {thread}"));
             broadcasts.extend(self.settle_title_run(id, log));
@@ -913,6 +916,7 @@ impl Service {
             let now = Instant::now();
             if run.outcome.is_none() && (run.harness.has_exited() || run.harness.fault().is_some()) {
                 run.session = None;
+                run.opening = false;
                 run.outcome = Some(Err("The harness ended before it wrote a title.".to_string()));
             } else if run.outcome.is_none() && now >= run.deadline {
                 run.outcome = Some(Err("The Model took too long to write a title.".to_string()));
@@ -928,8 +932,9 @@ impl Service {
     /// Ends every run at once, as Lever stops.
     pub(super) fn stop_title_runs(&mut self) {
         self.titles.waiting.clear();
+        let keep = self.active_harness_pids(None);
         for (_, run) in std::mem::take(&mut self.titles.runs) {
-            run.harness.stop();
+            run.harness.kill_tree(&keep);
         }
     }
 }
@@ -1051,5 +1056,19 @@ mod tests {
              **Agent**\n\nA subagent finished.\n\n**You**\n\nThanks\n"
         );
         assert_eq!(thread_markdown(&record(" ", Vec::new())), "# Untitled thread\n");
+
+        // A message sent while the turn worked is where the harness took it.
+        let mut steered = turn(1, "Tidy my notes.", "Starting on them. Skipping the drafts.");
+        steered.steered = vec![crate::store::SteerRecord {
+            text: "Leave the drafts alone.".into(),
+            context: None,
+            shares: Vec::new(),
+            at: "Starting on them.".len() as u64,
+        }];
+        assert_eq!(
+            thread_markdown(&record("Notes", vec![steered])),
+            "# Notes\n\n**You**\n\nTidy my notes.\n\n**Agent**\n\nStarting on them.\n\n\
+             **You**\n\nLeave the drafts alone.\n\n**Agent**\n\nSkipping the drafts.\n"
+        );
     }
 }

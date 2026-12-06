@@ -50,6 +50,8 @@ impl Service {
                     }
                 }
                 broadcasts.extend(self.drop_queued(thread, None, log));
+                // A title being written for it is no longer wanted.
+                broadcasts.extend(self.end_title_runs_for(thread, log));
                 broadcasts.extend(self.withdraw_waiting_shares(|w| w.thread_id == thread, "This thread was archived."));
                 self.cancel_terminal_reads(|r| r.thread_id == thread, "This thread was archived.", true);
                 broadcasts.extend(self.cancel_waits(|t, _, _| t == thread, "This thread was archived.", true));
@@ -91,6 +93,10 @@ impl Service {
                 "Stop this thread and wait for it to finish before deleting it.",
             );
         }
+        // A title being written for the thread is no longer wanted, whether
+        // its record goes now or once its harness has deleted its session.
+        let ended_titles = self.end_title_runs_for(thread, log);
+        self.pending_peer_broadcasts.extend(ended_titles);
         // Delete retired (pre-move) sessions first, then the thread's current
         // session last, skipping any session ID currently owned by another live
         // thread in the harness. Each succeeded delete is persisted in

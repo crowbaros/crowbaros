@@ -1481,12 +1481,13 @@ person wrote.
   `thread-updated` with the `title`. A rename moves the thread nowhere in the
   list: `updated` stays.
 - `{"op":"regenerate-title","thread":"t-..."}` has a Model write the title
-  again from the thread so far. The reply waits for the title: `{"reply":"ok"}`
-  once the thread has it, or `error` with code `title-failed` and why none was
-  written. The title a Model writes when asked stands over one the harness
-  gave its session meanwhile. A thread that is being titled already answers `ok` at once. A thread
-  whose history Lever has yet to read from its harness is refused
-  (`needs-history`).
+  again from the thread so far. It replies `{"reply":"ok"}` at once, when the
+  title is asked for, so nothing the connection sends next waits on a Model.
+  The title comes as `thread-updated`, and stands over one the harness gave
+  its session meanwhile. When none is written, connections that watch the
+  thread list get a `title-failed` event that says why. A thread that is
+  being titled already answers `ok` and starts nothing. A thread whose
+  history Lever has yet to read from its harness is refused (`needs-history`).
 - `{"op":"mark-unread","thread":"t-..."}` marks the thread unread, and
   `{"op":"seen","thread":"t-..."}` says the person looked at it. Each replies
   `{"reply":"ok"}`, and broadcasts `thread-updated` with `unread` when that
@@ -1494,7 +1495,16 @@ person wrote.
 - `{"op":"transcript","thread":"t-..."}` replies
   `{"reply":"transcript","thread":"t-...","markdown":"..."}`: the thread as
   Markdown, its title as a heading, then each message under **You** and each
-  answer under **Agent**. It reads Lever's record and starts no harness.
+  answer under **Agent**, with a message the person sent while a turn worked
+  where the harness took it into the answer. It reads Lever's record and
+  starts no harness.
+
+A refusal of one of these five is not an `error` reply. It is
+`{"reply":"thread-refused","thread":"t-...","code":"...","message":"..."}`,
+with the codes an `error` has (`no-thread`, `invalid-request`,
+`needs-history`, and those of a harness instance that cannot run), so that a
+client does not take it to be about the thread it has open or a message it is
+sending.
 
 **How a Model writes a title.** Lever starts a harness process of its own for
 the one title, opens a session in it that is no thread's, gives it one prompt
@@ -1504,12 +1514,14 @@ stop a Model adds, up to 80 characters. The run is given none of CrowbarOS's
 tools, anything it asks to do is refused and ends it with no title, and it is
 ended after 90 seconds. Claude Code is started so that it saves no session of
 it, runs none of the person's hooks, and has none of its own tools or the
-person's tool servers (`--no-session-persistence`, `--tools ""`,
-`--strict-mcp-config`). Another harness keeps its own tools in the run, and
+person's tool servers (`--no-session-persistence`, `--tools ""`, and
+`--strict-mcp-config` unless the machine's tool servers are managed for
+it). Another harness keeps its own tools in the run, and
 what it lets a session do without asking, Lever cannot refuse. A run whose
-title is no longer wanted, because the person named the thread meanwhile, is
-ended the same way. A harness that can delete a session
-deletes the run's, and discovery never lists it as a thread. Two titles are
+title is no longer wanted, because the person named, archived, or deleted the
+thread meanwhile, is ended the same way. A harness that can delete a session
+deletes the run's, and discovery never lists it as a thread. When the run
+ends, its process and every process under it are ended. Two titles are
 written at once, and the rest wait.
 
 **Which Model writes it.** `titles` in `lever.json` names a harness instance
@@ -2050,6 +2062,12 @@ Pushed to every connection subscribed to `thread`:
   ```json
   {"event":"thread-updated","thread":"t-01a2b3c4d5e6","title":"Inspect workspace"}
   ```
+
+- **`title-failed`** — to connections that watch the thread list, when a
+  title the person asked for with `regenerate-title` was not written. It
+  carries the `thread` and a `message` that says why in words for the person,
+  such as "No title was written: The Model took too long to write a title."
+  A first title that does not come is in Lever's log alone.
 
 - **`commands`** — the slash commands the thread's session named, each time they
   change, as the [`commands` reply](#commands) has them. To connections that

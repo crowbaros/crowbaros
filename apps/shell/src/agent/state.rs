@@ -194,9 +194,6 @@ pub enum ModePick {
     Refused,
 }
 
-/// Lever's code for a title it asked a Model for and did not get.
-pub(crate) const TITLE_FAILED: &str = "title-failed";
-
 impl AgentState {
     pub fn new(configured: bool) -> Self {
         Self {
@@ -2059,9 +2056,10 @@ impl AgentState {
                 }
                 changed
             }
-            // A title that was not written says so, and ends nothing else
-            // the person has under way.
-            AgentEvent::Error { code, message, .. } if code == TITLE_FAILED => {
+            // What was asked of a thread from its row and refused, or a title
+            // that was not written, says so, and ends nothing the person has
+            // under way in the thread in front.
+            AgentEvent::RowRefused { message, .. } => {
                 self.error = Some(message);
                 true
             }

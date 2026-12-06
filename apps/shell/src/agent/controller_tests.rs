@@ -5793,25 +5793,28 @@ fn lever_is_told_again_that_a_thread_was_looked_at_after_a_lost_connection() {
 }
 
 #[test]
-fn a_title_that_was_not_written_is_said_and_ends_nothing_the_person_has_under_way() {
+fn a_refusal_from_a_row_or_a_title_not_written_is_said_and_ends_nothing_the_person_has_under_way() {
     let mut ctrl = controller_with_two_threads();
     let _ = act(&mut ctrl, ThreadAction::RegenerateTitle("t-2".into()));
-    // The person sends in the thread in front before Lever says no title came.
+    // The person sends in the thread in front before Lever says what became
+    // of what was asked of the other thread's row.
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("carry on".into()));
     let _ = ctrl.handle_intent(AgentIntent::Enter);
     assert!(ctrl.state().sending, "the message is on its way");
-    let effects = ctrl.handle_event(AgentEvent::Error {
-        code: "title-failed".into(),
-        message: "No title was written: The Model is out of credit.".into(),
-        request: None,
-    });
-    assert_eq!(
-        ctrl.state().error.as_deref(),
-        Some("No title was written: The Model is out of credit.")
-    );
-    assert!(ctrl.state().sending, "the send is still under way");
-    assert!(
-        !effects.iter().any(|e| matches!(e, AgentEffect::RevokeShare { .. })),
-        "{effects:?}"
-    );
+    for message in [
+        "No title was written: The Model is out of credit.",
+        "This thread no longer exists.",
+    ] {
+        let effects = ctrl.handle_event(AgentEvent::RowRefused {
+            thread: "t-2".into(),
+            message: message.into(),
+        });
+        assert_eq!(ctrl.state().error.as_deref(), Some(message));
+        assert!(ctrl.state().sending, "the send is still under way");
+        assert_eq!(ctrl.state().thread.as_deref(), Some("t-1"), "the thread in front stays");
+        assert!(
+            !effects.iter().any(|e| matches!(e, AgentEffect::RevokeShare { .. })),
+            "{effects:?}"
+        );
+    }
 }

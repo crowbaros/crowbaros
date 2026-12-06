@@ -19,8 +19,6 @@ struct Rig {
     svc: Service,
     harness: FakeHarnessHandle,
     log: Log,
-    /// The replies that waited on a harness, to the peer they are for.
-    late_replies: Vec<(u64, Value)>,
     _dir: TempDir,
 }
 
@@ -62,7 +60,6 @@ fn rig(dialect: HarnessDialect) -> Rig {
         svc,
         harness,
         log,
-        late_replies: Vec::new(),
         _dir: dir,
     }
 }
@@ -78,30 +75,16 @@ impl Rig {
 
     fn read(&mut self) -> Vec<Value> {
         let effects = self.svc.on_harness_readable(&mut self.log);
-        self.late_replies
-            .extend(effects.replies.into_iter().map(|r| (r.peer_id, r.message)));
+        assert!(effects.replies.is_empty(), "no reply waits on a title");
         messages(effects.broadcasts)
     }
 
-    /// Asks for the thread's title again. The reply waits for the title.
+    /// Asks for the thread's title again. The reply comes at once, so that
+    /// nothing the peer sends next waits on a Model.
     fn regenerate(&mut self, thread: &str) -> Vec<Value> {
-        let out = self.svc.handle_request(
-            1,
-            true,
-            false,
-            &json!({ "op": "regenerate-title", "thread": thread }),
-            &mut self.log,
-        );
-        assert!(out.reply.is_none(), "the reply waits for the title: {:?}", out.reply);
-        messages(out.broadcasts)
-    }
-
-    /// The reply that waited, once it has come.
-    fn late_reply(&mut self) -> Value {
-        assert_eq!(self.late_replies.len(), 1, "{:?}", self.late_replies);
-        let (peer, reply) = self.late_replies.remove(0);
-        assert_eq!(peer, 1);
-        reply
+        let (reply, said) = self.ask(json!({ "op": "regenerate-title", "thread": thread }));
+        assert_eq!(reply["reply"], "ok", "{reply}");
+        said
     }
 
     /// Sends a new thread's first message and runs its turn to its end.
@@ -275,7 +258,7 @@ fn a_new_threads_first_title_is_written_by_a_model_in_a_run_that_is_no_threads()
     assert_eq!(row["title"], "Drawer flicker on resize");
     assert!(row.get("titling").is_none(), "{row}");
 
-    // The run's session is deleted on the harness and its process stopped,
+    // The run's session is deleted on the harness and its processes ended,
     // and nothing it said is in the thread.
     let calls = rig.harness.calls();
     assert!(
@@ -285,7 +268,7 @@ fn a_new_threads_first_title_is_written_by_a_model_in_a_run_that_is_no_threads()
         )),
         "{calls:?}"
     );
-    assert!(calls.contains(&RecordedCall::Stopped));
+    assert!(calls.contains(&RecordedCall::KilledTree));
     let (resumed, _) = rig.ask(json!({ "op": "resume", "thread": thread }));
     assert_eq!(resumed["turns"].as_array().unwrap().len(), 1);
     assert_eq!(resumed["turns"][0]["answer"], "");
@@ -348,9 +331,8 @@ fn regenerate_title_has_a_model_write_it_again_from_the_thread_so_far() {
     assert!(prompt.contains("Its title now is: tidy my notes"), "{prompt}");
     assert!(prompt.contains("The person: tidy my notes"), "{prompt}");
     assert!(prompt.contains("The Agent: All done."), "{prompt}");
-    assert!(rig.late_replies.is_empty(), "nothing is said before the title is in");
-    rig.answer_title(&run, "Notes tidied into three files");
-    assert_eq!(rig.late_reply()["reply"], "ok");
+    let said = rig.answer_title(&run, "Notes tidied into three files");
+    assert!(said.iter().all(|m| m["event"] != "title-failed"), "{said:?}");
     assert_eq!(rig.listed(&thread)["title"], "Notes tidied into three files");
 
     // A title the person asks for stands over one the harness gives its
@@ -363,7 +345,6 @@ fn regenerate_title_has_a_model_write_it_again_from_the_thread_so_far() {
     });
     rig.read();
     rig.answer_title(&run, "Three tidy note files");
-    assert_eq!(rig.late_reply()["reply"], "ok");
     assert_eq!(rig.listed(&thread)["title"], "Three tidy note files");
 
     // What the harness calls its session afterwards does not take the
@@ -402,9 +383,14 @@ fn a_title_that_cannot_be_written_leaves_the_title_and_says_why() {
             .any(|m| m["titling"] == false && m.get("title").is_none()),
         "{said:?}"
     );
-    let reply = rig.late_reply();
-    assert_eq!(reply["code"], "title-failed", "{reply}");
-    assert_eq!(reply["message"], "No title was written: The Model is out of credit.");
+    // Whoever watches the thread list is told why, once.
+    let failures: Vec<_> = said.iter().filter(|m| m["event"] == "title-failed").collect();
+    assert_eq!(failures.len(), 1, "{said:?}");
+    assert_eq!(failures[0]["thread"], thread.as_str());
+    assert_eq!(
+        failures[0]["message"],
+        "No title was written: The Model is out of credit."
+    );
     let row = rig.listed(&thread);
     assert_eq!(row["title"], "tidy my notes");
     assert!(row.get("titling").is_none());
@@ -445,22 +431,43 @@ fn a_title_that_cannot_be_written_leaves_the_title_and_says_why() {
         thread_id: run,
         result: Ok(()),
     });
+    let said = rig.read();
+    assert!(said.iter().any(|m| m["event"] == "title-failed"), "{said:?}");
+
+    // A harness that refuses the run a session says so, and the run ends
+    // then, not when its time is up.
+    rig.regenerate(&thread);
+    rig.harness.push_event(HarnessEvent::Initialized);
     rig.read();
-    assert_eq!(rig.late_reply()["code"], "title-failed");
+    let run = rig.title_run();
+    rig.harness.push_event(HarnessEvent::SessionFailed {
+        thread_id: run,
+        turn: 1,
+        message: "The harness is out of sessions.".into(),
+        no_models: false,
+    });
+    let said = rig.read();
+    assert!(
+        said.iter()
+            .any(|m| m["event"] == "title-failed"
+                && m["message"] == "No title was written: The harness is out of sessions."),
+        "{said:?}"
+    );
+    assert!(rig.listed(&thread).get("titling").is_none());
+
+    // One that takes too long is ended.
     rig.svc.set_title_timeout_for_test(Duration::ZERO);
     rig.regenerate(&thread);
     assert_eq!(rig.listed(&thread)["titling"], true);
     let woke = rig.svc.on_wake(&mut rig.log);
-    assert_eq!(woke.replies.len(), 1);
-    assert_eq!(
-        woke.replies[0].message["message"],
-        "No title was written: The Model took too long to write a title."
-    );
+    assert!(woke.replies.is_empty());
+    let woke = messages(woke.broadcasts);
     assert!(
-        updates_of(&messages(woke.broadcasts), &thread)
-            .iter()
-            .any(|m| m["titling"] == false)
+        woke.iter().any(|m| m["event"] == "title-failed"
+            && m["message"] == "No title was written: The Model took too long to write a title."),
+        "{woke:?}"
     );
+    assert!(updates_of(&woke, &thread).iter().any(|m| m["titling"] == false));
     assert!(rig.listed(&thread).get("titling").is_none());
 }
 
@@ -503,11 +510,10 @@ fn the_persons_own_title_stands_and_ends_a_title_being_written() {
         )),
         "{calls:?}"
     );
-    let woke = rig.svc.on_wake(&mut rig.log);
-    assert_eq!(woke.replies.len(), 1);
-    assert_eq!(woke.replies[0].message["reply"], "ok");
-    rig.answer_title(&run, "A Model's title");
-    assert!(rig.harness.calls().contains(&RecordedCall::Stopped));
+    // A title that is no longer wanted is no failure to tell of.
+    let said = rig.answer_title(&run, "A Model's title");
+    assert!(said.iter().all(|m| m["event"] != "title-failed"), "{said:?}");
+    assert!(rig.harness.calls().contains(&RecordedCall::KilledTree));
     assert_eq!(rig.listed(&thread)["title"], "Notes, tidied");
 
     // Nor does the harness's own.
@@ -673,4 +679,33 @@ fn a_title_that_waited_its_turn_is_written_when_a_run_ahead_of_it_is_no_longer_w
     assert_eq!(rig.harness.spawns(), spawned + 3, "the title that waited has its run");
     assert!(rig.listed(&a).get("titling").is_none());
     assert_eq!(rig.listed(&c)["titling"], true);
+}
+
+#[test]
+fn archiving_or_deleting_a_thread_ends_the_run_writing_its_title() {
+    for op in ["archive", "delete"] {
+        let mut rig = rig(HarnessDialect::OpenCodeAcp);
+        let thread = rig.thread("tidy my notes", "s-1");
+        rig.regenerate(&thread);
+        let (run, _) = rig.open_title_run("s-title");
+        // A delete's own reply waits on the thread's harness: only that the
+        // request was taken matters here.
+        let out = rig
+            .svc
+            .handle_request(1, true, false, &json!({ "op": op, "thread": thread }), &mut rig.log);
+        assert!(out.reply.is_none_or(|reply| reply["reply"] != "error"), "{op}");
+        // The run is asked to stop and to delete its session, and what it
+        // writes after goes nowhere and is no failure to tell of.
+        let calls = rig.harness.calls();
+        assert!(
+            calls.iter().any(|call| matches!(
+                call,
+                RecordedCall::DeleteSession { thread_id, session_id } if thread_id == &run && session_id == "s-title"
+            )),
+            "{op}: {calls:?}"
+        );
+        let said = rig.answer_title(&run, "A Model's title");
+        assert!(said.iter().all(|m| m["event"] != "title-failed"), "{op}: {said:?}");
+        assert!(said.iter().all(|m| m.get("title").is_none()), "{op}: {said:?}");
+    }
 }

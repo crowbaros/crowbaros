@@ -8018,6 +8018,17 @@ impl Render for AgentSurface {
                     this.dispatch_intent(AgentIntent::TakeMenuRow, w, cx);
                 }
             }))
+            // Enter is bound to an action here, which comes before the keys:
+            // a row's menu and the field a title is named in take it first.
+            .on_action(cx.listener(|this, _: &SendMessage, w, cx| {
+                if this.thread_menu.is_some() {
+                    this.thread_menu_key("enter", w, cx);
+                } else if this.renaming.is_some() {
+                    this.finish_rename(true, w, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &composer::Dismiss, w, cx| {
                 this.dispatch_intent(AgentIntent::Dismiss, w, cx);
             }))

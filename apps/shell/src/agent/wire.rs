@@ -172,6 +172,7 @@ pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
             WireReply::Error { code, message, request } => Some(LeverMessage::Error { code, message, request }),
             WireReply::Waits { waits } => Some(LeverMessage::Waits(waits)),
             WireReply::Transcript { thread, markdown } => Some(LeverMessage::Transcript { thread, markdown }),
+            WireReply::ThreadRefused { thread, message, .. } => Some(LeverMessage::RowRefused { thread, message }),
             WireReply::TitleModel { .. }
             | WireReply::McpTools { .. }
             | WireReply::McpResult { .. }
@@ -188,6 +189,7 @@ pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
             } => Some(LeverMessage::FreeModels { enabled, models_chosen }),
             WireEvent::Instances(snapshot) => Some(LeverMessage::Instances(snapshot)),
             WireEvent::Threads { threads, finished } => Some(LeverMessage::Threads { threads, finished }),
+            WireEvent::TitleFailed { thread, message } => Some(LeverMessage::RowRefused { thread, message }),
             WireEvent::Deleted { thread } => Some(LeverMessage::Lifecycle {
                 thread,
                 deleted: true,

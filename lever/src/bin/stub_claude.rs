@@ -162,6 +162,10 @@ struct Script {
     /// What a run that Lever starts to write a thread's title answers.
     #[serde(default)]
     title: Option<String>,
+    /// How long such a run takes to answer when the person asked for the
+    /// title, which its prompt says by naming the title the thread has.
+    #[serde(default)]
+    regenerate_delay_ms: u64,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -1353,10 +1357,17 @@ fn main() -> ExitCode {
                     save_session(&guard.session_id, &persisted);
                 }
                 let steps = if unsaved_run {
-                    vec![Step::Text {
+                    let mut steps = Vec::new();
+                    if guard.script.regenerate_delay_ms > 0 && prompt.contains("Its title now is:") {
+                        steps.push(Step::SleepMs {
+                            ms: guard.script.regenerate_delay_ms,
+                        });
+                    }
+                    steps.push(Step::Text {
                         text: guard.script.title.clone().unwrap_or_else(|| "Stub title".to_string()),
                         stream: true,
-                    }]
+                    });
+                    steps
                 } else {
                     select_steps(&guard.script, &prompt, prior_count)
                 };

@@ -35,8 +35,12 @@ pub(crate) struct ThreadMenu {
     pub(crate) at: Point<Pixels>,
     /// The item the keys are on, counted through the menu's groups.
     pub(crate) row: Option<usize>,
-    /// The menu of what to copy is open beside it.
+    /// The menu of what to copy is open.
     pub(crate) copy_open: bool,
+    /// That menu has room beside this one, and opens as the pointer comes
+    /// to Copy. Without room it covers this menu's last items, and opens
+    /// only on a press or a key.
+    pub(crate) copy_beside: bool,
     /// The item of that menu the keys are on.
     pub(crate) copy_row: Option<usize>,
 }
@@ -70,16 +74,25 @@ pub(crate) fn place_menu(at: (f32, f32), size: (f32, f32), within: (f32, f32)) -
 /// room, to its left where there is that, and over it, under Copy, in a
 /// surface too narrow for either.
 pub(crate) fn place_copy_menu(menu: (f32, f32), copy_row_top: f32, size: (f32, f32), within: (f32, f32)) -> (f32, f32) {
-    let right = menu.0 + MENU_WIDTH - 4.;
-    let left = menu.0 - size.0 + 4.;
-    let x = if right + size.0 + MENU_EDGE <= within.0 {
-        right
+    match copy_menu_beside(menu.0, size.0, within.0) {
+        Some(x) => place_menu((x, copy_row_top - MENU_PAD), size, within),
+        None => place_menu((menu.0 + 24., copy_row_top + MENU_ITEM), size, within),
+    }
+}
+
+/// Where the menu Copy opens starts when it has room beside the menu, to
+/// its right or else its left. With none, it opens over the menu's own
+/// items, and so only when the person asks for it.
+pub(crate) fn copy_menu_beside(menu_left: f32, width: f32, within: f32) -> Option<f32> {
+    let right = menu_left + MENU_WIDTH - 4.;
+    let left = menu_left - width + 4.;
+    if right + width + MENU_EDGE <= within {
+        Some(right)
     } else if left >= MENU_EDGE {
-        left
+        Some(left)
     } else {
-        return place_menu((menu.0 + 24., copy_row_top + MENU_ITEM), size, within);
-    };
-    place_menu((x, copy_row_top - MENU_PAD), size, within)
+        None
+    }
 }
 
 /// Whether the person changed the title in the field it is named in.
@@ -351,7 +364,10 @@ impl AgentSurface {
             }))
             .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
                 cx.stop_propagation();
-                if enabled && this.renaming.is_none() {
+                // Enter in the field a title is named in takes the title.
+                if this.renaming.is_some() {
+                    this.finish_rename(true, w, cx);
+                } else if enabled {
                     this.action(open.clone(), w, cx);
                 }
             }))
@@ -466,11 +482,14 @@ impl AgentSurface {
         if self.picker_open {
             self.close_picker(false, window, cx);
         }
+        let within: f32 = window.viewport_size().width.into();
+        let (menu_left, _) = place_menu((at.x.into(), 0.), (MENU_WIDTH, 0.), (within, f32::MAX));
         self.thread_menu = Some(ThreadMenu {
             thread,
             at,
             row: None,
             copy_open: false,
+            copy_beside: copy_menu_beside(menu_left, COPY_WIDTH, within).is_some(),
             copy_row: None,
         });
         // The surface takes the keys, so the menu's reach it.
@@ -510,7 +529,10 @@ impl AgentSurface {
         let action = match item {
             MenuItem::Copy => {
                 if let Some(menu) = self.thread_menu.as_mut() {
-                    menu.copy_open = !menu.copy_open;
+                    // Beside the menu it is open already, as the pointer
+                    // came to Copy, and a press keeps it. Over the menu, a
+                    // second press puts it away to show what it covers.
+                    menu.copy_open = menu.copy_beside || !menu.copy_open;
                     menu.copy_row = None;
                 }
                 cx.notify();
@@ -620,6 +642,7 @@ impl AgentSurface {
                 d.on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                     if *hovered
                         && let Some(menu) = this.thread_menu.as_mut()
+                        && menu.copy_beside
                         && !menu.copy_open
                     {
                         menu.copy_open = true;
@@ -795,8 +818,8 @@ impl AgentSurface {
 mod tests {
     // Named one by one: GPUI's own `test` would stand in for Rust's.
     use super::{
-        COPY_WIDTH, Dimmed, HarnessMark, MENU_EDGE, MenuEntry, MenuItem, harness_tip, ink_on, place_copy_menu,
-        place_menu, step_row, title_was_typed,
+        COPY_WIDTH, Dimmed, HarnessMark, MENU_EDGE, MenuEntry, MenuItem, copy_menu_beside, harness_tip, ink_on,
+        place_copy_menu, place_menu, step_row, title_was_typed,
     };
 
     fn entries(enabled: &[bool]) -> Vec<MenuEntry> {
@@ -845,6 +868,12 @@ mod tests {
         let (x, y) = place_copy_menu((100., 200.), 305., size, (420., 800.));
         assert_eq!((x, y), (124., 335.));
         assert!(x + COPY_WIDTH + MENU_EDGE <= 420.);
+        // Only with room beside the menu does it open as the pointer comes
+        // to Copy: over the menu, it would cover Archive and Delete on the
+        // pointer's way to them.
+        assert_eq!(copy_menu_beside(100., COPY_WIDTH, 900.), Some(312.));
+        assert_eq!(copy_menu_beside(676., COPY_WIDTH, 900.), Some(512.));
+        assert_eq!(copy_menu_beside(100., COPY_WIDTH, 420.), None);
     }
 
     #[test]

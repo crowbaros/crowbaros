@@ -20,6 +20,7 @@ These are the facts as read on `main` on December 5, 2026:
 - **The person says which harness instance and Model write titles**, in Lever Settings, and Lever keeps it in its settings file. With nothing set, the thread's own harness writes the title: on its small Model where Lever knows one, which is Claude Code's Haiku, and on the thread's own Model otherwise. When the instance the person set cannot run, the thread's own harness writes it.
 - **A new thread gets a first title from a Model only on Claude Code.** OpenCode titles its own sessions, and a program that speaks the Agent Client Protocol may. On those, a Model writes a title only when the person asks.
 - **The prompt carries the thread's first message and its newest turns**, 8,000 characters at most, quoted as something to read. Lever keeps the first line of the answer, up to 80 characters.
+- **Asking for a title holds nothing up.** Lever answers the request at once, and the title, or that none was written, comes after as an event. A Stop or a message sent meanwhile never waits on a Model.
 - **The person hears why a title they asked for was not written.** A first title that does not come leaves the thread its first line, and Lever's log says why.
 
 ## Considered Options

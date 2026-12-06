@@ -1144,6 +1144,12 @@ pub enum LeverMessage {
         thread: String,
         markdown: String,
     },
+    /// Something the person asked of a thread from its row was refused, or
+    /// a title they asked a Model for was not written, and why.
+    RowRefused {
+        thread: String,
+        message: String,
+    },
 }
 
 /// Events sent from the surface-socket client to the shell's UI loop
@@ -1331,6 +1337,12 @@ pub enum AgentEvent {
         thread: String,
         markdown: String,
     },
+    /// Something the person asked of a thread from its row was refused, or
+    /// a title they asked a Model for was not written, and why.
+    RowRefused {
+        thread: String,
+        message: String,
+    },
     Error {
         code: String,
         message: String,
@@ -1475,6 +1487,7 @@ impl LeverMessage {
             LeverMessage::Error { code, message, request } => Some(AgentEvent::Error { code, message, request }),
             LeverMessage::Ok => None,
             LeverMessage::Transcript { thread, markdown } => Some(AgentEvent::Transcript { thread, markdown }),
+            LeverMessage::RowRefused { thread, message } => Some(AgentEvent::RowRefused { thread, message }),
         }
     }
 }

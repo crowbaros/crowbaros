@@ -1296,9 +1296,7 @@ impl AgentController {
         let is_disconnected = matches!(event, AgentEvent::Disconnected);
         let is_lifecycle = matches!(event, AgentEvent::Lifecycle { .. });
         let is_project_made = matches!(event, AgentEvent::ProjectMade { .. });
-        // That no title was written is said long after it was asked for, and
-        // is no word on what the person has sent since.
-        let is_error = matches!(&event, AgentEvent::Error { code, .. } if code != super::state::TITLE_FAILED);
+        let is_error = matches!(event, AgentEvent::Error { .. });
         // Whether Lever heard that a thread was looked at is not known
         // across a lost connection: it is told again.
         if matches!(event, AgentEvent::Connected { .. } | AgentEvent::Disconnected) {

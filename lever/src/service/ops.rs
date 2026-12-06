@@ -3,6 +3,7 @@
 
 use super::discovery::PendingSend;
 use super::shares::{AttachedSharePayload, parse_send_shares};
+use super::titles::refused_for_thread;
 use super::turns::{TurnDispatch, Wanted, WorkingTurn};
 use super::wire::{
     ACTIVITY, Broadcast, NO_MODEL_MESSAGE, RequestOutcome, THREAD_LIST_SUBSCRIPTION, default_cwd, error_outcome,
@@ -155,11 +156,11 @@ impl Service {
             "status" => self.handle_status(is_person),
             "list" => self.handle_list(value),
             "archive" | "delete" => self.handle_lifecycle(peer_id, op, value, log),
-            "rename" => self.handle_rename(value, log),
-            "regenerate-title" => self.handle_regenerate_title(peer_id, value, log),
-            "mark-unread" => self.handle_set_unread(value, true),
-            "seen" => self.handle_set_unread(value, false),
-            "transcript" => self.handle_transcript(value),
+            "rename" => refused_for_thread(self.handle_rename(value, log), value),
+            "regenerate-title" => refused_for_thread(self.handle_regenerate_title(value, log), value),
+            "mark-unread" => refused_for_thread(self.handle_set_unread(value, true), value),
+            "seen" => refused_for_thread(self.handle_set_unread(value, false), value),
+            "transcript" => refused_for_thread(self.handle_transcript(value), value),
             "set-title-model" if is_person => self.handle_set_title_model(value, log),
             "make-project" => self.handle_make_project(value, log),
             "list-dirs" => self.handle_list_dirs(value),

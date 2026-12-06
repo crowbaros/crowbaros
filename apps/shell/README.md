@@ -468,7 +468,8 @@ historical behavior evidence, not a current Fedora workflow.
   **Mark unread** shows the thread as not looked at since its last turn. The
   thread the drawer is showing is looked at, and Lever is told so, but for
   one the person marked unread while it was in front. **Copy** opens a
-  second menu: **Path** copies the thread's folder, **Thread** the thread as
+  second menu, beside the first as the pointer comes to it where there is
+  room, and over it on a press where there is not: **Path** copies the thread's folder, **Thread** the thread as
   Markdown, which Lever gives, and **Thread ID** its ID. **Archive thread**
   hides the thread, and **Delete** asks first, naming the thread, as
   `/delete` does. An item that cannot be taken now stays in its place,

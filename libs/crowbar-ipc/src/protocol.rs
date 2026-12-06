@@ -1349,6 +1349,18 @@ pub enum Reply {
         thread: String,
         markdown: String,
     },
+    /// A request about a thread in the list (`rename`, `regenerate-title`,
+    /// `mark-unread`, `seen`, `transcript`) was refused, and why. It is
+    /// apart from `error` so that a client does not take it to be about
+    /// the thread it has open or a message it is sending.
+    ThreadRefused {
+        #[serde(default)]
+        thread: String,
+        #[serde(default = "default_error_code")]
+        code: String,
+        #[serde(default = "default_error_message")]
+        message: String,
+    },
     McpTools {
         #[serde(default)]
         tools: Vec<Value>,
@@ -1436,6 +1448,12 @@ pub enum Event {
         /// Whether a Model is writing the title, when that changed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         titling: Option<bool>,
+    },
+    /// A title the person asked a Model for was not written, and why, in
+    /// words for the person. To connections that watch the thread list.
+    TitleFailed {
+        thread: String,
+        message: String,
     },
     Message {
         thread: String,
@@ -2307,6 +2325,28 @@ mod tests {
         let marked: ThreadSummary =
             serde_json::from_value(json!({ "thread": "t-1", "unread": true, "titling": true })).unwrap();
         assert!(marked.unread && marked.titling);
+
+        let refused = json!({
+            "reply": "thread-refused", "thread": "t-1", "code": "no-thread",
+            "message": "This thread no longer exists."
+        });
+        assert_eq!(
+            serde_json::from_value::<ServerMessage>(refused).unwrap(),
+            ServerMessage::Reply(Reply::ThreadRefused {
+                thread: "t-1".into(),
+                code: "no-thread".into(),
+                message: "This thread no longer exists.".into(),
+            })
+        );
+
+        let failed = json!({ "event": "title-failed", "thread": "t-1", "message": "No title was written." });
+        assert_eq!(
+            serde_json::from_value::<ServerMessage>(failed).unwrap(),
+            ServerMessage::Event(Event::TitleFailed {
+                thread: "t-1".into(),
+                message: "No title was written.".into(),
+            })
+        );
 
         let written: ServerMessage =
             serde_json::from_value(json!({ "event": "thread-updated", "thread": "t-1", "titling": false })).unwrap();
