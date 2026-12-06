@@ -153,6 +153,10 @@ pub(super) fn start_with_stream_clone(
             let op = match &cmd {
                 AgentCommand::Select { .. } => "resume",
                 AgentCommand::Lifecycle { .. } => "lifecycle",
+                AgentCommand::Rename { .. } => "rename",
+                AgentCommand::RegenerateTitle { .. } => "regenerate-title",
+                AgentCommand::MarkUnread { .. } => "mark-unread",
+                AgentCommand::Transcript { .. } => "transcript",
                 AgentCommand::MakeProject { .. } => "make-project",
                 AgentCommand::ListDirs { .. } => "list-dirs",
                 AgentCommand::Send { .. } => "send",
@@ -185,6 +189,11 @@ pub(super) fn start_with_stream_clone(
                         ClientRequest::Archive { thread, archived: None }
                     }
                 }
+                AgentCommand::Rename { thread, title } => ClientRequest::Rename { thread, title },
+                AgentCommand::RegenerateTitle { thread } => ClientRequest::RegenerateTitle { thread },
+                AgentCommand::MarkUnread { thread, unread: true } => ClientRequest::MarkUnread { thread },
+                AgentCommand::MarkUnread { thread, unread: false } => ClientRequest::Seen { thread },
+                AgentCommand::Transcript { thread } => ClientRequest::Transcript { thread },
                 AgentCommand::MakeProject {
                     thread,
                     name,
@@ -301,7 +310,8 @@ pub(super) fn start_with_stream_clone(
                     _ => None,
                 };
                 match op {
-                    "send" | "resume" | "lifecycle" | "make-project" | "list-dirs" => {
+                    "send" | "resume" | "lifecycle" | "make-project" | "list-dirs" | "rename" | "regenerate-title"
+                    | "transcript" => {
                         let _ = events_for_cmds.send(Event::Agent(Box::new(AgentEvent::Error {
                             code: "disconnected".into(),
                             message: "The Agent is not reachable right now.".into(),
@@ -462,6 +472,14 @@ pub(super) fn start_with_stream_clone(
                                                 *guard = None;
                                             }
                                             save_active_thread(state_path.as_deref(), None);
+                                        }
+                                        AgentEvent::EndRefused { thread, code, .. } => {
+                                            if let Ok(mut active) = active_thread.lock()
+                                                && refusal_ends_open_thread(thread, code, active.as_deref())
+                                            {
+                                                *active = None;
+                                                save_active_thread(state_path.as_deref(), None);
+                                            }
                                         }
                                         _ => {}
                                     }
@@ -738,4 +756,27 @@ fn connect_and_bootstrap(
         preserved_thread,
         resume_error,
     })
+}
+
+/// Whether a refused archive or delete says the thread this shell has open
+/// is gone. A refusal about any other thread, a row's, leaves the open one
+/// as it is.
+fn refusal_ends_open_thread(thread: &str, code: &str, open: Option<&str>) -> bool {
+    code == "no-thread" && open == Some(thread)
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::refusal_ends_open_thread;
+
+    #[test]
+    fn a_refusal_about_a_row_leaves_the_open_thread_open() {
+        // The open thread is gone: nothing is left to keep open.
+        assert!(refusal_ends_open_thread("t-1", "no-thread", Some("t-1")));
+        // Another client deleted a row's thread: the open one stays.
+        assert!(!refusal_ends_open_thread("t-2", "no-thread", Some("t-1")));
+        assert!(!refusal_ends_open_thread("t-2", "no-thread", None));
+        // The open thread is working: it is still there.
+        assert!(!refusal_ends_open_thread("t-1", "working", Some("t-1")));
+    }
 }

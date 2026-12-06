@@ -3,10 +3,11 @@
 
 use super::discovery::PendingSend;
 use super::shares::{AttachedSharePayload, parse_send_shares};
+use super::titles::refused_for_thread;
 use super::turns::{TurnDispatch, Wanted, WorkingTurn};
 use super::wire::{
     ACTIVITY, Broadcast, NO_MODEL_MESSAGE, RequestOutcome, THREAD_LIST_SUBSCRIPTION, default_cwd, error_outcome,
-    initial_title, store_failed, thread_record_json, thread_summary_json, unix_now,
+    initial_title, refusal_about, store_failed, thread_record_json, thread_summary_json, unix_now,
 };
 use super::{HarnessKey, Service};
 use crate::channel::{Channel, DispatchResult, PeerProcess, RequestDispatcher};
@@ -154,7 +155,19 @@ impl Service {
             }
             "status" => self.handle_status(is_person),
             "list" => self.handle_list(value),
-            "archive" | "delete" => self.handle_lifecycle(peer_id, op, value, log),
+            "archive" | "delete" => {
+                let mut outcome = self.handle_lifecycle(peer_id, op, value, log);
+                if let Some(thread) = value.get("thread").and_then(Value::as_str) {
+                    outcome.reply = outcome.reply.map(|reply| refusal_about(reply, thread));
+                }
+                outcome
+            }
+            "rename" => refused_for_thread(self.handle_rename(value, log), value),
+            "regenerate-title" => refused_for_thread(self.handle_regenerate_title(value, log), value),
+            "mark-unread" => refused_for_thread(self.handle_set_unread(value, true), value),
+            "seen" => refused_for_thread(self.handle_set_unread(value, false), value),
+            "transcript" => refused_for_thread(self.handle_transcript(value), value),
+            "set-title-model" if is_person => self.handle_set_title_model(value, log),
             "make-project" => self.handle_make_project(value, log),
             "list-dirs" => self.handle_list_dirs(value),
             "send" => {
@@ -281,7 +294,11 @@ impl Service {
                                     t.harness_instance.as_deref(),
                                     t.harness_name.as_deref(),
                                 );
-                                thread_summary_json(t, name)
+                                let mut summary = thread_summary_json(t, name);
+                                if self.titles.is_writing(&t.id) {
+                                    summary["titling"] = json!(true);
+                                }
+                                summary
                             })
                             .collect::<Vec<_>>(),
                     })),
@@ -893,6 +910,13 @@ impl Service {
             thread_id: target.thread_id.clone(),
             message: msg_event,
         });
+        if target.new_thread {
+            broadcasts.extend(self.ask_for_first_title(
+                &target.thread_id,
+                super::titles::FirstTitleAt::FirstMessage,
+                log,
+            ));
+        }
 
         let handoff_prompt = if target.needs_handoff && !target.new_thread {
             self.store.get_thread(&target.thread_id).ok().flatten().and_then(|rec| {

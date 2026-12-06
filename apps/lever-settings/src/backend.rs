@@ -8,7 +8,7 @@ use crate::drawer_place::{
 use crowbar_ipc::frames::{FramedStream, LARGE_MAX_FRAME, VERSION_1};
 use crowbar_ipc::protocol::{
     ClientRequest, EffortInfo, Event, HarnessInstanceConfig, HarnessInstanceStatus, InstancesSnapshot, NewThreadStart,
-    Offer, Reply, ServerMessage, StatusInfo,
+    Offer, Reply, ServerMessage, StatusInfo, TitleModel,
 };
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -69,6 +69,7 @@ pub trait LeverBackend: Send + Sync {
     fn models(&self, instance: &str, refresh: bool, include_hidden: bool) -> Result<Offer, BackendError>;
     fn efforts(&self, instance: &str, model: &str) -> Result<Vec<EffortInfo>, BackendError>;
     fn set_new_thread(&self, new_thread: NewThreadStart) -> Result<NewThreadStart, BackendError>;
+    fn set_title_model(&self, titles: TitleModel) -> Result<TitleModel, BackendError>;
     fn launch_sign_in(&self, instance_id: &str) -> Result<(), BackendError>;
     fn read_drawer_place(&self) -> DrawerPlace;
     fn write_drawer_place(&self, place: DrawerPlace) -> Result<(), BackendError>;
@@ -432,6 +433,15 @@ impl LeverBackend for LiveLeverBackend {
         }
     }
 
+    fn set_title_model(&self, titles: TitleModel) -> Result<TitleModel, BackendError> {
+        match self.request(&ClientRequest::SetTitleModel { titles })? {
+            Reply::TitleModel { titles } => Ok(titles),
+            other => Err(BackendError::Transport(format!(
+                "Unexpected reply to set-title-model: {other:?}"
+            ))),
+        }
+    }
+
     fn launch_sign_in(&self, instance_id: &str) -> Result<(), BackendError> {
         let arg = format!("crowbar-agent-signin://{instance_id}");
         let desktop = Path::new(AGENT_SIGN_IN_DESKTOP);
@@ -499,6 +509,7 @@ mod tests {
             }],
             new_thread: NewThreadStart::default(),
             last_pick: LastPick::default(),
+            titles: TitleModel::default(),
             settings_path: Some("/home/person/.config/crowbaros/lever.json".into()),
             settings_error: None,
         }
@@ -513,6 +524,74 @@ mod tests {
             matches!(err, BackendError::Disconnected(_)),
             "expected disconnected, got {err:?}"
         );
+    }
+
+    #[test]
+    fn live_backend_sends_set_title_model_and_reads_the_saved_reply_or_refusal() {
+        let dir = std::env::temp_dir().join(format!("crowbar-ls-titles-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("person.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+
+        let server = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            // Each request is its own connection: handshake, one request, one reply.
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap();
+                stream
+                    .write_all(&encode_frame(&serde_json::json!({"version": VERSION_1})))
+                    .unwrap();
+                let raw: serde_json::Value =
+                    serde_json::from_slice(&read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap()).unwrap();
+                let reply = match serde_json::from_value::<ClientRequest>(raw.clone()).unwrap() {
+                    ClientRequest::SetTitleModel { titles } if titles.instance.is_some() => {
+                        Reply::TitleModel { titles }
+                    }
+                    ClientRequest::SetTitleModel { .. } => Reply::Error {
+                        code: "invalid-request".into(),
+                        message: "A Model for titles needs a harness instance.".into(),
+                        request: None,
+                        thread: None,
+                    },
+                    other => panic!("expected set-title-model, got {other:?}"),
+                };
+                seen.push(raw);
+                stream.write_all(&encode_frame(&ServerMessage::Reply(reply))).unwrap();
+            }
+            seen
+        });
+
+        let backend = LiveLeverBackend::new(sock, None, dir.join("launcher.sock"));
+        let picked = TitleModel {
+            instance: Some("claude-code".into()),
+            model: Some("haiku".into()),
+        };
+        assert_eq!(backend.set_title_model(picked.clone()), Ok(picked));
+        let refused = backend
+            .set_title_model(TitleModel {
+                instance: None,
+                model: Some("haiku".into()),
+            })
+            .unwrap_err();
+        assert_eq!(
+            refused,
+            BackendError::Refused {
+                code: "invalid-request".into(),
+                message: "A Model for titles needs a harness instance.".into(),
+            }
+        );
+
+        let seen = server.join().unwrap();
+        assert_eq!(
+            seen[0],
+            serde_json::json!({
+                "op": "set-title-model",
+                "titles": { "instance": "claude-code", "model": "haiku" },
+            })
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

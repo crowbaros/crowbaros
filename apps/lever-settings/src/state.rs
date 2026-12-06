@@ -8,7 +8,7 @@ use crate::backend::{BackendError, LeverBackend};
 use crate::drawer_place::DrawerPlace;
 use crowbar_ipc::protocol::{
     AddedModel, EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig,
-    InstanceState, InstancesSnapshot, LastPick, NewThreadStart, Offer, StatusInfo,
+    InstanceState, InstancesSnapshot, LastPick, NewThreadStart, Offer, StatusInfo, TitleModel,
 };
 use std::collections::BTreeMap;
 
@@ -448,6 +448,7 @@ pub struct LeverSettingsState {
     pub draft_base: Option<HarnessInstanceConfig>,
     pub new_thread: NewThreadStart,
     pub last_pick: LastPick,
+    pub titles: TitleModel,
     pub offers: BTreeMap<String, Offer>,
     pub efforts: BTreeMap<(String, String), Vec<EffortInfo>>,
     pub drawer_place: DrawerPlace,
@@ -480,6 +481,7 @@ impl LeverSettingsState {
             draft_base: None,
             new_thread: NewThreadStart::default(),
             last_pick: LastPick::default(),
+            titles: TitleModel::default(),
             offers: BTreeMap::new(),
             efforts: BTreeMap::new(),
             drawer_place: DrawerPlace::default(),
@@ -500,6 +502,7 @@ impl LeverSettingsState {
                 self.preload_selected_models(backend);
                 if self.page == PageId::Threads {
                     self.preload_threads_data(backend);
+                    self.preload_title_models(backend);
                 }
             }
             (Err(err), _) | (_, Err(err)) => {
@@ -543,6 +546,7 @@ impl LeverSettingsState {
         self.settings_error = snapshot.settings_error;
         self.new_thread = snapshot.new_thread;
         self.last_pick = snapshot.last_pick;
+        self.titles = snapshot.titles;
         self.instances = snapshot.instances;
 
         let still_present = self
@@ -721,6 +725,29 @@ impl LeverSettingsState {
         Some((id, self.new_thread.model.clone()))
     }
 
+    /// Which harness instance and Model write a thread's title. A saved
+    /// instance that no longer exists reads as the thread's own harness, and
+    /// so does a Model saved with no instance.
+    pub fn effective_titles(&self) -> TitleModel {
+        match self.titles.instance.as_deref() {
+            Some(id) if self.instance(id).is_some() => self.titles.clone(),
+            _ => TitleModel::default(),
+        }
+    }
+
+    /// The instance whose Models the Titles group lists, when it can offer any.
+    pub fn titles_fetch_target(&self) -> Option<String> {
+        if !self.connected {
+            return None;
+        }
+        let id = self.effective_titles().instance?;
+        let inst = self.instance(&id)?;
+        if !inst.config.enabled || matches!(inst.state, InstanceState::NotInstalled | InstanceState::Off) {
+            return None;
+        }
+        Some(id)
+    }
+
     pub fn set_page_local(&mut self, page: PageId, backend: &dyn LeverBackend) {
         self.page = page;
         self.confirm = None;
@@ -733,6 +760,7 @@ impl LeverSettingsState {
         self.set_page_local(page, backend);
         if page == PageId::Threads && self.connected {
             self.preload_threads_data(backend);
+            self.preload_title_models(backend);
         } else if page == PageId::Harnesses && self.connected {
             self.preload_selected_models(backend);
         }
@@ -760,6 +788,15 @@ impl LeverSettingsState {
             && let Ok(efforts) = backend.efforts(&id, &model)
         {
             self.efforts.insert((id, model), efforts);
+        }
+    }
+
+    pub fn preload_title_models(&mut self, backend: &dyn LeverBackend) {
+        let Some(id) = self.titles_fetch_target() else {
+            return;
+        };
+        if let Ok(offer) = backend.models(&id, false, true) {
+            self.offers.insert(id, offer);
         }
     }
 
@@ -1388,6 +1425,9 @@ impl LeverSettingsState {
                             self.new_thread.model = None;
                             self.new_thread.effort = None;
                         }
+                        if self.titles.instance.as_deref() == Some(id.as_str()) {
+                            self.titles = TitleModel::default();
+                        }
                         if self.selected_id.as_deref() == Some(id.as_str()) {
                             self.selected_id = self.instances.first().map(|i| i.config.id.clone());
                             self.reset_draft_from_selected();
@@ -1472,6 +1512,52 @@ impl LeverSettingsState {
                 self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
                 self.new_thread = saved;
                 self.notice = Some("Saved new-thread defaults.".into());
+                true
+            }
+            Err(err) => {
+                self.handle_backend_error(err);
+                false
+            }
+        }
+    }
+
+    /// Picks the harness instance that writes thread titles. `None` is the
+    /// thread's own harness, which clears the Model too, as does a different
+    /// instance.
+    pub fn set_titles_instance(&mut self, instance: Option<String>, backend: &dyn LeverBackend) -> bool {
+        if !self.require_connected() {
+            return false;
+        }
+        let mut next = self.effective_titles();
+        if instance.is_none() || next.instance != instance {
+            next.instance = instance;
+            next.model = None;
+        }
+        self.save_titles(next, backend)
+    }
+
+    /// Picks the Model that writes thread titles on the chosen instance.
+    /// `None` leaves the choice to Lever. Lever takes a Model only with an
+    /// instance, so with the thread's own harness chosen this sends nothing.
+    pub fn set_titles_model(&mut self, model: Option<String>, backend: &dyn LeverBackend) -> bool {
+        if !self.require_connected() {
+            return false;
+        }
+        let mut next = self.effective_titles();
+        if next.instance.is_none() {
+            return false;
+        }
+        next.model = model;
+        self.save_titles(next, backend)
+    }
+
+    fn save_titles(&mut self, next: TitleModel, backend: &dyn LeverBackend) -> bool {
+        self.refusal_error = None;
+        match backend.set_title_model(next) {
+            Ok(saved) => {
+                self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
+                self.titles = saved;
+                self.notice = Some("Saved thread title settings.".into());
                 true
             }
             Err(err) => {
@@ -1631,6 +1717,7 @@ mod tests {
         sign_ins: Vec<String>,
         checks: usize,
         writes: usize,
+        titles_sent: Vec<TitleModel>,
         next_refusal: Option<(String, String)>,
     }
 
@@ -1733,6 +1820,7 @@ mod tests {
                         ],
                         new_thread: NewThreadStart::default(),
                         last_pick: LastPick::default(),
+                        titles: TitleModel::default(),
                         settings_path: Some("/home/person/.config/crowbaros/lever.json".into()),
                         settings_error: None,
                     },
@@ -1742,6 +1830,7 @@ mod tests {
                     sign_ins: vec![],
                     checks: 0,
                     writes: 0,
+                    titles_sent: vec![],
                     next_refusal: None,
                 }),
             }
@@ -1944,6 +2033,30 @@ mod tests {
             Ok(new_thread)
         }
 
+        fn set_title_model(&self, titles: TitleModel) -> Result<TitleModel, BackendError> {
+            let mut inner = self.inner.lock().unwrap();
+            Self::take_refusal(&mut inner)?;
+            inner.titles_sent.push(titles.clone());
+            match titles.instance.as_deref() {
+                None if titles.model.is_some() => {
+                    return Err(BackendError::Refused {
+                        code: "invalid-request".into(),
+                        message: "A Model for titles needs a harness instance.".into(),
+                    });
+                }
+                Some(id) if !inner.snapshot.instances.iter().any(|i| i.config.id == id) => {
+                    return Err(BackendError::Refused {
+                        code: "no-instance".into(),
+                        message: format!("There is no harness instance '{id}'."),
+                    });
+                }
+                _ => {}
+            }
+            inner.writes += 1;
+            inner.snapshot.titles = titles.clone();
+            Ok(titles)
+        }
+
         fn launch_sign_in(&self, instance_id: &str) -> Result<(), BackendError> {
             let mut inner = self.inner.lock().unwrap();
             Self::take_refusal(&mut inner)?;
@@ -2110,6 +2223,119 @@ mod tests {
                 fraction: Some(0.48),
             }
         );
+    }
+
+    #[test]
+    fn snapshot_titles_reach_the_state() {
+        let backend = FakeBackend::with_defaults();
+        backend.inner.lock().unwrap().snapshot.titles = TitleModel {
+            instance: Some("opencode".into()),
+            model: Some("openai/gpt-5".into()),
+        };
+        let mut state = LeverSettingsState::new(PageId::Threads);
+        state.load_initial(&backend);
+        assert_eq!(state.titles.instance.as_deref(), Some("opencode"));
+        assert_eq!(state.titles.model.as_deref(), Some("openai/gpt-5"));
+        assert_eq!(state.effective_titles(), state.titles);
+        // Opening the page loads the title instance's Models for its picker.
+        assert!(state.offers.contains_key("opencode"));
+
+        // A later `instances` event carries a change made elsewhere.
+        let mut snap = backend.instances().unwrap();
+        snap.titles = TitleModel {
+            instance: Some("claude-code".into()),
+            model: None,
+        };
+        state.apply_snapshot(snap);
+        assert_eq!(state.titles.instance.as_deref(), Some("claude-code"));
+        assert_eq!(state.titles.model, None);
+    }
+
+    #[test]
+    fn titles_pickers_send_set_title_model() {
+        let backend = FakeBackend::with_defaults();
+        let mut state = LeverSettingsState::new(PageId::Threads);
+        state.load_initial(&backend);
+        assert!(state.effective_titles().is_empty());
+
+        // Picking an instance sends it with no Model.
+        assert!(state.set_titles_instance(Some("opencode".into()), &backend));
+        // Picking a Model sends both.
+        assert!(state.set_titles_model(Some("openai/gpt-5".into()), &backend));
+        assert_eq!(state.titles.instance.as_deref(), Some("opencode"));
+        assert_eq!(state.titles.model.as_deref(), Some("openai/gpt-5"));
+        // Picking a different instance clears the Model.
+        assert!(state.set_titles_instance(Some("claude-code".into()), &backend));
+        assert_eq!(state.titles.model, None);
+        // Picking the thread's own harness sends an empty one.
+        assert!(state.set_titles_model(Some("haiku".into()), &backend));
+        assert!(state.set_titles_instance(None, &backend));
+        assert!(state.titles.is_empty());
+
+        let title = |instance: Option<&str>, model: Option<&str>| TitleModel {
+            instance: instance.map(str::to_string),
+            model: model.map(str::to_string),
+        };
+        assert_eq!(
+            backend.inner.lock().unwrap().titles_sent,
+            vec![
+                title(Some("opencode"), None),
+                title(Some("opencode"), Some("openai/gpt-5")),
+                title(Some("claude-code"), None),
+                title(Some("claude-code"), Some("haiku")),
+                title(None, None),
+            ]
+        );
+
+        // With the thread's own harness chosen there is no Model to pick.
+        assert!(!state.set_titles_model(Some("haiku".into()), &backend));
+        assert_eq!(backend.inner.lock().unwrap().titles_sent.len(), 5);
+    }
+
+    #[test]
+    fn removed_title_instance_reads_as_the_threads_own_harness() {
+        let backend = FakeBackend::with_defaults();
+        backend.inner.lock().unwrap().snapshot.titles = TitleModel {
+            instance: Some("gone".into()),
+            model: Some("some/model".into()),
+        };
+        let mut state = LeverSettingsState::new(PageId::Threads);
+        state.load_initial(&backend);
+        assert_eq!(state.titles.instance.as_deref(), Some("gone"));
+        assert!(state.effective_titles().is_empty());
+        assert_eq!(state.titles_fetch_target(), None);
+
+        // The next pick starts from the thread's own harness, not the stale Model.
+        assert!(state.set_titles_instance(Some("opencode".into()), &backend));
+        assert_eq!(
+            backend.inner.lock().unwrap().titles_sent,
+            vec![TitleModel {
+                instance: Some("opencode".into()),
+                model: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn title_refusals_and_a_stopped_lever_change_nothing() {
+        let backend = FakeBackend::with_defaults();
+        let mut state = LeverSettingsState::new(PageId::Threads);
+        state.load_initial(&backend);
+
+        backend.refuse_next("no-instance", "There is no harness instance 'opencode'.");
+        assert!(!state.set_titles_instance(Some("opencode".into()), &backend));
+        assert_eq!(
+            state.refusal_error.as_deref(),
+            Some("There is no harness instance 'opencode'.")
+        );
+        assert!(state.titles.is_empty());
+
+        backend.set_connected(false);
+        state.apply_disconnected("Lever is not running.".into());
+        assert!(!state.set_titles_instance(Some("opencode".into()), &backend));
+        assert!(!state.set_titles_model(Some("openai/gpt-5".into()), &backend));
+        assert!(backend.inner.lock().unwrap().titles_sent.is_empty());
+        assert_eq!(backend.inner.lock().unwrap().writes, 0);
     }
 
     #[test]

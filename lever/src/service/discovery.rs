@@ -171,7 +171,7 @@ impl DiscoveryCoordinator {
                     || self.pending_resumes.iter().any(|(_, t)| t == tid)
                     || self.has_pending_send(tid)
             }
-            HarnessKey::Probe(_) => false,
+            HarnessKey::Probe(_) | HarnessKey::Title(_) => false,
         }
     }
 

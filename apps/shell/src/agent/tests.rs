@@ -161,6 +161,8 @@ fn parses_every_lever_surface_message() {
                 waiting: true,
                 subagents: 0,
                 mode: Some("plan".into()),
+                unread: false,
+                titling: false,
             }]
         })
     );
@@ -2935,6 +2937,8 @@ fn summary(id: &str, cwd: &str, working: bool) -> ThreadSummary {
         turns: 1,
         state: if working { "working" } else { "done" }.into(),
         working,
+        unread: false,
+        titling: false,
     }
 }
 
@@ -2990,7 +2994,7 @@ fn all_threads_drive_the_mark_but_only_the_selected_thread_blocks_the_composer()
 }
 
 #[test]
-fn list_groups_newest_folders_and_threads_and_hides_archived_work_without_losing_the_mark() {
+fn list_is_one_list_newest_first_and_hides_archived_work_without_losing_the_mark() {
     let mut s = AgentState::new(true);
     s.connected = true;
     let mut archived = summary("hidden", "/archive", true);
@@ -3007,12 +3011,10 @@ fn list_groups_newest_folders_and_threads_and_hides_archived_work_without_losing
         },
         true,
     );
-    let groups = s.groups();
-    assert_eq!(groups.len(), 2);
-    assert_eq!(groups[0].0, "/b");
+    // One list, in the order Lever gives, whatever folder a thread is in.
     assert_eq!(
-        groups[0].1.iter().map(|t| t.thread.as_str()).collect::<Vec<_>>(),
-        vec!["new", "old"]
+        s.listed().map(|t| t.thread.as_str()).collect::<Vec<_>>(),
+        vec!["new", "middle", "old"]
     );
     assert_eq!(s.mark, Mark::Working);
     s.on_drawer_closed();
@@ -3870,6 +3872,7 @@ fn instances_snapshot_preserves_local_pick_when_unchanged_and_clears_when_server
         last_pick: Default::default(),
         settings_path: None,
         settings_error: None,
+        titles: Default::default(),
     };
     state.apply(AgentEvent::Instances(unchanged), true);
     assert_eq!(state.last_model.as_deref(), Some("acme/small"));
@@ -3882,6 +3885,7 @@ fn instances_snapshot_preserves_local_pick_when_unchanged_and_clears_when_server
         last_pick: Default::default(),
         settings_path: None,
         settings_error: None,
+        titles: Default::default(),
     };
     assert!(state.apply(AgentEvent::Instances(cleared), true));
     assert_eq!(state.default_mode.as_deref(), Some("ask-first"));
@@ -4028,6 +4032,8 @@ fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epo
                 subagents: 0,
                 started: 1,
                 updated: 1,
+                unread: false,
+                titling: false,
             }],
             finished: false,
         },
@@ -5180,6 +5186,7 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
             last_pick: Default::default(),
             settings_path: None,
             settings_error: None,
+            titles: Default::default(),
         }),
         true,
     );

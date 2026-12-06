@@ -7,7 +7,7 @@ use crate::drawer_place::DrawerPlace;
 use crate::state::{AddHarnessWizard, AddStep, LeverSettingsState, PageId};
 use crowbar_ipc::protocol::{
     AddedModel, EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig,
-    InstanceState, InstancesSnapshot, LastPick, ModelInfo, NewThreadStart, Offer, StatusInfo,
+    InstanceState, InstancesSnapshot, LastPick, ModelInfo, NewThreadStart, Offer, StatusInfo, TitleModel,
 };
 use std::collections::BTreeMap;
 
@@ -17,6 +17,7 @@ pub const SCENES: &[&str] = &[
     "add-step-2",
     "add-step-3",
     "threads",
+    "threads-titles",
     "general",
     "stopped",
 ];
@@ -98,6 +99,10 @@ impl LeverBackend for GalleryBackend {
 
     fn set_new_thread(&self, new_thread: NewThreadStart) -> Result<NewThreadStart, BackendError> {
         Ok(new_thread)
+    }
+
+    fn set_title_model(&self, titles: TitleModel) -> Result<TitleModel, BackendError> {
+        Ok(titles)
     }
 
     fn launch_sign_in(&self, _instance_id: &str) -> Result<(), BackendError> {
@@ -209,12 +214,57 @@ fn sample_snapshot() -> InstancesSnapshot {
             model: Some("openai/gpt-5".into()),
             effort: Some("medium".into()),
         },
+        titles: TitleModel::default(),
         settings_path: Some("/home/crowbar/.config/crowbaros/lever.json".into()),
         settings_error: None,
     }
 }
 
+/// The snapshot with Claude Code installed, signed in, and writing every
+/// thread's title on Haiku.
+fn titles_snapshot() -> InstancesSnapshot {
+    let mut snapshot = sample_snapshot();
+    if let Some(claude) = snapshot.instances.iter_mut().find(|i| i.config.id == "claude-code") {
+        claude.config.enabled = true;
+        claude.state = InstanceState::SignedIn;
+        claude.version = Some("2.1.4".into());
+        claude.signed_in_as = Some("person@example.org".into());
+    }
+    snapshot.titles = TitleModel {
+        instance: Some("claude-code".into()),
+        model: Some("haiku".into()),
+    };
+    snapshot
+}
+
+fn claude_code_offer(instance: &str) -> Offer {
+    let model = |id: &str, name: &str| ModelInfo {
+        id: id.into(),
+        name: name.into(),
+        provider: None,
+        provider_name: None,
+        starred: false,
+        added: false,
+    };
+    Offer {
+        instance: Some(instance.into()),
+        supported: true,
+        models: vec![
+            model("opus", "Opus"),
+            model("sonnet", "Sonnet"),
+            model("haiku", "Haiku"),
+        ],
+        default_model: Some("sonnet".into()),
+        free_hosted_models: false,
+        modes: vec![],
+        steering: true,
+    }
+}
+
 fn sample_offer(instance: &str) -> Offer {
+    if instance == "claude-code" {
+        return claude_code_offer(instance);
+    }
     Offer {
         instance: Some(instance.into()),
         supported: true,
@@ -317,6 +367,13 @@ pub fn state_for_scene(scene: &str) -> Result<LeverSettingsState, String> {
         "threads" => {
             let mut s = LeverSettingsState::new(PageId::Threads);
             s.load_initial(&backend);
+            s.set_page(PageId::Threads, &backend);
+            Ok(s)
+        }
+        "threads-titles" => {
+            let mut s = LeverSettingsState::new(PageId::Threads);
+            s.load_initial(&backend);
+            s.apply_snapshot(titles_snapshot());
             s.set_page(PageId::Threads, &backend);
             Ok(s)
         }

@@ -169,6 +169,13 @@ impl Store {
                 params![state, safe_error.as_deref(), now, thread_id, turn_number as i64],
             )
             .map_err(|e| format!("could not finish turn: {e}"))?;
+        // A turn that ended on its own is news until the person looks. One
+        // the person stopped, or a restart interrupted, is not.
+        if matches!(state, "done" | "failed") {
+            self.conn
+                .execute("UPDATE threads SET unread = 1 WHERE id = ?1", params![thread_id])
+                .map_err(|e| format!("could not mark the thread unread: {e}"))?;
+        }
         self.touch_thread(thread_id, now)?;
         Ok(())
     }

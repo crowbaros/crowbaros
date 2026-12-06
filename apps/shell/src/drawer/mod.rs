@@ -9,7 +9,9 @@ mod code;
 pub mod gallery;
 mod place;
 mod render;
+mod rows;
 mod style;
+mod thread_list;
 
 pub use place::{DrawerPlace, Keeper as PlaceKeeper, WINDOW_APP_ID};
 
@@ -313,6 +315,7 @@ enum ShellEffect {
     LaunchSettings {
         page: Option<String>,
     },
+    Copy(String),
     AgentKeyboard(bool),
     SyncMarkOverlay,
     SyncAgentView,
@@ -387,6 +390,7 @@ fn classify_effect(effect: AgentEffect) -> RoutedEffect {
         })),
         AgentEffect::LaunchSignIn => RoutedEffect::Shell(Box::new(ShellEffect::LaunchSignIn)),
         AgentEffect::LaunchSettings { page } => RoutedEffect::Shell(Box::new(ShellEffect::LaunchSettings { page })),
+        AgentEffect::Copy(text) => RoutedEffect::Shell(Box::new(ShellEffect::Copy(text))),
         AgentEffect::AgentKeyboard(to_surface) => RoutedEffect::Shell(Box::new(ShellEffect::AgentKeyboard(to_surface))),
         AgentEffect::SyncMarkOverlay => RoutedEffect::Shell(Box::new(ShellEffect::SyncMarkOverlay)),
         AgentEffect::SyncAgentView => RoutedEffect::Shell(Box::new(ShellEffect::SyncAgentView)),
@@ -759,6 +763,11 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
             launcher.launch_lever_settings(page.as_deref(), compositor, tx);
             false
         }
+        ShellEffect::Copy(text) => {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            log::info!("SHELL agent-thread copied=true");
+            false
+        }
         ShellEffect::AgentKeyboard(to_surface) => {
             model.read(cx).compositor.agent_keyboard(to_surface);
             false
@@ -875,6 +884,16 @@ pub struct AgentSurface {
     /// What the person typed to narrow the list of threads.
     pub(crate) filter_input: Entity<crowbar_ui::TextInput>,
     _filter_sub: Subscription,
+    /// The menu of a thread's row, where the person asked for it.
+    pub(crate) thread_menu: Option<thread_list::ThreadMenu>,
+    /// The thread whose title the person is typing over, in its row.
+    pub(crate) renaming: Option<String>,
+    /// The title the field opened with: left as it is, it names nothing.
+    pub(crate) rename_was: String,
+    pub(crate) rename_input: Entity<crowbar_ui::TextInput>,
+    _rename_sub: Subscription,
+    /// Takes the title typed when the keyboard leaves the field.
+    pub(crate) rename_blur: Option<Subscription>,
     /// Timer that auto-advances after selecting a single-choice Q&A option.
     pub(crate) question_advance_task: Option<Task<()>>,
     pub(crate) frame: Rc<RefCell<ControlFrame>>,
@@ -938,6 +957,20 @@ impl AgentSurface {
             field
         });
         let filter_sub = cx.observe(&filter_input, |_, _, cx| cx.notify());
+        let rename_input = cx.new(|cx| {
+            // Enter and Escape are the row's, which knows what they end.
+            let mut field = crowbar_ui::TextInput::new("Thread title", 200, cx)
+                .with_style(crowbar_ui::TextInputStyle::Bare)
+                .with_text_size(13.)
+                .with_line_height(20.)
+                .with_inner_height(20.)
+                .with_inner_padding(0.)
+                .with_tab_stop(false)
+                .with_submit_cancel_keys(false);
+            field.set_palette(ui_palette);
+            field
+        });
+        let rename_sub = cx.observe(&rename_input, |_, _, cx| cx.notify());
         let picker_search = cx.new(|cx| {
             let mut field = crowbar_ui::TextInput::new("Search Models", 128, cx)
                 .with_style(crowbar_ui::TextInputStyle::Bare)
@@ -1046,6 +1079,12 @@ impl AgentSurface {
             picker_closed: None,
             filter_input,
             _filter_sub: filter_sub,
+            thread_menu: None,
+            renaming: None,
+            rename_was: String::new(),
+            rename_input,
+            _rename_sub: rename_sub,
+            rename_blur: None,
             question_advance_task: None,
             frame: Rc::new(RefCell::new(ControlFrame::default())),
             _input_sub: input_sub,
@@ -1065,6 +1104,7 @@ impl AgentSurface {
         self.project_name_input.update(cx, |input, _| input.set_palette(ui_p));
         self.project_folder_input.update(cx, |input, _| input.set_palette(ui_p));
         self.filter_input.update(cx, |input, _| input.set_palette(ui_p));
+        self.rename_input.update(cx, |input, _| input.set_palette(ui_p));
         self.picker_search.update(cx, |input, _| input.set_palette(ui_p));
         self.project_search.update(cx, |input, _| input.set_palette(ui_p));
         cx.notify();

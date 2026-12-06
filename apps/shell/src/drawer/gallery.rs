@@ -55,7 +55,7 @@ impl Render for Nothing {
 }
 
 /// The scenes, by name.
-pub const SCENES: [&str; 32] = [
+pub const SCENES: [&str; 36] = [
     "thread",
     "request",
     "request-question",
@@ -69,6 +69,10 @@ pub const SCENES: [&str; 32] = [
     "share-use-menu",
     "mark-using",
     "list",
+    "list-menu",
+    "list-menu-copy",
+    "list-rename",
+    "list-delete",
     "empty",
     "first-run",
     "first-run-no-harness",
@@ -99,6 +103,15 @@ enum Then {
     Draft(&'static str),
     /// Bring up the picker of Model, effort, and mode.
     Picker,
+    /// Bring up the menu of a thread's row at a place, with the menu of
+    /// what to copy open beside it or not.
+    ThreadMenu {
+        thread: &'static str,
+        at: (f32, f32),
+        copy: bool,
+    },
+    /// Turn a thread's title into the field it is named in.
+    Rename(&'static str),
     /// Take one of the project popup's ways.
     ProjectSource(&'static str),
     ProjectName(&'static str),
@@ -320,6 +333,17 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
                 }
                 Then::Picker => {
                     let _ = window.update(cx, |view, window, cx| view.toggle_picker(window, cx));
+                }
+                Then::ThreadMenu { thread, at, copy } => {
+                    let _ = window.update(cx, |view, window, cx| {
+                        view.open_thread_menu(thread.into(), point(px(at.0), px(at.1)), window, cx);
+                        if copy {
+                            view.take_menu_item(super::rows::MenuItem::Copy, window, cx);
+                        }
+                    });
+                }
+                Then::Rename(thread) => {
+                    let _ = window.update(cx, |view, window, cx| view.start_rename(thread.into(), window, cx));
                 }
                 Then::ProjectSource(source) => {
                     let _ = window.update(cx, |view, window, cx| view.project_pick(source, window, cx));
@@ -869,41 +893,125 @@ fn summary(thread: &str, title: &str, cwd: &str, state: &str, updated_ago: i64, 
         waiting: state == "waiting",
         subagents,
         mode: Some("ask-first".into()),
+        unread: false,
+        titling: false,
     }
 }
 
+/// Puts a listed thread on a harness instance and one of its Models.
+fn on(mut thread: ThreadSummary, instance: &str, harness: &str, model: &str) -> ThreadSummary {
+    thread.instance = Some(instance.into());
+    thread.harness_name = Some(harness.into());
+    thread.model = Some(model.into());
+    thread
+}
+
+/// The harness instances Lever has: OpenCode, a Claude Code, and a second
+/// Claude Code for work that is switched off.
+fn instances() -> AgentEvent {
+    use crowbar_ipc::protocol::{
+        HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
+        InstancesSnapshot,
+    };
+    let instance = |id: &str, kind, name: &str, accent: &str, enabled: bool| HarnessInstanceStatus {
+        config: HarnessInstanceConfig {
+            id: id.into(),
+            kind,
+            name: name.into(),
+            accent: accent.into(),
+            enabled,
+            program: id.into(),
+            config_dir: None,
+            args: Vec::new(),
+            env: Default::default(),
+            sensitive_env: Vec::new(),
+            free_hosted_models: false,
+            models: InstanceModelsConfig::default(),
+            watch_paths: Vec::new(),
+        },
+        builtin: id != "claude-work",
+        state: if enabled {
+            InstanceState::SignedIn
+        } else {
+            InstanceState::Off
+        },
+        version: None,
+        signed_in_as: None,
+        state_detail: None,
+    };
+    AgentEvent::Instances(InstancesSnapshot {
+        instances: vec![
+            instance("opencode", HarnessKind::OpenCode, "OpenCode", "#49D7E8", true),
+            instance("claude-code", HarnessKind::ClaudeCode, "Claude Code", "#D97757", true),
+            instance("claude-work", HarnessKind::ClaudeCode, "Claude Work", "#8B7CF6", false),
+        ],
+        new_thread: Default::default(),
+        last_pick: Default::default(),
+        titles: Default::default(),
+        settings_path: None,
+        settings_error: None,
+    })
+}
+
 /// The threads Lever lists. `front` says how the thread in front stands.
+/// Among them are one with no project, one with a long title, one a turn of
+/// which ended unread, one whose instance is off, and one whose instance is
+/// gone.
 fn threads(front: &str) -> AgentEvent {
+    let mut image = on(
+        summary(
+            "t-image",
+            "Build and boot the latest image on the test machine",
+            "/home/crowbar/Code/crowbaros",
+            "done",
+            3600 * 3,
+            2,
+        ),
+        "claude-code",
+        "Claude Code",
+        "claude-opus-5-5",
+    );
+    image.unread = true;
+    let mut untitled = summary("t-untitled", "", "/tmp", "interrupted", 3600 * 24 * 40, 0);
+    untitled.model = None;
     AgentEvent::Threads {
         threads: vec![
             summary("t-chrome", "Set Chrome as the default browser", HOME, front, 20, 0),
-            summary("t-prompt", "Shorten the terminal prompt", HOME, "waiting", 240, 0),
+            on(
+                summary("t-prompt", "Shorten the terminal prompt", HOME, "waiting", 240, 0),
+                "claude-code",
+                "Claude Code",
+                "claude-sonnet-5-5",
+            ),
             summary("t-backup", "Nightly backup stopped running", HOME, "failed", 4000, 1),
-            summary(
-                "t-image",
-                "Build and boot the latest image on the test machine",
-                "/home/crowbar/Code/crowbaros",
-                "done",
-                3600 * 3,
-                2,
+            image,
+            on(
+                summary(
+                    "t-long",
+                    "Why the nested compositor build fails on my desktop but passes in CI and what to change so both agree",
+                    "/home/crowbar/Code/crowbaros",
+                    "stopped",
+                    3600 * 26,
+                    0,
+                ),
+                "claude-work",
+                "Claude Work",
+                "claude-opus-5-5",
             ),
-            summary(
-                "t-long",
-                "Why the nested compositor build fails on my desktop but passes in CI and what to change so both agree",
-                "/home/crowbar/Code/crowbaros",
-                "stopped",
-                3600 * 26,
-                0,
+            on(
+                summary(
+                    "t-trip",
+                    "Plan the October trip",
+                    "/home/crowbar/Projects/trip-planner",
+                    "done",
+                    3600 * 24 * 9,
+                    0,
+                ),
+                "gemini",
+                "Gemini CLI",
+                "gemini-4-neon",
             ),
-            summary(
-                "t-trip",
-                "Plan the October trip",
-                "/home/crowbar/Projects/trip-planner",
-                "done",
-                3600 * 24 * 9,
-                0,
-            ),
-            summary("t-untitled", "", "/tmp", "interrupted", 3600 * 24 * 40, 0),
+            untitled,
         ],
         finished: false,
     }
@@ -1053,6 +1161,7 @@ fn scene(name: &str) -> Scene {
         vec![
             connected(Some(thread)),
             home(),
+            instances(),
             threads(front),
             offer(),
             efforts(),
@@ -1453,6 +1562,39 @@ fn scene(name: &str) -> Scene {
             events: with(chrome_thread()),
             then: vec![action(ThreadAction::List)],
         },
+        "list-menu" => Scene {
+            events: with(chrome_thread()),
+            then: vec![
+                action(ThreadAction::List),
+                Then::ThreadMenu {
+                    thread: "t-image",
+                    at: (150., 330.),
+                    copy: false,
+                },
+            ],
+        },
+        "list-menu-copy" => Scene {
+            events: with(chrome_thread()),
+            then: vec![
+                action(ThreadAction::List),
+                Then::ThreadMenu {
+                    thread: "t-image",
+                    at: (150., 330.),
+                    copy: true,
+                },
+            ],
+        },
+        "list-rename" => Scene {
+            events: with(chrome_thread()),
+            then: vec![action(ThreadAction::List), Then::Rename("t-image")],
+        },
+        "list-delete" => Scene {
+            events: with(chrome_thread()),
+            then: vec![
+                action(ThreadAction::List),
+                action(ThreadAction::AskDeleteThread("t-long".into())),
+            ],
+        },
         "empty" => Scene {
             events: vec![connected(None), home(), threads("working"), offer()],
             then: vec![action(ThreadAction::New)],
@@ -1548,6 +1690,7 @@ fn scene(name: &str) -> Scene {
                     ],
                     new_thread: Default::default(),
                     last_pick: Default::default(),
+                    titles: Default::default(),
                     settings_path: None,
                     settings_error: None,
                 }));
@@ -1652,6 +1795,7 @@ fn scene(name: &str) -> Scene {
                         ],
                         new_thread: Default::default(),
                         last_pick: Default::default(),
+                        titles: Default::default(),
                         settings_path: None,
                         settings_error: None,
                     }),
@@ -1761,6 +1905,7 @@ fn scene(name: &str) -> Scene {
                             mode: Some("accept-edits".into()),
                         },
                         last_pick: Default::default(),
+                        titles: Default::default(),
                         settings_path: None,
                         settings_error: None,
                     }),
@@ -2294,6 +2439,15 @@ mod tests {
                     }
                     Then::ProjectSource(_) => AgentIntent::Action(ThreadAction::ToggleProjectBrowse),
                     Then::ProjectName(text) => AgentIntent::ProjectNameChanged(text.into()),
+                    // A row's menu and the field its title is named in are
+                    // the view's: the controller hears of neither.
+                    Then::ThreadMenu { thread, .. } | Then::Rename(thread) => {
+                        assert!(
+                            controller.state().threads.iter().any(|t| t.thread == thread),
+                            "{name}: {thread} is listed"
+                        );
+                        continue;
+                    }
                 };
                 let _ = controller.handle_intent(intent);
             }
@@ -2301,7 +2455,15 @@ mod tests {
             match name {
                 "first-run" => assert!(state.needs_first_run_card() && state.needs_model_choice(), "{name}"),
                 "first-run-no-harness" => assert!(state.needs_first_run_card() && state.no_harness, "{name}"),
-                "list" => assert!(state.list_view, "{name}"),
+                "list" | "list-menu" | "list-menu-copy" | "list-rename" => assert!(state.list_view, "{name}"),
+                "list-delete" => {
+                    assert!(controller.confirm_delete(), "{name}");
+                    assert_eq!(
+                        controller.render_snapshot().delete_target.as_deref(),
+                        Some("t-long"),
+                        "{name}"
+                    );
+                }
                 "waits" => assert_eq!(state.waits_of("t-site").len(), 3, "{name}"),
                 "waits-many" => assert_eq!(state.waits_of("t-site").len(), 8, "{name}"),
                 "waits-list" => {

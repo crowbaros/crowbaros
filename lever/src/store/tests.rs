@@ -1005,7 +1005,7 @@ fn sqlite_redacts_json_escaped_wrapped_pngs_in_notes_and_harness_titles() {
         .unwrap();
     assert!(!esc_act.title.contains(unique_tail));
     store
-        .update_thread_title(tid, &format!("live-title {png_lit_escaped}"), 109)
+        .set_thread_title(tid, &format!("live-title {png_lit_escaped}"), TitleBy::Harness, 109)
         .unwrap();
     store
         .create_discovered_thread(
@@ -1210,4 +1210,131 @@ fn requests_table_persists_structured_questions() {
     assert_eq!(rec.turns[0].requests[0].state, "withdrawn");
     reopened.close().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn store_in_temp(name: &str) -> Store {
+    let dir = std::env::temp_dir().join(format!(
+        "crowbar-lever-store-{name}-{}-{}",
+        std::process::id(),
+        crate::sys::random_hex(4)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    Store::open(&dir.join("lever.sqlite"), 1).unwrap()
+}
+
+fn begin_thread(store: &Store, id: &str, title: &str) -> u64 {
+    store
+        .begin_turn(
+            id,
+            Some(NewThread {
+                title,
+                cwd: "/tmp",
+                harness_instance: Some("claude-code"),
+                harness_name: Some("Claude Code"),
+                mode: STARTING_MODE,
+            }),
+            title,
+            None,
+            None,
+            10,
+        )
+        .unwrap()
+}
+
+fn summary_of(store: &Store, id: &str) -> ThreadSummary {
+    store
+        .list_threads()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.id == id)
+        .expect("thread is listed")
+}
+
+#[test]
+fn a_title_the_person_or_a_model_wrote_is_kept_from_the_harness() {
+    let store = store_in_temp("titles");
+    begin_thread(&store, "t-a", "fix the thing in the list");
+    assert_eq!(
+        store.thread_title("t-a").unwrap(),
+        Some(("fix the thing in the list".into(), None))
+    );
+
+    // The harness titles its session: the first line gives way.
+    assert!(
+        store
+            .set_thread_title("t-a", "Fix the list", TitleBy::Harness, 20)
+            .unwrap()
+    );
+    assert_eq!(summary_of(&store, "t-a").title, "Fix the list");
+
+    // A Model's title stands over what the harness says after.
+    assert!(
+        store
+            .set_thread_title("t-a", "List row repair", TitleBy::Model, 30)
+            .unwrap()
+    );
+    assert!(
+        !store
+            .set_thread_title("t-a", "Harness again", TitleBy::Harness, 40)
+            .unwrap()
+    );
+    assert_eq!(summary_of(&store, "t-a").title, "List row repair");
+
+    // The person's own title stands over both, and renaming moves the thread
+    // nowhere in the list.
+    let before = summary_of(&store, "t-a").updated;
+    assert!(
+        store
+            .set_thread_title("t-a", "My name for it", TitleBy::Person, 50)
+            .unwrap()
+    );
+    assert!(
+        !store
+            .set_thread_title("t-a", "Harness once more", TitleBy::Harness, 60)
+            .unwrap()
+    );
+    assert_eq!(summary_of(&store, "t-a").title, "My name for it");
+    assert_eq!(summary_of(&store, "t-a").updated, before);
+    assert_eq!(
+        store.thread_title("t-a").unwrap(),
+        Some(("My name for it".into(), Some(TitleBy::Person)))
+    );
+    // A Model writes over the person's title only when asked to, which is
+    // the caller's to know.
+    assert!(store.set_thread_title("t-a", "Asked for", TitleBy::Model, 70).unwrap());
+
+    assert!(
+        !store
+            .set_thread_title("t-none", "No such thread", TitleBy::Person, 80)
+            .unwrap()
+    );
+}
+
+#[test]
+fn a_thread_is_unread_from_a_turns_end_until_the_person_looks() {
+    let store = store_in_temp("unread");
+    let turn = begin_thread(&store, "t-a", "hello");
+    assert!(!summary_of(&store, "t-a").unread, "a thread just begun is read");
+
+    store.finish_turn("t-a", turn, "done", None, 20).unwrap();
+    assert!(summary_of(&store, "t-a").unread);
+    assert!(store.set_thread_unread("t-a", false).unwrap());
+    assert!(!summary_of(&store, "t-a").unread);
+
+    // The person marks it unread again.
+    assert!(store.set_thread_unread("t-a", true).unwrap());
+    assert!(summary_of(&store, "t-a").unread);
+    // Saying so twice changes nothing.
+    assert!(!store.set_thread_unread("t-a", true).unwrap());
+
+    // A turn the person stopped, or one a restart interrupted, is not news.
+    for (state, id) in [("stopped", "t-s"), ("interrupted", "t-i")] {
+        let turn = begin_thread(&store, id, "hello");
+        store.finish_turn(id, turn, state, None, 20).unwrap();
+        assert!(!summary_of(&store, id).unread, "{state}");
+    }
+    // One that failed is.
+    let turn = begin_thread(&store, "t-f", "hello");
+    store.finish_turn("t-f", turn, "failed", Some("no Model"), 20).unwrap();
+    assert!(summary_of(&store, "t-f").unread);
 }

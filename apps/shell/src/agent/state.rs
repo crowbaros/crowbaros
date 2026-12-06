@@ -1147,20 +1147,35 @@ impl AgentState {
         true
     }
 
-    /// Folder order follows newest activity, as does each folder's thread order.
-    pub fn groups(&self) -> Vec<(String, Vec<ThreadSummary>)> {
-        let mut groups: Vec<(String, Vec<ThreadSummary>)> = Vec::new();
-        for thread in self.threads.iter().filter(|t| !t.archived) {
-            if let Some((_, threads)) = groups.iter_mut().find(|(cwd, _)| cwd == &thread.cwd) {
-                threads.push(thread.clone());
-            } else {
-                groups.push((thread.cwd.clone(), vec![thread.clone()]));
-            }
-        }
-        groups
+    /// The threads the list shows, newest activity first as Lever gives
+    /// them: every thread that is not archived.
+    pub fn listed(&self) -> impl Iterator<Item = &ThreadSummary> {
+        self.threads.iter().filter(|t| !t.archived)
     }
 
     /// Applies an event from Lever. Returns true if visible state changed.
+    /// Says whose a refused archive or delete is. Asked of the thread in
+    /// front, it is that thread's error, as it would be from the thread's
+    /// own Archive or Delete. Asked of any other thread from its row, it
+    /// is the row's, and ends nothing in the thread in front. Any other
+    /// event is given back as it is.
+    pub fn placed(&self, event: AgentEvent) -> AgentEvent {
+        match event {
+            AgentEvent::EndRefused { thread, code, message } => {
+                if self.thread.as_deref() == Some(thread.as_str()) {
+                    AgentEvent::Error {
+                        code,
+                        message,
+                        request: None,
+                    }
+                } else {
+                    AgentEvent::RowRefused { thread, message }
+                }
+            }
+            other => other,
+        }
+    }
+
     pub fn apply(&mut self, event: AgentEvent, drawer_up: bool) -> bool {
         let before = self.mark;
         let changed = self.apply_event(event, drawer_up);
@@ -1201,6 +1216,8 @@ impl AgentState {
                 }
                 true
             }
+            // The controller puts it on the clipboard: nothing on screen changes.
+            AgentEvent::Transcript { .. } => false,
             AgentEvent::Lifecycle {
                 thread,
                 deleted,
@@ -2060,6 +2077,17 @@ impl AgentState {
                     changed = true;
                 }
                 changed
+            }
+            // What was asked of a thread from its row and refused, or a title
+            // that was not written, says so, and ends nothing the person has
+            // under way in the thread in front.
+            AgentEvent::RowRefused { message, .. } => {
+                self.error = Some(message);
+                true
+            }
+            AgentEvent::EndRefused { .. } => {
+                let placed = self.placed(event);
+                self.apply(placed, drawer_up)
             }
             AgentEvent::Error { code, message, request } => {
                 // Request-correlated `answer-share` errors intentionally return

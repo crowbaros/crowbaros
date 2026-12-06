@@ -1,7 +1,9 @@
 //! Thread archive and delete lifecycle handlers.
 
 use super::turns::{DeleteTarget, PendingDelete};
-use super::wire::{Broadcast, Effects, PeerReply, RequestOutcome, error_outcome, store_failed, unix_now};
+use super::wire::{
+    Broadcast, Effects, PeerReply, RequestOutcome, error_outcome, refusal_about, store_failed, unix_now,
+};
 use super::{HarnessKey, Service, session_owned_by_other_in};
 use crate::log::{Event, Log};
 use serde_json::{Value, json};
@@ -50,6 +52,8 @@ impl Service {
                     }
                 }
                 broadcasts.extend(self.drop_queued(thread, None, log));
+                // A title being written for it is no longer wanted.
+                broadcasts.extend(self.end_title_runs_for(thread, log));
                 broadcasts.extend(self.withdraw_waiting_shares(|w| w.thread_id == thread, "This thread was archived."));
                 self.cancel_terminal_reads(|r| r.thread_id == thread, "This thread was archived.", true);
                 broadcasts.extend(self.cancel_waits(|t, _, _| t == thread, "This thread was archived.", true));
@@ -125,8 +129,32 @@ impl Service {
                 });
             }
         }
+        // The delete goes ahead from here. A title being written for the
+        // thread is no longer wanted, whether its record goes now or once
+        // its harness has deleted its session.
+        let ended_titles = self.end_title_runs_for(thread, log);
+        let mut outcome =
+            self.delete_sessions_then_record(peer_id, thread, &meta, instance_id.as_deref(), sessions, log);
+        // That its title is no longer being written is said before that the
+        // thread is gone.
+        let said = std::mem::replace(&mut outcome.broadcasts, ended_titles);
+        outcome.broadcasts.extend(said);
+        outcome
+    }
+
+    /// Asks the thread's harness to delete its sessions, where it can, and
+    /// then deletes the thread's record.
+    fn delete_sessions_then_record(
+        &mut self,
+        peer_id: u64,
+        thread: &str,
+        meta: &crate::store::ThreadMeta,
+        instance_id: Option<&str>,
+        sessions: VecDeque<DeleteTarget>,
+        log: &mut Log,
+    ) -> RequestOutcome {
         if !sessions.is_empty() {
-            let runnable = instance_id.as_deref().filter(|id| {
+            let runnable = instance_id.filter(|id| {
                 self.resolve_runnable_instance(id, true, meta.harness_name.as_deref())
                     .is_ok()
             });
@@ -254,7 +282,7 @@ impl Service {
                     broadcasts: outcome.broadcasts,
                     replies: vec![PeerReply {
                         peer_id: pending.peer_id,
-                        message: outcome.reply.unwrap(),
+                        message: refusal_about(outcome.reply.unwrap(), thread),
                         subscribe: None,
                     }],
                 };
@@ -287,7 +315,7 @@ impl Service {
                 broadcasts: outcome.broadcasts,
                 replies: vec![PeerReply {
                     peer_id: pending.peer_id,
-                    message: outcome.reply.unwrap(),
+                    message: refusal_about(outcome.reply.unwrap(), thread),
                     subscribe: None,
                 }],
             };
@@ -303,7 +331,7 @@ impl Service {
             broadcasts: outcome.broadcasts,
             replies: vec![PeerReply {
                 peer_id: pending.peer_id,
-                message: outcome.reply.unwrap(),
+                message: refusal_about(outcome.reply.unwrap(), thread),
                 subscribe: None,
             }],
         }

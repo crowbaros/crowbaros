@@ -1568,3 +1568,193 @@ fn claude_wire_protocol_never_exposes_claude_names_modes_or_internal_ids() {
     let resumed = resume(&mut person, &thread);
     assert_no_claude_internals(&resumed, &forbidden);
 }
+
+#[test]
+fn claude_threads_first_title_is_written_by_its_small_model_in_a_run_that_saves_no_session() {
+    let dir = TempDir::new();
+    let workdir = dir.0.join("work");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let cfg = dir.0.join("cfg");
+    write_stub_account(&cfg, "one@example.org");
+    let log = dir.0.join("stub.log");
+    let script_path = common::write_script(
+        &dir.0,
+        &json!({
+            "title": "\"Fixing the drawer flicker.\"",
+            "default_steps": [{ "step": "text", "text": "the reply" }],
+        }),
+    );
+    let settings = write_claude_settings(
+        &dir.0,
+        json!([claude_instance_json(
+            "claude-code",
+            "Claude Code",
+            &script_path,
+            Some(&log),
+            Some(&cfg)
+        )]),
+    );
+    let _lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), settings.to_str().unwrap().into()],
+        &[],
+    );
+    let mut person = handshake(&_lever.person);
+    wait_for_instance_state(&mut person, "claude-code", "signed-in");
+
+    let (thread, turn) = send_to(
+        &mut person,
+        None,
+        Some("claude-code"),
+        "why does the drawer flicker?",
+        &workdir,
+    );
+    assert_eq!(turn_events(&mut person, &thread, turn).last().unwrap()["event"], "done");
+
+    // The first line gives way to the title the Model wrote.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let row = loop {
+        write_frame(&mut person, &json!({ "op": "list" })).unwrap();
+        let list = read_until(&mut person, |f| f.get("reply").is_some());
+        let row = list["threads"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|t| t["thread"] == thread.as_str()))
+            .cloned()
+            .expect("the thread is listed");
+        if row["title"] != "why does the drawer flicker?" && row.get("titling").is_none() {
+            break row;
+        }
+        assert!(std::time::Instant::now() < deadline, "no title was written: {row}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(row["title"], "Fixing the drawer flicker");
+
+    // The run that wrote it was told to save no session, ran none of the
+    // person's hooks, was given none of CrowbarOS's tools, and was on the
+    // instance's own sign-in.
+    let runs = read_log_entries(&dir.0.join("stub.log.titles"));
+    let spawn = runs
+        .iter()
+        .find(|e| e["event"] == "spawn")
+        .expect("a title run started");
+    let argv: Vec<&str> = spawn["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(argv.contains(&"--no-session-persistence"), "{argv:?}");
+    assert!(argv.contains(&r#"{"disableAllHooks":true}"#), "{argv:?}");
+    // It has none of Claude Code's own tools, nor the person's tool servers.
+    let tools = argv.iter().position(|a| *a == "--tools").expect("--tools is given");
+    assert_eq!(argv.get(tools + 1), Some(&""), "{argv:?}");
+    // A machine whose tool servers are managed for it keeps those: Lever
+    // gives the flag only where there is no managed file, as it does for
+    // its probes, so what this expects follows the machine it runs on.
+    assert_eq!(
+        argv.contains(&"--strict-mcp-config"),
+        !Path::new("/etc/claude-code/managed-mcp.json").exists(),
+        "{argv:?}"
+    );
+    assert_eq!(spawn["claude_config_dir"], cfg.to_str().unwrap());
+    assert_eq!(spawn["has_crowbar_mcp_auth_env"], false);
+    assert!(
+        runs.iter().any(|e| e["event"] == "set_model" && e["model"] == "haiku"),
+        "{runs:?}"
+    );
+    // The thread's own process is in the thread's log alone, and the run
+    // left nothing in the thread.
+    assert!(
+        read_log_entries(&log)
+            .iter()
+            .filter(|e| e["event"] == "spawn")
+            .all(|e| e["no_session_persistence"] == false || e["session_id"] == "00000000-0000-4000-8000-000000000000")
+    );
+    let resumed = resume(&mut person, &thread);
+    assert_eq!(resumed["turns"].as_array().unwrap().len(), 1, "{resumed}");
+    assert_eq!(resumed["turns"][0]["answer"], "the reply");
+}
+
+#[test]
+fn claude_regenerate_title_is_answered_at_once_and_holds_nothing_the_peer_sends_next() {
+    let dir = TempDir::new();
+    let workdir = dir.0.join("work");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let cfg = dir.0.join("cfg");
+    write_stub_account(&cfg, "one@example.org");
+    // The Model takes four seconds to write a title the person asks for.
+    let script_path = common::write_script(
+        &dir.0,
+        &json!({
+            "title": "A title from the Model",
+            "regenerate_delay_ms": 4000,
+            "default_steps": [{ "step": "text", "text": "the reply" }],
+        }),
+    );
+    let settings = write_claude_settings(
+        &dir.0,
+        json!([claude_instance_json(
+            "claude-code",
+            "Claude Code",
+            &script_path,
+            None,
+            Some(&cfg)
+        )]),
+    );
+    let _lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), settings.to_str().unwrap().into()],
+        &[],
+    );
+    let mut person = handshake(&_lever.person);
+    wait_for_instance_state(&mut person, "claude-code", "signed-in");
+    let (thread, turn) = send_to(&mut person, None, Some("claude-code"), "tidy my notes", &workdir);
+    assert_eq!(turn_events(&mut person, &thread, turn).last().unwrap()["event"], "done");
+    let listed_title = |person: &mut UnixStream| {
+        write_frame(person, &json!({ "op": "list" })).unwrap();
+        let list = read_until(person, |f| f["reply"] == "list");
+        list["threads"][0].clone()
+    };
+    // The thread's first title is in before the person asks for another.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while listed_title(&mut person).get("titling").is_some() {
+        assert!(std::time::Instant::now() < deadline, "the first title never came");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // Asked for a title, Lever answers before the Model has written it, and
+    // answers what the same connection asks next: a Stop would not wait.
+    let asked = std::time::Instant::now();
+    write_frame(&mut person, &json!({ "op": "regenerate-title", "thread": thread })).unwrap();
+    write_frame(&mut person, &json!({ "op": "status" })).unwrap();
+    let first = read_until(&mut person, |f| f.get("reply").is_some());
+    assert_eq!(first["reply"], "ok", "{first}");
+    let second = read_until(&mut person, |f| f.get("reply").is_some());
+    assert_eq!(second["reply"], "status", "{second}");
+    assert!(
+        asked.elapsed() < Duration::from_millis(2000),
+        "both answers came while the Model was still writing: {:?}",
+        asked.elapsed()
+    );
+    assert_eq!(
+        listed_title(&mut person)["titling"],
+        true,
+        "the title is still being written"
+    );
+
+    // A request about a thread that is gone is refused as its own kind of
+    // reply, which names the thread.
+    write_frame(
+        &mut person,
+        &json!({ "op": "rename", "thread": "t-none", "title": "x" }),
+    )
+    .unwrap();
+    let refused = read_until(&mut person, |f| f.get("reply").is_some());
+    assert_eq!(refused["reply"], "thread-refused", "{refused}");
+    assert_eq!(refused["thread"], "t-none");
+    assert_eq!(refused["code"], "no-thread");
+}

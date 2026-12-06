@@ -424,6 +424,7 @@ fn initialize_error_and_version_floor_clear_pending_state_without_retry() {
             mcp_server: None,
             wayland_display: None,
             free_hosted_models: false,
+            unsaved: false,
         };
         let mut h = ClaudeHarness::spawn_with_options(&cfg, opts).unwrap();
         if is_thread {
@@ -541,6 +542,7 @@ fn stream_events_require_active_turn_and_dedup_multiple_assistant_text_blocks() 
             mcp_server: None,
             wayland_display: None,
             free_hosted_models: false,
+            unsaved: false,
         },
     )
     .unwrap();
@@ -622,6 +624,7 @@ fn can_use_tool_omits_and_rejects_always_without_usable_rules_and_edit_invalidat
             mcp_server: None,
             wayland_display: None,
             free_hosted_models: false,
+            unsaved: false,
         },
     )
     .unwrap();
@@ -796,6 +799,7 @@ fn can_steer_requires_active_turn_without_deferred_finish_or_stop() {
             mcp_server: None,
             wayland_display: None,
             free_hosted_models: false,
+            unsaved: false,
         },
     )
     .unwrap();
@@ -848,6 +852,7 @@ fn cancel_async_message_distinguishes_confirmed_cancel_stop_and_unconfirmed() {
                 mcp_server: None,
                 wayland_display: None,
                 free_hosted_models: false,
+                unsaved: false,
             },
         )
         .unwrap();
@@ -959,6 +964,7 @@ fn empty_second_text_block_does_not_duplicate_first_streamed_block() {
             mcp_server: None,
             wayland_display: None,
             free_hosted_models: false,
+            unsaved: false,
         },
     )
     .unwrap();

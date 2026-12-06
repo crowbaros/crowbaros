@@ -8,6 +8,7 @@ use gpui::{prelude::*, *};
 
 use super::{
     AGENT_HEADER_HEIGHT, AgentSurface, ControlFrame, ProjectStep, code, controls_on_display, place, project_sources,
+    rows::{self, parse_hex_accent},
     should_answer_with_alt_digit, should_take_composer_enter,
     style::{self, Layout},
     tracked,
@@ -137,6 +138,16 @@ fn control_id(action: &ThreadAction) -> String {
         ThreadAction::AskDelete => "delete".into(),
         ThreadAction::Delete => "confirm-delete".into(),
         ThreadAction::CancelDelete => "cancel-delete".into(),
+        ThreadAction::Rename { .. } => "thread-menu:rename".into(),
+        ThreadAction::RegenerateTitle(_) => "thread-menu:regenerate-title".into(),
+        ThreadAction::MarkUnread(_) => "thread-menu:mark-unread".into(),
+        ThreadAction::ArchiveThread(_) => "thread-menu:archive".into(),
+        ThreadAction::AskDeleteThread(_) => "thread-menu:delete".into(),
+        ThreadAction::Copy { what, .. } => match what {
+            agent::CopyWhat::Path => "thread-menu:copy-path".into(),
+            agent::CopyWhat::Thread => "thread-menu:copy-thread".into(),
+            agent::CopyWhat::Id => "thread-menu:copy-id".into(),
+        },
         ThreadAction::ChooseFreeModels(true) => "choose-free-models".into(),
         ThreadAction::ChooseFreeModels(false) => "disable-free-models".into(),
         ThreadAction::SignIn => "sign-in".into(),
@@ -4961,14 +4972,6 @@ fn free_models_switch(id: &'static str, on: bool, p: Palette) -> Stateful<Div> {
         )
 }
 
-fn parse_hex_accent(raw: &str) -> Option<u32> {
-    let hex = raw.trim().strip_prefix('#')?;
-    if hex.len() != 6 {
-        return None;
-    }
-    u32::from_str_radix(hex, 16).ok()
-}
-
 /// Quiet link at the foot of the Model picker that opens Lever Settings.
 fn settings_control(id: &'static str, p: Palette) -> Stateful<Div> {
     div()
@@ -5463,232 +5466,6 @@ enum View {
 }
 
 impl AgentSurface {
-    /// One thread in the list: its title, when it last changed, and how it
-    /// stands.
-    #[allow(clippy::too_many_arguments)]
-    fn thread_row(
-        &self,
-        thread: &agent::types::ThreadSummary,
-        waits_note: Option<String>,
-        current: bool,
-        enabled: bool,
-        in_thread_area: bool,
-        now: i64,
-        p: Palette,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let title = if thread.title.trim().is_empty() {
-            "Untitled thread".to_string()
-        } else {
-            thread.title.clone()
-        };
-        let (status, color) = if thread.waiting {
-            ("Waiting for you", p.warning())
-        } else if thread.working {
-            ("Working", p.focus)
-        } else {
-            match thread.state.as_str() {
-                "done" => ("Done", p.muted),
-                "stopped" => ("Stopped", p.muted),
-                "failed" => ("Failed", p.danger()),
-                "interrupted" => ("Interrupted", p.muted),
-                _ => ("Ready", p.muted),
-            }
-        };
-        let subagents = match thread.subagents {
-            0 => None,
-            1 => Some("1 subagent".to_string()),
-            n => Some(format!("{n} subagents")),
-        };
-        let extra = [subagents, waits_note]
-            .into_iter()
-            .flatten()
-            .map(|note| format!("·  {note}"))
-            .collect::<Vec<_>>();
-        let extra = (!extra.is_empty()).then(|| extra.join("  "));
-        let open = ThreadAction::Open(thread.thread.clone());
-        let click = open.clone();
-        let fill = style::hover_fill(p);
-        div()
-            .id(SharedString::from(format!("thread-{}", thread.thread)))
-            .relative()
-            .tab_index(0)
-            .w_full()
-            .px(px(10.))
-            .py(px(8.))
-            .rounded(px(style::RADIUS_M))
-            .border_1()
-            .border_color(transparent_black())
-            .flex()
-            .flex_col()
-            .gap(px(3.))
-            .when(current, |r| {
-                r.bg(rgb(fill)).child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top(px(8.))
-                        .bottom(px(8.))
-                        .w(px(2.))
-                        .rounded_full()
-                        .bg(rgb(p.focus)),
-                )
-            })
-            .focus(move |s| s.border_color(rgb(p.focus)))
-            .when(enabled, |r| r.cursor_pointer().hover(move |s| s.bg(rgb(fill))))
-            .when(!enabled, |r| r.opacity(0.5))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(style::UI))
-                            .font_weight(if current {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
-                            .text_color(rgb(p.text))
-                            .text_ellipsis()
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(style::META))
-                            .text_color(rgb(p.muted))
-                            .child(style::ago(now, thread.updated)),
-                    ),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .text_size(px(style::SMALL))
-                    .child(style::state_dot(color))
-                    .child(div().flex_none().text_color(rgb(color)).child(status))
-                    .when_some(extra, |row, extra| {
-                        row.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_color(rgb(p.muted))
-                                .text_ellipsis()
-                                .child(extra),
-                        )
-                    }),
-            )
-            .child(tracked(
-                &self.frame,
-                format!("thread:{}", thread.thread),
-                in_thread_area,
-            ))
-            .on_click(cx.listener(move |this, _, w, cx| {
-                if enabled {
-                    this.action(click.clone(), w, cx);
-                }
-            }))
-            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                cx.stop_propagation();
-                if enabled {
-                    this.action(open.clone(), w, cx);
-                }
-            }))
-    }
-
-    /// The threads, grouped by folder with the newest first, or a line that
-    /// says why there are none.
-    fn thread_groups(
-        &self,
-        controller: &AgentRenderSnapshot,
-        in_thread_area: bool,
-        p: Palette,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let state = &controller.state;
-        let free = state.connected && !state.loading && !state.sending;
-        let home = controller.project.browse_home.as_deref();
-        let now = agent::unix_now();
-        let query = self.filter_input.read(cx).text().trim().to_string();
-        let groups: Vec<_> = state
-            .groups()
-            .into_iter()
-            .map(|(folder, threads)| {
-                let shown = display_folder_path(&folder, home);
-                let threads: Vec<_> = threads
-                    .into_iter()
-                    .filter(|thread| style::thread_matches(&thread.title, &shown, &query))
-                    .collect();
-                (folder, threads)
-            })
-            .filter(|(_, threads)| !threads.is_empty())
-            .collect();
-        if groups.is_empty() && !query.is_empty() {
-            return vec![
-                div()
-                    .px(px(10.))
-                    .text_size(px(style::UI))
-                    .line_height(px(20.))
-                    .text_color(rgb(p.muted))
-                    .child(format!("No thread has “{query}” in its title or folder."))
-                    .into_any_element(),
-            ];
-        }
-        if groups.is_empty() {
-            return vec![
-                div()
-                    .px(px(10.))
-                    .text_size(px(style::UI))
-                    .line_height(px(20.))
-                    .text_color(rgb(p.muted))
-                    .child(if state.connected {
-                        "Your threads will show here, grouped by folder."
-                    } else {
-                        "The Agent is not reachable. Reconnecting automatically…"
-                    })
-                    .into_any_element(),
-            ];
-        }
-        groups
-            .into_iter()
-            .map(|(folder, threads)| {
-                let mut group = div().w_full().flex().flex_col().gap(px(2.)).child(
-                    div()
-                        .w_full()
-                        .px(px(10.))
-                        .pb(px(4.))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(icon("folder", p.muted, 13.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_ellipsis()
-                                .font_family("IBM Plex Mono")
-                                .text_size(px(style::META))
-                                .text_color(rgb(p.muted))
-                                .child(display_folder_path(&folder, home)),
-                        ),
-                );
-                for thread in &threads {
-                    let current = state.thread.as_deref() == Some(thread.thread.as_str()) && !state.list_view;
-                    let waits = state.waits_note(&thread.thread);
-                    group = group.child(self.thread_row(thread, waits, current, free, in_thread_area, now, p, cx));
-                }
-                group.into_any_element()
-            })
-            .collect()
-    }
-
     /// Where the person types to narrow the list of threads.
     fn filter_field(&self, p: Palette, window: &Window, cx: &mut Context<Self>) -> Div {
         let focused = self.filter_input.focus_handle(cx).is_focused(window);
@@ -5892,9 +5669,22 @@ impl AgentSurface {
             }
             // A thread that is not a project works in the person's home,
             // which is no folder worth a line under its title.
-            let folder = state
-                .cwd
+            // The delete question may be about another thread than the one
+            // in front: the bar then names that one.
+            let asked = controller
+                .delete_target
                 .as_deref()
+                .filter(|_| controller.confirm_delete)
+                .and_then(|id| state.threads.iter().find(|t| t.thread == id));
+            let (title, cwd) = match asked {
+                Some(thread) => (rows::row_title_or_untitled(&thread.title), Some(thread.cwd.as_str())),
+                None => (
+                    state.title.clone().unwrap_or_else(|| "New thread".into()),
+                    state.cwd.as_deref(),
+                ),
+            };
+            let folder = cwd
+                .filter(|cwd| !cwd.is_empty())
                 .map(|cwd| display_folder_path(cwd, controller.project.browse_home.as_deref()))
                 .filter(|folder| folder != "~");
             bar = bar.child(
@@ -5909,7 +5699,7 @@ impl AgentSurface {
                             .text_size(px(style::UI))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_ellipsis()
-                            .child(state.title.clone().unwrap_or_else(|| "New thread".into())),
+                            .child(title),
                     )
                     .when_some(folder, |d, folder| {
                         d.child(
@@ -6214,9 +6004,7 @@ impl AgentSurface {
             .flex()
             .flex_col()
             .gap(px(24.));
-        for group in self.thread_groups(controller, false, p, cx) {
-            list = list.child(group);
-        }
+        list = list.child(self.thread_rows(controller, false, p, cx));
         div()
             .flex_none()
             .w(px(style::SIDEBAR_WIDTH))
@@ -7706,6 +7494,14 @@ impl Render for AgentSurface {
             }));
 
         if controller.confirm_delete {
+            // The thread asked about: the one in front, or the one whose row
+            // the person took Delete from.
+            let target = controller.delete_target.as_deref().or(state.thread.as_deref());
+            let named = target
+                .and_then(|id| state.threads.iter().find(|t| t.thread == id))
+                .map(|t| rows::row_title_or_untitled(&t.title))
+                .or_else(|| state.title.clone().filter(|_| controller.delete_target.is_none()));
+            let in_front = controller.delete_target.is_none();
             body = body
                 .child(
                     div()
@@ -7713,6 +7509,17 @@ impl Render for AgentSurface {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Delete this thread?"),
                 )
+                .when_some(named, |body, title| {
+                    body.child(
+                        div()
+                            .w_full()
+                            .text_size(px(style::BODY))
+                            .line_height(px(style::BODY_LINE))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(p.text))
+                            .child(title),
+                    )
+                })
                 .child(
                     div()
                         .text_size(px(style::BODY))
@@ -7738,7 +7545,7 @@ impl Render for AgentSurface {
                             "confirm-thread-delete",
                             "Delete thread",
                             ThreadAction::Delete,
-                            state.connected && !show_stop,
+                            state.connected && !(in_front && show_stop),
                             p,
                             cx,
                         )),
@@ -7836,9 +7643,7 @@ impl Render for AgentSurface {
                     .px(px(6.))
                     .gap(px(24.))
                     .child(div().px(px(10.)).child(self.filter_field(p, window, cx)));
-                for group in self.thread_groups(&controller, true, p, cx) {
-                    body = body.child(group);
-                }
+                body = body.child(self.thread_rows(&controller, true, p, cx));
             }
         } else if state.loading && state.turns.is_empty() {
             body = body.child(
@@ -8190,8 +7995,18 @@ impl Render for AgentSurface {
             .flex()
             .key_context("AgentSurface")
             .track_focus(&self.focus)
-            .on_action(cx.listener(|_, _: &Next, w, cx| w.focus_next(cx)))
-            .on_action(cx.listener(|_, _: &Previous, w, cx| w.focus_prev(cx)))
+            // While a row's menu is up the keyboard stays with it: Tab moves
+            // to nothing behind the menu.
+            .on_action(cx.listener(|this, _: &Next, w, cx| {
+                if this.thread_menu.is_none() {
+                    w.focus_next(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Previous, w, cx| {
+                if this.thread_menu.is_none() {
+                    w.focus_prev(cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &composer::Up, w, cx| {
                 if !this.step_share_menu(true, cx) {
                     this.dispatch_intent(AgentIntent::StepMenu(-1), w, cx);
@@ -8213,12 +8028,36 @@ impl Render for AgentSurface {
                     this.dispatch_intent(AgentIntent::TakeMenuRow, w, cx);
                 }
             }))
+            // Enter is bound to an action here, which comes before the keys:
+            // a row's menu and the field a title is named in take it first.
+            .on_action(cx.listener(|this, _: &SendMessage, w, cx| {
+                if this.thread_menu.is_some() {
+                    this.thread_menu_key("enter", w, cx);
+                } else if this.renaming.is_some() {
+                    this.finish_rename(true, w, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &composer::Dismiss, w, cx| {
                 this.dispatch_intent(AgentIntent::Dismiss, w, cx);
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
                 let key = event.keystroke.key.as_str();
                 let modifiers = &event.keystroke.modifiers;
+                // A row's menu takes the keys while it is up, and the field a
+                // title is named in takes Enter and Escape.
+                if this.thread_menu.is_some() {
+                    if this.thread_menu_key(key, w, cx) {
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
+                if this.renaming.is_some() && matches!(key, "enter" | "escape") {
+                    cx.stop_propagation();
+                    this.finish_rename(key == "enter", w, cx);
+                    return;
+                }
                 if modifiers.control && modifiers.alt && matches!(key, "left" | "right") {
                     cx.stop_propagation();
                     let step = if key == "left" { place::STEP } else { -place::STEP };
@@ -8416,6 +8255,7 @@ impl Render for AgentSurface {
                 root.child(self.sidebar(&controller, mark(), p, window, cx))
             })
             .child(main)
+            .children(self.thread_menu_layer(&controller, p, window, cx))
             .when(!self.popped, |root| {
                 root.child(self.resize_handle(controller.share_menu.is_some() || self.picker_open, p, cx))
             })

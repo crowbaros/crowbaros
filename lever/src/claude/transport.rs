@@ -434,6 +434,23 @@ pub(crate) fn thread_args(session_id: &str, resume: bool, mcp_config_path: &Path
     args
 }
 
+/// CLI flags added for a run of Lever's own, such as a title's: Claude Code
+/// saves no session of it, runs none of the person's hooks in it, and has
+/// none of its own tools or the person's tool servers to act with.
+pub(crate) fn unsaved_args() -> Vec<String> {
+    let mut args = vec![
+        "--no-session-persistence".into(),
+        "--settings".into(),
+        r#"{"disableAllHooks":true}"#.into(),
+        "--tools".into(),
+        String::new(),
+    ];
+    if !Path::new("/etc/claude-code/managed-mcp.json").exists() {
+        args.push("--strict-mcp-config".into());
+    }
+    args
+}
+
 /// Non-blocking stdio NDJSON transport owning one Claude Code child process.
 pub(crate) struct ClaudeTransport {
     child: Child,

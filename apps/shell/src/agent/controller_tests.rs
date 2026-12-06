@@ -4,7 +4,7 @@
 //! `AgentIntent` and `AgentEvent` and asserts on the declarative `AgentEffect`
 //! stream — zero GPUI windows, sockets, or global state required.
 
-use super::controller::{AgentController, AgentEffect, AgentIntent, FocusTarget, ThreadAction};
+use super::controller::{AgentController, AgentEffect, AgentIntent, CopyWhat, FocusTarget, ThreadAction};
 use super::types::{
     AgentCommand, AgentEvent, CommandInfo, DirEntry, DirListing, EffortInfo, Mark, ModeInfo, ModelInfo, Offer, Request,
     RequestAnswer, RequestState, StatusInfo, ThreadSummary, Turn, TurnState,
@@ -557,6 +557,8 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
                 waiting: false,
                 subagents: 0,
                 archived: false,
+                unread: false,
+                titling: false,
             },
             ThreadSummary {
                 thread: "t-2".into(),
@@ -575,6 +577,8 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
                 waiting: true,
                 subagents: 0,
                 archived: false,
+                unread: false,
+                titling: false,
             },
         ],
         finished: false,
@@ -1336,12 +1340,20 @@ fn clipboard_share_controls_bind_new_threads_attach_once_and_revoke_in_one_click
     );
 
     // Archiving a thread clears any in-flight `pending_clipboard_allowance` so
-    // it does not leak if the thread is later unarchived/reopened.
+    // it does not leak if the thread is later unarchived/reopened. It is
+    // cleared once Lever says the thread is archived: until then the thread
+    // may yet stay.
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickClipboardShare(
         ClipboardShareMode::Allowance,
     )));
     assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Allowance);
-    let archive_effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Archive));
+    let asked = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Archive));
+    assert!(!asked.iter().any(|e| matches!(e, AgentEffect::RevokeShare { .. })));
+    let archive_effects = ctrl.handle_event(AgentEvent::Lifecycle {
+        thread: "t-real".into(),
+        deleted: false,
+        warning: None,
+    });
     assert!(archive_effects.iter().any(|e| matches!(
         e,
         AgentEffect::RevokeShare { thread, kind, target, .. }
@@ -3903,6 +3915,7 @@ fn multi_instance_picker_fetches_each_enabled_instance_and_sends_chosen_instance
         last_pick: Default::default(),
         settings_path: None,
         settings_error: None,
+        titles: Default::default(),
     }));
 
     assert!(
@@ -3994,6 +4007,7 @@ fn pending_instance_does_not_leak_to_later_threads_after_send_or_new_thread() {
         last_pick: Default::default(),
         settings_path: None,
         settings_error: None,
+        titles: Default::default(),
     }));
 
     // Pick a Model from the second instance and send the first thread.
@@ -4065,6 +4079,7 @@ fn instances_update_invalidates_cached_offers_when_models_config_changes() {
         last_pick: Default::default(),
         settings_path: None,
         settings_error: None,
+        titles: Default::default(),
     }));
     let _ = ctrl.handle_event(AgentEvent::Offer(Offer {
         instance: Some("second".into()),
@@ -4095,6 +4110,7 @@ fn instances_update_invalidates_cached_offers_when_models_config_changes() {
         last_pick: Default::default(),
         settings_path: None,
         settings_error: None,
+        titles: Default::default(),
     }));
     assert!(!ctrl.state().instance_offers.contains_key("second"));
     assert!(
@@ -4206,6 +4222,7 @@ fn two_opencode_instances_keep_free_models_switch_display_and_target_aligned() {
         last_pick: Default::default(),
         settings_path: None,
         settings_error: None,
+        titles: Default::default(),
     }));
 
     // Active instance is oc-b, so display and toggle target both refer to oc-b.
@@ -4303,6 +4320,7 @@ fn empty_offer_on_unready_instance_does_not_block_when_another_instance_is_ready
         last_pick: Default::default(),
         settings_path: None,
         settings_error: None,
+        titles: Default::default(),
     }));
 
     // An empty offer for unsigned-in OpenCode must not flip models_chosen back
@@ -4379,6 +4397,7 @@ fn live_instances_broadcast_dismisses_first_run_card_and_focuses_composer() {
         last_pick: Default::default(),
         settings_path: None,
         settings_error: None,
+        titles: Default::default(),
     }));
     assert!(ctrl.state().models_chosen);
     assert!(!ctrl.state().needs_first_run_card());
@@ -4417,6 +4436,7 @@ fn live_instances_broadcast_dismisses_first_run_card_and_focuses_composer() {
         last_pick: Default::default(),
         settings_path: None,
         settings_error: None,
+        titles: Default::default(),
     }));
     assert!(!ctrl.state().models_chosen);
     assert!(ctrl.state().needs_first_run_card());
@@ -4473,6 +4493,7 @@ fn disabling_pending_instance_and_pinning_another_harness_do_not_leak_model_or_e
         },
         settings_path: None,
         settings_error: None,
+        titles: Default::default(),
     }));
     assert_eq!(ctrl.state().last_model, None);
     assert_eq!(ctrl.state().last_effort, None);
@@ -4497,6 +4518,7 @@ fn disabling_pending_instance_and_pinning_another_harness_do_not_leak_model_or_e
         last_pick: Default::default(),
         settings_path: None,
         settings_error: None,
+        titles: Default::default(),
     }));
     assert_eq!(ctrl.state().pending_instance, None);
     assert_eq!(ctrl.state().pending_model, None);
@@ -4543,6 +4565,7 @@ fn switching_instances_with_same_model_id_refetches_efforts() {
         last_pick: Default::default(),
         settings_path: None,
         settings_error: None,
+        titles: Default::default(),
     }));
     let _ = ctrl.handle_intent(AgentIntent::Pick(crate::slash::Run::PickInstanceModel {
         instance: "a".into(),
@@ -4621,6 +4644,7 @@ fn disabling_pinned_harness_clears_its_pinned_model_and_launch_edits_evict_offer
         last_pick: Default::default(),
         settings_path: None,
         settings_error: None,
+        titles: Default::default(),
     }));
     assert_eq!(ctrl.state().last_model.as_deref(), Some("a/pinned"));
 
@@ -4635,6 +4659,7 @@ fn disabling_pinned_harness_clears_its_pinned_model_and_launch_edits_evict_offer
         last_pick: Default::default(),
         settings_path: None,
         settings_error: None,
+        titles: Default::default(),
     }));
     assert_eq!(ctrl.state().active_instance(), Some("b"));
     assert_eq!(ctrl.state().last_model, None);
@@ -4666,6 +4691,7 @@ fn disabling_pinned_harness_clears_its_pinned_model_and_launch_edits_evict_offer
         last_pick: Default::default(),
         settings_path: None,
         settings_error: None,
+        titles: Default::default(),
     }));
     assert!(!ctrl.state().instance_offers.contains_key("b"));
     assert!(!ctrl.state().offer_known);
@@ -5473,4 +5499,612 @@ fn multi_question_progress_persists_across_drawer_close_and_thread_list() {
         request: done,
     });
     assert!(ctrl.pending_question().is_none());
+}
+
+fn listed_thread(id: &str, title: &str, cwd: &str) -> ThreadSummary {
+    ThreadSummary {
+        thread: id.into(),
+        title: title.into(),
+        cwd: cwd.into(),
+        instance: None,
+        harness_name: None,
+        model: None,
+        effort: None,
+        mode: None,
+        started: 1,
+        updated: 2,
+        turns: 1,
+        state: "done".into(),
+        working: false,
+        waiting: false,
+        subagents: 0,
+        archived: false,
+        unread: false,
+        titling: false,
+    }
+}
+
+/// A connected controller with the drawer up and two threads listed, the
+/// first of them in front.
+fn controller_with_two_threads() -> AgentController {
+    use super::types::ResumedThread;
+
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_event(AgentEvent::Threads {
+        threads: vec![
+            listed_thread("t-1", "First", "/home/person/Code/site"),
+            listed_thread("t-2", "Second", ""),
+        ],
+        finished: false,
+    });
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
+    let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        thread: "t-1".into(),
+        title: "First".into(),
+        cwd: "/home/person/Code/site".into(),
+        instance: None,
+        harness_name: None,
+        model: None,
+        effort: None,
+        mode: None,
+        working: false,
+        turns: Vec::new(),
+    }));
+    ctrl
+}
+
+fn act(ctrl: &mut AgentController, action: ThreadAction) -> Vec<AgentEffect> {
+    ctrl.handle_intent(AgentIntent::Action(action))
+}
+
+#[test]
+fn a_rows_menu_names_a_thread_only_with_a_title_that_is_new_and_not_empty() {
+    let mut ctrl = controller_with_two_threads();
+    let rename = |title: &str| ThreadAction::Rename {
+        thread: "t-2".into(),
+        title: title.into(),
+    };
+
+    // What was typed goes to Lever on one line, whichever thread is in front.
+    let effects = act(&mut ctrl, rename("  A better\n name "));
+    assert!(has_command(&effects, |cmd| matches!(
+        cmd,
+        AgentCommand::Rename { thread, title } if thread == "t-2" && title == "A better name"
+    )));
+    assert_eq!(ctrl.state().thread.as_deref(), Some("t-1"), "the thread in front stays");
+
+    // The title it has already is not sent again.
+    let effects = act(&mut ctrl, rename(" Second "));
+    assert!(!has_command(&effects, |cmd| matches!(cmd, AgentCommand::Rename { .. })));
+    assert_eq!(ctrl.state().error, None);
+
+    // An empty one is refused here, and the person is told.
+    let effects = act(&mut ctrl, rename("   "));
+    assert!(!has_command(&effects, |cmd| matches!(cmd, AgentCommand::Rename { .. })));
+    assert_eq!(ctrl.state().error.as_deref(), Some("A thread's title cannot be empty."));
+}
+
+#[test]
+fn a_rows_menu_asks_lever_for_a_new_title_and_copies_the_thread_when_its_markdown_comes() {
+    let mut ctrl = controller_with_two_threads();
+    let effects = act(&mut ctrl, ThreadAction::RegenerateTitle("t-2".into()));
+    assert!(has_command(&effects, |cmd| matches!(
+        cmd,
+        AgentCommand::RegenerateTitle { thread } if thread == "t-2"
+    )));
+
+    let copy = |thread: &str, what| ThreadAction::Copy {
+        thread: thread.into(),
+        what,
+    };
+    // The ID and the folder are the shell's to copy at once.
+    let effects = act(&mut ctrl, copy("t-2", CopyWhat::Id));
+    assert!(effects.contains(&AgentEffect::Copy("t-2".into())), "{effects:?}");
+    let effects = act(&mut ctrl, copy("t-1", CopyWhat::Path));
+    assert!(
+        effects.contains(&AgentEffect::Copy("/home/person/Code/site".into())),
+        "{effects:?}"
+    );
+    // A thread with no folder has none to copy.
+    let effects = act(&mut ctrl, copy("t-2", CopyWhat::Path));
+    assert!(
+        !effects.iter().any(|e| matches!(e, AgentEffect::Copy(_))),
+        "{effects:?}"
+    );
+    assert_eq!(
+        ctrl.state().error.as_deref(),
+        Some("This thread has no folder to copy.")
+    );
+
+    // The thread itself is Lever's to give, as Markdown, and is copied when
+    // it comes. Markdown nobody asked for is copied nowhere.
+    let effects = act(&mut ctrl, copy("t-2", CopyWhat::Thread));
+    assert!(has_command(&effects, |cmd| matches!(
+        cmd,
+        AgentCommand::Transcript { thread } if thread == "t-2"
+    )));
+    assert!(!effects.iter().any(|e| matches!(e, AgentEffect::Copy(_))));
+    let effects = ctrl.handle_event(AgentEvent::Transcript {
+        thread: "t-1".into(),
+        markdown: "# First\n".into(),
+    });
+    assert!(
+        !effects.iter().any(|e| matches!(e, AgentEffect::Copy(_))),
+        "{effects:?}"
+    );
+    let effects = ctrl.handle_event(AgentEvent::Transcript {
+        thread: "t-2".into(),
+        markdown: "# Second\n".into(),
+    });
+    assert!(effects.contains(&AgentEffect::Copy("# Second\n".into())), "{effects:?}");
+    let again = ctrl.handle_event(AgentEvent::Transcript {
+        thread: "t-2".into(),
+        markdown: "# Second\n".into(),
+    });
+    assert!(!again.iter().any(|e| matches!(e, AgentEffect::Copy(_))), "copied once");
+}
+
+#[test]
+fn a_rows_menu_archives_and_deletes_its_own_thread_and_leaves_the_one_in_front() {
+    let mut ctrl = controller_with_two_threads();
+
+    let effects = act(&mut ctrl, ThreadAction::ArchiveThread("t-2".into()));
+    assert!(has_command(&effects, |cmd| matches!(
+        cmd,
+        AgentCommand::Lifecycle { thread, delete: false } if thread == "t-2"
+    )));
+    assert!(!ctrl.state().loading, "the thread in front waits on nothing");
+    assert_eq!(ctrl.state().thread.as_deref(), Some("t-1"));
+
+    // Delete asks first, about the row's thread.
+    let effects = act(&mut ctrl, ThreadAction::AskDeleteThread("t-2".into()));
+    assert!(!has_command(&effects, |cmd| matches!(
+        cmd,
+        AgentCommand::Lifecycle { .. }
+    )));
+    assert!(ctrl.confirm_delete());
+    assert_eq!(ctrl.render_snapshot().delete_target.as_deref(), Some("t-2"));
+    // Cancel forgets which thread was asked about.
+    let _ = act(&mut ctrl, ThreadAction::CancelDelete);
+    assert!(!ctrl.confirm_delete());
+    assert_eq!(ctrl.render_snapshot().delete_target, None);
+
+    let _ = act(&mut ctrl, ThreadAction::AskDeleteThread("t-2".into()));
+    let effects = act(&mut ctrl, ThreadAction::Delete);
+    assert!(has_command(&effects, |cmd| matches!(
+        cmd,
+        AgentCommand::Lifecycle { thread, delete: true } if thread == "t-2"
+    )));
+    assert!(!ctrl.confirm_delete());
+    assert_eq!(ctrl.state().thread.as_deref(), Some("t-1"));
+    let _ = ctrl.handle_event(AgentEvent::Lifecycle {
+        thread: "t-2".into(),
+        deleted: true,
+        warning: None,
+    });
+    assert_eq!(
+        ctrl.state().thread.as_deref(),
+        Some("t-1"),
+        "the thread in front is still in front"
+    );
+    assert!(ctrl.state().threads.iter().all(|t| t.thread != "t-2"));
+
+    // Asked from the row of the thread in front, it is the question the
+    // thread's own Delete asks, and deletes that thread.
+    let _ = act(&mut ctrl, ThreadAction::AskDeleteThread("t-1".into()));
+    assert_eq!(ctrl.render_snapshot().delete_target, None);
+    let effects = act(&mut ctrl, ThreadAction::Delete);
+    assert!(has_command(&effects, |cmd| matches!(
+        cmd,
+        AgentCommand::Lifecycle { thread, delete: true } if thread == "t-1"
+    )));
+    assert!(ctrl.state().loading);
+}
+
+/// Two threads, with a draft left in `t-1` and `t-2` in front.
+fn controller_with_a_draft_behind() -> AgentController {
+    use super::types::ResumedThread;
+
+    let mut ctrl = controller_with_two_threads();
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("keep me".into()));
+    let _ = act(&mut ctrl, ThreadAction::Open("t-2".into()));
+    let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        thread: "t-2".into(),
+        title: "Second".into(),
+        cwd: String::new(),
+        instance: None,
+        harness_name: None,
+        model: None,
+        effort: None,
+        mode: None,
+        working: false,
+        turns: Vec::new(),
+    }));
+    assert_eq!(ctrl.draft_for("t-1"), Some("keep me"));
+    assert_eq!(ctrl.state().thread.as_deref(), Some("t-2"));
+    ctrl
+}
+
+fn revokes_all_of(effects: &[AgentEffect], id: &str) -> bool {
+    effects.iter().any(|e| {
+        matches!(
+            e,
+            AgentEffect::RevokeShare { thread, kind: None, target: None, token: None } if thread == id
+        )
+    })
+}
+
+#[test]
+fn a_row_delete_or_archive_lever_refuses_keeps_the_threads_draft_and_shares() {
+    for (delete, code, message) in [
+        (
+            true,
+            "working",
+            "Stop this thread and wait for it to finish before deleting it.",
+        ),
+        (false, "storage-error", "The record could not be written."),
+    ] {
+        let mut ctrl = controller_with_a_draft_behind();
+        let effects = if delete {
+            let _ = act(&mut ctrl, ThreadAction::AskDeleteThread("t-1".into()));
+            act(&mut ctrl, ThreadAction::Delete)
+        } else {
+            act(&mut ctrl, ThreadAction::ArchiveThread("t-1".into()))
+        };
+        assert!(has_command(&effects, |cmd| matches!(
+            cmd,
+            AgentCommand::Lifecycle { thread, .. } if thread == "t-1"
+        )));
+        // Lever has not answered: the thread may yet stay.
+        assert_eq!(ctrl.draft_for("t-1"), Some("keep me"), "delete={delete}");
+        assert!(!revokes_all_of(&effects, "t-1"), "delete={delete}: {effects:?}");
+
+        let effects = ctrl.handle_event(AgentEvent::EndRefused {
+            thread: "t-1".into(),
+            code: code.into(),
+            message: message.into(),
+        });
+        assert_eq!(ctrl.draft_for("t-1"), Some("keep me"), "delete={delete}");
+        assert!(!revokes_all_of(&effects, "t-1"), "delete={delete}: {effects:?}");
+        assert_eq!(ctrl.state().error.as_deref(), Some(message));
+        assert_eq!(ctrl.state().thread.as_deref(), Some("t-2"));
+    }
+}
+
+#[test]
+fn a_thread_lever_ends_keeps_no_draft_and_no_share() {
+    // Asked from its row here.
+    let mut ctrl = controller_with_a_draft_behind();
+    let _ = act(&mut ctrl, ThreadAction::ArchiveThread("t-1".into()));
+    let effects = ctrl.handle_event(AgentEvent::Lifecycle {
+        thread: "t-1".into(),
+        deleted: false,
+        warning: None,
+    });
+    assert_eq!(ctrl.draft_for("t-1"), None);
+    assert!(revokes_all_of(&effects, "t-1"), "{effects:?}");
+    assert_eq!(ctrl.state().thread.as_deref(), Some("t-2"));
+
+    // Deleted by another client: nothing was asked here.
+    let mut ctrl = controller_with_a_draft_behind();
+    let effects = ctrl.handle_event(AgentEvent::Lifecycle {
+        thread: "t-1".into(),
+        deleted: true,
+        warning: None,
+    });
+    assert_eq!(ctrl.draft_for("t-1"), None);
+    assert!(revokes_all_of(&effects, "t-1"), "{effects:?}");
+}
+
+#[test]
+fn a_refusal_about_a_row_whose_thread_is_gone_leaves_the_thread_in_front() {
+    let mut ctrl = controller_with_a_draft_behind();
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("half a message".into()));
+    let _ = act(&mut ctrl, ThreadAction::AskDeleteThread("t-1".into()));
+    let _ = act(&mut ctrl, ThreadAction::Delete);
+    // Another client deleted it first.
+    let _ = ctrl.handle_event(AgentEvent::EndRefused {
+        thread: "t-1".into(),
+        code: "no-thread".into(),
+        message: "This thread no longer exists.".into(),
+    });
+    assert_eq!(
+        ctrl.state().thread.as_deref(),
+        Some("t-2"),
+        "the thread being read stays in front"
+    );
+    assert!(!ctrl.state().list_view);
+    assert_eq!(ctrl.state().error.as_deref(), Some("This thread no longer exists."));
+}
+
+#[test]
+fn a_refused_archive_or_delete_of_the_thread_in_front_is_that_threads_error() {
+    // Refused: the thread stays, and waits on nothing.
+    let mut ctrl = controller_with_two_threads();
+    let _ = act(&mut ctrl, ThreadAction::ArchiveThread("t-1".into()));
+    assert!(ctrl.state().loading);
+    let _ = ctrl.handle_event(AgentEvent::EndRefused {
+        thread: "t-1".into(),
+        code: "storage-error".into(),
+        message: "The record could not be written.".into(),
+    });
+    assert!(!ctrl.state().loading);
+    assert_eq!(ctrl.state().thread.as_deref(), Some("t-1"));
+
+    // Gone already: nothing is left to show.
+    let mut ctrl = controller_with_two_threads();
+    let _ = act(&mut ctrl, ThreadAction::ArchiveThread("t-1".into()));
+    let _ = ctrl.handle_event(AgentEvent::EndRefused {
+        thread: "t-1".into(),
+        code: "no-thread".into(),
+        message: "This thread no longer exists.".into(),
+    });
+    assert!(!ctrl.state().loading);
+    assert_eq!(ctrl.state().thread, None);
+}
+
+#[test]
+fn the_thread_the_drawer_shows_is_seen_once_and_one_marked_unread_stays_so_while_in_front() {
+    let mut ctrl = controller_with_two_threads();
+    let unread = |first: bool, second: bool| {
+        let mut one = listed_thread("t-1", "First", "/home/person/Code/site");
+        one.unread = first;
+        let mut two = listed_thread("t-2", "Second", "");
+        two.unread = second;
+        AgentEvent::Threads {
+            threads: vec![one, two],
+            finished: false,
+        }
+    };
+    let seen = |effects: &[AgentEffect], id: &str| {
+        has_command(
+            effects,
+            |cmd| matches!(cmd, AgentCommand::MarkUnread { thread, unread: false } if thread == id),
+        )
+    };
+
+    // A turn of each ended: the one in front is looked at, the other is not.
+    let effects = ctrl.handle_event(unread(true, true));
+    assert!(seen(&effects, "t-1"), "{effects:?}");
+    assert!(!seen(&effects, "t-2"));
+    // Lever is told once, however many times its list comes before it says so.
+    let effects = ctrl.handle_event(unread(true, true));
+    assert!(!seen(&effects, "t-1"), "{effects:?}");
+    // Lever's list says it is read, and a later turn's end is seen again.
+    let _ = ctrl.handle_event(unread(false, true));
+    let effects = ctrl.handle_event(unread(true, true));
+    assert!(seen(&effects, "t-1"));
+    let _ = ctrl.handle_event(unread(false, true));
+
+    // The person marks the thread in front unread: it stays so while it is
+    // in front.
+    let effects = act(&mut ctrl, ThreadAction::MarkUnread("t-1".into()));
+    assert!(has_command(&effects, |cmd| matches!(
+        cmd,
+        AgentCommand::MarkUnread { thread, unread: true } if thread == "t-1"
+    )));
+    let effects = ctrl.handle_event(unread(true, true));
+    assert!(!seen(&effects, "t-1"), "{effects:?}");
+    assert_eq!(ctrl.render_snapshot().looked_at, None, "its row shows it unread");
+
+    // In the list, no thread is being looked at.
+    let effects = act(&mut ctrl, ThreadAction::List);
+    assert!(!seen(&effects, "t-1") && !seen(&effects, "t-2"));
+    // Opening the other thread looks at it, once Lever has given it: a
+    // thread that is still being opened has not been shown.
+    let effects = act(&mut ctrl, ThreadAction::Open("t-2".into()));
+    assert!(!seen(&effects, "t-2"), "{effects:?}");
+    let effects = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        thread: "t-2".into(),
+        title: "Second".into(),
+        cwd: String::new(),
+        instance: None,
+        harness_name: None,
+        model: None,
+        effort: None,
+        mode: None,
+        working: false,
+        turns: Vec::new(),
+    }));
+    assert!(seen(&effects, "t-2"), "{effects:?}");
+
+    // With the drawer away nothing is looked at.
+    let _ = ctrl.handle_intent(AgentIntent::DrawerClosed);
+    let _ = ctrl.handle_event(unread(true, false));
+    let effects = ctrl.handle_event(unread(true, true));
+    assert!(!seen(&effects, "t-2"), "{effects:?}");
+    // Until it comes back up, showing the thread.
+    let effects = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    assert!(seen(&effects, "t-2"), "{effects:?}");
+}
+
+#[test]
+fn lever_is_told_again_that_a_thread_was_looked_at_after_a_lost_connection() {
+    let mut ctrl = controller_with_two_threads();
+    let unread_first = || {
+        let mut one = listed_thread("t-1", "First", "/home/person/Code/site");
+        one.unread = true;
+        AgentEvent::Threads {
+            threads: vec![one, listed_thread("t-2", "Second", "")],
+            finished: false,
+        }
+    };
+    let seen = |effects: &[AgentEffect]| {
+        has_command(
+            effects,
+            |cmd| matches!(cmd, AgentCommand::MarkUnread { thread, unread: false } if thread == "t-1"),
+        )
+    };
+    assert!(seen(&ctrl.handle_event(unread_first())));
+    // The connection goes before Lever answers, and comes back with the
+    // thread still unread: it is said again.
+    // Without that, its list coming again would not have Lever told twice.
+    assert!(!seen(&ctrl.handle_event(unread_first())));
+    let _ = ctrl.handle_event(AgentEvent::Disconnected);
+    // The thread is kept in front, but Lever has yet to give it again: a
+    // turn that ended meanwhile has not been shown.
+    let mut effects = ctrl.handle_event(AgentEvent::Connected {
+        status: status(true, true),
+        resumed: None,
+        preserved_thread: Some("t-1".into()),
+        resume_error: None,
+    });
+    effects.extend(ctrl.handle_event(unread_first()));
+    assert!(!seen(&effects), "{effects:?}");
+    // Lever gives it, and is told it was looked at.
+    let effects = ctrl.handle_event(AgentEvent::Recovered(super::types::ResumedThread {
+        thread: "t-1".into(),
+        title: "First".into(),
+        cwd: "/home/person/Code/site".into(),
+        instance: None,
+        harness_name: None,
+        model: None,
+        effort: None,
+        mode: None,
+        working: false,
+        turns: Vec::new(),
+    }));
+    assert!(seen(&effects), "{effects:?}");
+}
+
+#[test]
+fn a_refusal_from_a_row_or_a_title_not_written_is_said_and_ends_nothing_the_person_has_under_way() {
+    let mut ctrl = controller_with_two_threads();
+    let _ = act(&mut ctrl, ThreadAction::RegenerateTitle("t-2".into()));
+    // The person sends in the thread in front before Lever says what became
+    // of what was asked of the other thread's row.
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("carry on".into()));
+    let _ = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(ctrl.state().sending, "the message is on its way");
+    for message in [
+        "No title was written: The Model is out of credit.",
+        "This thread no longer exists.",
+    ] {
+        let effects = ctrl.handle_event(AgentEvent::RowRefused {
+            thread: "t-2".into(),
+            message: message.into(),
+        });
+        assert_eq!(ctrl.state().error.as_deref(), Some(message));
+        assert!(ctrl.state().sending, "the send is still under way");
+        assert_eq!(ctrl.state().thread.as_deref(), Some("t-1"), "the thread in front stays");
+        assert!(
+            !effects.iter().any(|e| matches!(e, AgentEffect::RevokeShare { .. })),
+            "{effects:?}"
+        );
+    }
+}
+
+#[test]
+fn a_thread_that_could_not_be_opened_is_not_looked_at() {
+    let mut ctrl = controller_with_two_threads();
+    let mut two = listed_thread("t-2", "Second", "");
+    two.unread = true;
+    let list = AgentEvent::Threads {
+        threads: vec![listed_thread("t-1", "First", "/home/person/Code/site"), two],
+        finished: false,
+    };
+    let seen = |effects: &[AgentEffect]| {
+        has_command(
+            effects,
+            |cmd| matches!(cmd, AgentCommand::MarkUnread { thread, unread: false } if thread == "t-2"),
+        )
+    };
+    let _ = ctrl.handle_event(list.clone());
+    assert_eq!(ctrl.render_snapshot().looked_at.as_deref(), Some("t-1"));
+
+    // The person picks the unread thread, and Lever cannot give it.
+    let mut effects = act(&mut ctrl, ThreadAction::Open("t-2".into()));
+    effects.extend(ctrl.handle_event(AgentEvent::Error {
+        code: "storage-error".into(),
+        message: "The record could not be read.".into(),
+        request: None,
+    }));
+    effects.extend(ctrl.handle_event(list.clone()));
+    assert!(!ctrl.state().loading);
+    assert!(!seen(&effects), "{effects:?}");
+    assert_eq!(
+        ctrl.render_snapshot().looked_at,
+        None,
+        "its row still says a turn ended unread"
+    );
+
+    // The same holds for the thread that was in front, picked again from
+    // the list after a turn of it ended there.
+    let mut ctrl = controller_with_two_threads();
+    let _ = act(&mut ctrl, ThreadAction::List);
+    let mut one = listed_thread("t-1", "First", "/home/person/Code/site");
+    one.unread = true;
+    let front_unread = AgentEvent::Threads {
+        threads: vec![one, listed_thread("t-2", "Second", "")],
+        finished: false,
+    };
+    let seen_first = |effects: &[AgentEffect]| {
+        has_command(
+            effects,
+            |cmd| matches!(cmd, AgentCommand::MarkUnread { thread, unread: false } if thread == "t-1"),
+        )
+    };
+    let mut effects = ctrl.handle_event(front_unread.clone());
+    effects.extend(act(&mut ctrl, ThreadAction::Open("t-1".into())));
+    effects.extend(ctrl.handle_event(AgentEvent::Error {
+        code: "storage-error".into(),
+        message: "The record could not be read.".into(),
+        request: None,
+    }));
+    effects.extend(ctrl.handle_event(front_unread));
+    assert!(!seen_first(&effects), "{effects:?}");
+    assert_eq!(ctrl.render_snapshot().looked_at, None);
+
+    // Picked again, and given this time, it is looked at.
+    let mut ctrl = controller_with_two_threads();
+    let _ = ctrl.handle_event(list.clone());
+    let _ = act(&mut ctrl, ThreadAction::Open("t-2".into()));
+    let effects = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        thread: "t-2".into(),
+        title: "Second".into(),
+        cwd: String::new(),
+        instance: None,
+        harness_name: None,
+        model: None,
+        effort: None,
+        mode: None,
+        working: false,
+        turns: Vec::new(),
+    }));
+    assert!(seen(&effects), "{effects:?}");
+    assert_eq!(ctrl.render_snapshot().looked_at.as_deref(), Some("t-2"));
+}
+
+#[test]
+fn a_thread_is_not_looked_at_while_a_delete_is_asked_about_in_its_place() {
+    let mut ctrl = controller_with_two_threads();
+    let mut one = listed_thread("t-1", "First", "/home/person/Code/site");
+    one.unread = true;
+    let front_unread = AgentEvent::Threads {
+        threads: vec![one, listed_thread("t-2", "Second", "")],
+        finished: false,
+    };
+    let seen = |effects: &[AgentEffect]| {
+        has_command(
+            effects,
+            |cmd| matches!(cmd, AgentCommand::MarkUnread { thread, unread: false } if thread == "t-1"),
+        )
+    };
+
+    // The question about another row's thread is on screen where the thread
+    // in front was, when a turn of the thread in front ends.
+    let _ = act(&mut ctrl, ThreadAction::AskDeleteThread("t-2".into()));
+    let effects = ctrl.handle_event(front_unread);
+    assert!(!seen(&effects), "{effects:?}");
+    assert_eq!(
+        ctrl.render_snapshot().looked_at,
+        None,
+        "its row says a turn ended unread"
+    );
+
+    // The question is put away, and the thread is on screen again.
+    let effects = act(&mut ctrl, ThreadAction::CancelDelete);
+    assert!(seen(&effects), "{effects:?}");
+    assert_eq!(ctrl.render_snapshot().looked_at.as_deref(), Some("t-1"));
 }

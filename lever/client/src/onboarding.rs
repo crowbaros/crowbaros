@@ -455,6 +455,7 @@ mod tests {
             ],
             new_thread: NewThreadStart::default(),
             last_pick: LastPick::default(),
+            titles: Default::default(),
             settings_path: None,
             settings_error: None,
         };

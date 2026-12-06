@@ -10,7 +10,7 @@
 use crate::harness::{self, HarnessConfig, HarnessDialect};
 use crate::sys;
 use crate::watcher::{StoreWatcher, WatchSpec};
-use crowbar_ipc::protocol::{HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, NewThreadStart};
+use crowbar_ipc::protocol::{HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, NewThreadStart, TitleModel};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fs::OpenOptions;
@@ -271,6 +271,9 @@ pub struct LeverSettings {
     pub instances: Vec<HarnessInstanceConfig>,
     #[serde(default)]
     pub new_thread: NewThreadStart,
+    /// Which harness instance and Model write a thread's title (ADR 0065).
+    #[serde(default, skip_serializing_if = "TitleModel::is_empty")]
+    pub titles: TitleModel,
 }
 
 impl Default for LeverSettings {
@@ -279,6 +282,7 @@ impl Default for LeverSettings {
             version: SETTINGS_VERSION,
             instances: default_instances(),
             new_thread: NewThreadStart::default(),
+            titles: TitleModel::default(),
         }
     }
 }
@@ -436,6 +440,25 @@ pub fn validate_new_thread(nt: &NewThreadStart) -> Result<(), String> {
     Ok(())
 }
 
+/// Validates which harness instance and Model write titles. A Model is one
+/// of an instance's, so it is named only with its instance.
+pub fn validate_titles(titles: &TitleModel) -> Result<(), String> {
+    if let Some(id) = titles.instance.as_deref()
+        && !is_valid_instance_id(id)
+    {
+        return Err(format!("Invalid harness instance ID {id:?} for titles."));
+    }
+    if let Some(model) = titles.model.as_deref() {
+        if model.trim().is_empty() || has_control(model) {
+            return Err("Invalid Model ID for titles.".to_string());
+        }
+        if titles.instance.is_none() {
+            return Err("A Model for titles is named with its harness instance.".to_string());
+        }
+    }
+    Ok(())
+}
+
 /// Validates a complete `LeverSettings` document.
 pub fn validate_settings(settings: &LeverSettings) -> Result<(), String> {
     if settings.version != SETTINGS_VERSION {
@@ -452,6 +475,7 @@ pub fn validate_settings(settings: &LeverSettings) -> Result<(), String> {
         }
     }
     validate_new_thread(&settings.new_thread)?;
+    validate_titles(&settings.titles)?;
     Ok(())
 }
 
