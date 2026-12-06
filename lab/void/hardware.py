@@ -63,6 +63,16 @@ IPV6 = re.compile(r'(?<![\w:])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{
 MAC = re.compile(r'\b[0-9a-f]{2}(?::[0-9a-f]{2}){5}\b', re.I)
 # The kernel names the machine's maker and model on its `DMI:` line.
 DMI = re.compile(r'DMI: .*')
+# What Fulcrum's log and the kernel's say a keyboard, a mouse, or a disk is:
+# its maker, its model, and its serial. What happened to it stays.
+PARTS = (
+    (re.compile(r'(input device added name=).*?( sysname=)'), r'\1an-input-device\2'),
+    (re.compile(r'(\binput: ).*?( as /)'), r'\1an-input-device\2'),
+    (re.compile(r'(\b(?:Product|Manufacturer|SerialNumber): ).*'), r'\1removed'),
+    (re.compile(r'\[[^\]\n]*\]( on usb-)'), r'[a-device]\1'),
+    (re.compile(r'(\bATA-\d+: ).*'), r'\1a-disk'),
+    (re.compile(r'(\bDirect-Access\s+).*'), r'\1a-disk'),
+)
 # Words the lab itself uses, which a machine's name may share.
 LAB_WORDS = {'crowbar', 'crowbaros', 'root', 'localhost', 'the', 'machine'}
 
@@ -355,6 +365,8 @@ class Machine:
         for identity in sorted(self.hidden, key=len, reverse=True):
             text = text.replace(identity, 'the-display')
         text = DMI.sub("DMI: the machine's model", text)
+        for part, hidden in PARTS:
+            text = part.sub(hidden, text)
         text = MAC.sub('xx:xx:xx:xx:xx:xx', text)
         text = IPV6.sub('an-ipv6-address', text)
         return IPV4.sub('an-ipv4-address', text)

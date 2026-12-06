@@ -471,6 +471,15 @@ class DesktopSession:
         self.point_at(x, y)
         self.devices.click()
 
+    def click_in(self, output, x, y):
+        """Click a point given within a display, in logical pixels, as
+        Fulcrum's screenshot reply gives a window's place: the display's own
+        place on the desktop is added."""
+        display = next((o for o in self.layout() if o['name'] == output), None)
+        if display is None:
+            raise RuntimeError(f'the desktop has no display {output}')
+        self.click_at(display['x'] + x, display['y'] + y)
+
     def key(self, *keys):
         for key in keys:
             self.devices.key(key, True)

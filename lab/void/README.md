@@ -354,8 +354,11 @@ The machine is named at run time, never in this repository:
 config, and `CROWBAR_HARDWARE_KEY` the key that logs in as root there, by
 default Base's `.lab/base/id_ed25519`, which every image of Base authorizes.
 The run keeps the machine's names, its network addresses, its network
-cards' addresses, the model the kernel names, and each monitor's maker,
-model, and serial out of its log, its results, and the files it saves. SSH
+cards' addresses, the model the kernel names, each monitor's maker, model,
+and serial, and the names Fulcrum's log and the kernel's give its keyboards,
+mice, and disks out of its log, its results, and the files it saves. The
+kernel's log names parts in more ways than the run knows, so read
+`kernel.log` before you share it. SSH
 keeps its record of the machine's host key outside the run's directory, and
 the run removes it as it ends. Its captures are of the machine's
 real display, so look at one before you share it.
@@ -435,9 +438,10 @@ What real hardware skips, each with its reason in `results.json`:
   Ethernet card and no Wi-Fi, and that the Bluetooth page shows no adapter:
   a real machine's devices are its own (`VM_DEVICES` in `desktop_suite.py`).
 - The captures of Quick Settings, of the OSD shown over it, and of Studio
-  Settings' Displays, Network, Bluetooth, and About pages, which may show
-  the machine's addresses, its network's name, its monitor's serial, or
-  what it is (`SHOWS_THE_MACHINE`), each recorded as a skipped check. The
+  Settings' Displays, Network, Bluetooth, Sound, and About pages, which may
+  show the machine's addresses, its network's name, its monitor's serial,
+  its audio devices' names, or what it is (`SHOWS_THE_MACHINE`), each
+  recorded as a skipped check. The
   checks of those pages still run. A failed run's `final-or-failure` capture
   is skipped too while the display may show one of them: after such a
   skipped capture, while Quick Settings is open, while Studio Settings is

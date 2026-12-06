@@ -232,6 +232,25 @@ class Redacting(unittest.TestCase):
         self.assertIn("DMI: the machine's model", redacted)
         self.assertNotIn(' machine is up', redacted)
 
+    def test_the_machines_keyboards_mice_and_disks_are_kept_out_of_the_logs_it_keeps(self):
+        text = ('INFO crowbar_compositor: input device added name=Maker Keyboard K100 sysname=event3\n'
+                'INFO crowbar_compositor: input device removed sysname=event3\n'
+                '[    2.1] input: Maker Mouse M5 as /devices/pci0000:00/0000:00:14.0/usb1/1-2/input/input7\n'
+                '[    2.0] usb 1-2: Product: Maker Mouse M5\n'
+                '[    2.0] usb 1-2: Manufacturer: Maker\n'
+                '[    2.0] usb 1-2: SerialNumber: ABC123XYZ\n'
+                '[    2.2] hid-generic 0003:1234:5678.0001: input,hidraw0: USB HID v1.11 Mouse [Maker Mouse M5] '
+                'on usb-0000:00:14.0-2/input0\n'
+                '[    1.4] ata1.00: ATA-11: Maker Disk D9, FW12, max UDMA/133\n'
+                '[    1.5] scsi 0:0:0:0: Direct-Access     Maker    Disk D9          FW12 PQ: 0 ANSI: 6\n')
+        redacted = self.machine.redact(text)
+        for secret in ('Maker', 'K100', 'M5', 'ABC123XYZ', 'D9'):
+            self.assertNotIn(secret, redacted)
+        # What happened stays: which device, and that it came and went.
+        for kept in ('input device added name=an-input-device sysname=event3',
+                     'input device removed sysname=event3', 'usb 1-2: Product:', 'ata1.00: ATA-11:', 'on usb-'):
+            self.assertIn(kept, redacted)
+
     def test_what_the_lab_itself_writes_is_left_alone(self):
         text = ('[18:40:33] guest$ chpst -u crowbar:crowbar crowbaros-shell; inet 127.0.0.1; ::1; '
                 'sha256 ' + 'ab' * 32 + '; kernel 6.18.64_1; crate::module')
@@ -522,6 +541,15 @@ class HardwareSession(unittest.TestCase):
         self.assertEqual(self.devices.sent, [('pointer', 680 / 1280, 695 / 720), ('click',),
                                              ('pointer', 0.5, 0.5), ('click',)])
 
+    def test_a_point_given_within_a_display_is_clicked_where_that_display_is(self):
+        # Fulcrum's screenshot reply gives a window's place within its display.
+        self.session.layout = lambda: [dict(FOUR_K[0], name='DP-1', x=0, y=0, width=1920, height=1080),
+                                       dict(FOUR_K[0], name='DP-2', x=1920, y=0, width=1920, height=1080)]
+        self.session.click_in('DP-2', 500, 400)
+        self.assertEqual(self.devices.sent, [('pointer', 2420 / 3840, 400 / 1080), ('click',)])
+        with self.assertRaises(RuntimeError):
+            self.session.click_in('DP-9', 1, 1)
+
     def test_a_pixel_of_the_lab_canvas_is_read_where_it_lands(self):
         self.devices.picture = (3840, 2160)
         self.assertEqual(self.session.pixel('drawer', 1250, 700), (3750 % 256, 1380 % 256, 7))
@@ -571,6 +599,13 @@ class HardwareSession(unittest.TestCase):
         self.shell_text = 'SHELL quick-settings open=true\n'
         self.session.diagnostics()
         self.assertTrue((self.machine.work / 'final-or-failure.png').exists())
+
+    def test_the_sound_page_which_names_the_machines_audio_devices_is_never_captured(self):
+        self.session.skip_captures = dict(desktop_suite.SHOWS_THE_MACHINE)
+        for name in ('05b-settings-sound-light', '06b-settings-sound-dark'):
+            self.session.capture(name)
+            self.assertFalse((self.machine.work / f'{name}.png').exists())
+            self.assertEqual(self.session.results[-1]['name'], f'capture {name}')
 
     def test_a_capture_that_may_show_the_machine_is_skipped_and_never_taken(self):
         self.session.skip_captures = {'settings-network': "the Network page may show the machine's addresses"}

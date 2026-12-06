@@ -246,6 +246,7 @@ SHOWS_THE_MACHINE = {
     'quick-settings': "Quick Settings may show the machine's network",
     'settings-network': "the Network page may show the machine's addresses and network names",
     'settings-bluetooth': "the Bluetooth page may show the machine's adapter and devices",
+    'settings-sound': "the Sound page names the machine's audio devices",
     'settings-about': 'the About page shows what the machine is',
     'settings-displays': "the Displays page shows each monitor's maker, model, and serial",
     'osd-light': 'Quick Settings is still open behind the OSD',

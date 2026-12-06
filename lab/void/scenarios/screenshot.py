@@ -90,10 +90,10 @@ print(hashlib.sha256(p.stdout).hexdigest())
     before = files()
     opened('sysrq')
     session.key('w')
-    # The window's place on the display, in logical pixels, and the display's scale.
+    # The window's place within its display, in logical pixels, and the display's scale.
     left, top, width, height = target['windows'][0]
     scale = target['scale_120'] / 120
-    session.click_at(left + width//2, top + height//2)
+    session.click_in(target['output'], left + width//2, top + height//2)
     saved(before, (round(width * scale), round(height * scale)), 'window',
           tolerance=0 if scale == 1 else math.ceil(scale))
 
@@ -117,7 +117,7 @@ print(hashlib.sha256(p.stdout).hexdigest())
     toolbar = b''.join(row[3*x:3*(x + w)] for row in rows[y:y + h])
     session.check('the saved display excludes the overlay toolbar', toolbar == reference)
     # wl-paste maps an ordinary surface to request the clipboard.
-    session.click_at(left + width//2, top + height//2)
+    session.click_in(target['output'], left + width//2, top + height//2)
     session.wait('Calculator regains focus after wl-paste', focused)
     session.key('ctrl', 'q')
     session.wait('Calculator closes after capture', lambda: all(c['address'] != address for c in session.snapshot()['clients']))
