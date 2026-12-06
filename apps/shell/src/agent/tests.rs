@@ -5379,7 +5379,12 @@ fn an_action_card_shows_its_fields_and_never_a_secret_one() {
     let card = action_request("crowbar_appearance_set", "theme light", |_| None).unwrap();
     assert!(card.fields.is_empty() && card.shows_detail);
 
-    let card = action_request("crowbar_appearance_set", r#"{"reduced_motion":false,"theme":"light"}"#, |_| None).unwrap();
+    let card = action_request(
+        "crowbar_appearance_set",
+        r#"{"reduced_motion":false,"theme":"light"}"#,
+        |_| None,
+    )
+    .unwrap();
     assert_eq!(
         card.fields,
         vec![field("Theme", &["light"]), field("Reduced motion", &["No"])]

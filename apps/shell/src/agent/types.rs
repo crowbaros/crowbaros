@@ -769,7 +769,13 @@ pub fn action_request_for(
         .filter(|name| input.contains_key(name.as_str()))
         .cloned()
         .collect();
-    names.extend(input.keys().filter(|name| !names.contains(name)).cloned().collect::<Vec<_>>());
+    names.extend(
+        input
+            .keys()
+            .filter(|name| !names.contains(name))
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
     let fields = names
         .into_iter()
         .filter_map(|name| {
@@ -804,11 +810,7 @@ fn field_lines(value: &serde_json::Value) -> Vec<String> {
         Value::Bool(true) => vec!["Yes".into()],
         Value::Bool(false) => vec!["No".into()],
         Value::Number(n) => vec![n.to_string()],
-        Value::String(s) => s
-            .lines()
-            .map(str::to_string)
-            .filter(|_| !s.trim().is_empty())
-            .collect(),
+        Value::String(s) => s.lines().map(str::to_string).filter(|_| !s.trim().is_empty()).collect(),
         Value::Array(items) => items.iter().flat_map(field_lines).collect(),
         Value::Object(_) => vec![value.to_string()],
     }

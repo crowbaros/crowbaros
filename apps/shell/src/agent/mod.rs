@@ -21,9 +21,9 @@ pub use controller::{
 pub use state::AgentState;
 pub use transport::{CommandSender, start_from_env};
 pub use types::{
-    Act, ActTone, ActionField, ActionRequest, AgentEvent, AgentViewSnapshot, AnswerPart, ControlBounds, DEFAULT_MODES, DetailLine, Mark, Provider,
-    Request, RequestView, RootSign, ShareAudit, ShareRequest, Subagent, SubagentState, Turn, TurnState,
-    act_display_status, action_request, format_act_detail, format_context_summary, format_elapsed, format_share_audit_line,
-    format_shares_summary, fullscreen_mark_overlay_output, mode_name, providers, request_detail_lines, request_view,
-    share_request_view, unix_now,
+    Act, ActTone, ActionField, ActionRequest, AgentEvent, AgentViewSnapshot, AnswerPart, ControlBounds, DEFAULT_MODES,
+    DetailLine, Mark, Provider, Request, RequestView, RootSign, ShareAudit, ShareRequest, Subagent, SubagentState,
+    Turn, TurnState, act_display_status, action_request, format_act_detail, format_context_summary, format_elapsed,
+    format_share_audit_line, format_shares_summary, fullscreen_mark_overlay_output, mode_name, providers,
+    request_detail_lines, request_view, share_request_view, unix_now,
 };

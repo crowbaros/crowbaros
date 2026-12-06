@@ -831,7 +831,13 @@ impl AgentSurface {
         for field in fields {
             let mut value = div().flex_1().min_w_0().flex().flex_col().text_color(rgb(p.text));
             for line in &field.lines {
-                value = value.child(div().w_full().min_w_0().font_family("IBM Plex Mono").child(line.clone()));
+                value = value.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .font_family("IBM Plex Mono")
+                        .child(line.clone()),
+                );
             }
             box_div = box_div.child(
                 div()
