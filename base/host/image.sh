@@ -18,7 +18,8 @@
 # one per line. Its arguments are the desktop's programs. For the lab's image,
 # LAB_PACKAGES are installed with the static xbps in XBPS, from REPOS, through
 # the package cache PKGCACHE, and STUB_MODEL and APPIMAGE_RUNTIME (if set) are
-# installed for checks and omitted from every person's image.
+# installed for checks and omitted from every person's image, as is LAB_BUILD,
+# the JSON mark of the build.
 set -eu
 # Do not leak a host-only TMPDIR into guest chroots (e.g. grub-mkstandalone).
 unset TMPDIR
@@ -224,6 +225,12 @@ if [ -n "${STUB_MODEL:-}" ]; then
 fi
 if [ -n "${APPIMAGE_RUNTIME:-}" ]; then
   install -D -m 644 "$APPIMAGE_RUNTIME" "$R/usr/local/lib/crowbar-lab/appimage-runtime"
+fi
+# The lab's image carries LAB_BUILD, the mark of the build it is, which a run
+# on real hardware names in its log.
+if [ -n "${LAB_BUILD:-}" ]; then
+  mkdir -p "$R/usr/local/lib/crowbar-lab"
+  printf '%s\n' "$LAB_BUILD" > "$R/usr/local/lib/crowbar-lab/build.json"
 fi
 
 # The boot menu, on the root.

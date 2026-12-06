@@ -662,6 +662,26 @@ class Desktop(BuildFixture):
         self.assertTrue(lab['STUB_MODEL'].endswith('lab/void/stub_model.py'))
         self.assertEqual(lab['OPENCODE'], '/opencode')
 
+    def test_a_lab_image_carries_a_mark_of_the_build_it_is(self):
+        # A run on real hardware names the build its disk holds, and checks
+        # the programs on it against the build's (#619).
+        self.root(['6.18.64_1'], nvidia=['6.18.64_1'])
+        image.build()
+        _, person = self.image_step()
+        self.assertEqual(person['LAB_BUILD'], '')
+        self.commands.clear()
+        self.envs.clear()
+        image.build(lab_account=True)
+        _, lab = self.image_step()
+        mark = json.loads(lab['LAB_BUILD'])
+        commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=rootfs.ROOT, text=True).strip()
+        self.assertEqual(mark['commit'], commit)
+        self.assertIsInstance(mark['dirty'], bool)
+        self.assertRegex(mark['built'], r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$')
+        self.assertEqual(mark['programs'], {name: 'digest' for name in image.binaries()})
+        image_sh = (rootfs.HERE / 'host/image.sh').read_text()
+        self.assertIn('printf \'%s\\n\' "$LAB_BUILD" > "$R/usr/local/lib/crowbar-lab/build.json"', image_sh)
+
     def test_opencode_ripgrep_and_git_are_bundled_in_base(self):
         self.assertIn('ripgrep', rootfs.CFG['packages'])
         self.assertIn('git', rootfs.CFG['packages'])
