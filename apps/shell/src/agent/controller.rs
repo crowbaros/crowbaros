@@ -606,9 +606,10 @@ pub struct AgentRenderSnapshot {
     /// The thread the delete question is about, when it is not the one in
     /// front.
     pub delete_target: Option<String>,
-    /// The thread in front that the person marked unread, which its row
-    /// shows as unread though the drawer is showing the thread.
-    pub kept_unread: Option<String>,
+    /// The thread the person is looking at: the one in front, once Lever
+    /// has given it, unless they marked it unread while it was in front. Its
+    /// row shows it read whatever the list says.
+    pub looked_at: Option<String>,
     pub project: ProjectFormState,
     pub project_form_open: bool,
     pub expanded_acts: HashSet<String>,
@@ -720,6 +721,10 @@ pub struct AgentController {
     /// The thread in front that the person marked unread: it stays so while
     /// it stays in front.
     kept_unread: Option<String>,
+    /// The thread in front that Lever has given the shell: one the person
+    /// picked is not looked at until it has opened, and never if it could
+    /// not be.
+    opened: Option<String>,
     /// The thread Lever was last told the person looked at, until its list
     /// says so too.
     seen_sent: Option<String>,
@@ -839,6 +844,7 @@ impl AgentController {
             delete_target: None,
             copying: HashSet::new(),
             kept_unread: None,
+            opened: None,
             seen_sent: None,
             project: ProjectFormState::default(),
             expanded_acts: HashSet::new(),
@@ -1179,7 +1185,7 @@ impl AgentController {
             highlight: self.highlight,
             confirm_delete: self.confirm_delete,
             delete_target: self.delete_target.clone(),
-            kept_unread: self.kept_unread.clone(),
+            looked_at: self.looked_at().map(str::to_string),
             project: self.project.clone(),
             project_form_open: self.project_form_open(),
             expanded_acts: self.expanded_acts.clone(),
@@ -1301,6 +1307,16 @@ impl AgentController {
         // across a lost connection: it is told again.
         if matches!(event, AgentEvent::Connected { .. } | AgentEvent::Disconnected) {
             self.seen_sent = None;
+        }
+        // Lever gave the thread, or took the message that began it: the
+        // drawer shows it now.
+        match &event {
+            AgentEvent::Resumed(thread) | AgentEvent::Recovered(thread) => self.opened = Some(thread.thread.clone()),
+            AgentEvent::Connected {
+                resumed: Some(thread), ..
+            } => self.opened = Some(thread.thread.clone()),
+            AgentEvent::Sent { thread, .. } => self.opened = Some(thread.clone()),
+            _ => {}
         }
         // A thread the person asked to copy goes to the clipboard as it comes.
         if let AgentEvent::Transcript { thread, markdown } = &event
@@ -2250,23 +2266,13 @@ impl AgentController {
         {
             self.seen_sent = None;
         }
-        // A thread still being opened has not been shown: it is looked at
-        // once Lever has given it, and not if it could not be opened.
-        if !self.drawer_up
-            || self.state.list_view
-            || self.state.loading
-            || self.confirm_delete
-            || !self.state.configured
-        {
+        if !self.drawer_up || self.confirm_delete || !self.state.configured || !self.state.connected {
             return;
         }
-        let Some(thread) = self.state.thread.clone() else {
+        let Some(thread) = self.looked_at().map(str::to_string) else {
             return;
         };
-        if !unread(&thread, &self.state.threads)
-            || self.kept_unread.as_deref() == Some(thread.as_str())
-            || self.seen_sent.as_deref() == Some(thread.as_str())
-        {
+        if !unread(&thread, &self.state.threads) || self.seen_sent.as_deref() == Some(thread.as_str()) {
             return;
         }
         self.seen_sent = Some(thread.clone());
@@ -2274,6 +2280,16 @@ impl AgentController {
             thread,
             unread: false,
         }));
+    }
+
+    /// The thread the person is looking at: the one in front, once Lever
+    /// has given it. A thread still being opened has not been shown, one
+    /// that could not be opened never is, and one the person marked unread
+    /// while it was in front stays unread until they leave it.
+    fn looked_at(&self) -> Option<&str> {
+        let thread = self.state.thread.as_deref()?;
+        (!self.state.list_view && self.opened.as_deref() == Some(thread) && self.kept_unread.as_deref() != Some(thread))
+            .then_some(thread)
     }
 
     fn set_composer_text(&mut self, text: impl Into<String>, effects: &mut Vec<AgentEffect>) {
@@ -2777,6 +2793,11 @@ impl AgentController {
                         None
                     }
                 };
+                // Another thread than the one in front is not shown until
+                // Lever has given it.
+                if self.state.thread != thread {
+                    self.opened = None;
+                }
                 if self.state.select_thread(thread.clone()) && self.state.configured {
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread }));
                 }

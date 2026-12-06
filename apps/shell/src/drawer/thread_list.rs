@@ -449,9 +449,10 @@ impl AgentSurface {
                 model_name,
                 home,
                 state.waits_note(&thread.thread),
-                // The thread the drawer shows is being looked at, but for
-                // one the person marked unread while it was in front.
-                current && controller.kept_unread.as_deref() != Some(thread.thread.as_str()),
+                // The thread the drawer shows is being looked at, once it
+                // has opened, but for one the person marked unread while
+                // it was in front.
+                controller.looked_at.as_deref() == Some(thread.thread.as_str()),
                 now,
             );
             let place = RowPlace {
@@ -783,6 +784,11 @@ impl AgentSurface {
         let Some(title) = title else {
             return;
         };
+        // A title cannot be given while Lever is out of reach, as the menu
+        // says: the field does not open to take one that would go nowhere.
+        if !self.model.read(cx).agent.state().connected {
+            return;
+        }
         self.finish_rename(true, window, cx);
         let all = 0..title.len();
         self.rename_was = title.clone();

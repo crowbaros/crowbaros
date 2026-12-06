@@ -5736,11 +5736,7 @@ fn the_thread_the_drawer_shows_is_seen_once_and_one_marked_unread_stays_so_while
     )));
     let effects = ctrl.handle_event(unread(true, true));
     assert!(!seen(&effects, "t-1"), "{effects:?}");
-    assert_eq!(
-        ctrl.render_snapshot().kept_unread.as_deref(),
-        Some("t-1"),
-        "its row shows it unread"
-    );
+    assert_eq!(ctrl.render_snapshot().looked_at, None, "its row shows it unread");
 
     // In the list, no thread is being looked at.
     let effects = act(&mut ctrl, ThreadAction::List);
@@ -5831,4 +5827,56 @@ fn a_refusal_from_a_row_or_a_title_not_written_is_said_and_ends_nothing_the_pers
             "{effects:?}"
         );
     }
+}
+
+#[test]
+fn a_thread_that_could_not_be_opened_is_not_looked_at() {
+    let mut ctrl = controller_with_two_threads();
+    let mut two = listed_thread("t-2", "Second", "");
+    two.unread = true;
+    let list = AgentEvent::Threads {
+        threads: vec![listed_thread("t-1", "First", "/home/person/Code/site"), two],
+        finished: false,
+    };
+    let seen = |effects: &[AgentEffect]| {
+        has_command(
+            effects,
+            |cmd| matches!(cmd, AgentCommand::MarkUnread { thread, unread: false } if thread == "t-2"),
+        )
+    };
+    let _ = ctrl.handle_event(list.clone());
+    assert_eq!(ctrl.render_snapshot().looked_at.as_deref(), Some("t-1"));
+
+    // The person picks the unread thread, and Lever cannot give it.
+    let mut effects = act(&mut ctrl, ThreadAction::Open("t-2".into()));
+    effects.extend(ctrl.handle_event(AgentEvent::Error {
+        code: "storage-error".into(),
+        message: "The record could not be read.".into(),
+        request: None,
+    }));
+    effects.extend(ctrl.handle_event(list.clone()));
+    assert!(!ctrl.state().loading);
+    assert!(!seen(&effects), "{effects:?}");
+    assert_eq!(
+        ctrl.render_snapshot().looked_at,
+        None,
+        "its row still says a turn ended unread"
+    );
+
+    // Picked again, and given this time, it is looked at.
+    let _ = act(&mut ctrl, ThreadAction::Open("t-2".into()));
+    let effects = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        thread: "t-2".into(),
+        title: "Second".into(),
+        cwd: String::new(),
+        instance: None,
+        harness_name: None,
+        model: None,
+        effort: None,
+        mode: None,
+        working: false,
+        turns: Vec::new(),
+    }));
+    assert!(seen(&effects), "{effects:?}");
+    assert_eq!(ctrl.render_snapshot().looked_at.as_deref(), Some("t-2"));
 }
