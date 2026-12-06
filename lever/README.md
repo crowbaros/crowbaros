@@ -1539,9 +1539,12 @@ other harness.
 
 **A new thread's first title.** A new thread on Claude Code is titled by a
 Model when its first message is sent, since Claude Code titles no session
-Lever drives. OpenCode titles its own sessions, and a program that speaks the
-Agent Client Protocol may, so Lever spends none of their Model on a first
-title: there the person asks with `regenerate-title`.
+Lever drives. A program that speaks the Agent Client Protocol (`acp`) may
+title its own sessions, so there Lever waits: when the thread's first turn
+ends `done` and the title is still the first line of the message, a Model
+writes it, from the message and its answer. A first turn that fails or is
+stopped asks for none. OpenCode titles its own sessions, so Lever spends none
+of its Model on a first title: there the person asks with `regenerate-title`.
 
 #### `make-project`
 

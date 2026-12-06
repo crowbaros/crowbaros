@@ -1226,6 +1226,15 @@ impl Service {
                         "turn": turn,
                     }),
                 });
+                // A harness that gave its session no title by the end of
+                // the thread's first turn has a Model write one.
+                if turn == 1 {
+                    broadcasts.extend(self.ask_for_first_title(
+                        thread_id,
+                        super::titles::FirstTitleAt::FirstTurnDone,
+                        log,
+                    ));
+                }
             }
             TurnOutcome::Stopped => {
                 // Cancellation may have happened before the harness ingested

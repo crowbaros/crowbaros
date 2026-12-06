@@ -905,7 +905,11 @@ impl Service {
             message: msg_event,
         });
         if target.new_thread {
-            broadcasts.extend(self.ask_for_first_title(&target.thread_id, log));
+            broadcasts.extend(self.ask_for_first_title(
+                &target.thread_id,
+                super::titles::FirstTitleAt::FirstMessage,
+                log,
+            ));
         }
 
         let handoff_prompt = if target.needs_handoff && !target.new_thread {

@@ -30,6 +30,15 @@ const MAX_MESSAGE_CHARS: usize = 2000;
 /// Claude Code's own name for its small Model.
 const CLAUDE_CODE_SMALL_MODEL: &str = "haiku";
 
+/// When Lever asks for a new thread's first title.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FirstTitleAt {
+    /// As the thread's first message is sent.
+    FirstMessage,
+    /// As the thread's first turn ends done.
+    FirstTurnDone,
+}
+
 /// A title someone asked for.
 struct TitleAsk {
     thread_id: String,
@@ -77,7 +86,8 @@ pub(super) struct TitleCoordinator {
     runs: BTreeMap<u64, TitleRun>,
     waiting: VecDeque<TitleAsk>,
     next_id: u64,
-    /// A new thread's first title is asked for with its first message.
+    /// A new thread's first title is asked of a Model where its harness
+    /// writes none.
     auto: bool,
     timeout: Duration,
 }
@@ -310,8 +320,9 @@ fn ok_with(broadcasts: Vec<Broadcast>) -> RequestOutcome {
 }
 
 impl Service {
-    /// Whether a new thread's first title is asked of a Model with its first
-    /// message. Lever's own service does; a service built for a test says so.
+    /// Whether a new thread's first title is asked of a Model where its
+    /// harness writes none. Lever's own service does; a service built for a
+    /// test says so.
     pub fn set_auto_titles(&mut self, auto: bool) {
         self.titles.auto = auto;
     }
@@ -498,11 +509,14 @@ impl Service {
         Ok((inst.id, model))
     }
 
-    /// Asks a Model for a new thread's first title, where Lever knows the
-    /// thread's harness titles no session of its own: Claude Code. OpenCode
-    /// titles its own, and a program that speaks the Agent Client Protocol
-    /// may, so on those a Model writes a title only when the person asks.
-    pub(super) fn ask_for_first_title(&mut self, thread: &str, log: &mut Log) -> Vec<Broadcast> {
+    /// Asks a Model for a new thread's first title, where the thread's
+    /// harness writes none. Claude Code titles no session Lever drives, so
+    /// it is asked with the thread's first message. A program that speaks
+    /// the Agent Client Protocol may title its own, so it is asked when the
+    /// thread's first turn has ended done and the title is still the first
+    /// line of the message. OpenCode titles its own sessions, and is not
+    /// asked.
+    pub(super) fn ask_for_first_title(&mut self, thread: &str, at: FirstTitleAt, log: &mut Log) -> Vec<Broadcast> {
         if !self.titles.auto {
             return Vec::new();
         }
@@ -513,7 +527,15 @@ impl Service {
             .flatten()
             .and_then(|meta| self.resolve_thread_instance(&meta))
             .and_then(|id| self.instance_config(&id).map(|inst| inst.kind));
-        if kind != Some(HarnessKind::ClaudeCode) {
+        let due = match (kind, at) {
+            (Some(HarnessKind::ClaudeCode), FirstTitleAt::FirstMessage) => true,
+            // No title has been given: not by the harness, a Model, or the person.
+            (Some(HarnessKind::Acp), FirstTitleAt::FirstTurnDone) => {
+                matches!(self.store.thread_title(thread), Ok(Some((_, None))))
+            }
+            _ => false,
+        };
+        if !due {
             return Vec::new();
         }
         match self.ask_for_title(thread, false, log) {

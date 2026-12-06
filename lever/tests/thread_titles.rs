@@ -286,14 +286,7 @@ fn a_new_threads_first_title_is_written_by_a_model_in_a_run_that_is_no_threads()
 }
 
 #[test]
-fn a_harness_that_may_title_its_own_sessions_is_asked_for_no_first_title() {
-    // A program that speaks the Agent Client Protocol may title its sessions
-    // as OpenCode does, so Lever spends none of its Model on a first title.
-    let mut other = rig(HarnessDialect::GenericAcp);
-    let thread = other.thread("tidy my notes", "s-1");
-    assert_eq!(other.harness.spawns(), 1);
-    assert_eq!(other.listed(&thread)["title"], "tidy my notes");
-
+fn opencode_titles_its_own_sessions_so_lever_asks_for_no_first_title() {
     let mut rig = rig(HarnessDialect::OpenCodeAcp);
     let thread = rig.thread("tidy my notes", "s-1");
     assert_eq!(rig.harness.spawns(), 1);
@@ -305,6 +298,120 @@ fn a_harness_that_may_title_its_own_sessions_is_asked_for_no_first_title() {
     });
     rig.read();
     assert_eq!(rig.listed(&thread)["title"], "Tidying notes");
+}
+
+#[test]
+fn a_harness_that_titled_nothing_by_its_first_turns_end_has_a_model_write_the_first_title() {
+    // A program that speaks the Agent Client Protocol may title its own
+    // sessions, so Lever waits for the first turn to end before it asks.
+    let mut rig = rig(HarnessDialect::GenericAcp);
+    let (reply, _) = rig.ask(json!({ "op": "send", "text": "tidy my notes" }));
+    let thread = reply["thread"].as_str().unwrap().to_string();
+    rig.harness.push_event(HarnessEvent::Initialized);
+    rig.read();
+    rig.harness.push_event(HarnessEvent::SessionReady {
+        thread_id: thread.clone(),
+        session_id: "s-1".into(),
+        afresh: false,
+        catalog: None,
+        current_model: None,
+    });
+    rig.read();
+    assert_eq!(rig.harness.spawns(), 1, "nothing is asked while the first turn works");
+    assert!(rig.listed(&thread).get("titling").is_none());
+
+    // The turn ends with the title still the first line of the message.
+    rig.harness.push_events([
+        HarnessEvent::TextChunk {
+            thread_id: thread.clone(),
+            text: "Three files, tidied.".into(),
+        },
+        HarnessEvent::PromptFinished {
+            thread_id: thread.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Done,
+        },
+    ]);
+    let said = rig.read();
+    assert_eq!(rig.harness.spawns(), 2, "a run of its own writes the title");
+    assert!(
+        updates_of(&said, &thread).iter().any(|m| m["titling"] == true),
+        "{said:?}"
+    );
+    let (run, prompt) = rig.open_title_run("s-title");
+    // The first title is written from the message and the answer it got.
+    assert!(prompt.contains("The person: tidy my notes"), "{prompt}");
+    assert!(prompt.contains("The Agent: Three files, tidied."), "{prompt}");
+    assert!(!prompt.contains("Its title now is"), "{prompt}");
+    rig.answer_title(&run, "Tidying the notes");
+    assert_eq!(rig.listed(&thread)["title"], "Tidying the notes");
+
+    // Later turns ask for nothing more.
+    let spawned = rig.harness.spawns();
+    rig.ask(json!({ "op": "send", "thread": thread, "text": "thanks" }));
+    rig.harness.push_event(HarnessEvent::PromptFinished {
+        thread_id: thread.clone(),
+        turn: 2,
+        outcome: TurnOutcome::Done,
+    });
+    rig.read();
+    assert_eq!(rig.harness.spawns(), spawned);
+}
+
+#[test]
+fn a_harness_that_titled_its_session_or_whose_first_turn_did_not_end_done_is_asked_for_no_title() {
+    // It titled its own session during the first turn.
+    let mut titled = rig(HarnessDialect::GenericAcp);
+    let (reply, _) = titled.ask(json!({ "op": "send", "text": "tidy my notes" }));
+    let thread = reply["thread"].as_str().unwrap().to_string();
+    titled.harness.push_event(HarnessEvent::Initialized);
+    titled.read();
+    titled.harness.push_events([
+        HarnessEvent::SessionReady {
+            thread_id: thread.clone(),
+            session_id: "s-1".into(),
+            afresh: false,
+            catalog: None,
+            current_model: None,
+        },
+        HarnessEvent::TitleUpdated {
+            thread_id: thread.clone(),
+            title: "The harness's own title".into(),
+        },
+        HarnessEvent::PromptFinished {
+            thread_id: thread.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Done,
+        },
+    ]);
+    titled.read();
+    assert_eq!(titled.harness.spawns(), 1);
+    assert_eq!(titled.listed(&thread)["title"], "The harness's own title");
+
+    // Its first turn failed: a harness that could not answer is not asked
+    // for a title either.
+    let mut failed = rig(HarnessDialect::GenericAcp);
+    let (reply, _) = failed.ask(json!({ "op": "send", "text": "tidy my notes" }));
+    let thread = reply["thread"].as_str().unwrap().to_string();
+    failed.harness.push_event(HarnessEvent::Initialized);
+    failed.read();
+    failed.harness.push_events([
+        HarnessEvent::SessionReady {
+            thread_id: thread.clone(),
+            session_id: "s-1".into(),
+            afresh: false,
+            catalog: None,
+            current_model: None,
+        },
+        HarnessEvent::PromptFinished {
+            thread_id: thread.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Failed("The Model is out of credit.".into()),
+        },
+    ]);
+    failed.read();
+    assert_eq!(failed.harness.spawns(), 1);
+    assert!(failed.listed(&thread).get("titling").is_none());
 }
 
 #[test]

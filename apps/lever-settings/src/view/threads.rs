@@ -15,8 +15,8 @@ use gpui::{Context, FontWeight, IntoElement, Window, div, prelude::*, px, rgb};
 
 /// The Titles harness picker's first choice: no instance is set.
 const TITLES_OWN_HARNESS: &str = "The thread's own harness";
-const TITLES_SUPPORTING: &str = "The harness and Model that write a thread's title: a new Claude Code thread's first \
-                                 title, and any thread's when you pick Regenerate title.";
+const TITLES_SUPPORTING: &str = "The harness and Model that write a thread's title: a new thread's first title where \
+                                 its harness writes none, and any thread's when you pick Regenerate title.";
 
 pub fn render_threads(
     view: &LeverSettingsView,
