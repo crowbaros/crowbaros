@@ -2,10 +2,10 @@
 //! filtering, and private `0600` MCP configuration handling.
 
 use super::format::{
-    CLAUDE_MODES, crowbar_mcp_tool_name, format_exit_plan_mode, format_tool_call, format_tool_result_detail,
-    from_claude_mode, normalize_tool_name, parse_account_auth, parse_ask_user_question, parse_initialize_catalog,
-    parse_initialize_commands, redact_claude_text, should_auto_allow_crowbar_mcp, single_choice_answers_map,
-    structured_question_answers_map, to_claude_mode,
+    CLAUDE_MODES, crowbar_mcp_tool_name, format_exit_plan_mode, format_permission_request, format_tool_call,
+    format_tool_result_detail, from_claude_mode, normalize_tool_name, parse_account_auth, parse_ask_user_question,
+    parse_initialize_catalog, parse_initialize_commands, redact_claude_text, should_auto_allow_crowbar_mcp,
+    single_choice_answers_map, structured_question_answers_map, to_claude_mode,
 };
 use super::protocol::{
     allow_control_response, is_valid_uuid, new_uuid_v4, question_updated_input, session_permission_updates,
@@ -1021,7 +1021,7 @@ fn format_exit_plan_mode_normalizes_tracked_plan_path() {
 #[test]
 fn an_os_actions_call_carries_every_field_of_its_input() {
     let home = Path::new("/home/person");
-    let search = format_tool_call(
+    let search = format_permission_request(
         "mcp__crowbar__software_search",
         &json!({ "query": "firefox", "limit": 5 }),
         home,
@@ -1031,7 +1031,20 @@ fn an_os_actions_call_carries_every_field_of_its_input() {
     let input: serde_json::Value = serde_json::from_str(&search.detail.expect("the input")).unwrap();
     assert_eq!(input, json!({ "query": "firefox", "limit": 5 }));
 
-    // Lever's own tools keep the one field that says what they do.
-    let terminal = format_tool_call("mcp__crowbar__read_terminal", &json!({ "path": "/dev/pts/3" }), home, None);
+    // The act's own row keeps the one field that says what it does, and so
+    // does a request for one of Lever's own tools.
+    let act = format_tool_call(
+        "mcp__crowbar__software_search",
+        &json!({ "query": "firefox", "limit": 5 }),
+        home,
+        None,
+    );
+    assert_eq!(act.detail.as_deref(), Some("firefox"));
+    let terminal = format_permission_request(
+        "mcp__crowbar__read_terminal",
+        &json!({ "path": "/dev/pts/3" }),
+        home,
+        None,
+    );
     assert_eq!(terminal.detail.as_deref(), Some("/dev/pts/3"));
 }

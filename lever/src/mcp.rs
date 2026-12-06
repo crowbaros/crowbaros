@@ -151,9 +151,14 @@ pub(crate) fn os_action_input_detail(tool: &str, input: &Value) -> Option<String
     if tool.is_empty() || is_builtin_tool(tool) {
         return None;
     }
+    /// Past this, an input is not kept whole in the record, and the request
+    /// shows what it would have before.
+    const MAX_BYTES: usize = 16 * 1024;
     let map = input.as_object().filter(|m| !m.is_empty())?;
     // A share's text never enters the record, even inside an action's input.
-    serde_json::to_string(&strip(&Value::Object(map.clone()))).ok()
+    serde_json::to_string(&strip(&Value::Object(map.clone())))
+        .ok()
+        .filter(|json| json.len() <= MAX_BYTES)
 }
 
 /// Returns Lever's built-in MCP tool definitions followed by any dynamic OS action

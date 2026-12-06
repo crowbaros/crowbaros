@@ -5333,6 +5333,12 @@ fn an_apps_start_card_names_the_app_and_what_it_opens() {
     assert_eq!(card.heading, "Start Chromium");
     assert_eq!(card.fields, vec![field("Link", &["https://example.org"])]);
     assert!(!card.shows_detail);
+    assert_eq!(card.app.as_deref(), Some("chromium.desktop"));
+
+    // A subagent's request, titled with the subagent's name before it.
+    let card = action_request("Explore: crowbar_apps_start", r#"{"id":"chromium.desktop"}"#, names)
+        .expect("a subagent's apps start is an action");
+    assert_eq!(card.heading, "Start Chromium");
 
     // Files, one to a line, and a field the card has never heard of.
     let card = action_request(

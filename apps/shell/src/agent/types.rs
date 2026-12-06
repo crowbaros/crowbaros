@@ -708,6 +708,8 @@ pub fn request_detail_lines(kind: &str, detail: &str) -> Vec<(DetailLine, String
 pub struct ActionRequest {
     /// What the act will do: `Start Chromium`, or the action's summary.
     pub heading: String,
+    /// The entry ID of the app an `apps start` asks to start.
+    pub app: Option<String>,
     pub fields: Vec<ActionField>,
     /// The request's detail is not an input Lever wrote, and the action has
     /// no secret field, so the detail is drawn as it came.
@@ -722,11 +724,12 @@ pub struct ActionField {
 }
 
 /// The card for a request whose title names one of the OS actions, as
-/// `crowbar_apps_start` or `mcp__crowbar__apps_start`, with its input in
-/// `detail` as Lever sends it. `app_name` names an app by its entry's ID.
+/// `crowbar_apps_start` or `mcp__crowbar__apps_start`, after a subagent's
+/// name or not, with its input in `detail` as Lever sends it. `app_name`
+/// names an app by its entry's ID.
 pub fn action_request(title: &str, detail: &str, app_name: impl Fn(&str) -> Option<String>) -> Option<ActionRequest> {
     use crowbar_actions::describe::{ActionId, descriptor_for};
-    let lower = title.trim().to_ascii_lowercase();
+    let lower = title.split_whitespace().last()?.to_ascii_lowercase();
     let tool = lower
         .strip_prefix("mcp__crowbar__")
         .or_else(|| lower.strip_prefix("crowbar_"))?;
@@ -747,17 +750,21 @@ pub fn action_request_for(
     let Ok(serde_json::Value::Object(mut input)) = serde_json::from_str::<serde_json::Value>(detail) else {
         return ActionRequest {
             heading: action.summary.clone(),
+            app: None,
             fields: Vec::new(),
             shows_detail: secrets.is_empty() && !detail.trim().is_empty(),
         };
     };
     input.retain(|name, _| !secrets.contains(&name.as_str()));
     let mut heading = action.summary.clone();
-    if (action.thing.as_str(), action.act.as_str()) == ("apps", "start")
+    let mut app = None;
+    if crowbar_actions::describe::ActionId::from_parts(&action.thing, &action.act)
+        == Some(crowbar_actions::describe::ActionId::AppsStart)
         && let Some(serde_json::Value::String(id)) = input.remove("id")
     {
         let name = app_name(&id).unwrap_or_else(|| id.trim_end_matches(".desktop").to_string());
         heading = format!("Start {name}");
+        app = Some(id);
     }
     // In the order the catalog lists them, then any it does not.
     let mut names: Vec<String> = action
@@ -788,6 +795,7 @@ pub fn action_request_for(
         .collect();
     ActionRequest {
         heading,
+        app,
         fields,
         shows_detail: false,
     }

@@ -1714,8 +1714,8 @@ mod tests {
 
     #[test]
     fn a_field_marked_write_only_is_secret_and_no_other_is() {
-        let mut network = descriptor_for(ActionId::AppsStart);
-        network.input_schema = json!({
+        let mut with_secret = descriptor_for(ActionId::AppsStart);
+        with_secret.input_schema = json!({
             "type": "object",
             "properties": {
                 "name": { "type": "string" },
@@ -1723,7 +1723,7 @@ mod tests {
                 "hidden": { "type": "boolean", "writeOnly": false }
             }
         });
-        assert_eq!(network.secret_inputs(), vec!["passphrase"]);
+        assert_eq!(with_secret.secret_inputs(), vec!["passphrase"]);
         assert!(descriptor_for(ActionId::AppsStart).secret_inputs().is_empty());
     }
 

@@ -7497,9 +7497,7 @@ impl Render for AgentSurface {
                 .iter()
                 .flat_map(|t| &t.requests)
                 .filter_map(|r| {
-                    let id = serde_json::from_str::<serde_json::Value>(&r.detail).ok()?["id"]
-                        .as_str()?
-                        .to_string();
+                    let id = agent::action_request(&r.title, &r.detail, |_| None)?.app?;
                     let app = apps.iter().find(|a| a.id == id)?;
                     Some((id, app.name.clone()))
                 })
