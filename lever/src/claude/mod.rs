@@ -18,10 +18,10 @@ use crate::harness::{
 use crate::mcp::{self, McpServerSpec};
 use crowbar_ipc::protocol::RequestQuestion;
 use format::{
-    crowbar_mcp_tool_name, format_exit_plan_mode, format_tool_call, format_tool_result_detail, from_claude_mode,
-    parse_account_auth, parse_ask_user_question, parse_initialize_catalog, parse_initialize_commands,
-    redact_claude_text, should_auto_allow_crowbar_mcp, single_choice_answers_map, structured_question_answers_map,
-    to_claude_mode,
+    crowbar_mcp_tool_name, format_exit_plan_mode, format_permission_request, format_tool_call,
+    format_tool_result_detail, from_claude_mode, parse_account_auth, parse_ask_user_question, parse_initialize_catalog,
+    parse_initialize_commands, redact_claude_text, should_auto_allow_crowbar_mcp, single_choice_answers_map,
+    structured_question_answers_map, to_claude_mode,
 };
 use protocol::{
     CanUseToolRequest, allow_control_response, apply_flag_settings_request, cancel_async_message_request,
@@ -907,7 +907,8 @@ impl ClaudeHarness {
                         .or_default()
                         .insert(call_id.clone());
                 }
-                let fmt = format_tool_call(&req.tool_name, &req.input, &self.home, req.display_name.as_deref());
+                let fmt =
+                    format_permission_request(&req.tool_name, &req.input, &self.home, req.display_name.as_deref());
                 let session_updates = session_permission_updates(&req.permission_suggestions);
                 let mut answers = vec![("once".to_string(), "Allow once".to_string())];
                 if !session_updates.is_empty() {

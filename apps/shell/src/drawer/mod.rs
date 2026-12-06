@@ -855,6 +855,9 @@ pub struct AgentSurface {
     /// What the person answered a request with, by the act it was about, as
     /// of the frame being drawn.
     pub(crate) act_outcomes: std::collections::HashMap<String, String>,
+    /// The names of the apps the requests in front ask to start, by their
+    /// entries' IDs, as of the frame being drawn.
+    pub(crate) app_names: std::collections::HashMap<String, String>,
     /// The blocks of code the person set to scroll sideways, not wrap.
     pub(crate) unwrapped_code: std::collections::HashSet<String>,
     /// The block of code copied a moment ago, which says so.
@@ -1063,6 +1066,7 @@ impl AgentSurface {
             act_chars: 40,
             home: None,
             act_outcomes: Default::default(),
+            app_names: Default::default(),
             unwrapped_code: Default::default(),
             copied_code: None,
             code_thread: None,

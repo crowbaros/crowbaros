@@ -37,6 +37,7 @@ use crate::{
         },
     },
     appearance::{Preferences, Theme},
+    catalog::AppEntry,
     chrome, composer,
     compositor::{ActiveWindowUse, Client, CompositorClient, ShareAllowance, Snapshot, Summon, Workspace},
     events,
@@ -55,9 +56,10 @@ impl Render for Nothing {
 }
 
 /// The scenes, by name.
-pub const SCENES: [&str; 36] = [
+pub const SCENES: [&str; 37] = [
     "thread",
     "request",
+    "request-act",
     "request-question",
     "request-question-multi",
     "request-plan",
@@ -216,6 +218,16 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
             )
         });
         model.update(cx, |m, _| {
+            // The apps Base ships, not the ones on the machine drawing.
+            m.apps = vec![AppEntry {
+                id: "chromium.desktop".into(),
+                name: "Chromium".into(),
+                description: "Access the Internet".into(),
+                path: "/usr/share/applications/chromium.desktop".into(),
+                wm_class: "chromium-browser".into(),
+                keywords: String::new(),
+                icon_name: "chromium".into(),
+            }];
             m.drawer_place = DrawerPlace {
                 fraction: options
                     .width
@@ -702,6 +714,33 @@ fn chrome_thread() -> ResumedThread {
     )
 }
 
+/// A thread in Ask first whose Agent asks to start an app with a link.
+fn request_act_thread() -> ResumedThread {
+    let mut first = turn(
+        1,
+        "Open the CrowbarOS site in the browser.",
+        "I'll open it in Chromium.",
+        TurnState::Working,
+        (6, 0),
+    );
+    first.acts = vec![act("a1", "other", "crowbar_apps_start", ActState::Pending, None)];
+    first.requests = vec![Request {
+        id: "r1".into(),
+        act: Some("a1".into()),
+        subagent: None,
+        kind: "other".into(),
+        title: "crowbar_apps_start".into(),
+        detail: r#"{"id":"chromium.desktop","link":"https://example.org"}"#.into(),
+        path: None,
+        answers: answers(),
+        questions: Vec::new(),
+        state: RequestState::Waiting,
+        answer: None,
+        sending: None,
+    }];
+    resumed("t-open", "Open the CrowbarOS site", HOME, vec![first])
+}
+
 fn request_thread() -> ResumedThread {
     let mut first = turn(
         1,
@@ -1176,6 +1215,10 @@ fn scene(name: &str) -> Scene {
         },
         "request" => Scene {
             events: with(request_thread()),
+            then: Vec::new(),
+        },
+        "request-act" => Scene {
+            events: with(request_act_thread()),
             then: Vec::new(),
         },
         "share" | "share-menu" | "share-both" => {
@@ -2524,6 +2567,11 @@ mod tests {
                 "request-plan" => {
                     let req = &state.turns[0].requests[0];
                     assert_eq!(req.kind, "plan", "{name}");
+                }
+                "request-act" => {
+                    let req = &state.turns[0].requests[0];
+                    let card = crate::agent::action_request(&req.title, &req.detail, |_| None).expect("an action");
+                    assert_eq!(card.fields.len(), 1, "{name}");
                 }
                 "project" | "project-name" | "project-folder" => {
                     assert!(controller.project_form_open(), "{name}")

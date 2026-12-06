@@ -352,7 +352,8 @@ ACP today:
   files and runs no terminals for it, and answers those requests with
   JSON-RPC's "method not found". A `session/request_permission` becomes a
   request in its thread, with the exact command, or the file and the change,
-  and the answers the harness offers. The command and the change are shown as
+  or for one of the OS actions its whole input as JSON, and the answers the
+  harness offers. The command and the change are shown as
   the harness sends them, and a change longer than 400 lines is cut in what it
   takes out and what it puts in alike, so both show. It waits with no time
   limit until the person answers it, the harness withdraws it
@@ -2036,7 +2037,8 @@ Pushed to every connection subscribed to `thread`:
   structured prompts and `"plan"` for plan approval), `act` that act's ID,
   `subagent` the subagent's `sub-...` ID when a subagent asked it,
   `title` what the harness calls it, and `detail` the exact command, plan text,
-  or the change as lines that begin `-` and `+`. `path` is the file, for an
+  the change as lines that begin `-` and `+`, or for one of the OS actions
+  (`crowbar_apps_start`) its whole input as one JSON object. `path` is the file, for an
   edit. `answers` are those the harness offers, as `once`, `always`, `no`,
   and `never`, each with the harness's `name` for it. For `question` requests,
   optional `questions` carries structured items (`id`, `header`, `prompt`,
