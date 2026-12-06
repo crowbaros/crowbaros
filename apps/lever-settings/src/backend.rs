@@ -5,6 +5,7 @@
 use crate::drawer_place::{
     DrawerPlace, default_drawer_path, file_fingerprint, read_drawer_place_at, write_drawer_place_at,
 };
+use crowbar_actions::vendor_apps::{self, VendorAppDetails};
 use crowbar_ipc::frames::{FramedStream, LARGE_MAX_FRAME, VERSION_1};
 use crowbar_ipc::protocol::{
     ClientRequest, EffortInfo, Event, HarnessInstanceConfig, HarnessInstanceStatus, InstancesSnapshot, NewThreadStart,
@@ -71,6 +72,12 @@ pub trait LeverBackend: Send + Sync {
     fn set_new_thread(&self, new_thread: NewThreadStart) -> Result<NewThreadStart, BackendError>;
     fn set_title_model(&self, titles: TitleModel) -> Result<TitleModel, BackendError>;
     fn launch_sign_in(&self, instance_id: &str) -> Result<(), BackendError>;
+    /// A vendor app's recipe and where it downloads from: the `vendor-apps
+    /// show` action.
+    fn vendor_app(&self, recipe: &str) -> Result<VendorAppDetails, BackendError>;
+    /// Carries out a vendor app's recipe: the `vendor-apps install` action,
+    /// with its output as it comes. Blocks until the install ends.
+    fn install_vendor_app(&self, recipe: &str, on_output: &mut dyn FnMut(&str)) -> Result<(), BackendError>;
     fn read_drawer_place(&self) -> DrawerPlace;
     fn write_drawer_place(&self, place: DrawerPlace) -> Result<(), BackendError>;
 }
@@ -306,6 +313,14 @@ fn check_drawer_change(
     Ok(())
 }
 
+/// An OS action's error, with its kind as the code.
+fn action_refusal(err: crowbar_actions::ActionError) -> BackendError {
+    BackendError::Refused {
+        code: err.kind.as_str().to_string(),
+        message: err.message,
+    }
+}
+
 fn read_next_reply(stream: &mut FramedStream, deadline: Instant) -> Result<Reply, BackendError> {
     loop {
         let msg: ServerMessage = stream
@@ -457,6 +472,16 @@ impl LeverBackend for LiveLeverBackend {
         }
     }
 
+    fn vendor_app(&self, recipe: &str) -> Result<VendorAppDetails, BackendError> {
+        vendor_apps::show(recipe).map_err(action_refusal)
+    }
+
+    fn install_vendor_app(&self, recipe: &str, on_output: &mut dyn FnMut(&str)) -> Result<(), BackendError> {
+        vendor_apps::install(recipe, |_, chunk| on_output(chunk))
+            .map(|_| ())
+            .map_err(action_refusal)
+    }
+
     fn read_drawer_place(&self) -> DrawerPlace {
         self.drawer_path
             .as_deref()
@@ -502,6 +527,7 @@ mod tests {
                     watch_paths: vec![],
                 },
                 builtin: true,
+                installed: true,
                 state: InstanceState::SignedIn,
                 version: Some("2.1.0".into()),
                 signed_in_as: Some("person@example.org".into()),
@@ -513,6 +539,27 @@ mod tests {
             settings_path: Some("/home/person/.config/crowbaros/lever.json".into()),
             settings_error: None,
         }
+    }
+
+    #[test]
+    fn live_backend_installs_through_the_vendor_apps_action_and_reports_its_refusal() {
+        // The name is refused by the action itself before anything is read or
+        // fetched, so this touches nothing in the person's home.
+        let dir = std::env::temp_dir().join(format!("crowbar-ls-install-{}", std::process::id()));
+        let backend = LiveLeverBackend::new(dir.join("missing.sock"), None, dir.join("launcher.sock"));
+        let mut output = Vec::new();
+        let err = backend
+            .install_vendor_app("../claude-code", &mut |chunk| output.push(chunk.to_string()))
+            .unwrap_err();
+        assert!(
+            matches!(&err, BackendError::Refused { code, .. } if code == "invalid-input"),
+            "expected the action's invalid-input refusal, got {err:?}"
+        );
+        let err = backend.vendor_app("../claude-code").unwrap_err();
+        assert!(
+            matches!(&err, BackendError::Refused { code, .. } if code == "invalid-input"),
+            "expected the action's invalid-input refusal, got {err:?}"
+        );
     }
 
     #[test]

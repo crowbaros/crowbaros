@@ -442,6 +442,7 @@ impl Service {
         HarnessInstanceStatus {
             config: inst.clone(),
             builtin: settings::is_builtin(&inst.id),
+            installed: probe.installed,
             state,
             version: probe.version,
             signed_in_as: probe.signed_in_as,

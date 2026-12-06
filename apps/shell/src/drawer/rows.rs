@@ -413,6 +413,7 @@ mod tests {
                 watch_paths: Vec::new(),
             },
             builtin: true,
+            installed: true,
             state: if enabled {
                 InstanceState::SignedIn
             } else {

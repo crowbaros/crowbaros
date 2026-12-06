@@ -9,7 +9,7 @@ use crate::view::widgets::{
     accent_u32, attach_activation, attach_activation_custom_border, disconnected_notice, ghost_action,
     ghost_icon_action, hairline, harness_icon, status_line, subtle_button, switch,
 };
-use crowbar_ipc::protocol::{HarnessInstanceStatus, HarnessKind, InstanceState};
+use crowbar_ipc::protocol::{HarnessInstanceStatus, HarnessKind};
 use crowbar_ui::{
     FONT_MONO, RADIUS_CARD, RADIUS_CONTROL, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL,
     UiPalette,
@@ -83,7 +83,7 @@ pub fn render_harnesses(
                     check_focused,
                     palette,
                     view.action_cb(cx, |this, _, cx| {
-                        this.spawn_check_again(false, cx);
+                        this.spawn_check_again(None, false, cx);
                     }),
                 )),
         )
@@ -327,10 +327,10 @@ fn render_instance_detail(
     let draft = state.draft.as_ref();
     let dirty = state.draft_is_dirty();
     let accent = draft.map(|d| d.accent.as_str()).unwrap_or(inst.config.accent.as_str());
-    let can_sign_in = connected
-        && inst.config.kind != HarnessKind::Acp
-        && inst.config.enabled
-        && !matches!(inst.state, InstanceState::NotInstalled | InstanceState::Off);
+    let can_sign_in = connected && crate::state::can_sign_in(inst);
+    let installing = state.install.as_ref().filter(|run| run.id == inst.config.id);
+    let offer_install = installing.is_some() || crate::state::can_install(inst);
+    let can_install = connected && state.install.is_none() && state.confirm.is_none();
 
     let id_sign_in = id.clone();
     let accent_color = accent_u32(accent, inst.config.kind);
@@ -475,16 +475,54 @@ fn render_instance_detail(
                             .child("Status"),
                     )
                     .child(status_line(inst, palette))
-                    .when_some(inst.state_detail.clone(), |d, detail| {
+                    .when_some(installing, |d, run| {
                         d.child(
                             div()
+                                .truncate()
                                 .text_size(px(TEXT_SUPPORTING))
                                 .text_color(rgb(palette.muted))
-                                .child(detail),
+                                .child(match run.latest.as_deref() {
+                                    Some(line) => format!("Installing: {line}"),
+                                    None => format!("Installing {}…", run.name),
+                                }),
                         )
-                    }),
+                    })
+                    .when_some(
+                        inst.state_detail.clone().filter(|_| installing.is_none()),
+                        |d, detail| {
+                            d.child(
+                                div()
+                                    .text_size(px(TEXT_SUPPORTING))
+                                    .text_color(rgb(palette.muted))
+                                    .child(detail),
+                            )
+                        },
+                    ),
             )
-            .when(inst.config.kind != HarnessKind::Acp, |d| {
+            .when(offer_install, |d| {
+                let install_id = format!("harness-install-{id}");
+                let install_focus = view.focus_for(&install_id, cx);
+                let install_focused = install_focus.is_focused(window);
+                let id_install = id.clone();
+                d.child(subtle_button(
+                    install_id,
+                    if installing.is_some() {
+                        "Installing…"
+                    } else {
+                        "Install"
+                    },
+                    true,
+                    false,
+                    can_install,
+                    &install_focus,
+                    install_focused,
+                    palette,
+                    view.action_cb(cx, move |this, _, cx| {
+                        this.spawn_request_install(id_install.clone(), cx);
+                    }),
+                ))
+            })
+            .when(inst.config.kind != HarnessKind::Acp && !offer_install, |d| {
                 let sign_id = format!("harness-sign-in-{id}");
                 let sign_focus = view.focus_for(&sign_id, cx);
                 let sign_focused = sign_focus.is_focused(window);

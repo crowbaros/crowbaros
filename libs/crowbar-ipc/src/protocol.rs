@@ -412,6 +412,11 @@ pub struct HarnessInstanceStatus {
     pub config: HarnessInstanceConfig,
     #[serde(default)]
     pub builtin: bool,
+    /// Whether the instance's program was found at the last look. An
+    /// instance that is off still says so, so that Lever Settings can offer
+    /// to install it.
+    #[serde(default = "default_true")]
+    pub installed: bool,
     pub state: InstanceState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
@@ -2239,6 +2244,7 @@ mod tests {
             instances: vec![HarnessInstanceStatus {
                 config: cfg,
                 builtin: false,
+                installed: true,
                 state: InstanceState::SignedIn,
                 version: Some("2.4.1".into()),
                 signed_in_as: Some("alice@example.org".into()),

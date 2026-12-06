@@ -439,6 +439,7 @@ mod tests {
                 HarnessInstanceStatus {
                     config: sample_instance("opencode", HarnessKind::OpenCode, None),
                     builtin: true,
+                    installed: true,
                     state: InstanceState::NotSignedIn,
                     version: None,
                     signed_in_as: None,
@@ -447,6 +448,7 @@ mod tests {
                 HarnessInstanceStatus {
                     config: sample_instance("claude-work", HarnessKind::ClaudeCode, Some("/tmp/cw")),
                     builtin: false,
+                    installed: true,
                     state: InstanceState::NotSignedIn,
                     version: None,
                     signed_in_as: None,
