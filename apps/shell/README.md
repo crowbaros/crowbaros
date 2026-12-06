@@ -28,7 +28,7 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
   [--theme light] [--display-width 1280] [--width 900] [--place window] [--scroll top]
 ```
 
-Its scenes are `thread`, `request`, `request-question`, `request-question-multi`, `request-plan`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
+Its scenes are `thread`, `request`, `request-act`, `request-question`, `request-question-multi`, `request-plan`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
 `models`, `picker`, `picker-instances`, `picker-claude`, `trouble`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `delete`, `long`,
 `waits`, `waits-list`, and `waits-many`.
 

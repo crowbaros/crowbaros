@@ -55,9 +55,10 @@ impl Render for Nothing {
 }
 
 /// The scenes, by name.
-pub const SCENES: [&str; 36] = [
+pub const SCENES: [&str; 37] = [
     "thread",
     "request",
+    "request-act",
     "request-question",
     "request-question-multi",
     "request-plan",
@@ -702,6 +703,33 @@ fn chrome_thread() -> ResumedThread {
     )
 }
 
+/// A thread in Ask first whose Agent asks to start an app with a link.
+fn request_act_thread() -> ResumedThread {
+    let mut first = turn(
+        1,
+        "Open the CrowbarOS site in the browser.",
+        "I'll open it in Chromium.",
+        TurnState::Working,
+        (6, 0),
+    );
+    first.acts = vec![act("a1", "other", "crowbar_apps_start", ActState::Pending, None)];
+    first.requests = vec![Request {
+        id: "r1".into(),
+        act: Some("a1".into()),
+        subagent: None,
+        kind: "other".into(),
+        title: "crowbar_apps_start".into(),
+        detail: String::new(),
+        path: None,
+        answers: answers(),
+        questions: Vec::new(),
+        state: RequestState::Waiting,
+        answer: None,
+        sending: None,
+    }];
+    resumed("t-open", "Open the CrowbarOS site", HOME, vec![first])
+}
+
 fn request_thread() -> ResumedThread {
     let mut first = turn(
         1,
@@ -1176,6 +1204,10 @@ fn scene(name: &str) -> Scene {
         },
         "request" => Scene {
             events: with(request_thread()),
+            then: Vec::new(),
+        },
+        "request-act" => Scene {
+            events: with(request_act_thread()),
             then: Vec::new(),
         },
         "share" | "share-menu" | "share-both" => {

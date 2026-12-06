@@ -218,6 +218,22 @@ pub struct ActionDescriptor {
     pub output_schema: Value,
 }
 
+impl ActionDescriptor {
+    /// The input fields that may hold a secret, such as a passphrase: those
+    /// whose schema says `"writeOnly": true`. The person's interface never
+    /// draws them back.
+    pub fn secret_inputs(&self) -> Vec<&str> {
+        self.input_schema
+            .get("properties")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter(|(_, schema)| schema.get("writeOnly").and_then(Value::as_bool) == Some(true))
+            .map(|(name, _)| name.as_str())
+            .collect()
+    }
+}
+
 /// Top-level document printed by `crowbar describe`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CatalogDescription {
@@ -1695,6 +1711,21 @@ pub fn describe() -> CatalogDescription {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn a_field_marked_write_only_is_secret_and_no_other_is() {
+        let mut network = descriptor_for(ActionId::AppsStart);
+        network.input_schema = json!({
+            "type": "object",
+            "properties": {
+                "name": { "type": "string" },
+                "passphrase": { "type": "string", "writeOnly": true },
+                "hidden": { "type": "boolean", "writeOnly": false }
+            }
+        });
+        assert_eq!(network.secret_inputs(), vec!["passphrase"]);
+        assert!(descriptor_for(ActionId::AppsStart).secret_inputs().is_empty());
+    }
 
     #[test]
     fn every_action_id_is_described_with_valid_two_word_name_and_schemas() {

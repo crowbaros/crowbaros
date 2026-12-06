@@ -190,6 +190,10 @@ conventions:
    - `input_schema` and `output_schema` are standard JSON Schema objects so
      Lever hands `input_schema` directly to MCP `tools/list` without per-action
      code.
+   - An input field that may hold a secret, such as a passphrase, says
+     `"writeOnly": true` in its schema (`ActionDescriptor::secret_inputs`).
+     The Agent's surface never draws it on the card that asks the person
+     about the act.
    - `ActionId::ALL` is the exhaustive source of truth for both `describe()`
      and CLI dispatch; unit and integration tests fail if an action is missing
      from `describe()`.
