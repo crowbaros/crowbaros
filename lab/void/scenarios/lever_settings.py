@@ -7,6 +7,7 @@ real `vendor-apps install` action for the `claude-code` recipe, so the guest
 needs the network. Captures of each step are in the run's directory, as
 `lever-settings-install-*.png`.
 """
+import re
 import time
 
 import guest
@@ -29,6 +30,12 @@ def claude_code_line(session):
     out = session.run(f'chpst -u {person} env HOME={home} XDG_RUNTIME_DIR=/run/user/{void_base.PERSON_UID} '
                       'crowbar-agent harnesses')
     return next((line for line in out.splitlines() if line.startswith('claude-code')), '')
+
+
+def version_in(line):
+    """The version Lever probed, from its line for an instance, or `None`."""
+    match = re.search(r'\(v([^;)\s]+)', line)
+    return match[1] if match else None
 
 
 def install_claude_code(session):
@@ -66,6 +73,7 @@ def install_claude_code(session):
     after = s.wait('Lever looks again and finds Claude Code on and installed',
                    lambda: (line := claude_code_line(s)) and '  off' not in line
                    and 'not-installed' not in line and line, timeout=60)
+    s.note_harness('claude-code', version_in(after), "Lever's line for the instance after the install")
     time.sleep(3)
     s.capture('lever-settings-install-4-after')
     s.check('after the install, Claude Code is on and waits for its sign-in',

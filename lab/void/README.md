@@ -18,6 +18,8 @@ tag.
 | `desktop_check.py` | Thin CLI orchestrator for the desktop check and Base boot checks, on a fresh copy of Base's image, with retained diagnostics |
 | `desktop_suite.py` | The registry of the desktop check's scenarios, by name and in the suite's order, with the setup each needs to run alone |
 | `desktop_session.py` | Deep `DesktopSession` guest driver: QMP input/captures, pixel/region checks, IPC queries, `~/.config` backup/restore, and diagnostics |
+| `scorecard.py` | The scorecard each desktop check run writes, and the tool that compares two and measures each timing's noise |
+| `timing_noise.json` | Each timing's noise threshold, by target, as `scorecard.py noise` measured it |
 | `scenarios/` | Domain-organized desktop check scenarios: `shell.py`, `apps.py`, `fulcrum.py`, `notifications.py`, `agent_surface.py`, `agent_threads.py` (with `StubModelSession`), and `portal.py` |
 | `claude_check.py` | Headless Base boot check installing real Claude Code via `crowbar-install claude-code` and driving Lever against `stub_model.py` |
 | `evidence.py` | Shared timestamped evidence log and structured result recording used by the checks |
@@ -49,8 +51,8 @@ sooner: it boots the image the last build left and builds nothing. That image mu
 be one a check built: a person's own `base/void_base.py build` leaves one
 without the lab account, which refuses the checks' login. Such a run
 says `NOT EVIDENCE` in its log and on its `RESULT` line, and the desktop check
-writes `results-not-evidence.json` in place of `results.json`. A pull request needs a
-run without it.
+writes `results-not-evidence.json` and `scorecard-not-evidence.json` in place of
+`results.json` and `scorecard.json`. A pull request needs a run without it.
 
 The host needs what [Base's README](../../base/README.md#what-the-host-needs)
 lists, QEMU's virtio-gpu device included. Avoid running two checks or a Base
@@ -225,6 +227,95 @@ returns nonzero and retains `desktop.log`, `results.json`, the build log,
 service/kernel diagnostics, screenshots, and the failed disk in that run's
 directory. The desktop's accounts and services are described in
 [Base's README](../../base/README.md#the-desktops-accounts).
+
+### The scorecard
+
+Every desktop check run writes `scorecard.json` beside `results.json` in its
+run's directory, whether it passed, failed, or stopped partway. A run with
+`--no-build` writes `scorecard-not-evidence.json`. Nothing commits a
+scorecard. Comparing two tells whether `main` got better or worse between the
+runs (#620). The Claude Code check writes none.
+
+| Field | What it holds |
+| --- | --- |
+| `scorecard` | The format's version, 1. The tool refuses a scorecard of another |
+| `evidence` | `false` for a `--no-build` run, which is no evidence |
+| `commit` | The commit the run's checkout was on |
+| `dirty` | Whether the checkout had changes that were not committed |
+| `written` | When the run ended, in UTC |
+| `target` | `kind`: `vm`, or `hardware` once #619 adds it. `renderer` and `gpu`: what Fulcrum chose, from its last `renderer=` line in the run's `compositor.log`, or `null` without one. `renderer_reason`: why Fulcrum drew on the CPU, when it did. `how`: where these came from |
+| `only` | The scenario `--only` named, or `null` for the whole suite |
+| `model` | The Model the Agent's scenarios answered with: `stub` |
+| `harness` | `name`, `version`, and `how` the version was read. The suite's is OpenCode as Base pins it in `base/config.json`. `--only lever-settings-install` names the Claude Code it installed, from Lever's line for the instance |
+| `result` | `pass` when every scenario that was to run passed or was skipped; otherwise `fail` |
+| `scenarios` | Each scenario that was to run, in order: its `result`, and its `checks`, each with `name`, `result`, and `detail` |
+| `outside_scenarios` | Checks recorded before any scenario began: a run that stopped there |
+| `timings` | Each timing: `unit`, its `value` (the median of its `samples`), and `how` it was measured; or, with no source yet, a `null` value and what it `needs` |
+| `shots` | The run's captures, by name |
+
+A scenario or a check is `pass`, `fail`, `skipped`, or `not run`. A failed
+check ends the run, so the scenarios after it are `not run`. A scenario whose
+checks are all skipped is `skipped`. A check is skipped when the target
+cannot run it, with the reason as its `detail`: a scenario calls
+`session.skip(name, reason)`, and its row in `results.json` has `passed`
+`null` and `skipped` true. A target skips a whole scenario with
+`run_suite(session, built, skip={name: reason})`, or the same `skip` to
+`run_alone`, and the scenario records one skipped check, `scenario skipped`.
+Nothing on the VM skips today.
+
+The timings, and where each is read:
+
+| Timing | Source |
+| --- | --- |
+| `bar-after-workspaces-change` | Fulcrum's `layer crowbaros-bar drew N ms after the workspaces changed`, every one in the run |
+| `boot-to-unlock-screen` | None yet |
+| `unlock-to-desktop` | None yet |
+| `super-space-to-agent-surface` | None yet |
+| `ask-to-answer` | None yet |
+| `app-start-to-first-frame` | None yet |
+
+The lines Fulcrum, the shell, and the apps write carry no time, and runit
+adds none, so a timing needs a line that states its own duration, as the
+bar's does. Until Fulcrum or the shell writes one, the timing's `value` is
+`null` and its `needs` says what line would give it.
+
+The shots are the PNG captures the scenarios take, each at a fixed point and
+under the same name every run, so two runs' shots of one name show the same
+moment side by side.
+
+To compare two runs, give their scorecards or their run directories, the
+earlier first:
+
+```sh
+lab/void/scorecard.py compare A B          # lines a person or a skill reads
+lab/void/scorecard.py compare A B --json   # the same report, as JSON
+```
+
+Each line starts with what it reports: `NEWLY FAILS`, `NEWLY PASSES`, `RAN
+DIFFERENTLY` (a scenario skipped or not run in one run and not the other),
+`SKIPPED DIFFERENTLY`, `SLOWER`, `FASTER`, `WITHIN NOISE`, `NOT JUDGED` (a
+timing with no measured noise, or measured in one run alone), `SHOT ONLY IN
+A` or `B`, and `DIFFERS` when the runs differ in target, `only`, Model, or
+harness. The last line is `RESULT: nothing regressed` or `RESULT: regressed:`
+with what did. Either run being no evidence adds `NOT EVIDENCE`. The JSON
+holds the same: `newly_failing`, `newly_passing`, `ran_differently`,
+`skipped_differently`, `timings` (each with its `verdict`), `shots`,
+`differences`, `evidence`, and `regressed`. The tool exits 0 when nothing
+regressed, 1 when a check fails that did not fail in A or a timing is slower
+by more than its noise, and 2 when it cannot read a scorecard.
+
+Each timing's noise threshold is measured over repeated VM runs of one
+commit, and held by target in `timing_noise.json`. It is the spread of the
+runs' values, so only a move larger than any seen between runs of the same
+commit counts. To measure it, run the desktop check at least three times on
+one commit with no changes, then:
+
+```sh
+lab/void/scorecard.py noise RUN RUN RUN --write
+```
+
+No threshold has been measured yet, so `timing_noise.json` holds none, and
+the comparison reports each timing as not judged until one is.
 
 ### One scenario at a time
 

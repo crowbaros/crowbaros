@@ -16,6 +16,7 @@ from typing import Callable
 
 from scenarios import (agent_surface, agent_threads, apps, default_apps, fulcrum, launcher_entries, lever_settings,
                        notifications, portal, screenshot, shell, snapshots)
+from scorecard import SCENARIO_SKIPPED
 
 SETTINGS_CLASS = 'com.crowbaros.StudioSettings'
 # The dock's entries on the first display: Applications, Files, Chromium,
@@ -205,20 +206,39 @@ def start(session):
     session.ready()
 
 
-def run_suite(session, built):
+def skipped(session, name, reason):
+    """A scenario the target cannot run: it begins, records the one skipped
+    check that says why, and runs nothing."""
+    session.begin_scenario(name)
+    session.skip(SCENARIO_SKIPPED, reason)
+
+
+def run_suite(session, built, skip=None):
     """Run Base's boot checks and every desktop scenario in order, on one
-    boot. A failed check ends the run."""
+    boot. A failed check ends the run. `skip` names the scenarios the target
+    cannot run, each with the reason, and they are recorded as skipped."""
+    skip = skip or {}
+    for name in skip:
+        if not BY_NAME[name].in_suite:
+            raise KeyError(name)
     start(session)
     state = {'built': built}
     for scenario in SUITE:
+        if scenario.name in skip:
+            skipped(session, scenario.name, skip[scenario.name])
+            continue
         session.begin_scenario(scenario.name)
         scenario.run(session, state)
 
 
-def run_alone(session, built, name):
-    """Run one scenario alone: what it needs set up, then its checks."""
+def run_alone(session, built, name, skip=None):
+    """Run one scenario alone: what it needs set up, then its checks. When
+    `skip` names it, with the reason, it is recorded as skipped."""
     scenario = BY_NAME[name]
     start(session)
+    if name in (skip or {}):
+        skipped(session, name, skip[name])
+        return
     state = {'built': built}
     session.begin_scenario(name)
     for step in scenario.needs:

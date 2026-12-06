@@ -170,14 +170,27 @@ else:
 
 class ScenarioEvidence(evidence_mod.EvidenceLog):
     """The desktop check's evidence: each row names the scenario that
-    recorded it, or holds `None` when no scenario had begun."""
+    recorded it, or holds `None` when no scenario had begun. `begun` lists
+    the scenarios that began, in order, for the scorecard."""
 
     scenario = None
+
+    def __init__(self, *arguments, **keywords):
+        super().__init__(*arguments, **keywords)
+        self.begun = []
+
+    def begin(self, name):
+        self.scenario = name
+        self.begun.append(name)
 
     def record(self, name, condition, detail=''):
         passed = super().record(name, condition, detail)
         self.results[-1] = {'scenario': self.scenario, **self.results[-1]}
         return passed
+
+    def skip(self, name, reason):
+        super().skip(name, reason)
+        self.results[-1] = {'scenario': self.scenario, **self.results[-1]}
 
 
 class DesktopSession:
@@ -188,6 +201,10 @@ class DesktopSession:
         self.work = vm.work
         self.evidence = evidence or ScenarioEvidence(self.work / 'desktop.log', separator=' — ')
         self.qmp = qmp
+        # The harness behind the Agent's scenarios, when a scenario installed
+        # one in place of the OpenCode Base pins: name, version, and how the
+        # version was read.
+        self.harness = None
 
     @property
     def results(self):
@@ -200,8 +217,18 @@ class DesktopSession:
 
     def begin_scenario(self, name):
         """Name the scenario that begins on every row recorded from now on."""
-        self.evidence.scenario = name
+        self.evidence.begin(name)
         self.log(f'SCENARIO: {name}')
+
+    def skip(self, name, reason):
+        """A check this target cannot run, and why. It neither passes nor
+        fails, and the scorecard shows it skipped."""
+        self.evidence.skip(name, reason)
+
+    def note_harness(self, name, version, how):
+        """The harness the Agent's scenarios ran on, for the scorecard, when
+        it is not the OpenCode Base pins."""
+        self.harness = {'name': name, 'version': version, 'how': how}
 
     @property
     def logfile(self):

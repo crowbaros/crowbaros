@@ -18,6 +18,7 @@ import desktop_session
 import desktop_suite
 import evidence
 import guest
+import scorecard
 from scenarios import (agent_surface, agent_threads, apps, default_apps, fulcrum, launcher_entries, lever_settings,
                        notifications, portal, screenshot, shell, snapshots)
 import test_guest
@@ -413,6 +414,35 @@ class EvidenceAndStubSession(unittest.TestCase):
                 {'name': 'second', 'passed': False, 'detail': 'bad value'},
             ])
 
+    def test_a_skipped_check_records_its_reason_and_neither_passes_nor_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ev = evidence.EvidenceLog(Path(directory) / 'run.log')
+            self.addCleanup(ev.close)
+            ev.record('first', True)
+            ev.skip('Wi-Fi', 'the target has no Wi-Fi')
+            self.assertEqual(ev.results[-1], {'name': 'Wi-Fi', 'passed': None, 'detail': 'the target has no Wi-Fi',
+                                              'skipped': True})
+            self.assertEqual(ev.failed(), [])
+            self.assertEqual(ev.summary(), 'RESULT: 1 passed, 0 failed, 1 skipped')
+            self.assertIn('SKIP: Wi-Fi — the target has no Wi-Fi', (Path(directory) / 'run.log').read_text())
+
+    def test_a_skip_needs_a_reason(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ev = evidence.EvidenceLog(Path(directory) / 'run.log')
+            self.addCleanup(ev.close)
+            with self.assertRaises(ValueError):
+                ev.skip('Wi-Fi', '')
+
+    def test_a_skip_in_the_desktop_check_names_its_scenario(self):
+        with tempfile.TemporaryDirectory() as directory:
+            session = desktop_session.DesktopSession(FakeGuest(directory, lambda user, command: (1, '', '')))
+            self.addCleanup(session.close)
+            session.begin_scenario('boot-lock')
+            session.skip('Wi-Fi', 'the target has no Wi-Fi')
+            self.assertEqual(session.results, [{'scenario': 'boot-lock', 'name': 'Wi-Fi', 'passed': None,
+                                                'detail': 'the target has no Wi-Fi', 'skipped': True}])
+            self.assertEqual(session.evidence.begun, ['boot-lock'])
+
     def test_stub_model_session_tears_down_even_if_body_raises(self):
         commands = []
 
@@ -616,6 +646,9 @@ class Runs(unittest.TestCase):
     """What a whole run leaves behind, on a guest that is not there."""
 
     class Guest:
+        revision = 'f' * 40
+        dirty = False
+
         def __init__(self, work):
             self.work = Path(work)
             self.discarded = False
@@ -697,6 +730,99 @@ class Runs(unittest.TestCase):
         self.assertIn('RESULT (NOT EVIDENCE): 1 passed, 0 failed', log)
         self.assertIn(f'Not evidence: {vm.work}', log)
         self.assertNotIn('] Evidence:', log)
+
+
+class Scorecards(unittest.TestCase):
+    """Every run writes a scorecard beside its results (#620)."""
+
+    def main(self, *arguments, harness=None, stopped=None):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        vm = Runs.Guest(temporary.name)
+
+        def run(session, built, name=None):
+            # What the run's diagnostics keep of the guest: Fulcrum's log, and
+            # a capture.
+            (vm.work / 'compositor.log').write_text(
+                'INFO crowbar_compositor: renderer=gles gpu=virgl\n'
+                'INFO crowbar_compositor: layer crowbaros-bar drew 12.5 ms after the workspaces changed\n')
+            (vm.work / 'final-or-failure.png').write_bytes(b'')
+            session.begin_scenario(name or 'boot-lock')
+            session.record('stub', True)
+            if harness:
+                session.note_harness(*harness)
+            if stopped:
+                raise stopped
+
+        with patch.object(base, 'preflight'), patch.object(guest.Guest, 'create', return_value=vm), \
+                patch.object(guest, 'build_base', return_value={}), \
+                patch.object(desktop_check, 'run_suite', run), \
+                patch.object(desktop_check, 'run_alone', run), \
+                patch('sys.argv', ['desktop_check.py', *arguments]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            code = desktop_check.main()
+        return vm, code
+
+    def test_a_run_writes_its_scorecard_beside_results_json(self):
+        vm, code = self.main()
+        card = json.loads((vm.work / 'scorecard.json').read_text())
+        self.assertTrue((vm.work / 'results.json').exists())
+        self.assertEqual(card['scorecard'], scorecard.FORMAT)
+        self.assertEqual((card['commit'], card['dirty'], card['evidence']), ('f' * 40, False, True))
+        self.assertEqual(card['target'], {'kind': 'vm', 'renderer': 'gles', 'gpu': 'virgl',
+                                          'how': scorecard.TARGET_HOW})
+        self.assertEqual((card['only'], card['model']), (None, 'stub'))
+        self.assertEqual(card['harness'], {'name': 'opencode', 'version': base.CFG['opencode_version'],
+                                           'how': scorecard.PINNED_HOW})
+        self.assertEqual(list(card['scenarios']), [s.name for s in desktop_suite.SUITE])
+        self.assertEqual(card['scenarios']['boot-lock']['result'], 'pass')
+        self.assertEqual(card['scenarios']['snapshots']['result'], 'not run')
+        self.assertEqual(card['result'], 'fail')
+        self.assertEqual(card['timings']['bar-after-workspaces-change']['value'], 12.5)
+        self.assertEqual(card['shots'], ['final-or-failure'])
+        self.assertIn(f'Scorecard: {vm.work / "scorecard.json"}', (vm.work / 'desktop.log').read_text())
+
+    def test_a_run_of_one_scenario_scores_that_scenario_alone(self):
+        vm, code = self.main('--only', 'portal')
+        card = json.loads((vm.work / 'scorecard.json').read_text())
+        self.assertEqual(card['only'], 'portal')
+        self.assertEqual(list(card['scenarios']), ['portal'])
+        self.assertEqual(card['result'], 'pass')
+
+    def test_the_harness_a_scenario_installed_is_the_one_named(self):
+        vm, _ = self.main('--only', 'lever-settings-install',
+                          harness=('claude-code', '2.1.300', "Lever's harnesses line after the install"))
+        card = json.loads((vm.work / 'scorecard.json').read_text())
+        self.assertEqual(card['harness'], {'name': 'claude-code', 'version': '2.1.300',
+                                           'how': "Lever's harnesses line after the install"})
+
+    def test_a_run_with_no_build_writes_a_scorecard_that_says_it_is_not_evidence(self):
+        vm, _ = self.main('--no-build')
+        self.assertFalse((vm.work / 'scorecard.json').exists())
+        card = json.loads((vm.work / 'scorecard-not-evidence.json').read_text())
+        self.assertFalse(card['evidence'])
+
+    def test_a_run_stopped_partway_still_writes_its_scorecard(self):
+        vm, code = self.main(stopped=RuntimeError('the guest went away'))
+        card = json.loads((vm.work / 'scorecard.json').read_text())
+        self.assertEqual(card['scenarios']['boot-lock']['checks'][-1]['name'], 'smoke run completed')
+        self.assertEqual(card['scenarios']['boot-lock']['result'], 'fail')
+        self.assertEqual(code, 1)
+
+    def test_lever_settings_names_the_claude_code_it_installed_from_levers_line(self):
+        line = 'claude-code  Claude Code  claude-code  not-signed-in  (v2.1.300; run claude to sign in)'
+        self.assertEqual(lever_settings.version_in(line), '2.1.300')
+        self.assertEqual(lever_settings.version_in('claude-code  Claude Code  claude-code  not-signed-in'), None)
+        source = Path(lever_settings.__file__).read_text()
+        self.assertIn("s.note_harness('claude-code', version_in(after),", source)
+
+    def test_a_run_whose_diagnostics_kept_no_log_scores_what_it_can(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        card = desktop_check.scorecard_of(SuiteSession(self), Runs.Guest(temporary.name), only=None,
+                                          evidence=True)
+        self.assertEqual((card['target']['renderer'], card['timings']['bar-after-workspaces-change']['value']),
+                         (None, None))
 
 
 # What `run_suite` called on `main` at 4182700a, in order, with the arguments
@@ -840,6 +966,7 @@ class ScenarioNames(unittest.TestCase):
 
     def test_the_readme_lists_every_name_in_the_suites_order_with_what_it_needs(self):
         text = (Path(desktop_check.__file__).parent / 'README.md').read_text()
+        text = text[text.index('### One scenario at a time'):]
         rows = re.findall(r'^\| `([a-z-]+)` \| ([^|]+) \|$', text, re.M)
         self.assertEqual(rows, [(s.name, ', '.join(s.needs) or 'nothing: it starts locked')
                                 for s in desktop_suite.SCENARIOS])
@@ -882,6 +1009,20 @@ class TheSuite(unittest.TestCase):
         self.assertEqual(len(calls.calls), 8)
         self.assertEqual(session.scenario, 'compositor-restart')
 
+    def test_a_scenario_the_target_skips_records_its_reason_and_runs_nothing(self):
+        calls = ScenarioCalls(self)
+        session = SuiteSession(self)
+        with patch.dict(desktop_suite.SETUP, {name: self.never(name) for name in desktop_suite.SETUP}):
+            desktop_suite.run_suite(session, 'BUILT', skip={'snapshots': 'the target has one disk'})
+        self.assertNotIn((snapshots, 'rollback', ()), calls.calls)
+        self.assertEqual(session.results[-1], {'scenario': 'snapshots', 'name': desktop_suite.SCENARIO_SKIPPED,
+                                               'passed': None, 'detail': 'the target has one disk', 'skipped': True})
+        self.assertEqual(session.evidence.begun[-1], 'snapshots')
+
+    def test_a_skip_of_a_name_not_in_the_suite_is_refused(self):
+        with self.assertRaises(KeyError):
+            desktop_suite.run_suite(SuiteSession(self), 'BUILT', skip={'no-such-scenario': 'why'})
+
 
 class OneScenarioAlone(unittest.TestCase):
     """`--only <name>`: one boot, its setup, and that scenario's checks alone."""
@@ -919,6 +1060,14 @@ class OneScenarioAlone(unittest.TestCase):
         self.assertEqual(desktop_suite.BY_NAME['settings-pages'].needs, ('unlocked', 'light'))
         self.assertEqual(desktop_suite.BY_NAME['agent-threads'].needs,
                          ('unlocked', 'terminal', 'settings', 'second-display'))
+
+    def test_a_scenario_the_target_skips_runs_no_setup_and_records_its_reason(self):
+        calls = ScenarioCalls(self)
+        session = SuiteSession(self)
+        desktop_suite.run_alone(session, 'BUILT', 'agent-threads', skip={'agent-threads': 'one display'})
+        self.assertEqual(calls.calls, [])
+        self.assertEqual([(row['scenario'], row['name'], row['passed']) for row in session.results],
+                         [('agent-threads', desktop_suite.SCENARIO_SKIPPED, None)])
 
     def test_an_unknown_name_runs_nothing(self):
         calls = ScenarioCalls(self)
