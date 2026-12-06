@@ -599,26 +599,37 @@ impl LeverSettingsView {
             cx.notify();
             return;
         }
-        let id = run.id;
         cx.spawn(async move |this, cx| {
+            let mut ended = None;
             while let Ok(progress) = rx.recv().await {
-                let done = matches!(progress, Progress::Done(_));
-                let _ = this.update(cx, |this, cx| {
-                    match progress {
-                        Progress::Output(chunk) => this.state.apply_install_output(&chunk),
-                        Progress::Done(res) => {
-                            if this.state.apply_install_result(res, this.backend.as_ref()) {
-                                this.spawn_check_again(Some(id.clone()), true, cx);
-                            }
-                            this.sync_input_disabled(cx);
-                        }
+                match progress {
+                    Progress::Output(chunk) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.state.apply_install_output(&chunk);
+                            cx.notify();
+                        });
                     }
-                    cx.notify();
-                });
-                if done {
-                    break;
+                    Progress::Done(res) => {
+                        ended = Some(res);
+                        break;
+                    }
                 }
             }
+            // A thread that ended without saying how still ends the install.
+            let res = ended.unwrap_or_else(|| {
+                Err(BackendError::Transport(
+                    "The install stopped without saying how it ended.".into(),
+                ))
+            });
+            let _ = this.update(cx, |this, cx| {
+                // Look at every instance: another may run the program the
+                // recipe just put in place.
+                if this.state.apply_install_result(res, this.backend.as_ref()) {
+                    this.spawn_check_again(None, true, cx);
+                }
+                this.sync_input_disabled(cx);
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -931,8 +942,12 @@ impl LeverSettingsView {
                     "Install",
                     false,
                 ),
-                PendingConfirm::StopInstallClose { name } => (
-                    format!("{name} is still installing. Closing stops it."),
+                PendingConfirm::StopInstallClose { name, unsaved } => (
+                    if *unsaved {
+                        format!("{name} is still installing. Closing stops it and discards your unsaved edits.")
+                    } else {
+                        format!("{name} is still installing. Closing stops it.")
+                    },
                     "Keep installing",
                     "Stop & close",
                     true,
@@ -956,6 +971,8 @@ impl LeverSettingsView {
                     .gap(px(12.0))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .text_size(px(TEXT_SUPPORTING))
                             .text_color(rgb(palette.text))
                             .child(message),

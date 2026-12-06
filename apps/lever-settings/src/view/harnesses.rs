@@ -174,7 +174,7 @@ fn render_left_rail(
         let row = div()
             .id(row_id)
             .role(Role::ListItem)
-            .aria_label(format!("{}, {}", inst.config.name, crate::state::state_label(inst)))
+            .aria_label(format!("{}, {}", inst.config.name, state.instance_label(&id)))
             .aria_selected(selected)
             .w_full()
             .px(px(14.0))
@@ -230,7 +230,7 @@ fn render_left_rail(
                                         )
                                     }),
                             )
-                            .child(status_line(inst, palette)),
+                            .child(status_line(inst, state.instance_label(&id), palette)),
                     ),
             )
             .child(switch(
@@ -330,7 +330,8 @@ fn render_instance_detail(
     let can_sign_in = connected && crate::state::can_sign_in(inst);
     let installing = state.install.as_ref().filter(|run| run.id == inst.config.id);
     let offer_install = installing.is_some() || crate::state::can_install(inst);
-    let install_enabled = connected && state.install.is_none() && state.confirm.is_none();
+    let install_enabled =
+        connected && state.install.is_none() && state.confirm.is_none() && !state.install_lookup_pending();
 
     let id_sign_in = id.clone();
     let accent_color = accent_u32(accent, inst.config.kind);
@@ -474,7 +475,7 @@ fn render_instance_detail(
                             .text_color(rgb(palette.text))
                             .child("Status"),
                     )
-                    .child(status_line(inst, palette))
+                    .child(status_line(inst, crate::state::state_label(inst), palette))
                     .when_some(installing, |d, run| {
                         d.child(
                             div()
@@ -482,7 +483,7 @@ fn render_instance_detail(
                                 .text_size(px(TEXT_SUPPORTING))
                                 .text_color(rgb(palette.muted))
                                 .child(match run.latest.as_deref() {
-                                    Some(line) => format!("Installing: {line}"),
+                                    Some(line) => line.to_string(),
                                     None => format!("Installing {}…", run.name),
                                 }),
                         )

@@ -436,9 +436,11 @@ pub enum PendingConfirm {
         origin: String,
         needs_root: bool,
     },
-    /// Close the window while an install runs, which stops it.
+    /// Close the window while an install runs, which stops it, and drops
+    /// any `unsaved` edits.
     StopInstallClose {
         name: String,
+        unsaved: bool,
     },
 }
 
@@ -538,6 +540,8 @@ pub struct LeverSettingsState {
     pub install: Option<InstallRun>,
     /// A look asked for while another ran: at one instance, or at all.
     pub queued_look: Option<Option<String>>,
+    /// The instance whose recipe `vendor-apps show` is being asked about.
+    pub install_lookup: Option<String>,
 }
 
 impl Default for LeverSettingsState {
@@ -573,6 +577,7 @@ impl LeverSettingsState {
             confirm: None,
             install: None,
             queued_look: None,
+            install_lookup: None,
         }
     }
 
@@ -1396,7 +1401,7 @@ impl LeverSettingsState {
     /// the origin the confirm names. None while another install runs, or
     /// when the instance has nothing to install.
     pub fn request_install(&mut self, instance_id: &str) -> Option<String> {
-        if !self.require_connected() || self.install.is_some() {
+        if !self.require_connected() || self.install.is_some() || self.install_lookup.is_some() {
             return None;
         }
         let inst = self.instance(instance_id)?;
@@ -1405,13 +1410,33 @@ impl LeverSettingsState {
         }
         let recipe = install_recipe_for(&inst.config)?;
         self.refusal_error = None;
+        self.install_lookup = Some(instance_id.to_string());
         Some(recipe.to_string())
+    }
+
+    /// Whether Install waits on `vendor-apps show`.
+    pub fn install_lookup_pending(&self) -> bool {
+        self.install_lookup.is_some()
+    }
+
+    /// What an instance's row says of it: its state, or that it installs.
+    pub fn instance_label(&self, instance_id: &str) -> String {
+        if self.install.as_ref().is_some_and(|run| run.id == instance_id) {
+            return "Installing…".into();
+        }
+        self.instance(instance_id).map(state_label).unwrap_or_default()
     }
 
     /// Asks the person to confirm an install, naming where it downloads
     /// from, once `vendor-apps show` has said.
     pub fn apply_install_details(&mut self, instance_id: &str, res: Result<VendorAppDetails, BackendError>) {
-        let Some(inst) = self.instance(instance_id) else {
+        self.install_lookup = None;
+        // The answer may come late: ask nothing over another question, once
+        // Lever is gone, or once there is nothing left to install.
+        if self.confirm.is_some() || self.install.is_some() || !self.connected {
+            return;
+        }
+        let Some(inst) = self.instance(instance_id).filter(|inst| can_install(inst)) else {
             return;
         };
         let name = inst.config.name.clone();
@@ -1445,7 +1470,7 @@ impl LeverSettingsState {
             return;
         };
         let rest = run.partial.split_off(end + 1);
-        if let Some(line) = run.partial.lines().map(str::trim).rfind(|l| !l.is_empty()) {
+        if let Some(line) = run.partial.split(['\n', '\r']).map(str::trim).rfind(|l| !l.is_empty()) {
             run.latest = Some(line.to_string());
         }
         run.partial = rest;
@@ -1458,6 +1483,9 @@ impl LeverSettingsState {
         let Some(run) = self.install.take() else {
             return false;
         };
+        if matches!(self.confirm, Some(PendingConfirm::StopInstallClose { .. })) {
+            self.confirm = None;
+        }
         let name = run.name;
         if let Err(err) = res {
             self.refusal_error = Some(format!("{name} was not installed: {}", err.message()));
@@ -1473,16 +1501,18 @@ impl LeverSettingsState {
             self.notice = Some(format!("Installed {name}."));
             return false;
         };
-        if !current.config.enabled {
-            let mut next = current.config;
-            next.enabled = true;
-            match backend.update_instance(next) {
-                Ok(status) => self.upsert_status(status, false),
-                Err(err) => {
-                    self.handle_backend_error(err);
-                    self.notice = Some(format!("Installed {name}, but could not switch it on."));
-                    return self.connected;
-                }
+        if current.config.enabled {
+            self.notice = Some(format!("Installed {name}."));
+            return true;
+        }
+        let mut next = current.config;
+        next.enabled = true;
+        match backend.update_instance(next) {
+            Ok(status) => self.upsert_status(status, false),
+            Err(err) => {
+                self.handle_backend_error(err);
+                self.notice = Some(format!("Installed {name}, but could not switch it on."));
+                return self.connected;
             }
         }
         self.notice = Some(format!("Installed {name} and switched it on."));
@@ -1842,7 +1872,10 @@ impl LeverSettingsState {
     /// them without blocking the window from closing.
     pub fn request_close(&mut self) -> bool {
         if let Some(run) = self.install.as_ref() {
-            self.confirm = Some(PendingConfirm::StopInstallClose { name: run.name.clone() });
+            self.confirm = Some(PendingConfirm::StopInstallClose {
+                name: run.name.clone(),
+                unsaved: self.connected && self.draft_is_dirty(),
+            });
             return false;
         }
         if self.connected && self.draft_is_dirty() {
@@ -2557,7 +2590,8 @@ mod tests {
         assert_eq!(
             state.confirm,
             Some(PendingConfirm::StopInstallClose {
-                name: "Claude Code".into()
+                name: "Claude Code".into(),
+                unsaved: false,
             })
         );
         assert!(!state.handle_escape(), "Escape keeps installing");
@@ -2606,6 +2640,122 @@ mod tests {
             "the look asked for meanwhile runs next"
         );
         assert_eq!(state.take_queued_look(), None);
+    }
+
+    fn start_install(state: &mut LeverSettingsState, backend: &FakeBackend) {
+        let recipe = state.request_install("claude-code").unwrap();
+        state.apply_install_details("claude-code", backend.vendor_app(&recipe));
+        assert!(state.execute_confirm(backend));
+    }
+
+    #[test]
+    fn stop_and_close_names_unsaved_edits_it_would_discard() {
+        let backend = FakeBackend::with_defaults();
+        let mut state = LeverSettingsState::new(PageId::Harnesses);
+        state.load_initial(&backend);
+        start_install(&mut state, &backend);
+        state.draft.as_mut().unwrap().name = "Renamed OpenCode".into();
+
+        assert!(!state.request_close());
+        assert_eq!(
+            state.confirm,
+            Some(PendingConfirm::StopInstallClose {
+                name: "Claude Code".into(),
+                unsaved: true,
+            })
+        );
+    }
+
+    #[test]
+    fn the_close_confirm_goes_when_the_install_ends() {
+        let backend = FakeBackend::with_defaults();
+        let mut state = LeverSettingsState::new(PageId::Harnesses);
+        state.load_initial(&backend);
+        start_install(&mut state, &backend);
+        assert!(!state.request_close());
+        assert!(matches!(state.confirm, Some(PendingConfirm::StopInstallClose { .. })));
+
+        assert!(run_install(&mut state, &backend));
+        assert_eq!(state.confirm, None, "nothing is left to stop");
+    }
+
+    #[test]
+    fn a_late_recipe_lookup_replaces_no_other_confirm() {
+        let backend = FakeBackend::with_defaults();
+        let mut state = LeverSettingsState::new(PageId::Harnesses);
+        state.load_initial(&backend);
+        let recipe = state.request_install("claude-code").unwrap();
+        assert!(state.install_lookup_pending(), "Install waits for the lookup");
+        assert_eq!(
+            state.request_install("claude-code"),
+            None,
+            "a second press asks nothing"
+        );
+
+        // The person asks to close before the lookup returns.
+        state.draft.as_mut().unwrap().name = "Renamed OpenCode".into();
+        assert!(!state.request_close());
+        state.apply_install_details("claude-code", backend.vendor_app(&recipe));
+        assert_eq!(state.confirm, Some(PendingConfirm::DiscardUnsavedClose));
+        assert!(!state.install_lookup_pending());
+
+        // A lookup that returns after the program was found asks nothing either.
+        state.cancel_confirm();
+        let recipe = state.request_install("claude-code").unwrap();
+        state
+            .instances
+            .iter_mut()
+            .find(|i| i.config.id == "claude-code")
+            .unwrap()
+            .installed = true;
+        state.apply_install_details("claude-code", backend.vendor_app(&recipe));
+        assert_eq!(state.confirm, None);
+    }
+
+    #[test]
+    fn install_output_splits_carriage_returns_into_lines() {
+        let mut state = LeverSettingsState::new(PageId::Harnesses);
+        state.install = Some(InstallRun {
+            id: "claude-code".into(),
+            name: "Claude Code".into(),
+            recipe: "claude-code".into(),
+            latest: None,
+            partial: String::new(),
+        });
+        state.apply_install_output("Downloading 10%\rDownloading 50%\rDownloading 100%\r");
+        assert_eq!(
+            state.install.as_ref().unwrap().latest.as_deref(),
+            Some("Downloading 100%")
+        );
+    }
+
+    #[test]
+    fn an_instance_already_on_is_not_said_to_be_switched_on() {
+        let backend = FakeBackend::with_defaults();
+        let mut state = LeverSettingsState::new(PageId::Harnesses);
+        state.load_initial(&backend);
+        assert!(state.toggle_instance_enabled("claude-code", true, &backend));
+        assert_eq!(
+            state.instance("claude-code").unwrap().state,
+            InstanceState::NotInstalled
+        );
+        let writes = backend.inner.lock().unwrap().writes;
+
+        start_install(&mut state, &backend);
+        assert!(run_install(&mut state, &backend));
+        assert_eq!(state.notice.as_deref(), Some("Installed Claude Code."));
+        assert_eq!(backend.inner.lock().unwrap().writes, writes, "nothing to switch on");
+    }
+
+    #[test]
+    fn the_list_row_says_an_install_is_going_on() {
+        let backend = FakeBackend::with_defaults();
+        let mut state = LeverSettingsState::new(PageId::Harnesses);
+        state.load_initial(&backend);
+        assert_eq!(state.instance_label("claude-code"), "Off, not installed");
+        start_install(&mut state, &backend);
+        assert_eq!(state.instance_label("claude-code"), "Installing…");
+        assert_eq!(state.instance_label("opencode"), "Signed in as person@example.org");
     }
 
     #[test]

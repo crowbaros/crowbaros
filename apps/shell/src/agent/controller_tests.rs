@@ -3907,7 +3907,7 @@ fn multi_instance_picker_fetches_each_enabled_instance_and_sends_chosen_instance
                     watch_paths: Vec::new(),
                 },
                 builtin: true,
-                installed: true,
+                installed: false,
                 state: InstanceState::NotInstalled,
                 version: None,
                 signed_in_as: None,
