@@ -10,8 +10,14 @@ QMP sockets. It boots that copy through the firmware and GRUB, as a person's
 machine would, runs Base's boot checks and the desktop checks, and never
 touches Base's own disk. Failure leaves logs, screenshots, and the disk in
 place.
+
+With `--target hardware` it runs the same scenarios on a real machine named
+at run time in `CROWBAR_HARDWARE`, whose disk holds a freshly written lab
+build (`hardware.py`). It builds nothing, and skips the scenarios only the VM
+can run, each with its reason.
 """
 import argparse
+import json
 from pathlib import Path
 import sys
 
@@ -20,8 +26,10 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 import desktop_session  # noqa: E402
-from desktop_suite import BY_NAME, SCENARIOS, SUITE, run_alone, run_suite  # noqa: E402
+import desktop_suite  # noqa: E402
+from desktop_suite import BY_NAME, SCENARIOS, SUITE, run_alone, run_suite, vm_only  # noqa: E402
 import guest  # noqa: E402
+import hardware  # noqa: E402
 import scorecard  # noqa: E402
 
 void_base = guest.void_base
@@ -41,7 +49,9 @@ def scorecard_of(session, vm, only, evidence, kind='vm'):
                                   'how': scorecard.PINNED_HOW}
     return scorecard.card(
         session.results, expected=[only] if only else [s.name for s in SUITE], begun=session.evidence.begun,
-        commit=vm.revision, dirty=vm.dirty, evidence=evidence, target=scorecard.target(compositor_log, kind),
+        # On real hardware, the scenarios' checkout may have changes the disk's build has not.
+        commit=vm.revision, dirty=vm.dirty or getattr(vm, 'checkout_dirty', False), evidence=evidence,
+        target=scorecard.target(compositor_log, kind),
         only=only, model=MODEL, harness=harness, timings=scorecard.timings(compositor_log),
         shots=scorecard.shots(vm.work))
 
@@ -66,33 +76,75 @@ def parser():
     guest.add_arguments(result)
     result.add_argument('--only', choices=list(BY_NAME), metavar='NAME',
                         help="run one scenario, listed below, in place of the whole suite")
+    result.add_argument('--target', choices=('vm', 'hardware'), default='vm',
+                        help="where the scenarios run: a fresh copy of Base's image in QEMU (the default), "
+                             f"or the real machine {hardware.DESTINATION} names, whose disk holds a freshly "
+                             "written lab build")
     return result
 
 
+def skips(target, only):
+    """The scenarios the target cannot run, each with its reason: none on
+    the VM, and on real hardware those only the VM can run."""
+    if target == 'vm':
+        return {}
+    return {name: reason for name, reason in vm_only().items()
+            if only == name or (not only and BY_NAME[name].in_suite)}
+
+
 def main():
-    args = parser().parse_args()
-    # What building and booting the image need, before the build spends its time.
-    void_base.preflight(vm=True, build=True)
-    vm = guest.Guest.create(guest.ROOT / '.lab/void-desktop-checks', 'crowbaros-desktop-check')
+    command = parser()
+    args = command.parse_args()
+    on_hardware = args.target == 'hardware'
+    if on_hardware and not args.build:
+        command.error('--no-build is for the VM: real hardware runs the lab build written to its disk')
+    runs = guest.ROOT / '.lab/void-desktop-checks'
+    if on_hardware:
+        vm = hardware.Machine.create(runs)
+    else:
+        # What building and booting the image need, before the build spends its time.
+        void_base.preflight(vm=True, build=True)
+        vm = guest.Guest.create(runs, 'crowbaros-desktop-check')
     session = desktop_session.DesktopSession(vm)
-    session.log(f'Evidence and new guest disk: {vm.work}')
+    skip = skips(args.target, args.only)
+    # Whether the run is evidence: not with --no-build, nor on a disk built
+    # from another commit than the scenarios.
+    evidence = args.build
     try:
-        build_log = vm.work / 'build.log'
-        if args.build:
-            session.log(f"Building the image with Base's build; its output goes to {build_log}")
+        if on_hardware:
+            session.log(f'Evidence: {vm.work}, on real hardware, from the checkout at {vm.checkout}'
+                        + (' with changes that were not committed' if vm.checkout_dirty else ''))
+            # The disk must be a fresh lab build before anything on it changes.
+            vm.start()
+            session.log(vm.describe())
+            if vm.build['commit'] != vm.checkout:
+                # The scenarios are this checkout's; the programs, the disk's.
+                evidence = False
+                session.log(f'NOT EVIDENCE: the disk holds the build of {vm.build["commit"]}, and the scenarios '
+                            f'come from {vm.checkout}. Write a lab build of this checkout to the disk')
+            built = vm.build['programs']
+            session.skip_checks = dict(desktop_suite.VM_DEVICES)
+            session.skip_captures = dict(desktop_suite.SHOWS_THE_MACHINE)
+            for name, reason in skip.items():
+                session.log(f'Skipped on real hardware: {name}: {reason}')
         else:
-            session.log(guest.NOT_EVIDENCE)
-        built = guest.build_base(build_log, build=args.build)
-        vm.start()
-        vm.wait_ssh()
+            session.log(f'Evidence and new guest disk: {vm.work}')
+            build_log = vm.work / 'build.log'
+            if args.build:
+                session.log(f"Building the image with Base's build; its output goes to {build_log}")
+            else:
+                session.log(guest.NOT_EVIDENCE)
+            built = guest.build_base(build_log, build=args.build)
+            vm.start()
+            vm.wait_ssh()
         if args.only:
-            run_alone(session, built, args.only)
+            run_alone(session, built, args.only, skip=skip)
         else:
-            run_suite(session, built)
+            run_suite(session, built, skip=skip)
     except BaseException as error:
         # Whatever stopped the run, a person's Ctrl-C included: a run that
         # did not reach its end did not pass, and keeps its disk.
-        error_text = repr(error)
+        error_text = session.redact(repr(error))
         if not session.failed():
             session.results.append({'scenario': session.scenario, 'name': 'smoke run completed',
                                     'passed': False, 'detail': error_text})
@@ -101,13 +153,23 @@ def main():
             raise
     finally:
         if vm.running():
-            session.diagnostics()
+            try:
+                session.diagnostics()
+            except Exception as error:
+                # The results are written whatever the diagnostics met.
+                session.log(f'Could not keep the diagnostics: {session.redact(repr(error))}')
             vm.stop()
-        results_name = 'results.json' if args.build else 'results-not-evidence.json'
+        elif on_hardware:
+            # The machine stays up either way; this drops SSH's record of it.
+            vm.stop()
+        results_name = 'results.json' if evidence else 'results-not-evidence.json'
         session.write_results(vm.work / results_name)
-        card_path = vm.work / ('scorecard.json' if args.build else 'scorecard-not-evidence.json')
+        # Which scenario took each capture.
+        (vm.work / 'shots.json').write_text(json.dumps(session.shots, indent=1) + '\n')
+        card_path = vm.work / ('scorecard.json' if evidence else 'scorecard-not-evidence.json')
         try:
-            scorecard.write(card_path, scorecard_of(session, vm, args.only, evidence=args.build))
+            scorecard.write(card_path, scorecard_of(session, vm, args.only, evidence=evidence,
+                                                    kind=getattr(vm, 'kind', 'vm')))
             session.log(f'Scorecard: {card_path}')
         except Exception as error:
             # The results stand without it, and the run still ends as it should.
@@ -115,10 +177,15 @@ def main():
         failed = len(session.failed())
         if not args.build:
             session.log(guest.NOT_EVIDENCE)
-        if not failed and not vm.discard_disk():
+        if on_hardware and vm.touched:
+            session.log('The machine keeps its disk, which this run may have changed: write a fresh lab build '
+                        'to it before the next run.')
+        elif on_hardware:
+            session.log('The run changed nothing on the machine.')
+        elif not failed and not vm.discard_disk():
             session.log('The guest did not stop, so its disk is kept.')
-        session.log(session.summary(not_evidence=not args.build))
-        session.log(f'{"Evidence" if args.build else "Not evidence"}: {vm.work}')
+        session.log(session.summary(not_evidence=not evidence))
+        session.log(f'{"Evidence" if evidence else "Not evidence"}: {vm.work}')
         session.close()
     return int(failed != 0)
 

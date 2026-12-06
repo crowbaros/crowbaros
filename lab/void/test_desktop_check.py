@@ -37,6 +37,12 @@ class FakeGuest:
         returncode, stdout, stderr = self.responder(user, command)
         return subprocess.CompletedProcess([], returncode, stdout, stderr)
 
+    def prepare_reboot(self):
+        """As the VM: its own firmware variables boot its own disk."""
+
+    def plug_monitor(self, head, width, height):
+        self.calls.append(('qemu', f'plug {head} {width}x{height}'))
+
 
 class FakeQmp:
     """Keys go nowhere but to `pressed`."""
@@ -50,6 +56,187 @@ class FakeQmp:
 
     def close(self):
         pass
+
+
+class RecordingQmp(guest.Qmp):
+    """QEMU's own QMP client, on no socket: every command it would send is
+    kept, in order, as `(name, arguments)`."""
+
+    def __init__(self):
+        self.sent = []
+
+    def command(self, name, **arguments):
+        self.sent.append((name, arguments))
+        if name == 'screendump':
+            Path(arguments['filename']).write_bytes(test_guest.Screendumps.RGB)
+
+    def close(self):
+        pass
+
+
+def abs_events(x, y):
+    """What QEMU's tablet is sent for a move to `x`, `y`: fractions of the desktop."""
+    return ('input-send-event', {'events': [{'type': 'abs', 'data': {'axis': 'x', 'value': int(x * 0x7fff)}},
+                                            {'type': 'abs', 'data': {'axis': 'y', 'value': int(y * 0x7fff)}}]})
+
+
+def btn_event(down, button='left'):
+    return ('input-send-event', {'events': [{'type': 'btn', 'data': {'down': down, 'button': button}}]})
+
+
+def key_event(qcode, down):
+    return ('input-send-event', {'events': [{'type': 'key', 'data': {'down': down,
+                                                                     'key': {'type': 'qcode', 'data': qcode}}}]})
+
+
+class TheVmsInput(unittest.TestCase):
+    """What the session sends QEMU on the VM: the same input, and the same
+    captures, as the desktop check sent before real hardware was a target."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.qmp = RecordingQmp()
+        self.session = desktop_session.DesktopSession(FakeGuest(temporary.name, self.responder), devices=self.qmp)
+        self.addCleanup(self.session.close)
+        for module in (desktop_session, guest):
+            sleep = patch.object(module.time, 'sleep')
+            sleep.start()
+            self.addCleanup(sleep.stop)
+        self.outputs = [{'name': 'Virtual-1', 'x': 0, 'y': 0, 'width': 1280, 'height': 960, 'scale': 120}]
+
+    def responder(self, user, command):
+        if '/run/crowbar-displays/socket' in command:
+            return 0, json.dumps({'reply': 'outputs', 'outputs': self.outputs}), ''
+        if command.startswith('getent passwd'):
+            return 0, 'crowbar:x:1003:1003::/home/crowbar:/bin/bash\n', ''
+        return 1, '', ''
+
+    def test_a_click_on_the_lab_display(self):
+        self.session.click(680, 935)
+        self.assertEqual(self.qmp.sent, [abs_events(680 / 1280, 935 / 960), btn_event(True), btn_event(False)])
+
+    def test_a_click_on_the_first_display_with_the_second_to_its_right(self):
+        self.session.click_v1(1015.5, 40)
+        self.assertEqual(self.qmp.sent, [abs_events(1015.5 / (1280 + 1024), 40 / 960),
+                                         btn_event(True), btn_event(False)])
+
+    def test_keys_and_typing(self):
+        self.session.key('ctrl', 'alt', 'ret')
+        self.session.type('A.')
+        self.assertEqual(self.qmp.sent, [
+            key_event('ctrl', True), key_event('alt', True), key_event('ret', True),
+            key_event('ret', False), key_event('alt', False), key_event('ctrl', False),
+            key_event('shift', True), key_event('a', True), key_event('a', False), key_event('shift', False),
+            key_event('dot', True), key_event('dot', False)])
+
+    def test_a_button_held_and_the_wheel(self):
+        self.session.button(True)
+        self.session.button(False)
+        self.session.scroll(300, 200, 'up', count=2)
+        self.assertEqual(self.qmp.sent, [
+            btn_event(True), btn_event(False), abs_events(300 / 1280, 200 / 960),
+            btn_event(True, 'wheel-up'), btn_event(False, 'wheel-up'),
+            btn_event(True, 'wheel-up'), btn_event(False, 'wheel-up')])
+
+    # The scenarios once called QMP themselves; they now call the session,
+    # which must send what they sent.
+
+    def test_a_point_on_the_lab_display_is_the_tablet_move_the_scenarios_made(self):
+        for x, y in ((640, 480), (960, 480), (290, 94), (240, 180), (600, 420), (320, 480)):
+            self.qmp.sent.clear()
+            self.session.point(x, y)
+            self.assertEqual(self.qmp.sent, [abs_events(x / 1280, y / 960)])
+        # `qmp.pointer(0.5, 0.5)` and `qmp.pointer(0.75, 0.5)`, as fractions.
+        self.assertEqual(abs_events(640 / 1280, 480 / 960), abs_events(0.5, 0.5))
+        self.assertEqual(abs_events(960 / 1280, 480 / 960), abs_events(0.75, 0.5))
+
+    def test_a_point_found_on_the_desktop_spans_every_display_as_qemus_tablet_does(self):
+        self.session.point_at(533, 300)
+        self.session.click_at(1015.5, 40)
+        self.assertEqual(self.qmp.sent, [abs_events(533 / 1280, 300 / 960), abs_events(1015.5 / 1280, 40 / 960),
+                                         btn_event(True), btn_event(False)])
+        # With the second display to the right, what `click_v1` and the
+        # Agent's surface scenario's `x / (1280 + 1024)` sent.
+        self.outputs.append({'name': 'Virtual-2', 'x': 1280, 'y': 0, 'width': 1024, 'height': 768, 'scale': 120})
+        self.session.plug_display(1, 1024, 768)
+        self.qmp.sent.clear()
+        self.session.point_at(1280 + 500, 300)
+        self.session.click_at(1015.5, 40)
+        self.assertEqual(self.qmp.sent, [abs_events((1280 + 500) / (1280 + 1024), 300 / 960),
+                                         abs_events(1015.5 / (1280 + 1024), 40 / 960),
+                                         btn_event(True), btn_event(False)])
+
+    def test_a_double_click_is_the_four_quick_presses_files_had(self):
+        self.session.double_click()
+        self.assertEqual(self.qmp.sent, [btn_event(True), btn_event(False), btn_event(True), btn_event(False)])
+
+    def test_a_capture_in_a_folder_is_a_frame_of_a_recording_and_no_shot(self):
+        frames = self.session.work / 'viewer-image-dark-motion'
+        frames.mkdir()
+        self.session.capture('viewer-image-dark-motion/frame-003')
+        self.session.capture('09-drag-and-drop')
+        self.assertEqual(self.qmp.sent[0], ('screendump', {'filename': str(frames / 'frame-003.png'),
+                                                           'device': 'gpu0', 'head': 0, 'format': 'png'}))
+        self.assertEqual(list(self.session.shots), ['09-drag-and-drop'])
+
+    def test_a_reboot_is_the_command_the_scenarios_ran(self):
+        commands = []
+        self.session.run = commands.append
+        self.session.reboot()
+        self.session.reboot('/usr/bin/reboot')
+        self.assertEqual(commands, ["nohup sh -c 'sleep 1; reboot' >/dev/null 2>&1 &",
+                                    "nohup sh -c 'sleep 1; /usr/bin/reboot' >/dev/null 2>&1 &"])
+
+    def test_a_region_of_a_capture_is_the_rows_the_scenarios_sliced(self):
+        self.session.capture('first')
+        _, _, rows = guest.png_pixels(self.session.work / 'first.png')
+        self.assertEqual(self.session.region_of('first', 2, 1, 4, 3),
+                         b''.join(row[3 * 2:3 * 6] for row in rows[1:4]))
+        self.assertEqual(self.session.pixel_of('first', 3, 2), tuple(rows[2][9:12]))
+        self.assertEqual(self.session.box('first', 2, 1, 4, 3), (2, 1, 4, 3))
+        with self.assertRaises(ValueError):
+            self.session.region_of('first', 5, 0, 3, 1)
+
+    def test_the_drawer_is_where_fulcrum_puts_it_on_the_vms_display_and_on_another(self):
+        self.assertEqual(agent_surface.drawer_place(self.outputs[0]), 'output=Virtual-1 at=853,0 size=427x960')
+        self.assertEqual(agent_surface.drawer_place({'name': 'DP-1', 'x': 0, 'y': 0, 'width': 1280, 'height': 720}),
+                         'output=DP-1 at=853,0 size=427x720')
+        self.assertEqual(agent_surface.drawer_place({'name': 'DP-1', 'x': 0, 'y': 0, 'width': 1024, 'height': 768}),
+                         'output=DP-1 at=683,0 size=341x768')
+
+    def test_a_check_the_target_skips_is_recorded_skipped_with_its_reason(self):
+        self.session.skip_checks = {'the network': "the VM's card"}
+        self.assertTrue(self.session.check('the network', False))
+        self.session.record('the sound', True)
+        self.assertEqual([(r['name'], r['passed'], r.get('detail')) for r in self.session.results],
+                         [('the network', None, "the VM's card"), ('the sound', True, '')])
+
+    def test_the_layout_is_read_once_for_a_drag_and_again_after_a_display_changes(self):
+        reads = lambda: sum('/run/crowbar-displays/socket' in c for _, c in self.session.guest.calls)
+        self.session.layout()
+        self.session.layout()
+        self.assertEqual(reads(), 1)
+        self.session.plug_display(1, 1024, 768)
+        self.session.layout()
+        self.assertEqual(reads(), 2)
+
+    def test_diagnostics_end_even_when_the_last_capture_times_out(self):
+        class Hung(RecordingQmp):
+            def screendump(self, path, head):
+                raise subprocess.TimeoutExpired('grim', 60)
+        self.session.devices = Hung()
+        self.session.diagnostics()
+        self.assertIn('Could not capture final display', (self.session.work / 'desktop.log').read_text())
+
+    def test_captures_and_pixels_are_qemus_screendumps(self):
+        self.session.capture('first')
+        self.assertEqual(self.session.pixel('second', 3, 2, head=1), (32, 157, 77))
+        self.assertEqual(self.qmp.sent, [
+            ('screendump', {'filename': str(self.session.work / 'first.png'), 'device': 'gpu0', 'head': 0,
+                            'format': 'png'}),
+            ('screendump', {'filename': str(self.session.work / 'second.png'), 'device': 'gpu0', 'head': 1,
+                            'format': 'png'})])
 
 
 class NotificationCardsReadTheirOwnLog(unittest.TestCase):
@@ -240,10 +427,10 @@ class StillDesktopAndBar(unittest.TestCase):
     """The checks that a still desktop draws nothing (#269), and that the bar
     follows the workspaces at once (#273), read Fulcrum's log."""
 
-    def make_session(self, responder, qmp=None):
+    def make_session(self, responder, devices=None):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        session = desktop_session.DesktopSession(FakeGuest(temporary.name, responder), qmp=qmp)
+        session = desktop_session.DesktopSession(FakeGuest(temporary.name, responder), devices=devices)
         self.addCleanup(session.close)
         sleep = patch.object(desktop_session.time, 'sleep')
         sleep.start()
@@ -286,7 +473,7 @@ class StillDesktopAndBar(unittest.TestCase):
                 return 0, '{"workspace": 1}', ''
             return 1, '', 'unexpected'
 
-        session = self.make_session(responder, qmp=FakeQmp(lambda key: key in '12' and drawn.append(next(delays))))
+        session = self.make_session(responder, devices=FakeQmp(lambda key: key in '12' and drawn.append(next(delays))))
         try:
             shell.bar_follows_workspaces(session)
         except AssertionError:
@@ -326,10 +513,10 @@ class AgentSurface(unittest.TestCase):
     """What the Agent's surface checks read: a pixel of a screenshot, and
     how often a log says something."""
 
-    def make_session(self, responder, qmp=None):
+    def make_session(self, responder, devices=None):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        session = desktop_session.DesktopSession(FakeGuest(temporary.name, responder), qmp=qmp)
+        session = desktop_session.DesktopSession(FakeGuest(temporary.name, responder), devices=devices)
         self.addCleanup(session.close)
         return session
 
@@ -358,7 +545,7 @@ class AgentSurface(unittest.TestCase):
             def close(self):
                 pass
 
-        session = self.make_session(lambda user, command: (1, '', ''), qmp=Screens())
+        session = self.make_session(lambda user, command: (1, '', ''), devices=Screens())
         self.assertEqual(session.pixel('second', 3, 2, head=1), (32, 157, 77))
         self.assertTrue((session.work / 'second.png').exists())
         with self.assertRaises(ValueError):
@@ -671,7 +858,9 @@ class Runs(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         vm = self.Guest(temporary.name)
 
-        def run_suite(session, built):
+        def run_suite(session, built, skip):
+            # The VM skips nothing.
+            self.assertEqual(skip, {})
             if scenario:
                 session.begin_scenario(scenario)
             session.record('stub', passes)
@@ -740,7 +929,7 @@ class Scorecards(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         vm = Runs.Guest(temporary.name)
 
-        def run(session, built, name=None):
+        def run(session, built, name=None, skip=None):
             # What the run's diagnostics keep of the guest: Fulcrum's log, and
             # a capture.
             (vm.work / 'compositor.log').write_text(
@@ -913,16 +1102,16 @@ class ScenarioCalls:
 
 
 class SuiteSession(desktop_session.DesktopSession):
-    """A session on no guest: its shell is ready at once, and QMP is asked
-    for once."""
+    """A session on no guest: its shell is ready at once, and its devices
+    are asked for once."""
 
     class Guest:
         def __init__(self, work):
             self.work = Path(work)
-            self.qmps = 0
+            self.connected = 0
 
-        def qmp(self):
-            self.qmps += 1
+        def devices(self, layout):
+            self.connected += 1
             return FakeQmp(lambda key: None)
 
     def __init__(self, test):
@@ -934,6 +1123,9 @@ class SuiteSession(desktop_session.DesktopSession):
 
     def ready(self):
         self.readied += 1
+
+    def layout(self):
+        return [{'name': 'Virtual-1', 'x': 0, 'y': 0, 'width': 1280, 'height': 960}]
 
 
 class ScenarioNames(unittest.TestCase):
@@ -1015,7 +1207,7 @@ class TheSuite(unittest.TestCase):
         calls, session = self.run_suite()
         self.assertEqual(calls.calls, [(module, function, arguments)
                                        for _, module, function, arguments in TODAYS_SUITE])
-        self.assertEqual((session.guest.qmps, session.readied), (1, 1))
+        self.assertEqual((session.guest.connected, session.readied), (1, 1))
 
     def test_each_row_names_the_scenario_that_recorded_it(self):
         _, session = self.run_suite()
@@ -1079,6 +1271,24 @@ class TheSuite(unittest.TestCase):
                                   'settings-appearance': ('settings', 'light'),
                                   'agent-surface': ('second-display',)})
 
+    def install_on(self, width, height):
+        calls = ScenarioCalls(self)
+        session = SuiteSession(self)
+        session.layout = lambda: [{'name': 'DP-1', 'x': 0, 'y': 0, 'width': width, 'height': height}]
+        with patch.dict(desktop_suite.SETUP, self.stand_ins([])):
+            desktop_suite.run_alone(session, 'BUILT', 'lever-settings-install')
+        return calls, session
+
+    def test_a_scenario_measured_in_a_window_on_the_labs_display_is_skipped_on_another(self):
+        # Fulcrum centres Lever Settings' window, so on a display of another
+        # size its controls are not where a point placed on the display lands.
+        calls, session = self.install_on(1920, 1080)
+        self.assertNotIn('install_claude_code', [function for _, function, _ in calls.calls])
+        self.assertEqual(session.results[-1]['name'], desktop_suite.SCENARIO_SKIPPED)
+        self.assertIn('1920 by 1080', session.results[-1]['detail'])
+        calls, session = self.install_on(1280, 960)
+        self.assertIn('install_claude_code', [function for _, function, _ in calls.calls])
+
     def test_a_skip_of_a_name_not_in_the_suite_is_refused(self):
         with self.assertRaises(KeyError):
             desktop_suite.run_suite(SuiteSession(self), 'BUILT', skip={'no-such-scenario': 'why'})
@@ -1090,7 +1300,7 @@ class TheSuite(unittest.TestCase):
             session = SuiteSession(self)
             with self.assertRaises((KeyError, ValueError)):
                 run(session)
-            self.assertEqual((session.guest.qmps, session.results), (0, []))
+            self.assertEqual((session.guest.connected, session.results), (0, []))
 
 
 class OneScenarioAlone(unittest.TestCase):
@@ -1119,7 +1329,7 @@ class OneScenarioAlone(unittest.TestCase):
                             for name, module, function, arguments in EVERY_CALL if name == scenario.name]
                 self.assertEqual(calls.calls, expected)
                 self.assertEqual(steps, list(scenario.needs))
-                self.assertEqual((session.guest.qmps, session.readied), (1, 1))
+                self.assertEqual((session.guest.connected, session.readied), (1, 1))
                 self.assertTrue(session.results)
                 self.assertEqual({row['scenario'] for row in session.results}, {scenario.name})
 
@@ -1135,7 +1345,7 @@ class OneScenarioAlone(unittest.TestCase):
         session = SuiteSession(self)
         desktop_suite.run_alone(session, 'BUILT', 'agent-threads', skip={'agent-threads': 'one display'})
         self.assertEqual(calls.calls, [])
-        self.assertEqual((session.guest.qmps, session.readied), (0, 0))
+        self.assertEqual((session.guest.connected, session.readied), (0, 0))
         self.assertEqual([(row['scenario'], row['name'], row['passed']) for row in session.results],
                          [('agent-threads', desktop_suite.SCENARIO_SKIPPED, None)])
 
@@ -1152,8 +1362,8 @@ class OneScenarioAlone(unittest.TestCase):
         ran = []
         with patch.object(base, 'preflight'), patch.object(guest.Guest, 'create', return_value=vm), \
                 patch.object(guest, 'build_base', return_value={}), \
-                patch.object(desktop_check, 'run_alone', lambda session, built, name: ran.append(name)), \
-                patch.object(desktop_check, 'run_suite', lambda session, built: ran.append('suite')), \
+                patch.object(desktop_check, 'run_alone', lambda session, built, name, skip: ran.append(name)), \
+                patch.object(desktop_check, 'run_suite', lambda session, built, skip: ran.append('suite')), \
                 patch('sys.argv', ['desktop_check.py', '--only', 'identities']), \
                 contextlib.redirect_stdout(io.StringIO()):
             desktop_check.main()
@@ -1269,7 +1479,7 @@ class SetupSteps(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.desktop = FakeDesktop(temporary.name)
-        self.session = desktop_session.DesktopSession(self.desktop, qmp=self.desktop)
+        self.session = desktop_session.DesktopSession(self.desktop, devices=self.desktop)
         self.addCleanup(self.session.close)
         for module in (desktop_session, desktop_suite):
             sleep = patch.object(module.time, 'sleep')

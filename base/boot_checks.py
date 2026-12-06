@@ -1994,12 +1994,13 @@ CHECKS = [
      lambda out: "tty /usr/bin/wall" in out and "_dhcpcd /var/db/dhcpcd" in out),
     ("kernel command line carries NVIDIA's settings", "cat /proc/cmdline",
      lambda out: set(rootfs.CFG["kernel_args"]) <= set(out.split())),
-    # The first line is where the module is, or nothing; the rest are the
-    # modules loaded. The VM has no NVIDIA card, so none of NVIDIA's loads.
+    # The first line is where the module is, or nothing; then each PCI
+    # device's vendor, and the modules loaded. The VM has no NVIDIA card, so
+    # none of NVIDIA's loads; a real machine with one may load them.
     ("NVIDIA's module is built, and not loaded without an NVIDIA card",
-     "modinfo -n nvidia; cut -d' ' -f1 /proc/modules",
-     lambda out: bool(out.split()) and re.search(r"/nvidia\.ko(\.\w+)?$", out.split()[0]) is not None
-     and not {name.replace("-", "_") for name in rootfs.NVIDIA_MODULES} & set(out.split()[1:])),
+     "modinfo -n nvidia; for v in /sys/bus/pci/devices/*/vendor; do echo \"pci $(cat \"$v\")\"; done 2>/dev/null; "
+     "cut -d' ' -f1 /proc/modules",
+     lambda out: nvidia_module_built_and_loaded_only_with_a_card(out)),
     # Read from modprobe's configuration, as the VM's module never loads.
     ("NVIDIA's module saves video memory to the disk across suspend",
      "modprobe -c | grep '^options nvidia '; findmnt -no FSTYPE -T /var/tmp",
@@ -2007,6 +2008,18 @@ CHECKS = [
     ("no failed kernel messages", "dmesg --level=emerg,alert,crit",
      lambda out: out.strip() == ""),
 ]
+
+
+def nvidia_module_built_and_loaded_only_with_a_card(out):
+    """Whether the check's output shows NVIDIA's module built, and none of
+    NVIDIA's modules loaded unless a PCI device is NVIDIA's (vendor 0x10de)."""
+    lines = out.split()
+    if not lines or re.search(r"/nvidia\.ko(\.\w+)?$", lines[0]) is None:
+        return False
+    rest = out.splitlines()[1:]
+    card = "pci 0x10de" in (line.strip() for line in rest)
+    loaded = {line.strip() for line in rest if not line.startswith("pci ")}
+    return card or not {name.replace("-", "_") for name in rootfs.NVIDIA_MODULES} & loaded
 
 
 def boot_checks():

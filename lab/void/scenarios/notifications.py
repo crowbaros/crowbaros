@@ -109,7 +109,7 @@ def notification_cards(session, theme):
 
         def frame():
             nonlocal n
-            session.qmp.screendump(frames / f'frame-{n:03d}.png', 0)
+            session.capture(f'{frames.name}/frame-{n:03d}')
             n += 1
 
         for _ in range(3):
@@ -123,7 +123,7 @@ def notification_cards(session, theme):
                       cards_log(session))
         # The pointer moves onto the card, as a person's does: one left
         # still where a new layer opened has not entered it.
-        session.qmp.pointer(0.5, 0.5)
+        session.point(640, 480)
         session.click(*NEWEST)
         wait_logged_since(session, start, 'a click dismisses a card', f'SHELL notification hide id={four} reason=dismissed')
         for _ in range(4):

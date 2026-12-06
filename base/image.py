@@ -1,4 +1,5 @@
 """Desktop compilation, person account validation, and UEFI disk image assembly."""
+import datetime
 import json
 import os
 from pathlib import Path
@@ -255,6 +256,17 @@ def names_in_root(root):
     return names
 
 
+def lab_build():
+    """The mark a lab image carries of the build it is: the commit and whether
+    the checkout had changes, when it was built, and each program's digest.
+    A run on real hardware names it, and checks the programs against it."""
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=rootfs.ROOT, capture_output=True, text=True).stdout
+    return {"commit": git("rev-parse", "HEAD").strip(), "dirty": bool(git("status", "--porcelain")),
+            "built": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "programs": {name: rootfs.sha256(path) for name, path in binaries().items()}}
+
+
 def build(force=False, lab_account=False):
     preflight(build=True)
     account = person_account(lab_account)
@@ -277,6 +289,7 @@ def build(force=False, lab_account=False):
     lab_packages = rootfs.CFG["lab_packages"] if lab_account else []
     stub_model = str(rootfs.ROOT / "lab/void/stub_model.py") if lab_account else ""
     runtime = str(appimage_runtime()) if lab_account else ""
+    mark = json.dumps(lab_build()) if lab_account else ""
     xbps = rootfs.fetch() if lab_packages else None
     opencode_bin = opencode()
     if not KEY.exists():
@@ -293,7 +306,7 @@ def build(force=False, lab_account=False):
                KVER=rootfs.image_kernel(rootfs.ROOTFS), KERNEL_ARGS=" ".join(rootfs.CFG["kernel_args"]),
                NVIDIA_OPTIONS=" ".join(rootfs.CFG["nvidia_options"]),
                DESKTOP=str(rootfs.HERE / "desktop"), REPO_ROOT=str(rootfs.ROOT),
-               OPENCODE=str(opencode_bin), STUB_MODEL=stub_model, APPIMAGE_RUNTIME=runtime,
+               OPENCODE=str(opencode_bin), STUB_MODEL=stub_model, APPIMAGE_RUNTIME=runtime, LAB_BUILD=mark,
                PERSON_UID=str(PERSON_UID),
                PERSON=account["name"], PERSON_FULL_NAME=account["full_name"],
                PERSON_PASSWORD_HASH=account["password_hash"], PERSON_PASSWORD=account["password"],

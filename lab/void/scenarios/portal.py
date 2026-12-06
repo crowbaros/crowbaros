@@ -9,6 +9,8 @@ import json
 import shlex
 import time
 
+import guest
+
 SETTINGS_CLASS = 'com.crowbaros.StudioSettings'
 APP = '/usr/bin/adwaita-1-demo'
 PICKER_CLASS = 'xdg-desktop-portal-gtk'
@@ -179,18 +181,26 @@ def _classes(session):
 def _display(session, name):
     """Captures the whole display as `name`, once what it shows has settled."""
     time.sleep(2)
-    return session.region(name, 0, 0, WIDTH, HEIGHT)
+    session.capture(name)
+    return b''.join(guest.png_pixels(session.work / f'{name}.png')[2])
+
+
+def _size(session, name):
+    """How many pixels wide and high the capture `name` is: the lab's
+    display's, or the target's own."""
+    return guest.png_pixels(session.work / f'{name}.png')[:2]
 
 
 def _app_window(session, desktop, name, log):
     """Captures the display as `name` with the app's window on it, and gives
     where the window is, from what changed since `desktop`, and its pixels."""
     shown = _display(session, name)
-    area = window_area(desktop, shown, WIDTH, HEIGHT)
+    width, height = _size(session, name)
+    area = window_area(desktop, shown, width, height)
     if area is None or area[2] < 200 or area[3] < 150:
         session.run(f'cat {log} || true')
         raise RuntimeError(f'the app\'s window is not found in {name}.png: {area}')
-    return area, crop(shown, WIDTH, area)
+    return area, crop(shown, width, area)
 
 
 def _window_luminance(session, cls, area, name):
@@ -198,7 +208,8 @@ def _window_luminance(session, cls, area, name):
     moved, still on it, and gives the mean luminance inside the window."""
     if _client(session, cls) is None:
         raise RuntimeError(f'the app\'s window closed before {name}')
-    return luminance(crop(_display(session, name), WIDTH, area))
+    shown = _display(session, name)
+    return luminance(crop(shown, _size(session, name)[0], area))
 
 
 def _app_pid(session):
@@ -273,7 +284,7 @@ def appearance(session):
     before = luminance(window)
     session.check('with no portal asked, the app draws light on a dark desktop', before > LIGHT,
                   f'mean luminance {before:.2f} inside its window, at {area}, '
-                  f'where the desktop reads {luminance(crop(desktop, WIDTH, area)):.2f}')
+                  f'where the desktop reads {luminance(crop(desktop, _size(session, "portal-00-desktop")[0], area)):.2f}')
     _close_app(session, app['class'])
 
     _start_app(session, APP, '/tmp/portal-app.log')

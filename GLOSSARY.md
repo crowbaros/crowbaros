@@ -57,6 +57,9 @@ The file, kept out of git, that gives an image the person's account name and pas
 **Lab account**:
 The person's account an image gets with no account file, and the one the checks use. Its name and password are both `crowbar`, published in this repository, so an image with it is for the lab alone.
 
+**Lab build**:
+An image of Base built with `--lab-account`: the lab account, and what only the checks use, such as the stub Model and a mark of the commit it was built from. A desktop check run on real hardware needs one freshly written to the machine's disk.
+
 ## The Agent
 
 **Agent**:

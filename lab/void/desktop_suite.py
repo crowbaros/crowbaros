@@ -14,8 +14,10 @@ import re
 import time
 from typing import Callable
 
+import guest
 from scenarios import (agent_surface, agent_threads, apps, default_apps, fulcrum, launcher_entries, lever_settings,
                        notifications, portal, screenshot, shell, snapshots)
+from guest import Unsupported
 from scorecard import SCENARIO_SKIPPED
 
 SETTINGS_CLASS = 'com.crowbaros.StudioSettings'
@@ -72,8 +74,7 @@ def settings(session, state):
     looks = itertools.count()
 
     def reported():
-        x, y = STILL_POINTS[next(looks) % len(STILL_POINTS)]
-        session.qmp.pointer(x / 1280, y / 960)
+        session.point(*STILL_POINTS[next(looks) % len(STILL_POINTS)])
         return re.search(
             re.escape(SETTINGS_CLASS) + r': [1-9]',
             session.run("grep 'commits so far' /var/log/crowbar-compositor.log | tail -1 || true"))
@@ -83,9 +84,14 @@ def settings(session, state):
 
 def second_display(session, state):
     """A second display plugged in to the right of the first, as the Agent's
-    surface scenario leaves it."""
+    surface scenario leaves it. A target that cannot plug one in runs the
+    scenario on one display, and the log says why."""
     connected = session.count('output connected name=Virtual-2')
-    session.guest.plug_monitor(1, 1024, 768)
+    try:
+        session.plug_display(1, 1024, 768)
+    except Unsupported as reason:
+        session.log(f'SETUP: no second display: {reason}')
+        return
     session.wait('the second display comes up', lambda: session.count('output connected name=Virtual-2') > connected)
     session.displays({'op': 'configure_output', 'name': 'Virtual-2', 'x': 1280, 'y': 0})
     session.wait('the second display is to the right of the first', lambda: any(
@@ -118,6 +124,9 @@ class Scenario:
     needs: tuple = ('unlocked',)
     in_suite: bool = True
     leaves: tuple = ()
+    # Why only the VM can run it, for a scenario that needs what QEMU alone
+    # does; empty for one that runs on real hardware too.
+    vm_only: str = ''
 
 
 def _compositor_restart(session, state):
@@ -131,6 +140,20 @@ def _settings_appearance(session, state):
 def _default_apps(session, state):
     default_apps.packages(session)
     default_apps.playback(session)
+
+
+def _lever_settings_install(session, state):
+    # Its controls were measured inside Lever Settings' window, which Fulcrum
+    # centres: on a display of another size the window is elsewhere, or
+    # smaller, and a point placed on the display misses them. Until they are
+    # found from the window's tree, the scenario is skipped there.
+    first = session.layout()[0]
+    if (first['width'], first['height']) != (guest.LAB_WIDTH, guest.LAB_HEIGHT):
+        session.skip(SCENARIO_SKIPPED,
+                     f"its controls were measured in Lever Settings' window on the lab's {guest.LAB_WIDTH} by "
+                     f"{guest.LAB_HEIGHT} display, and this display is {first['width']} by {first['height']}")
+        return
+    lever_settings.install_claude_code(session)
 
 
 SCENARIOS = (
@@ -164,7 +187,9 @@ SCENARIOS = (
     Scenario('rendering-idle', 'Fulcrum records what it draws, and a still desktop draws nothing',
              lambda session, state: fulcrum.rendering_and_idle(session), needs=('unlocked', 'settings')),
     Scenario('display-unplugged', 'The only display is unplugged and plugged in again',
-             lambda session, state: fulcrum.display_unplugged(session), needs=('unlocked', 'terminal')),
+             lambda session, state: fulcrum.display_unplugged(session), needs=('unlocked', 'terminal'),
+             vm_only="it unplugs the display by forcing QEMU's connector off and raising QEMU's hotplug "
+                     'event, which a real display has no way to do from software'),
     Scenario('reboot-persistence', 'What the person saved survives a reboot; the popovers and OSD, in Light',
              lambda session, state: shell.reboot_persistence_and_light_popovers(session, state['saved']),
              needs=('unlocked', 'light')),
@@ -198,16 +223,46 @@ SCENARIOS = (
     Scenario('launcher', "The person's own launcher entry, with its icon, in Dark and in Light",
              lambda session, state: launcher_entries.launcher_entries(session), in_suite=False),
     Scenario('lever-settings-install', 'Claude Code installs from Lever Settings; the guest needs the network',
-             lambda session, state: lever_settings.install_claude_code(session), in_suite=False),
+             _lever_settings_install, in_suite=False),
 )
 SUITE = tuple(scenario for scenario in SCENARIOS if scenario.in_suite)
 BY_NAME = {scenario.name: scenario for scenario in SCENARIOS}
 
 
+# Checks that hold the VM's own devices to be there or not, by name, each with
+# why a real machine skips it: its devices are its own.
+VM_DEVICES = {
+    'Settings Network page loads Ethernet and calm Wi-Fi unavailable state':
+        "it expects the VM's one Ethernet card and no Wi-Fi",
+    'Settings Bluetooth page shows calm unavailable state without adapter':
+        "it expects the VM's lack of a Bluetooth adapter",
+}
+
+
+# Captures that may show a real machine's network or what it is, by a word in
+# their name, each with why a real machine skips it: they would put the
+# machine's addresses and network names in the run's directory.
+SHOWS_THE_MACHINE = {
+    'quick-settings': "Quick Settings may show the machine's network",
+    'settings-network': "the Network page may show the machine's addresses and network names",
+    'settings-bluetooth': "the Bluetooth page may show the machine's adapter and devices",
+    'settings-sound': "the Sound page names the machine's audio devices",
+    'settings-about': 'the About page shows what the machine is',
+    'settings-displays': "the Displays page shows each monitor's maker, model, and serial",
+    'osd-light': 'Quick Settings is still open behind the OSD',
+}
+
+
 def start(session):
-    """QMP to the booted guest, and the shell ready."""
-    session.qmp = session.guest.qmp()
+    """The target's keyboard, pointer, and captures, and the shell ready."""
+    session.connect()
     session.ready()
+
+
+def vm_only():
+    """Each scenario only the VM can run, with the reason: what a target
+    that is not the VM skips."""
+    return {scenario.name: scenario.vm_only for scenario in SCENARIOS if scenario.vm_only}
 
 
 def skipped(session, name, reason):
