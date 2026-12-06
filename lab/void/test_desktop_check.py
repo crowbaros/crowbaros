@@ -823,6 +823,9 @@ class PortalScenario(unittest.TestCase):
     def test_only_portal_runs_the_portal_scenario_alone(self):
         self.assertIs(desktop_check.ONLY['portal'], desktop_check.run_portal)
 
+    def test_only_lever_settings_install_runs_the_install_scenario_alone(self):
+        self.assertIs(desktop_check.ONLY['lever-settings-install'], desktop_check.run_lever_settings_install)
+
     def test_the_lab_image_has_libadwaitas_demo(self):
         self.assertIn('libadwaita-demo', base.CFG['lab_packages'])
         self.assertEqual(portal.APP, '/usr/bin/adwaita-1-demo')

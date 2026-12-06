@@ -253,4 +253,13 @@ running, then in Dark and in Light opens the launcher, sees the shell read the
 person's entry, finds the entry's own icon on the first result, and starts it
 with Enter. Captures are in the run's directory, as `launcher-entries-*.png`.
 
+`desktop_check.py --only lever-settings-install` unlocks the same way and
+installs Claude Code from Lever Settings (#632). It opens the window from the
+launcher, picks Claude Code, off and not installed, presses Install, confirms
+where the download comes from, and waits for the real `vendor-apps install` of
+the `claude-code` recipe, so the guest needs the network. It then sees Lever
+report Claude Code on and not signed in, with no ask raised. Captures of the
+row before, at the confirm, during, and after are in the run's directory, as
+`lever-settings-install-*.png`.
+
 The focused `lab/void/desktop_check.py --only snapshots` check creates a named system snapshot, changes system and personal files, stages a restore and boots it. It checks that edits, additions and deletions in the person’s home all survive.
