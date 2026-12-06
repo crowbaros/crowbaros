@@ -178,6 +178,16 @@ impl Composer {
         cx.notify();
     }
 
+    /// Updates the placeholder text displayed when the box is empty.
+    pub fn set_placeholder(&mut self, placeholder: impl Into<String>, cx: &mut Context<Self>) {
+        let placeholder = placeholder.into();
+        if self.state.placeholder() == placeholder {
+            return;
+        }
+        self.state.set_placeholder(placeholder);
+        cx.notify();
+    }
+
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
         self.state.move_to(offset);
         self.manual_scroll = false;

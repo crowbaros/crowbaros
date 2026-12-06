@@ -190,7 +190,7 @@ pub(super) fn to_acp_mcp_servers(specs: &[McpServerSpec], dialect: &dyn AcpDiale
 
 /// The change from `old` to `new` as lines that begin `-` and `+`, with a few
 /// unchanged lines around it that begin with a space.
-pub(super) fn line_diff(old: Option<&str>, new: &str) -> String {
+pub(crate) fn line_diff(old: Option<&str>, new: &str) -> String {
     let old_lines: Vec<&str> = old.map(|o| o.lines().collect()).unwrap_or_default();
     let new_lines: Vec<&str> = new.lines().collect();
     let prefix = old_lines.iter().zip(&new_lines).take_while(|(a, b)| a == b).count();
@@ -482,7 +482,7 @@ fn raw_output_to_detail(val: &Value) -> Option<String> {
     None
 }
 
-fn truncate_detail_lines(text: &str) -> String {
+pub(crate) fn truncate_detail_lines(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     if lines.len() <= MAX_DETAIL_LINES {
         return text.to_string();
@@ -507,7 +507,7 @@ pub(super) fn value_to_detail(val: &Value) -> Option<String> {
 }
 
 /// Puts `[redacted]` where `input` has one of `ids` as a whole word.
-pub(super) fn redact_ids(input: &str, mut ids: Vec<&str>) -> String {
+pub(crate) fn redact_ids(input: &str, mut ids: Vec<&str>) -> String {
     ids.retain(|id| !id.is_empty());
     ids.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
     ids.dedup();

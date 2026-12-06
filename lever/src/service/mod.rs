@@ -126,6 +126,8 @@ pub(super) struct ManagedHarness {
     pub(super) kill_wanted: Option<&'static str>,
     /// True once this harness left a live `session/list` unanswered.
     pub(super) live_list_unanswered: bool,
+    /// True when the slot was configured for per-thread cgroup placement.
+    pub(super) in_cgroup: bool,
 }
 
 pub(super) fn session_owned_by_other_in(
@@ -277,6 +279,7 @@ impl Service {
         if let Some(cfg) = harness_config {
             let kind = match cfg.dialect {
                 Some(HarnessDialect::GenericAcp) => HarnessKind::Acp,
+                Some(HarnessDialect::ClaudeCode) => HarnessKind::ClaudeCode,
                 Some(HarnessDialect::OpenCodeAcp) | None => HarnessKind::OpenCode,
             };
             let id = if cfg.id.is_empty() {
@@ -770,6 +773,9 @@ impl Service {
     /// Timeout in milliseconds for `poll(2)`, or `-1` when Lever waits for
     /// nothing but its peers and its harnesses.
     pub fn poll_timeout_ms(&self) -> libc::c_int {
+        if self.harnesses.values().any(|s| s.harness.has_pending_events()) {
+            return 0;
+        }
         let idle = self
             .harnesses
             .keys()
@@ -875,6 +881,22 @@ impl Service {
             replies: std::mem::take(&mut self.pending_peer_replies),
         };
         effects.extend(self.reap_exited_harnesses(log));
+        for _ in 0..8 {
+            let pending_keys: Vec<HarnessKey> = self
+                .harnesses
+                .iter()
+                .filter(|(_, slot)| slot.harness.has_pending_events())
+                .map(|(k, _)| k.clone())
+                .collect();
+            if pending_keys.is_empty() {
+                break;
+            }
+            for key in pending_keys {
+                if self.harnesses.contains_key(&key) {
+                    effects.extend(self.on_harness_readable_for(&key, log));
+                }
+            }
+        }
         self.harvest_reaped_orphans();
         self.maybe_reconnect_fulcrum(false);
         self.give_up_unanswered_live_list(log);
@@ -1260,6 +1282,7 @@ impl Service {
         if let Some(tid) = thread_id.as_deref() {
             self.turns.pending_session_resets.remove(tid);
         }
+        let slot_in_cgroup = in_cgroup && harness.is_in_cgroup();
         self.harnesses.insert(
             key,
             ManagedHarness {
@@ -1271,9 +1294,28 @@ impl Service {
                 free_models_stale: false,
                 kill_wanted: None,
                 live_list_unanswered: false,
+                in_cgroup: slot_in_cgroup,
             },
         );
         Ok(())
+    }
+
+    /// Records the harness child's fallback process group when the child
+    /// spawns lazily after `ensure_harness` (for example in `ensure_session`)
+    /// without cgroup placement.
+    pub(super) fn sync_fallback_pid(&mut self, key: &HarnessKey) {
+        let Some(tid) = key.thread_id() else {
+            return;
+        };
+        let Some(slot) = self.harnesses.get(key) else {
+            return;
+        };
+        if let Some(pid) = slot.harness.pid()
+            && (!slot.in_cgroup || !slot.harness.is_in_cgroup())
+        {
+            self.cgroups
+                .record_fallback_process(tid, pid, slot.harness.start_time().unwrap_or(0));
+        }
     }
 
     pub(super) fn stop_harness_slot(&mut self, key: &HarnessKey, reason: &str, log: &mut Log) {

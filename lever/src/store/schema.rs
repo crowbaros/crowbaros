@@ -201,6 +201,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(conn, "steers", "shares", "TEXT")?;
     ensure_column(conn, "threads", "waits_stopped", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "threads", "harness_instance", "TEXT")?;
+    ensure_column(conn, "requests", "questions", "TEXT")?;
 
     // Upgrading from pre-multi-instance schemas (< 13): existing threads and
     // session records belonged to the built-in OpenCode instance.

@@ -409,6 +409,7 @@ fn request_wire(r: &RequestRecord) -> RequestWire {
                 name: name.clone(),
             })
             .collect(),
+        questions: r.questions.clone(),
         state: r.state.clone(),
         answer: r.answer.clone(),
     }

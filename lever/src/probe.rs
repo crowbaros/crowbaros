@@ -20,9 +20,11 @@ use std::time::Duration;
 
 /// Oldest OpenCode version Lever supports.
 pub const MIN_OPENCODE_VERSION: (u64, u64, u64) = (2, 0, 0);
-/// Oldest Claude Code version Lever supports (refined in the Claude Code
-/// adapter slice).
-pub const MIN_CLAUDE_CODE_VERSION: (u64, u64, u64) = (2, 0, 0);
+/// Oldest Claude Code version Lever supports (`2.1.49` effort levels, `2.1.111`
+/// `auto` mode without opt-in flag & `xhigh`, `<=2.1.144` `apply_flag_settings`,
+/// `2.1.211` `forwardSubagentText`, `2.1.285` background subagent `can_use_tool`
+/// stdio routing).
+pub const MIN_CLAUDE_CODE_VERSION: (u64, u64, u64) = (2, 1, 285);
 /// Maximum time a `--version` check may run before Lever terminates it.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(2);
 /// Maximum bytes read from a `--version` probe.
@@ -89,7 +91,9 @@ fn probe_instance(instance: &HarnessInstanceConfig, run_version: bool) -> ProbeR
     let should_probe_version = run_version && (instance.kind != HarnessKind::Acp || instance.args.is_empty());
     if !instance.enabled {
         let version = if should_probe_version {
-            program_path.as_deref().and_then(|p| probe_program_version(p, &env))
+            program_path
+                .as_deref()
+                .and_then(|p| probe_program_version(instance.kind, p, &env))
         } else {
             None
         };
@@ -113,7 +117,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, run_version: bool) -> ProbeR
     };
 
     let version = if should_probe_version {
-        probe_program_version(&program_path, &env)
+        probe_program_version(instance.kind, &program_path, &env)
     } else {
         None
     };
@@ -172,22 +176,65 @@ fn probe_instance(instance: &HarnessInstanceConfig, run_version: bool) -> ProbeR
                 state_detail: None,
             },
         },
-        HarnessKind::ClaudeCode => match detect_claude_code_signin(&env) {
-            Some(who) => ProbeResult {
-                installed: true,
-                state: InstanceState::SignedIn,
-                version,
-                signed_in_as: who,
-                state_detail: None,
-            },
-            None => ProbeResult {
-                installed: true,
-                state: InstanceState::NotSignedIn,
-                version,
-                signed_in_as: None,
-                state_detail: None,
-            },
-        },
+        HarnessKind::ClaudeCode => {
+            if run_version
+                && let Some(probe) = crate::claude::probe::probe_claude_account(
+                    &program_path,
+                    &instance.args,
+                    &env,
+                    Duration::from_secs(8),
+                )
+            {
+                let effective_version = version.clone().or(probe.version);
+                if let Some(ref ver_str) = effective_version
+                    && let Some(parsed) = parse_semver(ver_str)
+                    && parsed < MIN_CLAUDE_CODE_VERSION
+                {
+                    return ProbeResult {
+                        installed: true,
+                        state: InstanceState::UnsupportedVersion,
+                        version: Some(ver_str.clone()),
+                        signed_in_as: None,
+                        state_detail: Some(format!(
+                            "Version {ver_str} is older than Lever supports (requires {}.{}.{} or newer).",
+                            MIN_CLAUDE_CODE_VERSION.0, MIN_CLAUDE_CODE_VERSION.1, MIN_CLAUDE_CODE_VERSION.2
+                        )),
+                    };
+                }
+                if probe.authenticated {
+                    return ProbeResult {
+                        installed: true,
+                        state: InstanceState::SignedIn,
+                        version: effective_version,
+                        signed_in_as: probe.signed_in_as,
+                        state_detail: None,
+                    };
+                }
+                return ProbeResult {
+                    installed: true,
+                    state: InstanceState::NotSignedIn,
+                    version: effective_version,
+                    signed_in_as: None,
+                    state_detail: None,
+                };
+            }
+            match detect_claude_code_signin(&env) {
+                Some(who) => ProbeResult {
+                    installed: true,
+                    state: InstanceState::SignedIn,
+                    version,
+                    signed_in_as: who,
+                    state_detail: None,
+                },
+                None => ProbeResult {
+                    installed: true,
+                    state: InstanceState::NotSignedIn,
+                    version,
+                    signed_in_as: None,
+                    state_detail: None,
+                },
+            }
+        }
     }
 }
 
@@ -228,9 +275,12 @@ fn is_executable_file(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Runs `<program> --version` with a short timeout and parses a clean version
-/// string from its output.
-fn probe_program_version(program: &Path, env: &[(String, String)]) -> Option<String> {
+/// Runs `<program> --version` with a short timeout, scrubbing internal MCP and
+/// parent harness environment variables, and parses a clean version string.
+fn probe_program_version(kind: HarnessKind, program: &Path, env: &[(String, String)]) -> Option<String> {
+    use crate::claude::transport::SCRUBBED_CLAUDE_ENV;
+    use crate::mcp;
+
     let mut worker = {
         let mut attempts = 0;
         loop {
@@ -239,7 +289,30 @@ fn probe_program_version(program: &Path, env: &[(String, String)]) -> Option<Str
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
+            for key in [
+                mcp::ENV_MCP_SOCKET,
+                mcp::ENV_MCP_AUTH,
+                mcp::ENV_MCP_SESSION,
+                mcp::ENV_MCP_META_SESSION_KEY,
+                crate::actions::ENV_THREAD_ID,
+            ] {
+                cmd.env_remove(key);
+            }
+            if kind == HarnessKind::ClaudeCode {
+                for key in SCRUBBED_CLAUDE_ENV {
+                    cmd.env_remove(key);
+                }
+            }
             for (k, v) in env {
+                if matches!(
+                    k.as_str(),
+                    mcp::ENV_MCP_SOCKET | mcp::ENV_MCP_AUTH | mcp::ENV_MCP_SESSION | mcp::ENV_MCP_META_SESSION_KEY
+                ) || (kind == HarnessKind::ClaudeCode
+                    && k != "CLAUDE_CONFIG_DIR"
+                    && SCRUBBED_CLAUDE_ENV.contains(&k.as_str()))
+                {
+                    continue;
+                }
                 cmd.env(k, v);
             }
             match crate::sys::WorkerChild::spawn(cmd) {
@@ -385,9 +458,38 @@ fn detect_opencode_signin(env: &[(String, String)]) -> Option<Option<String>> {
     None
 }
 
-/// Lightweight filesystem check for Claude Code sign-in prior to the full
-/// Claude Code adapter (#633).
+/// Lightweight filesystem check for Claude Code sign-in used for quick startup
+/// probes or when `<program>` cannot run the `initialize` probe directly.
 fn detect_claude_code_signin(env: &[(String, String)]) -> Option<Option<String>> {
+    let explicit_config_dir = env
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "CLAUDE_CONFIG_DIR")
+        .map(|(_, v)| PathBuf::from(v))
+        .filter(|p| !p.as_os_str().is_empty());
+    let home_dir = env
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "HOME")
+        .map(|(_, v)| PathBuf::from(v))
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
+
+    let email = {
+        let state_json = explicit_config_dir
+            .as_ref()
+            .map(|d| d.join(".claude.json"))
+            .or_else(|| home_dir.as_ref().map(|h| h.join(".claude.json")));
+        state_json
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .and_then(|v| {
+                v.get("oauthAccount")
+                    .and_then(|a| a.get("emailAddress").or_else(|| a.get("email")))
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(crate::claude::format::sanitize_account_label)
+            })
+    };
+
     let has_api_key = env
         .iter()
         .rev()
@@ -395,21 +497,17 @@ fn detect_claude_code_signin(env: &[(String, String)]) -> Option<Option<String>>
         .map(|(_, v)| !v.trim().is_empty())
         .unwrap_or_else(|| std::env::var("ANTHROPIC_API_KEY").is_ok_and(|v| !v.trim().is_empty()));
     if has_api_key {
-        return Some(None);
+        return Some(email);
     }
-    let config_dir = env
-        .iter()
-        .rev()
-        .find(|(k, _)| k == "CLAUDE_CONFIG_DIR")
-        .map(|(_, v)| PathBuf::from(v))
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".claude")));
-    if let Some(dir) = config_dir {
+
+    let creds_dir = explicit_config_dir.or_else(|| home_dir.map(|h| h.join(".claude")));
+    if let Some(dir) = creds_dir {
         let creds = dir.join(".credentials.json");
         if let Ok(raw) = std::fs::read_to_string(&creds)
             && let Ok(serde_json::Value::Object(map)) = serde_json::from_str(&raw)
             && !map.is_empty()
         {
-            return Some(None);
+            return Some(email);
         }
     }
     None
@@ -568,6 +666,9 @@ mod tests {
         assert_eq!(parse_semver("1.9.0-beta.1"), Some((1, 9, 0)));
         assert!(parse_semver("1.9.0").unwrap() < MIN_OPENCODE_VERSION);
         assert!(parse_semver("2.4.1").unwrap() >= MIN_OPENCODE_VERSION);
+        assert!(parse_semver("2.1.284").unwrap() < MIN_CLAUDE_CODE_VERSION);
+        assert!(parse_semver("2.1.285").unwrap() >= MIN_CLAUDE_CODE_VERSION);
+        assert!(parse_semver("2.1.337").unwrap() >= MIN_CLAUDE_CODE_VERSION);
     }
 
     #[test]
@@ -687,5 +788,29 @@ mod tests {
         assert!(batch.results.contains_key("a"));
         assert!(batch.results.contains_key("b"));
         assert!(batch.results.contains_key("c"));
+    }
+
+    #[test]
+    fn version_probe_scrubs_mcp_secrets_and_claude_parent_vars() {
+        let dir = std::env::temp_dir().join(format!("crowbar-ver-probe-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let script = dir.join("fake-claude");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nif [ -n \"${CROWBAR_MCP_AUTH:-}\" ] || [ -n \"${CLAUDECODE:-}\" ]; then exit 2; fi\necho \"2.1.337 (Claude Code)\"\n",
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o700);
+        std::fs::set_permissions(&script, perms).unwrap();
+
+        // Even if an instance's env carries CROWBAR_MCP_AUTH or CLAUDECODE, probe_program_version scrubs it.
+        let env = vec![
+            (crate::mcp::ENV_MCP_AUTH.to_string(), "leaked-secret".to_string()),
+            ("CLAUDECODE".to_string(), "1".to_string()),
+        ];
+        let ver = probe_program_version(HarnessKind::ClaudeCode, &script, &env);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(ver.as_deref(), Some("2.1.337"));
     }
 }

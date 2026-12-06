@@ -8,7 +8,9 @@ use super::wire::{
 };
 use crate::log::Log;
 use crate::store::{ActPatch, NewRequest, SubagentActPatch};
+use crowbar_ipc::protocol::RequestQuestion;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 impl Service {
     pub(super) fn handle_answer(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
@@ -21,6 +23,28 @@ impl Service {
         let Some(answer) = value.get("answer").and_then(Value::as_str) else {
             return error_outcome("invalid-request", "Expected a string answer field.");
         };
+        let responses: Option<BTreeMap<String, String>> = match value.get("responses") {
+            None | Some(Value::Null) => None,
+            Some(Value::Object(map)) => {
+                let mut parsed = BTreeMap::new();
+                for (k, v) in map {
+                    let Some(val) = v.as_str() else {
+                        return error_outcome("invalid-request", "Expected question responses to be strings.");
+                    };
+                    if k.is_empty() || val.contains('\0') {
+                        return error_outcome("invalid-request", "Invalid question response.");
+                    }
+                    parsed.insert(k.clone(), val.to_string());
+                }
+                Some(parsed)
+            }
+            Some(_) => {
+                return error_outcome(
+                    "invalid-request",
+                    "Expected responses to be an object mapping question IDs to answers.",
+                );
+            }
+        };
         // A request Lever holds is answered whether or not the database can
         // be read; the record is asked only to say why one is not held.
         let no_request = || error_outcome("no-request", "That request no longer waits.");
@@ -32,13 +56,41 @@ impl Service {
             };
         };
         let handle = waiting.handle;
-        let offered = waiting.record.answers.iter().any(|(a, _)| a == answer);
-        if !offered {
-            return error_outcome("invalid-answer", &format!("This request does not offer {answer}."));
-        }
-        let answered = self
-            .thread_harness_mut(thread_id)
-            .is_some_and(|h| h.answer_permission(handle, Some(answer)));
+        let (answered, stored_answer) = if let Some(ref map) = responses {
+            if waiting.record.kind != "question" || waiting.record.questions.is_empty() {
+                return error_outcome(
+                    "invalid-answer",
+                    "This request does not accept structured question responses.",
+                );
+            }
+            if map.is_empty()
+                || map.values().any(|v| v.trim().is_empty())
+                || map
+                    .keys()
+                    .any(|qid| !waiting.record.questions.iter().any(|q| &q.id == qid))
+                || waiting.record.questions.iter().any(|q| !map.contains_key(&q.id))
+            {
+                return error_outcome("invalid-answer", "Provide an answer for each question ID.");
+            }
+            let summary = summarize_question_responses(&waiting.record.questions, map);
+            let ok = self
+                .thread_harness_mut(thread_id)
+                .is_some_and(|h| h.answer_question(handle, map));
+            (ok, summary)
+        } else {
+            let Some((_, answer_label)) = waiting.record.answers.iter().find(|(a, _)| a == answer) else {
+                return error_outcome("invalid-answer", &format!("This request does not offer {answer}."));
+            };
+            let stored = if waiting.record.kind == "question" && answer != "no" && !answer_label.trim().is_empty() {
+                answer_label.trim().to_string()
+            } else {
+                answer.to_string()
+            };
+            let ok = self
+                .thread_harness_mut(thread_id)
+                .is_some_and(|h| h.answer_permission(handle, Some(answer)));
+            (ok, stored)
+        };
         if !answered {
             // The harness has it no longer: it is withdrawn, in the record too.
             let broadcasts = self.end_request(request_id, "withdrawn", None, log);
@@ -51,7 +103,7 @@ impl Service {
         RequestOutcome {
             reply: Some(json!({ "reply": "ok" })),
             subscribe: None,
-            broadcasts: self.end_request(request_id, "answered", Some(answer), log),
+            broadcasts: self.end_request(request_id, "answered", Some(&stored_answer), log),
         }
     }
 
@@ -127,6 +179,7 @@ impl Service {
         detail: Option<&str>,
         path: Option<&str>,
         answers: &[(String, String)],
+        questions: &[RequestQuestion],
         log: &mut Log,
     ) -> Effects {
         let mut effects = Effects::default();
@@ -205,60 +258,69 @@ impl Service {
                 }
                 return effects;
             }
-            let patch = SubagentActPatch {
-                subagent_id: &sub.id,
-                thread_id,
-                harness_call_id,
-                kind,
-                title: Some(title),
-                state: None,
-                detail: None,
-                replace_detail: false,
-            };
-            let act = match self.store.upsert_subagent_act(&patch, unix_now()) {
-                Ok(act) => {
-                    effects.broadcasts.push(Broadcast {
-                        thread_id: thread_id.to_string(),
-                        message: subagent_act_event_json(thread_id, sub_turn, &sub.id, &act),
-                    });
-                    Some(act.id)
-                }
-                Err(err) => {
-                    self.could_not_save(thread_id, &err, log);
-                    None
+            let act = if harness_call_id.is_empty() {
+                None
+            } else {
+                let patch = SubagentActPatch {
+                    subagent_id: &sub.id,
+                    thread_id,
+                    harness_call_id,
+                    kind,
+                    title: Some(title),
+                    state: None,
+                    detail: None,
+                    replace_detail: false,
+                };
+                match self.store.upsert_subagent_act(&patch, unix_now()) {
+                    Ok(act) => {
+                        effects.broadcasts.push(Broadcast {
+                            thread_id: thread_id.to_string(),
+                            message: subagent_act_event_json(thread_id, sub_turn, &sub.id, &act),
+                        });
+                        Some(act.id)
+                    }
+                    Err(err) => {
+                        self.could_not_save(thread_id, &err, log);
+                        None
+                    }
                 }
             };
             (sub_turn, Some(sub.id), act)
         } else {
             // The act it asks about, so the request and the act are one thing in
-            // the thread.
-            let patch = ActPatch {
-                thread_id,
-                turn_number: turn,
-                harness_call_id,
-                is_new: false,
-                // A request that does not say what kind of act it is leaves the
-                // kind the act has.
-                kind,
-                title: Some(title),
-                state: None,
-                detail: None,
-                replace_detail: false,
-            };
-            let act = match self.store.upsert_act(&patch, unix_now()) {
-                Ok((act_turn, act)) => {
-                    // An act a request is the first word of is open as one
-                    // the harness told of first is.
-                    self.turns.note_harness_act(thread_id, act_turn, &act.id, &act.state);
-                    effects.broadcasts.push(Broadcast {
-                        thread_id: thread_id.to_string(),
-                        message: act_event_json(thread_id, act_turn, &act),
-                    });
-                    Some(act.id)
-                }
-                Err(err) => {
-                    self.could_not_save(thread_id, &err, log);
-                    None
+            // the thread. Requests without an act (such as questions) pass an
+            // empty `harness_call_id`.
+            let act = if harness_call_id.is_empty() {
+                None
+            } else {
+                let patch = ActPatch {
+                    thread_id,
+                    turn_number: turn,
+                    harness_call_id,
+                    is_new: false,
+                    // A request that does not say what kind of act it is leaves the
+                    // kind the act has.
+                    kind,
+                    title: Some(title),
+                    state: None,
+                    detail: None,
+                    replace_detail: false,
+                };
+                match self.store.upsert_act(&patch, unix_now()) {
+                    Ok((act_turn, act)) => {
+                        // An act a request is the first word of is open as one
+                        // the harness told of first is.
+                        self.turns.note_harness_act(thread_id, act_turn, &act.id, &act.state);
+                        effects.broadcasts.push(Broadcast {
+                            thread_id: thread_id.to_string(),
+                            message: act_event_json(thread_id, act_turn, &act),
+                        });
+                        Some(act.id)
+                    }
+                    Err(err) => {
+                        self.could_not_save(thread_id, &err, log);
+                        None
+                    }
                 }
             };
             (turn, None, act)
@@ -273,6 +335,7 @@ impl Service {
             detail,
             path,
             answers,
+            questions,
         };
         match self.store.insert_request(&request, unix_now()) {
             Ok(record) => {
@@ -298,5 +361,139 @@ impl Service {
             }
         }
         effects
+    }
+}
+
+fn resolve_question_display_value(q: &RequestQuestion, raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(opt) = q.options.iter().find(|o| o.id == trimmed) {
+        return opt.label.clone();
+    }
+    if q.multi_select && trimmed.contains(',') {
+        let parts: Vec<&str> = trimmed.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+        if !parts.is_empty()
+            && parts
+                .iter()
+                .all(|p| q.options.iter().any(|o| o.id == *p || o.label == *p))
+        {
+            return parts
+                .iter()
+                .filter_map(|p| {
+                    q.options
+                        .iter()
+                        .find(|o| o.id == *p || o.label == *p)
+                        .map(|o| o.label.clone())
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+        }
+    }
+    trimmed.to_string()
+}
+
+fn question_summary_label(q: &RequestQuestion) -> String {
+    if let Some(header) = q.header.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return header.to_string();
+    }
+    let first_line = q.prompt.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    if first_line.is_empty() {
+        return q.id.clone();
+    }
+    let mut out = String::new();
+    for (i, ch) in first_line.chars().enumerate() {
+        if i >= 48 {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn summarize_question_responses(questions: &[RequestQuestion], map: &BTreeMap<String, String>) -> String {
+    let mut parts = Vec::new();
+    for q in questions {
+        if let Some(ans) = map.get(&q.id) {
+            let display = resolve_question_display_value(q, ans);
+            if questions.len() == 1 {
+                parts.push(display);
+            } else {
+                parts.push(format!("{}: {display}", question_summary_label(q)));
+            }
+        }
+    }
+    if parts.is_empty() {
+        for (k, v) in map {
+            parts.push(format!("{k}: {}", v.trim()));
+        }
+    }
+    let joined = parts.join("; ");
+    let mut out = String::new();
+    for (i, ch) in joined.chars().enumerate() {
+        if i >= 400 {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crowbar_ipc::protocol::RequestQuestionOption;
+
+    #[test]
+    fn summarize_question_responses_resolves_option_ids_and_avoids_raw_question_ids() {
+        let questions = vec![
+            RequestQuestion {
+                id: "q-1".into(),
+                header: None,
+                prompt: "Pick a primary color".into(),
+                multi_select: false,
+                options: vec![
+                    RequestQuestionOption {
+                        id: "option-1".into(),
+                        label: "Blue".into(),
+                        description: None,
+                        preview: None,
+                    },
+                    RequestQuestionOption {
+                        id: "option-2".into(),
+                        label: "Green".into(),
+                        description: None,
+                        preview: None,
+                    },
+                ],
+            },
+            RequestQuestion {
+                id: "q-2".into(),
+                header: Some("Checks".into()),
+                prompt: "Select checks".into(),
+                multi_select: true,
+                options: vec![
+                    RequestQuestionOption {
+                        id: "option-1".into(),
+                        label: "Clippy".into(),
+                        description: None,
+                        preview: None,
+                    },
+                    RequestQuestionOption {
+                        id: "option-2".into(),
+                        label: "Tests".into(),
+                        description: None,
+                        preview: None,
+                    },
+                ],
+            },
+        ];
+        let map = BTreeMap::from([
+            ("q-1".into(), "option-1".into()),
+            ("q-2".into(), "option-1, option-2".into()),
+        ]);
+        let summary = summarize_question_responses(&questions, &map);
+        assert_eq!(summary, "Pick a primary color: Blue; Checks: Clippy, Tests");
+        assert!(!summary.contains("q-1") && !summary.contains("option-1"));
     }
 }

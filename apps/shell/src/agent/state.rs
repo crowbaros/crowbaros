@@ -3,6 +3,7 @@
 
 use crowbar_ipc::protocol::{HarnessInstanceStatus, HarnessKind, InstanceState};
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 use super::types::{
     AgentEvent, CommandInfo, EffortInfo, LastPick, Mark, ModeInfo, ModelInfo, NewThreadStart, Offer, RequestState,
@@ -624,6 +625,14 @@ impl AgentState {
             self.offer_instance = Some(instance.to_string());
             self.models = offer.models;
             self.modes = offer.modes;
+            if !self.modes.is_empty()
+                && self
+                    .pending_mode
+                    .as_deref()
+                    .is_some_and(|m| !self.modes.iter().any(|o| o.id == m))
+            {
+                self.pending_mode = None;
+            }
             self.default_model = offer.default_model;
             self.steering = offer.steering;
             self.offer_known = true;
@@ -743,6 +752,34 @@ impl AgentState {
             return None;
         }
         req.sending = Some(answer.to_string());
+        Some(thread)
+    }
+
+    /// The person answered a structured question request.
+    pub fn begin_answer_question(&mut self, request: &str, responses: &BTreeMap<String, String>) -> Option<String> {
+        if !self.connected || responses.is_empty() {
+            return None;
+        }
+        let thread = self.thread.clone()?;
+        let turn = self
+            .turns
+            .iter_mut()
+            .find(|t| t.requests.iter().any(|r| r.id == request))?;
+        let state = turn.state.clone();
+        let req = turn.requests.iter_mut().find(|r| r.id == request)?;
+        if request_view(&state, req) != RequestView::Waiting || req.kind != "question" {
+            return None;
+        }
+        let summary = if responses.len() == 1 {
+            responses
+                .values()
+                .next()
+                .cloned()
+                .unwrap_or_else(|| "reply".to_string())
+        } else {
+            format!("{} answers", responses.len())
+        };
+        req.sending = Some(summary);
         Some(thread)
     }
 
@@ -1695,6 +1732,14 @@ impl AgentState {
                 let prev_ids: Vec<String> = self.models.iter().map(|m| m.id.clone()).collect();
                 self.offer_instance = offer.instance;
                 self.modes = offer.modes;
+                if !self.modes.is_empty()
+                    && self
+                        .pending_mode
+                        .as_deref()
+                        .is_some_and(|m| !self.modes.iter().any(|o| o.id == m))
+                {
+                    self.pending_mode = None;
+                }
                 self.models = offer.models;
                 self.default_model = offer.default_model;
                 self.free_hosted_models = offer.free_hosted_models;

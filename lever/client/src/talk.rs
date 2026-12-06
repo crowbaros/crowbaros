@@ -7,8 +7,8 @@ use crate::render::{
     Answer, Subagents, answers_of, message_line, refused, show_act, show_note, show_queued, show_request,
     show_subagent, show_subagent_act, show_subagent_answer, write_answer,
 };
-use crowbar_ipc::protocol::{ClientRequest, Event, Reply, RequestWire, ServerMessage};
-use std::collections::{HashMap, HashSet, VecDeque};
+use crowbar_ipc::protocol::{ClientRequest, Event, Reply, RequestQuestion, RequestWire, ServerMessage};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{ErrorKind, IsTerminal, Result, Write, stderr};
 
 /// How a turn ended, as the client's exit status says it.
@@ -28,6 +28,98 @@ fn current_cwd() -> Option<String> {
         .ok()
         .filter(|p| p.is_absolute())
         .and_then(|p| p.to_str().map(str::to_string))
+}
+
+/// Active interactive prompt state in [`watch`].
+enum Asking {
+    Choice {
+        request: String,
+        answers: Vec<String>,
+    },
+    Questions {
+        request: String,
+        questions: Vec<RequestQuestion>,
+        index: usize,
+        responses: BTreeMap<String, String>,
+        can_skip: bool,
+    },
+}
+
+impl Asking {
+    fn request_id(&self) -> &str {
+        match self {
+            Asking::Choice { request, .. } | Asking::Questions { request, .. } => request,
+        }
+    }
+}
+
+/// Resolves one typed terminal line against a structured `RequestQuestion`,
+/// accepting 1-based option indices (comma-separated for `multi_select`),
+/// option IDs (`option-1`), exact labels, or freeform custom text.
+fn resolve_cli_question_input(q: &RequestQuestion, input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(idx) = trimmed.parse::<usize>()
+        && idx >= 1
+        && let Some(opt) = q.options.get(idx - 1)
+    {
+        return Some(opt.label.clone());
+    }
+    if q.multi_select && trimmed.contains(',') {
+        let mut labels = Vec::new();
+        let mut all_valid = true;
+        for part in trimmed.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            let matched = part
+                .parse::<usize>()
+                .ok()
+                .and_then(|idx| idx.checked_sub(1).and_then(|i| q.options.get(i)))
+                .or_else(|| q.options.iter().find(|o| o.id == part || o.label == part));
+            if let Some(opt) = matched {
+                labels.push(opt.label.clone());
+            } else {
+                all_valid = false;
+                break;
+            }
+        }
+        if all_valid && !labels.is_empty() {
+            return Some(labels.join(", "));
+        }
+    }
+    if let Some(opt) = q.options.iter().find(|o| o.id == trimmed) {
+        return Some(opt.label.clone());
+    }
+    Some(trimmed.to_string())
+}
+
+fn prompt_question_step(q: &RequestQuestion, index: usize, total: usize, can_skip: bool) {
+    if let Some(ref h) = q.header {
+        eprintln!("Question {}/{} [{}]: {}", index + 1, total, plain(h), plain(&q.prompt));
+    } else {
+        eprintln!("Question {}/{}: {}", index + 1, total, plain(&q.prompt));
+    }
+    for (i, opt) in q.options.iter().enumerate() {
+        match &opt.description {
+            Some(desc) => eprintln!("  {}. {} ({})", i + 1, plain(&opt.label), plain(desc)),
+            None => eprintln!("  {}. {}", i + 1, plain(&opt.label)),
+        }
+    }
+    let hint = if q.multi_select {
+        if can_skip {
+            "comma-separated 1..N / custom / no to skip"
+        } else {
+            "comma-separated 1..N / custom"
+        }
+    } else if q.options.is_empty() {
+        if can_skip { "custom / no to skip" } else { "custom" }
+    } else if can_skip {
+        "1..N / custom / no to skip"
+    } else {
+        "1..N / custom"
+    };
+    eprint!("Answer Q{}/{} [{hint}]: ", index + 1, total);
+    let _ = stderr().flush();
 }
 
 /// Sends one message of the person's, and writes the answer as it comes, until
@@ -248,7 +340,7 @@ fn watch(
     // Whether the whole thread was told to stop, not only the turn followed.
     let mut thread_stopped = false;
     // The request whose answer is asked for here, and the answers it offers.
-    let mut asking: Option<(String, Vec<String>)> = None;
+    let mut asking: Option<Asking> = None;
     // The request taken up here, until Lever says how it ended: no other
     // is asked for before.
     let mut taken: Option<(u64, RequestWire)> = None;
@@ -292,7 +384,22 @@ fn watch(
         {
             let sub_title = subagents.title_for_request(&request);
             show_request(&mut answer, &request, thread, true, sub_title)?;
-            asking = Some((plain(&request.id).into_owned(), answers_of(&request)));
+            let req_id = plain(&request.id).into_owned();
+            let answers = answers_of(&request);
+            if request.kind == "question" && !request.questions.is_empty() {
+                asking = Some(Asking::Questions {
+                    request: req_id,
+                    questions: request.questions.clone(),
+                    index: 0,
+                    responses: BTreeMap::new(),
+                    can_skip: answers.iter().any(|a| a == "no"),
+                });
+            } else {
+                asking = Some(Asking::Choice {
+                    request: req_id,
+                    answers,
+                });
+            }
             taken = Some((req_turn, request));
         }
         let now = if stopping {
@@ -364,19 +471,71 @@ fn watch(
                 return Ok(None);
             }
             Happening::Line(line) => {
-                if let Some((request, answers)) = &asking {
-                    let chosen = line.trim();
-                    if answers.iter().any(|a| a == chosen) {
-                        lever.send(&ClientRequest::Answer {
-                            thread: thread.to_string(),
-                            request: request.clone(),
-                            answer: chosen.to_string(),
-                        })?;
-                        asking = None;
-                    } else {
-                        eprint!("Answer [{}]: ", answers.join("/"));
-                        let _ = stderr().flush();
+                match asking.take() {
+                    Some(Asking::Choice { request, answers }) => {
+                        let chosen = line.trim();
+                        if answers.iter().any(|a| a == chosen) {
+                            lever.send(&ClientRequest::Answer {
+                                thread: thread.to_string(),
+                                request,
+                                answer: chosen.to_string(),
+                                responses: None,
+                            })?;
+                        } else {
+                            eprint!("Answer [{}]: ", answers.join("/"));
+                            let _ = stderr().flush();
+                            asking = Some(Asking::Choice { request, answers });
+                        }
                     }
+                    Some(Asking::Questions {
+                        request,
+                        questions,
+                        mut index,
+                        mut responses,
+                        can_skip,
+                    }) => {
+                        let trimmed = line.trim();
+                        if can_skip && trimmed.eq_ignore_ascii_case("no") {
+                            lever.send(&ClientRequest::Answer {
+                                thread: thread.to_string(),
+                                request,
+                                answer: "no".to_string(),
+                                responses: None,
+                            })?;
+                        } else if let Some(q) = questions.get(index)
+                            && let Some(resolved) = resolve_cli_question_input(q, trimmed)
+                        {
+                            responses.insert(q.id.clone(), resolved);
+                            index += 1;
+                            if index < questions.len() {
+                                prompt_question_step(&questions[index], index, questions.len(), can_skip);
+                                asking = Some(Asking::Questions {
+                                    request,
+                                    questions,
+                                    index,
+                                    responses,
+                                    can_skip,
+                                });
+                            } else {
+                                lever.send(&ClientRequest::Answer {
+                                    thread: thread.to_string(),
+                                    request,
+                                    answer: "reply".to_string(),
+                                    responses: Some(responses),
+                                })?;
+                            }
+                        } else if let Some(q) = questions.get(index) {
+                            prompt_question_step(q, index, questions.len(), can_skip);
+                            asking = Some(Asking::Questions {
+                                request,
+                                questions,
+                                index,
+                                responses,
+                                can_skip,
+                            });
+                        }
+                    }
+                    None => {}
                 }
                 continue;
             }
@@ -435,7 +594,7 @@ fn watch(
             if taken.as_ref().is_some_and(|(_, r)| plain(&r.id) == id) {
                 taken = None;
             }
-            if asking.as_ref().is_some_and(|(r, _)| r == &id) {
+            if asking.as_ref().is_some_and(|a| a.request_id() == id) {
                 asking = None;
                 eprintln!();
             }
@@ -856,5 +1015,78 @@ pub fn repl(
             pending_model = None;
             pending_mode = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crowbar_ipc::protocol::RequestQuestionOption;
+
+    #[test]
+    fn resolves_cli_structured_question_inputs_for_single_multi_and_custom() {
+        let single = RequestQuestion {
+            id: "q-1".into(),
+            header: Some("Color".into()),
+            prompt: "Pick a color".into(),
+            multi_select: false,
+            options: vec![
+                RequestQuestionOption {
+                    id: "option-1".into(),
+                    label: "Blue".into(),
+                    description: None,
+                    preview: None,
+                },
+                RequestQuestionOption {
+                    id: "option-2".into(),
+                    label: "Green".into(),
+                    description: None,
+                    preview: None,
+                },
+            ],
+        };
+        assert_eq!(resolve_cli_question_input(&single, ""), None);
+        assert_eq!(resolve_cli_question_input(&single, "1").as_deref(), Some("Blue"));
+        assert_eq!(
+            resolve_cli_question_input(&single, "option-2").as_deref(),
+            Some("Green")
+        );
+        assert_eq!(resolve_cli_question_input(&single, "Purple").as_deref(), Some("Purple"));
+
+        let multi = RequestQuestion {
+            id: "q-2".into(),
+            header: Some("Checks".into()),
+            prompt: "Select checks".into(),
+            multi_select: true,
+            options: vec![
+                RequestQuestionOption {
+                    id: "option-1".into(),
+                    label: "Fmt".into(),
+                    description: None,
+                    preview: None,
+                },
+                RequestQuestionOption {
+                    id: "option-2".into(),
+                    label: "Clippy".into(),
+                    description: None,
+                    preview: None,
+                },
+                RequestQuestionOption {
+                    id: "option-3".into(),
+                    label: "Test".into(),
+                    description: None,
+                    preview: None,
+                },
+            ],
+        };
+        assert_eq!(resolve_cli_question_input(&multi, "1, 3").as_deref(), Some("Fmt, Test"));
+        assert_eq!(
+            resolve_cli_question_input(&multi, "option-2, Test").as_deref(),
+            Some("Clippy, Test")
+        );
+        assert_eq!(
+            resolve_cli_question_input(&multi, "custom note").as_deref(),
+            Some("custom note")
+        );
     }
 }

@@ -719,8 +719,8 @@ impl Service {
             .and_then(|active| active.desired_effort.clone());
         let effort = match (&selector, wanted) {
             (Some(selector), Some(wanted)) if selector.offers(&wanted) => Some(wanted),
-            (Some(selector), _) => Some(selector.current.clone()),
-            (None, _) => None,
+            (Some(selector), _) if !selector.current.is_empty() => Some(selector.current.clone()),
+            _ => None,
         };
         self.save_effort(thread_id, effort.as_deref(), log)
     }

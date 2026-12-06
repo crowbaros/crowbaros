@@ -162,7 +162,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::FetchCommands { .. } => "commands",
                 AgentCommand::Stop { .. } => "stop",
                 AgentCommand::StopAll => "stop-all",
-                AgentCommand::Answer { .. } => "answer",
+                AgentCommand::Answer { .. } | AgentCommand::AnswerQuestion { .. } => "answer",
                 AgentCommand::AnswerShare { .. } => "answer-share",
                 AgentCommand::Unqueue { .. } => "unqueue",
                 AgentCommand::SetMode { .. } => "set-mode",
@@ -227,6 +227,17 @@ pub(super) fn start_with_stream_clone(
                     thread,
                     request,
                     answer,
+                    responses: None,
+                },
+                AgentCommand::AnswerQuestion {
+                    thread,
+                    request,
+                    responses,
+                } => ClientRequest::Answer {
+                    thread,
+                    request,
+                    answer: "reply".into(),
+                    responses: Some(responses),
                 },
                 AgentCommand::AnswerShare {
                     thread,

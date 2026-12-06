@@ -45,12 +45,29 @@ pub fn set_mode(lever: &mut Connection, thread: &str, mode: &str) -> Result<Ende
     Ok(Ended::Done)
 }
 
+/// Parses an explicit JSON response map passed via `--answer` for structured
+/// questions (e.g. `{"q-1": "PostgreSQL", "q-2": "Auth, Metrics"}`).
+fn parse_answer_responses(answer: &str) -> Option<std::collections::BTreeMap<String, String>> {
+    let trimmed = answer.trim();
+    if !trimmed.starts_with('{') {
+        return None;
+    }
+    let parsed: std::collections::BTreeMap<String, String> = serde_json::from_str(trimmed).ok()?;
+    (!parsed.is_empty()).then_some(parsed)
+}
+
 /// `crowbar-agent --resume ID --answer REQUEST ANSWER`: answer a request.
 pub fn answer(lever: &mut Connection, thread: &str, request: &str, answer: &str) -> Result<Ended> {
+    let responses = parse_answer_responses(answer);
     let reply = lever.request(&ClientRequest::Answer {
         thread: thread.to_string(),
         request: request.to_string(),
-        answer: answer.to_string(),
+        answer: if responses.is_some() {
+            "reply".to_string()
+        } else {
+            answer.to_string()
+        },
+        responses,
     })?;
     if refused(&reply).is_some() {
         return Ok(Ended::Failed);
@@ -833,5 +850,14 @@ mod tests {
         assert_eq!(ago(7199), "1 hour ago");
         assert_eq!(ago(7200), "2 hours ago");
         assert_eq!(ago(3 * 86400 + 5), "3 days ago");
+    }
+
+    #[test]
+    fn parses_json_structured_responses_for_cli_answer() {
+        assert_eq!(parse_answer_responses("once"), None);
+        assert_eq!(parse_answer_responses("{}"), None);
+        let parsed = parse_answer_responses(r#"{"q-1":"Blue","q-2":"A, B"}"#).unwrap();
+        assert_eq!(parsed.get("q-1").map(String::as_str), Some("Blue"));
+        assert_eq!(parsed.get("q-2").map(String::as_str), Some("A, B"));
     }
 }

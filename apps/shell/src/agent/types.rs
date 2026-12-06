@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use crate::compositor;
 pub use crowbar_ipc::protocol::{
     CommandInfo, DesktopContext, DirEntry, DirListing, EffortInfo, InstancesSnapshot, LastPick, ModeInfo, ModelInfo,
-    NewThreadStart, Offer, RequestAnswer, SendShare, ShareAudit, SubagentMessage, ThreadSummary, WaitWire,
-    answer_label, mode_name,
+    NewThreadStart, Offer, RequestAnswer, RequestQuestion, RequestQuestionOption, SendShare, ShareAudit,
+    SubagentMessage, ThreadSummary, WaitWire, answer_label, mode_name,
 };
 #[cfg(test)]
 pub use crowbar_ipc::protocol::{DesktopDisplay, DesktopWindow};
@@ -307,6 +307,8 @@ pub struct Request {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     pub answers: Vec<RequestAnswer>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<RequestQuestion>,
     pub state: RequestState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,
@@ -318,11 +320,13 @@ pub struct Request {
 impl Request {
     /// The name of the answer given, from the answers the request offered.
     pub fn answer_name(&self, answer: &str) -> String {
-        self.answers
-            .iter()
-            .find(|a| a.answer == answer)
-            .map(RequestAnswer::label)
-            .unwrap_or_else(|| answer_label(answer).to_string())
+        if let Some(found) = self.answers.iter().find(|a| a.answer == answer) {
+            return found.label();
+        }
+        if self.kind == "question" && answer != "reply" {
+            return answer.to_string();
+        }
+        answer_label(answer).to_string()
     }
 }
 
@@ -674,7 +678,7 @@ pub enum DetailLine {
 /// Splits a request's detail into lines for the drawer.
 pub fn request_detail_lines(kind: &str, detail: &str) -> Vec<(DetailLine, String)> {
     const MAX_LINES: usize = 402;
-    let diff = kind != "command";
+    let diff = matches!(kind, "edit" | "delete" | "move");
     let lines: Vec<&str> = detail.trim_end_matches('\n').lines().collect();
     let mut out: Vec<(DetailLine, String)> = lines
         .iter()
@@ -1517,6 +1521,11 @@ pub enum AgentCommand {
         thread: String,
         request: String,
         answer: String,
+    },
+    AnswerQuestion {
+        thread: String,
+        request: String,
+        responses: BTreeMap<String, String>,
     },
     AnswerShare {
         thread: String,

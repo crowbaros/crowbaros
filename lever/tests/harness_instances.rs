@@ -532,13 +532,15 @@ fn refusals_for_off_removed_not_installed_unsupported_version_and_missing_instan
     let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
     let mut person = handshake(&lever.person);
 
-    // Wait for background version probe to detect old-oc as unsupported-version.
+    // Wait for background version probe to detect old-oc and older claude-code as unsupported-version.
     let probed = wait_for_instances(&mut person, |reply| {
         find_instance(reply, "old-oc")["state"] == "unsupported-version"
+            && find_instance(reply, "claude-code")["state"] == "unsupported-version"
             && find_instance(reply, "missing")["state"] == "not-installed"
             && find_instance(reply, "alpha")["state"] == "ready"
     });
     assert_eq!(find_instance(&probed, "old-oc")["version"], "1.5.0");
+    assert_eq!(find_instance(&probed, "claude-code")["version"], "2.1.0");
 
     // 1. not-installed refusal.
     write_frame(
@@ -570,7 +572,7 @@ fn refusals_for_off_removed_not_installed_unsupported_version_and_missing_instan
     assert_eq!(err["reply"], "error");
     assert_eq!(err["code"], "no-instance", "{err}");
 
-    // 4. claude-code (adapter lands in #633) refusal.
+    // 4. claude-code with an older version (2.1.0 < 2.1.285) refusal.
     write_frame(
         &mut person,
         &json!({ "op": "send", "thread": null, "instance": "claude-code", "text": "hi" }),
@@ -578,7 +580,7 @@ fn refusals_for_off_removed_not_installed_unsupported_version_and_missing_instan
     .unwrap();
     let err = read_frame(&mut person).unwrap();
     assert_eq!(err["reply"], "error");
-    assert_eq!(err["code"], "unsupported", "{err}");
+    assert_eq!(err["code"], "unsupported-version", "{err}");
 
     // 5. Create a thread on alpha, then switch alpha off -> refused with instance-off,
     //    while thread stays in list and remains readable.

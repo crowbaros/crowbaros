@@ -587,10 +587,44 @@ impl Store {
         let safe_title = super::strip_base64_png_payloads(request.title).into_owned();
         let safe_detail = super::sanitize_act_detail_for_storage(request.detail);
         let answers = serde_json::to_string(request.answers).map_err(|e| format!("could not encode answers: {e}"))?;
+        let sanitized_questions: Vec<crowbar_ipc::protocol::RequestQuestion> = request
+            .questions
+            .iter()
+            .map(|q| crowbar_ipc::protocol::RequestQuestion {
+                id: q.id.clone(),
+                header: q
+                    .header
+                    .as_deref()
+                    .map(|s| super::strip_base64_png_payloads(s).into_owned()),
+                prompt: super::strip_base64_png_payloads(&q.prompt).into_owned(),
+                multi_select: q.multi_select,
+                options: q
+                    .options
+                    .iter()
+                    .map(|opt| crowbar_ipc::protocol::RequestQuestionOption {
+                        id: opt.id.clone(),
+                        label: super::strip_base64_png_payloads(&opt.label).into_owned(),
+                        description: opt
+                            .description
+                            .as_deref()
+                            .map(|s| super::strip_base64_png_payloads(s).into_owned()),
+                        preview: opt
+                            .preview
+                            .as_deref()
+                            .map(|s| super::strip_base64_png_payloads(s).into_owned()),
+                    })
+                    .collect(),
+            })
+            .collect();
+        let questions_json = if sanitized_questions.is_empty() {
+            None
+        } else {
+            Some(serde_json::to_string(&sanitized_questions).map_err(|e| format!("could not encode questions: {e}"))?)
+        };
         self.conn
             .execute(
-                "INSERT INTO requests (id, thread_id, turn_number, act_id, subagent_id, kind, title, detail, path, answers, state, seq) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'waiting', ?11)",
+                "INSERT INTO requests (id, thread_id, turn_number, act_id, subagent_id, kind, title, detail, path, answers, questions, state, seq) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'waiting', ?12)",
                 params![
                     id,
                     request.thread_id,
@@ -602,6 +636,7 @@ impl Store {
                     safe_detail,
                     request.path,
                     answers,
+                    questions_json,
                     seq
                 ],
             )
@@ -617,6 +652,7 @@ impl Store {
             detail: safe_detail,
             path: request.path.map(str::to_string),
             answers: request.answers.to_vec(),
+            questions: sanitized_questions,
             state: "waiting".to_string(),
             answer: None,
         })
@@ -665,13 +701,14 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT turn_number, id, act_id, subagent_id, kind, title, detail, path, answers, state, answer \
+                "SELECT turn_number, id, act_id, subagent_id, kind, title, detail, path, answers, questions, state, answer \
                  FROM requests WHERE thread_id = ?1 AND (?2 IS NULL OR id = ?2) ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not prepare requests query: {e}"))?;
         let rows = stmt
             .query_map(params![thread_id, request_id], |r| {
                 let answers: String = r.get(8)?;
+                let questions: Option<String> = r.get(9)?;
                 Ok((
                     r.get::<_, i64>(0)? as u64,
                     RequestRecord {
@@ -683,8 +720,11 @@ impl Store {
                         detail: r.get(6)?,
                         path: r.get(7)?,
                         answers: serde_json::from_str(&answers).unwrap_or_default(),
-                        state: r.get(9)?,
-                        answer: r.get(10)?,
+                        questions: questions
+                            .and_then(|s| serde_json::from_str(&s).ok())
+                            .unwrap_or_default(),
+                        state: r.get(10)?,
+                        answer: r.get(11)?,
                     },
                 ))
             })

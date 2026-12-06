@@ -650,6 +650,8 @@ fn free_models(query: &str, state: &AgentState) -> Menu {
 fn mode_says(id: &str) -> &'static str {
     match id {
         "ask-first" => "Asks before a command or an edit",
+        "accept-edits" => "Accepts file edits, asks for commands",
+        "auto" => "Decides what needs asking",
         "full-access" => "Asks nothing your account can do",
         "plan" => "Reads and plans, and changes nothing",
         _ => "",
@@ -1178,5 +1180,45 @@ mod tests {
         state.no_harness = true;
         assert!(matches!(resolve("/sign-in", &state), Resolve::Refuse(_)));
         assert!(matches!(resolve("/free-models on", &state), Resolve::Refuse(_)));
+    }
+
+    #[test]
+    fn mode_command_offers_all_five_modes_while_default_mode_keeps_two() {
+        let mut state = ready();
+        state.modes = vec![
+            ModeInfo {
+                id: "ask-first".into(),
+                name: "Ask first".into(),
+            },
+            ModeInfo {
+                id: "accept-edits".into(),
+                name: "Accept edits".into(),
+            },
+            ModeInfo {
+                id: "auto".into(),
+                name: "Auto".into(),
+            },
+            ModeInfo {
+                id: "plan".into(),
+                name: "Plan".into(),
+            },
+            ModeInfo {
+                id: "full-access".into(),
+                name: "Full access".into(),
+            },
+        ];
+
+        let mode_menu = menu("/mode ", &state, None).unwrap();
+        assert_eq!(mode_menu.kind, MenuKind::Modes);
+        assert_eq!(
+            labels(&mode_menu),
+            ["Ask first", "Accept edits", "Auto", "Plan", "Full access"]
+        );
+        assert_eq!(mode_says("accept-edits"), "Accepts file edits, asks for commands");
+        assert_eq!(mode_says("auto"), "Decides what needs asking");
+
+        let default_menu = menu("/default-mode ", &state, None).unwrap();
+        assert_eq!(default_menu.kind, MenuKind::DefaultModes);
+        assert_eq!(labels(&default_menu), ["Ask first", "Full access"]);
     }
 }

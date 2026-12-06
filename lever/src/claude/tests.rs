@@ -1,0 +1,1013 @@
+//! Unit tests for Claude Code protocol builders, formatters, permission
+//! filtering, and private `0600` MCP configuration handling.
+
+use super::format::{
+    CLAUDE_MODES, crowbar_mcp_tool_name, format_exit_plan_mode, format_tool_call, format_tool_result_detail,
+    from_claude_mode, normalize_tool_name, parse_account_auth, parse_ask_user_question, parse_initialize_catalog,
+    parse_initialize_commands, redact_claude_text, should_auto_allow_crowbar_mcp, single_choice_answers_map,
+    structured_question_answers_map, to_claude_mode,
+};
+use super::protocol::{
+    allow_control_response, is_valid_uuid, new_uuid_v4, question_updated_input, session_permission_updates,
+    user_message_line,
+};
+use super::transport::{SCRUBBED_CLAUDE_ENV, prepare_spawn_env, probe_args, write_private_mcp_config};
+use crate::actions::ActionPermission;
+use crate::harness::PromptImage;
+use crate::mcp::McpServerSpec;
+use serde_json::json;
+use std::collections::{BTreeMap, HashMap};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+#[test]
+fn maps_all_five_modes_bidirectionally() {
+    let pairs = [
+        ("ask-first", "default"),
+        ("accept-edits", "acceptEdits"),
+        ("auto", "auto"),
+        ("plan", "plan"),
+        ("full-access", "bypassPermissions"),
+    ];
+    assert_eq!(
+        CLAUDE_MODES,
+        ["ask-first", "accept-edits", "auto", "plan", "full-access"]
+    );
+    for (lever, claude) in pairs {
+        assert_eq!(to_claude_mode(lever), Some(claude));
+        assert_eq!(from_claude_mode(claude), Some(lever));
+    }
+    assert_eq!(from_claude_mode("manual"), Some("ask-first"));
+    assert_eq!(from_claude_mode("dontAsk"), None);
+    assert_eq!(to_claude_mode("unknown"), None);
+}
+
+#[test]
+fn parses_account_auth_and_signed_in_as() {
+    assert_eq!(
+        parse_account_auth(&json!({ "tokenSource": "none", "apiProvider": "firstParty" })),
+        (false, None)
+    );
+    assert_eq!(
+        parse_account_auth(&json!({
+            "tokenSource": "oauth",
+            "email": " person@example.org ",
+            "apiProvider": "firstParty"
+        })),
+        (true, Some("person@example.org".to_string()))
+    );
+    assert_eq!(
+        parse_account_auth(&json!({
+            "tokenSource": "none",
+            "apiKeySource": "ANTHROPIC_API_KEY",
+            "apiProvider": "firstParty"
+        })),
+        (true, None)
+    );
+    assert_eq!(
+        parse_account_auth(&json!({
+            "tokenSource": "none",
+            "apiProvider": "bedrock"
+        })),
+        (true, None)
+    );
+}
+
+#[test]
+fn parses_initialize_catalog_models_efforts_and_commands() {
+    let init = json!({
+        "models": [
+            {
+                "value": "default",
+                "resolvedModel": "claude-sonnet-4-6",
+                "displayName": "Default (recommended)",
+                "supportsEffort": true,
+                "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]
+            },
+            {
+                "value": "haiku",
+                "resolvedModel": "claude-haiku-4-5",
+                "displayName": "Haiku",
+                "supportsEffort": false,
+                "supportedEffortLevels": ["low"]
+            }
+        ],
+        "commands": [
+            { "name": "compact", "description": "Compact context", "argumentHint": "[focus]" },
+            { "name": "/compact", "description": "Duplicate", "argumentHint": "" },
+            { "name": "cost", "description": "Show cost", "argumentHint": "" }
+        ]
+    });
+    let parsed = parse_initialize_catalog(&init);
+    assert!(parsed.catalog.supported);
+    assert_eq!(parsed.catalog.default_model.as_deref(), Some("default"));
+    assert_eq!(parsed.catalog.modes.len(), 5);
+    assert_eq!(parsed.catalog.models.len(), 2);
+    assert_eq!(parsed.catalog.models[0].provider.as_ref().unwrap().0, "anthropic");
+
+    let def_efforts = parsed.efforts.get("default").unwrap();
+    assert_eq!(def_efforts.len(), 5);
+    assert_eq!(def_efforts[3].id, "xhigh");
+    assert_eq!(def_efforts[3].name, "Extra high");
+    assert!(!parsed.efforts.contains_key("haiku"));
+
+    let cmds = parse_initialize_commands(&init);
+    assert_eq!(cmds.len(), 2);
+    assert_eq!(cmds[0].name, "compact");
+    assert_eq!(cmds[0].hint.as_deref(), Some("[focus]"));
+    assert_eq!(cmds[1].name, "cost");
+    assert_eq!(cmds[1].hint, None);
+}
+
+#[test]
+fn always_allow_drops_set_mode_and_forces_session_destination() {
+    let suggestions = vec![
+        json!({
+            "type": "addRules",
+            "rules": [{ "toolName": "Bash", "ruleContent": "ls:*" }],
+            "behavior": "allow",
+            "destination": "localSettings"
+        }),
+        json!({
+            "type": "addDirectories",
+            "directories": ["/tmp/demo"],
+            "destination": "projectSettings"
+        }),
+        json!({
+            "type": "setMode",
+            "mode": "acceptEdits",
+            "destination": "session"
+        }),
+    ];
+    let filtered = session_permission_updates(&suggestions);
+    assert_eq!(filtered.len(), 2);
+    assert!(filtered.iter().all(|u| u["type"] != "setMode"));
+    assert!(filtered.iter().all(|u| u["destination"] == "session"));
+
+    let set_mode_only = session_permission_updates(&[json!({
+        "type": "setMode",
+        "mode": "acceptEdits",
+        "destination": "session"
+    })]);
+    assert!(
+        set_mode_only.is_empty(),
+        "setMode-only must offer no Always allow rules"
+    );
+    assert!(
+        session_permission_updates(&[]).is_empty(),
+        "empty suggestions must offer no Always allow rules"
+    );
+}
+
+#[test]
+fn crowbar_mcp_tools_normalize_and_auto_allow_root_and_readonly() {
+    assert_eq!(crowbar_mcp_tool_name("mcp__crowbar__run_as_root"), Some("run_as_root"));
+    assert_eq!(
+        normalize_tool_name("mcp__crowbar__read_clipboard"),
+        "crowbar_read_clipboard"
+    );
+    assert_eq!(normalize_tool_name("mcp__other__thing"), "mcp_other_thing");
+
+    let perms = vec![
+        ActionPermission {
+            tool_name: "wifi_scan".into(),
+            mutates: false,
+            needs_root: false,
+        },
+        ActionPermission {
+            tool_name: "package_install".into(),
+            mutates: true,
+            needs_root: true,
+        },
+        ActionPermission {
+            tool_name: "notes_create".into(),
+            mutates: true,
+            needs_root: false,
+        },
+    ];
+    assert!(should_auto_allow_crowbar_mcp("run_as_root", &perms));
+    assert!(should_auto_allow_crowbar_mcp("run_as_root_in_order", &perms));
+    assert!(should_auto_allow_crowbar_mcp("desktop_context", &perms));
+    assert!(should_auto_allow_crowbar_mcp("read_clipboard", &perms));
+    assert!(should_auto_allow_crowbar_mcp("wifi_scan", &perms));
+    assert!(should_auto_allow_crowbar_mcp("package_install", &perms));
+
+    assert!(!should_auto_allow_crowbar_mcp("make_project", &perms));
+    assert!(!should_auto_allow_crowbar_mcp("set_wait", &perms));
+    assert!(!should_auto_allow_crowbar_mcp("notes_create", &perms));
+    assert!(!should_auto_allow_crowbar_mcp("unknown_dynamic", &perms));
+}
+
+#[test]
+fn share_tool_results_never_keep_share_payloads_in_act_detail() {
+    assert_eq!(
+        format_tool_result_detail("crowbar_read_clipboard", Some(&json!("SECRET_CLIPBOARD")), false),
+        None
+    );
+    let detail = format_tool_result_detail(
+        "Bash",
+        Some(&json!("hello\n<shared-clipboard>\nSECRET\n</shared-clipboard>\nworld")),
+        false,
+    )
+    .unwrap();
+    assert!(!detail.contains("SECRET"));
+    assert!(detail.contains("hello"));
+    assert!(detail.contains("world"));
+}
+
+#[test]
+fn formats_edit_diff_ask_question_and_exit_plan_mode() {
+    let edit = format_tool_call(
+        "Edit",
+        &json!({
+            "file_path": "/tmp/a.txt",
+            "old_string": "alpha\nbeta",
+            "new_string": "alpha\ngamma"
+        }),
+        Path::new("/home/person"),
+        None,
+    );
+    assert_eq!(edit.kind, "edit");
+    assert_eq!(edit.path.as_deref(), Some("/tmp/a.txt"));
+    let diff = edit.detail.unwrap();
+    assert!(diff.contains("-beta"), "{diff}");
+    assert!(diff.contains("+gamma"), "{diff}");
+
+    let ask_input = json!({
+        "questions": [
+            {
+                "question": "Which color?",
+                "header": "Color",
+                "options": [
+                    { "label": "Blue", "description": "Like the sky", "preview": "color: #6ea8fe" },
+                    { "label": "Green", "description": "Like moss" }
+                ],
+                "multiSelect": false
+            }
+        ]
+    });
+    let parsed_q = parse_ask_user_question(&ask_input);
+    assert_eq!(parsed_q.questions.len(), 1);
+    assert_eq!(parsed_q.questions[0].id, "q-1");
+    assert_eq!(
+        parsed_q.questions[0].options[0].preview.as_deref(),
+        Some("color: #6ea8fe")
+    );
+    assert_eq!(parsed_q.questions[0].options[1].preview, None);
+    assert_eq!(parsed_q.answers[0], ("option-1".into(), "Blue".into()));
+    assert_eq!(parsed_q.answers[1], ("option-2".into(), "Green".into()));
+    assert_eq!(parsed_q.answers[2], ("no".into(), "Skip".into()));
+
+    let single = single_choice_answers_map(&parsed_q.questions, &parsed_q.raw_question_keys, "option-2").unwrap();
+    assert_eq!(single.get("Which color?").unwrap(), "Green");
+    let updated = question_updated_input(&ask_input, &single);
+    assert_eq!(updated["answers"]["Which color?"], "Green");
+    assert_eq!(
+        allow_control_response("r1", updated, None, Some("tu_1"))["response"]["response"]["toolUseID"],
+        "tu_1"
+    );
+
+    let mut structured = BTreeMap::new();
+    structured.insert("q-1".to_string(), "Purple".to_string());
+    let custom_ans =
+        structured_question_answers_map(&parsed_q.questions, &parsed_q.raw_question_keys, &structured).unwrap();
+    assert_eq!(custom_ans.get("Which color?").unwrap(), "Purple");
+
+    let tmp_plans = std::env::temp_dir().join(format!("crowbar-plan-fmt-{}", new_uuid_v4()));
+    std::fs::create_dir_all(tmp_plans.join(".claude/plans")).unwrap();
+    let plan_file = tmp_plans.join(".claude/plans/p.md");
+    std::fs::write(&plan_file, "1. Disk step\n2. Second disk step").unwrap();
+    let outside_file = tmp_plans.join("secret.key");
+    std::fs::write(&outside_file, "PRIVATE_KEY").unwrap();
+    let symlink_plan = tmp_plans.join(".claude/plans/link.md");
+    std::os::unix::fs::symlink(&outside_file, &symlink_plan).unwrap();
+
+    let tracked = HashMap::from([(
+        plan_file.to_string_lossy().into_owned(),
+        "stale cached text".to_string(),
+    )]);
+    let plans_dir = tmp_plans.join(".claude/plans");
+    let (title, body) = format_exit_plan_mode(
+        &json!({}),
+        &plans_dir,
+        &tracked,
+        Some(plan_file.to_string_lossy().as_ref()),
+    );
+    assert_eq!(title, "Approve this plan?");
+    assert_eq!(body.as_deref(), Some("1. Disk step\n2. Second disk step"));
+
+    // Outside file and symlink escaping `plans_dir` must be rejected.
+    let (_, outside_body) = format_exit_plan_mode(
+        &json!({ "planFilePath": outside_file.to_string_lossy() }),
+        &plans_dir,
+        &tracked,
+        None,
+    );
+    assert_eq!(outside_body, None);
+    let (_, sym_body) = format_exit_plan_mode(
+        &json!({ "planFilePath": symlink_plan.to_string_lossy() }),
+        &plans_dir,
+        &tracked,
+        None,
+    );
+    assert_eq!(sym_body, None);
+
+    // Custom CLAUDE_CONFIG_DIR/plans works identically.
+    let custom_plans = tmp_plans.join("custom-cfg/plans");
+    std::fs::create_dir_all(&custom_plans).unwrap();
+    let custom_file = custom_plans.join("c.md");
+    std::fs::write(&custom_file, "Custom config plan").unwrap();
+    let (_, custom_body) = format_exit_plan_mode(
+        &json!({ "planFilePath": custom_file.to_string_lossy() }),
+        &custom_plans,
+        &HashMap::new(),
+        None,
+    );
+    assert_eq!(custom_body.as_deref(), Some("Custom config plan"));
+    let _ = std::fs::remove_dir_all(&tmp_plans);
+}
+
+#[test]
+fn redacts_internal_ids_and_builds_valid_uuid_v4_and_user_blocks() {
+    let uuid = new_uuid_v4();
+    assert!(is_valid_uuid(&uuid), "{uuid}");
+    assert_eq!(&uuid[14..15], "4");
+    assert!(matches!(&uuid[19..20], "8" | "9" | "a" | "b"), "{uuid}");
+
+    let msg = user_message_line(
+        &uuid,
+        "m-1",
+        Some("Desktop context"),
+        &[PromptImage {
+            mime_type: "image/png".into(),
+            data_base64: "AQID".into(),
+        }],
+        "Describe this",
+    );
+    assert_eq!(msg["type"], "user");
+    assert_eq!(msg["message"]["content"][0]["text"], "Desktop context\n");
+    assert_eq!(msg["message"]["content"][1]["type"], "image");
+    assert_eq!(msg["message"]["content"][2]["text"], "Describe this");
+
+    let cleaned = redact_claude_text("failed for toolu_123 via mcp__crowbar__bash", vec!["toolu_123"]);
+    assert!(!cleaned.contains("toolu_123"));
+    assert!(!cleaned.contains("mcp__"));
+    assert!(cleaned.contains("crowbar_bash"));
+}
+
+#[test]
+fn writes_and_cleans_private_0600_mcp_config_and_scrubs_env() {
+    let spec = McpServerSpec::crowbar(
+        PathBuf::from("/usr/bin/crowbar-lever"),
+        Path::new("/tmp/tools.sock"),
+        "super-secret-auth-token",
+        "ses-tok",
+    );
+    let path = {
+        let cfg = write_private_mcp_config(&[spec]).unwrap();
+        let meta = std::fs::symlink_metadata(cfg.path()).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        let text = std::fs::read_to_string(cfg.path()).unwrap();
+        assert!(text.contains("super-secret-auth-token"));
+        assert!(text.contains("mcp-bridge"));
+        cfg.path().to_path_buf()
+    };
+    assert!(!path.exists(), "TempMcpConfigFile must unlink on Drop");
+
+    let (env_set, env_remove) = prepare_spawn_env(
+        &[
+            ("CLAUDE_CONFIG_DIR".into(), "/tmp/instance-two".into()),
+            ("CROWBAR_MCP_AUTH".into(), "leaked".into()),
+        ],
+        Some("t-1"),
+        None,
+        false,
+    );
+    for key in SCRUBBED_CLAUDE_ENV {
+        if *key != "CLAUDE_CONFIG_DIR" {
+            assert!(env_remove.contains(key), "missing scrubbed key {key}");
+        }
+    }
+    assert!(env_remove.contains(&"CROWBAR_MCP_AUTH"));
+    assert!(!env_set.iter().any(|(k, _)| k == "CROWBAR_MCP_AUTH"));
+    assert!(
+        env_set
+            .iter()
+            .any(|(k, v)| k == "CLAUDE_CONFIG_DIR" && v == "/tmp/instance-two")
+    );
+
+    let args = probe_args();
+    assert!(args.contains(&"--no-session-persistence".to_string()));
+    if !Path::new("/etc/claude-code/managed-mcp.json").exists() {
+        assert!(args.contains(&"--strict-mcp-config".to_string()));
+    }
+}
+
+#[test]
+fn initialize_error_and_version_floor_clear_pending_state_without_retry() {
+    use super::*;
+    use crate::harness::{Harness, HarnessConfig, HarnessDialect, HarnessEvent, HarnessLaunchOptions};
+
+    let make_harness = |is_thread: bool, resuming: bool| {
+        let cfg = HarnessConfig {
+            id: "claude-code".into(),
+            name: "Claude Code".into(),
+            program: "/bin/false".into(),
+            args: Vec::new(),
+            env: vec![("HOME".into(), "/home/person".into())],
+            watch_paths: Vec::new(),
+            dialect: Some(HarnessDialect::ClaudeCode),
+        };
+        let opts = HarnessLaunchOptions {
+            thread_id: is_thread.then(|| "t-init".into()),
+            cgroup_dir: None,
+            mcp_server: None,
+            wayland_display: None,
+            free_hosted_models: false,
+        };
+        let mut h = ClaudeHarness::spawn_with_options(&cfg, opts).unwrap();
+        if is_thread {
+            h.pending_session = Some(PendingSessionSpawn {
+                thread_id: "t-init".into(),
+                turn: 1,
+                cwd: "/tmp".into(),
+                mcp_servers: Vec::new(),
+            });
+            h.resuming_existing = resuming;
+            h.pending_controls.insert(
+                "req_init".into(),
+                PendingControl::InitializeThread {
+                    thread_id: "t-init".into(),
+                    turn: 1,
+                    session_id: new_uuid_v4(),
+                    afresh: false,
+                },
+            );
+        } else {
+            h.pending_controls
+                .insert("req_init".into(), PendingControl::InitializeProbe);
+        }
+        h
+    };
+
+    // 1. Non-missing-session InitializeThread error clears pending_session & resuming_existing.
+    for resuming in [true, false] {
+        let mut h = make_harness(true, resuming);
+        let mut events = Vec::new();
+        h.handle_message(
+            json!({
+                "type": "control_response",
+                "response": {
+                    "subtype": "error",
+                    "request_id": "req_init",
+                    "error": "Authentication expired"
+                }
+            }),
+            &mut events,
+        );
+        assert!(matches!(events.first(), Some(HarnessEvent::SessionFailed { .. })));
+        assert!(h.pending_session.is_none());
+        assert!(!h.resuming_existing);
+        assert!(h.transport.is_none());
+        assert!(!h.can_retry_missing_resume());
+        let eof_events = h.on_readable();
+        assert!(
+            !eof_events
+                .iter()
+                .any(|e| matches!(e, HarnessEvent::SessionFailed { .. }))
+        );
+    }
+
+    // 2. Old claude_code_version in initialize fails both probe and thread immediately.
+    let mut probe_h = make_harness(false, false);
+    let mut probe_events = Vec::new();
+    probe_h.handle_message(
+        json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": "req_init",
+                "response": { "claude_code_version": "2.1.200", "models": [], "commands": [] }
+            }
+        }),
+        &mut probe_events,
+    );
+    assert!(matches!(
+        probe_events.as_slice(),
+        [HarnessEvent::InitializeFailed { message }] if message.contains("2.1.200")
+    ));
+    assert!(!probe_h.is_initialized());
+
+    let mut thr_h = make_harness(true, true);
+    let mut thr_events = Vec::new();
+    thr_h.handle_message(
+        json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": "req_init",
+                "response": { "claude_code_version": "2.1.200", "models": [], "commands": [] }
+            }
+        }),
+        &mut thr_events,
+    );
+    assert!(matches!(
+        thr_events.as_slice(),
+        [HarnessEvent::SessionFailed { message, .. }] if message.contains("2.1.200")
+    ));
+    assert!(thr_h.pending_session.is_none());
+    assert!(!thr_h.resuming_existing);
+}
+
+#[test]
+fn stream_events_require_active_turn_and_dedup_multiple_assistant_text_blocks() {
+    use super::*;
+    use crate::harness::{HarnessConfig, HarnessDialect, HarnessEvent, HarnessLaunchOptions};
+
+    let cfg = HarnessConfig {
+        id: "claude-code".into(),
+        name: "Claude Code".into(),
+        program: "/bin/false".into(),
+        args: Vec::new(),
+        env: vec![("HOME".into(), "/home/person".into())],
+        watch_paths: Vec::new(),
+        dialect: Some(HarnessDialect::ClaudeCode),
+    };
+    let mut h = ClaudeHarness::spawn_with_options(
+        &cfg,
+        HarnessLaunchOptions {
+            thread_id: Some("t-stream".into()),
+            cgroup_dir: None,
+            mcp_server: None,
+            wayland_display: None,
+            free_hosted_models: false,
+        },
+    )
+    .unwrap();
+
+    // Stray main-thread stream_event with no active turn emits nothing.
+    let mut stray_events = Vec::new();
+    h.handle_message(
+        json!({
+            "type": "stream_event",
+            "event": {
+                "type": "content_block_delta",
+                "delta": { "type": "text_delta", "text": "stray" }
+            }
+        }),
+        &mut stray_events,
+    );
+    assert!(stray_events.is_empty());
+
+    // Active turn with streamed delta followed by two text blocks in `assistant` emits zero duplicates.
+    h.active_turn = Some((1, "t-stream".into()));
+    let mut events = Vec::new();
+    h.handle_message(
+        json!({
+            "type": "stream_event",
+            "event": { "type": "content_block_delta", "delta": { "type": "text_delta", "text": "Part 1 Part 2" } }
+        }),
+        &mut events,
+    );
+    h.handle_message(
+        json!({
+            "type": "assistant",
+            "message": {
+                "content": [
+                    { "type": "text", "text": "Part 1" },
+                    { "type": "text", "text": "Part 2" }
+                ]
+            }
+        }),
+        &mut events,
+    );
+    let chunks: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            HarnessEvent::TextChunk { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(chunks, ["Part 1 Part 2"]);
+}
+
+#[test]
+fn can_use_tool_omits_and_rejects_always_without_usable_rules_and_edit_invalidates_plan_cache() {
+    use super::*;
+    use crate::harness::{Harness, HarnessConfig, HarnessDialect, HarnessEvent, HarnessLaunchOptions};
+
+    let tmp = std::env::temp_dir().join(format!("crowbar-plan-edit-{}", new_uuid_v4()));
+    let custom_cfg = tmp.join("cfg");
+    let plans = custom_cfg.join("plans");
+    std::fs::create_dir_all(&plans).unwrap();
+    let plan_path = plans.join("mine.md");
+
+    let cfg = HarnessConfig {
+        id: "claude-code".into(),
+        name: "Claude Code".into(),
+        program: "/bin/false".into(),
+        args: Vec::new(),
+        env: vec![
+            ("HOME".into(), tmp.to_string_lossy().into_owned()),
+            ("CLAUDE_CONFIG_DIR".into(), custom_cfg.to_string_lossy().into_owned()),
+        ],
+        watch_paths: Vec::new(),
+        dialect: Some(HarnessDialect::ClaudeCode),
+    };
+    let mut h = ClaudeHarness::spawn_with_options(
+        &cfg,
+        HarnessLaunchOptions {
+            thread_id: Some("t-perm".into()),
+            cgroup_dir: None,
+            mcp_server: None,
+            wayland_display: None,
+            free_hosted_models: false,
+        },
+    )
+    .unwrap();
+    h.active_turn = Some((1, "t-perm".into()));
+
+    // Empty and setMode-only suggestions must not offer or accept "always".
+    let mut events = Vec::new();
+    h.handle_message(
+        json!({
+            "type": "control_request",
+            "request_id": "cr_1",
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": "Bash",
+                "input": { "command": "rm -rf /tmp/x" },
+                "permission_suggestions": [{ "type": "setMode", "mode": "acceptEdits", "destination": "session" }],
+                "tool_use_id": "tu_1"
+            }
+        }),
+        &mut events,
+    );
+    let Some(HarnessEvent::PermissionRequested { handle, answers, .. }) = events.first() else {
+        panic!("expected PermissionRequested");
+    };
+    let answer_keys: Vec<&str> = answers.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(answer_keys, ["once", "no"]);
+    assert!(!h.answer_permission(*handle, Some("always")));
+    assert!(h.answer_permission(*handle, Some("once")));
+
+    // Write staged then completed caches plan; Edit clears cached plan rather than storing fragment.
+    let mut ev2 = Vec::new();
+    h.handle_message(
+        json!({
+            "type": "assistant",
+            "message": {
+                "content": [{
+                    "type": "tool_use",
+                    "id": "tu_w",
+                    "name": "Write",
+                    "input": { "file_path": plan_path.to_string_lossy(), "content": "Full plan" }
+                }]
+            }
+        }),
+        &mut ev2,
+    );
+    assert!(!h.tracked_plan_files.contains_key(plan_path.to_string_lossy().as_ref()));
+    h.handle_message(
+        json!({
+            "type": "user",
+            "message": { "content": [{ "type": "tool_result", "tool_use_id": "tu_w", "is_error": false }] }
+        }),
+        &mut ev2,
+    );
+    assert_eq!(
+        h.tracked_plan_files
+            .get(plan_path.to_string_lossy().as_ref())
+            .map(String::as_str),
+        Some("Full plan")
+    );
+    h.handle_message(
+        json!({
+            "type": "assistant",
+            "message": {
+                "content": [{
+                    "type": "tool_use",
+                    "id": "tu_e",
+                    "name": "Edit",
+                    "input": { "file_path": plan_path.to_string_lossy(), "old_string": "Full", "new_string": "Only fragment" }
+                }]
+            }
+        }),
+        &mut ev2,
+    );
+    assert!(!h.tracked_plan_files.contains_key(plan_path.to_string_lossy().as_ref()));
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn private_mcp_config_refuses_symlinks_and_sweeps_dead_pid_orphans() {
+    use super::transport::{sweep_stale_mcp_configs_in, write_private_mcp_config_in};
+
+    let tmp = std::env::temp_dir().join(format!("crowbar-mcp-sec-{}", new_uuid_v4()));
+    let rt = tmp.join("runtime");
+    std::fs::create_dir_all(&rt).unwrap();
+
+    // 1. Valid runtime dir produces 0600 file inside 0700 dir and unlinks on drop.
+    let spec = McpServerSpec::crowbar(
+        PathBuf::from("/usr/bin/crowbar-lever"),
+        Path::new("/tmp/tools.sock"),
+        "tok",
+        "ses",
+    );
+    let dropped_path = {
+        let cfg = write_private_mcp_config_in(Some(rt.as_os_str()), std::slice::from_ref(&spec)).unwrap();
+        let meta = std::fs::symlink_metadata(cfg.path()).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        let dir_meta = std::fs::symlink_metadata(rt.join("crowbar-lever/claude-mcp")).unwrap();
+        assert_eq!(dir_meta.permissions().mode() & 0o777, 0o700);
+        cfg.path().to_path_buf()
+    };
+    assert!(!dropped_path.exists());
+
+    // 2. Orphan sweep deletes dead-PID files and preserves live-PID files.
+    let mcp_dir = rt.join("crowbar-lever/claude-mcp");
+    let dead_orphan = mcp_dir.join("mcp-9999999-deadbeef.json");
+    let live_file = mcp_dir.join(format!("mcp-{}-feedface.json", std::process::id()));
+    std::fs::write(&dead_orphan, b"{}").unwrap();
+    std::fs::write(&live_file, b"{}").unwrap();
+    sweep_stale_mcp_configs_in(Some(rt.as_os_str()));
+    assert!(!dead_orphan.exists(), "dead-PID orphan must be swept");
+    assert!(live_file.exists(), "live-PID config file must not be removed");
+
+    // 3. Symlinked XDG_RUNTIME_DIR or claude-mcp subdir is refused.
+    let sym_rt = tmp.join("sym-runtime");
+    std::os::unix::fs::symlink(&rt, &sym_rt).unwrap();
+    assert!(write_private_mcp_config_in(Some(sym_rt.as_os_str()), std::slice::from_ref(&spec)).is_err());
+
+    let rt2 = tmp.join("runtime2");
+    std::fs::create_dir_all(rt2.join("crowbar-lever")).unwrap();
+    std::os::unix::fs::symlink(&mcp_dir, rt2.join("crowbar-lever/claude-mcp")).unwrap();
+    assert!(write_private_mcp_config_in(Some(rt2.as_os_str()), &[spec]).is_err());
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn probe_claude_account_parses_response_delivered_with_immediate_eof() {
+    use super::probe::probe_claude_account;
+    use std::time::Duration;
+
+    let tmp = std::env::temp_dir().join(format!("crowbar-probe-eof-{}", new_uuid_v4()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let script = tmp.join("fast-claude");
+    std::fs::write(
+        &script,
+        r#"#!/bin/sh
+printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"probe_init","response":{"claude_code_version":"2.1.337","account":{"tokenSource":"oauth","email":"fast@example.org"}}}}'
+"#,
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&script).unwrap().permissions();
+    perms.set_mode(0o700);
+    std::fs::set_permissions(&script, perms).unwrap();
+
+    let got = probe_claude_account(&script, &[], &[], Duration::from_secs(3))
+        .expect("should parse response even on immediate EOF");
+    assert!(got.authenticated);
+    assert_eq!(got.signed_in_as.as_deref(), Some("fast@example.org"));
+    assert_eq!(got.version.as_deref(), Some("2.1.337"));
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn can_steer_requires_active_turn_without_deferred_finish_or_stop() {
+    use super::*;
+    use crate::harness::{Harness, HarnessConfig, HarnessDialect, HarnessEvent, HarnessLaunchOptions};
+
+    let cfg = HarnessConfig {
+        id: "claude-code".into(),
+        name: "Claude Code".into(),
+        program: "/bin/false".into(),
+        args: Vec::new(),
+        env: vec![("HOME".into(), "/home/person".into())],
+        watch_paths: Vec::new(),
+        dialect: Some(HarnessDialect::ClaudeCode),
+    };
+    let mut h = ClaudeHarness::spawn_with_options(
+        &cfg,
+        HarnessLaunchOptions {
+            thread_id: Some("t-steer".into()),
+            cgroup_dir: None,
+            mcp_server: None,
+            wayland_display: None,
+            free_hosted_models: false,
+        },
+    )
+    .unwrap();
+    h.session_to_thread.insert("ses-1".into(), "t-steer".into());
+
+    assert!(!h.can_steer("ses-1"));
+    h.active_turn = Some((1, "t-steer".into()));
+    assert!(h.can_steer("ses-1"));
+    assert!(!h.can_steer("other-ses"));
+
+    h.stop_requested = true;
+    assert!(!h.can_steer("ses-1"));
+    h.stop_requested = false;
+
+    h.active_turn = None;
+    h.deferred_turn_finish = Some((1, "t-steer".into(), TurnOutcome::Done));
+    assert!(!h.can_steer("ses-1"));
+
+    h.steer("t-steer", 42, "ses-1", None, &[], "late message");
+    assert!(h.pending_steers.is_empty());
+    assert!(matches!(
+        h.pending_events.back(),
+        Some(HarnessEvent::SteerAnswered {
+            steer: 42,
+            taken: Err(_),
+        })
+    ));
+}
+
+#[test]
+fn cancel_async_message_distinguishes_confirmed_cancel_stop_and_unconfirmed() {
+    use super::*;
+    use crate::harness::{HarnessConfig, HarnessDialect, HarnessEvent, HarnessLaunchOptions, TurnOutcome};
+
+    let make_harness = |outcome: TurnOutcome| {
+        let cfg = HarnessConfig {
+            id: "claude-code".into(),
+            name: "Claude Code".into(),
+            program: "/bin/false".into(),
+            args: Vec::new(),
+            env: vec![("HOME".into(), "/home/person".into())],
+            watch_paths: Vec::new(),
+            dialect: Some(HarnessDialect::ClaudeCode),
+        };
+        let mut h = ClaudeHarness::spawn_with_options(
+            &cfg,
+            HarnessLaunchOptions {
+                thread_id: Some("t-cancel".into()),
+                cgroup_dir: None,
+                mcp_server: None,
+                wayland_display: None,
+                free_hosted_models: false,
+            },
+        )
+        .unwrap();
+        h.pending_steers.push(PendingSteer {
+            steer_id: 7,
+            uuid: "u-7".into(),
+            cancel_sent: true,
+        });
+        h.pending_controls.insert(
+            "req_c".into(),
+            PendingControl::CancelAsyncMessage {
+                steer_id: 7,
+                uuid: "u-7".into(),
+            },
+        );
+        h.deferred_turn_finish = Some((1, "t-cancel".into(), outcome));
+        h
+    };
+
+    // Normal completion + cancelled: true => Err (requeue).
+    let mut h1 = make_harness(TurnOutcome::Done);
+    let mut ev1 = Vec::new();
+    h1.handle_message(
+        json!({
+            "type": "control_response",
+            "response": { "subtype": "success", "request_id": "req_c", "response": { "cancelled": true } }
+        }),
+        &mut ev1,
+    );
+    assert!(matches!(
+        ev1.first(),
+        Some(HarnessEvent::SteerAnswered {
+            steer: 7,
+            taken: Err(_)
+        })
+    ));
+
+    // Normal completion + cancelled: false => Ok(()) (do not double-replay).
+    let mut h2 = make_harness(TurnOutcome::Done);
+    let mut ev2 = Vec::new();
+    h2.handle_message(
+        json!({
+            "type": "control_response",
+            "response": { "subtype": "success", "request_id": "req_c", "response": { "cancelled": false } }
+        }),
+        &mut ev2,
+    );
+    assert!(matches!(
+        ev2.first(),
+        Some(HarnessEvent::SteerAnswered {
+            steer: 7,
+            taken: Ok(())
+        })
+    ));
+
+    // Normal completion + error => Ok(()).
+    let mut h3 = make_harness(TurnOutcome::Done);
+    let mut ev3 = Vec::new();
+    h3.handle_message(
+        json!({
+            "type": "control_response",
+            "response": { "subtype": "error", "request_id": "req_c", "error": "already ran" }
+        }),
+        &mut ev3,
+    );
+    assert!(matches!(
+        ev3.first(),
+        Some(HarnessEvent::SteerAnswered {
+            steer: 7,
+            taken: Ok(())
+        })
+    ));
+
+    // Stopped + cancelled: false => Err("Stopped before the message was taken.").
+    let mut h4 = make_harness(TurnOutcome::Stopped);
+    let mut ev4 = Vec::new();
+    h4.handle_message(
+        json!({
+            "type": "control_response",
+            "response": { "subtype": "success", "request_id": "req_c", "response": { "cancelled": false } }
+        }),
+        &mut ev4,
+    );
+    assert!(matches!(
+        ev4.first(),
+        Some(HarnessEvent::SteerAnswered { steer: 7, taken: Err(msg) }) if msg == "Stopped before the message was taken."
+    ));
+}
+
+#[test]
+fn empty_second_text_block_does_not_duplicate_first_streamed_block() {
+    use super::*;
+    use crate::harness::{HarnessConfig, HarnessDialect, HarnessEvent, HarnessLaunchOptions};
+
+    let cfg = HarnessConfig {
+        id: "claude-code".into(),
+        name: "Claude Code".into(),
+        program: "/bin/false".into(),
+        args: Vec::new(),
+        env: vec![("HOME".into(), "/home/person".into())],
+        watch_paths: Vec::new(),
+        dialect: Some(HarnessDialect::ClaudeCode),
+    };
+    let mut h = ClaudeHarness::spawn_with_options(
+        &cfg,
+        HarnessLaunchOptions {
+            thread_id: Some("t-blk".into()),
+            cgroup_dir: None,
+            mcp_server: None,
+            wayland_display: None,
+            free_hosted_models: false,
+        },
+    )
+    .unwrap();
+    h.active_turn = Some((1, "t-blk".into()));
+
+    let mut events = Vec::new();
+    h.handle_message(
+        json!({ "type": "stream_event", "event": { "type": "message_start" } }),
+        &mut events,
+    );
+    h.handle_message(
+        json!({
+            "type": "stream_event",
+            "event": { "type": "content_block_delta", "delta": { "type": "text_delta", "text": "Hello" } }
+        }),
+        &mut events,
+    );
+    h.handle_message(
+        json!({
+            "type": "stream_event",
+            "event": { "type": "content_block_start", "content_block": { "type": "text", "text": "" } }
+        }),
+        &mut events,
+    );
+    h.handle_message(
+        json!({
+            "type": "assistant",
+            "message": { "content": [{ "type": "text", "text": "Hello" }] }
+        }),
+        &mut events,
+    );
+    let chunks: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            HarnessEvent::TextChunk { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(chunks, ["Hello"]);
+}
+
+#[test]
+fn format_exit_plan_mode_normalizes_tracked_plan_path() {
+    let tracked = HashMap::from([("/tmp/plans/p.md".to_string(), "Normalized plan body".to_string())]);
+    let (_, body) = format_exit_plan_mode(
+        &json!({ "planFilePath": "/tmp/plans/../plans/p.md" }),
+        Path::new("/tmp/nonexistent-plans"),
+        &tracked,
+        None,
+    );
+    assert_eq!(body.as_deref(), Some("Normalized plan body"));
+}

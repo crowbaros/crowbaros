@@ -254,12 +254,43 @@ pub fn show_request(
                 for line in lines {
                     eprintln!("  {line}");
                 }
+            } else if request.kind == "question" {
+                let heading = plain(&request.title);
+                eprintln!("{tag} Question: {heading}");
+                if request.questions.is_empty() {
+                    for line in detail.lines() {
+                        eprintln!("  {line}");
+                    }
+                } else {
+                    for q in &request.questions {
+                        if let Some(ref h) = q.header {
+                            eprintln!("  [{}] {}", plain(h), plain(&q.prompt));
+                        } else {
+                            eprintln!("  {}", plain(&q.prompt));
+                        }
+                        for (idx, opt) in q.options.iter().enumerate() {
+                            match &opt.description {
+                                Some(desc) => {
+                                    eprintln!(
+                                        "    {}. {} — {} ({})",
+                                        idx + 1,
+                                        plain(&opt.id),
+                                        plain(&opt.label),
+                                        plain(desc)
+                                    )
+                                }
+                                None => eprintln!("    {}. {} — {}", idx + 1, plain(&opt.id), plain(&opt.label)),
+                            }
+                        }
+                    }
+                }
             } else {
                 let what = match request.kind.as_str() {
                     "edit" => "Edit",
                     "delete" => "Delete",
                     "move" => "Move",
                     "read" => "Read",
+                    "plan" => "Plan",
                     _ => "Act",
                 };
                 let path = request.path.as_deref().map(plain).unwrap_or_default();
@@ -271,8 +302,23 @@ pub fn show_request(
             }
             let answers = answers_of(request);
             if asking {
-                eprint!("Answer [{}]: ", answers.join("/"));
-                let _ = stderr().flush();
+                if request.kind == "question" && !request.questions.is_empty() {
+                    let q = &request.questions[0];
+                    let can_skip = answers.iter().any(|a| a == "no");
+                    let hint = match (q.multi_select, q.options.is_empty(), can_skip) {
+                        (true, _, true) => "comma-separated 1..N / custom / no to skip",
+                        (true, _, false) => "comma-separated 1..N / custom",
+                        (false, true, true) => "custom / no to skip",
+                        (false, true, false) => "custom",
+                        (false, false, true) => "1..N / custom / no to skip",
+                        (false, false, false) => "1..N / custom",
+                    };
+                    eprint!("Answer Q1/{} [{hint}]: ", request.questions.len());
+                    let _ = stderr().flush();
+                } else {
+                    eprint!("Answer [{}]: ", answers.join("/"));
+                    let _ = stderr().flush();
+                }
             } else {
                 eprintln!(
                     "  Answer with: crowbar-agent --resume {} --answer {} <{}>",

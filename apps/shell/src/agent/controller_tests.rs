@@ -641,6 +641,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
                         name: "Always allow".into(),
                     },
                 ],
+                questions: Vec::new(),
                 state: RequestState::Waiting,
                 answer: None,
                 sending: None,
@@ -1511,6 +1512,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
                 answer: "once".into(),
                 name: "Once".into(),
             }],
+            questions: Vec::new(),
             state: RequestState::Waiting,
             answer: None,
             sending: None,
@@ -4667,4 +4669,808 @@ fn disabling_pinned_harness_clears_its_pinned_model_and_launch_edits_evict_offer
     }));
     assert!(!ctrl.state().instance_offers.contains_key("b"));
     assert!(!ctrl.state().offer_known);
+}
+
+#[test]
+fn answering_structured_question_emits_answer_question_command() {
+    use super::types::{Request, RequestAnswer, RequestQuestion, RequestQuestionOption, RequestState, ResumedThread};
+    use std::collections::BTreeMap;
+
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-q".into())));
+    let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        thread: "t-q".into(),
+        title: "Question".into(),
+        cwd: "/home/person".into(),
+        instance: None,
+        harness_name: None,
+        model: None,
+        effort: None,
+        mode: None,
+        working: true,
+        turns: vec![Turn {
+            turn: 1,
+            message: "choose".into(),
+            context: None,
+            shares: Vec::new(),
+            answer: String::new(),
+            acts: Vec::new(),
+            notes: Vec::new(),
+            requests: Vec::new(),
+            share_requests: Vec::new(),
+            mode: None,
+            steered: Vec::new(),
+            queued: Vec::new(),
+            subagents: Vec::new(),
+            state: TurnState::Working,
+            started: Some(1),
+            ended: None,
+            from_harness: false,
+            from_wait: false,
+        }],
+    }));
+    let _ = ctrl.handle_event(AgentEvent::Request {
+        thread: "t-q".into(),
+        turn: 1,
+        request: Request {
+            id: "r-q".into(),
+            act: None,
+            subagent: None,
+            kind: "question".into(),
+            title: "Scope".into(),
+            detail: "Pick storage".into(),
+            path: None,
+            answers: vec![RequestAnswer {
+                answer: "no".into(),
+                name: "Skip".into(),
+            }],
+            questions: vec![RequestQuestion {
+                id: "q-1".into(),
+                header: Some("Scope".into()),
+                prompt: "Pick storage".into(),
+                multi_select: false,
+                options: vec![RequestQuestionOption {
+                    id: "option-1".into(),
+                    label: "SQLite".into(),
+                    description: None,
+                    preview: None,
+                }],
+            }],
+            state: RequestState::Waiting,
+            answer: None,
+            sending: None,
+        },
+    });
+    // Alt+digit must not auto-trigger Skip or options on structured question cards.
+    let alt_effects = ctrl.handle_intent(AgentIntent::AnswerWaiting(0));
+    assert!(
+        !alt_effects
+            .iter()
+            .any(|e| matches!(e, AgentEffect::SendLeverCommand(_))),
+        "Alt+1 must not answer a structured question card"
+    );
+
+    let _ = ctrl.handle_intent(AgentIntent::QuestionToggleOption {
+        request: "r-q".into(),
+        question_id: "q-1".into(),
+        option_label: "SQLite".into(),
+    });
+    let effects = ctrl.handle_intent(AgentIntent::QuestionAdvance { request: "r-q".into() });
+    let mut responses = BTreeMap::new();
+    responses.insert("q-1".into(), "SQLite".into());
+    assert!(effects.contains(&AgentEffect::LogRequestAnswer("reply".into())));
+    assert!(
+        effects.contains(&AgentEffect::SendLeverCommand(AgentCommand::AnswerQuestion {
+            thread: "t-q".into(),
+            request: "r-q".into(),
+            responses,
+        }))
+    );
+}
+
+#[test]
+fn pending_question_docks_over_composer_stashes_draft_steps_and_submits() {
+    use super::types::{Request, RequestAnswer, RequestQuestion, RequestQuestionOption, RequestState, ResumedThread};
+    use std::collections::BTreeMap;
+
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-qa".into())));
+    let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        thread: "t-qa".into(),
+        title: "Q&A flow".into(),
+        cwd: "/home/person".into(),
+        instance: None,
+        harness_name: None,
+        model: None,
+        effort: None,
+        mode: None,
+        working: true,
+        turns: vec![Turn {
+            turn: 1,
+            message: "help".into(),
+            context: None,
+            shares: Vec::new(),
+            answer: String::new(),
+            acts: Vec::new(),
+            notes: Vec::new(),
+            requests: Vec::new(),
+            share_requests: Vec::new(),
+            mode: None,
+            steered: Vec::new(),
+            queued: Vec::new(),
+            subagents: Vec::new(),
+            state: TurnState::Working,
+            started: Some(1),
+            ended: None,
+            from_harness: false,
+            from_wait: false,
+        }],
+    }));
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("finish refactor later".into()));
+    assert_eq!(ctrl.current_draft(), "finish refactor later");
+
+    // Receiving a structured question stashes the thread draft, clears composer text,
+    // and updates the composer placeholder.
+    let effects = ctrl.handle_event(AgentEvent::Request {
+        thread: "t-qa".into(),
+        turn: 1,
+        request: Request {
+            id: "r-qa".into(),
+            act: None,
+            subagent: None,
+            kind: "question".into(),
+            title: "Question".into(),
+            detail: "Configure?".into(),
+            path: None,
+            answers: vec![RequestAnswer {
+                answer: "no".into(),
+                name: "Skip".into(),
+            }],
+            questions: vec![
+                RequestQuestion {
+                    id: "q-1".into(),
+                    header: Some("DB".into()),
+                    prompt: "Which database?".into(),
+                    multi_select: false,
+                    options: vec![
+                        RequestQuestionOption {
+                            id: "option-1".into(),
+                            label: "PostgreSQL".into(),
+                            description: Some("ACID SQL".into()),
+                            preview: Some("CREATE TABLE users();".into()),
+                        },
+                        RequestQuestionOption {
+                            id: "option-2".into(),
+                            label: "SQLite".into(),
+                            description: None,
+                            preview: None,
+                        },
+                    ],
+                },
+                RequestQuestion {
+                    id: "q-2".into(),
+                    header: Some("Features".into()),
+                    prompt: "Which features?".into(),
+                    multi_select: true,
+                    options: vec![
+                        RequestQuestionOption {
+                            id: "option-1".into(),
+                            label: "Auth".into(),
+                            description: None,
+                            preview: None,
+                        },
+                        RequestQuestionOption {
+                            id: "option-2".into(),
+                            label: "Metrics".into(),
+                            description: None,
+                            preview: None,
+                        },
+                    ],
+                },
+            ],
+            state: RequestState::Waiting,
+            answer: None,
+            sending: None,
+        },
+    });
+    assert!(effects.contains(&AgentEffect::SetComposerText(String::new())));
+    assert!(effects.contains(&AgentEffect::SetComposerPlaceholder(
+        "Type your own answer, or leave this blank to use the selected option".into()
+    )));
+    assert_eq!(ctrl.current_draft(), "");
+    assert_eq!(ctrl.draft_for("t-qa"), Some("finish refactor later"));
+    let snap = ctrl.render_snapshot();
+    let pq = snap.pending_question.expect("active question");
+    assert_eq!(pq.question_index, 0);
+    assert_eq!(pq.question_count, 2);
+    assert!(!pq.can_advance);
+
+    // Selecting option on Q1 marks it selected; typing custom text overrides selected;
+    // clearing custom text restores the option; slash menu stays suppressed.
+    let _ = ctrl.handle_intent(AgentIntent::QuestionToggleOption {
+        request: "r-qa".into(),
+        question_id: "q-1".into(),
+        option_label: "PostgreSQL".into(),
+    });
+    assert_eq!(
+        ctrl.render_snapshot().pending_question.unwrap().selected_options,
+        vec!["PostgreSQL"]
+    );
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("/mode".into()));
+    assert!(ctrl.menu().is_none(), "slash menu must stay closed during Q&A");
+    let pq_custom = ctrl.render_snapshot().pending_question.unwrap();
+    assert!(pq_custom.selected_options.is_empty());
+    assert_eq!(pq_custom.custom_answer, "/mode");
+
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged(String::new()));
+    assert_eq!(
+        ctrl.render_snapshot().pending_question.unwrap().selected_options,
+        vec!["PostgreSQL"]
+    );
+
+    // Advance via Enter from Q1 to Q2, go Previous and Next again, toggle two multi-select options, then submit via Enter.
+    let _ = ctrl.handle_intent(AgentIntent::Enter);
+    assert_eq!(ctrl.render_snapshot().pending_question.unwrap().question_index, 1);
+    let _ = ctrl.handle_intent(AgentIntent::AskToggleCollapsed);
+    assert!(ctrl.render_snapshot().pending_question.unwrap().collapsed);
+    let _ = ctrl.handle_intent(AgentIntent::AskToggleCollapsed);
+
+    let _ = ctrl.handle_intent(AgentIntent::QuestionPrevious { request: "r-qa".into() });
+    assert_eq!(ctrl.render_snapshot().pending_question.unwrap().question_index, 0);
+    let _ = ctrl.handle_intent(AgentIntent::QuestionAdvance { request: "r-qa".into() });
+
+    let _ = ctrl.handle_intent(AgentIntent::QuestionToggleOption {
+        request: "r-qa".into(),
+        question_id: "q-2".into(),
+        option_label: "Auth".into(),
+    });
+    let _ = ctrl.handle_intent(AgentIntent::QuestionToggleOption {
+        request: "r-qa".into(),
+        question_id: "q-2".into(),
+        option_label: "Metrics".into(),
+    });
+
+    let submit_effects = ctrl.handle_intent(AgentIntent::Enter);
+    let expected = BTreeMap::from([
+        ("q-1".into(), "PostgreSQL".into()),
+        ("q-2".into(), "Auth, Metrics".into()),
+    ]);
+    assert!(
+        submit_effects.contains(&AgentEffect::SendLeverCommand(AgentCommand::AnswerQuestion {
+            thread: "t-qa".into(),
+            request: "r-qa".into(),
+            responses: expected,
+        }))
+    );
+
+    // Once Lever marks the request Answered, stashed thread draft & default placeholder come back.
+    let done_effects = ctrl.handle_event(AgentEvent::Request {
+        thread: "t-qa".into(),
+        turn: 1,
+        request: Request {
+            id: "r-qa".into(),
+            act: None,
+            subagent: None,
+            kind: "question".into(),
+            title: "Question".into(),
+            detail: "Configure?".into(),
+            path: None,
+            answers: vec![],
+            questions: vec![],
+            state: RequestState::Answered,
+            answer: Some("PostgreSQL".into()),
+            sending: None,
+        },
+    });
+    assert!(done_effects.contains(&AgentEffect::SetComposerText("finish refactor later".into())));
+    assert!(done_effects.contains(&AgentEffect::SetComposerPlaceholder(
+        "Ask the Agent. / for commands".into()
+    )));
+    assert!(ctrl.render_snapshot().pending_question.is_none());
+    assert_eq!(ctrl.current_draft(), "finish refactor later");
+}
+
+#[test]
+fn waiting_permission_and_share_requests_dock_in_pending_ask_queue_without_hijacking_draft() {
+    use super::controller::PendingAskKind;
+    use super::types::{
+        Request, RequestAnswer, RequestQuestion, RequestQuestionOption, RequestState, ResumedThread, ShareRequest,
+    };
+
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-asks".into())));
+    let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        thread: "t-asks".into(),
+        title: "Asks".into(),
+        cwd: "/home/person".into(),
+        instance: None,
+        harness_name: None,
+        model: None,
+        effort: None,
+        mode: None,
+        working: true,
+        turns: vec![Turn {
+            turn: 1,
+            message: "check".into(),
+            context: None,
+            shares: Vec::new(),
+            answer: String::new(),
+            acts: Vec::new(),
+            notes: Vec::new(),
+            requests: Vec::new(),
+            share_requests: Vec::new(),
+            mode: None,
+            steered: Vec::new(),
+            queued: Vec::new(),
+            subagents: Vec::new(),
+            state: TurnState::Working,
+            started: Some(1),
+            ended: None,
+            from_harness: false,
+            from_wait: false,
+        }],
+    }));
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("keep my draft".into()));
+
+    // 1. A permission request docks in `pending_ask` while leaving composer draft/placeholder intact.
+    let perm_effects = ctrl.handle_event(AgentEvent::Request {
+        thread: "t-asks".into(),
+        turn: 1,
+        request: Request {
+            id: "r-cmd".into(),
+            act: None,
+            subagent: None,
+            kind: "command".into(),
+            title: "id -un".into(),
+            detail: "id -un".into(),
+            path: None,
+            answers: vec![
+                RequestAnswer {
+                    answer: "once".into(),
+                    name: "Allow once".into(),
+                },
+                RequestAnswer {
+                    answer: "no".into(),
+                    name: "Reject".into(),
+                },
+            ],
+            questions: Vec::new(),
+            state: RequestState::Waiting,
+            answer: None,
+            sending: None,
+        },
+    });
+    assert!(
+        !perm_effects
+            .iter()
+            .any(|e| matches!(e, AgentEffect::SetComposerText(_)))
+    );
+    assert_eq!(ctrl.current_draft(), "keep my draft");
+    let snap = ctrl.render_snapshot();
+    assert!(snap.pending_question.is_none());
+    let ask = snap.pending_ask.expect("docked permission ask");
+    assert_eq!(ask.id, "r-cmd");
+    assert_eq!(ask.pending_count, 1);
+    assert!(!ask.collapsed);
+    assert!(matches!(ask.kind, PendingAskKind::Request { .. }));
+
+    // Collapsing toggles `collapsed`; when a Share request also waits behind it, `pending_count` is 2.
+    let _ = ctrl.handle_intent(AgentIntent::AskToggleCollapsed);
+    assert!(ctrl.render_snapshot().pending_ask.unwrap().collapsed);
+    let _ = ctrl.handle_event(AgentEvent::ShareRequest {
+        thread: "t-asks".into(),
+        turn: 1,
+        request: ShareRequest {
+            id: "sh-win".into(),
+            kind: "window".into(),
+            target: Some("0x2".into()),
+            label: Some("Editor".into()),
+            state: RequestState::Waiting,
+            answer: None,
+            sending: None,
+            error: None,
+        },
+    });
+    let ask = ctrl.render_snapshot().pending_ask.unwrap();
+    assert_eq!(ask.id, "r-cmd");
+    assert_eq!(ask.pending_count, 2);
+
+    // A structured question queued behind `r-cmd` does not hijack the draft yet.
+    let q_effects = ctrl.handle_event(AgentEvent::Request {
+        thread: "t-asks".into(),
+        turn: 1,
+        request: Request {
+            id: "r-q".into(),
+            act: None,
+            subagent: None,
+            kind: "question".into(),
+            title: "Scope".into(),
+            detail: "Pick storage".into(),
+            path: None,
+            answers: vec![RequestAnswer {
+                answer: "no".into(),
+                name: "Skip".into(),
+            }],
+            questions: vec![RequestQuestion {
+                id: "q-1".into(),
+                header: Some("Scope".into()),
+                prompt: "Pick storage".into(),
+                multi_select: false,
+                options: vec![RequestQuestionOption {
+                    id: "option-1".into(),
+                    label: "SQLite".into(),
+                    description: None,
+                    preview: None,
+                }],
+            }],
+            state: RequestState::Waiting,
+            answer: None,
+            sending: None,
+        },
+    });
+    assert!(!q_effects.iter().any(|e| matches!(e, AgentEffect::SetComposerText(_))));
+    assert!(ctrl.render_snapshot().pending_question.is_none());
+    assert_eq!(ctrl.render_snapshot().pending_ask.unwrap().pending_count, 3);
+
+    // Answering `r-cmd` promotes `r-q` (Request queue precedes ShareRequest queue), resetting collapse
+    // and now stashing the draft for Q&A.
+    let _ = ctrl.handle_intent(AgentIntent::AnswerWaiting(0));
+    let _ = ctrl.handle_event(AgentEvent::Request {
+        thread: "t-asks".into(),
+        turn: 1,
+        request: Request {
+            id: "r-cmd".into(),
+            act: None,
+            subagent: None,
+            kind: "command".into(),
+            title: "id -un".into(),
+            detail: "id -un".into(),
+            path: None,
+            answers: vec![],
+            questions: Vec::new(),
+            state: RequestState::Answered,
+            answer: Some("once".into()),
+            sending: None,
+        },
+    });
+    let ask_q = ctrl.render_snapshot().pending_ask.expect("question promoted");
+    assert_eq!(ask_q.id, "r-q");
+    assert!(!ask_q.collapsed);
+    assert_eq!(ask_q.pending_count, 2);
+    assert!(matches!(ask_q.kind, PendingAskKind::Question(_)));
+    assert!(ctrl.render_snapshot().pending_question.is_some());
+    assert_eq!(ctrl.current_draft(), "");
+    assert_eq!(ctrl.draft_for("t-asks"), Some("keep my draft"));
+
+    // Answering `r-q` restores the draft and promotes `sh-win` (`PendingAskKind::Share`).
+    let _ = ctrl.handle_intent(AgentIntent::QuestionDismiss { request: "r-q".into() });
+    let _ = ctrl.handle_event(AgentEvent::Request {
+        thread: "t-asks".into(),
+        turn: 1,
+        request: Request {
+            id: "r-q".into(),
+            act: None,
+            subagent: None,
+            kind: "question".into(),
+            title: "Scope".into(),
+            detail: "Pick storage".into(),
+            path: None,
+            answers: vec![],
+            questions: Vec::new(),
+            state: RequestState::Answered,
+            answer: Some("no".into()),
+            sending: None,
+        },
+    });
+    assert_eq!(ctrl.current_draft(), "keep my draft");
+    let ask_sh = ctrl.render_snapshot().pending_ask.expect("share ask promoted");
+    assert_eq!(ask_sh.id, "sh-win");
+    assert_eq!(ask_sh.pending_count, 1);
+    assert!(matches!(ask_sh.kind, PendingAskKind::Share { .. }));
+}
+
+#[test]
+fn custom_question_answer_clears_composer_and_does_not_leak_when_no_prior_draft() {
+    use super::types::{Request, RequestAnswer, RequestQuestion, RequestQuestionOption, RequestState, ResumedThread};
+
+    let make_question = |id: &str, prompt: &str| Request {
+        id: id.into(),
+        act: None,
+        subagent: None,
+        kind: "question".into(),
+        title: prompt.into(),
+        detail: prompt.into(),
+        path: None,
+        answers: vec![RequestAnswer {
+            answer: "no".into(),
+            name: "Skip".into(),
+        }],
+        questions: vec![RequestQuestion {
+            id: "q-1".into(),
+            header: Some("Q".into()),
+            prompt: prompt.into(),
+            multi_select: false,
+            options: vec![RequestQuestionOption {
+                id: "option-1".into(),
+                label: "Alpha".into(),
+                description: None,
+                preview: None,
+            }],
+        }],
+        state: RequestState::Waiting,
+        answer: None,
+        sending: None,
+    };
+
+    let open_thread = |ctrl: &mut AgentController, tid: &str| {
+        let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open(tid.into())));
+        let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+            thread: tid.into(),
+            title: "Q&A empty draft".into(),
+            cwd: "/home/person".into(),
+            instance: None,
+            harness_name: None,
+            model: None,
+            effort: None,
+            mode: None,
+            working: true,
+            turns: vec![Turn {
+                turn: 1,
+                message: "ask".into(),
+                context: None,
+                shares: Vec::new(),
+                answer: String::new(),
+                acts: Vec::new(),
+                notes: Vec::new(),
+                requests: Vec::new(),
+                share_requests: Vec::new(),
+                mode: None,
+                steered: Vec::new(),
+                queued: Vec::new(),
+                subagents: Vec::new(),
+                state: TurnState::Working,
+                started: Some(1),
+                ended: None,
+                from_harness: false,
+                from_wait: false,
+            }],
+        }));
+        let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    };
+
+    // 1. Submit custom answer starting from an empty composer.
+    let mut ctrl = connected_controller();
+    open_thread(&mut ctrl, "t-empty-sub");
+    assert_eq!(ctrl.current_draft(), "");
+    let _ = ctrl.handle_event(AgentEvent::Request {
+        thread: "t-empty-sub".into(),
+        turn: 1,
+        request: make_question("r-1", "First?"),
+    });
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("custom submit".into()));
+    let _ = ctrl.handle_intent(AgentIntent::QuestionAdvance { request: "r-1".into() });
+    let mut resolved = make_question("r-1", "First?");
+    resolved.state = RequestState::Answered;
+    resolved.answer = Some("custom submit".into());
+    let effects = ctrl.handle_event(AgentEvent::Request {
+        thread: "t-empty-sub".into(),
+        turn: 1,
+        request: resolved,
+    });
+    assert!(effects.contains(&AgentEffect::SetComposerText(String::new())));
+    assert_eq!(ctrl.current_draft(), "");
+    assert_eq!(ctrl.draft_for("t-empty-sub"), None);
+
+    // 2. Dismiss AND withdraw starting from an empty composer with custom text typed.
+    let mut ctrl_dismiss = connected_controller();
+    open_thread(&mut ctrl_dismiss, "t-empty-dis");
+    let _ = ctrl_dismiss.handle_event(AgentEvent::Request {
+        thread: "t-empty-dis".into(),
+        turn: 1,
+        request: make_question("r-d", "Dismiss?"),
+    });
+    let _ = ctrl_dismiss.handle_intent(AgentIntent::DraftChanged("partial custom".into()));
+    let _ = ctrl_dismiss.handle_intent(AgentIntent::QuestionDismiss { request: "r-d".into() });
+    let mut dismissed_req = make_question("r-d", "Dismiss?");
+    dismissed_req.state = RequestState::Answered;
+    dismissed_req.answer = Some("no".into());
+    let effects = ctrl_dismiss.handle_event(AgentEvent::Request {
+        thread: "t-empty-dis".into(),
+        turn: 1,
+        request: dismissed_req,
+    });
+    assert!(effects.contains(&AgentEffect::SetComposerText(String::new())));
+    assert_eq!(ctrl_dismiss.current_draft(), "");
+
+    let mut ctrl_withdraw = connected_controller();
+    open_thread(&mut ctrl_withdraw, "t-empty-wd");
+    let _ = ctrl_withdraw.handle_event(AgentEvent::Request {
+        thread: "t-empty-wd".into(),
+        turn: 1,
+        request: make_question("r-w", "Withdraw?"),
+    });
+    let _ = ctrl_withdraw.handle_intent(AgentIntent::DraftChanged("abandoned text".into()));
+    let mut withdrawn_req = make_question("r-w", "Withdraw?");
+    withdrawn_req.state = RequestState::Withdrawn;
+    let effects = ctrl_withdraw.handle_event(AgentEvent::Request {
+        thread: "t-empty-wd".into(),
+        turn: 1,
+        request: withdrawn_req,
+    });
+    assert!(effects.contains(&AgentEffect::SetComposerText(String::new())));
+    assert_eq!(ctrl_withdraw.current_draft(), "");
+
+    // 3. Back-to-back questions (Q1 -> Q2) must never stash Q1's custom answer into draft.
+    let mut ctrl_seq = connected_controller();
+    open_thread(&mut ctrl_seq, "t-seq");
+    let _ = ctrl_seq.handle_event(AgentEvent::Request {
+        thread: "t-seq".into(),
+        turn: 1,
+        request: make_question("r-q1", "Question one?"),
+    });
+    let _ = ctrl_seq.handle_event(AgentEvent::Request {
+        thread: "t-seq".into(),
+        turn: 1,
+        request: make_question("r-q2", "Question two?"),
+    });
+    let _ = ctrl_seq.handle_intent(AgentIntent::DraftChanged("answer one".into()));
+    let _ = ctrl_seq.handle_intent(AgentIntent::QuestionAdvance { request: "r-q1".into() });
+    let mut q1_done = make_question("r-q1", "Question one?");
+    q1_done.state = RequestState::Answered;
+    q1_done.answer = Some("answer one".into());
+    let promo_effects = ctrl_seq.handle_event(AgentEvent::Request {
+        thread: "t-seq".into(),
+        turn: 1,
+        request: q1_done,
+    });
+    assert!(promo_effects.contains(&AgentEffect::SetComposerText(String::new())));
+    assert_eq!(ctrl_seq.current_draft(), "");
+    assert_eq!(ctrl_seq.draft_for("t-seq"), None);
+    assert_eq!(ctrl_seq.pending_question().unwrap().request_id, "r-q2");
+
+    let mut q2_done = make_question("r-q2", "Question two?");
+    q2_done.state = RequestState::Answered;
+    q2_done.answer = Some("Alpha".into());
+    let _ = ctrl_seq.handle_event(AgentEvent::Request {
+        thread: "t-seq".into(),
+        turn: 1,
+        request: q2_done,
+    });
+    assert_eq!(ctrl_seq.current_draft(), "");
+    assert_eq!(ctrl_seq.draft_for("t-seq"), None);
+}
+
+#[test]
+fn multi_question_progress_persists_across_drawer_close_and_thread_list() {
+    use super::types::{Request, RequestAnswer, RequestQuestion, RequestQuestionOption, RequestState, ResumedThread};
+
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-prog".into())));
+    let q_req = Request {
+        id: "r-prog".into(),
+        act: None,
+        subagent: None,
+        kind: "question".into(),
+        title: "Config".into(),
+        detail: "Pick config".into(),
+        path: None,
+        answers: vec![RequestAnswer {
+            answer: "no".into(),
+            name: "Skip".into(),
+        }],
+        questions: vec![
+            RequestQuestion {
+                id: "q-1".into(),
+                header: Some("One".into()),
+                prompt: "First".into(),
+                multi_select: false,
+                options: vec![RequestQuestionOption {
+                    id: "option-1".into(),
+                    label: "Opt A".into(),
+                    description: None,
+                    preview: None,
+                }],
+            },
+            RequestQuestion {
+                id: "q-2".into(),
+                header: Some("Two".into()),
+                prompt: "Second".into(),
+                multi_select: false,
+                options: vec![RequestQuestionOption {
+                    id: "option-1".into(),
+                    label: "Opt B".into(),
+                    description: None,
+                    preview: None,
+                }],
+            },
+        ],
+        state: RequestState::Waiting,
+        answer: None,
+        sending: None,
+    };
+    let resumed_thread = ResumedThread {
+        thread: "t-prog".into(),
+        title: "Progress".into(),
+        cwd: "/home/person".into(),
+        instance: None,
+        harness_name: None,
+        model: None,
+        effort: None,
+        mode: None,
+        working: true,
+        turns: vec![Turn {
+            turn: 1,
+            message: "go".into(),
+            context: None,
+            shares: Vec::new(),
+            answer: String::new(),
+            acts: Vec::new(),
+            notes: Vec::new(),
+            requests: vec![q_req.clone()],
+            share_requests: Vec::new(),
+            mode: None,
+            steered: Vec::new(),
+            queued: Vec::new(),
+            subagents: Vec::new(),
+            state: TurnState::Working,
+            started: Some(1),
+            ended: None,
+            from_harness: false,
+            from_wait: false,
+        }],
+    };
+    let _ = ctrl.handle_event(AgentEvent::Resumed(resumed_thread.clone()));
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+
+    let _ = ctrl.handle_intent(AgentIntent::QuestionToggleOption {
+        request: "r-prog".into(),
+        question_id: "q-1".into(),
+        option_label: "Opt A".into(),
+    });
+    let _ = ctrl.handle_intent(AgentIntent::QuestionAdvance {
+        request: "r-prog".into(),
+    });
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("halfway".into()));
+    assert_eq!(ctrl.pending_question().unwrap().question_index, 1);
+
+    // Closing and reopening drawer restores question 2 and partial custom text `"halfway"`.
+    let _ = ctrl.handle_intent(AgentIntent::DrawerClosed);
+    let reopen_effects = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let pq = ctrl.pending_question().expect("restored after reopen");
+    assert_eq!(pq.question_index, 1);
+    assert_eq!(pq.custom_answer, "halfway");
+    assert!(reopen_effects.contains(&AgentEffect::SetComposerText("halfway".into())));
+
+    // Stepping back confirms Q1's option was preserved too.
+    let _ = ctrl.handle_intent(AgentIntent::QuestionPrevious {
+        request: "r-prog".into(),
+    });
+    let pq0 = ctrl.pending_question().unwrap();
+    assert_eq!(pq0.question_index, 0);
+    assert_eq!(pq0.selected_options, vec!["Opt A"]);
+
+    // Returning to list view and re-opening thread preserves progress too.
+    let _ = ctrl.handle_intent(AgentIntent::QuestionAdvance {
+        request: "r-prog".into(),
+    });
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::List));
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-prog".into())));
+    let open_effects = ctrl.handle_event(AgentEvent::Resumed(resumed_thread));
+    let pq_reopen = ctrl.pending_question().expect("restored after list/open");
+    assert_eq!(pq_reopen.question_index, 1);
+    assert_eq!(pq_reopen.custom_answer, "halfway");
+    assert!(open_effects.contains(&AgentEffect::SetComposerText("halfway".into())));
+
+    // Once resolved, progress is cleaned up.
+    let mut done = q_req;
+    done.state = RequestState::Answered;
+    done.answer = Some("done".into());
+    let _ = ctrl.handle_event(AgentEvent::Request {
+        thread: "t-prog".into(),
+        turn: 1,
+        request: done,
+    });
+    assert!(ctrl.pending_question().is_none());
 }

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""OpenAI-compatible scripted stub Model for CrowbarOS lab checks.
+"""OpenAI and Anthropic-compatible scripted stub Model for CrowbarOS lab checks.
 
-Speaks `/v1/chat/completions` (streaming SSE and non-streaming JSON),
-`/v1/models`, and `/health` using only the Python standard library. Installed
-only in lab images (`--lab-account`), never in a person's image.
+Speaks `/v1/chat/completions` (OpenAI streaming SSE and non-streaming JSON),
+`/v1/messages` and `/v1/messages/count_tokens` (Anthropic Messages API
+streaming SSE and non-streaming JSON), `/v1/models`, and `/health` using only
+the Python standard library. Installed only in lab images (`--lab-account`),
+never in a person's image.
 
 Usage:
     stub_model.py --script <path> [--host 127.0.0.1] [--port 0]
@@ -14,6 +16,7 @@ import http.server
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import sys
 import threading
@@ -22,6 +25,7 @@ import time
 
 # How long a call held for a file is held at most.
 HOLD_LIMIT_S = 120
+SYSTEM_REMINDER_RE = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL)
 
 
 def _extract_text(content):
@@ -78,12 +82,110 @@ def _tool_outputs(messages):
     ]
 
 
+def _strip_system_reminders(text):
+    return SYSTEM_REMINDER_RE.sub("", text).strip()
+
+
+def _extract_anthropic_system(system):
+    if isinstance(system, str):
+        return system
+    if isinstance(system, list):
+        parts = []
+        for item in system:
+            if isinstance(item, dict) and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+        return "\n".join(parts)
+    return ""
+
+
+def _extract_anthropic_tool_result(block):
+    content = block.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, dict) and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+        return "\n".join(parts)
+    return ""
+
+
+def _latest_turn_anthropic(body):
+    """Returns `(system_text, prompt_text, tool_output)` for an Anthropic Messages body.
+
+    Anthropic carries `tool_result` blocks inside `role == "user"` messages; a
+    `tool_result`-only user turn (plus optional `<system-reminder>` blocks) keeps
+    the current user prompt intact and updates `tool_output`.
+    """
+    system_text = _extract_anthropic_system(body.get("system"))
+    messages = body.get("messages") or []
+    prompt_parts = []
+    tool_output = None
+    for msg in messages:
+        if not isinstance(msg, dict) or msg.get("role") != "user":
+            continue
+        content = msg.get("content", "")
+        if isinstance(content, str):
+            cleaned = _strip_system_reminders(content)
+            if cleaned:
+                prompt_parts = [cleaned]
+                tool_output = None
+            continue
+        if isinstance(content, list):
+            user_texts = []
+            saw_tool_result = False
+            last_tool_text = None
+            for item in content:
+                if not isinstance(item, dict):
+                    continue
+                kind = item.get("type")
+                if kind == "tool_result":
+                    saw_tool_result = True
+                    last_tool_text = _extract_anthropic_tool_result(item)
+                elif kind == "text" and isinstance(item.get("text"), str):
+                    cleaned = _strip_system_reminders(item["text"])
+                    if cleaned:
+                        user_texts.append(cleaned)
+            if user_texts:
+                prompt_parts = user_texts
+                tool_output = last_tool_text if saw_tool_result else None
+            elif saw_tool_result:
+                tool_output = last_tool_text
+    return system_text, "\n".join(prompt_parts), tool_output
+
+
+def _tool_outputs_anthropic(messages):
+    """Every `tool_result` output in an Anthropic conversation, in order."""
+    out = []
+    for msg in messages:
+        if not isinstance(msg, dict) or msg.get("role") != "user":
+            continue
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "tool_result":
+                out.append(_extract_anthropic_tool_result(item))
+    return out
+
+
 def _is_title_request(system_text, has_tools):
     """Detects OpenCode's background title-generation chat requests."""
     if has_tools:
         return False
     lowered = system_text.lower()
     return "title" in lowered or "summarize" in lowered
+
+
+def _is_anthropic_auxiliary_request(body, system_text, has_tools):
+    """Detects Claude Code warmup, quota, or title-generation calls without tools."""
+    if has_tools:
+        return False
+    if body.get("max_tokens") == 1:
+        return True
+    lowered = system_text.lower()
+    return any(word in lowered for word in ("title", "summarize", "topic", "quota", "classifier"))
 
 
 def _render(template, *, model, prompt, tool_output):
@@ -95,23 +197,7 @@ def _render(template, *, model, prompt, tool_output):
     )
 
 
-def decide_response(script, body):
-    """Decides either a text reply or a tool call for a chat completion body.
-
-    Returns a dict with either:
-      {"kind": "text", "text": "..."}
-    or:
-      {"kind": "tool_call", "name": "...", "arguments": "{...}", "id": "call_stub_1"}
-    """
-    model = str(body.get("model") or "stub-1")
-    messages = body.get("messages") or []
-    tools = body.get("tools") or []
-    has_tools = bool(tools)
-    system_text, prompt, tool_output = _latest_turn(messages)
-
-    if _is_title_request(system_text, has_tools):
-        return {"kind": "text", "text": script.get("title_reply", "Stub thread")}
-
+def _match_rule(script, *, model, prompt, tool_output, has_tools, default_tool_id):
     matched = None
     for rule in script.get("rules", []):
         needle = rule.get("match")
@@ -139,7 +225,7 @@ def decide_response(script, body):
             args_json = args if isinstance(args, str) else json.dumps(args)
             return {
                 "kind": "tool_call",
-                "id": str(call.get("id") or "call_stub_1"),
+                "id": str(call.get("id") or default_tool_id),
                 "name": str(call["name"]),
                 "arguments": args_json,
                 "reasoning": matched.get("reasoning"),
@@ -169,16 +255,63 @@ def decide_response(script, body):
     }
 
 
+def decide_response(script, body):
+    """Decides a response for an OpenAI `/v1/chat/completions` body."""
+    model = str(body.get("model") or "stub-1")
+    messages = body.get("messages") or []
+    tools = body.get("tools") or []
+    has_tools = bool(tools)
+    system_text, prompt, tool_output = _latest_turn(messages)
+
+    if _is_title_request(system_text, has_tools):
+        return {"kind": "text", "text": script.get("title_reply", "Stub thread")}
+
+    return _match_rule(
+        script,
+        model=model,
+        prompt=prompt,
+        tool_output=tool_output,
+        has_tools=has_tools,
+        default_tool_id="call_stub_1",
+    )
+
+
+def decide_anthropic_response(script, body, default_tool_id="toolu_stub_1"):
+    """Decides a response for an Anthropic `/v1/messages` body."""
+    model = str(body.get("model") or "stub-1")
+    tools = body.get("tools") or []
+    has_tools = bool(tools)
+    system_text, prompt, tool_output = _latest_turn_anthropic(body)
+
+    if _is_anthropic_auxiliary_request(body, system_text, has_tools):
+        return {"kind": "text", "text": script.get("title_reply", "Stub thread")}
+
+    return _match_rule(
+        script,
+        model=model,
+        prompt=prompt,
+        tool_output=tool_output,
+        has_tools=has_tools,
+        default_tool_id=default_tool_id,
+    )
+
+
 def make_handler(script, log_path=None, forbidden=None):
     forbidden_terms = [term for term in (forbidden or []) if term]
     log_lock = threading.Lock()
     counter_lock = threading.Lock()
     counter = [0]
+    tool_counter = [0]
 
     def next_id():
         with counter_lock:
             counter[0] += 1
             return f"chatcmpl-stub-{counter[0]}"
+
+    def next_tool_id():
+        with counter_lock:
+            tool_counter[0] += 1
+            return f"toolu_stub_{tool_counter[0]}"
 
     def append_log(entry):
         if not log_path:
@@ -221,16 +354,191 @@ def make_handler(script, log_path=None, forbidden=None):
 
         def do_POST(self):
             path = self.path.split("?", 1)[0]
+            if path in ("/v1/messages/count_tokens", "/messages/count_tokens"):
+                length = int(self.headers.get("Content-Length", "0"))
+                _ = self.rfile.read(length)
+                self._send_json(200, {"input_tokens": 1})
+                return
+            if path in ("/v1/messages", "/messages"):
+                self._handle_anthropic_messages(path)
+                return
             if path not in ("/v1/chat/completions", "/chat/completions"):
                 self._send_json(404, {"error": {"message": f"unknown path {path}"}})
                 return
+            self._handle_openai_chat(path)
+
+        def _read_post_json(self):
             length = int(self.headers.get("Content-Length", "0"))
             raw = self.rfile.read(length)
             raw_text = raw.decode("utf-8", errors="replace")
             try:
-                body = json.loads(raw_text)
+                return raw_text, json.loads(raw_text)
             except ValueError as err:
                 self._send_json(400, {"error": {"message": f"invalid json: {err}"}})
+                return raw_text, None
+
+        def _handle_anthropic_messages(self, path):
+            raw_text, body = self._read_post_json()
+            if body is None:
+                return
+            model = str(body.get("model") or "stub-1")
+            stream = bool(body.get("stream", False))
+            messages = body.get("messages") or []
+            _, prompt, tool_output = _latest_turn_anthropic(body)
+            decision = decide_anthropic_response(script, body, default_tool_id=next_tool_id())
+            forbidden_hit_count = sum(1 for term in forbidden_terms if term in raw_text)
+            output_cfg = body.get("output_config")
+            effort = output_cfg.get("effort") if isinstance(output_cfg, dict) else None
+            append_log({
+                "path": path,
+                "model": model,
+                "stream": stream,
+                "has_tools": bool(body.get("tools")),
+                "effort": effort,
+                "prompt": prompt,
+                "tool_output": tool_output,
+                "history_tool_outputs": _tool_outputs_anthropic(messages),
+                "decision": decision["kind"],
+                "forbidden_found": forbidden_hit_count > 0,
+                "forbidden_hit_count": forbidden_hit_count,
+            })
+
+            hold = decision.get("hold_until")
+            if hold:
+                deadline = time.monotonic() + HOLD_LIMIT_S
+                while not Path(hold).exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+
+            msg_id = next_id().replace("chatcmpl-stub-", "msg_stub_")
+            if decision["kind"] == "error":
+                self._send_json(decision["status"], {
+                    "type": "error",
+                    "error": {
+                        "type": decision["type"],
+                        "message": decision["message"],
+                    },
+                })
+                return
+
+            if stream:
+                events = [
+                    ("message_start", {
+                        "type": "message_start",
+                        "message": {
+                            "id": msg_id,
+                            "type": "message",
+                            "role": "assistant",
+                            "model": model,
+                            "content": [],
+                            "stop_reason": None,
+                            "stop_sequence": None,
+                            "usage": {
+                                "input_tokens": 10,
+                                "cache_creation_input_tokens": 0,
+                                "cache_read_input_tokens": 0,
+                                "output_tokens": 0,
+                            },
+                        },
+                    }),
+                ]
+                idx = 0
+                reasoning = decision.get("reasoning")
+                if reasoning:
+                    events.append(("content_block_start", {
+                        "type": "content_block_start",
+                        "index": idx,
+                        "content_block": {"type": "thinking", "thinking": ""},
+                    }))
+                    events.append(("content_block_delta", {
+                        "type": "content_block_delta",
+                        "index": idx,
+                        "delta": {"type": "thinking_delta", "thinking": reasoning},
+                    }))
+                    events.append(("content_block_stop", {"type": "content_block_stop", "index": idx}))
+                    idx += 1
+                if decision["kind"] == "tool_call":
+                    events.append(("content_block_start", {
+                        "type": "content_block_start",
+                        "index": idx,
+                        "content_block": {
+                            "type": "tool_use",
+                            "id": decision["id"],
+                            "name": decision["name"],
+                            "input": {},
+                        },
+                    }))
+                    events.append(("content_block_delta", {
+                        "type": "content_block_delta",
+                        "index": idx,
+                        "delta": {"type": "input_json_delta", "partial_json": decision["arguments"]},
+                    }))
+                    events.append(("content_block_stop", {"type": "content_block_stop", "index": idx}))
+                    stop_reason = "tool_use"
+                else:
+                    events.append(("content_block_start", {
+                        "type": "content_block_start",
+                        "index": idx,
+                        "content_block": {"type": "text", "text": ""},
+                    }))
+                    events.append(("content_block_delta", {
+                        "type": "content_block_delta",
+                        "index": idx,
+                        "delta": {"type": "text_delta", "text": decision["text"]},
+                    }))
+                    events.append(("content_block_stop", {"type": "content_block_stop", "index": idx}))
+                    stop_reason = "end_turn"
+                events.append(("message_delta", {
+                    "type": "message_delta",
+                    "delta": {"stop_reason": stop_reason, "stop_sequence": None},
+                    "usage": {"output_tokens": 5},
+                }))
+                events.append(("message_stop", {"type": "message_stop"}))
+                payload = "".join(
+                    f"event: {name}\ndata: {json.dumps(data)}\n\n" for name, data in events
+                )
+                encoded = payload.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
+                self.wfile.flush()
+                return
+
+            content = []
+            reasoning = decision.get("reasoning")
+            if reasoning:
+                content.append({"type": "thinking", "thinking": reasoning})
+            if decision["kind"] == "tool_call":
+                try:
+                    parsed_input = json.loads(decision["arguments"])
+                except ValueError:
+                    parsed_input = {}
+                content.append({
+                    "type": "tool_use",
+                    "id": decision["id"],
+                    "name": decision["name"],
+                    "input": parsed_input,
+                })
+                stop_reason = "tool_use"
+            else:
+                content.append({"type": "text", "text": decision["text"]})
+                stop_reason = "end_turn"
+            self._send_json(200, {
+                "id": msg_id,
+                "type": "message",
+                "role": "assistant",
+                "model": model,
+                "content": content,
+                "stop_reason": stop_reason,
+                "stop_sequence": None,
+                "usage": {"input_tokens": 10, "output_tokens": 5},
+            })
+
+        def _handle_openai_chat(self, path):
+            raw_text, body = self._read_post_json()
+            if body is None:
                 return
 
             model = str(body.get("model") or "stub-1")

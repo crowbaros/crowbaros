@@ -31,8 +31,9 @@ use crate::{
         ThreadAction,
         types::{
             Act, ActState, CommandInfo, DesktopContext, DirEntry, DirListing, EffortInfo, ModeInfo, ModelInfo, Note,
-            Offer, Queued, Request, RequestAnswer, RequestState, ResumedThread, StatusInfo, Steer, Subagent,
-            SubagentMessage, SubagentState, ThreadSummary, Turn, TurnState, WaitWire, unix_now,
+            Offer, Queued, Request, RequestAnswer, RequestQuestion, RequestQuestionOption, RequestState, ResumedThread,
+            StatusInfo, Steer, Subagent, SubagentMessage, SubagentState, ThreadSummary, Turn, TurnState, WaitWire,
+            unix_now,
         },
     },
     appearance::{Preferences, Theme},
@@ -54,9 +55,12 @@ impl Render for Nothing {
 }
 
 /// The scenes, by name.
-pub const SCENES: [&str; 28] = [
+pub const SCENES: [&str; 32] = [
     "thread",
     "request",
+    "request-question",
+    "request-question-multi",
+    "request-plan",
     "share",
     "share-menu",
     "share-clipboard-menu",
@@ -72,6 +76,7 @@ pub const SCENES: [&str; 28] = [
     "models",
     "picker",
     "picker-instances",
+    "picker-claude",
     "trouble",
     "failed",
     "offline",
@@ -703,6 +708,7 @@ fn request_thread() -> ResumedThread {
             detail: "grep -n PS1 /etc/bash/bashrc".into(),
             path: None,
             answers: answers(),
+            questions: Vec::new(),
             state: RequestState::Answered,
             answer: Some("once".into()),
             sending: None,
@@ -716,6 +722,7 @@ fn request_thread() -> ResumedThread {
             detail: " # Prompt\n-PS1='[\\u@\\h \\W]\\$ '\n+PS1='\\w \\$ '\n export EDITOR=nvim".into(),
             path: Some("/home/crowbar/.bashrc".into()),
             answers: answers(),
+            questions: Vec::new(),
             state: RequestState::Waiting,
             answer: None,
             sending: None,
@@ -1690,6 +1697,302 @@ fn scene(name: &str) -> Scene {
             },
             then: vec![action(ThreadAction::New), Then::Picker],
         },
+        "picker-claude" => Scene {
+            events: {
+                use crowbar_ipc::protocol::{
+                    HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
+                    InstancesSnapshot,
+                };
+                vec![
+                    connected(None),
+                    home(),
+                    threads("working"),
+                    AgentEvent::Instances(InstancesSnapshot {
+                        instances: vec![
+                            HarnessInstanceStatus {
+                                config: HarnessInstanceConfig {
+                                    id: "claude-code".into(),
+                                    kind: HarnessKind::ClaudeCode,
+                                    name: "Claude Code".into(),
+                                    accent: "#e38b55".into(),
+                                    enabled: true,
+                                    program: "/usr/local/bin/claude".into(),
+                                    config_dir: None,
+                                    args: Vec::new(),
+                                    env: Default::default(),
+                                    sensitive_env: Vec::new(),
+                                    free_hosted_models: false,
+                                    models: InstanceModelsConfig::default(),
+                                    watch_paths: Vec::new(),
+                                },
+                                builtin: true,
+                                state: InstanceState::SignedIn,
+                                version: Some("2.1.337".into()),
+                                signed_in_as: Some("alex@example.com".into()),
+                                state_detail: None,
+                            },
+                            HarnessInstanceStatus {
+                                config: HarnessInstanceConfig {
+                                    id: "acp-local".into(),
+                                    kind: HarnessKind::Acp,
+                                    name: "Local ACP".into(),
+                                    accent: "#74b49b".into(),
+                                    enabled: true,
+                                    program: "/usr/local/bin/local-acp".into(),
+                                    config_dir: None,
+                                    args: Vec::new(),
+                                    env: Default::default(),
+                                    sensitive_env: Vec::new(),
+                                    free_hosted_models: false,
+                                    models: InstanceModelsConfig::default(),
+                                    watch_paths: Vec::new(),
+                                },
+                                builtin: false,
+                                state: InstanceState::SignedIn,
+                                version: Some("0.9.1".into()),
+                                signed_in_as: None,
+                                state_detail: None,
+                            },
+                        ],
+                        new_thread: crowbar_ipc::protocol::NewThreadStart {
+                            instance: Some("claude-code".into()),
+                            model: Some("claude-sonnet-4-6".into()),
+                            effort: None,
+                            mode: Some("accept-edits".into()),
+                        },
+                        last_pick: Default::default(),
+                        settings_path: None,
+                        settings_error: None,
+                    }),
+                    AgentEvent::Offer(Offer {
+                        instance: Some("claude-code".into()),
+                        supported: true,
+                        models: vec![
+                            model("claude-sonnet-4-6", "Claude Sonnet 4.6", "anthropic", "Anthropic"),
+                            model("claude-opus-4-7", "Claude Opus 4.7", "anthropic", "Anthropic"),
+                            model("claude-haiku-4-5", "Claude Haiku 4.5", "anthropic", "Anthropic"),
+                        ],
+                        default_model: Some("claude-sonnet-4-6".into()),
+                        free_hosted_models: false,
+                        modes: ["ask-first", "accept-edits", "auto", "plan", "full-access"]
+                            .into_iter()
+                            .map(|id| ModeInfo {
+                                id: id.into(),
+                                name: String::new(),
+                            })
+                            .collect(),
+                        steering: true,
+                    }),
+                    AgentEvent::Offer(Offer {
+                        instance: Some("acp-local".into()),
+                        supported: true,
+                        models: vec![model("local/coder-14b", "Coder 14B", "local", "Local")],
+                        default_model: Some("local/coder-14b".into()),
+                        free_hosted_models: false,
+                        modes: ["ask-first", "plan", "full-access"]
+                            .into_iter()
+                            .map(|id| ModeInfo {
+                                id: id.into(),
+                                name: String::new(),
+                            })
+                            .collect(),
+                        steering: true,
+                    }),
+                ]
+            },
+            then: vec![action(ThreadAction::New), Then::Picker],
+        },
+        "request-question" => Scene {
+            events: {
+                let mut t = turn(
+                    1,
+                    "Set up session persistence for the background worker.",
+                    "I checked the existing config loader and have two quick questions before scaffolding the store.",
+                    TurnState::Working,
+                    (120, 0),
+                );
+                t.requests = vec![Request {
+                    id: "r-q".into(),
+                    act: None,
+                    subagent: None,
+                    kind: "question".into(),
+                    title: "Question".into(),
+                    detail: "Which store?".into(),
+                    path: None,
+                    answers: vec![RequestAnswer {
+                        answer: "no".into(),
+                        name: "Skip".into(),
+                    }],
+                    questions: vec![
+                        RequestQuestion {
+                            id: "q-1".into(),
+                            header: Some("Storage".into()),
+                            prompt: "Which storage backend should hold background jobs?".into(),
+                            multi_select: false,
+                            options: vec![
+                                RequestQuestionOption {
+                                    id: "option-1".into(),
+                                    label: "SQLite (Recommended)".into(),
+                                    description: Some("Single local file with WAL mode and zero daemon setup.".into()),
+                                    preview: Some("PRAGMA journal_mode = WAL;\nCREATE TABLE jobs (id TEXT PRIMARY KEY, state TEXT NOT NULL);".into()),
+                                },
+                                RequestQuestionOption {
+                                    id: "option-2".into(),
+                                    label: "In-memory".into(),
+                                    description: Some("Fastest for tests, does not persist across restarts.".into()),
+                                    preview: None,
+                                },
+                            ],
+                        },
+                        RequestQuestion {
+                            id: "q-2".into(),
+                            header: Some("Safeguards".into()),
+                            prompt: "Which safeguards should be enabled by default?".into(),
+                            multi_select: true,
+                            options: vec![
+                                RequestQuestionOption {
+                                    id: "option-1".into(),
+                                    label: "Retry backoff".into(),
+                                    description: Some("Exponential backoff on transient I/O errors.".into()),
+                                    preview: None,
+                                },
+                                RequestQuestionOption {
+                                    id: "option-2".into(),
+                                    label: "Dead-letter log".into(),
+                                    description: None,
+                                    preview: None,
+                                },
+                            ],
+                        },
+                    ],
+                    state: RequestState::Waiting,
+                    answer: None,
+                    sending: None,
+                }];
+                with(resumed("t-q", "Set up session persistence", HOME, vec![t]))
+            },
+            then: Vec::new(),
+        },
+        "request-question-multi" => Scene {
+            events: {
+                let mut t = turn(
+                    1,
+                    "Set up session persistence for the background worker.",
+                    "I checked the existing config loader and have two quick questions before scaffolding the store.",
+                    TurnState::Working,
+                    (120, 0),
+                );
+                t.requests = vec![Request {
+                    id: "r-q".into(),
+                    act: None,
+                    subagent: None,
+                    kind: "question".into(),
+                    title: "Question".into(),
+                    detail: "Which store?".into(),
+                    path: None,
+                    answers: vec![RequestAnswer {
+                        answer: "no".into(),
+                        name: "Skip".into(),
+                    }],
+                    questions: vec![
+                        RequestQuestion {
+                            id: "q-1".into(),
+                            header: Some("Storage".into()),
+                            prompt: "Which storage backend should hold background jobs?".into(),
+                            multi_select: false,
+                            options: vec![
+                                RequestQuestionOption {
+                                    id: "option-1".into(),
+                                    label: "SQLite (Recommended)".into(),
+                                    description: Some("Single local file with WAL mode and zero daemon setup.".into()),
+                                    preview: None,
+                                },
+                                RequestQuestionOption {
+                                    id: "option-2".into(),
+                                    label: "In-memory".into(),
+                                    description: Some("Fastest for tests, does not persist across restarts.".into()),
+                                    preview: None,
+                                },
+                            ],
+                        },
+                        RequestQuestion {
+                            id: "q-2".into(),
+                            header: Some("Safeguards".into()),
+                            prompt: "Which safeguards should be enabled by default?".into(),
+                            multi_select: true,
+                            options: vec![
+                                RequestQuestionOption {
+                                    id: "option-1".into(),
+                                    label: "Retry backoff".into(),
+                                    description: Some("Exponential backoff on transient I/O errors.".into()),
+                                    preview: None,
+                                },
+                                RequestQuestionOption {
+                                    id: "option-2".into(),
+                                    label: "Dead-letter log".into(),
+                                    description: None,
+                                    preview: None,
+                                },
+                            ],
+                        },
+                    ],
+                    state: RequestState::Waiting,
+                    answer: None,
+                    sending: None,
+                }];
+                with(resumed("t-q", "Set up session persistence", HOME, vec![t]))
+            },
+            then: vec![
+                Then::Intent(AgentIntent::QuestionToggleOption {
+                    request: "r-q".into(),
+                    question_id: "q-1".into(),
+                    option_label: "SQLite (Recommended)".into(),
+                }),
+                Then::Intent(AgentIntent::QuestionAdvance { request: "r-q".into() }),
+                Then::Intent(AgentIntent::QuestionToggleOption {
+                    request: "r-q".into(),
+                    question_id: "q-2".into(),
+                    option_label: "Retry backoff".into(),
+                }),
+            ],
+        },
+        "request-plan" => Scene {
+            events: {
+                let mut t = turn(
+                    1,
+                    "Plan a clean migration from polling to event-driven reload.",
+                    "Here is the proposed implementation plan ready for your review.",
+                    TurnState::Working,
+                    (120, 0),
+                );
+                t.mode = Some("plan".into());
+                t.requests = vec![Request {
+                    id: "r-plan".into(),
+                    act: None,
+                    subagent: None,
+                    kind: "plan".into(),
+                    title: "Approve plan".into(),
+                    detail: "# Event-driven config reload\n- Replace the 2s timer loop with inotify watches on the settings path.\n+ Debounce burst file saves over 75ms before reloading.\n\n# Verification\n- Add a unit test simulating atomic rename saves.".into(),
+                    path: Some("/home/crowbar/plan.md".into()),
+                    answers: vec![
+                        RequestAnswer {
+                            answer: "once".into(),
+                            name: "Approve".into(),
+                        },
+                        RequestAnswer {
+                            answer: "no".into(),
+                            name: "Reject".into(),
+                        },
+                    ],
+                    questions: Vec::new(),
+                    state: RequestState::Waiting,
+                    answer: None,
+                    sending: None,
+                }];
+                with(resumed("t-plan", "Plan event-driven reload", HOME, vec![t]))
+            },
+            then: Vec::new(),
+        },
         "trouble" => Scene {
             events: with(trouble_thread()),
             then: vec![action(ThreadAction::Subagent("sub-1".into()))],
@@ -2010,6 +2313,27 @@ mod tests {
                 "commands" | "models" => assert!(controller.menu().is_some(), "{name}"),
                 "picker" => assert_eq!(state.shown_mode().as_deref(), Some("full-access"), "{name}"),
                 "picker-instances" => assert_eq!(state.enabled_instances().len(), 2, "{name}"),
+                "picker-claude" => {
+                    assert_eq!(state.active_instance(), Some("claude-code"), "{name}");
+                    assert_eq!(state.modes.len(), 5, "{name}");
+                }
+                "request-question" => {
+                    let req = &state.turns[0].requests[0];
+                    assert_eq!(req.kind, "question", "{name}");
+                    assert_eq!(req.questions.len(), 2, "{name}");
+                    let pq = controller.render_snapshot().pending_question.expect("pending question");
+                    assert_eq!(pq.question_index, 0);
+                }
+                "request-question-multi" => {
+                    let pq = controller.render_snapshot().pending_question.expect("pending question");
+                    assert_eq!(pq.question_index, 1);
+                    assert_eq!(pq.selected_options, vec!["Retry backoff"]);
+                    assert!(pq.is_complete);
+                }
+                "request-plan" => {
+                    let req = &state.turns[0].requests[0];
+                    assert_eq!(req.kind, "plan", "{name}");
+                }
                 "project" | "project-name" | "project-folder" => {
                     assert!(controller.project_form_open(), "{name}")
                 }

@@ -361,6 +361,7 @@ fn capability_holds_prompt_during_subagent_request_controls_subagent_prompt_bloc
             detail: None,
             path: None,
             answers: vec![("once".into(), "Allow once".into())],
+            questions: Vec::new(),
         },
     ]);
     svc1.on_harness_readable(&mut log1);
@@ -417,6 +418,7 @@ fn capability_holds_prompt_during_subagent_request_controls_subagent_prompt_bloc
             detail: None,
             path: None,
             answers: vec![("once".into(), "Allow once".into())],
+            questions: Vec::new(),
         },
     ]);
     svc2.on_harness_readable(&mut log2);
@@ -465,6 +467,7 @@ fn in_process_permission_answer_and_withdraw_lifecycle() {
         detail: Some("cargo test".into()),
         path: None,
         answers: vec![("once".into(), "Allow once".into()), ("no".into(), "Deny".into())],
+        questions: Vec::new(),
     });
     let effects = svc.on_harness_readable(&mut log);
     let req_id = effects
@@ -926,6 +929,7 @@ fn subagent_waiting_request_queues_active_turn_and_holds_drain_for_every_harness
             detail: None,
             path: None,
             answers: vec![("once".into(), "Allow once".into())],
+            questions: Vec::new(),
         },
     ]);
     let req_effects = svc.on_harness_readable(&mut log);
@@ -1099,6 +1103,7 @@ fn in_process_unexpected_harness_exit_interrupts_turn_withdraws_request_and_queu
         detail: None,
         path: None,
         answers: vec![("once".into(), "Allow once".into())],
+        questions: Vec::new(),
     });
     svc.on_harness_readable(&mut log);
 
@@ -8637,6 +8642,7 @@ fn permission_withdrawal_scopes_to_withdrawing_thread_when_handles_collide() {
         detail: Some("echo one".into()),
         path: None,
         answers: vec![("once".into(), "Allow once".into())],
+        questions: Vec::new(),
     });
     handle.push_event(HarnessEvent::PermissionRequested {
         thread_id: t2.clone(),
@@ -8649,6 +8655,7 @@ fn permission_withdrawal_scopes_to_withdrawing_thread_when_handles_collide() {
         detail: Some("echo two".into()),
         path: None,
         answers: vec![("once".into(), "Allow once".into())],
+        questions: Vec::new(),
     });
     svc.on_harness_readable(&mut log);
 
