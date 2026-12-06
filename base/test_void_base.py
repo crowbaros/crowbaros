@@ -2016,6 +2016,13 @@ class LeverSensitiveEnvBootCheck(unittest.TestCase):
         self.assertGreater(pos, names.index("the person's password is in no process's arguments and no log"))
         self.assertLess(pos, names.index('the launcher starts the session bus again after a kill, and logs it'))
 
+    def test_the_check_locks_the_desktop_again_as_it_cleans_up(self):
+        # Its unlock unlocks the desktop too, and the notification check
+        # after it needs the desktop locked, as the keyring checks leave it.
+        command = self.checks[self.NAME][0]
+        cleanup = command[command.index('cleanup() {'):command.index('trap cleanup EXIT')]
+        self.assertIn('/usr/local/bin/crowbar-unlock lock', cleanup)
+
     def test_every_output_line_is_required(self):
         ok = self.checks[self.NAME][1]
         good = (
@@ -3223,7 +3230,11 @@ class CrowbarActionsChecks(unittest.TestCase):
             'id': boot_checks.APPS_START_ENTRY,
             'name': 'Crowbar Apps Check',
             'started': True,
+            'for': 'person',
         })
+        # The person's call, from inside a thread's control group: a call
+        # carrying a thread's ID goes to Fulcrum on the thread's own socket.
+        self.assertNotIn('CROWBAR_THREAD_ID=', command)
         good = '\n'.join([
             f'dir {uid} 700',
             f'socket {uid} 600',
@@ -3245,6 +3256,8 @@ class CrowbarActionsChecks(unittest.TestCase):
             'unknown-rc 2',
         ]) + '\n'
         self.assertTrue(ok(good))
+        # An app started as the Agent's must fail the check.
+        self.assertFalse(ok(good.replace('"for": "person"', '"for": "agent"')))
         # App running inside a thread cgroup must fail the check.
         in_thread = good.replace('app-cgroup 0::/', 'app-cgroup 0::/crowbar-lever/threads/t-appscheck000')
         self.assertFalse(ok(in_thread))

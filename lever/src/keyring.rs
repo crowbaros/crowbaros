@@ -294,6 +294,28 @@ impl Drop for DbusSecret {
     }
 }
 
+/// Calls `method` on the Secret Service with `NoAutoStart`, so Lever never
+/// has the bus start a keyring daemon. While none owns the name, as when
+/// the daemon was killed or the unlock helper is replacing it, the call fails
+/// as absent and reads as locked. A daemon the bus started for Lever would
+/// come up locked and could take the name from the one the unlock helper is
+/// starting with the person's password.
+fn secrets_call<B, R>(conn: &Connection, path: &str, iface: &str, method: &str, body: &B) -> zbus::Result<R>
+where
+    B: serde::Serialize + zbus::zvariant::DynamicType,
+    R: for<'d> zbus::zvariant::DynamicDeserialize<'d>,
+{
+    let proxy: zbus::blocking::Proxy<'_> = zbus::blocking::proxy::Builder::new(conn)
+        .destination(SECRETS_DEST)?
+        .path(path)?
+        .interface(iface)?
+        .cache_properties(zbus::proxy::CacheProperties::No)
+        .build()?;
+    proxy
+        .call_with_flags(method, zbus::proxy::MethodFlags::NoAutoStart.into(), body)?
+        .ok_or_else(|| zbus::Error::Failure(format!("The keyring did not answer {method}.")))
+}
+
 fn is_missing_object(err: &zbus::Error) -> bool {
     let text = err.to_string();
     text.contains("UnknownObject") || text.contains("NoSuchObject")
@@ -351,19 +373,13 @@ struct SessionGuard<'a> {
 
 impl Drop for SessionGuard<'_> {
     fn drop(&mut self) {
-        let _ = self.conn.call_method(
-            Some(SECRETS_DEST),
-            self.path.as_str(),
-            Some(SESSION_IFACE),
-            "Close",
-            &(),
-        );
+        let _ = secrets_call::<_, ()>(self.conn, self.path.as_str(), SESSION_IFACE, "Close", &());
     }
 }
 
 fn dismiss_prompt(conn: &Connection, prompt: &OwnedObjectPath) {
     if prompt.as_str() != "/" {
-        let _ = conn.call_method(Some(SECRETS_DEST), prompt.as_str(), Some(PROMPT_IFACE), "Dismiss", &());
+        let _ = secrets_call::<_, ()>(conn, prompt.as_str(), PROMPT_IFACE, "Dismiss", &());
     }
 }
 
@@ -387,14 +403,7 @@ impl SecretServiceKeyring {
         T: TryFrom<OwnedValue>,
         T::Error: std::fmt::Display,
     {
-        let reply = conn.call_method(
-            Some(SECRETS_DEST),
-            path,
-            Some("org.freedesktop.DBus.Properties"),
-            "Get",
-            &(iface, prop),
-        )?;
-        let val: OwnedValue = reply.body().deserialize()?;
+        let val: OwnedValue = secrets_call(conn, path, "org.freedesktop.DBus.Properties", "Get", &(iface, prop))?;
         T::try_from(val).map_err(|e| zbus::Error::Failure(e.to_string()))
     }
 
@@ -418,19 +427,9 @@ impl SecretServiceKeyring {
     /// closed with [`KeyringError::Locked`] if no collection exists or it is
     /// locked. Never invokes `Unlock` (which would open a prompter).
     fn unlocked_collection(&self, conn: &Connection) -> Result<OwnedObjectPath, KeyringError> {
-        let alias_reply = conn
-            .call_method(
-                Some(SECRETS_DEST),
-                SECRETS_PATH,
-                Some(SERVICE_IFACE),
-                "ReadAlias",
-                &("default",),
-            )
-            .map_err(|e| classify_dbus_error("alias lookup", &e.to_string()))?;
-        let mut collection: OwnedObjectPath = alias_reply
-            .body()
-            .deserialize()
-            .map_err(|e| KeyringError::Failed(format!("Keyring alias reply was invalid: {e}")))?;
+        let mut collection: OwnedObjectPath =
+            secrets_call(conn, SECRETS_PATH, SERVICE_IFACE, "ReadAlias", &("default",))
+                .map_err(|e| classify_dbus_error("alias lookup", &e.to_string()))?;
         if collection.as_str() == "/" {
             collection = OwnedObjectPath::try_from(LOGIN_COLLECTION_PATH)
                 .map_err(|e| KeyringError::Failed(format!("Invalid collection path: {e}")))?;
@@ -443,19 +442,14 @@ impl SecretServiceKeyring {
     }
 
     fn open_plain_session<'a>(&self, conn: &'a Connection) -> Result<SessionGuard<'a>, KeyringError> {
-        let reply = conn
-            .call_method(
-                Some(SECRETS_DEST),
-                SECRETS_PATH,
-                Some(SERVICE_IFACE),
-                "OpenSession",
-                &("plain", Value::from("")),
-            )
-            .map_err(|e| classify_dbus_error("session open", &e.to_string()))?;
-        let (_output, path): (OwnedValue, OwnedObjectPath) = reply
-            .body()
-            .deserialize()
-            .map_err(|e| KeyringError::Failed(format!("Keyring session reply was invalid: {e}")))?;
+        let (_output, path): (OwnedValue, OwnedObjectPath) = secrets_call(
+            conn,
+            SECRETS_PATH,
+            SERVICE_IFACE,
+            "OpenSession",
+            &("plain", Value::from("")),
+        )
+        .map_err(|e| classify_dbus_error("session open", &e.to_string()))?;
         Ok(SessionGuard { conn, path })
     }
 
@@ -465,19 +459,8 @@ impl SecretServiceKeyring {
         collection: &OwnedObjectPath,
         attrs: &HashMap<&str, &str>,
     ) -> Result<Vec<OwnedObjectPath>, KeyringError> {
-        let reply = conn
-            .call_method(
-                Some(SECRETS_DEST),
-                collection.as_str(),
-                Some(COLLECTION_IFACE),
-                "SearchItems",
-                &(attrs,),
-            )
-            .map_err(|e| classify_dbus_error("item search", &e.to_string()))?;
-        reply
-            .body()
-            .deserialize()
-            .map_err(|e| KeyringError::Failed(format!("Keyring search reply was invalid: {e}")))
+        secrets_call(conn, collection.as_str(), COLLECTION_IFACE, "SearchItems", &(attrs,))
+            .map_err(|e| classify_dbus_error("item search", &e.to_string()))
     }
 
     fn item_is_locked(&self, conn: &Connection, item: &OwnedObjectPath) -> Result<bool, KeyringError> {
@@ -486,13 +469,8 @@ impl SecretServiceKeyring {
 
     fn delete_items(&self, conn: &Connection, items: &[OwnedObjectPath]) -> Result<(), KeyringError> {
         for item in items {
-            let reply = conn
-                .call_method(Some(SECRETS_DEST), item.as_str(), Some(ITEM_IFACE), "Delete", &())
+            let prompt: OwnedObjectPath = secrets_call(conn, item.as_str(), ITEM_IFACE, "Delete", &())
                 .map_err(|e| classify_dbus_error("delete", &e.to_string()))?;
-            let prompt: OwnedObjectPath = reply
-                .body()
-                .deserialize()
-                .map_err(|e| KeyringError::Failed(format!("Keyring delete reply was invalid: {e}")))?;
             if prompt.as_str() != "/" {
                 dismiss_prompt(conn, &prompt);
                 return Err(KeyringError::Locked(KEYRING_LOCKED_DETAIL.to_string()));
@@ -578,19 +556,8 @@ impl Keyring for SecretServiceKeyring {
             if self.item_is_locked(&conn, item)? {
                 return Err(KeyringError::Locked(KEYRING_LOCKED_DETAIL.to_string()));
             }
-            let reply = conn
-                .call_method(
-                    Some(SECRETS_DEST),
-                    item.as_str(),
-                    Some(ITEM_IFACE),
-                    "GetSecret",
-                    &(&session.path,),
-                )
+            let mut secret: DbusSecret = secrets_call(&conn, item.as_str(), ITEM_IFACE, "GetSecret", &(&session.path,))
                 .map_err(|e| classify_dbus_error("secret read", &e.to_string()))?;
-            let mut secret: DbusSecret = reply
-                .body()
-                .deserialize()
-                .map_err(|e| KeyringError::Failed(format!("Keyring secret reply was invalid: {e}")))?;
             let bytes = std::mem::take(&mut secret.value);
             match String::from_utf8(bytes) {
                 Ok(text) => out.push((name.clone(), SecretValue::new(text))),
@@ -621,19 +588,14 @@ impl Keyring for SecretServiceKeyring {
             value: value.as_str().as_bytes().to_vec(),
             content_type: "text/plain; charset=utf8".to_string(),
         };
-        let reply = conn
-            .call_method(
-                Some(SECRETS_DEST),
-                collection.as_str(),
-                Some(COLLECTION_IFACE),
-                "CreateItem",
-                &(props, secret, true),
-            )
-            .map_err(|e| classify_dbus_error("secret store", &e.to_string()))?;
-        let (_item, prompt): (OwnedObjectPath, OwnedObjectPath) = reply
-            .body()
-            .deserialize()
-            .map_err(|e| KeyringError::Failed(format!("Keyring store reply was invalid: {e}")))?;
+        let (_item, prompt): (OwnedObjectPath, OwnedObjectPath) = secrets_call(
+            &conn,
+            collection.as_str(),
+            COLLECTION_IFACE,
+            "CreateItem",
+            &(props, secret, true),
+        )
+        .map_err(|e| classify_dbus_error("secret store", &e.to_string()))?;
         if prompt.as_str() != "/" {
             dismiss_prompt(&conn, &prompt);
             return Err(KeyringError::Locked(KEYRING_LOCKED_DETAIL.to_string()));
