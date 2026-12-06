@@ -330,7 +330,7 @@ fn render_instance_detail(
     let can_sign_in = connected && crate::state::can_sign_in(inst);
     let installing = state.install.as_ref().filter(|run| run.id == inst.config.id);
     let offer_install = installing.is_some() || crate::state::can_install(inst);
-    let can_install = connected && state.install.is_none() && state.confirm.is_none();
+    let install_enabled = connected && state.install.is_none() && state.confirm.is_none();
 
     let id_sign_in = id.clone();
     let accent_color = accent_u32(accent, inst.config.kind);
@@ -513,7 +513,7 @@ fn render_instance_detail(
                     },
                     true,
                     false,
-                    can_install,
+                    install_enabled,
                     &install_focus,
                     install_focused,
                     palette,

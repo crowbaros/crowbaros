@@ -107,7 +107,10 @@ Harness instances are never passed on Lever's command line.
 - **Instance states.** Lever probes instances at startup, after file changes,
   and on `check-instances`, reporting `off`, `not-installed`, `not-signed-in`,
   `signed-in`, `ready` (for `acp` commands), `locked`, or
-  `unsupported-version` (with the observed version).
+  `unsupported-version` (with the observed version). Each instance also says
+  whether its program was found (`installed`), an instance that is `off`
+  included, so Lever Settings can offer to install it. A program installed
+  at a terminal shows at the next look and switches nothing on.
 - **Per-thread instance and refusals.** Each thread records its instance ID
   (`harness_instance`) and harness name in SQLite. Sending to a thread whose
   instance was switched off (`instance-off`) or removed (`instance-removed`) is

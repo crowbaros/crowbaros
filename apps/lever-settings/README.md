@@ -33,7 +33,8 @@ cargo run --locked --features gallery -- --gallery harnesses
 ```
 
 Its scenes are `harnesses`, `add-step-1`, `add-step-2`, `add-step-3`, `threads`,
-`threads-titles`, `general`, and `stopped`.
+`threads-titles`, `general`, `stopped`, and, for installing Claude Code,
+`install-confirm`, `installing`, `install-failed`, and `installed`.
 
 ## Pages and live sync
 
@@ -50,6 +51,18 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   confirmation, runs **Check again**, and launches per-instance **Sign in**
   through Base's launcher service (`com.crowbaros.AgentSignIn.desktop` ->
   `crowbar-agent login`).
+- **Install**: a Claude Code instance whose program is not installed, at the
+  `~/.local/bin/claude` the `claude-code` recipe puts it, has **Install** in
+  place of Sign in. It asks the `vendor-apps show` action where the recipe
+  downloads from and names that in a confirm. Once confirmed, it calls the
+  `vendor-apps install` action ([ADR 0065](../../docs/adr/0065-vendor-app-recipes-become-actions-and-may-declare-root-acts-behind-the-ask.md))
+  on a thread of its own, as the person, with no ask, and shows its latest
+  line of output. A failure says what went wrong and switches nothing on.
+  A finished install switches the instance on and asks Lever to look at it
+  again, so the row offers Sign in. Closing the window during an install
+  asks first, since it stops the install. Lever Settings has no install code
+  of its own. An install made at a terminal shows at Lever's next look and
+  switches nothing on.
 - **Threads**: sets the default harness instance, Model, effort, and mode that a
   new thread starts on. Under **Titles**, it sets which harness instance and
   Model write a thread's title: the thread's own harness, or one instance for

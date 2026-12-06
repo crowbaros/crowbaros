@@ -427,12 +427,18 @@ pub enum PendingConfirm {
         target_name: String,
     },
     DiscardUnsavedAdd,
-    /// Install a harness by its vendor-app recipe, from `origin`.
+    /// Install a harness by its vendor-app recipe, from `origin`. A recipe
+    /// that `needs_root` raises an ask for its root acts.
     Install {
         id: String,
         name: String,
         recipe: String,
         origin: String,
+        needs_root: bool,
+    },
+    /// Close the window while an install runs, which stops it.
+    StopInstallClose {
+        name: String,
     },
 }
 
@@ -448,20 +454,38 @@ pub struct InstallRun {
     pub partial: String,
 }
 
-/// The vendor-app recipe that installs a harness of this kind, where
-/// CrowbarOS ships one. OpenCode comes with Base, and an Agent Client
-/// Protocol command is the person's own.
-pub fn install_recipe_for(kind: HarnessKind) -> Option<&'static str> {
-    match kind {
-        HarnessKind::ClaudeCode => Some("claude-code"),
-        HarnessKind::OpenCode | HarnessKind::Acp => None,
+/// Where the `claude-code` recipe puts the program.
+const CLAUDE_CODE_PROGRAM: &str = "~/.local/bin/claude";
+
+/// The vendor-app recipe that installs an instance's program, where
+/// CrowbarOS ships one and it puts the program where the instance looks.
+/// OpenCode comes with Base, and an Agent Client Protocol command is the
+/// person's own.
+pub fn install_recipe_for(config: &HarnessInstanceConfig) -> Option<&'static str> {
+    match config.kind {
+        HarnessKind::ClaudeCode if is_program(&config.program, CLAUDE_CODE_PROGRAM) => Some("claude-code"),
+        HarnessKind::ClaudeCode | HarnessKind::OpenCode | HarnessKind::Acp => None,
     }
 }
 
+/// Whether `program` names `home_path`, written from `~` or in full.
+fn is_program(program: &str, home_path: &str) -> bool {
+    let program = program.trim();
+    if program == home_path {
+        return true;
+    }
+    let Some(rest) = home_path.strip_prefix("~/") else {
+        return false;
+    };
+    std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .is_some_and(|home| std::path::Path::new(program) == std::path::Path::new(&home).join(rest))
+}
+
 /// Whether the window offers Install: a recipe installs the instance's
-/// harness and its program was not found at Lever's last look.
+/// program and the program was not found at Lever's last look.
 pub fn can_install(inst: &HarnessInstanceStatus) -> bool {
-    install_recipe_for(inst.config.kind).is_some() && (!inst.installed || inst.state == InstanceState::NotInstalled)
+    install_recipe_for(&inst.config).is_some() && (!inst.installed || inst.state == InstanceState::NotInstalled)
 }
 
 /// Whether the instance has a sign-in to offer: it is on, installed, and
@@ -512,6 +536,8 @@ pub struct LeverSettingsState {
     pub add_wizard: Option<AddHarnessWizard>,
     pub confirm: Option<PendingConfirm>,
     pub install: Option<InstallRun>,
+    /// A look asked for while another ran: at one instance, or at all.
+    pub queued_look: Option<Option<String>>,
 }
 
 impl Default for LeverSettingsState {
@@ -546,6 +572,7 @@ impl LeverSettingsState {
             add_wizard: None,
             confirm: None,
             install: None,
+            queued_look: None,
         }
     }
 
@@ -1244,6 +1271,28 @@ impl LeverSettingsState {
         Some(self.snapshot_seq)
     }
 
+    /// Starts a look at one instance, or at all. While another runs, the
+    /// look is queued to follow it, and None is returned.
+    pub fn begin_look(&mut self, target: Option<String>) -> Option<u64> {
+        if self.connected && self.checking {
+            self.queued_look = Some(match self.queued_look.take() {
+                None => target,
+                Some(queued) if queued == target => queued,
+                Some(_) => None,
+            });
+            return None;
+        }
+        self.begin_check_again()
+    }
+
+    /// The look queued while another ran, once that one has ended.
+    pub fn take_queued_look(&mut self) -> Option<Option<String>> {
+        if self.checking {
+            return None;
+        }
+        self.queued_look.take()
+    }
+
     pub fn apply_check_result(
         &mut self,
         start_seq: u64,
@@ -1354,7 +1403,7 @@ impl LeverSettingsState {
         if !can_install(inst) {
             return None;
         }
-        let recipe = install_recipe_for(inst.config.kind)?;
+        let recipe = install_recipe_for(&inst.config)?;
         self.refusal_error = None;
         Some(recipe.to_string())
     }
@@ -1368,14 +1417,16 @@ impl LeverSettingsState {
         let name = inst.config.name.clone();
         match res {
             Ok(details) => {
-                let origin = details
-                    .origin
-                    .unwrap_or_else(|| format!("the address in its recipe, {}", details.name));
+                let origin = details.origin.unwrap_or_else(|| match details.recipe_path.as_deref() {
+                    Some(path) => format!("the address in {path}"),
+                    None => format!("the address in the {} recipe", details.name),
+                });
                 self.confirm = Some(PendingConfirm::Install {
                     id: instance_id.to_string(),
                     name,
                     recipe: details.name,
                     origin,
+                    needs_root: details.needs_root,
                 });
             }
             Err(err) => {
@@ -1544,6 +1595,7 @@ impl LeverSettingsState {
                 self.discard_draft();
                 true
             }
+            PendingConfirm::StopInstallClose { .. } => true,
             PendingConfirm::DiscardUnsavedSwitch { target_id, .. } => {
                 if self.instances.iter().any(|i| i.config.id == target_id) {
                     self.selected_id = Some(target_id);
@@ -1789,6 +1841,10 @@ impl LeverSettingsState {
     /// When disconnected from Lever, edits cannot be saved, so closing discards
     /// them without blocking the window from closing.
     pub fn request_close(&mut self) -> bool {
+        if let Some(run) = self.install.as_ref() {
+            self.confirm = Some(PendingConfirm::StopInstallClose { name: run.name.clone() });
+            return false;
+        }
         if self.connected && self.draft_is_dirty() {
             self.confirm = Some(PendingConfirm::DiscardUnsavedClose);
             return false;
@@ -2373,6 +2429,7 @@ mod tests {
                 name: "Claude Code".into(),
                 recipe: "claude-code".into(),
                 origin: "https://downloads.claude.ai/claude-code-releases".into(),
+                needs_root: false,
             })
         );
 
@@ -2463,6 +2520,92 @@ mod tests {
                 .as_deref()
                 .is_some_and(|n| n.contains("Installed Claude Code"))
         );
+    }
+
+    #[test]
+    fn install_is_offered_only_where_the_recipe_puts_the_program() {
+        let backend = FakeBackend::with_defaults();
+        let mut state = LeverSettingsState::new(PageId::Harnesses);
+        state.load_initial(&backend);
+        let builtin = state.instance("claude-code").unwrap().clone();
+
+        let mut work = builtin.clone();
+        work.config.id = "claude-work".into();
+        work.builtin = false;
+        assert!(
+            can_install(&work),
+            "a second Claude Code on the recipe's program can install it"
+        );
+
+        work.config.program = "/opt/claude/bin/claude".into();
+        assert!(
+            !can_install(&work),
+            "the recipe installs to ~/.local/bin/claude, so it cannot fill another path"
+        );
+    }
+
+    #[test]
+    fn closing_while_an_install_runs_asks_first() {
+        let backend = FakeBackend::with_defaults();
+        let mut state = LeverSettingsState::new(PageId::Harnesses);
+        state.load_initial(&backend);
+        let recipe = state.request_install("claude-code").unwrap();
+        state.apply_install_details("claude-code", backend.vendor_app(&recipe));
+        assert!(state.execute_confirm(&backend));
+
+        assert!(!state.request_close(), "the window stays while the install runs");
+        assert_eq!(
+            state.confirm,
+            Some(PendingConfirm::StopInstallClose {
+                name: "Claude Code".into()
+            })
+        );
+        assert!(!state.handle_escape(), "Escape keeps installing");
+        assert_eq!(state.confirm, None);
+        assert!(state.install.is_some());
+
+        assert!(!state.handle_escape(), "Escape asks too");
+        assert!(state.execute_confirm(&backend), "Stop & close closes the window");
+    }
+
+    #[test]
+    fn the_confirm_says_when_a_recipe_asks_for_root() {
+        let backend = FakeBackend::with_defaults();
+        let mut state = LeverSettingsState::new(PageId::Harnesses);
+        state.load_initial(&backend);
+        let recipe = state.request_install("claude-code").unwrap();
+
+        let mut details = backend.vendor_app(&recipe).unwrap();
+        assert!(!details.needs_root, "the shipped recipe raises no ask");
+        details.needs_root = true;
+        details.origin = None;
+        state.apply_install_details("claude-code", Ok(details));
+        assert_eq!(
+            state.confirm,
+            Some(PendingConfirm::Install {
+                id: "claude-code".into(),
+                name: "Claude Code".into(),
+                recipe: "claude-code".into(),
+                origin: "the address in /usr/share/crowbaros/recipes/claude-code.toml".into(),
+                needs_root: true,
+            })
+        );
+    }
+
+    #[test]
+    fn a_look_asked_for_while_one_runs_follows_it() {
+        let backend = FakeBackend::with_defaults();
+        let mut state = LeverSettingsState::new(PageId::Harnesses);
+        state.load_initial(&backend);
+        let first = state.begin_check_again().unwrap();
+        assert_eq!(state.begin_look(Some("claude-code".into())), None, "one look at a time");
+        state.apply_check_result(first, backend.check_instances(None), true);
+        assert_eq!(
+            state.take_queued_look(),
+            Some(Some("claude-code".to_string())),
+            "the look asked for meanwhile runs next"
+        );
+        assert_eq!(state.take_queued_look(), None);
     }
 
     #[test]

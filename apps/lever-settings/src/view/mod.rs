@@ -502,7 +502,7 @@ impl LeverSettingsView {
 
     /// Asks Lever to look again at one instance, or at all of them.
     pub fn spawn_check_again(&mut self, target: Option<String>, silent: bool, cx: &mut Context<Self>) {
-        let Some(start_seq) = self.state.begin_check_again() else {
+        let Some(start_seq) = self.state.begin_look(target.clone()) else {
             return;
         };
         cx.notify();
@@ -520,6 +520,9 @@ impl LeverSettingsView {
                     if diff.draft_changed {
                         this.sync_detail_inputs(cx);
                     }
+                }
+                if let Some(next) = this.state.take_queued_look() {
+                    this.spawn_check_again(next, true, cx);
                 }
                 this.sync_input_disabled(cx);
                 cx.notify();
@@ -874,7 +877,10 @@ impl LeverSettingsView {
 
     fn render_bottom_bar(&self, palette: UiPalette, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
         if let Some(confirm) = self.state.confirm.as_ref() {
-            let is_unsaved_close = matches!(confirm, PendingConfirm::DiscardUnsavedClose);
+            let is_unsaved_close = matches!(
+                confirm,
+                PendingConfirm::DiscardUnsavedClose | PendingConfirm::StopInstallClose { .. }
+            );
             let is_unsaved_switch = matches!(confirm, PendingConfirm::DiscardUnsavedSwitch { .. });
             let is_unsaved_add = matches!(confirm, PendingConfirm::DiscardUnsavedAdd);
             let is_install = matches!(confirm, PendingConfirm::Install { .. });
@@ -910,11 +916,26 @@ impl LeverSettingsView {
                     "Discard & add",
                     true,
                 ),
-                PendingConfirm::Install { name, origin, .. } => (
-                    format!("Install {name}? It downloads from {origin}."),
+                PendingConfirm::Install {
+                    name,
+                    origin,
+                    needs_root,
+                    ..
+                } => (
+                    if *needs_root {
+                        format!("Install {name}? It downloads from {origin}, and asks before it acts as root.")
+                    } else {
+                        format!("Install {name}? It downloads from {origin}.")
+                    },
                     "Cancel",
                     "Install",
                     false,
+                ),
+                PendingConfirm::StopInstallClose { name } => (
+                    format!("{name} is still installing. Closing stops it."),
+                    "Keep installing",
+                    "Stop & close",
+                    true,
                 ),
             };
             let cancel_focus = self.focus_for("confirm-cancel", cx);
