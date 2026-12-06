@@ -83,6 +83,7 @@ impl Service {
             || self.terminal_reads.has_work_for_thread(thread)
             || self.captures.has_work_for_thread(thread)
             || self.waits.has_work_for_thread(thread)
+            || self.pending_actions.has_work_for_thread(thread)
             || self.turns.has_pending_steer(thread)
             || meta.working_turn.is_some()
             || self.journal.has_unsaved_for_thread(thread)

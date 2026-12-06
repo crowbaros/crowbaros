@@ -320,19 +320,29 @@ pub fn install_app(cx: &Context, root_helper_socket: &Path, name: &str) -> Resul
         .machine(cx.arch, cx.musl)
         .map_err(ActionError::invalid_input)?;
     let release = origin::release(&found.recipe, &machine).map_err(ActionError::unavailable)?;
-    let root_acts = found.recipe.install_root_acts(&release.tag);
-    let root_acts_ran = if root_acts.is_empty() {
-        0
+    let root_acts = found
+        .recipe
+        .install_root_acts(&release.tag)
+        .map_err(ActionError::invalid_input)?;
+    let _ = found
+        .recipe
+        .remove_root_commands(&release.tag)
+        .map_err(ActionError::invalid_input)?;
+    let (preflighted, root_acts_ran) = if root_acts.is_empty() {
+        (None, 0)
     } else {
-        preflight_install(cx, &found, &release, &machine, None)?;
-        run_root_acts(root_helper_socket, "root", &root_acts)?
+        let Preflight::Proceed(expected) = preflight_install(cx, &found, &release, &machine, None)? else {
+            unreachable!("install preflight has no expected record to skip on");
+        };
+        let ran = run_root_acts(root_helper_socket, "root", &root_acts)?;
+        (Some(expected), ran)
     };
     let lock = cx.home.lock().map_err(ActionError::io)?;
-    put_in_place(cx, &found, &release, &lock, root_acts_ran).map_err(classify_install_error)
+    put_in_place(cx, &found, &release, &lock, root_acts_ran, preflighted).map_err(classify_install_error)
 }
 
 enum Preflight {
-    Proceed,
+    Proceed(checksum::Expected),
     Skipped(String),
 }
 
@@ -352,7 +362,7 @@ fn preflight_install(
         .asset_of(machine, &release.tag)
         .map_err(ActionError::invalid_input)?;
     let asset = release.asset(&asset_name).map_err(ActionError::unavailable)?;
-    let _ = checksum::expected(&recipe.checksum, release, asset, machine).map_err(ActionError::unavailable)?;
+    let expected = checksum::expected(&recipe.checksum, release, asset, machine).map_err(ActionError::unavailable)?;
     let _lock = cx.home.lock().map_err(ActionError::io)?;
     crate::vendor_apps::journal::refuse_while_kept(&cx.home, name, "installed").map_err(ActionError::conflict)?;
     let replacing = cx.home.record(name).map_err(ActionError::io)?;
@@ -378,7 +388,7 @@ fn preflight_install(
     for link in recipe.links_for(cx.arch).keys() {
         cx.home.link_is_free(link, name).map_err(classify_install_error)?;
     }
-    Ok(Preflight::Proceed)
+    Ok(Preflight::Proceed(expected))
 }
 
 fn run_root_acts(root_helper_socket: &Path, label: &str, acts: &[RootAct]) -> Result<usize, ActionError> {
@@ -490,12 +500,16 @@ fn put_in_place(
     release: &Release,
     lock: &Lock,
     root_acts_ran: usize,
+    preflighted: Option<checksum::Expected>,
 ) -> Result<VendorAppInstallResult, String> {
     let recipe = &found.recipe;
     let name = &found.name;
     let machine = recipe.machine(cx.arch, cx.musl)?;
     let asset = release.asset(&recipe.asset_of(&machine, &release.tag)?)?;
-    let expected = checksum::expected(&recipe.checksum, release, asset, &machine)?;
+    let expected = match preflighted {
+        Some(expected) => expected,
+        None => checksum::expected(&recipe.checksum, release, asset, &machine)?,
+    };
     let replacing = cx.home.record(name)?;
     emit_out_line(&recipe.description);
     emit_out_line(&format!("  Origin:  {}, release {}", release.origin, release.tag));
@@ -619,7 +633,7 @@ fn put_in_place(
         appimage,
         desktop: desktop_paths.clone(),
         deb_version: (recipe.format == Format::Deb).then(|| release.tag.clone()),
-        root_remove: recipe.remove_root_commands(&release.tag),
+        root_remove: recipe.remove_root_commands(&release.tag)?,
         install_id: String::new(),
     };
 
@@ -971,30 +985,48 @@ fn update_one(
         )),
     }
     emit_out_line(&found.describe());
-    let root_acts = found.recipe.install_root_acts(&release.tag);
-    let root_acts_ran = if root_acts.is_empty() {
-        0
+    let root_acts = found
+        .recipe
+        .install_root_acts(&release.tag)
+        .map_err(ActionError::invalid_input)?;
+    let _ = found
+        .recipe
+        .remove_root_commands(&release.tag)
+        .map_err(ActionError::invalid_input)?;
+    let (preflighted, root_acts_ran) = if root_acts.is_empty() {
+        (None, 0)
     } else {
-        if let Preflight::Skipped(msg) = preflight_install(cx, &found, &release, &machine, Some(record))? {
-            emit_out_line(&msg);
-            return Ok(VendorAppUpdateItem {
-                name: name.to_string(),
-                status: "skipped".to_string(),
-                release: Some(release.tag),
-                version: None,
-                message: Some(msg),
-                root_acts_ran: 0,
-            });
+        match preflight_install(cx, &found, &release, &machine, Some(record))? {
+            Preflight::Skipped(msg) => {
+                emit_out_line(&msg);
+                return Ok(VendorAppUpdateItem {
+                    name: name.to_string(),
+                    status: "skipped".to_string(),
+                    release: Some(release.tag),
+                    version: None,
+                    message: Some(msg),
+                    root_acts_ran: 0,
+                });
+            }
+            Preflight::Proceed(expected) => {
+                let ran = run_root_acts(root_helper_socket, "root", &root_acts)?;
+                (Some(expected), ran)
+            }
         }
-        run_root_acts(root_helper_socket, "root", &root_acts)?
     };
     let lock = cx.home.lock().map_err(ActionError::io)?;
     // The release was looked up with no lock held; another run may have
     // removed or installed the app meanwhile.
+    let root_note = if root_acts_ran > 0 {
+        " Note: the recipe's root acts already ran."
+    } else {
+        ""
+    };
     match cx.home.record(name).map_err(ActionError::io)? {
         Some(now) if now == *record => {}
         None => {
-            let msg = format!("{name} was removed while its update was looked up, so it is not installed again.");
+            let msg =
+                format!("{name} was removed while its update was looked up, so it is not installed again.{root_note}");
             emit_out_line(&msg);
             return Ok(VendorAppUpdateItem {
                 name: name.to_string(),
@@ -1006,7 +1038,9 @@ fn update_one(
             });
         }
         Some(_) => {
-            let msg = format!("{name} was installed again while its update was looked up, so it is left as it now is.");
+            let msg = format!(
+                "{name} was installed again while its update was looked up, so it is left as it now is.{root_note}"
+            );
             emit_out_line(&msg);
             return Ok(VendorAppUpdateItem {
                 name: name.to_string(),
@@ -1018,7 +1052,7 @@ fn update_one(
             });
         }
     }
-    let res = put_in_place(cx, &found, &release, &lock, root_acts_ran).map_err(classify_install_error)?;
+    let res = put_in_place(cx, &found, &release, &lock, root_acts_ran, preflighted).map_err(classify_install_error)?;
     Ok(VendorAppUpdateItem {
         name: res.name,
         status: "updated".to_string(),
@@ -1043,7 +1077,7 @@ pub fn remove(cx: &Context, name: &str) -> Result<(), String> {
 pub fn remove_app(cx: &Context, root_helper_socket: &Path, name: &str) -> Result<VendorAppRemoveResult, ActionError> {
     refuse_systems_root()?;
     crate::vendor_apps::recipe::check_name(name).map_err(ActionError::invalid_input)?;
-    let root_remove: Vec<RootCommand> = {
+    let (expected_install_id, root_remove): (String, Vec<RootCommand>) = {
         let _lock = cx.home.lock().map_err(ActionError::io)?;
         crate::vendor_apps::journal::refuse_while_kept(&cx.home, name, "removed").map_err(ActionError::conflict)?;
         let record = cx
@@ -1051,15 +1085,14 @@ pub fn remove_app(cx: &Context, root_helper_socket: &Path, name: &str) -> Result
             .record(name)
             .map_err(ActionError::io)?
             .ok_or_else(|| ActionError::invalid_input(format!("{name} is not installed")))?;
-        record.root_remove
+        (record.install_id, record.root_remove)
     };
 
     let mut root_acts_ran = 0usize;
     if !root_remove.is_empty() {
         let mut acts = Vec::with_capacity(root_remove.len());
         for cmd in &root_remove {
-            crate::vendor_apps::recipe::check_root_command(cmd).map_err(ActionError::corrupt_state)?;
-            acts.push(cmd.to_root_act(None));
+            acts.push(cmd.to_root_act(None).map_err(ActionError::corrupt_state)?);
         }
         root_acts_ran = run_root_acts(root_helper_socket, "root removal", &acts)?;
     }
@@ -1071,6 +1104,11 @@ pub fn remove_app(cx: &Context, root_helper_socket: &Path, name: &str) -> Result
         .record(name)
         .map_err(ActionError::io)?
         .ok_or_else(|| ActionError::invalid_input(format!("{name} is not installed")))?;
+    if !expected_install_id.is_empty() && record.install_id != expected_install_id {
+        return Err(ActionError::conflict(format!(
+            "{name} was reinstalled while waiting to remove it, so the newer install is left in place"
+        )));
+    }
     let mut removed_links = Vec::new();
     for link in record.links.keys() {
         if cx.home.unlink(link, name).map_err(ActionError::io)? {

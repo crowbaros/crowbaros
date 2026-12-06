@@ -203,26 +203,66 @@ pub struct RootCommand {
     pub cwd: String,
 }
 
+/// Maximum bytes in a release tag substituted into `[root]` command arguments.
+pub const MAX_ROOT_VERSION_BYTES: usize = 64;
+
+/// Validates an upstream release tag before substituting `{version}` into any
+/// `[root]` command argument.
+pub fn check_root_version_tag(tag: &str) -> Result<(), String> {
+    if tag.is_empty() || tag.len() > MAX_ROOT_VERSION_BYTES {
+        return Err(format!(
+            "release tag {tag:?} is not safe for a root command (must be 1..={MAX_ROOT_VERSION_BYTES} bytes)"
+        ));
+    }
+    if tag.starts_with('-') || tag.starts_with('.') || tag.contains("..") {
+        return Err(format!(
+            "release tag {tag:?} is not safe for a root command (must not start with '-' or '.' or contain '..')"
+        ));
+    }
+    if !tag
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
+    {
+        return Err(format!(
+            "release tag {tag:?} is not safe for a root command (only [A-Za-z0-9._+-] allowed)"
+        ));
+    }
+    Ok(())
+}
+
 impl RootCommand {
-    /// Expands `{version}` placeholders in `argv` and converts into a wire
-    /// [`RootAct::Command`].
-    pub fn to_root_act(&self, version: Option<&str>) -> RootAct {
-        let argv = match version {
-            Some(v) => self.argv.iter().map(|a| with_version(a, v)).collect(),
-            None => self.argv.clone(),
-        };
-        RootAct::Command {
-            argv,
-            cwd: self.cwd.clone(),
-        }
+    /// Whether any argument contains `{version}`.
+    pub fn uses_version(&self) -> bool {
+        self.argv.iter().any(|a| a.contains("{version}"))
     }
 
-    /// Returns a copy with `{version}` expanded in `argv`.
-    pub fn expanded(&self, version: &str) -> Self {
-        Self {
+    /// Expands `{version}` placeholders in `argv` (re-validating the tag and
+    /// expanded command) and converts into a wire [`RootAct::Command`].
+    pub fn to_root_act(&self, version: Option<&str>) -> Result<RootAct, String> {
+        let expanded = match version {
+            Some(v) => self.expanded(v)?,
+            None => {
+                check_root_command(self)?;
+                self.clone()
+            }
+        };
+        Ok(RootAct::Command {
+            argv: expanded.argv,
+            cwd: expanded.cwd,
+        })
+    }
+
+    /// Returns a validated copy with `{version}` expanded in `argv`.
+    pub fn expanded(&self, version: &str) -> Result<Self, String> {
+        if self.uses_version() {
+            check_root_version_tag(version)?;
+        }
+        let expanded = Self {
             argv: self.argv.iter().map(|a| with_version(a, version)).collect(),
             cwd: self.cwd.clone(),
-        }
+        };
+        check_root_command(&expanded)?;
+        Ok(expanded)
     }
 }
 
@@ -244,8 +284,8 @@ pub struct RootSteps {
 
 impl RootSteps {
     /// Ordered list of privileged acts to run behind one ask during install or
-    /// update.
-    pub fn install_acts(&self, version: &str) -> Vec<RootAct> {
+    /// update, validating `{version}` expansion and every resulting command.
+    pub fn install_acts(&self, version: &str) -> Result<Vec<RootAct>, String> {
         let mut acts = Vec::with_capacity(usize::from(!self.packages.is_empty()) + self.install.len());
         if !self.packages.is_empty() {
             acts.push(RootAct::Action {
@@ -255,14 +295,15 @@ impl RootSteps {
             });
         }
         for cmd in &self.install {
-            acts.push(cmd.to_root_act(Some(version)));
+            acts.push(cmd.to_root_act(Some(version))?);
         }
-        acts
+        Ok(acts)
     }
 
     /// Expanded remove commands recorded at install time so removal works even
-    /// if the recipe changes later.
-    pub fn expanded_remove(&self, version: &str) -> Vec<RootCommand> {
+    /// if the recipe changes later, validating `{version}` expansion and every
+    /// resulting command.
+    pub fn expanded_remove(&self, version: &str) -> Result<Vec<RootCommand>, String> {
         self.remove.iter().map(|cmd| cmd.expanded(version)).collect()
     }
 }
@@ -604,16 +645,19 @@ impl Recipe {
     }
 
     /// Ordered list of root acts to run behind one ask during install or update.
-    pub fn install_root_acts(&self, version: &str) -> Vec<RootAct> {
-        self.root.as_ref().map(|r| r.install_acts(version)).unwrap_or_default()
+    pub fn install_root_acts(&self, version: &str) -> Result<Vec<RootAct>, String> {
+        match &self.root {
+            Some(r) => r.install_acts(version),
+            None => Ok(Vec::new()),
+        }
     }
 
     /// Expanded root remove commands to persist in `.crowbar-install.json`.
-    pub fn remove_root_commands(&self, version: &str) -> Vec<RootCommand> {
-        self.root
-            .as_ref()
-            .map(|r| r.expanded_remove(version))
-            .unwrap_or_default()
+    pub fn remove_root_commands(&self, version: &str) -> Result<Vec<RootCommand>, String> {
+        match &self.root {
+            Some(r) => r.expanded_remove(version),
+            None => Ok(Vec::new()),
+        }
     }
 
     /// Human-readable origin summary for listing and details views.
@@ -829,6 +873,9 @@ pub fn check_root_command(cmd: &RootCommand) -> Result<(), String> {
     }
     if program.is_empty() || program.chars().any(char::is_control) {
         return Err("`argv[0]` must be a non-empty program name or absolute path".into());
+    }
+    if program.contains("{version}") {
+        return Err("`argv[0]` must not substitute `{version}`".into());
     }
     if !program.starts_with('/') && (program.contains('/') || program == "." || program == "..") {
         return Err(format!(
@@ -1525,7 +1572,7 @@ mod tests {
         let recipe = parse(&with_root).unwrap();
         recipe.check_supported().unwrap();
         assert!(recipe.needs_root());
-        let acts = recipe.install_root_acts("1.2.3");
+        let acts = recipe.install_root_acts("1.2.3").unwrap();
         assert_eq!(acts.len(), 2);
         assert_eq!(
             acts[0],
@@ -1542,10 +1589,19 @@ mod tests {
                 cwd: "/tmp".into(),
             }
         );
-        let remove = recipe.remove_root_commands("1.2.3");
+        let remove = recipe.remove_root_commands("1.2.3").unwrap();
         assert_eq!(remove.len(), 1);
         assert_eq!(remove[0].argv, vec!["/usr/bin/rm", "-rf", "/etc/codex-1.2.3"]);
         assert_eq!(remove[0].cwd, "/");
+
+        // Hostile upstream tags are refused before root expansion.
+        for bad_tag in ["", "../etc", "-rf", ".hidden", "1.0/../../etc", "1.0;id"] {
+            assert!(recipe.install_root_acts(bad_tag).is_err(), "tag {bad_tag:?} must fail");
+            assert!(
+                recipe.remove_root_commands(bad_tag).is_err(),
+                "tag {bad_tag:?} must fail"
+            );
+        }
 
         // Canonical TOML round-trips cleanly for all shipped recipes and a [root] recipe.
         for sample in [CODEX, CLAUDE_CODE, T3_CODE, GOOGLE_CHROME, with_root.as_str()] {
@@ -1564,6 +1620,10 @@ mod tests {
             (
                 "[[root.install]]\nargv = [\"./rel\"]\n",
                 "absolute path or a plain program",
+            ),
+            (
+                "[[root.install]]\nargv = [\"/usr/bin/{version}\"]\n",
+                "must not substitute",
             ),
             (
                 "[[root.install]]\nargv = [\"/usr/bin/true\"]\ncwd = \"relative\"\n",

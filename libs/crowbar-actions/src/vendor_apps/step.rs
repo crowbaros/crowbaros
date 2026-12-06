@@ -286,18 +286,25 @@ fn wait_in_own_group(
         .unwrap_or_else(|e| e.into_inner());
     // Stopping crowbar-install stops the step from the moment it starts. A
     // signal it was started to ignore, as `nohup` does a hang-up, it keeps
-    // ignoring.
-    let handler = stop_step as extern "C" fn(libc::c_int) as libc::sighandler_t;
-    let replaced: Vec<(libc::c_int, libc::sighandler_t)> = STOPPING
-        .iter()
-        .filter(|&&signal| !ignored(signal))
-        // SAFETY: the handler does only what a signal handler may.
-        .map(|&signal| (signal, unsafe { libc::signal(signal, handler) }))
-        .collect();
+    // ignoring. Use `sigaction` so original flags and signal masks are restored
+    // cleanly when invoked in-process (e.g. from Software).
+    let mut new_action: libc::sigaction = unsafe { std::mem::zeroed() };
+    new_action.sa_sigaction = stop_step as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    let mut replaced: Vec<(libc::c_int, libc::sigaction)> = Vec::new();
+    for signal in STOPPING {
+        if ignored(signal) {
+            continue;
+        }
+        let mut old_action: libc::sigaction = unsafe { std::mem::zeroed() };
+        // SAFETY: `stop_step` does only async-signal-safe atomic/kill operations.
+        if unsafe { libc::sigaction(signal, &new_action, &mut old_action) } == 0 {
+            replaced.push((signal, old_action));
+        }
+    }
     let put_back_handlers = || {
-        for &(signal, was) in &replaced {
-            // SAFETY: puts back the handling there was before the step ran.
-            unsafe { libc::signal(signal, was) };
+        for &(signal, ref was) in &replaced {
+            // SAFETY: restores the exact sigaction saved before the step ran.
+            unsafe { libc::sigaction(signal, was, std::ptr::null_mut()) };
         }
         STEP_GROUP.store(0, Ordering::SeqCst);
     };

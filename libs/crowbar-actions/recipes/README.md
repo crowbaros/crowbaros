@@ -527,9 +527,11 @@ A person or Lever can create or update a recipe in
 
 - Accepts either a structured `recipe` object (described in full in
   `crowbar describe` under `vendor-apps save`) or raw `toml` text, plus
-  `overwrite` (default `false`) and `check_release` (default `false`).
-- Always validates every key, origin URL (HTTPS only), format rule, path rule,
-  and `[root]` bound before writing atomically with no symlink following.
+  `check_release` (default `false`). Saving creates or updates the person's
+  recipe file at `~/.config/crowbaros/recipes/<name>.toml`.
+- Always validates every key, origin URL (HTTPS for real hosts; loopback HTTP
+  allowed only for local test fixtures), format rule, path rule, and `[root]`
+  bound before writing atomically with no symlink following.
 - With `check_release: true`, queries the upstream origin, resolves this
   machine's asset, and checks the SHA-256 source before writing the file, so
   Lever can verify a new recipe works before running `vendor-apps install`.

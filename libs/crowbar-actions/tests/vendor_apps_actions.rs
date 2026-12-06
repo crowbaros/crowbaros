@@ -635,3 +635,74 @@ packages = ["libfoo"]
         "must not download on preflight conflict"
     );
 }
+
+#[test]
+fn hostile_upstream_release_tag_is_refused_before_root_expansion_or_ask() {
+    let dir = TempDir::new("hostile-tag");
+    let home = dir.0.join("home");
+    let shipped = dir.0.join("shipped");
+    let missing_sock = dir.0.join("must-never-connect.sock");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&shipped).unwrap();
+
+    let server = StandIn::new();
+    let asset = format!("rooted-{ARCH}.tar.gz");
+    server.publish_github(
+        "example/rooted",
+        "../etc/passwd",
+        &asset,
+        tarball("rooted", b"#!/bin/sh\necho 'rooted'\n"),
+    );
+
+    let recipe = format!(
+        r#"description = "App with root version placeholder"
+format = "tarball"
+updates_itself = false
+version = ["rooted", "--version"]
+
+[origin]
+github = "example/rooted"
+api = "{}"
+
+[assets]
+{ARCH} = "{asset}"
+
+[checksum]
+source = "github-digest"
+
+[links]
+rooted = "bin/rooted"
+
+[[root.install]]
+argv = ["/usr/bin/install", "-d", "/etc/rooted-{{version}}"]
+
+[[root.remove]]
+argv = ["/usr/bin/rm", "-rf", "/etc/rooted-{{version}}"]
+"#,
+        server.base()
+    );
+    fs::write(shipped.join("rooted.toml"), recipe).unwrap();
+
+    let out = run_crowbar(
+        &home,
+        &shipped,
+        &missing_sock,
+        None,
+        &["vendor-apps", "install", "rooted", "--json"],
+        None,
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "expected invalid-input exit 2 on hostile tag; stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(err["error"]["kind"], "invalid-input");
+    assert_eq!(
+        server.downloads.load(Ordering::SeqCst),
+        0,
+        "must not download or touch root helper on hostile tag"
+    );
+}

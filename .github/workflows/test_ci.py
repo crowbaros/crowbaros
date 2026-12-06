@@ -43,7 +43,7 @@ class Changes(unittest.TestCase):
                                   'base/void_base.py': 'print("Base")\n' * 20,
                                   'compositor/src/main.rs': 'fn main() {}\n' * 20,
                                   'lever/src/main.rs': 'fn main() {}\n' * 20,
-                                  'crowbar-install/src/main.rs': 'fn main() {}\n' * 20,
+                                  'libs/crowbar-actions/src/main.rs': 'fn main() {}\n' * 20,
                                   'lab/void/guest.py': 'print("the guest")\n' * 20})
 
     def git(self, *args):

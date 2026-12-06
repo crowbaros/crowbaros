@@ -1092,6 +1092,10 @@ impl Service {
         );
         self.captures
             .cancel_for_turn(thread_id, Some(turn), "The turn ended before the capture finished.");
+        let cancelled_actions =
+            self.pending_actions
+                .cancel_for_turn(thread_id, Some(turn), "The turn ended before the action finished.");
+        self.pending_peer_replies.extend(cancelled_actions);
         let unsaved = self
             .turns
             .working_turns
@@ -1157,9 +1161,10 @@ impl Service {
             .chain(self.turns.queued_shares.values().map(|s| s.thread_id.clone()))
             .chain(self.turns.pending_steers.iter().map(|s| s.thread_id.clone()))
             .chain(self.discovery.pending_sends.iter().map(|s| s.thread_id.clone()))
-            // A thread whose only work is an act as root waiting on the
-            // person is stopped too: its ask is withdrawn.
+            // A thread whose only work is an act as root or OS action waiting on
+            // the person is stopped too.
             .chain(self.root_ask_thread_ids())
+            .chain(self.pending_actions.active_thread_ids())
             .collect();
         threads.sort();
         threads.dedup();
@@ -1196,7 +1201,8 @@ impl Service {
             || self.terminal_reads.has_work_for_thread(thread_id)
             || self.captures.has_work_for_thread(thread_id)
             || self.waits.has_work_for_thread(thread_id)
-            || self.has_root_ask(thread_id);
+            || self.has_root_ask(thread_id)
+            || self.pending_actions.has_work_for_thread(thread_id);
         if !live {
             match self.store.thread_meta(thread_id) {
                 Ok(None) => return error_outcome("no-thread", &format!("There is no thread {thread_id}.")),
@@ -1240,9 +1246,9 @@ impl Service {
         // A Stop refuses the thread's acts as root that wait on the person,
         // from this turn or one before it (ADR 0054).
         self.withdraw_root_asks(thread_id, "The person stopped the thread.", log);
-        let cancelled_actions = self
-            .pending_actions
-            .cancel_thread(thread_id, "The person stopped the thread.");
+        let cancelled_actions =
+            self.pending_actions
+                .cancel_for_turn(thread_id, requested_turn, "This turn was stopped.");
         self.pending_peer_replies.extend(cancelled_actions);
 
         // Stop drops what waits on the thread, behind the turn it stops or
@@ -1653,6 +1659,10 @@ impl Service {
         );
         self.captures
             .cancel_for_turn(thread_id, Some(turn), "The turn failed before the capture finished.");
+        let cancelled_actions =
+            self.pending_actions
+                .cancel_for_turn(thread_id, Some(turn), "The turn failed before the action finished.");
+        self.pending_peer_replies.extend(cancelled_actions);
         self.turns.working_turns.remove(thread_id);
         self.turns.forget_desktop_context(thread_id);
         self.drop_thread_capture_sessions(thread_id);

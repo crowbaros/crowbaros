@@ -794,9 +794,11 @@ impl Service {
                 // one that reaches Fulcrum does so as this thread.
                 let wayland_display = self.thread_wayland_socket(&thread_id, log);
                 self.sync_fulcrum_wayland_generation();
+                let turn = self.turns.working_turns.get(&thread_id).map(|t| t.turn);
                 self.pending_actions.spawn(
                     peer_id,
                     thread_id,
+                    turn,
                     bin,
                     action,
                     arguments.clone(),

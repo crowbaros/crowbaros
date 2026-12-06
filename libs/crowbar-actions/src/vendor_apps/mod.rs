@@ -241,9 +241,13 @@ pub(crate) fn has_output_sink() -> bool {
 }
 
 pub(crate) fn emit_chunk(stream: OutputStream, text: &str) {
-    if let Some(ptr) = OUTPUT_SINK.with(Cell::get) {
-        // SAFETY: pointer is installed by `with_output_sink` on this thread and
-        // stays valid until `SinkGuard` drops.
+    if let Some(ptr) = OUTPUT_SINK.with(Cell::take) {
+        // Restore the sink on return or unwind, while keeping `OUTPUT_SINK`
+        // empty during the callback so a reentrant call cannot alias `&mut`.
+        let _restore = SinkGuard(Some(ptr));
+        // SAFETY: `ptr` was installed by `with_output_sink` on this thread, is
+        // uniquely held while removed from `OUTPUT_SINK`, and stays valid until
+        // `with_output_sink`'s `SinkGuard` drops.
         unsafe { (*ptr)(stream, text) };
     } else {
         match stream {

@@ -223,13 +223,21 @@ pub struct Service {
     trees: trees::TreeBridgeState,
 }
 
+struct PendingActionEntry {
+    req_id: u64,
+    thread_id: String,
+    turn: Option<u64>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
 /// Coordinates background worker threads running non-root `crowbar` OS actions.
 struct PendingActions {
     wake_rx: Option<std::os::unix::net::UnixStream>,
     wake_tx: Option<std::os::unix::net::UnixStream>,
-    tx: std::sync::mpsc::Sender<(u64, bool, String)>,
-    rx: std::sync::mpsc::Receiver<(u64, bool, String)>,
-    active: HashMap<u64, (String, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
+    next_req_id: u64,
+    tx: std::sync::mpsc::Sender<(u64, u64, bool, String)>,
+    rx: std::sync::mpsc::Receiver<(u64, u64, bool, String)>,
+    active: HashMap<u64, PendingActionEntry>,
 }
 
 impl Default for PendingActions {
@@ -246,6 +254,7 @@ impl Default for PendingActions {
         Self {
             wake_rx,
             wake_tx,
+            next_req_id: 0,
             tx,
             rx,
             active: HashMap::new(),
@@ -255,8 +264,8 @@ impl Default for PendingActions {
 
 impl Drop for PendingActions {
     fn drop(&mut self) {
-        for (_, cancel) in self.active.values() {
-            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        for entry in self.active.values() {
+            entry.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     }
 }
@@ -275,19 +284,47 @@ impl PendingActions {
         }
     }
 
+    fn has_work_for_thread(&self, thread_id: &str) -> bool {
+        self.active.values().any(|e| e.thread_id == thread_id)
+    }
+
+    fn has_work_for_turn(&self, thread_id: &str, turn: u64) -> bool {
+        self.active
+            .values()
+            .any(|e| e.thread_id == thread_id && e.turn == Some(turn))
+    }
+
+    fn active_thread_ids(&self) -> Vec<String> {
+        self.active.values().map(|e| e.thread_id.clone()).collect()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn spawn(
         &mut self,
         peer_id: u64,
         thread_id: String,
+        turn: Option<u64>,
         bin: PathBuf,
         action: crate::actions::ActionTool,
         arguments: serde_json::Value,
         cgroup_dir: Option<PathBuf>,
         wayland_display: Option<PathBuf>,
     ) {
+        if let Some(prev) = self.active.remove(&peer_id) {
+            prev.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.next_req_id = self.next_req_id.wrapping_add(1);
+        let req_id = self.next_req_id;
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        self.active.insert(peer_id, (thread_id.clone(), cancel.clone()));
+        self.active.insert(
+            peer_id,
+            PendingActionEntry {
+                req_id,
+                thread_id: thread_id.clone(),
+                turn,
+                cancel: cancel.clone(),
+            },
+        );
         let tx = self.tx.clone();
         let wake = self.wake_tx.as_ref().and_then(|s| s.try_clone().ok());
         std::thread::spawn(move || {
@@ -301,7 +338,7 @@ impl PendingActions {
                 None,
                 Some(&cancel),
             );
-            let _ = tx.send((peer_id, ok, text));
+            let _ = tx.send((peer_id, req_id, ok, text));
             if let Some(mut w) = wake {
                 use std::io::Write;
                 let _ = w.write_all(&[1]);
@@ -312,8 +349,9 @@ impl PendingActions {
     fn drain_replies(&mut self) -> Vec<PeerReply> {
         self.drain_wake();
         let mut replies = Vec::new();
-        while let Ok((peer_id, ok, text)) = self.rx.try_recv() {
-            if self.active.remove(&peer_id).is_some() {
+        while let Ok((peer_id, req_id, ok, text)) = self.rx.try_recv() {
+            if self.active.get(&peer_id).is_some_and(|e| e.req_id == req_id) {
+                self.active.remove(&peer_id);
                 replies.push(PeerReply {
                     peer_id,
                     message: json!({
@@ -329,22 +367,26 @@ impl PendingActions {
     }
 
     fn cancel_peer(&mut self, peer_id: u64) {
-        if let Some((_, cancel)) = self.active.remove(&peer_id) {
-            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(entry) = self.active.remove(&peer_id) {
+            entry.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     }
 
     fn cancel_thread(&mut self, thread_id: &str, why: &str) -> Vec<PeerReply> {
+        self.cancel_for_turn(thread_id, None, why)
+    }
+
+    fn cancel_for_turn(&mut self, thread_id: &str, turn: Option<u64>, why: &str) -> Vec<PeerReply> {
         let matching: Vec<u64> = self
             .active
             .iter()
-            .filter(|(_, (tid, _))| tid == thread_id)
+            .filter(|(_, entry)| entry.thread_id == thread_id && turn.is_none_or(|t| entry.turn == Some(t)))
             .map(|(peer, _)| *peer)
             .collect();
         let mut replies = Vec::new();
         for peer_id in matching {
-            if let Some((_, cancel)) = self.active.remove(&peer_id) {
-                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Some(entry) = self.active.remove(&peer_id) {
+                entry.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
                 replies.push(PeerReply {
                     peer_id,
                     message: json!({
@@ -860,6 +902,7 @@ impl Service {
                 self.terminal_reads.has_work_for_thread(tid)
                     || self.captures.has_work_for_thread(tid)
                     || self.waits.has_work_for_thread(tid)
+                    || self.pending_actions.has_work_for_thread(tid)
             })
             || self.catalog.has_active_work_for(key)
             || self.discovery.has_active_work_for(key)
@@ -982,6 +1025,7 @@ impl Service {
             || self.captures.has_work_for_turn(tid, active.turn)
             || self.waits.has_work_for_turn(tid, active.turn)
             || self.root_asks.has_work_for_turn(tid, active.turn)
+            || self.pending_actions.has_work_for_turn(tid, active.turn)
         {
             return None;
         }
@@ -1093,6 +1137,7 @@ impl Service {
                     && !self.terminal_reads.has_work_for_turn(tid, t.turn)
                     && !self.captures.has_work_for_turn(tid, t.turn)
                     && !self.waits.has_work_for_turn(tid, t.turn)
+                    && !self.pending_actions.has_work_for_turn(tid, t.turn)
                     && !self
                         .turns
                         .working_subagents

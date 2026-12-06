@@ -396,8 +396,18 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         windows: &windows,
         root_helper_socket: &socket,
     };
+    let mut json_log_tail = String::new();
+    const MAX_JSON_ERROR_TAIL: usize = 2048;
     let (id, output) = run_json_streaming_in(thing, act, args_value, &ctx, |stream, text| {
         if json_requested {
+            json_log_tail.push_str(text);
+            if json_log_tail.len() > MAX_JSON_ERROR_TAIL {
+                let mut cut = json_log_tail.len() - MAX_JSON_ERROR_TAIL;
+                while cut < json_log_tail.len() && !json_log_tail.is_char_boundary(cut) {
+                    cut += 1;
+                }
+                json_log_tail.drain(..cut);
+            }
             return;
         }
         match stream {
@@ -411,7 +421,15 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
             }
         }
     })
-    .map_err(|e| (e, json_requested))?;
+    .map_err(|mut e| {
+        if json_requested {
+            let tail = json_log_tail.trim();
+            if !tail.is_empty() && !e.message.contains(tail) {
+                e.message = format!("{}\n\nLast output:\n{tail}", e.message);
+            }
+        }
+        (e, json_requested)
+    })?;
     if json_requested {
         let encoded = serde_json::to_string_pretty(&output)
             .map_err(|e| (ActionError::internal(e.to_string()), json_requested))?;
@@ -789,8 +807,19 @@ fn parse_vendor_apps_save_flags(flags: &[String]) -> Result<Value, ActionError> 
                     return Err(ActionError::invalid_input("Specify only one of --file or --toml."));
                 }
                 let path = take_val(&mut i)?;
-                let text = std::fs::read_to_string(&path)
+                let file = std::fs::File::open(&path)
                     .map_err(|e| ActionError::io(format!("Cannot read recipe file '{path}': {e}")))?;
+                let mut bytes = Vec::new();
+                file.take(MAX_INPUT_BYTES + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|e| ActionError::io(format!("Cannot read recipe file '{path}': {e}")))?;
+                if bytes.len() as u64 > MAX_INPUT_BYTES {
+                    return Err(ActionError::invalid_input(format!(
+                        "Recipe file '{path}' exceeds the {MAX_INPUT_BYTES}-byte limit."
+                    )));
+                }
+                let text = String::from_utf8(bytes)
+                    .map_err(|_| ActionError::invalid_input(format!("Recipe file '{path}' is not valid UTF-8.")))?;
                 toml_text = Some(text);
             }
             "--toml" => {

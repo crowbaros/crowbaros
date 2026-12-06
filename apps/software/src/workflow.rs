@@ -291,6 +291,9 @@ impl Packages {
     }
 
     fn run_vendor_op(&mut self, op: VendorOperation, w: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.workflow.page, Page::Executing | Page::VendorExecuting(_)) {
+            return;
+        }
         self.workflow.start(Page::VendorExecuting(op.clone()));
         self.workflow.output.clear();
         cx.notify();
@@ -734,13 +737,9 @@ impl Packages {
                                         } else {
                                             "Available".into()
                                         };
-                                        let action_label = if row.installed { "Remove" } else { "Install" };
-                                        let op = if row.installed {
-                                            VendorOperation::Remove(op_name)
-                                        } else {
-                                            VendorOperation::Install(op_name)
-                                        };
+                                        let action_label = if row.installed { "Remove…" } else { "Install" };
                                         let can_act = row.installed || row.source != "missing";
+                                        let is_installed = row.installed;
                                         div()
                                             .h(px(68.))
                                             .w_full()
@@ -786,7 +785,19 @@ impl Packages {
                                                 can_act,
                                                 w,
                                                 cx,
-                                                move |app, w, cx| app.run_vendor_op(op.clone(), w, cx),
+                                                move |app, w, cx| {
+                                                    if is_installed {
+                                                        // Route removal through Details so one stray click in the
+                                                        // list never removes an installed app immediately.
+                                                        app.vendor_details(op_name.clone(), w, cx);
+                                                    } else {
+                                                        app.run_vendor_op(
+                                                            VendorOperation::Install(op_name.clone()),
+                                                            w,
+                                                            cx,
+                                                        );
+                                                    }
+                                                },
                                             ))
                                     })
                                     .collect::<Vec<_>>()

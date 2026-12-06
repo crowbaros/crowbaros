@@ -318,6 +318,18 @@ fn run_bounded_cancellable(
         None
     };
 
+    let cleanup = |mut worker: crate::sys::WorkerChild,
+                   stdin_thread: Option<std::thread::JoinHandle<()>>,
+                   out_thread: std::thread::JoinHandle<(Vec<u8>, bool)>,
+                   err_thread: std::thread::JoinHandle<(Vec<u8>, bool)>| {
+        let _ = worker.finish(Duration::from_millis(50));
+        if let Some(t) = stdin_thread {
+            let _ = t.join();
+        }
+        let _ = out_thread.join();
+        let _ = err_thread.join();
+    };
+
     let deadline = Instant::now() + timeout;
     let status = loop {
         match worker.child().try_wait() {
@@ -327,32 +339,20 @@ fn run_bounded_cancellable(
             }
             Ok(None) => {
                 if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-                    let _ = worker.finish(Duration::from_millis(50));
-                    if let Some(t) = stdin_thread {
-                        let _ = t.join();
-                    }
-                    let _ = out_thread.join();
-                    let _ = err_thread.join();
+                    cleanup(worker, stdin_thread, out_thread, err_thread);
                     return Err("The crowbar command was cancelled.".to_string());
                 }
                 if Instant::now() >= deadline {
-                    let _ = worker.finish(Duration::from_millis(50));
-                    if let Some(t) = stdin_thread {
-                        let _ = t.join();
-                    }
-                    let _ = out_thread.join();
-                    let _ = err_thread.join();
-                    return Err("The crowbar command timed out.".to_string());
+                    cleanup(worker, stdin_thread, out_thread, err_thread);
+                    return Err(
+                        "The crowbar command timed out. Check the current state (for example with the matching list or get action) before retrying."
+                            .to_string(),
+                    );
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
             Err(e) => {
-                let _ = worker.finish(Duration::from_millis(50));
-                if let Some(t) = stdin_thread {
-                    let _ = t.join();
-                }
-                let _ = out_thread.join();
-                let _ = err_thread.join();
+                cleanup(worker, stdin_thread, out_thread, err_thread);
                 return Err(format!("Failed waiting for crowbar: {e}"));
             }
         }
@@ -532,6 +532,7 @@ impl ActionCatalog {
     /// thread's own Fulcrum socket when there is one, so an action that reaches
     /// Fulcrum does so as that thread. With no socket, the child has no
     /// `WAYLAND_DISPLAY`, and an action that needs one reports it unavailable.
+    #[cfg(test)]
     pub fn invoke(
         &self,
         action: &ActionTool,
