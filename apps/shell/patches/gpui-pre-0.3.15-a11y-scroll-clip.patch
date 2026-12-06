@@ -1,0 +1,76 @@
+diff --git a/gpui/src/app/test_context.rs b/gpui/src/app/test_context.rs
+--- a/gpui/src/app/test_context.rs
++++ b/gpui/src/app/test_context.rs
+@@ -1055,6 +1055,13 @@
+         self.test_window(self.window).last_a11y_tree_update()
+     }
+ 
++    /// Simulates assistive technology asking for an action on a node, as
++    /// AT-SPI's DoAction does, and runs until the window has handled it.
++    pub fn simulate_a11y_action(&mut self, request: accesskit::ActionRequest) {
++        self.test_window(self.window).simulate_a11y_action(request);
++        self.run_until_parked();
++    }
++
+     /// Returns the bounds of the element with the given debug selector.
+     ///
+     /// Returns `None` in builds without `debug_assertions`, which don't record
+diff --git a/gpui/src/element.rs b/gpui/src/element.rs
+--- a/gpui/src/element.rs
++++ b/gpui/src/element.rs
+@@ -445,14 +445,27 @@
+                             let node_id = global_id.accesskit_node_id();
+                             let mut node = accesskit::Node::new(role);
+                             let scale = window.scale_factor();
++                            // A node's place is the part of it its ancestors
++                            // draw: a scroll view, or anything else that clips,
++                            // cuts it off, so a click at its centre lands on it.
++                            let mask = window.content_mask().bounds;
++                            let shown = bounds.intersect(&mask);
+                             node.set_bounds(accesskit::Rect {
+-                                x0: (bounds.origin.x.0 * scale) as f64,
+-                                y0: (bounds.origin.y.0 * scale) as f64,
+-                                x1: ((bounds.origin.x.0 + bounds.size.width.0) * scale) as f64,
+-                                y1: ((bounds.origin.y.0 + bounds.size.height.0) * scale) as f64,
++                                x0: (shown.origin.x.0 * scale) as f64,
++                                y0: (shown.origin.y.0 * scale) as f64,
++                                x1: ((shown.origin.x.0 + shown.size.width.0) * scale) as f64,
++                                y1: ((shown.origin.y.0 + shown.size.height.0) * scale) as f64,
+                             });
+                             self.element.write_a11y_info(&mut node);
+-                            window.a11y.node_bounds.insert(node_id, bounds);
++                            // Wholly out of view, as when scrolled out of a
++                            // scroll view, it is hidden: AccessKit leaves it and
++                            // what is in it out, but keeps it if it has focus
++                            // (zed#66730). An action has nowhere to click it.
++                            if bounds.intersects(&mask) {
++                                window.a11y.node_bounds.insert(node_id, shown);
++                            } else {
++                                node.set_hidden();
++                            }
+                             pushed_a11y_node = window.a11y.nodes.push(node_id, node);
+                             #[cfg(debug_assertions)]
+                             if pushed_a11y_node {
+diff --git a/gpui/src/platform/test/window.rs b/gpui/src/platform/test/window.rs
+--- a/gpui/src/platform/test/window.rs
++++ b/gpui/src/platform/test/window.rs
+@@ -276,6 +276,19 @@
+         self.0.lock().last_a11y_tree_update.clone()
+     }
+ 
++    /// Simulates assistive technology asking for an action on a node, as
++    /// AT-SPI's DoAction does. Panics if the test app has accessibility disabled.
++    pub fn simulate_a11y_action(&self, request: accesskit::ActionRequest) {
++        let callbacks = self
++            .0
++            .lock()
++            .a11y_callbacks
++            .take()
++            .expect("accessibility is set up on this test window");
++        (callbacks.action)(request);
++        self.0.lock().a11y_callbacks = Some(callbacks);
++    }
++
+     /// Simulates a display scale change through the resize callback, preserving logical bounds.
+     pub fn simulate_scale_factor_change(&mut self, scale_factor: f32) {
+         let size = {

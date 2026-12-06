@@ -279,3 +279,28 @@ fn wayland_sets_a11y_root_bounds_and_test_window_captures_tree_updates() {
     assert!(test_window.contains("pub fn activate_a11y("));
     assert!(test_window.contains("pub fn last_a11y_tree_update("));
 }
+
+/// `patches/gpui-pre-0.3.15-a11y-scroll-clip.patch`: a node's AccessKit
+/// bounds are the part of it its ancestors draw, so a control cut off by a
+/// scroll view reports its visible part, and one wholly out of view is hidden
+/// (zed#66730) with no place for an action to click. `crowbar-ui`'s
+/// `tree_check` tests show both through a test window.
+#[test]
+fn a11y_bounds_are_clipped_to_what_is_drawn() {
+    let element = source("gpui/src/element.rs");
+    let node = between(
+        &element,
+        "let mut node = accesskit::Node::new(role);",
+        "window.a11y.nodes.push(",
+    );
+    assert!(node.contains("let shown = bounds.intersect(&mask);"));
+    assert!(node.contains("x0: (shown.origin.x.0 * scale) as f64,"));
+    assert!(
+        !node.contains("x0: (bounds.origin.x.0 * scale) as f64,"),
+        "a node reports its unclipped bounds"
+    );
+    assert!(node.contains("window.a11y.node_bounds.insert(node_id, shown);"));
+    assert!(node.contains("node.set_hidden();"));
+    let test_window = source("gpui/src/platform/test/window.rs");
+    assert!(test_window.contains("pub fn simulate_a11y_action("));
+}

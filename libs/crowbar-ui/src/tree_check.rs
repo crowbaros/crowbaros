@@ -50,6 +50,9 @@ pub struct TreeControl {
     pub name: String,
     pub value: Option<String>,
     pub disabled: bool,
+    /// Wholly out of view, as a control scrolled out of its scroll view is.
+    /// Assistive technology leaves a hidden control out, and it has no place.
+    pub hidden: bool,
     pub selected: Option<bool>,
     pub toggled: Option<Toggled>,
     pub expanded: Option<bool>,
@@ -120,6 +123,7 @@ pub fn audit_tree(update: Option<&TreeUpdate>) -> Result<TreeReport, Vec<TreeIss
             name,
             value: node.value().map(str::to_string),
             disabled: node.is_disabled(),
+            hidden: node.is_hidden(),
             selected: node.is_selected(),
             toggled: node.toggled(),
             expanded: node.is_expanded(),
@@ -181,10 +185,12 @@ pub fn assert_window_tree(cx: &mut gpui::VisualTestContext) -> TreeReport {
 mod tests {
     use super::*;
     use crate::{ButtonVariant, TextInput, UiPalette, action_button, action_chip};
+    use gpui::accesskit::{Action, ActionRequest, TreeId};
     use gpui::{
-        Context, Entity, FocusHandle, Modifiers, Render, TestAppContext, VisualTestContext, Window, div, prelude::*,
+        Context, Entity, FocusHandle, Modifiers, Render, ScrollHandle, TestAppContext, VisualTestContext, Window, div,
+        prelude::*,
     };
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
     struct EmptyView;
@@ -423,5 +429,145 @@ mod tests {
             2,
             "clicking at unscaled 2x tree bounds activates the control"
         );
+    }
+
+    /// Six 40px rows in a 100px scroll view, scrolled down by 70px, with a
+    /// footer under it. Row "A" is scrolled wholly out above, "B" is cut off
+    /// at the top, "C" and "D" are in full view, "E" is cut off at the bottom
+    /// so its full box's centre lies on the footer, and "F" is wholly out
+    /// below.
+    struct ScrolledRowsView {
+        scroll: ScrollHandle,
+        clicks: Rc<RefCell<Vec<&'static str>>>,
+    }
+
+    const ROWS: [&str; 6] = ["A", "B", "C", "D", "E", "F"];
+    const VIEWPORT_HEIGHT: f32 = 100.0;
+    const ROW_HEIGHT: f32 = 40.0;
+    const SCROLLED_BY: f32 = 70.0;
+
+    impl Render for ScrolledRowsView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let clickable = |id: &'static str, clicks: Rc<RefCell<Vec<&'static str>>>| {
+                div()
+                    .id(id)
+                    .role(Role::Button)
+                    .aria_label(id)
+                    .w_full()
+                    .h(px(ROW_HEIGHT))
+                    .flex_none()
+                    .on_click(move |_, _, _| clicks.borrow_mut().push(id))
+            };
+            div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .child(
+                    div()
+                        .id("rows")
+                        .flex()
+                        .flex_col()
+                        .w_full()
+                        .h(px(VIEWPORT_HEIGHT))
+                        .flex_none()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll)
+                        .children(ROWS.map(|row| clickable(row, self.clicks.clone()))),
+                )
+                .child(clickable("Footer", self.clicks.clone()))
+        }
+    }
+
+    fn scrolled_rows(cx: &mut TestAppContext) -> (Rc<RefCell<Vec<&'static str>>>, &mut VisualTestContext) {
+        let clicks = Rc::new(RefCell::new(Vec::new()));
+        let clicks_ref = clicks.clone();
+        let (_, cx): (Entity<ScrolledRowsView>, &mut VisualTestContext) = cx.add_window_view(|_, _| {
+            let scroll = ScrollHandle::new();
+            scroll.set_offset(point(px(0.0), px(-SCROLLED_BY)));
+            ScrolledRowsView {
+                scroll,
+                clicks: clicks_ref,
+            }
+        });
+        (clicks, cx)
+    }
+
+    #[gpui::test]
+    fn a_control_cut_off_by_a_scroll_view_reports_only_its_visible_part(cx: &mut TestAppContext) {
+        let (clicks, cx) = scrolled_rows(cx);
+        let report = assert_window_tree(cx);
+        let scale = cx.update(|window, _| window.scale_factor());
+
+        for (row, visible_top, visible_bottom) in [("B", 0.0, 10.0), ("E", 90.0, 100.0)] {
+            let control = report.find(Role::Button, row).expect("cut-off row in tree");
+            assert!(!control.hidden, "row {row} is partly in view");
+            let bounds = control.bounds.expect("row has bounds");
+            assert_eq!(
+                (bounds.y0 / scale as f64, bounds.y1 / scale as f64),
+                (visible_top, visible_bottom),
+                "row {row} reports the part of it the scroll view shows"
+            );
+            let center = control.center_logical(scale).expect("visible part is not empty");
+            assert!(
+                center.y >= px(visible_top as f32) && center.y < px(visible_bottom as f32),
+                "row {row}'s centre {center:?} is in its visible part"
+            );
+            cx.simulate_click(center, Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(
+                clicks.borrow_mut().pop(),
+                Some(row),
+                "clicking row {row}'s centre clicks it"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn a_control_scrolled_wholly_out_of_view_is_hidden_with_no_place(cx: &mut TestAppContext) {
+        let (_, cx) = scrolled_rows(cx);
+        let report = assert_window_tree(cx);
+        let scale = cx.update(|window, _| window.scale_factor());
+
+        for row in ["A", "F"] {
+            let control = report
+                .find(Role::Button, row)
+                .expect("scrolled-out row stays in the tree");
+            assert!(control.hidden, "row {row} is wholly out of view");
+            assert_eq!(control.center_logical(scale), None, "row {row} has no place to click");
+        }
+        for row in ["B", "C", "D", "E"] {
+            let control = report.find(Role::Button, row).expect("row in view");
+            assert!(!control.hidden, "row {row} is in view");
+        }
+        let footer = report.find(Role::Button, "Footer").expect("footer in tree");
+        assert!(!footer.hidden, "the footer, outside the scroll view, is in view");
+    }
+
+    #[gpui::test]
+    fn assistive_technology_clicks_land_in_the_visible_part_and_never_beside_a_hidden_control(cx: &mut TestAppContext) {
+        let (clicks, cx) = scrolled_rows(cx);
+        let report = assert_window_tree(cx);
+        let click = |cx: &mut VisualTestContext, row: &str| {
+            let control = report.find(Role::Button, row).expect("row in tree");
+            cx.simulate_a11y_action(ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node: control.id,
+                data: None,
+            });
+        };
+
+        for row in ["B", "E"] {
+            click(cx, row);
+            assert_eq!(clicks.borrow_mut().pop(), Some(row), "clicking row {row} clicks it");
+        }
+        for row in ["A", "F"] {
+            click(cx, row);
+            assert_eq!(
+                clicks.borrow().as_slice(),
+                &[] as &[&str],
+                "clicking hidden row {row} clicks nothing else"
+            );
+        }
     }
 }

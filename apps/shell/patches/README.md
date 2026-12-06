@@ -154,3 +154,22 @@ Wayland init, resize, and scale changes; adds `.aria_disabled(bool)` to
 `StatefulInteractiveElement`; and lets `TestWindow` / `VisualTestContext`
 activate accessibility and read the `accesskit::TreeUpdate` GPUI produces so
 our shared tree audit test can inspect any app's window in unit tests.
+
+### a11y-scroll-clip: a node's place is the part of it that is drawn
+
+GPUI gave each AccessKit node its element's whole layout box, even where a
+scroll view, or any other ancestor that clips, cut the element off. A control
+scrolled partly out of view reported a centre outside what was drawn, so a
+click there missed it or landed on the chrome beside it, and a control
+scrolled wholly out of view was still reported as showing (#646).
+
+With the patch a node's bounds are its box clipped to the content mask its
+ancestors set, and the place an assistive technology's Click goes to is the
+centre of that clipped box. A node wholly outside the mask is marked hidden,
+so AccessKit leaves it and what is in it out of AT-SPI, and Lever leaves out
+what is not showing; AccessKit still keeps a hidden node that has focus. A
+hidden node has no place, so a Click on it does nothing rather than land
+beside it. Upstream tracks the hidden half as zed#66730; nothing upstream
+clips the bounds yet. `TestWindow` and `VisualTestContext` gain
+`simulate_a11y_action`, so `crowbar-ui`'s `tree_check` tests can send a Click
+as AT-SPI's DoAction does.
