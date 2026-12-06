@@ -314,17 +314,22 @@ class DesktopSession:
     def write_results(self, path):
         self.evidence.write_json(path)
 
-    def run(self, command, timeout=20):
+    def run(self, command, timeout=20, first=None):
+        """Runs a command on the target, logs what it printed, and returns
+        its output. `first(output)` sees the output before it is logged, for
+        output that itself names what the log must hide."""
         self.log('guest$ ' + command)
         result = self.guest.ssh(command, check=False, timeout=timeout)
+        if first is not None:
+            first(result.stdout)
         self.log((result.stdout + result.stderr).rstrip())
         if result.returncode:
             raise RuntimeError(f'guest command exited {result.returncode}: {command}')
         return result.stdout
 
-    def python(self, code, user=None):
+    def python(self, code, user=None, first=None):
         prefix = f'chpst -u {user}:{user} ' if user else ''
-        return self.run(prefix + 'python3 -c ' + shlex.quote(code))
+        return self.run(prefix + 'python3 -c ' + shlex.quote(code), first=first)
 
     def ask_framed(self, path, request, user=None, timeout=10, parse_json=True, strict=None):
         """Send one 4-byte length-prefixed JSON request to a CrowbarOS Unix socket."""
@@ -621,11 +626,20 @@ class DesktopSession:
         """One request to the shell's display bridge, as Studio Settings
         makes it, and its reply."""
         self._layout = (None, 0.0)
-        reply = json.loads(self.python(display_request(request), self.person()[0]))
         hide = getattr(self.guest, 'hide', None)
-        for output in reply.get('outputs', []) if hide and isinstance(reply, dict) else ():
-            hide(output.get('identity'))
-        return reply
+
+        def hide_displays(output):
+            # A display plugged in mid-run is first named by this reply, so
+            # its identity is hidden before the reply is logged.
+            try:
+                reply = json.loads(output)
+            except ValueError:
+                return
+            for display in reply.get('outputs', []) if hide and isinstance(reply, dict) else ():
+                if isinstance(display, dict):
+                    hide(display.get('identity'))
+
+        return json.loads(self.python(display_request(request), self.person()[0], first=hide_displays))
 
     def clipboard(self, mime, app_class='com.crowbaros.Viewer'):
         """Read the compositor's actual selection as another ordinary client."""

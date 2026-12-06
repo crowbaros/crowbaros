@@ -413,6 +413,12 @@ class Refusals(unittest.TestCase):
         self.addCleanup(session.close)
         session.displays({'op': 'outputs'})
         self.assertIn('ACM Other 99 SN0099', machine.hidden)
+        # The reply that first names the display is logged only once it is hidden.
+        session.close()
+        written = ''.join(path.read_text(errors='replace') for path in Path(temporary.name).rglob('*')
+                          if path.is_file())
+        self.assertIn('the-display', written)
+        self.assertNotIn('SN0099', written)
 
     def test_a_run_whose_reboot_wait_ended_early_reads_nothing_of_another_disk(self):
         temporary = tempfile.TemporaryDirectory()
