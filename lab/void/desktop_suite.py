@@ -16,6 +16,7 @@ from typing import Callable
 
 from scenarios import (agent_surface, agent_threads, apps, default_apps, fulcrum, launcher_entries, lever_settings,
                        notifications, portal, screenshot, shell, snapshots)
+from scorecard import SCENARIO_SKIPPED
 
 SETTINGS_CLASS = 'com.crowbaros.StudioSettings'
 # The dock's entries on the first display: Applications, Files, Chromium,
@@ -108,13 +109,15 @@ class Scenario:
     """One scenario: its name, what it checks, how it runs, and the setup steps
     it needs when it runs alone. `run(session, state)` reads what an earlier
     scenario or a setup step handed on from `state`, and puts there what it
-    hands on itself."""
+    hands on itself. `leaves` names the setup steps that stand in for it when
+    the suite skips it: what it leaves that a scenario after it counts on."""
 
     name: str
     about: str
     run: Callable
     needs: tuple = ('unlocked',)
     in_suite: bool = True
+    leaves: tuple = ()
 
 
 def _compositor_restart(session, state):
@@ -132,7 +135,8 @@ def _default_apps(session, state):
 
 SCENARIOS = (
     Scenario('boot-lock', "The session starts locked, Base's boot checks pass, and only the password unlocks it",
-             lambda session, state: shell.boot_lock_and_base_checks(session, state['built']), needs=()),
+             lambda session, state: shell.boot_lock_and_base_checks(session, state['built']), needs=(),
+             leaves=('unlocked',)),
     Scenario('default-apps', 'Packages installs, updates, and removes; Files plays audio and video',
              _default_apps),
     Scenario('apps-dark', 'Editor, Monitor, Viewer, Packages, Calculator, Theme Studio, and the pickers, in Dark',
@@ -144,9 +148,9 @@ SCENARIOS = (
     Scenario('popovers-and-locks', 'The launcher, Quick Settings, the Calendar, and every way to lock',
              lambda session, state: shell.launcher_popovers_and_locks(session)),
     Scenario('compositor-restart', "The compositor's service restarts, and the desktop comes back locked",
-             _compositor_restart),
+             _compositor_restart, leaves=('terminal',)),
     Scenario('settings-appearance', 'Studio Settings previews, saves, and undoes an appearance; the bar keeps up',
-             _settings_appearance, needs=('unlocked', 'terminal')),
+             _settings_appearance, needs=('unlocked', 'terminal'), leaves=('settings', 'light')),
     Scenario('identities', "Each process runs as its own account and inherits nothing it shouldn't",
              lambda session, state: fulcrum.identities(session), needs=('unlocked', 'terminal', 'settings')),
     Scenario('socket-refusals', "Trusted sockets and the person's own socket refuse anyone else",
@@ -180,7 +184,8 @@ SCENARIOS = (
     Scenario('files-and-browser', 'Files and Chromium are the defaults, and open from the dock',
              lambda session, state: apps.files_and_browser_defaults(session)),
     Scenario('agent-surface', "Super+Space brings the Agent's surface up and puts it away, on one display or two",
-             lambda session, state: agent_surface.agent_surface(session), needs=('unlocked', 'light')),
+             lambda session, state: agent_surface.agent_surface(session), needs=('unlocked', 'light'),
+             leaves=('second-display',)),
     Scenario('lever-idle', "The drawer reaches Lever, idle with OpenCode configured and not started",
              lambda session, state: agent_surface.agent_reached_lever_idle(session)),
     Scenario('agent-threads', 'Threads in the drawer, on Lever and OpenCode, against the stub Model',
@@ -205,19 +210,55 @@ def start(session):
     session.ready()
 
 
-def run_suite(session, built):
+def skipped(session, name, reason):
+    """A scenario the target cannot run: it begins, records the one skipped
+    check that says why, and runs nothing."""
+    session.begin_scenario(name)
+    session.skip(SCENARIO_SKIPPED, reason)
+
+
+def checked(skip):
+    """The scenarios a target skips, each with its reason, refused before
+    the guest is touched if a name is unknown or a reason empty."""
+    skip = skip or {}
+    for name, reason in skip.items():
+        if name not in BY_NAME:
+            raise KeyError(name)
+        if not reason:
+            raise ValueError(f'a skip of {name!r} needs its reason')
+    return skip
+
+
+def run_suite(session, built, skip=None):
     """Run Base's boot checks and every desktop scenario in order, on one
-    boot. A failed check ends the run."""
+    boot. A failed check ends the run. `skip` names the scenarios the target
+    cannot run, each with the reason, and they are recorded as skipped. The
+    setup steps a skipped scenario `leaves` run in its place, so the scenarios
+    after it find the desktop, and what it hands on, as they count on."""
+    skip = checked(skip)
+    for name in skip:
+        if not BY_NAME[name].in_suite:
+            raise KeyError(name)
     start(session)
     state = {'built': built}
     for scenario in SUITE:
+        if scenario.name in skip:
+            skipped(session, scenario.name, skip[scenario.name])
+            for step in scenario.leaves:
+                SETUP[step](session, state)
+            continue
         session.begin_scenario(scenario.name)
         scenario.run(session, state)
 
 
-def run_alone(session, built, name):
-    """Run one scenario alone: what it needs set up, then its checks."""
+def run_alone(session, built, name, skip=None):
+    """Run one scenario alone: what it needs set up, then its checks. When
+    `skip` names it, with the reason, it is recorded as skipped."""
     scenario = BY_NAME[name]
+    skip = checked(skip)
+    if name in skip:
+        skipped(session, name, skip[name])
+        return
     start(session)
     state = {'built': built}
     session.begin_scenario(name)

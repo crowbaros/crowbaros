@@ -20,10 +20,30 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 import desktop_session  # noqa: E402
-from desktop_suite import BY_NAME, SCENARIOS, run_alone, run_suite  # noqa: E402
+from desktop_suite import BY_NAME, SCENARIOS, SUITE, run_alone, run_suite  # noqa: E402
 import guest  # noqa: E402
+import scorecard  # noqa: E402
 
 void_base = guest.void_base
+
+# The Model the Agent's scenarios answer with: the stub, so a score moves only
+# when CrowbarOS does.
+MODEL = 'stub'
+
+
+def scorecard_of(session, vm, only, evidence, kind='vm'):
+    """The run's scorecard, from its results and the files its diagnostics
+    kept: Fulcrum's log gives the renderer and the timings. `kind` is the
+    target: `vm`, or `hardware`."""
+    log_path = vm.work / 'compositor.log'
+    compositor_log = log_path.read_text(errors='replace') if log_path.exists() else ''
+    harness = session.harness or {'name': 'opencode', 'version': void_base.CFG['opencode_version'],
+                                  'how': scorecard.PINNED_HOW}
+    return scorecard.card(
+        session.results, expected=[only] if only else [s.name for s in SUITE], begun=session.evidence.begun,
+        commit=vm.revision, dirty=vm.dirty, evidence=evidence, target=scorecard.target(compositor_log, kind),
+        only=only, model=MODEL, harness=harness, timings=scorecard.timings(compositor_log),
+        shots=scorecard.shots(vm.work))
 
 
 def scenario_list():
@@ -73,7 +93,7 @@ def main():
         # Whatever stopped the run, a person's Ctrl-C included: a run that
         # did not reach its end did not pass, and keeps its disk.
         error_text = repr(error)
-        if all(row['passed'] for row in session.results):
+        if not session.failed():
             session.results.append({'scenario': session.scenario, 'name': 'smoke run completed',
                                     'passed': False, 'detail': error_text})
         session.log(f'FAIL: {error_text}')
@@ -85,6 +105,13 @@ def main():
             vm.stop()
         results_name = 'results.json' if args.build else 'results-not-evidence.json'
         session.write_results(vm.work / results_name)
+        card_path = vm.work / ('scorecard.json' if args.build else 'scorecard-not-evidence.json')
+        try:
+            scorecard.write(card_path, scorecard_of(session, vm, args.only, evidence=args.build))
+            session.log(f'Scorecard: {card_path}')
+        except Exception as error:
+            # The results stand without it, and the run still ends as it should.
+            session.log(f'Could not write the scorecard: {error!r}')
         failed = len(session.failed())
         if not args.build:
             session.log(guest.NOT_EVIDENCE)
