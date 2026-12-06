@@ -14,7 +14,7 @@ use crowbar_ipc::protocol::{HarnessInstanceConfig, HarnessKind, InstanceState};
 use crowbar_lever::harness::{Harness, HarnessConfig, HarnessFactory, HarnessLaunchOptions, HarnessSpawnError};
 use crowbar_lever::keyring::{Keyring, KeyringError, KeyringSignal, MemoryKeyring};
 use crowbar_lever::log::Log;
-use crowbar_lever::probe::{InstanceProber, ProbeResult};
+use crowbar_lever::probe::{InstanceProber, KeyringProbe, ProbeResult};
 use crowbar_lever::service::{Service, unix_now};
 use crowbar_lever::settings::{LeverSettings, SettingsManager};
 use crowbar_lever::store::Store;
@@ -76,6 +76,7 @@ impl InstanceProber for FakeProber {
                 state_detail: None,
                 sensitive_env_set,
                 keyring_locked,
+                keyring_probed: true,
             };
         }
         if !instance.sensitive_env.is_empty() && keyring_locked {
@@ -87,6 +88,7 @@ impl InstanceProber for FakeProber {
                 state_detail,
                 sensitive_env_set: Vec::new(),
                 keyring_locked: true,
+                keyring_probed: true,
             };
         }
         let state = match instance.kind {
@@ -101,6 +103,32 @@ impl InstanceProber for FakeProber {
             state_detail: None,
             sensitive_env_set,
             keyring_locked: false,
+            keyring_probed: true,
+        }
+    }
+
+    fn probe_keyring_only(&self, instance: &HarnessInstanceConfig) -> KeyringProbe {
+        if instance.sensitive_env.is_empty() {
+            return KeyringProbe {
+                sensitive_env_set: Vec::new(),
+                keyring_locked: false,
+                locked_detail: None,
+                keyring_probed: true,
+            };
+        }
+        match self.keyring.status(&instance.id, &instance.sensitive_env) {
+            crowbar_lever::keyring::KeyringStatus::Locked(msg) => KeyringProbe {
+                sensitive_env_set: Vec::new(),
+                keyring_locked: true,
+                locked_detail: Some(msg),
+                keyring_probed: true,
+            },
+            crowbar_lever::keyring::KeyringStatus::Unlocked { set } => KeyringProbe {
+                sensitive_env_set: set,
+                keyring_locked: false,
+                locked_detail: None,
+                keyring_probed: true,
+            },
         }
     }
 }
@@ -412,18 +440,6 @@ fn locked_state_refusals_and_automatic_recovery_at_unlock_without_a_bus() {
         json!({ "op": "set-instance-secret", "instance": "secret-acp", "name": "API_KEY", "value": "v2" }),
         json!({ "op": "remove-instance-secret", "instance": "secret-acp", "name": "API_KEY" }),
         json!({ "op": "remove-instance", "id": "secret-acp" }),
-        json!({
-            "op": "update-instance",
-            "instance": {
-                "id": "secret-acp",
-                "kind": "acp",
-                "name": "Secret ACP",
-                "accent": "#49D7E8",
-                "enabled": true,
-                "program": "/bin/true",
-                "sensitive_env": []
-            }
-        }),
         json!({
             "op": "add-instance",
             "instance": {
@@ -812,6 +828,7 @@ impl InstanceProber for QuickLockedProber {
                 state_detail: None,
                 sensitive_env_set: Vec::new(),
                 keyring_locked: !instance.sensitive_env.is_empty(),
+                keyring_probed: instance.sensitive_env.is_empty(),
             };
         }
         if !instance.sensitive_env.is_empty() {
@@ -823,9 +840,14 @@ impl InstanceProber for QuickLockedProber {
                 state_detail: Some(crowbar_lever::keyring::KEYRING_LOCKED_DETAIL.into()),
                 sensitive_env_set: Vec::new(),
                 keyring_locked: true,
+                keyring_probed: false,
             };
         }
         self.inner.probe(instance)
+    }
+
+    fn probe_keyring_only(&self, instance: &HarnessInstanceConfig) -> KeyringProbe {
+        self.inner.probe_keyring_only(instance)
     }
 }
 
@@ -932,4 +954,189 @@ fn secret_and_settings_edits_on_unlocked_instance_never_flash_locked_or_wipe_set
     assert_eq!(upd["instance"]["state"], "ready", "{upd}");
     assert!(upd["instance"].get("keyring_locked").is_none(), "{upd}");
     assert_eq!(upd["instance"]["sensitive_env_set"], json!(["KEY_B"]), "{upd}");
+
+    // Stale `update-instance` omitting `sensitive_env` must preserve KEY_B in
+    // both `lever.json` and the keyring instead of deleting it.
+    let stale_upd = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({
+                "op": "update-instance",
+                "instance": {
+                    "id": "quick-acp",
+                    "kind": "acp",
+                    "name": "Quick ACP Renamed",
+                    "accent": "#49D7E8",
+                    "enabled": true,
+                    "program": "/bin/true"
+                }
+            }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(stale_upd["reply"], "instance", "{stale_upd}");
+    assert_eq!(stale_upd["instance"]["sensitive_env"], json!(["KEY_B"]), "{stale_upd}");
+    assert_eq!(
+        stale_upd["instance"]["sensitive_env_set"],
+        json!(["KEY_B"]),
+        "{stale_upd}"
+    );
+    assert!(keyring.contains("quick-acp", "KEY_B"));
+}
+
+#[test]
+fn keyring_wake_refreshes_keyring_only_without_running_full_harness_probes() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingProber {
+        inner: FakeProber,
+        full_probes: Arc<AtomicUsize>,
+        keyring_probes: Arc<AtomicUsize>,
+    }
+
+    impl InstanceProber for CountingProber {
+        fn probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
+            self.full_probes.fetch_add(1, Ordering::Relaxed);
+            self.inner.probe(instance)
+        }
+
+        fn quick_probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
+            self.inner.probe(instance)
+        }
+
+        fn probe_keyring_only(&self, instance: &HarnessInstanceConfig) -> KeyringProbe {
+            self.keyring_probes.fetch_add(1, Ordering::Relaxed);
+            self.inner.probe_keyring_only(instance)
+        }
+    }
+
+    let dir = TempDir::new();
+    let keyring = MemoryKeyring::locked();
+    keyring.seed("count-acp", "API_KEY", "sk-count");
+    let mut cfg = LeverSettings::default();
+    cfg.instances.push(HarnessInstanceConfig {
+        id: "count-acp".into(),
+        kind: HarnessKind::Acp,
+        name: "Count ACP".into(),
+        accent: "#49D7E8".into(),
+        enabled: true,
+        program: "/bin/true".into(),
+        config_dir: None,
+        args: Vec::new(),
+        env: BTreeMap::new(),
+        sensitive_env: vec!["API_KEY".into()],
+        free_hosted_models: false,
+        models: Default::default(),
+        watch_paths: Vec::new(),
+    });
+
+    let full_probes = Arc::new(AtomicUsize::new(0));
+    let keyring_probes = Arc::new(AtomicUsize::new(0));
+    let kr_dyn: Arc<dyn Keyring> = keyring.clone();
+    let prober = Box::new(CountingProber {
+        inner: FakeProber { keyring: kr_dyn },
+        full_probes: Arc::clone(&full_probes),
+        keyring_probes: Arc::clone(&keyring_probes),
+    });
+    let (mut svc, mut log, _factory, _settings_path, _db_path, _log_path) =
+        make_service_with_prober(&dir, Some(cfg), Arc::clone(&keyring), prober);
+    // Drain initial keyring + full probes.
+    let _ = instances_reply(&mut svc, &mut log, 1, true);
+    let full_before = full_probes.load(Ordering::Relaxed);
+    let kr_before = keyring_probes.load(Ordering::Relaxed);
+
+    // Unlock keyring and wake Lever: must run ONLY `probe_keyring_only`, zero full probes.
+    keyring.set_locked(false);
+    let _ = svc.on_keyring_changed(&mut log);
+    let insts = instances_reply(&mut svc, &mut log, 1, true);
+    let count = find_instance(&insts, "count-acp");
+    assert_eq!(count["state"], "ready", "{count}");
+    assert_eq!(count["sensitive_env_set"], json!(["API_KEY"]), "{count}");
+    assert_eq!(
+        full_probes.load(Ordering::Relaxed),
+        full_before,
+        "keyring wake must never start full harness probes"
+    );
+    assert!(
+        keyring_probes.load(Ordering::Relaxed) > kr_before,
+        "keyring wake must run keyring-only probe"
+    );
+}
+
+#[test]
+fn send_succeeds_during_initial_quick_probe_when_unlocked_and_leaves_no_thread_if_locked_before_launch() {
+    let dir = TempDir::new();
+    let keyring = MemoryKeyring::unlocked();
+    keyring.seed("race-acp", "API_KEY", "sk-race");
+    let mut cfg = LeverSettings::default();
+    cfg.instances.push(HarnessInstanceConfig {
+        id: "race-acp".into(),
+        kind: HarnessKind::Acp,
+        name: "Race ACP".into(),
+        accent: "#49D7E8".into(),
+        enabled: true,
+        program: "/bin/true".into(),
+        config_dir: None,
+        args: Vec::new(),
+        env: BTreeMap::new(),
+        sensitive_env: vec!["API_KEY".into()],
+        free_hosted_models: false,
+        models: Default::default(),
+        watch_paths: Vec::new(),
+    });
+
+    // QuickLockedProber seeds `probed` as Locked (`keyring_probed = false`) before
+    // any background probe result is collected. Sending immediately while unlocked
+    // must still succeed without waiting for the initial probe.
+    let kr_dyn: Arc<dyn Keyring> = keyring.clone();
+    let prober = Box::new(QuickLockedProber {
+        inner: FakeProber { keyring: kr_dyn },
+    });
+    let (mut svc, mut log, factory, _settings_path, _db_path, _log_path) =
+        make_service_with_prober(&dir, Some(cfg), Arc::clone(&keyring), prober);
+
+    let send_ok = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "thread": null, "instance": "race-acp", "text": "immediate" }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(send_ok["reply"], "sent", "{send_ok}");
+    assert_eq!(factory.lock().unwrap().len(), 1);
+    let _ = instances_reply(&mut svc, &mut log, 1, true);
+
+    // Now lock the keyring WITHOUT notifying Lever yet (cached probe still says
+    // unlocked). Starting a new thread must fail `locked` BEFORE creating any
+    // thread row in SQLite.
+    keyring.set_locked(true);
+    let send_locked = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "thread": null, "instance": "race-acp", "text": "after-lock" }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(send_locked["reply"], "error", "{send_locked}");
+    assert_eq!(send_locked["code"], "locked", "{send_locked}");
+    assert_eq!(factory.lock().unwrap().len(), 1);
+
+    let list = svc
+        .handle_request(1, true, false, &json!({ "op": "list" }), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(
+        list["threads"].as_array().unwrap().len(),
+        1,
+        "locked launch refusal must not create a second thread in SQLite"
+    );
 }

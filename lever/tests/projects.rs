@@ -1880,7 +1880,9 @@ fn mcp_make_project_works_with_relative_and_long_state_directories() {
             ])
             .env("HOME", &home)
             .env("XDG_CONFIG_HOME", home.join(".config"))
-            .env("XDG_DATA_HOME", home.join(".local/share"));
+            .env("XDG_DATA_HOME", home.join(".local/share"))
+            .env("XDG_RUNTIME_DIR", dir.0.join("runtime"))
+            .env_remove("DBUS_SESSION_BUS_ADDRESS");
         for key in [
             "OPENCODE_CONFIG",
             "OPENCODE_CONFIG_DIR",

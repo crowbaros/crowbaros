@@ -1447,6 +1447,16 @@ impl Service {
     }
 
     pub(super) fn ensure_harness(&mut self, key: HarnessKey, instance_id: &str, log: &mut Log) -> Result<(), String> {
+        self.ensure_harness_with_config(key, instance_id, None, log)
+    }
+
+    pub(super) fn ensure_harness_with_config(
+        &mut self,
+        key: HarnessKey,
+        instance_id: &str,
+        pre_resolved: Option<HarnessConfig>,
+        log: &mut Log,
+    ) -> Result<(), String> {
         if self.harnesses.contains_key(&key) {
             if self.harnesses.get(&key).is_some_and(|s| s.env_stale) && !self.slot_has_active_work(&key) {
                 self.stop_harness_slot(&key, "after harness settings changed", log);
@@ -1454,9 +1464,12 @@ impl Service {
                 return Ok(());
             }
         }
-        let cfg = self
-            .resolve_harness_config(instance_id)
-            .map_err(|err| err.message().to_string())?;
+        let cfg = match pre_resolved {
+            Some(cfg) => cfg,
+            None => self
+                .resolve_harness_config(instance_id)
+                .map_err(|err| err.message().to_string())?,
+        };
         let free_hosted_models = self.free_hosted_models_for(instance_id);
         self.refresh_actions();
         let thread_id = key.thread_id().map(str::to_string);

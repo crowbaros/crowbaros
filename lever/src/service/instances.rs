@@ -9,7 +9,7 @@ use super::{HarnessKey, Service};
 use crate::harness::{HarnessConfig, ModelCatalog};
 use crate::keyring::{KEYRING_LOCKED_DETAIL, Keyring, KeyringError, KeyringSignal, KeyringStatus};
 use crate::log::{Event, Log};
-use crate::probe::{InstanceProber, ProbeResult, ProbeRunner};
+use crate::probe::{InstanceProber, KeyringProbe, ProbeBatchResults, ProbeResult, ProbeRunner};
 use crate::settings::{self, LeverSettings, ReloadOutcome, SettingsManager};
 use crate::store::ThreadMeta;
 use crowbar_ipc::protocol::{
@@ -35,10 +35,11 @@ impl StaticReadyProber {
 
 impl InstanceProber for StaticReadyProber {
     fn probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
-        let crate::probe::KeyringProbe {
+        let KeyringProbe {
             sensitive_env_set,
             keyring_locked,
             locked_detail,
+            keyring_probed,
         } = crate::probe::probe_keyring(instance, self.keyring.as_ref(), true);
         if !instance.enabled {
             return ProbeResult {
@@ -49,6 +50,7 @@ impl InstanceProber for StaticReadyProber {
                 state_detail: None,
                 sensitive_env_set,
                 keyring_locked,
+                keyring_probed,
             };
         }
         if !instance.sensitive_env.is_empty() && keyring_locked {
@@ -60,6 +62,7 @@ impl InstanceProber for StaticReadyProber {
                 state_detail: locked_detail.or_else(|| Some(KEYRING_LOCKED_DETAIL.to_string())),
                 sensitive_env_set: Vec::new(),
                 keyring_locked: true,
+                keyring_probed,
             };
         }
         let state = match instance.kind {
@@ -74,7 +77,12 @@ impl InstanceProber for StaticReadyProber {
             state_detail: None,
             sensitive_env_set,
             keyring_locked: false,
+            keyring_probed,
         }
+    }
+
+    fn probe_keyring_only(&self, instance: &HarnessInstanceConfig) -> KeyringProbe {
+        crate::probe::probe_keyring(instance, self.keyring.as_ref(), true)
     }
 }
 
@@ -120,11 +128,25 @@ impl InstanceCoordinator {
         }
         let mut probe_runner = ProbeRunner::new(prober).ok();
         let mut requested_gen = 0;
+        let mut settings_probe_gen = 0;
         if run_initial_probe
             && let Some(runner) = probe_runner.as_mut()
             && !settings.settings().instances.is_empty()
         {
+            let sensitive: Vec<HarnessInstanceConfig> = settings
+                .settings()
+                .instances
+                .iter()
+                .filter(|i| !i.sensitive_env.is_empty())
+                .cloned()
+                .collect();
+            if !sensitive.is_empty() {
+                settings_probe_gen = runner.request_keyring_probe(sensitive);
+            }
             requested_gen = runner.request_probe(settings.settings().instances.clone());
+            if settings_probe_gen == 0 {
+                settings_probe_gen = requested_gen;
+            }
         }
         Self {
             settings,
@@ -136,7 +158,7 @@ impl InstanceCoordinator {
             pending_checks: Vec::new(),
             completed_gen: 0,
             requested_gen,
-            settings_probe_gen: requested_gen,
+            settings_probe_gen,
             last_pick,
             dynamic_discovery,
         }
@@ -226,8 +248,8 @@ impl Service {
         self.refresh_keyring_instances(log)
     }
 
-    /// Queues a background probe for every instance that declares
-    /// `sensitive_env`.
+    /// Queues a keyring-only background probe (never starting harness
+    /// programs) for every instance that declares `sensitive_env`.
     pub(super) fn request_keyring_probe(&mut self) {
         let affected: Vec<HarnessInstanceConfig> = self
             .instances
@@ -241,7 +263,7 @@ impl Service {
         if !affected.is_empty()
             && let Some(runner) = self.instances.probe_runner.as_mut()
         {
-            let generation = runner.request_probe(affected);
+            let generation = runner.request_keyring_probe(affected);
             self.instances.requested_gen = generation;
         }
     }
@@ -297,7 +319,7 @@ impl Service {
             ReloadOutcome::Unchanged => Effects::default(),
             ReloadOutcome::Updated => {
                 let _ = log.write(Event::Harness, "reloaded harness settings from file");
-                self.apply_settings_diff(&prev, log)
+                self.apply_settings_diff(&prev, true, log)
             }
             ReloadOutcome::Error(err) => {
                 let _ = log.write(Event::Error, &format!("settings reload failed: {err}"));
@@ -317,23 +339,95 @@ impl Service {
             return Effects::default();
         };
         let mut changed = false;
+        let mut unlocked_ids = Vec::new();
         if batch.generation >= self.instances.settings_probe_gen {
-            let current_ids: Vec<String> = self
-                .instances
-                .settings
-                .settings()
-                .instances
-                .iter()
-                .map(|i| i.id.clone())
-                .collect();
-            for (id, res) in batch.results {
-                if current_ids.iter().any(|cur| cur == &id) {
-                    if self.instances.probed.get(&id) != Some(&res) {
-                        changed = true;
+            match batch.results {
+                ProbeBatchResults::Full(results) => {
+                    let current_ids: Vec<String> = self
+                        .instances
+                        .settings
+                        .settings()
+                        .instances
+                        .iter()
+                        .map(|i| i.id.clone())
+                        .collect();
+                    for (id, res) in results {
+                        if current_ids.iter().any(|cur| cur == &id) {
+                            let was_locked = self.instances.probed.get(&id).is_some_and(|p| p.keyring_locked);
+                            if self.instances.probed.get(&id) != Some(&res) {
+                                changed = true;
+                            }
+                            if was_locked && !res.keyring_locked {
+                                unlocked_ids.push(id.clone());
+                            }
+                            self.instances.probed.insert(id, res);
+                        }
                     }
-                    self.instances.probed.insert(id, res);
+                }
+                ProbeBatchResults::KeyringOnly(results) => {
+                    for (id, kr) in results {
+                        let Some(inst) = self.instance_config(&id).cloned() else {
+                            continue;
+                        };
+                        let was_locked = self.instances.probed.get(&id).is_some_and(|p| p.keyring_locked);
+                        if let Some(existing) = self.instances.probed.get_mut(&id) {
+                            let prev_entry = existing.clone();
+                            existing.keyring_locked = kr.keyring_locked;
+                            existing.keyring_probed = kr.keyring_probed;
+                            existing.sensitive_env_set = kr.sensitive_env_set;
+                            if inst.enabled {
+                                if kr.keyring_locked
+                                    && !inst.sensitive_env.is_empty()
+                                    && !matches!(
+                                        existing.state,
+                                        InstanceState::NotInstalled
+                                            | InstanceState::UnsupportedVersion
+                                            | InstanceState::Off
+                                    )
+                                {
+                                    existing.state = InstanceState::Locked;
+                                    existing.state_detail =
+                                        kr.locked_detail.or_else(|| Some(KEYRING_LOCKED_DETAIL.to_string()));
+                                } else if !kr.keyring_locked && existing.state == InstanceState::Locked {
+                                    existing.state = match inst.kind {
+                                        HarnessKind::Acp => InstanceState::Ready,
+                                        HarnessKind::OpenCode | HarnessKind::ClaudeCode => {
+                                            if existing.signed_in_as.is_some()
+                                                || crate::probe::sensitive_env_implies_signin(
+                                                    inst.kind,
+                                                    &existing.sensitive_env_set,
+                                                )
+                                            {
+                                                InstanceState::SignedIn
+                                            } else {
+                                                InstanceState::NotSignedIn
+                                            }
+                                        }
+                                    };
+                                    existing.state_detail = None;
+                                } else if !kr.keyring_locked
+                                    && existing.state == InstanceState::NotSignedIn
+                                    && crate::probe::sensitive_env_implies_signin(
+                                        inst.kind,
+                                        &existing.sensitive_env_set,
+                                    )
+                                {
+                                    existing.state = InstanceState::SignedIn;
+                                }
+                            }
+                            if *existing != prev_entry {
+                                changed = true;
+                            }
+                        }
+                        if was_locked && !kr.keyring_locked {
+                            unlocked_ids.push(id);
+                        }
+                    }
                 }
             }
+        }
+        for id in unlocked_ids {
+            self.resume_deferred_discovery_for(&id);
         }
         self.instances.completed_gen = self.instances.completed_gen.max(batch.generation);
         let mut replies = Vec::new();
@@ -373,7 +467,15 @@ impl Service {
     /// idle harnesses with changed launch settings (or removed/disabled
     /// instances) stop right away, active turns keep running and mark their
     /// slot `env_stale`, discovery reconciles, and a fresh state probe starts.
-    pub(super) fn apply_settings_diff(&mut self, prev: &LeverSettings, log: &mut Log) -> Effects {
+    ///
+    /// `clean_removed_secrets` is `true` for hand-edited file reloads and
+    /// `false` for wire operations that already removed the keyring entries.
+    pub(super) fn apply_settings_diff(
+        &mut self,
+        prev: &LeverSettings,
+        clean_removed_secrets: bool,
+        log: &mut Log,
+    ) -> Effects {
         let next = self.instances.settings.settings().clone();
         let mut stale_ids: Vec<String> = Vec::new();
         let mut replies: Vec<PeerReply> = Vec::new();
@@ -381,7 +483,7 @@ impl Service {
         for old in &prev.instances {
             match next.instance(&old.id) {
                 None => {
-                    if !old.sensitive_env.is_empty() {
+                    if clean_removed_secrets && !old.sensitive_env.is_empty() {
                         let _ = self.instances.keyring.remove_instance(&old.id);
                     }
                     stale_ids.push(old.id.clone());
@@ -395,8 +497,10 @@ impl Service {
                     self.catalog.remove_instance(&old.id);
                 }
                 Some(new_inst) => {
-                    for removed_key in old.sensitive_env.iter().filter(|k| !new_inst.sensitive_env.contains(k)) {
-                        let _ = self.instances.keyring.remove(&old.id, removed_key);
+                    if clean_removed_secrets {
+                        for removed_key in old.sensitive_env.iter().filter(|k| !new_inst.sensitive_env.contains(k)) {
+                            let _ = self.instances.keyring.remove(&old.id, removed_key);
+                        }
                     }
                     if !new_inst.enabled {
                         self.drain_instance_catalog_waiters(
@@ -431,6 +535,21 @@ impl Service {
                 new_probed.insert(inst.id.clone(), existing.clone());
             } else if let Some(runner) = self.instances.probe_runner.as_ref() {
                 let mut quick = runner.quick_probe(inst);
+                let existing = self.instances.probed.get(&inst.id);
+                let same_binary_and_config = old.is_some_and(|o| {
+                    o.enabled == inst.enabled
+                        && o.program == inst.program
+                        && o.config_dir == inst.config_dir
+                        && o.args == inst.args
+                });
+                if same_binary_and_config && let Some(existing) = existing {
+                    if quick.version.is_none() {
+                        quick.version = existing.version.clone();
+                    }
+                    if quick.signed_in_as.is_none() {
+                        quick.signed_in_as = existing.signed_in_as.clone();
+                    }
+                }
                 // `SystemInstanceProber::quick_probe` skips D-Bus on the event
                 // loop and defaults to `keyring_locked = true` whenever
                 // `sensitive_env` is non-empty. If this instance already had a
@@ -440,10 +559,11 @@ impl Service {
                 if quick.keyring_locked
                     && !inst.sensitive_env.is_empty()
                     && old.is_some_and(|o| !o.sensitive_env.is_empty())
-                    && let Some(existing) = self.instances.probed.get(&inst.id)
+                    && let Some(existing) = existing
                     && !existing.keyring_locked
                 {
                     quick.keyring_locked = false;
+                    quick.keyring_probed = existing.keyring_probed;
                     quick.sensitive_env_set = existing
                         .sensitive_env_set
                         .iter()
@@ -581,6 +701,7 @@ impl Service {
                     state_detail: None,
                     sensitive_env_set: Vec::new(),
                     keyring_locked: !inst.sensitive_env.is_empty(),
+                    keyring_probed: inst.sensitive_env.is_empty(),
                 }
             } else {
                 ProbeResult {
@@ -594,6 +715,7 @@ impl Service {
                     state_detail: None,
                     sensitive_env_set: Vec::new(),
                     keyring_locked: !inst.sensitive_env.is_empty(),
+                    keyring_probed: inst.sensitive_env.is_empty(),
                 }
             });
         let mut state = probe.state;
@@ -750,13 +872,38 @@ impl Service {
             .map(|i| i.id.clone())
     }
 
-    /// Resolves an instance ID that is ready to run a harness process, or
+    /// Resolves an instance ID that is ready to run a harness process using
+    /// cached probe state (never blocking Lever's `poll(2)` loop on D-Bus), or
     /// returns a clear refusal explaining why it cannot run.
     pub(super) fn resolve_runnable_instance(
         &self,
         id: &str,
         for_existing_thread: bool,
         recorded_name: Option<&str>,
+    ) -> Result<HarnessInstanceConfig, RequestOutcome> {
+        self.resolve_runnable_instance_inner(id, for_existing_thread, recorded_name, false)
+    }
+
+    /// Like [`Self::resolve_runnable_instance`], but for `send`, which reads
+    /// the keyring right before creating the thread/turn when launching a
+    /// harness. Allows proceeding if the cached `Locked` state came only from
+    /// an unprobed `quick_probe` at startup so `send` does not falsely fail
+    /// while the initial probe finishes.
+    pub(super) fn resolve_send_instance(
+        &self,
+        id: &str,
+        for_existing_thread: bool,
+        recorded_name: Option<&str>,
+    ) -> Result<HarnessInstanceConfig, RequestOutcome> {
+        self.resolve_runnable_instance_inner(id, for_existing_thread, recorded_name, true)
+    }
+
+    fn resolve_runnable_instance_inner(
+        &self,
+        id: &str,
+        for_existing_thread: bool,
+        recorded_name: Option<&str>,
+        allow_unprobed_keyring: bool,
     ) -> Result<HarnessInstanceConfig, RequestOutcome> {
         let Some(inst) = self.instance_config(id) else {
             if for_existing_thread {
@@ -780,6 +927,7 @@ impl Service {
             return Err(error_outcome("instance-off", &msg));
         }
         let st = self.instance_status(inst);
+        let keyring_probed = self.instances.probed.get(&inst.id).is_none_or(|p| p.keyring_probed);
         match st.state {
             InstanceState::NotInstalled => {
                 return Err(error_outcome(
@@ -794,13 +942,15 @@ impl Service {
                 return Err(error_outcome("unsupported-version", &detail));
             }
             InstanceState::Locked => {
-                return Err(error_outcome(
-                    "locked",
-                    &format!(
-                        "Harness instance '{}' is locked until the keyring is unlocked.",
-                        inst.name
-                    ),
-                ));
+                if !allow_unprobed_keyring || keyring_probed {
+                    return Err(error_outcome(
+                        "locked",
+                        &format!(
+                            "Harness instance '{}' is locked until the keyring is unlocked.",
+                            inst.name
+                        ),
+                    ));
+                }
             }
             InstanceState::Off => {
                 return Err(error_outcome(
@@ -809,17 +959,6 @@ impl Service {
                 ));
             }
             InstanceState::NotSignedIn | InstanceState::SignedIn | InstanceState::Ready => {}
-        }
-        if !inst.sensitive_env.is_empty()
-            && let KeyringStatus::Locked(_) = self.instances.keyring.status(&inst.id, &inst.sensitive_env)
-        {
-            return Err(error_outcome(
-                "locked",
-                &format!(
-                    "Harness instance '{}' is locked until the keyring is unlocked.",
-                    inst.name
-                ),
-            ));
         }
         Ok(inst.clone())
     }
@@ -1066,7 +1205,7 @@ impl Service {
     /// Immediately reflects a successful keyring write or deletion in cached
     /// probe state so callers and broadcasts stay accurate while the
     /// background probe catches up.
-    fn apply_unlocked_secret_probe(&mut self, id: &str, added: &[String], removed: Option<&str>) {
+    pub(super) fn apply_unlocked_secret_probe(&mut self, id: &str, added: &[String], removed: Option<&str>) {
         let Some(inst) = self.instance_config(id).cloned() else {
             return;
         };
@@ -1074,6 +1213,7 @@ impl Service {
             return;
         };
         probe.keyring_locked = false;
+        probe.keyring_probed = true;
         if let Some(removed_key) = removed {
             probe.sensitive_env_set.retain(|k| k != removed_key);
         }
@@ -1085,7 +1225,15 @@ impl Service {
         if probe.state == InstanceState::Locked && inst.enabled {
             probe.state = match inst.kind {
                 HarnessKind::Acp => InstanceState::Ready,
-                HarnessKind::OpenCode | HarnessKind::ClaudeCode => InstanceState::NotSignedIn,
+                HarnessKind::OpenCode | HarnessKind::ClaudeCode => {
+                    if probe.signed_in_as.is_some()
+                        || crate::probe::sensitive_env_implies_signin(inst.kind, &probe.sensitive_env_set)
+                    {
+                        InstanceState::SignedIn
+                    } else {
+                        InstanceState::NotSignedIn
+                    }
+                }
             };
             probe.state_detail = None;
         }
@@ -1157,7 +1305,7 @@ impl Service {
             return error_outcome("storage-error", &err);
         }
         let _ = log.write(Event::Harness, &format!("added harness instance '{id}'"));
-        let effects = self.apply_settings_diff(&prev, log);
+        let effects = self.apply_settings_diff(&prev, false, log);
         if !stored_keys.is_empty() {
             self.apply_unlocked_secret_probe(&id, &stored_keys, None);
         }
@@ -1180,13 +1328,10 @@ impl Service {
         let Some(raw) = value.get("instance") else {
             return error_outcome("invalid-request", "Expected an instance object.");
         };
-        let inst: HarnessInstanceConfig = match serde_json::from_value(raw.clone()) {
+        let mut inst: HarnessInstanceConfig = match serde_json::from_value(raw.clone()) {
             Ok(i) => settings::normalize_instance(i),
             Err(e) => return error_outcome("invalid-request", &format!("Invalid harness instance: {e}")),
         };
-        if let Err(err) = settings::validate_instance(&inst) {
-            return error_outcome("invalid-request", &err);
-        }
         let prev = self.instances.settings.settings().clone();
         let Some(pos) = prev.instances.iter().position(|i| i.id == inst.id) else {
             return error_outcome("no-instance", &format!("There is no harness instance '{}'.", inst.id));
@@ -1197,16 +1342,13 @@ impl Service {
                 &format!("Cannot change the kind of built-in harness instance '{}'.", inst.id),
             );
         }
-        let removed_sensitive: Vec<String> = prev.instances[pos]
-            .sensitive_env
-            .iter()
-            .filter(|k| !inst.sensitive_env.contains(k))
-            .cloned()
-            .collect();
-        for key in &removed_sensitive {
-            if let Err(err) = self.instances.keyring.remove(&inst.id, key) {
-                return keyring_error_outcome(err);
-            }
+        // Sensitive variable names are managed exclusively via
+        // `set-instance-secret` / `remove-instance-secret` (or hand-editing
+        // `lever.json`), so a stale snapshot or client omitting `sensitive_env`
+        // can never accidentally delete saved keyring values.
+        inst.sensitive_env = prev.instances[pos].sensitive_env.clone();
+        if let Err(err) = settings::validate_instance(&inst) {
+            return error_outcome("invalid-request", &err);
         }
         let id = inst.id.clone();
         let mut next = prev.clone();
@@ -1215,7 +1357,7 @@ impl Service {
             return error_outcome("storage-error", &err);
         }
         let _ = log.write(Event::Harness, &format!("updated harness instance '{id}'"));
-        let effects = self.apply_settings_diff(&prev, log);
+        let effects = self.apply_settings_diff(&prev, false, log);
         self.pending_peer_replies.extend(effects.replies);
         let status = self
             .instance_config(&id)
@@ -1245,10 +1387,11 @@ impl Service {
         let Some(pos) = prev.instances.iter().position(|i| i.id == id) else {
             return error_outcome("no-instance", &format!("There is no harness instance '{id}'."));
         };
-        if !prev.instances[pos].sensitive_env.is_empty()
-            && let Err(err) = self.instances.keyring.remove_instance(id)
+        let has_sensitive = !prev.instances[pos].sensitive_env.is_empty();
+        if has_sensitive
+            && let KeyringStatus::Locked(msg) = self.instances.keyring.status(id, &prev.instances[pos].sensitive_env)
         {
-            return keyring_error_outcome(err);
+            return error_outcome("locked", &msg);
         }
         let mut next = prev.clone();
         next.instances.remove(pos);
@@ -1263,8 +1406,12 @@ impl Service {
         if let Err(err) = self.instances.settings.save(next) {
             return error_outcome("storage-error", &err);
         }
+        if has_sensitive && let Err(err) = self.instances.keyring.remove_instance(id) {
+            let _ = self.instances.settings.save(prev);
+            return keyring_error_outcome(err);
+        }
         let _ = log.write(Event::Harness, &format!("removed harness instance '{id}'"));
-        let effects = self.apply_settings_diff(&prev, log);
+        let effects = self.apply_settings_diff(&prev, false, log);
         self.pending_peer_replies.extend(effects.replies);
         RequestOutcome {
             reply: Some(json!({ "reply": "ok" })),
@@ -1287,10 +1434,11 @@ impl Service {
             );
         };
         let prev = self.instances.settings.settings().clone();
-        if prev.instance(id).is_some_and(|i| !i.sensitive_env.is_empty())
-            && let Err(err) = self.instances.keyring.remove_instance(id)
+        let prev_sensitive = prev.instance(id).map(|i| i.sensitive_env.clone()).unwrap_or_default();
+        if !prev_sensitive.is_empty()
+            && let KeyringStatus::Locked(msg) = self.instances.keyring.status(id, &prev_sensitive)
         {
-            return keyring_error_outcome(err);
+            return error_outcome("locked", &msg);
         }
         let mut next = prev.clone();
         if let Some(pos) = next.instances.iter().position(|i| i.id == id) {
@@ -1301,8 +1449,14 @@ impl Service {
         if let Err(err) = self.instances.settings.save(next) {
             return error_outcome("storage-error", &err);
         }
+        if !prev_sensitive.is_empty()
+            && let Err(err) = self.instances.keyring.remove_instance(id)
+        {
+            let _ = self.instances.settings.save(prev);
+            return keyring_error_outcome(err);
+        }
         let _ = log.write(Event::Harness, &format!("reset built-in harness instance '{id}'"));
-        let effects = self.apply_settings_diff(&prev, log);
+        let effects = self.apply_settings_diff(&prev, false, log);
         self.pending_peer_replies.extend(effects.replies);
         let status = self
             .instance_config(id)
@@ -1367,7 +1521,7 @@ impl Service {
             &format!("saved sensitive environment variable '{name}' for harness instance '{instance_id}'"),
         );
 
-        let mut effects = self.apply_settings_diff(&prev, log);
+        let mut effects = self.apply_settings_diff(&prev, false, log);
         // Even if `name` was already listed in `sensitive_env` (value rotated),
         // stop idle slots and mark active slots stale so the next process reads
         // the new secret.
@@ -1397,24 +1551,34 @@ impl Service {
         let Some(name) = value.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
             return error_outcome("invalid-request", "Expected a non-empty string name field.");
         };
+        if !settings::is_valid_env_name(name) {
+            return error_outcome(
+                "invalid-request",
+                &format!("Invalid sensitive environment variable name {:?}.", name),
+            );
+        }
         let prev = self.instances.settings.settings().clone();
         let Some(pos) = prev.instances.iter().position(|i| i.id == instance_id) else {
             return error_outcome("no-instance", &format!("There is no harness instance '{instance_id}'."));
         };
-        if let Err(err) = self.instances.keyring.remove(instance_id, name) {
-            return keyring_error_outcome(err);
+        if let KeyringStatus::Locked(msg) = self.instances.keyring.status(instance_id, &[name.to_string()]) {
+            return error_outcome("locked", &msg);
         }
         let mut next = prev.clone();
         next.instances[pos].sensitive_env.retain(|k| k != name);
         if let Err(err) = self.instances.settings.save(next) {
             return error_outcome("storage-error", &err);
         }
+        if let Err(err) = self.instances.keyring.remove(instance_id, name) {
+            let _ = self.instances.settings.save(prev);
+            return keyring_error_outcome(err);
+        }
         let _ = log.write(
             Event::Harness,
             &format!("removed sensitive environment variable '{name}' from harness instance '{instance_id}'"),
         );
 
-        let effects = self.apply_settings_diff(&prev, log);
+        let effects = self.apply_settings_diff(&prev, false, log);
         self.mark_instance_slots_stale(instance_id, log);
         self.catalog.clear_instance_catalog(instance_id);
         self.apply_unlocked_secret_probe(instance_id, &[], Some(name));

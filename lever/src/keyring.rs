@@ -8,7 +8,7 @@
 //! reading any values, and reads values only at the moment it starts a harness
 //! process.
 //!
-//! Nothing in [`SecretServiceKeyring`] or [`KeyringWatcher`] runs in host unit
+//! Nothing in [`SecretServiceKeyring`] or [`KeyringSignal`] runs in host unit
 //! tests: tests inject [`MemoryKeyring`] / [`LockedKeyring`] without a bus, and
 //! the real Secret Service is exercised in Base's boot check inside the guest.
 
@@ -294,6 +294,11 @@ impl Drop for DbusSecret {
     }
 }
 
+fn is_missing_object(err: &zbus::Error) -> bool {
+    let text = err.to_string();
+    text.contains("UnknownObject") || text.contains("NoSuchObject")
+}
+
 /// Resolves the person's session bus address without ever spawning a daemon or
 /// falling back outside `DBUS_SESSION_BUS_ADDRESS` / `$XDG_RUNTIME_DIR/bus`.
 pub fn session_bus_address() -> Option<String> {
@@ -377,6 +382,22 @@ impl SecretServiceKeyring {
             .map_err(|e| KeyringError::Locked(format!("{KEYRING_LOCKED_DETAIL} ({e})")))
     }
 
+    fn get_property_raw<T>(&self, conn: &Connection, path: &str, iface: &str, prop: &str) -> Result<T, zbus::Error>
+    where
+        T: TryFrom<OwnedValue>,
+        T::Error: std::fmt::Display,
+    {
+        let reply = conn.call_method(
+            Some(SECRETS_DEST),
+            path,
+            Some("org.freedesktop.DBus.Properties"),
+            "Get",
+            &(iface, prop),
+        )?;
+        let val: OwnedValue = reply.body().deserialize()?;
+        T::try_from(val).map_err(|e| zbus::Error::Failure(e.to_string()))
+    }
+
     fn get_property<T>(
         &self,
         conn: &Connection,
@@ -389,21 +410,8 @@ impl SecretServiceKeyring {
         T: TryFrom<OwnedValue>,
         T::Error: std::fmt::Display,
     {
-        let reply = conn
-            .call_method(
-                Some(SECRETS_DEST),
-                path,
-                Some("org.freedesktop.DBus.Properties"),
-                "Get",
-                &(iface, prop),
-            )
-            .map_err(|e| classify_dbus_error(context, &e.to_string()))?;
-        let val: OwnedValue = reply
-            .body()
-            .deserialize()
-            .map_err(|e| KeyringError::Failed(format!("Keyring {context} reply was invalid: {e}")))?;
-        T::try_from(val)
-            .map_err(|e| KeyringError::Failed(format!("Keyring {context} property had unexpected type: {e}")))
+        self.get_property_raw(conn, path, iface, prop)
+            .map_err(|e| classify_dbus_error(context, &e.to_string()))
     }
 
     /// Resolves the unlocked default (or `login`) collection path, failing
@@ -472,14 +480,6 @@ impl SecretServiceKeyring {
             .map_err(|e| KeyringError::Failed(format!("Keyring search reply was invalid: {e}")))
     }
 
-    fn item_attributes(
-        &self,
-        conn: &Connection,
-        item: &OwnedObjectPath,
-    ) -> Result<HashMap<String, String>, KeyringError> {
-        self.get_property(conn, item.as_str(), ITEM_IFACE, "Attributes", "attribute read")
-    }
-
     fn item_is_locked(&self, conn: &Connection, item: &OwnedObjectPath) -> Result<bool, KeyringError> {
         self.get_property(conn, item.as_str(), ITEM_IFACE, "Locked", "item lock check")
     }
@@ -518,18 +518,39 @@ impl Keyring for SecretServiceKeyring {
         let attrs = item_attributes(instance_id, None);
         let items = match self.search_items(&conn, &collection, &attrs) {
             Ok(items) => items,
-            Err(KeyringError::Locked(msg)) => return KeyringStatus::Locked(msg),
-            Err(_) => return KeyringStatus::Unlocked { set: Vec::new() },
+            Err(e) => return KeyringStatus::Locked(e.message().to_string()),
         };
         let mut present = Vec::new();
         for item in &items {
-            if self.item_is_locked(&conn, item).unwrap_or(true) {
-                return KeyringStatus::Locked(KEYRING_LOCKED_DETAIL.to_string());
+            let item_attrs: HashMap<String, String> =
+                match self.get_property_raw(&conn, item.as_str(), ITEM_IFACE, "Attributes") {
+                    Ok(a) => a,
+                    Err(e) if is_missing_object(&e) => continue,
+                    Err(e) => {
+                        return KeyringStatus::Locked(
+                            classify_dbus_error("attribute read", &e.to_string())
+                                .message()
+                                .to_string(),
+                        );
+                    }
+                };
+            let Some(var) = item_attrs.get(ATTR_VARIABLE_KEY) else {
+                continue;
+            };
+            if !names.iter().any(|n| n == var) {
+                continue;
             }
-            if let Ok(item_attrs) = self.item_attributes(&conn, item)
-                && let Some(var) = item_attrs.get(ATTR_VARIABLE_KEY)
-            {
-                present.push(var.clone());
+            match self.get_property_raw::<bool>(&conn, item.as_str(), ITEM_IFACE, "Locked") {
+                Ok(true) => return KeyringStatus::Locked(KEYRING_LOCKED_DETAIL.to_string()),
+                Ok(false) => present.push(var.clone()),
+                Err(e) if is_missing_object(&e) => continue,
+                Err(e) => {
+                    return KeyringStatus::Locked(
+                        classify_dbus_error("item lock check", &e.to_string())
+                            .message()
+                            .to_string(),
+                    );
+                }
             }
         }
         let set = names
@@ -757,7 +778,7 @@ fn watch_secret_service_loop(notifier: KeyringNotifier, stop: Arc<AtomicBool>) {
             let iface = header.interface().map(|i| i.as_str()).unwrap_or("");
             if !matches!(
                 iface,
-                "org.freedesktop.DBus" | "org.freedesktop.DBus.Properties" | SERVICE_IFACE | COLLECTION_IFACE
+                "org.freedesktop.DBus" | "org.freedesktop.DBus.Properties" | SERVICE_IFACE
             ) {
                 continue;
             }
@@ -794,10 +815,6 @@ fn subscribe_keyring_signals(conn: &Connection) -> Result<MessageIterator, zbus:
         MatchRule::builder()
             .msg_type(MessageType::Signal)
             .interface(InterfaceName::from_static_str(SERVICE_IFACE)?)?
-            .build(),
-        MatchRule::builder()
-            .msg_type(MessageType::Signal)
-            .interface(InterfaceName::from_static_str(COLLECTION_IFACE)?)?
             .build(),
     ];
     for rule in &rules {

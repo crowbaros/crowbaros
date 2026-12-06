@@ -1033,6 +1033,8 @@ fn crowbar_tool_call_runs_in_threads_real_cgroup_v2_when_delegated() {
     cmd.env("HOME", &home)
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("XDG_DATA_HOME", home.join(".local/share"))
+        .env("XDG_RUNTIME_DIR", dir.0.join("runtime"))
+        .env_remove("DBUS_SESSION_BUS_ADDRESS")
         .env("CROWBAR_BIN", &crowbar_bin);
     for key in [
         "OPENCODE_CONFIG",

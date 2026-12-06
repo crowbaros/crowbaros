@@ -58,6 +58,10 @@ pub struct ProbeResult {
     pub state_detail: Option<String>,
     pub sensitive_env_set: Vec<String>,
     pub keyring_locked: bool,
+    /// True once the keyring has been queried (or is unneeded because
+    /// `sensitive_env` is empty); false only on `quick_probe` before the first
+    /// background keyring check finishes.
+    pub keyring_probed: bool,
 }
 
 /// Pluggable seam for probing harness instances (real OS binaries in
@@ -70,6 +74,18 @@ pub trait InstanceProber: Send + Sync {
     /// before the first background probe completes.
     fn quick_probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
         self.probe(instance)
+    }
+
+    /// Keyring-only probe (queries `Keyring::status` off the event loop,
+    /// without starting any harness program).
+    fn probe_keyring_only(&self, instance: &HarnessInstanceConfig) -> KeyringProbe {
+        let res = self.probe(instance);
+        KeyringProbe {
+            sensitive_env_set: res.sensitive_env_set,
+            keyring_locked: res.keyring_locked,
+            locked_detail: res.keyring_locked.then_some(res.state_detail).flatten(),
+            keyring_probed: res.keyring_probed,
+        }
     }
 }
 
@@ -103,13 +119,19 @@ impl InstanceProber for SystemInstanceProber {
     fn quick_probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
         probe_instance(instance, self.keyring.as_ref(), false)
     }
+
+    fn probe_keyring_only(&self, instance: &HarnessInstanceConfig) -> KeyringProbe {
+        probe_keyring(instance, self.keyring.as_ref(), true)
+    }
 }
 
 /// Summary of an instance's keyring state during probing.
-pub(crate) struct KeyringProbe {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyringProbe {
     pub sensitive_env_set: Vec<String>,
     pub keyring_locked: bool,
     pub locked_detail: Option<String>,
+    pub keyring_probed: bool,
 }
 
 pub(crate) fn probe_keyring(
@@ -122,6 +144,7 @@ pub(crate) fn probe_keyring(
             sensitive_env_set: Vec::new(),
             keyring_locked: false,
             locked_detail: None,
+            keyring_probed: true,
         };
     }
     if !query_keyring {
@@ -129,6 +152,7 @@ pub(crate) fn probe_keyring(
             sensitive_env_set: Vec::new(),
             keyring_locked: true,
             locked_detail: Some(KEYRING_LOCKED_DETAIL.to_string()),
+            keyring_probed: false,
         };
     }
     match keyring.status(&instance.id, &instance.sensitive_env) {
@@ -136,12 +160,26 @@ pub(crate) fn probe_keyring(
             sensitive_env_set: Vec::new(),
             keyring_locked: true,
             locked_detail: Some(reason),
+            keyring_probed: true,
         },
         KeyringStatus::Unlocked { set } => KeyringProbe {
             sensitive_env_set: set,
             keyring_locked: false,
             locked_detail: None,
+            keyring_probed: true,
         },
+    }
+}
+
+/// Returns whether an instance's set sensitive environment variables satisfy
+/// its provider API key check without spawning any subprocesses.
+pub(crate) fn sensitive_env_implies_signin(kind: HarnessKind, sensitive_env_set: &[String]) -> bool {
+    match kind {
+        HarnessKind::OpenCode => sensitive_env_set
+            .iter()
+            .any(|k| OPENCODE_API_KEY_VARS.contains(&k.as_str())),
+        HarnessKind::ClaudeCode => sensitive_env_set.iter().any(|k| k == "ANTHROPIC_API_KEY"),
+        HarnessKind::Acp => false,
     }
 }
 
@@ -153,6 +191,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
         sensitive_env_set,
         keyring_locked,
         locked_detail,
+        keyring_probed,
     } = probe_keyring(instance, keyring, run_version);
 
     if !instance.enabled {
@@ -171,6 +210,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
             state_detail: None,
             sensitive_env_set,
             keyring_locked,
+            keyring_probed,
         };
     }
 
@@ -183,6 +223,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
             state_detail: Some(format!("{} was not found.", instance.program)),
             sensitive_env_set,
             keyring_locked,
+            keyring_probed,
         };
     };
 
@@ -208,6 +249,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
             )),
             sensitive_env_set,
             keyring_locked,
+            keyring_probed,
         };
     }
 
@@ -220,6 +262,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
             state_detail: locked_detail.or_else(|| Some(KEYRING_LOCKED_DETAIL.to_string())),
             sensitive_env_set: Vec::new(),
             keyring_locked: true,
+            keyring_probed,
         };
     }
 
@@ -232,6 +275,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
             state_detail: None,
             sensitive_env_set,
             keyring_locked: false,
+            keyring_probed,
         },
         HarnessKind::OpenCode => match detect_opencode_signin(&env, &sensitive_env_set) {
             Some(who) => ProbeResult {
@@ -242,6 +286,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
                 state_detail: None,
                 sensitive_env_set,
                 keyring_locked: false,
+                keyring_probed,
             },
             None => ProbeResult {
                 installed: true,
@@ -251,6 +296,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
                 state_detail: None,
                 sensitive_env_set,
                 keyring_locked: false,
+                keyring_probed,
             },
         },
         HarnessKind::ClaudeCode => {
@@ -278,6 +324,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
                         )),
                         sensitive_env_set,
                         keyring_locked: false,
+                        keyring_probed,
                     };
                 }
                 if probe.authenticated {
@@ -289,6 +336,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
                         state_detail: None,
                         sensitive_env_set,
                         keyring_locked: false,
+                        keyring_probed,
                     };
                 }
                 if sensitive_env_set.iter().any(|k| k == "ANTHROPIC_API_KEY") {
@@ -300,6 +348,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
                         state_detail: None,
                         sensitive_env_set,
                         keyring_locked: false,
+                        keyring_probed,
                     };
                 }
                 return ProbeResult {
@@ -310,6 +359,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
                     state_detail: None,
                     sensitive_env_set,
                     keyring_locked: false,
+                    keyring_probed,
                 };
             }
             match detect_claude_code_signin(&env, &sensitive_env_set) {
@@ -321,6 +371,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
                     state_detail: None,
                     sensitive_env_set,
                     keyring_locked: false,
+                    keyring_probed,
                 },
                 None => ProbeResult {
                     installed: true,
@@ -330,6 +381,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
                     state_detail: None,
                     sensitive_env_set,
                     keyring_locked: false,
+                    keyring_probed,
                 },
             }
         }
@@ -616,11 +668,26 @@ fn detect_claude_code_signin(env: &[(String, String)], sensitive_env_set: &[Stri
     None
 }
 
+/// Payload of a completed background probe batch.
+#[derive(Debug)]
+pub enum ProbeBatchResults {
+    /// Full probe results (including version and sign-in checks).
+    Full(HashMap<String, ProbeResult>),
+    /// Keyring-only refresh results (no harness programs were started).
+    KeyringOnly(HashMap<String, KeyringProbe>),
+}
+
 /// Result batch delivered from the background probe thread to Lever's `poll(2)` loop.
 #[derive(Debug)]
 pub struct ProbeBatch {
     pub generation: u64,
-    pub results: HashMap<String, ProbeResult>,
+    pub results: ProbeBatchResults,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProbeMode {
+    Full,
+    KeyringOnly,
 }
 
 /// Non-blocking runner for [`InstanceProber`] integrated with Lever's
@@ -632,7 +699,7 @@ pub struct ProbeRunner {
     pending: Arc<Mutex<Option<ProbeBatch>>>,
     next_gen: u64,
     in_flight_gen: Option<u64>,
-    queued: Option<Vec<HarnessInstanceConfig>>,
+    queued: Option<(ProbeMode, Vec<HarnessInstanceConfig>)>,
 }
 
 impl ProbeRunner {
@@ -672,11 +739,24 @@ impl ProbeRunner {
     /// probe is already running) and returns the generation ID of the probe
     /// that will cover them.
     pub fn request_probe(&mut self, instances: Vec<HarnessInstanceConfig>) -> u64 {
+        self.enqueue_probe(ProbeMode::Full, instances)
+    }
+
+    /// Starts a keyring-only refresh on the background thread (never running
+    /// harness programs) and returns its generation ID.
+    pub fn request_keyring_probe(&mut self, instances: Vec<HarnessInstanceConfig>) -> u64 {
+        self.enqueue_probe(ProbeMode::KeyringOnly, instances)
+    }
+
+    fn enqueue_probe(&mut self, mode: ProbeMode, instances: Vec<HarnessInstanceConfig>) -> u64 {
         self.next_gen = self.next_gen.wrapping_add(1).max(1);
         let generation = self.next_gen;
         if self.in_flight_gen.is_some() {
             match self.queued.as_mut() {
-                Some(existing) => {
+                Some((queued_mode, existing)) => {
+                    if mode == ProbeMode::Full {
+                        *queued_mode = ProbeMode::Full;
+                    }
                     for inst in instances {
                         if let Some(pos) = existing.iter().position(|e| e.id == inst.id) {
                             existing[pos] = inst;
@@ -685,15 +765,15 @@ impl ProbeRunner {
                         }
                     }
                 }
-                None => self.queued = Some(instances),
+                None => self.queued = Some((mode, instances)),
             }
             return generation;
         }
-        self.spawn_batch(generation, instances);
+        self.spawn_batch(generation, mode, instances);
         generation
     }
 
-    fn spawn_batch(&mut self, generation: u64, instances: Vec<HarnessInstanceConfig>) {
+    fn spawn_batch(&mut self, generation: u64, mode: ProbeMode, instances: Vec<HarnessInstanceConfig>) {
         self.in_flight_gen = Some(generation);
         let prober = Arc::clone(&self.prober);
         let pending = Arc::clone(&self.pending);
@@ -701,14 +781,26 @@ impl ProbeRunner {
         let spawned = std::thread::Builder::new()
             .name("lever-probe".to_string())
             .spawn(move || {
-                let results = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let mut out = HashMap::with_capacity(instances.len());
-                    for inst in &instances {
-                        out.insert(inst.id.clone(), prober.probe(inst));
+                let results = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match mode {
+                    ProbeMode::Full => {
+                        let mut out = HashMap::with_capacity(instances.len());
+                        for inst in &instances {
+                            out.insert(inst.id.clone(), prober.probe(inst));
+                        }
+                        ProbeBatchResults::Full(out)
                     }
-                    out
+                    ProbeMode::KeyringOnly => {
+                        let mut out = HashMap::with_capacity(instances.len());
+                        for inst in &instances {
+                            out.insert(inst.id.clone(), prober.probe_keyring_only(inst));
+                        }
+                        ProbeBatchResults::KeyringOnly(out)
+                    }
                 }))
-                .unwrap_or_default();
+                .unwrap_or_else(|_| match mode {
+                    ProbeMode::Full => ProbeBatchResults::Full(HashMap::new()),
+                    ProbeMode::KeyringOnly => ProbeBatchResults::KeyringOnly(HashMap::new()),
+                });
                 if let Ok(mut guard) = pending.lock() {
                     *guard = Some(ProbeBatch { generation, results });
                 }
@@ -724,7 +816,10 @@ impl ProbeRunner {
             if let Ok(mut guard) = self.pending.lock() {
                 *guard = Some(ProbeBatch {
                     generation,
-                    results: HashMap::new(),
+                    results: match mode {
+                        ProbeMode::Full => ProbeBatchResults::Full(HashMap::new()),
+                        ProbeMode::KeyringOnly => ProbeBatchResults::KeyringOnly(HashMap::new()),
+                    },
                 });
             }
             let byte = 1u8;
@@ -748,9 +843,9 @@ impl ProbeRunner {
         }
         let batch = self.pending.lock().ok().and_then(|mut g| g.take())?;
         self.in_flight_gen = None;
-        if let Some(next_instances) = self.queued.take() {
+        if let Some((next_mode, next_instances)) = self.queued.take() {
             let generation = self.next_gen;
-            self.spawn_batch(generation, next_instances);
+            self.spawn_batch(generation, next_mode, next_instances);
         }
         Some(batch)
     }
@@ -885,6 +980,7 @@ mod tests {
                     state_detail: None,
                     sensitive_env_set: Vec::new(),
                     keyring_locked: false,
+                    keyring_probed: true,
                 }
             }
         }
@@ -907,7 +1003,7 @@ mod tests {
         // While g1 is blocked in SlowProber, queue [a, b] and then [c]; all three must run.
         let _g2 = runner.request_probe(vec![a.clone(), b.clone()]);
         let g3 = runner.request_probe(vec![c.clone()]);
-        assert_eq!(runner.queued.as_ref().map(Vec::len), Some(3));
+        assert_eq!(runner.queued.as_ref().map(|(_, v)| v.len()), Some(3));
 
         // Release g1, take g1 (which starts the merged batch), then release the 3 probes in the merged batch.
         barrier.wait();
@@ -933,9 +1029,12 @@ mod tests {
         }
         let batch = got2.expect("merged queued batch finished");
         assert_eq!(batch.generation, g3);
-        assert!(batch.results.contains_key("a"));
-        assert!(batch.results.contains_key("b"));
-        assert!(batch.results.contains_key("c"));
+        let ProbeBatchResults::Full(results) = batch.results else {
+            panic!("expected Full probe batch");
+        };
+        assert!(results.contains_key("a"));
+        assert!(results.contains_key("b"));
+        assert!(results.contains_key("c"));
     }
 
     #[test]

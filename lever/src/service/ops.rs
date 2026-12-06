@@ -499,7 +499,7 @@ impl Service {
                     None => return Err(error_outcome("no-harness", "No harness is available.")),
                 },
             };
-            let inst = self.resolve_runnable_instance(&instance_id, false, None)?;
+            let inst = self.resolve_send_instance(&instance_id, false, None)?;
             if let Some(m) = parsed.requested_mode {
                 self.check_mode(Some(&instance_id), m)?;
             }
@@ -569,7 +569,7 @@ impl Service {
                 "Moving a thread to another harness is not supported yet.",
             ));
         }
-        let inst = self.resolve_runnable_instance(&instance_id, true, meta.harness_name.as_deref())?;
+        let inst = self.resolve_send_instance(&instance_id, true, meta.harness_name.as_deref())?;
         if let Some(m) = parsed.requested_mode {
             self.check_mode(Some(&instance_id), m)?;
         }
@@ -823,6 +823,44 @@ impl Service {
             AttachedSharePayload::default()
         };
 
+        // If this send needs to start a harness process for an instance with
+        // `sensitive_env`, read the keyring BEFORE recording the thread or
+        // turn in SQLite so a locked keyring refuses cleanly and leaves no
+        // thread behind (Issue #631 / ADR 0062).
+        let thread_key = HarnessKey::Thread(target.thread_id.clone());
+        let needs_spawn = !self.harnesses.contains_key(&thread_key)
+            || (self.harnesses.get(&thread_key).is_some_and(|s| s.env_stale)
+                && !self.slot_has_active_work(&thread_key));
+        let pre_resolved_cfg = if needs_spawn
+            && self
+                .instance_config(&target.instance_id)
+                .is_some_and(|inst| !inst.sensitive_env.is_empty())
+        {
+            match self.resolve_harness_config(&target.instance_id) {
+                Ok(cfg) => {
+                    if self
+                        .instances
+                        .probed
+                        .get(&target.instance_id)
+                        .is_some_and(|p| p.keyring_locked)
+                    {
+                        self.apply_unlocked_secret_probe(&target.instance_id, &[], None);
+                        self.request_keyring_probe();
+                    }
+                    Some(cfg)
+                }
+                Err(crate::keyring::KeyringError::Locked(msg)) => {
+                    self.request_keyring_probe();
+                    return error_outcome("locked", &msg);
+                }
+                Err(crate::keyring::KeyringError::Failed(msg)) => {
+                    return error_outcome("keyring-error", &msg);
+                }
+            }
+        } else {
+            None
+        };
+
         let now = unix_now();
         let title = initial_title(parsed.text);
 
@@ -941,7 +979,6 @@ impl Service {
         }
 
         let handoff_pending = handoff_prompt.is_some();
-        let thread_key = HarnessKey::Thread(target.thread_id.clone());
         self.clear_idle_since(&thread_key);
         if !is_person || !attached.audits.is_empty() {
             self.turns.fulcrum_turn_active.insert(target.thread_id.clone());
@@ -970,7 +1007,7 @@ impl Service {
         );
 
         // Ensure this thread's own harness process is running, then dispatch session/prompt.
-        if let Err(err) = self.ensure_harness(thread_key, &target.instance_id, log) {
+        if let Err(err) = self.ensure_harness_with_config(thread_key, &target.instance_id, pre_resolved_cfg, log) {
             broadcasts.extend(self.fail_turn(&target.thread_id, turn, &err, log));
             return RequestOutcome {
                 reply: Some(json!({ "reply": "sent", "thread": target.thread_id, "turn": turn })),

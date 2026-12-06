@@ -201,19 +201,20 @@ print(json.dumps({
 }))
 ' < "$tmp/secret" | lever_req)
 
-python3 -c '
+printf '%s' "$set_reply" | python3 -c '
 import json, sys
 secret = open(sys.argv[1], "r", encoding="utf-8").read()
-rep = json.loads(sys.argv[2])
+raw = sys.stdin.read()
+rep = json.loads(raw)
 inst = rep.get("instance", {})
 ok = (
     rep.get("reply") == "instance"
     and inst.get("sensitive_env") == ["CROWBAR_BOOT_SECRET"]
     and inst.get("sensitive_env_set") == ["CROWBAR_BOOT_SECRET"]
-    and secret not in sys.argv[2]
+    and secret not in raw
 )
 print("set-reply", "ok" if ok else "bad")
-' "$tmp/secret" "$set_reply"
+' "$tmp/secret"
 
 # 2. Kill the keyring daemon so it is locked; Lever must report `locked` and
 #    refuse `send`, then recover by itself when crowbar-unlock unlocks it.
@@ -264,9 +265,25 @@ done
 echo "recovered-state $recovered_state"
 echo "recovered-set $recovered_set"
 
-# 3. Restart Lever and verify the harness starts with the secret in its environment.
+# 3. Restart Lever, wait for its post-restart probe to see the unlocked secret,
+#    and verify the harness starts with the secret in its environment.
 sv restart /var/service/crowbar-lever >/dev/null
 wait_lever_person
+t=$(($(date +%s) + 15))
+while [ "$(date +%s)" -lt "$t" ]; do
+    insts=$(printf '{"op":"instances"}' | lever_req)
+    ready_after_restart=$(printf '%s' "$insts" | python3 -c '
+import json, sys
+data = json.loads(sys.stdin.read())
+for i in data.get("instances", []):
+    if i.get("id") == "boot-secret-acp":
+        ok = i.get("state") == "ready" and i.get("sensitive_env_set") == ["CROWBAR_BOOT_SECRET"]
+        print("yes" if ok else "no")
+        break
+')
+    [ "$ready_after_restart" = "yes" ] && break
+    sleep 0.2
+done
 
 send_reply=$(printf '{"op":"send","thread":null,"instance":"boot-secret-acp","text":"check env"}' | lever_req)
 echo "send-reply $(python3 -c 'import json, sys; print(json.loads(sys.argv[1]).get("reply", ""))' "$send_reply")"
@@ -310,12 +327,16 @@ print("leaked", leaked)
 rm_reply=$(printf '{"op":"remove-instance","id":"boot-secret-acp"}' | lever_req)
 echo "remove-reply $(python3 -c 'import json, sys; print(json.loads(sys.argv[1]).get("reply", ""))' "$rm_reply")"
 
-after_val=$(app timeout 10 secret-tool lookup crowbaros lever-env instance boot-secret-acp variable CROWBAR_BOOT_SECRET 2>/dev/null)
-after_rc=$?
-if [ "$after_rc" -ne 0 ] && [ -z "$after_val" ]; then
-    echo "keyring-after-remove gone"
+if [ "$(locked)" != "0" ]; then
+    echo "keyring-after-remove locked-or-unreachable"
 else
-    echo "keyring-after-remove still-present"
+    after_val=$(app timeout 10 secret-tool lookup crowbaros lever-env instance boot-secret-acp variable CROWBAR_BOOT_SECRET 2>/dev/null)
+    after_rc=$?
+    if [ "$after_rc" -ne 0 ] && [ -z "$after_val" ]; then
+        echo "keyring-after-remove gone"
+    else
+        echo "keyring-after-remove still-present"
+    fi
 fi
 
 echo "prompts $(grep -c 'Prompter' /var/log/crowbar-launcher.log)"

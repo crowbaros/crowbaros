@@ -853,7 +853,12 @@ impl LeverSettingsState {
             return None;
         }
         let inst = self.selected_instance()?;
-        if !inst.config.enabled || matches!(inst.state, InstanceState::NotInstalled | InstanceState::Off) {
+        if !inst.config.enabled
+            || matches!(
+                inst.state,
+                InstanceState::NotInstalled | InstanceState::Off | InstanceState::Locked
+            )
+        {
             return None;
         }
         Some(inst.config.id.clone())
@@ -889,7 +894,12 @@ impl LeverSettingsState {
         }
         let id = self.effective_titles().instance?;
         let inst = self.instance(&id)?;
-        if !inst.config.enabled || matches!(inst.state, InstanceState::NotInstalled | InstanceState::Off) {
+        if !inst.config.enabled
+            || matches!(
+                inst.state,
+                InstanceState::NotInstalled | InstanceState::Off | InstanceState::Locked
+            )
+        {
             return None;
         }
         Some(id)
@@ -3852,6 +3862,10 @@ mod tests {
             sensitive_var_state(state.instance("opencode").unwrap(), "OPENAI_API_KEY"),
             SensitiveVarState::Locked
         );
+        assert_eq!(state.selected_models_fetch_target(), None);
+        state.titles.instance = Some("opencode".into());
+        assert_eq!(state.titles_fetch_target(), None);
+        state.titles.instance = None;
         assert!(!state.set_sensitive_env("OPENAI_API_KEY", SecretValue::new("new"), &backend));
         assert!(
             state

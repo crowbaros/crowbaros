@@ -43,7 +43,7 @@ pub struct LeverSettingsView {
     pub color_picker_open: bool,
     pub adding_env: bool,
     pub new_env_sensitive: bool,
-    pub editing_secret_var: Option<String>,
+    pub editing_secret_var: Option<(String, String)>,
     pub adding_model: bool,
     pub wiz_new_env_sensitive: bool,
     root_focus: FocusHandle,
@@ -353,17 +353,17 @@ impl LeverSettingsView {
 
     pub fn clear_edit_secret_input(&mut self, cx: &mut Context<Self>) {
         self.edit_secret_input.update(cx, |i, cx| {
-            let _ = i.take_text(cx);
+            drop(crowbar_ipc::protocol::SecretValue::new(i.take_text(cx)));
         });
     }
 
     pub fn clear_secret_inputs(&mut self, cx: &mut Context<Self>) {
         self.new_env_secret_input.update(cx, |i, cx| {
-            let _ = i.take_text(cx);
+            drop(crowbar_ipc::protocol::SecretValue::new(i.take_text(cx)));
         });
         self.clear_edit_secret_input(cx);
         self.wiz_new_env_secret_input.update(cx, |i, cx| {
-            let _ = i.take_text(cx);
+            drop(crowbar_ipc::protocol::SecretValue::new(i.take_text(cx)));
         });
         self.editing_secret_var = None;
     }
@@ -802,18 +802,34 @@ impl LeverSettingsView {
     }
 
     fn on_escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing_secret_var.take().is_some() {
+            self.clear_edit_secret_input(cx);
+            cx.notify();
+            return;
+        }
+        if std::mem::take(&mut self.adding_env) {
+            self.new_env_sensitive = false;
+            self.clear_secret_inputs(cx);
+            cx.notify();
+            return;
+        }
         if self.open_dropdown.take().is_some()
             || std::mem::take(&mut self.color_picker_open)
-            || std::mem::take(&mut self.adding_env)
             || std::mem::take(&mut self.adding_model)
         {
             cx.notify();
             return;
         }
+        let had_wizard = self.state.add_wizard.is_some();
         if self.state.handle_escape() {
+            self.clear_secret_inputs(cx);
             window.remove_window();
             cx.quit();
         } else {
+            if had_wizard && self.state.add_wizard.is_none() {
+                self.wiz_new_env_sensitive = false;
+                self.clear_secret_inputs(cx);
+            }
             cx.notify();
         }
     }
@@ -879,6 +895,9 @@ impl LeverSettingsView {
                 self.action_cb(cx, move |this, _, cx| {
                     this.open_dropdown = None;
                     this.color_picker_open = false;
+                    this.adding_env = false;
+                    this.new_env_sensitive = false;
+                    this.clear_secret_inputs(cx);
                     this.state.set_page_local(page, this.backend.as_ref());
                     if page == PageId::Threads {
                         this.spawn_preload_threads_page(cx);
@@ -1069,7 +1088,10 @@ impl LeverSettingsView {
                                         this.open_dropdown = None;
                                         this.color_picker_open = false;
                                         this.adding_env = false;
+                                        this.new_env_sensitive = false;
+                                        this.wiz_new_env_sensitive = false;
                                         this.adding_model = false;
+                                        this.clear_secret_inputs(cx);
                                         if is_install {
                                             this.spawn_install(cx);
                                         } else if is_unsaved_add {

@@ -815,7 +815,11 @@ fn render_instance_detail(
     for (idx, key) in sensitive_env.iter().enumerate() {
         let var_state = sensitive_var_state(inst, key);
         let is_locked = var_state == SensitiveVarState::Locked;
-        let is_editing = !is_locked && view.editing_secret_var.as_deref() == Some(key.as_str());
+        let is_editing = !is_locked
+            && view
+                .editing_secret_var
+                .as_ref()
+                .is_some_and(|(eid, evar)| eid == &id && evar == key);
         let dot_color = match var_state {
             SensitiveVarState::Set => palette.success,
             SensitiveVarState::NotSet => palette.muted,
@@ -833,6 +837,8 @@ fn render_instance_detail(
         let rm_sec_focused = rm_sec_focus.is_focused(window);
         let key_for_edit = key.clone();
         let key_for_remove = key.clone();
+        let id_for_edit = id.clone();
+        let id_for_remove = id.clone();
 
         pane = pane.child(
             div()
@@ -895,10 +901,11 @@ fn render_instance_detail(
                                 edit_btn_focused,
                                 palette,
                                 view.action_cb(cx, move |this, _, cx| {
-                                    if this.editing_secret_var.as_deref() == Some(key_for_edit.as_str()) {
+                                    let target = (id_for_edit.clone(), key_for_edit.clone());
+                                    if this.editing_secret_var.as_ref() == Some(&target) {
                                         this.editing_secret_var = None;
                                     } else {
-                                        this.editing_secret_var = Some(key_for_edit.clone());
+                                        this.editing_secret_var = Some(target);
                                     }
                                     this.clear_edit_secret_input(cx);
                                     cx.notify();
@@ -915,7 +922,11 @@ fn render_instance_detail(
                             rm_sec_focused,
                             palette,
                             view.action_cb(cx, move |this, _, cx| {
-                                if this.editing_secret_var.as_deref() == Some(key_for_remove.as_str()) {
+                                if this
+                                    .editing_secret_var
+                                    .as_ref()
+                                    .is_some_and(|(eid, evar)| eid == &id_for_remove && evar == &key_for_remove)
+                                {
                                     this.editing_secret_var = None;
                                     this.clear_edit_secret_input(cx);
                                 }
@@ -1014,7 +1025,7 @@ fn render_instance_detail(
                                         let _ = i.take_text(cx);
                                     });
                                     this.new_env_secret_input.update(cx, |i, cx| {
-                                        let _ = i.take_text(cx);
+                                        drop(SecretValue::new(i.take_text(cx)));
                                     });
                                     this.new_env_sensitive = false;
                                     this.adding_env = false;
@@ -1045,8 +1056,11 @@ fn render_instance_detail(
                             palette,
                             view.action_cb(cx, |this, _, cx| {
                                 this.new_env_sensitive = !this.new_env_sensitive;
+                                this.new_env_val_input.update(cx, |i, cx| {
+                                    drop(SecretValue::new(i.take_text(cx)));
+                                });
                                 this.new_env_secret_input.update(cx, |i, cx| {
-                                    let _ = i.take_text(cx);
+                                    drop(SecretValue::new(i.take_text(cx)));
                                 });
                                 cx.notify();
                             }),
@@ -1163,7 +1177,7 @@ fn render_models_section(
                         refresh_id,
                         "Refresh",
                         false,
-                        connected && inst.config.enabled,
+                        connected && inst.config.enabled && inst.state != crowbar_ipc::protocol::InstanceState::Locked,
                         &refresh_focus,
                         refresh_focused,
                         palette,
@@ -1833,8 +1847,7 @@ fn render_add_wizard(
                                                 return;
                                             }
                                             if this.wiz_new_env_sensitive {
-                                                let v = this.wiz_new_env_secret_input.read(cx).text().to_string();
-                                                if v.is_empty() {
+                                                if this.wiz_new_env_secret_input.read(cx).text().is_empty() {
                                                     if let Some(w) = this.state.add_wizard.as_mut() {
                                                         w.error = Some(format!("Enter a secret value for {key}."));
                                                     }
@@ -1842,13 +1855,14 @@ fn render_add_wizard(
                                                     return;
                                                 }
                                                 let _ = this.wiz_new_env_key_input.update(cx, |i, cx| i.take_text(cx));
-                                                let _ =
-                                                    this.wiz_new_env_secret_input.update(cx, |i, cx| i.take_text(cx));
+                                                let v = SecretValue::new(
+                                                    this.wiz_new_env_secret_input.update(cx, |i, cx| i.take_text(cx)),
+                                                );
                                                 if let Some(w) = this.state.add_wizard.as_mut() {
                                                     w.error = None;
                                                     w.env.retain(|(ek, _)| ek != key);
                                                     w.sensitive_env.retain(|(ek, _)| ek != key);
-                                                    w.sensitive_env.push((key.to_string(), SecretValue::new(v)));
+                                                    w.sensitive_env.push((key.to_string(), v));
                                                 }
                                             } else {
                                                 let _ = this.wiz_new_env_key_input.update(cx, |i, cx| i.take_text(cx));
@@ -1886,8 +1900,11 @@ fn render_add_wizard(
                                         palette,
                                         view.action_cb(cx, |this, _, cx| {
                                             this.wiz_new_env_sensitive = !this.wiz_new_env_sensitive;
+                                            this.wiz_new_env_val_input.update(cx, |i, cx| {
+                                                drop(SecretValue::new(i.take_text(cx)));
+                                            });
                                             this.wiz_new_env_secret_input.update(cx, |i, cx| {
-                                                let _ = i.take_text(cx);
+                                                drop(SecretValue::new(i.take_text(cx)));
                                             });
                                             cx.notify();
                                         }),
@@ -1926,6 +1943,8 @@ fn render_add_wizard(
             palette,
             view.action_cb(cx, |this, _, cx| {
                 this.state.cancel_add_wizard();
+                this.wiz_new_env_sensitive = false;
+                this.clear_secret_inputs(cx);
                 cx.notify();
             }),
         ))
@@ -1965,6 +1984,8 @@ fn render_add_wizard(
                 view.action_cb(cx, |this, _, cx| {
                     this.pull_wizard_inputs(cx);
                     if this.state.finish_add_wizard(this.backend.as_ref()) {
+                        this.wiz_new_env_sensitive = false;
+                        this.clear_secret_inputs(cx);
                         this.sync_detail_inputs(cx);
                         this.spawn_preload_selected_models(cx);
                     }

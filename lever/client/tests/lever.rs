@@ -130,10 +130,13 @@ impl Lab {
         cmd.arg("--settings").arg(&settings_path);
 
         // Lever reads the person's OpenCode settings and store: here the person has none.
+        // Also isolate D-Bus/runtime so host tests never touch the host's session bus.
         let home = self.directory.join("home");
         cmd.env("HOME", &home)
             .env("XDG_CONFIG_HOME", home.join(".config"))
-            .env("XDG_DATA_HOME", home.join(".local/share"));
+            .env("XDG_DATA_HOME", home.join(".local/share"))
+            .env("XDG_RUNTIME_DIR", self.directory.join("runtime"))
+            .env_remove("DBUS_SESSION_BUS_ADDRESS");
         for key in ["OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG_CONTENT"] {
             cmd.env_remove(key);
         }
@@ -2541,6 +2544,8 @@ fn harnesses_command_lists_states_and_starts_thread_on_named_instance() {
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("XDG_DATA_HOME", home.join(".local/share"))
+        .env("XDG_RUNTIME_DIR", lab.directory.join("runtime"))
+        .env_remove("DBUS_SESSION_BUS_ADDRESS")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -2701,6 +2706,8 @@ fn onboarding_sign_in_runs_selected_opencode_instance_with_isolated_env() {
         .args(["--person-uid", &uid().to_string()])
         .arg("--settings")
         .arg(&settings_path)
+        .env("XDG_RUNTIME_DIR", lab.directory.join("runtime"))
+        .env_remove("DBUS_SESSION_BUS_ADDRESS")
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     lab.children.push(lever.spawn().expect("start lever"));

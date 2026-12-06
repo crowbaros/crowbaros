@@ -691,7 +691,9 @@ fn start_lever_in_cgroup(dir: &Path, cgroup: &DelegatedCgroupGuard, script: &Pat
     let home = dir.join("lever-home");
     cmd.env("HOME", &home)
         .env("XDG_CONFIG_HOME", home.join(".config"))
-        .env("XDG_DATA_HOME", home.join(".local/share"));
+        .env("XDG_DATA_HOME", home.join(".local/share"))
+        .env("XDG_RUNTIME_DIR", dir.join("runtime"))
+        .env_remove("DBUS_SESSION_BUS_ADDRESS");
     for key in [
         "OPENCODE_CONFIG",
         "OPENCODE_CONFIG_DIR",

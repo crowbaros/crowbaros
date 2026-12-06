@@ -23,7 +23,7 @@ mod updates;
 #[cfg(test)]
 mod tests;
 
-pub use discovery::{AcpSessionDiscoverer, discoverer_for_harness};
+pub use discovery::{AcpSessionDiscoverer, discoverer_for_harness, discoverer_for_harness_with_keyring};
 
 use crate::harness::{
     EffortSelector, ExternalSession, Harness, HarnessCapabilities, HarnessConfig, HarnessEvent, HarnessFactory,
