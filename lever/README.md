@@ -110,7 +110,10 @@ Harness instances are never passed on Lever's command line.
   `unsupported-version` (with the observed version). Each instance also says
   whether its program was found (`installed`), an instance that is `off`
   included, so Lever Settings can offer to install it. A program installed
-  at a terminal shows at the next look and switches nothing on.
+  at a terminal shows at the next look and switches nothing on. A Claude
+  Code instance whose `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, or
+  `CLAUDE_CODE_OAUTH_TOKEN` is set in the keyring is `signed-in`, though
+  Lever's probe runs without the value.
 - **Sensitive environment variables in the keyring.** An instance's
   `sensitive_env` array in `lever.json` lists variable names alone; their
   values live in the person's keyring through the Freedesktop Secret Service
