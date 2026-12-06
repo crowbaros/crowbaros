@@ -170,6 +170,24 @@ pub enum ThreadAction {
     AskDelete,
     Delete,
     CancelDelete,
+    /// Name a thread from its row in the list.
+    Rename {
+        thread: String,
+        title: String,
+    },
+    /// Have a Model write a thread's title again.
+    RegenerateTitle(String),
+    /// Show a thread as not looked at since its last turn ended.
+    MarkUnread(String),
+    /// Archive a thread from its row, whichever thread is in front.
+    ArchiveThread(String),
+    /// Ask before deleting a thread from its row.
+    AskDeleteThread(String),
+    /// Copy a thread's folder, the thread as Markdown, or its ID.
+    Copy {
+        thread: String,
+        what: CopyWhat,
+    },
     ChooseFreeModels(bool),
     SignIn,
     OpenSettings {
@@ -217,6 +235,17 @@ pub enum ThreadAction {
     ClearUseShare,
     /// Revoke one specific active use Share (allowance or live turn-use) on the current thread.
     RevokeUseShare(VisualShareTarget),
+}
+
+/// What of a thread its row's menu copies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopyWhat {
+    /// The folder the thread works in.
+    Path,
+    /// The thread as Markdown: its title, then each message and its answer.
+    Thread,
+    /// The thread's ID.
+    Id,
 }
 
 const DEFAULT_COMPOSER_PLACEHOLDER: &str = "Ask the Agent. / for commands";
@@ -483,6 +512,8 @@ pub enum AgentEffect {
     LaunchSettings {
         page: Option<String>,
     },
+    /// Puts text on the person's clipboard.
+    Copy(String),
     AgentKeyboard(bool),
     SyncMarkOverlay,
     SyncAgentView,
@@ -572,6 +603,9 @@ pub struct AgentRenderSnapshot {
     pub list_snapshot: Option<ListSnapshot>,
     pub highlight: usize,
     pub confirm_delete: bool,
+    /// The thread the delete question is about, when it is not the one in
+    /// front.
+    pub delete_target: Option<String>,
     pub project: ProjectFormState,
     pub project_form_open: bool,
     pub expanded_acts: HashSet<String>,
@@ -675,6 +709,17 @@ pub struct AgentController {
     current_draft: String,
     submitted: Option<(String, String)>,
     confirm_delete: bool,
+    /// The thread the delete question is about, when it was asked from a
+    /// row of the list and not of the thread in front.
+    delete_target: Option<String>,
+    /// The threads the person asked to copy, whose Markdown has yet to come.
+    copying: HashSet<String>,
+    /// The thread in front that the person marked unread: it stays so while
+    /// it stays in front.
+    kept_unread: Option<String>,
+    /// The thread Lever was last told the person looked at, until its list
+    /// says so too.
+    seen_sent: Option<String>,
     project: ProjectFormState,
     expanded_acts: HashSet<String>,
     whole_acts: HashSet<String>,
@@ -788,6 +833,10 @@ impl AgentController {
             current_draft: String::new(),
             submitted: None,
             confirm_delete: false,
+            delete_target: None,
+            copying: HashSet::new(),
+            kept_unread: None,
+            seen_sent: None,
             project: ProjectFormState::default(),
             expanded_acts: HashSet::new(),
             whole_acts: HashSet::new(),
@@ -1126,6 +1175,7 @@ impl AgentController {
             list_snapshot,
             highlight: self.highlight,
             confirm_delete: self.confirm_delete,
+            delete_target: self.delete_target.clone(),
             project: self.project.clone(),
             project_form_open: self.project_form_open(),
             expanded_acts: self.expanded_acts.clone(),
@@ -1202,6 +1252,7 @@ impl AgentController {
         self.last_composer_placeholder = DEFAULT_COMPOSER_PLACEHOLDER.to_string();
         self.current_draft.clear();
         self.confirm_delete = false;
+        self.delete_target = None;
         // Where home is does not change with the drawer going up and away.
         self.project = ProjectFormState {
             browse_home: self.project.browse_home.take(),
@@ -1242,6 +1293,12 @@ impl AgentController {
         let is_lifecycle = matches!(event, AgentEvent::Lifecycle { .. });
         let is_project_made = matches!(event, AgentEvent::ProjectMade { .. });
         let is_error = matches!(event, AgentEvent::Error { .. });
+        // A thread the person asked to copy goes to the clipboard as it comes.
+        if let AgentEvent::Transcript { thread, markdown } = &event
+            && self.copying.remove(thread)
+        {
+            effects.push(AgentEffect::Copy(markdown.clone()));
+        }
         let (error_code, error_request) = match &event {
             AgentEvent::Error { code, request, .. } => (Some(code.clone()), request.clone()),
             _ => (None, None),
@@ -1471,6 +1528,7 @@ impl AgentController {
         }
 
         self.sync_pending_question(&mut effects);
+        self.mark_thread_in_front_seen(&mut effects);
 
         if self.drawer_up {
             self.reconcile_ui(&mut effects);
@@ -2000,6 +2058,7 @@ impl AgentController {
                 }
             }
         }
+        self.mark_thread_in_front_seen(&mut effects);
         effects
     }
 
@@ -2132,6 +2191,73 @@ impl AgentController {
             effects.push(AgentEffect::SyncAgentView);
             effects.push(AgentEffect::NotifyDrawer);
         }
+    }
+
+    /// Archives or deletes `thread`, whichever thread is in front. Work in
+    /// the thread in front is stopped before it is deleted, and Lever
+    /// refuses to delete any other thread that is working.
+    fn end_thread(&mut self, thread: String, delete: bool, effects: &mut Vec<AgentEffect>) {
+        let in_front = self.state.thread.as_deref() == Some(thread.as_str());
+        if !self.state.configured || (delete && in_front && self.state.can_stop()) {
+            return;
+        }
+        self.drafts.remove(&thread);
+        self.pending_once_clipboard.remove(&thread);
+        self.pending_once_visual.remove(&thread);
+        self.pending_once_use.remove(&thread);
+        self.pending_clipboard_allowance.remove(&thread);
+        self.pending_visual_allowance.remove(&thread);
+        self.pending_use_allowance.remove(&thread);
+        self.clipboard_attach_on_next_send.remove(&thread);
+        self.visual_attach_on_next_send.remove(&thread);
+        self.use_attach_on_next_send.remove(&thread);
+        self.allowance_holders.retain(|key, _| key.thread != thread);
+        self.orphaned_allowances.retain(|key| key.thread != thread);
+        // Only the thread in front waits on Lever's answer to be shown.
+        if in_front {
+            self.state.loading = true;
+        }
+        self.state.error = None;
+        effects.push(AgentEffect::RevokeShare {
+            thread: thread.clone(),
+            kind: None,
+            target: None,
+            token: None,
+        });
+        effects.push(AgentEffect::SendLeverCommand(AgentCommand::Lifecycle {
+            thread,
+            delete,
+        }));
+    }
+
+    /// Tells Lever the person has looked at the thread in front, once, when
+    /// the drawer shows it and it is unread. A thread the person marked
+    /// unread while it was in front stays so until they leave it.
+    fn mark_thread_in_front_seen(&mut self, effects: &mut Vec<AgentEffect>) {
+        let unread =
+            |id: &str, threads: &[super::types::ThreadSummary]| threads.iter().any(|t| t.thread == id && t.unread);
+        if let Some(sent) = self.seen_sent.as_deref()
+            && !unread(sent, &self.state.threads)
+        {
+            self.seen_sent = None;
+        }
+        if !self.drawer_up || self.state.list_view || self.confirm_delete || !self.state.configured {
+            return;
+        }
+        let Some(thread) = self.state.thread.clone() else {
+            return;
+        };
+        if !unread(&thread, &self.state.threads)
+            || self.kept_unread.as_deref() == Some(thread.as_str())
+            || self.seen_sent.as_deref() == Some(thread.as_str())
+        {
+            return;
+        }
+        self.seen_sent = Some(thread.clone());
+        effects.push(AgentEffect::SendLeverCommand(AgentCommand::MarkUnread {
+            thread,
+            unread: false,
+        }));
     }
 
     fn set_composer_text(&mut self, text: impl Into<String>, effects: &mut Vec<AgentEffect>) {
@@ -2591,6 +2717,10 @@ impl AgentController {
                 | ThreadAction::PickUseShare { .. }
                 | ThreadAction::ClearUseShare
                 | ThreadAction::RevokeUseShare(_)
+                | ThreadAction::Rename { .. }
+                | ThreadAction::RegenerateTitle(_)
+                | ThreadAction::MarkUnread(_)
+                | ThreadAction::Copy { .. }
         );
         if (self.state.sending || self.state.loading) && !allowed_while_busy {
             return false;
@@ -2601,7 +2731,9 @@ impl AgentController {
                 self.collapsed_ask_id = None;
                 self.sync_composer_placeholder(effects);
                 self.state.list_view = true;
+                self.kept_unread = None;
                 self.confirm_delete = false;
+                self.delete_target = None;
                 self.share_menu = None;
                 self.visual_picker_target = None;
                 self.project.close();
@@ -2614,7 +2746,9 @@ impl AgentController {
                 }
                 self.take_pending_question(true);
                 self.collapsed_ask_id = None;
+                self.kept_unread = None;
                 self.confirm_delete = false;
+                self.delete_target = None;
                 self.share_menu = None;
                 self.visual_picker_target = None;
                 self.project.close();
@@ -2747,44 +2881,96 @@ impl AgentController {
             ThreadAction::AskDelete => {
                 self.project.close();
                 self.confirm_delete = true;
+                self.delete_target = None;
+                effects.push(AgentEffect::Focus(FocusTarget::Surface));
+            }
+            ThreadAction::AskDeleteThread(thread) => {
+                self.project.close();
+                self.share_menu = None;
+                self.confirm_delete = true;
+                // The thread in front is asked about as it always was.
+                self.delete_target = (self.state.thread.as_deref() != Some(thread.as_str())).then_some(thread);
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
             ThreadAction::CancelDelete => {
                 self.confirm_delete = false;
-                effects.push(AgentEffect::Focus(FocusTarget::Composer));
+                self.delete_target = None;
+                effects.push(AgentEffect::Focus(
+                    if self.state.list_view || self.state.thread.is_none() {
+                        FocusTarget::Surface
+                    } else {
+                        FocusTarget::Composer
+                    },
+                ));
             }
             ThreadAction::Archive | ThreadAction::Delete => {
                 let delete = matches!(action, ThreadAction::Delete);
-                if !(delete && self.state.can_stop())
-                    && self.state.configured
-                    && let Some(thread) = self.state.thread.clone()
-                {
-                    self.drafts.remove(&thread);
-                    self.pending_once_clipboard.remove(&thread);
-                    self.pending_once_visual.remove(&thread);
-                    self.pending_once_use.remove(&thread);
-                    self.pending_clipboard_allowance.remove(&thread);
-                    self.pending_visual_allowance.remove(&thread);
-                    self.pending_use_allowance.remove(&thread);
-                    self.clipboard_attach_on_next_send.remove(&thread);
-                    self.visual_attach_on_next_send.remove(&thread);
-                    self.use_attach_on_next_send.remove(&thread);
-                    self.allowance_holders.retain(|key, _| key.thread != thread);
-                    self.orphaned_allowances.retain(|key| key.thread != thread);
-                    self.state.loading = true;
-                    effects.push(AgentEffect::RevokeShare {
-                        thread: thread.clone(),
-                        kind: None,
-                        target: None,
-                        token: None,
-                    });
-                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::Lifecycle {
-                        thread,
-                        delete,
-                    }));
+                let target = self
+                    .delete_target
+                    .take()
+                    .filter(|_| delete)
+                    .or_else(|| self.state.thread.clone());
+                if let Some(thread) = target {
+                    self.end_thread(thread, delete, effects);
                 }
                 self.confirm_delete = false;
             }
+            ThreadAction::ArchiveThread(thread) => self.end_thread(thread, false, effects),
+            ThreadAction::Rename { thread, title } => {
+                let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+                let named = self
+                    .state
+                    .threads
+                    .iter()
+                    .find(|t| t.thread == thread)
+                    .map(|t| t.title.as_str());
+                if title.is_empty() {
+                    self.state.error = Some("A thread's title cannot be empty.".into());
+                } else if named != Some(title.as_str()) && self.state.configured {
+                    self.state.error = None;
+                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::Rename { thread, title }));
+                }
+            }
+            ThreadAction::RegenerateTitle(thread) => {
+                if self.state.configured {
+                    self.state.error = None;
+                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::RegenerateTitle { thread }));
+                }
+            }
+            ThreadAction::MarkUnread(thread) => {
+                if self.state.configured {
+                    if self.state.thread.as_deref() == Some(thread.as_str()) {
+                        self.kept_unread = Some(thread.clone());
+                    }
+                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::MarkUnread {
+                        thread,
+                        unread: true,
+                    }));
+                }
+            }
+            ThreadAction::Copy { thread, what } => match what {
+                CopyWhat::Id => effects.push(AgentEffect::Copy(thread)),
+                CopyWhat::Path => {
+                    let folder = self
+                        .state
+                        .threads
+                        .iter()
+                        .find(|t| t.thread == thread)
+                        .map(|t| t.cwd.clone())
+                        .filter(|cwd| !cwd.is_empty());
+                    match folder {
+                        Some(folder) => effects.push(AgentEffect::Copy(folder)),
+                        None => self.state.error = Some("This thread has no folder to copy.".into()),
+                    }
+                }
+                CopyWhat::Thread => {
+                    if self.state.configured {
+                        self.state.error = None;
+                        self.copying.insert(thread.clone());
+                        effects.push(AgentEffect::SendLeverCommand(AgentCommand::Transcript { thread }));
+                    }
+                }
+            },
             ThreadAction::Unqueue(id) => {
                 if self.state.configured
                     && let Some(thread) = self.state.thread.clone()

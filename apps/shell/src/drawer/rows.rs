@@ -1,0 +1,673 @@
+// SPDX-License-Identifier: MIT
+//! What a row of the thread list says, apart from how it is drawn: the
+//! thread's project, its title, how it stands, its Model, and its harness.
+//! The row's name in the tree is made here too, so the Agent and a screen
+//! reader are told what the row shows.
+
+use crate::agent::types::ThreadSummary;
+use crowbar_ipc::protocol::{HarnessInstanceStatus, HarnessKind, InstanceState};
+
+/// What the right of a row's first line says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Stand {
+    /// A request of the thread waits for the person.
+    Waiting,
+    Working,
+    /// The thread's newest turn failed.
+    Failed,
+    /// A turn ended that the person has not looked at.
+    Done,
+    /// Nothing to say but how long ago the thread last changed.
+    Ago(String),
+}
+
+impl Stand {
+    /// What the row shows, and the tree says.
+    pub(crate) fn label(&self) -> &str {
+        match self {
+            Stand::Waiting => "Waiting for you",
+            Stand::Working => "Working",
+            Stand::Failed => "Failed",
+            Stand::Done => "Done",
+            Stand::Ago(ago) => ago,
+        }
+    }
+}
+
+/// Why a harness's icon is dimmed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Dimmed {
+    /// The instance is switched off in Lever Settings.
+    Off,
+    /// The instance is no longer among the person's harnesses.
+    Removed,
+}
+
+/// A thread's harness, as its icon at the right of the row's third line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HarnessMark {
+    /// The letters in the icon, as Lever Settings shows the instance.
+    pub letters: String,
+    /// The instance's name, or the harness's where the instance is gone.
+    pub name: String,
+    /// The instance's accent colour, where it has one that can be read.
+    pub accent: Option<u32>,
+    pub dimmed: Option<Dimmed>,
+}
+
+/// One row of the thread list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ThreadRow {
+    /// The project's name, or that the thread has none.
+    pub project: String,
+    pub has_project: bool,
+    pub title: String,
+    pub stand: Stand,
+    /// The thread's Model, or its harness where it has yet to take one.
+    pub model: String,
+    /// How many subagents and waits the thread has.
+    pub notes: Option<String>,
+    pub harness: HarnessMark,
+    /// A turn ended that the person has not looked at.
+    pub unread: bool,
+    /// A Model is writing the thread's title.
+    pub titling: bool,
+}
+
+/// `#rrggbb` as a colour.
+pub(crate) fn parse_hex_accent(raw: &str) -> Option<u32> {
+    let hex = raw.trim().strip_prefix('#')?;
+    if hex.len() != 6 {
+        return None;
+    }
+    u32::from_str_radix(hex, 16).ok()
+}
+
+/// The letters Lever Settings shows for a kind of harness.
+fn kind_letters(kind: HarnessKind) -> &'static str {
+    match kind {
+        HarnessKind::OpenCode => "OC",
+        HarnessKind::ClaudeCode => "CC",
+        HarnessKind::Acp => "ACP",
+    }
+}
+
+/// The first letters of a harness's name, for one whose instance is gone.
+fn name_letters(name: &str) -> String {
+    let mut letters = String::new();
+    let mut before: Option<char> = None;
+    for c in name.chars() {
+        // A word starts after what is not a letter or a digit, and at a
+        // capital that follows a small letter, as in OpenCode.
+        let starts = c.is_alphanumeric()
+            && before.is_none_or(|b| !b.is_alphanumeric() || (b.is_lowercase() && c.is_uppercase()));
+        if starts && letters.chars().count() < 3 {
+            letters.extend(c.to_uppercase());
+        }
+        before = Some(c);
+    }
+    if letters.is_empty() { "?".into() } else { letters }
+}
+
+/// A thread's title, or that it has none yet.
+pub(crate) fn row_title_or_untitled(title: &str) -> String {
+    if title.trim().is_empty() {
+        "Untitled thread".to_string()
+    } else {
+        title.to_string()
+    }
+}
+
+/// The folder a path ends in.
+fn last_folder(path: &str) -> &str {
+    path.trim_end_matches('/').rsplit('/').next().unwrap_or(path)
+}
+
+/// Whether `cwd` is the person's home, where a thread with no project works.
+/// Until Lever has said where home is, a folder directly under `/home` is
+/// taken for it.
+fn is_home(cwd: &str, home: Option<&str>) -> bool {
+    let cwd = cwd.trim_end_matches('/');
+    match home {
+        Some(home) => cwd == home.trim_end_matches('/'),
+        None => {
+            cwd == "/root"
+                || cwd
+                    .strip_prefix("/home/")
+                    .is_some_and(|rest| !rest.is_empty() && !rest.contains('/'))
+        }
+    }
+}
+
+fn harness_mark(thread: &ThreadSummary, instances: &[HarnessInstanceStatus]) -> HarnessMark {
+    let recorded = thread
+        .harness_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
+    let instance = thread
+        .instance
+        .as_deref()
+        .and_then(|id| instances.iter().find(|inst| inst.config.id == id));
+    match instance {
+        Some(inst) => HarnessMark {
+            letters: kind_letters(inst.config.kind).into(),
+            name: inst.config.name.clone(),
+            accent: parse_hex_accent(&inst.config.accent),
+            dimmed: (!inst.config.enabled || inst.state == InstanceState::Off).then_some(Dimmed::Off),
+        },
+        None => {
+            let name = recorded
+                .or(thread.instance.as_deref())
+                .unwrap_or("Unknown harness")
+                .to_string();
+            HarnessMark {
+                letters: name_letters(&name),
+                accent: None,
+                // An instance is known gone only once Lever has said which
+                // there are, and only for a thread that names one.
+                dimmed: (thread.instance.is_some() && !instances.is_empty()).then_some(Dimmed::Removed),
+                name,
+            }
+        }
+    }
+}
+
+/// What `thread`'s row says. `model_name` is the name of its Model where the
+/// shell knows it, `waits` what its waits come to, and `shown` whether the
+/// drawer is showing the thread itself, which the person is then looking at.
+pub(crate) fn thread_row(
+    thread: &ThreadSummary,
+    instances: &[HarnessInstanceStatus],
+    model_name: Option<String>,
+    home: Option<&str>,
+    waits: Option<String>,
+    shown: bool,
+    now: i64,
+) -> ThreadRow {
+    let has_project = !thread.cwd.trim().is_empty() && !is_home(&thread.cwd, home);
+    let project = if has_project {
+        last_folder(&thread.cwd).to_string()
+    } else {
+        "No project".to_string()
+    };
+    let title = row_title_or_untitled(&thread.title);
+    let unread = thread.unread && !shown;
+    let stand = if thread.waiting {
+        Stand::Waiting
+    } else if thread.working {
+        Stand::Working
+    } else if thread.state == "failed" {
+        Stand::Failed
+    } else if unread {
+        Stand::Done
+    } else {
+        Stand::Ago(super::style::ago(now, thread.updated))
+    };
+    let harness = harness_mark(thread, instances);
+    let model = model_name
+        .filter(|name| !name.trim().is_empty())
+        .or_else(|| {
+            thread
+                .model
+                .as_deref()
+                .filter(|id| !id.trim().is_empty())
+                .map(|id| id.rsplit('/').next().unwrap_or(id).to_string())
+        })
+        .unwrap_or_else(|| harness.name.clone());
+    let subagents = match thread.subagents {
+        0 => None,
+        1 => Some("1 subagent".to_string()),
+        n => Some(format!("{n} subagents")),
+    };
+    let notes: Vec<String> = [subagents, waits].into_iter().flatten().collect();
+    ThreadRow {
+        project,
+        has_project,
+        title,
+        stand,
+        model,
+        notes: (!notes.is_empty()).then(|| notes.join("  ·  ")),
+        harness,
+        unread,
+        titling: thread.titling,
+    }
+}
+
+impl ThreadRow {
+    /// The row's name in the tree: everything the row shows, in words, with
+    /// the harness named, since its icon says nothing to a reader of the tree.
+    pub(crate) fn name(&self) -> String {
+        let harness = match self.harness.dimmed {
+            None => format!("on {}", self.harness.name),
+            Some(Dimmed::Off) => format!("on {}, which is off", self.harness.name),
+            Some(Dimmed::Removed) => format!("on {}, which was removed", self.harness.name),
+        };
+        let mut parts = vec![
+            self.title.clone(),
+            if self.has_project {
+                format!("project {}", self.project)
+            } else {
+                "no project".to_string()
+            },
+            format!("Model {}", self.model),
+            harness,
+            match &self.stand {
+                Stand::Ago(ago) if ago == "now" => "changed just now".to_string(),
+                Stand::Ago(ago) => format!("changed {ago} ago"),
+                Stand::Done => "done, unread".to_string(),
+                stand => stand.label().to_lowercase(),
+            },
+        ];
+        if self.unread && !matches!(self.stand, Stand::Done) {
+            parts.push("unread".into());
+        }
+        if self.titling {
+            parts.push("a title is being written".into());
+        }
+        if let Some(notes) = &self.notes {
+            parts.push(notes.replace("  ·  ", ", "));
+        }
+        parts.join(", ")
+    }
+}
+
+/// What a row's menu offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MenuItem {
+    Rename,
+    RegenerateTitle,
+    MarkUnread,
+    /// Opens the menu of what to copy.
+    Copy,
+    CopyPath,
+    CopyThread,
+    CopyId,
+    Archive,
+    Delete,
+}
+
+impl MenuItem {
+    /// The item's name on the shell's control socket, after `thread-menu:`.
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            MenuItem::Rename => "rename",
+            MenuItem::RegenerateTitle => "regenerate-title",
+            MenuItem::MarkUnread => "mark-unread",
+            MenuItem::Copy => "copy",
+            MenuItem::CopyPath => "copy-path",
+            MenuItem::CopyThread => "copy-thread",
+            MenuItem::CopyId => "copy-id",
+            MenuItem::Archive => "archive",
+            MenuItem::Delete => "delete",
+        }
+    }
+}
+
+/// One line of a row's menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MenuEntry {
+    pub item: MenuItem,
+    pub label: &'static str,
+    pub enabled: bool,
+    /// The item cannot be undone, and is drawn so.
+    pub danger: bool,
+}
+
+fn entry(item: MenuItem, label: &'static str, enabled: bool) -> MenuEntry {
+    MenuEntry {
+        item,
+        label,
+        enabled,
+        danger: false,
+    }
+}
+
+/// The menu of `thread`'s row, in the groups a rule is drawn between. An
+/// item that cannot be taken now stays in its place, dimmed, so the menu
+/// keeps its shape from row to row.
+pub(crate) fn thread_menu(thread: &ThreadSummary, connected: bool) -> Vec<Vec<MenuEntry>> {
+    let has_turns = thread.turns > 0;
+    let busy = thread.working || thread.waiting;
+    vec![
+        vec![
+            entry(MenuItem::Rename, "Rename thread", connected),
+            if thread.titling {
+                entry(MenuItem::RegenerateTitle, "Writing a title…", false)
+            } else {
+                entry(MenuItem::RegenerateTitle, "Regenerate title", connected && has_turns)
+            },
+            entry(
+                MenuItem::MarkUnread,
+                "Mark unread",
+                connected && has_turns && !busy && !thread.unread,
+            ),
+        ],
+        vec![entry(MenuItem::Copy, "Copy", true)],
+        vec![
+            entry(MenuItem::Archive, "Archive thread", connected),
+            MenuEntry {
+                danger: true,
+                ..entry(MenuItem::Delete, "Delete", connected && !busy)
+            },
+        ],
+    ]
+}
+
+/// What the Copy item of `thread`'s menu offers.
+pub(crate) fn copy_menu(thread: &ThreadSummary, connected: bool) -> Vec<MenuEntry> {
+    vec![
+        entry(MenuItem::CopyPath, "Path", !thread.cwd.trim().is_empty()),
+        entry(MenuItem::CopyThread, "Thread", connected && thread.turns > 0),
+        entry(MenuItem::CopyId, "Thread ID", true),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crowbar_ipc::protocol::HarnessInstanceConfig;
+
+    const NOW: i64 = 1_800_000_000;
+
+    fn thread(title: &str, cwd: &str) -> ThreadSummary {
+        ThreadSummary {
+            archived: false,
+            thread: "t-1".into(),
+            title: title.into(),
+            cwd: cwd.into(),
+            instance: Some("claude-code".into()),
+            harness_name: Some("Claude Code".into()),
+            model: Some("claude-sonnet-5-5".into()),
+            effort: None,
+            started: NOW - 7200,
+            updated: NOW - 3600,
+            turns: 2,
+            state: "done".into(),
+            working: false,
+            waiting: false,
+            subagents: 0,
+            mode: Some("ask-first".into()),
+            unread: false,
+            titling: false,
+        }
+    }
+
+    fn instance(id: &str, kind: HarnessKind, name: &str, accent: &str, enabled: bool) -> HarnessInstanceStatus {
+        HarnessInstanceStatus {
+            config: HarnessInstanceConfig {
+                id: id.into(),
+                kind,
+                name: name.into(),
+                accent: accent.into(),
+                enabled,
+                program: "harness".into(),
+                config_dir: None,
+                args: Vec::new(),
+                env: Default::default(),
+                sensitive_env: Vec::new(),
+                free_hosted_models: false,
+                models: Default::default(),
+                watch_paths: Vec::new(),
+            },
+            builtin: true,
+            state: if enabled {
+                InstanceState::SignedIn
+            } else {
+                InstanceState::Off
+            },
+            version: None,
+            signed_in_as: None,
+            state_detail: None,
+        }
+    }
+
+    fn instances() -> Vec<HarnessInstanceStatus> {
+        vec![
+            instance("opencode", HarnessKind::OpenCode, "OpenCode", "#49D7E8", true),
+            instance("claude-code", HarnessKind::ClaudeCode, "Claude Work", "#d97757", true),
+        ]
+    }
+
+    fn row(thread: &ThreadSummary) -> ThreadRow {
+        thread_row(
+            thread,
+            &instances(),
+            Some("Sonnet 5.5".into()),
+            Some("/home/crowbar"),
+            None,
+            false,
+            NOW,
+        )
+    }
+
+    #[test]
+    fn a_row_says_the_project_the_title_how_long_ago_the_model_and_the_harness() {
+        let row = row(&thread("Fix the drawer flicker", "/home/crowbar/Code/crowbaros"));
+        assert_eq!(row.project, "crowbaros");
+        assert!(row.has_project);
+        assert_eq!(row.title, "Fix the drawer flicker");
+        assert_eq!(row.stand, Stand::Ago("1h".into()));
+        assert_eq!(row.model, "Sonnet 5.5");
+        assert_eq!(
+            row.harness,
+            HarnessMark {
+                letters: "CC".into(),
+                name: "Claude Work".into(),
+                accent: Some(0xd97757),
+                dimmed: None,
+            }
+        );
+        assert_eq!(
+            row.name(),
+            "Fix the drawer flicker, project crowbaros, Model Sonnet 5.5, on Claude Work, changed 1h ago"
+        );
+    }
+
+    #[test]
+    fn a_thread_in_the_persons_home_has_no_project() {
+        for cwd in ["/home/crowbar", "/home/crowbar/", ""] {
+            let row = row(&thread("Tidy my notes", cwd));
+            assert_eq!(row.project, "No project", "{cwd:?}");
+            assert!(!row.has_project, "{cwd:?}");
+            assert!(row.name().contains(", no project, "), "{}", row.name());
+        }
+        // Before Lever has said where home is, a folder right under /home is
+        // taken for it, and a folder inside it is still a project.
+        let unknown = |cwd: &str| thread_row(&thread("x", cwd), &instances(), None, None, None, false, NOW);
+        assert!(!unknown("/home/someone").has_project);
+        assert_eq!(unknown("/home/someone/Projects/site").project, "site");
+    }
+
+    #[test]
+    fn a_long_title_is_kept_whole_for_the_row_to_cut_and_the_tree_to_say() {
+        let long =
+            "Why the nested compositor build fails on my desktop but passes in CI and what to change so both agree";
+        let row = row(&thread(long, "/home/crowbar/Code/crowbaros"));
+        assert_eq!(row.title, long);
+        assert!(row.name().starts_with(long), "{}", row.name());
+        // A thread with no title yet still has a row to pick.
+        assert_eq!(super::row_title_or_untitled(" "), "Untitled thread");
+    }
+
+    #[test]
+    fn a_thread_whose_instance_is_off_or_removed_has_a_dimmed_icon_and_the_tree_says_why() {
+        let mut list = instances();
+        list[1] = instance("claude-code", HarnessKind::ClaudeCode, "Claude Work", "#d97757", false);
+        let t = thread("Fix the drawer flicker", "/home/crowbar/Code/crowbaros");
+        let off = thread_row(&t, &list, None, Some("/home/crowbar"), None, false, NOW);
+        assert_eq!(off.harness.dimmed, Some(Dimmed::Off));
+        assert_eq!(off.harness.letters, "CC");
+        assert_eq!(off.harness.accent, Some(0xd97757), "its colour stays, dimmed");
+        assert!(off.name().contains("on Claude Work, which is off"), "{}", off.name());
+
+        // The instance is gone from Lever Settings: the thread's record
+        // still names its harness.
+        list.remove(1);
+        let removed = thread_row(&t, &list, None, Some("/home/crowbar"), None, false, NOW);
+        assert_eq!(removed.harness.dimmed, Some(Dimmed::Removed));
+        assert_eq!(removed.harness.letters, "CC");
+        assert_eq!(removed.harness.accent, None);
+        assert!(
+            removed.name().contains("on Claude Code, which was removed"),
+            "{}",
+            removed.name()
+        );
+
+        // Until Lever has said which instances there are, none is taken for gone.
+        let early = thread_row(&t, &[], None, Some("/home/crowbar"), None, false, NOW);
+        assert_eq!(early.harness.dimmed, None);
+        assert_eq!(early.harness.name, "Claude Code");
+    }
+
+    #[test]
+    fn the_right_of_line_one_says_how_the_thread_stands_before_how_long_ago() {
+        let base = thread("x", "/home/crowbar/site");
+        let stand = |change: fn(&mut ThreadSummary)| {
+            let mut t = base.clone();
+            change(&mut t);
+            row(&t).stand
+        };
+        assert_eq!(stand(|t| t.working = true), Stand::Working);
+        assert_eq!(
+            stand(|t| {
+                t.working = true;
+                t.waiting = true;
+            }),
+            Stand::Waiting
+        );
+        assert_eq!(stand(|t| t.state = "failed".into()), Stand::Failed);
+        assert_eq!(stand(|t| t.unread = true), Stand::Done);
+        assert_eq!(stand(|t| t.updated = NOW - 30), Stand::Ago("now".into()));
+
+        // The thread the drawer is showing is one the person is looking at.
+        let mut unread = base.clone();
+        unread.unread = true;
+        let shown = thread_row(&unread, &instances(), None, Some("/home/crowbar"), None, true, NOW);
+        assert!(!shown.unread);
+        assert_eq!(shown.stand, Stand::Ago("1h".into()));
+        assert!(row(&unread).name().ends_with("done, unread"), "{}", row(&unread).name());
+    }
+
+    #[test]
+    fn a_row_falls_back_to_the_models_id_then_the_harness_and_carries_its_notes() {
+        let mut t = thread("x", "/home/crowbar/site");
+        t.model = Some("anthropic/claude-sonnet-5-5".into());
+        t.subagents = 2;
+        t.titling = true;
+        let row = thread_row(
+            &t,
+            &instances(),
+            None,
+            Some("/home/crowbar"),
+            Some("3 waits, 1 held".into()),
+            false,
+            NOW,
+        );
+        assert_eq!(row.model, "claude-sonnet-5-5");
+        assert_eq!(row.notes.as_deref(), Some("2 subagents  ·  3 waits, 1 held"));
+        assert!(
+            row.name()
+                .ends_with("a title is being written, 2 subagents, 3 waits, 1 held"),
+            "{}",
+            row.name()
+        );
+        t.model = None;
+        let none = thread_row(&t, &instances(), None, Some("/home/crowbar"), None, false, NOW);
+        assert_eq!(none.model, "Claude Work");
+    }
+
+    #[test]
+    fn an_accent_is_read_from_six_hex_digits_and_nothing_else() {
+        assert_eq!(parse_hex_accent(" #49D7E8 "), Some(0x49d7e8));
+        for bad in ["49D7E8", "#49D7", "#zzzzzz", ""] {
+            assert_eq!(parse_hex_accent(bad), None, "{bad:?}");
+        }
+        assert_eq!(name_letters("Claude Code"), "CC");
+        assert_eq!(name_letters("OpenCode"), "OC");
+        assert_eq!(name_letters("my-own harness 2"), "MOH");
+        assert_eq!(name_letters("  "), "?");
+    }
+
+    fn labels(groups: &[Vec<MenuEntry>]) -> Vec<Vec<(&'static str, bool)>> {
+        groups
+            .iter()
+            .map(|group| group.iter().map(|e| (e.label, e.enabled)).collect())
+            .collect()
+    }
+
+    #[test]
+    fn a_rows_menu_names_the_thread_copies_it_and_ends_it() {
+        let t = thread("Fix the drawer flicker", "/home/crowbar/Code/crowbaros");
+        let menu = thread_menu(&t, true);
+        assert_eq!(
+            labels(&menu),
+            vec![
+                vec![
+                    ("Rename thread", true),
+                    ("Regenerate title", true),
+                    ("Mark unread", true)
+                ],
+                vec![("Copy", true)],
+                vec![("Archive thread", true), ("Delete", true)],
+            ]
+        );
+        assert!(menu[2][1].danger && !menu[2][0].danger);
+        assert_eq!(
+            copy_menu(&t, true)
+                .iter()
+                .map(|e| (e.item, e.label, e.enabled))
+                .collect::<Vec<_>>(),
+            vec![
+                (MenuItem::CopyPath, "Path", true),
+                (MenuItem::CopyThread, "Thread", true),
+                (MenuItem::CopyId, "Thread ID", true),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_item_that_cannot_be_taken_now_stays_in_the_menu_dimmed() {
+        let base = thread("x", "/home/crowbar/site");
+        let enabled = |change: fn(&mut ThreadSummary), connected: bool| -> Vec<(MenuItem, bool)> {
+            let mut t = base.clone();
+            change(&mut t);
+            thread_menu(&t, connected)
+                .into_iter()
+                .flatten()
+                .chain(copy_menu(&t, connected))
+                .map(|e| (e.item, e.enabled))
+                .collect()
+        };
+        let off = |items: &[(MenuItem, bool)]| -> Vec<MenuItem> {
+            items.iter().filter(|(_, on)| !on).map(|(item, _)| *item).collect()
+        };
+        // A thread at work is not marked unread or deleted until it stops.
+        assert_eq!(
+            off(&enabled(|t| t.working = true, true)),
+            vec![MenuItem::MarkUnread, MenuItem::Delete]
+        );
+        // One that is unread already has nothing to mark.
+        assert_eq!(off(&enabled(|t| t.unread = true, true)), vec![MenuItem::MarkUnread]);
+        // While a Model writes the title, the item says so.
+        let mut titling = base.clone();
+        titling.titling = true;
+        let item = &thread_menu(&titling, true)[0][1];
+        assert_eq!((item.label, item.enabled), ("Writing a title…", false));
+        // A thread with no turn has nothing to title, mark, or copy as text.
+        assert_eq!(
+            off(&enabled(|t| t.turns = 0, true)),
+            vec![MenuItem::RegenerateTitle, MenuItem::MarkUnread, MenuItem::CopyThread]
+        );
+        // With Lever out of reach, what the shell can do alone still works.
+        assert_eq!(
+            enabled(|_| {}, false)
+                .into_iter()
+                .filter(|(_, on)| *on)
+                .map(|(item, _)| item)
+                .collect::<Vec<_>>(),
+            vec![MenuItem::Copy, MenuItem::CopyPath, MenuItem::CopyId]
+        );
+        assert_eq!(off(&enabled(|t| t.cwd.clear(), true)), vec![MenuItem::CopyPath]);
+    }
+}

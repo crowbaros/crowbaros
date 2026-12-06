@@ -1147,17 +1147,10 @@ impl AgentState {
         true
     }
 
-    /// Folder order follows newest activity, as does each folder's thread order.
-    pub fn groups(&self) -> Vec<(String, Vec<ThreadSummary>)> {
-        let mut groups: Vec<(String, Vec<ThreadSummary>)> = Vec::new();
-        for thread in self.threads.iter().filter(|t| !t.archived) {
-            if let Some((_, threads)) = groups.iter_mut().find(|(cwd, _)| cwd == &thread.cwd) {
-                threads.push(thread.clone());
-            } else {
-                groups.push((thread.cwd.clone(), vec![thread.clone()]));
-            }
-        }
-        groups
+    /// The threads the list shows, newest activity first as Lever gives
+    /// them: every thread that is not archived.
+    pub fn listed(&self) -> impl Iterator<Item = &ThreadSummary> {
+        self.threads.iter().filter(|t| !t.archived)
     }
 
     /// Applies an event from Lever. Returns true if visible state changed.
@@ -1201,6 +1194,8 @@ impl AgentState {
                 }
                 true
             }
+            // The controller puts it on the clipboard: nothing on screen changes.
+            AgentEvent::Transcript { .. } => false,
             AgentEvent::Lifecycle {
                 thread,
                 deleted,

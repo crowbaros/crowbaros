@@ -386,6 +386,8 @@ mod tests {
             turns: 0,
             state: "done".into(),
             working: false,
+            unread: false,
+            titling: false,
         }
     }
 

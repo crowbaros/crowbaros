@@ -171,7 +171,9 @@ pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
             WireReply::Ok => Some(LeverMessage::Ok),
             WireReply::Error { code, message, request } => Some(LeverMessage::Error { code, message, request }),
             WireReply::Waits { waits } => Some(LeverMessage::Waits(waits)),
-            WireReply::McpTools { .. }
+            WireReply::Transcript { thread, markdown } => Some(LeverMessage::Transcript { thread, markdown }),
+            WireReply::TitleModel { .. }
+            | WireReply::McpTools { .. }
             | WireReply::McpResult { .. }
             | WireReply::Instance { .. }
             | WireReply::NewThread { .. }

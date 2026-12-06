@@ -153,6 +153,10 @@ pub(super) fn start_with_stream_clone(
             let op = match &cmd {
                 AgentCommand::Select { .. } => "resume",
                 AgentCommand::Lifecycle { .. } => "lifecycle",
+                AgentCommand::Rename { .. } => "rename",
+                AgentCommand::RegenerateTitle { .. } => "regenerate-title",
+                AgentCommand::MarkUnread { .. } => "mark-unread",
+                AgentCommand::Transcript { .. } => "transcript",
                 AgentCommand::MakeProject { .. } => "make-project",
                 AgentCommand::ListDirs { .. } => "list-dirs",
                 AgentCommand::Send { .. } => "send",
@@ -185,6 +189,11 @@ pub(super) fn start_with_stream_clone(
                         ClientRequest::Archive { thread, archived: None }
                     }
                 }
+                AgentCommand::Rename { thread, title } => ClientRequest::Rename { thread, title },
+                AgentCommand::RegenerateTitle { thread } => ClientRequest::RegenerateTitle { thread },
+                AgentCommand::MarkUnread { thread, unread: true } => ClientRequest::MarkUnread { thread },
+                AgentCommand::MarkUnread { thread, unread: false } => ClientRequest::Seen { thread },
+                AgentCommand::Transcript { thread } => ClientRequest::Transcript { thread },
                 AgentCommand::MakeProject {
                     thread,
                     name,
@@ -301,7 +310,8 @@ pub(super) fn start_with_stream_clone(
                     _ => None,
                 };
                 match op {
-                    "send" | "resume" | "lifecycle" | "make-project" | "list-dirs" => {
+                    "send" | "resume" | "lifecycle" | "make-project" | "list-dirs" | "rename" | "regenerate-title"
+                    | "transcript" => {
                         let _ = events_for_cmds.send(Event::Agent(Box::new(AgentEvent::Error {
                             code: "disconnected".into(),
                             message: "The Agent is not reachable right now.".into(),

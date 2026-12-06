@@ -557,6 +557,8 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
                 waiting: false,
                 subagents: 0,
                 archived: false,
+                unread: false,
+                titling: false,
             },
             ThreadSummary {
                 thread: "t-2".into(),
@@ -575,6 +577,8 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
                 waiting: true,
                 subagents: 0,
                 archived: false,
+                unread: false,
+                titling: false,
             },
         ],
         finished: false,
@@ -3903,6 +3907,7 @@ fn multi_instance_picker_fetches_each_enabled_instance_and_sends_chosen_instance
         last_pick: Default::default(),
         settings_path: None,
         settings_error: None,
+        titles: Default::default(),
     }));
 
     assert!(
@@ -3994,6 +3999,7 @@ fn pending_instance_does_not_leak_to_later_threads_after_send_or_new_thread() {
         last_pick: Default::default(),
         settings_path: None,
         settings_error: None,
+        titles: Default::default(),
     }));
 
     // Pick a Model from the second instance and send the first thread.
@@ -4065,6 +4071,7 @@ fn instances_update_invalidates_cached_offers_when_models_config_changes() {
         last_pick: Default::default(),
         settings_path: None,
         settings_error: None,
+        titles: Default::default(),
     }));
     let _ = ctrl.handle_event(AgentEvent::Offer(Offer {
         instance: Some("second".into()),
@@ -4095,6 +4102,7 @@ fn instances_update_invalidates_cached_offers_when_models_config_changes() {
         last_pick: Default::default(),
         settings_path: None,
         settings_error: None,
+        titles: Default::default(),
     }));
     assert!(!ctrl.state().instance_offers.contains_key("second"));
     assert!(
@@ -4206,6 +4214,7 @@ fn two_opencode_instances_keep_free_models_switch_display_and_target_aligned() {
         last_pick: Default::default(),
         settings_path: None,
         settings_error: None,
+        titles: Default::default(),
     }));
 
     // Active instance is oc-b, so display and toggle target both refer to oc-b.
@@ -4303,6 +4312,7 @@ fn empty_offer_on_unready_instance_does_not_block_when_another_instance_is_ready
         last_pick: Default::default(),
         settings_path: None,
         settings_error: None,
+        titles: Default::default(),
     }));
 
     // An empty offer for unsigned-in OpenCode must not flip models_chosen back
@@ -4379,6 +4389,7 @@ fn live_instances_broadcast_dismisses_first_run_card_and_focuses_composer() {
         last_pick: Default::default(),
         settings_path: None,
         settings_error: None,
+        titles: Default::default(),
     }));
     assert!(ctrl.state().models_chosen);
     assert!(!ctrl.state().needs_first_run_card());
@@ -4417,6 +4428,7 @@ fn live_instances_broadcast_dismisses_first_run_card_and_focuses_composer() {
         last_pick: Default::default(),
         settings_path: None,
         settings_error: None,
+        titles: Default::default(),
     }));
     assert!(!ctrl.state().models_chosen);
     assert!(ctrl.state().needs_first_run_card());
@@ -4473,6 +4485,7 @@ fn disabling_pending_instance_and_pinning_another_harness_do_not_leak_model_or_e
         },
         settings_path: None,
         settings_error: None,
+        titles: Default::default(),
     }));
     assert_eq!(ctrl.state().last_model, None);
     assert_eq!(ctrl.state().last_effort, None);
@@ -4497,6 +4510,7 @@ fn disabling_pending_instance_and_pinning_another_harness_do_not_leak_model_or_e
         last_pick: Default::default(),
         settings_path: None,
         settings_error: None,
+        titles: Default::default(),
     }));
     assert_eq!(ctrl.state().pending_instance, None);
     assert_eq!(ctrl.state().pending_model, None);
@@ -4543,6 +4557,7 @@ fn switching_instances_with_same_model_id_refetches_efforts() {
         last_pick: Default::default(),
         settings_path: None,
         settings_error: None,
+        titles: Default::default(),
     }));
     let _ = ctrl.handle_intent(AgentIntent::Pick(crate::slash::Run::PickInstanceModel {
         instance: "a".into(),
@@ -4621,6 +4636,7 @@ fn disabling_pinned_harness_clears_its_pinned_model_and_launch_edits_evict_offer
         last_pick: Default::default(),
         settings_path: None,
         settings_error: None,
+        titles: Default::default(),
     }));
     assert_eq!(ctrl.state().last_model.as_deref(), Some("a/pinned"));
 
@@ -4635,6 +4651,7 @@ fn disabling_pinned_harness_clears_its_pinned_model_and_launch_edits_evict_offer
         last_pick: Default::default(),
         settings_path: None,
         settings_error: None,
+        titles: Default::default(),
     }));
     assert_eq!(ctrl.state().active_instance(), Some("b"));
     assert_eq!(ctrl.state().last_model, None);
@@ -4666,6 +4683,7 @@ fn disabling_pinned_harness_clears_its_pinned_model_and_launch_edits_evict_offer
         last_pick: Default::default(),
         settings_path: None,
         settings_error: None,
+        titles: Default::default(),
     }));
     assert!(!ctrl.state().instance_offers.contains_key("b"));
     assert!(!ctrl.state().offer_known);

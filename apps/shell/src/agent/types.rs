@@ -1139,6 +1139,11 @@ pub enum LeverMessage {
     },
     /// Harness instances snapshot from Lever.
     Instances(InstancesSnapshot),
+    /// A thread as Markdown, which the person asked to copy.
+    Transcript {
+        thread: String,
+        markdown: String,
+    },
 }
 
 /// Events sent from the surface-socket client to the shell's UI loop
@@ -1321,6 +1326,11 @@ pub enum AgentEvent {
     },
     /// Harness instances or new-thread defaults changed in Lever.
     Instances(InstancesSnapshot),
+    /// A thread as Markdown, which the person asked to copy.
+    Transcript {
+        thread: String,
+        markdown: String,
+    },
     Error {
         code: String,
         message: String,
@@ -1464,6 +1474,7 @@ impl LeverMessage {
             LeverMessage::Error { code, .. } if code == "no-wait" => None,
             LeverMessage::Error { code, message, request } => Some(AgentEvent::Error { code, message, request }),
             LeverMessage::Ok => None,
+            LeverMessage::Transcript { thread, markdown } => Some(AgentEvent::Transcript { thread, markdown }),
         }
     }
 }
@@ -1477,6 +1488,24 @@ pub enum AgentCommand {
     Lifecycle {
         thread: String,
         delete: bool,
+    },
+    /// The person names a thread.
+    Rename {
+        thread: String,
+        title: String,
+    },
+    /// Have a Model write a thread's title again.
+    RegenerateTitle {
+        thread: String,
+    },
+    /// The person marks a thread unread, or has looked at it.
+    MarkUnread {
+        thread: String,
+        unread: bool,
+    },
+    /// Ask for a thread as Markdown, to copy.
+    Transcript {
+        thread: String,
     },
     MakeProject {
         thread: String,
