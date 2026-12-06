@@ -631,6 +631,10 @@ impl AgentState {
         } else if switched {
             self.offer_known = false;
         }
+        if switched {
+            self.efforts.clear();
+            self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
+        }
         if switched || self.last_model.as_deref() != Some(model) {
             self.last_effort = None;
             self.pending_effort = None;
@@ -909,25 +913,55 @@ impl AgentState {
             changed = true;
         }
         // Lever owns the persisted starting pick: explicit new_thread start
-        // wins over last_pick; clearing both clears the remembered pick.
+        // wins over last_pick; when a starting harness is pinned without a
+        // pinned Model, never inherit a last_pick made on a different harness.
+        let last_pick_matches_start = new_thread.instance.is_none() || new_thread.instance == last_pick.instance;
         if let Some(ref model) = new_thread.model {
             if self.last_model.as_deref() != Some(model.as_str()) || self.last_effort != new_thread.effort {
                 changed = true;
             }
             self.last_model = Some(model.clone());
             self.last_effort = new_thread.effort.clone();
-        } else if let Some(ref model) = last_pick.model {
+        } else if last_pick_matches_start && let Some(ref model) = last_pick.model {
             if self.last_model.as_deref() != Some(model.as_str()) || self.last_effort != last_pick.effort {
                 changed = true;
             }
             self.last_model = Some(model.clone());
             self.last_effort = last_pick.effort.clone();
-        } else if prev_server_model.is_some() && (self.last_model.is_some() || self.last_effort.is_some()) {
+        } else if (prev_server_model.is_some() || !last_pick_matches_start)
+            && (self.last_model.is_some() || self.last_effort.is_some())
+        {
             self.last_model = None;
             self.last_effort = None;
             changed = true;
         }
         changed
+    }
+
+    /// Mirrors Lever's `models_chosen()` readiness rule so live
+    /// `Event::Instances` broadcasts (when Lever Settings switches on a
+    /// harness, adds an ACP command, adds a custom Model, or toggles free
+    /// hosted Models) update the first-run card without waiting for a separate
+    /// `Status` reply.
+    fn compute_models_chosen_from_instances(&self) -> bool {
+        for inst in self.instances.iter().filter(|i| i.config.enabled) {
+            if let Some(offer) = self.instance_offers.get(&inst.config.id) {
+                if !offer.supported || !offer.models.is_empty() || !inst.config.models.added.is_empty() {
+                    return true;
+                }
+                continue;
+            }
+            if inst.config.kind == HarnessKind::OpenCode && inst.config.free_hosted_models {
+                return true;
+            }
+            if !inst.config.models.added.is_empty() {
+                return true;
+            }
+            if matches!(inst.state, InstanceState::Ready | InstanceState::SignedIn) {
+                return true;
+            }
+        }
+        false
     }
 
     fn apply_status(&mut self, status: StatusInfo) -> bool {
@@ -1862,6 +1896,7 @@ impl AgentState {
                 true
             }
             AgentEvent::Instances(snapshot) => {
+                let was_first_run = self.needs_first_run_card();
                 let prev_active = self.active_instance().map(str::to_string);
                 let prev_default = self.default_instance.clone();
                 let enabled_ids: Vec<String> = snapshot
@@ -1911,6 +1946,8 @@ impl AgentState {
                     && !enabled_ids.iter().any(|id| id == pending)
                 {
                     self.pending_instance = None;
+                    self.pending_model = None;
+                    self.pending_effort = None;
                     changed = true;
                 }
                 self.instance_offers.retain(|id, _| enabled_ids.iter().any(|e| e == id));
@@ -1922,6 +1959,11 @@ impl AgentState {
                     changed = true;
                 }
                 self.no_harness = no_harness;
+                let next_models_chosen = self.compute_models_chosen_from_instances();
+                if self.models_chosen != next_models_chosen {
+                    self.models_chosen = next_models_chosen;
+                    changed = true;
+                }
                 self.settings_error = snapshot.settings_error;
                 changed |= self.apply_new_thread_defaults(&snapshot.new_thread, &snapshot.last_pick);
                 self.recompute_default_instance();
@@ -1943,6 +1985,10 @@ impl AgentState {
                 }
                 if catalog_invalidated {
                     self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
+                    changed = true;
+                }
+                if was_first_run && !self.needs_first_run_card() && self.threads.is_empty() && self.thread.is_none() {
+                    self.list_view = false;
                     changed = true;
                 }
                 if let Some(ref tid) = self.thread_instance

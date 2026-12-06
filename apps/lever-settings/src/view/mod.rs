@@ -221,16 +221,20 @@ impl LeverSettingsView {
                     let ok = this.update(cx, |this, cx| {
                         match event {
                             LiveEvent::Connected { status, snapshot } => {
-                                this.state.apply_connected(*status, *snapshot);
-                                this.spawn_preload_selected_models(cx);
+                                let diff = this.state.apply_connected(*status, *snapshot);
+                                if diff.selected_offer_stale {
+                                    this.spawn_preload_selected_models(cx);
+                                }
                                 if this.state.page == PageId::Threads {
                                     this.spawn_preload_threads_data(cx);
                                 }
                                 if !this.did_initial_probe {
                                     this.did_initial_probe = true;
-                                    this.spawn_check_again(cx);
+                                    this.spawn_check_again(true, cx);
                                 }
-                                this.sync_detail_inputs(cx);
+                                if diff.draft_changed {
+                                    this.sync_detail_inputs(cx);
+                                }
                                 this.sync_input_disabled(cx);
                             }
                             LiveEvent::Disconnected(msg) => {
@@ -239,12 +243,16 @@ impl LeverSettingsView {
                                 this.sync_input_disabled(cx);
                             }
                             LiveEvent::Instances(snapshot) => {
-                                this.state.apply_snapshot(*snapshot);
-                                this.spawn_preload_selected_models(cx);
+                                let diff = this.state.apply_snapshot(*snapshot);
+                                if diff.selected_offer_stale {
+                                    this.spawn_preload_selected_models(cx);
+                                }
                                 if this.state.page == PageId::Threads {
                                     this.spawn_preload_threads_data(cx);
                                 }
-                                this.sync_detail_inputs(cx);
+                                if diff.draft_changed {
+                                    this.sync_detail_inputs(cx);
+                                }
                                 this.sync_input_disabled(cx);
                             }
                             LiveEvent::Models(offer) => {
@@ -311,12 +319,13 @@ impl LeverSettingsView {
     }
 
     pub fn open_add_wizard(&mut self, cx: &mut Context<Self>) {
-        self.open_dropdown = None;
-        self.color_picker_open = false;
-        self.adding_env = false;
-        self.adding_model = false;
-        self.state.start_add_wizard();
-        self.sync_wizard_inputs(cx);
+        if self.state.request_start_add_wizard() {
+            self.open_dropdown = None;
+            self.color_picker_open = false;
+            self.adding_env = false;
+            self.adding_model = false;
+            self.sync_wizard_inputs(cx);
+        }
     }
 
     fn all_inputs(&self) -> [&Entity<TextInput>; 17] {
@@ -438,7 +447,7 @@ impl LeverSettingsView {
         .detach();
     }
 
-    pub fn spawn_refresh_models(&mut self, id: String, cx: &mut Context<Self>) {
+    pub fn spawn_refresh_models(&mut self, id: String, notify_on_ok: bool, cx: &mut Context<Self>) {
         if !self.state.connected {
             return;
         }
@@ -451,17 +460,17 @@ impl LeverSettingsView {
                 .spawn(async move { backend.models(&id_bg, true, true) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.state.apply_models_result(&id, res, true);
+                this.state.apply_models_result(&id, res, notify_on_ok);
                 cx.notify();
             });
         })
         .detach();
     }
 
-    pub fn spawn_check_again(&mut self, cx: &mut Context<Self>) {
-        if !self.state.begin_check_again() {
+    pub fn spawn_check_again(&mut self, silent: bool, cx: &mut Context<Self>) {
+        let Some(start_seq) = self.state.begin_check_again() else {
             return;
-        }
+        };
         cx.notify();
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
@@ -470,9 +479,13 @@ impl LeverSettingsView {
                 .spawn(async move { backend.check_instances(None) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.state.apply_check_result(res) {
-                    this.spawn_preload_selected_models(cx);
-                    this.sync_detail_inputs(cx);
+                if let Some(diff) = this.state.apply_check_result(start_seq, res, silent) {
+                    if diff.selected_offer_stale {
+                        this.spawn_preload_selected_models(cx);
+                    }
+                    if diff.draft_changed {
+                        this.sync_detail_inputs(cx);
+                    }
                 }
                 this.sync_input_disabled(cx);
                 cx.notify();
@@ -757,6 +770,9 @@ impl LeverSettingsView {
     fn render_bottom_bar(&self, palette: UiPalette, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
         if let Some(confirm) = self.state.confirm.as_ref() {
             let is_unsaved_close = matches!(confirm, PendingConfirm::DiscardUnsavedClose);
+            let is_unsaved_switch = matches!(confirm, PendingConfirm::DiscardUnsavedSwitch { .. });
+            let is_unsaved_add = matches!(confirm, PendingConfirm::DiscardUnsavedAdd);
+            let is_local_discard = is_unsaved_close || is_unsaved_switch || is_unsaved_add;
             let (message, cancel_label, action_label, danger) = match confirm {
                 PendingConfirm::RemoveInstance { name, .. } => (
                     format!("Remove harness '{name}'? Existing threads stay readable."),
@@ -774,6 +790,18 @@ impl LeverSettingsView {
                     "You have unsaved harness edits.".into(),
                     "Keep editing",
                     "Discard & close",
+                    true,
+                ),
+                PendingConfirm::DiscardUnsavedSwitch { target_name, .. } => (
+                    format!("Discard unsaved edits and switch to '{target_name}'?"),
+                    "Keep editing",
+                    "Discard & switch",
+                    true,
+                ),
+                PendingConfirm::DiscardUnsavedAdd => (
+                    "Discard unsaved edits and add a new harness?".into(),
+                    "Keep editing",
+                    "Discard & add",
                     true,
                 ),
             };
@@ -822,7 +850,7 @@ impl LeverSettingsView {
                                 action_label,
                                 !danger,
                                 danger,
-                                is_unsaved_close || self.state.connected,
+                                is_local_discard || self.state.connected,
                                 &accept_focus,
                                 accept_focused,
                                 palette,
@@ -833,7 +861,18 @@ impl LeverSettingsView {
                                             cx.quit();
                                             return;
                                         }
-                                        this.sync_detail_inputs(cx);
+                                        this.open_dropdown = None;
+                                        this.color_picker_open = false;
+                                        this.adding_env = false;
+                                        this.adding_model = false;
+                                        if is_unsaved_add {
+                                            this.sync_wizard_inputs(cx);
+                                        } else {
+                                            this.sync_detail_inputs(cx);
+                                            if is_unsaved_switch {
+                                                this.spawn_preload_selected_models(cx);
+                                            }
+                                        }
                                     }
                                     cx.notify();
                                 }),

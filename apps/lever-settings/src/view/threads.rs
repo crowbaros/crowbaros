@@ -151,12 +151,6 @@ pub fn render_threads(
                 palette,
                 view.action_cb(cx, move |this, _, cx| {
                     this.open_dropdown = None;
-                    let mut next = this.state.new_thread.clone();
-                    if next.instance.as_deref() != Some(id_click.as_str()) {
-                        next.instance = Some(id_click.clone());
-                        next.model = None;
-                        next.effort = None;
-                    }
                     if this
                         .state
                         .set_new_thread_instance(Some(id_click.clone()), this.backend.as_ref())

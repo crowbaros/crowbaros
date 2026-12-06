@@ -145,7 +145,21 @@ fn main() {
                 app_id: Some(APP_ID.into()),
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| LeverSettingsView::new(initial_state, backend, live_rx, window, cx)),
+            |window, cx| {
+                let entity = cx.new(|cx| LeverSettingsView::new(initial_state, backend, live_rx, window, cx));
+                let weak = entity.downgrade();
+                window.on_window_should_close(cx, move |_window, cx| {
+                    weak.update(cx, |this, cx| {
+                        let ok = this.state.request_close();
+                        if !ok {
+                            cx.notify();
+                        }
+                        ok
+                    })
+                    .unwrap_or(true)
+                });
+                entity
+            },
         )
         .expect("Wayland window must open");
         cx.activate(true);

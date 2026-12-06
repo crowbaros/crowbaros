@@ -1063,6 +1063,7 @@ def _slash_commands_model_and_effort(stub):
                       if c.get('class') == 'com.crowbaros.LeverSettings'), None),
         timeout=20,
     )
+    time.sleep(0.4)
     s.key('esc')
     s.wait(
         'Escape closes Lever Settings opened by /settings',

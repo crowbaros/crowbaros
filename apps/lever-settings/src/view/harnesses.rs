@@ -6,8 +6,8 @@
 use crate::state::{ACCENT_SWATCHES, AddHarnessWizard, AddStep, LeverSettingsState, parse_hex_color};
 use crate::view::LeverSettingsView;
 use crate::view::widgets::{
-    accent_u32, attach_activation, disconnected_notice, ghost_action, ghost_icon_action, hairline, harness_icon,
-    status_line, subtle_button, switch,
+    accent_u32, attach_activation, attach_activation_custom_border, disconnected_notice, ghost_action,
+    ghost_icon_action, hairline, harness_icon, status_line, subtle_button, switch,
 };
 use crowbar_ipc::protocol::{HarnessInstanceStatus, HarnessKind, InstanceState};
 use crowbar_ui::{
@@ -83,7 +83,7 @@ pub fn render_harnesses(
                     check_focused,
                     palette,
                     view.action_cb(cx, |this, _, cx| {
-                        this.spawn_check_again(cx);
+                        this.spawn_check_again(false, cx);
                     }),
                 )),
         )
@@ -261,12 +261,13 @@ fn render_left_rail(
             false,
             palette,
             view.action_cb(cx, move |this, _, cx| {
-                this.state.select_instance_local(&id_select);
-                this.spawn_preload_selected_models(cx);
-                this.color_picker_open = false;
-                this.adding_env = false;
-                this.adding_model = false;
-                this.sync_detail_inputs(cx);
+                if this.state.select_instance_local(&id_select) {
+                    this.spawn_preload_selected_models(cx);
+                    this.color_picker_open = false;
+                    this.adding_env = false;
+                    this.adding_model = false;
+                    this.sync_detail_inputs(cx);
+                }
                 cx.notify();
             }),
         ));
@@ -505,7 +506,7 @@ fn render_instance_detail(
     // 3. Display name + compact inline accent colour dot (opens swatch strip on click)
     let accent_trig_focus = view.focus_for("detail-accent-trigger", cx);
     let accent_trig_focused = accent_trig_focus.is_focused(window);
-    let accent_trigger = attach_activation(
+    let accent_trigger = attach_activation_custom_border(
         div()
             .id("detail-accent-trigger")
             .role(Role::Button)
@@ -522,10 +523,8 @@ fn render_instance_detail(
             }))
             .when(connected, |d| d.cursor_pointer().hover(|s| s.opacity(0.85))),
         &accent_trig_focus,
-        accent_trig_focused,
         connected,
         false,
-        palette,
         view.action_cb(cx, |this, _, cx| {
             this.color_picker_open = !this.color_picker_open;
             cx.notify();
@@ -628,8 +627,12 @@ fn render_instance_detail(
                     free_focused,
                     palette,
                     view.action_cb(cx, move |this, _, cx| {
-                        this.state
-                            .toggle_free_hosted_models(&id_free, !free_on, this.backend.as_ref());
+                        if this
+                            .state
+                            .toggle_free_hosted_models(&id_free, !free_on, this.backend.as_ref())
+                        {
+                            this.spawn_refresh_models(id_free.clone(), false, cx);
+                        }
                         cx.notify();
                     }),
                 )),
@@ -913,7 +916,7 @@ fn render_models_section(
                         refresh_focused,
                         palette,
                         view.action_cb(cx, move |this, _, cx| {
-                            this.spawn_refresh_models(id_refresh.clone(), cx);
+                            this.spawn_refresh_models(id_refresh.clone(), true, cx);
                         }),
                     ))
                     .child(ghost_action(
@@ -1349,13 +1352,11 @@ fn render_add_wizard(
                                 .child("✓"),
                         )
                     });
-                list = list.child(attach_activation(
+                list = list.child(attach_activation_custom_border(
                     card,
                     &kind_focus,
-                    kind_focused,
                     true,
                     false,
-                    palette,
                     view.action_cb(cx, move |this, _, cx| {
                         if let Some(w) = this.state.add_wizard.as_mut() {
                             w.select_kind(kind);
@@ -1592,6 +1593,7 @@ fn render_add_wizard(
                     this.pull_wizard_inputs(cx);
                     if this.state.finish_add_wizard(this.backend.as_ref()) {
                         this.sync_detail_inputs(cx);
+                        this.spawn_preload_selected_models(cx);
                     }
                     cx.notify();
                 }),
@@ -1660,13 +1662,11 @@ fn render_inline_color_strip(
                 palette.canvas
             }))
             .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.85)));
-        swatches = swatches.child(attach_activation(
+        swatches = swatches.child(attach_activation_custom_border(
             dot,
             &sw_focus,
-            sw_focused,
             enabled,
             false,
-            palette,
             view.action_cb(cx, move |this, _, cx| on_pick(this, hex_val, cx)),
         ));
     }

@@ -4317,3 +4317,257 @@ fn empty_offer_on_unready_instance_does_not_block_when_another_instance_is_ready
     assert!(ctrl.state().models_chosen);
     assert!(!ctrl.state().needs_first_run_card());
 }
+
+#[test]
+fn live_instances_broadcast_dismisses_first_run_card_and_focuses_composer() {
+    use crowbar_ipc::protocol::{
+        HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
+        InstancesSnapshot,
+    };
+
+    let mut ctrl = AgentController::new(true);
+    let _ = ctrl.handle_event(AgentEvent::Connected {
+        status: StatusInfo {
+            lever_version: "0.2.0".into(),
+            harness_started: false,
+            harnesses: Vec::new(),
+            harness_ids: Vec::new(),
+            free_hosted_models: false,
+            models_chosen: false,
+            default_mode: None,
+            new_thread: Default::default(),
+            last_pick: Default::default(),
+            settings_error: None,
+        },
+        resumed: None,
+        preserved_thread: None,
+        resume_error: None,
+    });
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    assert!(ctrl.state().needs_first_run_card());
+    assert!(ctrl.state().list_view);
+
+    // Switching on a Ready ACP instance in Lever Settings only broadcasts
+    // `Event::Instances` (not `Event::Status`); the first-run card must clear
+    // live and move focus into the composer.
+    let effects = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
+        instances: vec![HarnessInstanceStatus {
+            config: HarnessInstanceConfig {
+                id: "local-acp".into(),
+                kind: HarnessKind::Acp,
+                name: "Local ACP".into(),
+                accent: "#6d8191".into(),
+                enabled: true,
+                program: "/usr/local/bin/acp".into(),
+                config_dir: None,
+                args: Vec::new(),
+                env: Default::default(),
+                sensitive_env: Vec::new(),
+                free_hosted_models: false,
+                models: InstanceModelsConfig::default(),
+                watch_paths: Vec::new(),
+            },
+            builtin: false,
+            state: InstanceState::Ready,
+            version: None,
+            signed_in_as: None,
+            state_detail: None,
+        }],
+        new_thread: Default::default(),
+        last_pick: Default::default(),
+        settings_path: None,
+        settings_error: None,
+    }));
+    assert!(ctrl.state().models_chosen);
+    assert!(!ctrl.state().needs_first_run_card());
+    assert!(!ctrl.state().list_view);
+    assert!(
+        effects.contains(&AgentEffect::Focus(FocusTarget::Composer)),
+        "{effects:?}"
+    );
+
+    // Conversely, turning off the only ready harness while an unsigned-in
+    // harness remains on brings the first-run card back live.
+    let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
+        instances: vec![HarnessInstanceStatus {
+            config: HarnessInstanceConfig {
+                id: "opencode".into(),
+                kind: HarnessKind::OpenCode,
+                name: "OpenCode".into(),
+                accent: "#49d7e8".into(),
+                enabled: true,
+                program: "/usr/local/bin/opencode".into(),
+                config_dir: None,
+                args: vec!["acp".into()],
+                env: Default::default(),
+                sensitive_env: Vec::new(),
+                free_hosted_models: false,
+                models: InstanceModelsConfig::default(),
+                watch_paths: Vec::new(),
+            },
+            builtin: true,
+            state: InstanceState::NotSignedIn,
+            version: None,
+            signed_in_as: None,
+            state_detail: None,
+        }],
+        new_thread: Default::default(),
+        last_pick: Default::default(),
+        settings_path: None,
+        settings_error: None,
+    }));
+    assert!(!ctrl.state().models_chosen);
+    assert!(ctrl.state().needs_first_run_card());
+}
+
+#[test]
+fn disabling_pending_instance_and_pinning_another_harness_do_not_leak_model_or_effort() {
+    use crowbar_ipc::protocol::{
+        HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
+        InstancesSnapshot, LastPick, NewThreadStart,
+    };
+
+    let make_inst = |id: &str, enabled: bool| HarnessInstanceStatus {
+        config: HarnessInstanceConfig {
+            id: id.into(),
+            kind: HarnessKind::OpenCode,
+            name: id.into(),
+            accent: "#6e9cd8".into(),
+            enabled,
+            program: "/usr/local/bin/opencode".into(),
+            config_dir: None,
+            args: vec!["acp".into()],
+            env: Default::default(),
+            sensitive_env: Vec::new(),
+            free_hosted_models: true,
+            models: InstanceModelsConfig::default(),
+            watch_paths: Vec::new(),
+        },
+        builtin: false,
+        state: InstanceState::SignedIn,
+        version: None,
+        signed_in_as: None,
+        state_detail: None,
+    };
+
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+
+    // Pinned starting harness "a" with no pinned Model must not inherit
+    // last_pick from harness "b".
+    let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
+        instances: vec![make_inst("a", true), make_inst("b", true)],
+        new_thread: NewThreadStart {
+            instance: Some("a".into()),
+            model: None,
+            effort: None,
+            mode: None,
+        },
+        last_pick: LastPick {
+            instance: Some("b".into()),
+            model: Some("b/only".into()),
+            effort: Some("high".into()),
+        },
+        settings_path: None,
+        settings_error: None,
+    }));
+    assert_eq!(ctrl.state().last_model, None);
+    assert_eq!(ctrl.state().last_effort, None);
+
+    // Pick a Model + effort on "b", then disable "b" mid-draft: pending_model
+    // and pending_effort must clear with pending_instance.
+    let _ = ctrl.handle_intent(AgentIntent::Pick(crate::slash::Run::PickInstanceModel {
+        instance: "b".into(),
+        model: "shared/model".into(),
+    }));
+    let _ = ctrl.handle_intent(AgentIntent::Pick(crate::slash::Run::PickEffort("high".into())));
+    assert_eq!(ctrl.state().pending_instance.as_deref(), Some("b"));
+    assert_eq!(ctrl.state().pending_model.as_deref(), Some("shared/model"));
+    assert_eq!(ctrl.state().pending_effort.as_deref(), Some("high"));
+
+    let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
+        instances: vec![make_inst("a", true), make_inst("b", false)],
+        new_thread: NewThreadStart {
+            instance: Some("a".into()),
+            ..Default::default()
+        },
+        last_pick: Default::default(),
+        settings_path: None,
+        settings_error: None,
+    }));
+    assert_eq!(ctrl.state().pending_instance, None);
+    assert_eq!(ctrl.state().pending_model, None);
+    assert_eq!(ctrl.state().pending_effort, None);
+}
+
+#[test]
+fn switching_instances_with_same_model_id_refetches_efforts() {
+    use crowbar_ipc::protocol::{
+        HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
+        InstancesSnapshot,
+    };
+
+    let make_inst = |id: &str| HarnessInstanceStatus {
+        config: HarnessInstanceConfig {
+            id: id.into(),
+            kind: HarnessKind::OpenCode,
+            name: id.into(),
+            accent: "#6e9cd8".into(),
+            enabled: true,
+            program: "/usr/local/bin/opencode".into(),
+            config_dir: None,
+            args: vec!["acp".into()],
+            env: Default::default(),
+            sensitive_env: Vec::new(),
+            free_hosted_models: true,
+            models: InstanceModelsConfig::default(),
+            watch_paths: Vec::new(),
+        },
+        builtin: false,
+        state: InstanceState::SignedIn,
+        version: None,
+        signed_in_as: None,
+        state_detail: None,
+    };
+
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+    let _ = ctrl.handle_intent(AgentIntent::PickerOpened);
+    let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
+        instances: vec![make_inst("a"), make_inst("b")],
+        new_thread: Default::default(),
+        last_pick: Default::default(),
+        settings_path: None,
+        settings_error: None,
+    }));
+    let _ = ctrl.handle_intent(AgentIntent::Pick(crate::slash::Run::PickInstanceModel {
+        instance: "a".into(),
+        model: "shared/model".into(),
+    }));
+    let _ = ctrl.handle_event(AgentEvent::Efforts {
+        instance: Some("a".into()),
+        model: "shared/model".into(),
+        efforts: vec![EffortInfo {
+            id: "low".into(),
+            name: "Low".into(),
+        }],
+    });
+    assert!(ctrl.state().efforts.contains_key("shared/model"));
+
+    // Switching to instance "b" with the same Model ID clears instance "a"'s
+    // cached efforts and asks Lever for instance "b"'s effort levels.
+    let effects = ctrl.handle_intent(AgentIntent::Pick(crate::slash::Run::PickInstanceModel {
+        instance: "b".into(),
+        model: "shared/model".into(),
+    }));
+    assert!(!ctrl.state().efforts.contains_key("shared/model"));
+    assert!(
+        effects.contains(&AgentEffect::SendLeverCommand(AgentCommand::FetchEfforts {
+            instance: Some("b".into()),
+            model: "shared/model".into(),
+        })),
+        "{effects:?}"
+    );
+}

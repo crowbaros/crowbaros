@@ -415,6 +415,14 @@ pub enum PendingConfirm {
     RemoveInstance { id: String, name: String },
     ResetInstance { id: String, name: String },
     DiscardUnsavedClose,
+    DiscardUnsavedSwitch { target_id: String, target_name: String },
+    DiscardUnsavedAdd,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SnapshotDiff {
+    pub draft_changed: bool,
+    pub selected_offer_stale: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -444,6 +452,7 @@ pub struct LeverSettingsState {
     pub efforts: BTreeMap<(String, String), Vec<EffortInfo>>,
     pub drawer_place: DrawerPlace,
     pub checking: bool,
+    pub snapshot_seq: u64,
     pub refusal_error: Option<String>,
     pub notice: Option<String>,
     pub add_wizard: Option<AddHarnessWizard>,
@@ -475,6 +484,7 @@ impl LeverSettingsState {
             efforts: BTreeMap::new(),
             drawer_place: DrawerPlace::default(),
             checking: false,
+            snapshot_seq: 0,
             refusal_error: None,
             notice: None,
             add_wizard: None,
@@ -498,17 +508,18 @@ impl LeverSettingsState {
         }
     }
 
-    pub fn apply_connected(&mut self, status: StatusInfo, snapshot: InstancesSnapshot) {
+    pub fn apply_connected(&mut self, status: StatusInfo, snapshot: InstancesSnapshot) -> SnapshotDiff {
         self.connected = true;
         self.connection_error = None;
         self.lever_version = Some(status.lever_version);
-        self.apply_snapshot(snapshot);
+        self.apply_snapshot(snapshot)
     }
 
     pub fn apply_disconnected(&mut self, message: String) {
         self.connected = false;
         self.connection_error = Some(message);
         self.checking = false;
+        self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
         self.confirm = None;
         self.add_wizard = None;
     }
@@ -519,11 +530,14 @@ impl LeverSettingsState {
         self.draft_base = cfg;
     }
 
-    pub fn apply_snapshot(&mut self, snapshot: InstancesSnapshot) {
+    pub fn apply_snapshot(&mut self, snapshot: InstancesSnapshot) -> SnapshotDiff {
         // Receiving a live snapshot on the healthy watch stream proves Lever is up.
         self.connected = true;
         self.connection_error = None;
+        self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
         let was_dirty = self.draft_is_dirty();
+        let prev_selected_id = self.selected_id.clone();
+        let prev_selected = self.selected_instance().cloned();
 
         self.settings_path = snapshot.settings_path;
         self.settings_error = snapshot.settings_error;
@@ -535,11 +549,37 @@ impl LeverSettingsState {
             .selected_id
             .as_deref()
             .is_some_and(|id| self.instances.iter().any(|i| i.config.id == id));
-        if !still_present {
+        let draft_changed = if !still_present {
             self.selected_id = self.instances.first().map(|i| i.config.id.clone());
             self.reset_draft_from_selected();
+            true
         } else if !was_dirty {
+            let next_cfg = self.selected_instance().map(|i| &i.config);
+            let prev_cfg = prev_selected.as_ref().map(|i| &i.config);
+            let changed = prev_cfg != next_cfg || self.draft.is_none();
             self.reset_draft_from_selected();
+            changed
+        } else {
+            false
+        };
+
+        let next_selected = self.selected_instance();
+        let selected_offer_stale = match (prev_selected.as_ref(), next_selected) {
+            (_, None) => false,
+            (None, Some(_)) => true,
+            (Some(old), Some(new)) => {
+                prev_selected_id.as_deref() != Some(new.config.id.as_str())
+                    || !self.offers.contains_key(&new.config.id)
+                    || old.config.enabled != new.config.enabled
+                    || old.config.models != new.config.models
+                    || old.config.free_hosted_models != new.config.free_hosted_models
+                    || old.state != new.state
+            }
+        };
+
+        SnapshotDiff {
+            draft_changed,
+            selected_offer_stale,
         }
     }
 
@@ -626,18 +666,31 @@ impl LeverSettingsState {
         }
     }
 
-    /// Selects `id` without blocking on a synchronous Models fetch; callers in
-    /// the UI spawn an async Models load for the returned ID.
-    pub fn select_instance_local(&mut self, id: &str) -> Option<String> {
-        if !self.instances.iter().any(|i| i.config.id == id) {
-            return None;
+    /// Selects `id` without blocking on a synchronous Models fetch; returns
+    /// `true` when the active selection changed so the UI can sync inputs and
+    /// preload Models asynchronously. Clicking the already-selected harness is
+    /// a no-op (preserving unsaved edits); switching to a different harness with
+    /// unsaved edits asks for confirmation first.
+    pub fn select_instance_local(&mut self, id: &str) -> bool {
+        let Some(target) = self.instance(id) else {
+            return false;
+        };
+        if self.selected_id.as_deref() == Some(id) && self.add_wizard.is_none() {
+            return false;
+        }
+        if self.connected && self.draft_is_dirty() {
+            self.confirm = Some(PendingConfirm::DiscardUnsavedSwitch {
+                target_id: target.config.id.clone(),
+                target_name: target.config.name.clone(),
+            });
+            return false;
         }
         self.selected_id = Some(id.to_string());
         self.reset_draft_from_selected();
         self.add_wizard = None;
         self.confirm = None;
         self.refusal_error = None;
-        self.selected_models_fetch_target()
+        true
     }
 
     pub fn selected_models_fetch_target(&self) -> Option<String> {
@@ -743,6 +796,7 @@ impl LeverSettingsState {
     }
 
     fn upsert_status(&mut self, updated: HarnessInstanceStatus, reset_draft: bool) {
+        self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
         let is_selected = self.selected_id.as_deref() == Some(updated.config.id.as_str());
         let was_dirty = is_selected && self.draft_is_dirty();
         if let Some(existing) = self.instances.iter_mut().find(|i| i.config.id == updated.config.id) {
@@ -791,11 +845,9 @@ impl LeverSettingsState {
         self.refusal_error = None;
         match backend.set_free_models(id, enabled) {
             Ok(()) => {
+                self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
                 if let Some(inst) = self.instances.iter_mut().find(|i| i.config.id == id) {
                     inst.config.free_hosted_models = enabled;
-                }
-                if let Ok(offer) = backend.models(id, true, true) {
-                    self.offers.insert(id.to_string(), offer);
                 }
                 self.notice = Some(if enabled {
                     "OpenCode free hosted Models switched on.".into()
@@ -1030,9 +1082,6 @@ impl LeverSettingsState {
         match backend.update_instance(next) {
             Ok(updated) => {
                 self.upsert_status(updated, false);
-                if let Ok(offer) = backend.models(instance_id, false, true) {
-                    self.offers.insert(instance_id.to_string(), offer);
-                }
                 true
             }
             Err(err) => {
@@ -1082,41 +1131,73 @@ impl LeverSettingsState {
         }
     }
 
-    pub fn begin_check_again(&mut self) -> bool {
+    pub fn begin_check_again(&mut self) -> Option<u64> {
         if !self.require_connected() || self.checking {
-            return false;
+            return None;
         }
         self.checking = true;
         self.refusal_error = None;
-        true
+        Some(self.snapshot_seq)
     }
 
-    pub fn apply_check_result(&mut self, res: Result<InstancesSnapshot, BackendError>) -> bool {
+    pub fn apply_check_result(
+        &mut self,
+        start_seq: u64,
+        res: Result<InstancesSnapshot, BackendError>,
+        silent: bool,
+    ) -> Option<SnapshotDiff> {
         self.checking = false;
+        // Never let a late background check re-enable writes after the watcher
+        // has already reported Lever disconnected.
+        if !self.connected {
+            return None;
+        }
         match res {
             Ok(snapshot) => {
-                self.apply_snapshot(snapshot);
-                self.notice = Some("Checked all harnesses.".into());
-                true
+                // If a newer live `Watch` snapshot or local save arrived while
+                // the probe was in flight, keep the newer state instead of
+                // rolling it back.
+                if self.snapshot_seq != start_seq {
+                    if !silent {
+                        self.notice = Some("Checked all harnesses.".into());
+                    }
+                    return None;
+                }
+                let diff = self.apply_snapshot(snapshot);
+                if !silent {
+                    self.notice = Some("Checked all harnesses.".into());
+                }
+                Some(diff)
+            }
+            Err(BackendError::Disconnected(msg)) => {
+                // The dedicated watch socket owns `connected` liveness. A slow
+                // probe timeout must not falsely disable edits while Lever is
+                // still healthy; report the error without marking offline.
+                if !silent {
+                    self.refusal_error = Some(msg);
+                }
+                None
             }
             Err(err) => {
-                self.handle_backend_error(err);
-                false
+                if !silent {
+                    self.handle_backend_error(err);
+                }
+                None
             }
         }
     }
 
     #[cfg(test)]
     pub fn check_again(&mut self, backend: &dyn LeverBackend) -> bool {
-        if !self.begin_check_again() {
+        let Some(seq) = self.begin_check_again() else {
             return false;
-        }
+        };
         let res = backend.check_instances(None);
-        let ok = self.apply_check_result(res);
-        if ok {
+        let applied = self.apply_check_result(seq, res, false).is_some();
+        if applied {
             self.preload_selected_models(backend);
         }
-        ok
+        applied
     }
 
     pub fn prepare_sign_in(&mut self, instance_id: &str) -> Option<(String, String)> {
@@ -1167,6 +1248,20 @@ impl LeverSettingsState {
         self.add_wizard = Some(AddHarnessWizard::new());
     }
 
+    /// Starts the Add harness wizard, or prompts to discard unsaved edits on
+    /// the selected harness first.
+    pub fn request_start_add_wizard(&mut self) -> bool {
+        if !self.connected {
+            return false;
+        }
+        if self.draft_is_dirty() {
+            self.confirm = Some(PendingConfirm::DiscardUnsavedAdd);
+            return false;
+        }
+        self.start_add_wizard();
+        true
+    }
+
     pub fn cancel_add_wizard(&mut self) {
         self.add_wizard = None;
     }
@@ -1193,11 +1288,10 @@ impl LeverSettingsState {
                 let id = created.config.id.clone();
                 let name = created.config.name.clone();
                 self.upsert_status(created, true);
-                self.selected_id = Some(id.clone());
+                self.selected_id = Some(id);
                 self.reset_draft_from_selected();
                 self.add_wizard = None;
                 self.notice = Some(format!("Added harness '{name}'."));
-                self.preload_selected_models(backend);
                 true
             }
             Err(err) => {
@@ -1246,48 +1340,72 @@ impl LeverSettingsState {
         let Some(confirm) = self.confirm.take() else {
             return false;
         };
-        if matches!(confirm, PendingConfirm::DiscardUnsavedClose) {
-            self.discard_draft();
-            return true;
-        }
-        if !self.require_connected() {
-            return false;
-        }
-        self.refusal_error = None;
         match confirm {
-            PendingConfirm::RemoveInstance { id, name } => match backend.remove_instance(&id) {
-                Ok(()) => {
-                    self.instances.retain(|i| i.config.id != id);
-                    self.offers.remove(&id);
-                    if self.new_thread.instance.as_deref() == Some(id.as_str()) {
-                        self.new_thread.instance = None;
-                        self.new_thread.model = None;
-                        self.new_thread.effort = None;
-                    }
-                    if self.selected_id.as_deref() == Some(id.as_str()) {
-                        self.selected_id = self.instances.first().map(|i| i.config.id.clone());
-                        self.reset_draft_from_selected();
-                    }
-                    self.notice = Some(format!("Removed harness '{name}'."));
+            PendingConfirm::DiscardUnsavedClose => {
+                self.discard_draft();
+                true
+            }
+            PendingConfirm::DiscardUnsavedSwitch { target_id, .. } => {
+                if self.instances.iter().any(|i| i.config.id == target_id) {
+                    self.selected_id = Some(target_id);
+                    self.reset_draft_from_selected();
+                    self.add_wizard = None;
+                    self.refusal_error = None;
                     true
-                }
-                Err(err) => {
-                    self.handle_backend_error(err);
+                } else {
                     false
                 }
-            },
-            PendingConfirm::ResetInstance { id, name } => match backend.reset_instance(&id) {
-                Ok(reset) => {
-                    self.upsert_status(reset, true);
-                    self.notice = Some(format!("Reset '{name}' to its default settings."));
-                    true
+            }
+            PendingConfirm::DiscardUnsavedAdd => {
+                self.discard_draft();
+                self.start_add_wizard();
+                true
+            }
+            PendingConfirm::RemoveInstance { id, name } => {
+                if !self.require_connected() {
+                    return false;
                 }
-                Err(err) => {
-                    self.handle_backend_error(err);
-                    false
+                self.refusal_error = None;
+                match backend.remove_instance(&id) {
+                    Ok(()) => {
+                        self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
+                        self.instances.retain(|i| i.config.id != id);
+                        self.offers.remove(&id);
+                        if self.new_thread.instance.as_deref() == Some(id.as_str()) {
+                            self.new_thread.instance = None;
+                            self.new_thread.model = None;
+                            self.new_thread.effort = None;
+                        }
+                        if self.selected_id.as_deref() == Some(id.as_str()) {
+                            self.selected_id = self.instances.first().map(|i| i.config.id.clone());
+                            self.reset_draft_from_selected();
+                        }
+                        self.notice = Some(format!("Removed harness '{name}'."));
+                        true
+                    }
+                    Err(err) => {
+                        self.handle_backend_error(err);
+                        false
+                    }
                 }
-            },
-            PendingConfirm::DiscardUnsavedClose => unreachable!(),
+            }
+            PendingConfirm::ResetInstance { id, name } => {
+                if !self.require_connected() {
+                    return false;
+                }
+                self.refusal_error = None;
+                match backend.reset_instance(&id) {
+                    Ok(reset) => {
+                        self.upsert_status(reset, true);
+                        self.notice = Some(format!("Reset '{name}' to its default settings."));
+                        true
+                    }
+                    Err(err) => {
+                        self.handle_backend_error(err);
+                        false
+                    }
+                }
+            }
         }
     }
 
@@ -1297,18 +1415,11 @@ impl LeverSettingsState {
         }
         let mut next = self.new_thread.clone();
         if next.instance != instance {
-            next.instance = instance.clone();
+            next.instance = instance;
             next.model = None;
             next.effort = None;
         }
-        let ok = self.save_new_thread(next, backend);
-        if ok
-            && let Some(id) = instance
-            && let Ok(offer) = backend.models(&id, false, true)
-        {
-            self.offers.insert(id, offer);
-        }
-        ok
+        self.save_new_thread(next, backend)
     }
 
     pub fn set_new_thread_model(&mut self, model: Option<String>, backend: &dyn LeverBackend) -> bool {
@@ -1317,17 +1428,10 @@ impl LeverSettingsState {
         }
         let mut next = self.new_thread.clone();
         if next.model != model {
-            next.model = model.clone();
+            next.model = model;
             next.effort = None;
         }
-        let ok = self.save_new_thread(next, backend);
-        if ok
-            && let (Some(inst), Some(m)) = (self.new_thread.instance.clone(), model)
-            && let Ok(levels) = backend.efforts(&inst, &m)
-        {
-            self.efforts.insert((inst, m), levels);
-        }
-        ok
+        self.save_new_thread(next, backend)
     }
 
     pub fn set_new_thread_effort(&mut self, effort: Option<String>, backend: &dyn LeverBackend) -> bool {
@@ -1416,7 +1520,9 @@ impl LeverSettingsState {
     }
 
     /// Requests closing the window; asks for confirmation when there are
-    /// unsaved draft edits (DESIGN.md unsaved-close pattern).
+    /// unsaved draft edits while connected (DESIGN.md unsaved-close pattern).
+    /// When disconnected from Lever, edits cannot be saved, so closing discards
+    /// them without blocking the window from closing.
     pub fn request_close(&mut self) -> bool {
         if self.connected && self.draft_is_dirty() {
             self.confirm = Some(PendingConfirm::DiscardUnsavedClose);
@@ -1962,6 +2068,10 @@ mod tests {
 
         assert!(state.set_new_thread_instance(Some("opencode".into()), &backend));
         assert!(state.set_new_thread_model(Some("openai/gpt-5".into()), &backend));
+        // Efforts load asynchronously via `spawn_fetch_efforts` / `preload_threads_data`,
+        // never blocking the UI callback that picked the Model.
+        assert!(!state.efforts.contains_key(&("opencode".into(), "openai/gpt-5".into())));
+        state.preload_threads_data(&backend);
         assert!(state.set_new_thread_effort(Some("high".into()), &backend));
         assert!(state.set_new_thread_mode(Some("full-access".into()), &backend));
         assert_eq!(state.new_thread.instance.as_deref(), Some("opencode"));
@@ -2274,5 +2384,92 @@ mod tests {
         );
         assert_eq!(PageId::from_arg("general"), Some(PageId::General));
         assert_eq!(PageId::from_arg("unknown"), None);
+    }
+
+    #[test]
+    fn unsaved_edits_guard_window_close_harness_switch_and_add_wizard() {
+        let backend = FakeBackend::with_defaults();
+        let mut state = LeverSettingsState::new(PageId::Harnesses);
+        state.load_initial(&backend);
+
+        state.draft.as_mut().unwrap().name = "Unsaved OpenCode".into();
+        assert!(state.draft_is_dirty());
+
+        // Compositor close (`on_window_should_close`) delegates to `request_close()`.
+        assert!(!state.request_close());
+        assert_eq!(state.confirm, Some(PendingConfirm::DiscardUnsavedClose));
+        state.cancel_confirm();
+
+        // Clicking the already-selected harness is a no-op and preserves unsaved edits.
+        assert!(!state.select_instance_local("opencode"));
+        assert!(state.confirm.is_none());
+        assert_eq!(state.draft.as_ref().unwrap().name, "Unsaved OpenCode");
+
+        // Selecting a different harness prompts instead of silently discarding.
+        assert!(!state.select_instance_local("claude-code"));
+        assert_eq!(
+            state.confirm,
+            Some(PendingConfirm::DiscardUnsavedSwitch {
+                target_id: "claude-code".into(),
+                target_name: "Claude Code".into(),
+            })
+        );
+        assert_eq!(state.selected_id.as_deref(), Some("opencode"));
+        assert_eq!(state.draft.as_ref().unwrap().name, "Unsaved OpenCode");
+
+        // Cancelling keeps edits; confirming discards and switches.
+        state.cancel_confirm();
+        assert_eq!(state.draft.as_ref().unwrap().name, "Unsaved OpenCode");
+        assert!(!state.select_instance_local("claude-code"));
+        assert!(state.execute_confirm(&backend));
+        assert_eq!(state.selected_id.as_deref(), Some("claude-code"));
+        assert!(!state.draft_is_dirty());
+
+        // Opening the Add harness wizard with dirty edits also prompts first.
+        state.draft.as_mut().unwrap().name = "Unsaved Claude".into();
+        assert!(!state.request_start_add_wizard());
+        assert_eq!(state.confirm, Some(PendingConfirm::DiscardUnsavedAdd));
+        assert!(state.add_wizard.is_none());
+        assert!(state.execute_confirm(&backend));
+        assert!(state.add_wizard.is_some());
+        assert!(!state.draft_is_dirty());
+    }
+
+    #[test]
+    fn stale_or_timed_out_check_again_does_not_roll_back_or_mark_lever_offline() {
+        let backend = FakeBackend::with_defaults();
+        let mut state = LeverSettingsState::new(PageId::Harnesses);
+        state.load_initial(&backend);
+
+        // 1. A slow check timeout does not falsely mark a healthy watch stream disconnected.
+        let seq = state.begin_check_again().unwrap();
+        assert!(
+            state
+                .apply_check_result(seq, Err(BackendError::Disconnected("timed out".into())), false)
+                .is_none()
+        );
+        assert!(state.connected);
+        assert!(!state.checking);
+        assert_eq!(state.refusal_error.as_deref(), Some("timed out"));
+
+        // 2. A live watch update arriving while Check again is in flight is not rolled back
+        //    by the older check reply.
+        let seq = state.begin_check_again().unwrap();
+        let stale_snap = backend.instances().unwrap();
+        let mut newer_snap = stale_snap.clone();
+        newer_snap.instances[0].config.name = "Newer From Watch".into();
+        let diff = state.apply_snapshot(newer_snap);
+        assert!(diff.draft_changed);
+        assert!(state.apply_check_result(seq, Ok(stale_snap), true).is_none());
+        assert_eq!(state.instance("opencode").unwrap().config.name, "Newer From Watch");
+        assert!(state.notice.is_none());
+
+        // 3. A late check reply after the watcher reported disconnect never flips connected back on.
+        let seq = state.begin_check_again().unwrap();
+        state.apply_disconnected("Lever stopped".into());
+        assert!(!state.connected);
+        let snap = backend.instances().unwrap();
+        assert!(state.apply_check_result(seq, Ok(snap), false).is_none());
+        assert!(!state.connected);
     }
 }

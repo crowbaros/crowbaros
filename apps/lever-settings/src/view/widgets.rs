@@ -17,7 +17,8 @@ use std::rc::Rc;
 type ActivateCb = Rc<dyn Fn(&mut Window, &mut gpui::App)>;
 
 /// Attaches mouse click + `Enter`/`Space` keyboard activation and a visible
-/// focus border when `focus` holds focus.
+/// 1px focus border (reserving a transparent 1px border when unfocused so focus
+/// causes no layout shift).
 pub fn attach_activation(
     el: Stateful<Div>,
     focus: &FocusHandle,
@@ -27,11 +28,27 @@ pub fn attach_activation(
     palette: UiPalette,
     on_activate: impl Fn(&mut Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
+    let el = el.border_1().border_color(if focused && enabled {
+        rgb(palette.focus)
+    } else {
+        gpui::transparent_black().into()
+    });
+    attach_activation_custom_border(el, focus, enabled, stop_prop, on_activate)
+}
+
+/// Attaches mouse click + `Enter`/`Space` keyboard activation without altering
+/// the caller's own border styling (used by swatches, buttons, and selects).
+pub fn attach_activation_custom_border(
+    el: Stateful<Div>,
+    focus: &FocusHandle,
+    enabled: bool,
+    stop_prop: bool,
+    on_activate: impl Fn(&mut Window, &mut gpui::App) + 'static,
+) -> Stateful<Div> {
     let cb: ActivateCb = Rc::new(on_activate);
     let cb_click = Rc::clone(&cb);
     let cb_key = cb;
     el.when(enabled, |d| d.track_focus(focus))
-        .when(focused && enabled, |d| d.border_1().border_color(rgb(palette.focus)))
         .on_click(move |_, window, cx| {
             if stop_prop {
                 cx.stop_propagation();
@@ -232,7 +249,7 @@ pub fn switch(
         .when(!enabled, |d| d.opacity(0.45))
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(div().w(px(14.0)).h(px(14.0)).rounded_full().bg(rgb(thumb_bg)));
-    attach_activation(el, focus, focused, enabled, true, palette, on_toggle)
+    attach_activation_custom_border(el, focus, enabled, true, on_toggle)
 }
 
 /// Quiet borderless ghost action (no heavy box around secondary/utility controls).
@@ -303,7 +320,7 @@ pub fn ghost_icon_action(
         })
         .when(!enabled, |d| d.opacity(0.4))
         .child(glyph.into());
-    attach_activation(el, focus, focused, enabled, false, palette, on_click)
+    attach_activation_custom_border(el, focus, enabled, false, on_click)
 }
 
 /// Container for an inline dropdown menu below a `select_trigger`.
@@ -372,7 +389,7 @@ pub fn subtle_button(
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.86)))
         .when(!enabled, |d| d.opacity(0.45))
         .child(label);
-    attach_activation(el, focus, focused, enabled, false, palette, on_click)
+    attach_activation_custom_border(el, focus, enabled, false, on_click)
 }
 
 /// Clean single-trigger Select control (one quiet field showing current value + chevron).
@@ -428,7 +445,7 @@ pub fn select_trigger(
                 .text_color(rgb(palette.muted))
                 .child(if open { "▴" } else { "▾" }),
         );
-    attach_activation(el, focus, focused, enabled, false, palette, on_click)
+    attach_activation_custom_border(el, focus, enabled, false, on_click)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -487,7 +504,7 @@ pub fn select_option(
                     .child("✓"),
             )
         });
-    attach_activation(el, focus, focused, true, false, palette, on_click)
+    attach_activation_custom_border(el, focus, true, false, on_click)
 }
 
 pub fn mono_value(value: impl Into<SharedString>, palette: UiPalette) -> Div {

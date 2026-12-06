@@ -102,12 +102,14 @@ pub enum Keeper {
 pub struct Saver {
     places: std::sync::mpsc::Sender<DrawerPlace>,
     in_flight: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Saver {
     pub fn new(mut save: impl FnMut(DrawerPlace) + Send + 'static) -> Self {
         let (places, waiting) = std::sync::mpsc::channel::<DrawerPlace>();
         let in_flight = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let worker_counter = std::sync::Arc::clone(&in_flight);
         std::thread::spawn(move || {
             while let Ok(mut place) = waiting.recv() {
@@ -120,10 +122,15 @@ impl Saver {
                 worker_counter.fetch_sub(drained, std::sync::atomic::Ordering::Release);
             }
         });
-        Saver { places, in_flight }
+        Saver {
+            places,
+            in_flight,
+            generation,
+        }
     }
 
     pub fn save(&self, place: DrawerPlace) {
+        self.generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         self.in_flight.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         if self.places.send(place).is_err() {
             self.in_flight.fetch_sub(1, std::sync::atomic::Ordering::Release);
@@ -132,6 +139,10 @@ impl Saver {
 
     pub fn is_saving(&self) -> bool {
         self.in_flight.load(std::sync::atomic::Ordering::Acquire) > 0
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::Acquire)
     }
 }
 
@@ -173,6 +184,15 @@ impl Keeper {
         match self {
             Keeper::Launcher(_, saver) => saver.is_saving(),
             Keeper::Nowhere | Keeper::File(_) => false,
+        }
+    }
+
+    /// Monotonic counter incremented on every local save so an overlapping
+    /// background read never overwrites a newer local place.
+    pub fn save_generation(&self) -> u64 {
+        match self {
+            Keeper::Launcher(_, saver) => saver.generation(),
+            Keeper::Nowhere | Keeper::File(_) => 0,
         }
     }
 

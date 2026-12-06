@@ -3476,17 +3476,27 @@ impl AgentSurface {
                         ),
                 );
                 if filtered.is_empty() {
+                    let empty_note = match inst.state {
+                        crowbar_ipc::protocol::InstanceState::NotInstalled => "Not installed",
+                        crowbar_ipc::protocol::InstanceState::NotSignedIn
+                            if !(inst.config.kind == crowbar_ipc::protocol::HarnessKind::OpenCode
+                                && inst.config.free_hosted_models)
+                                && !offer_known_for_inst =>
+                        {
+                            "Not signed in"
+                        }
+                        crowbar_ipc::protocol::InstanceState::Locked => "Locked",
+                        crowbar_ipc::protocol::InstanceState::UnsupportedVersion => "Unsupported version",
+                        _ if !offer_known_for_inst => "Asking the harness for its Models…",
+                        _ => "No Models available",
+                    };
                     models = models.child(
                         div()
                             .px(px(8.))
                             .py(px(3.))
                             .text_size(px(style::SMALL))
                             .text_color(rgb(p.muted))
-                            .child(if !offer_known_for_inst {
-                                "Asking the harness for its Models…"
-                            } else {
-                                "No Models available"
-                            }),
+                            .child(empty_note),
                     );
                 } else {
                     for model in filtered {

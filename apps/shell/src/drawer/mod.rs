@@ -1591,6 +1591,7 @@ pub fn spawn_sync_external_drawer_place(model: &Entity<Model>, cx: &mut App) {
     {
         return;
     }
+    let start_gen = keeper.save_generation();
     let model = model.clone();
     cx.spawn(async move |cx| {
         let latest = cx.background_executor().spawn(async move { keeper.try_read() }).await;
@@ -1599,16 +1600,17 @@ pub fn spawn_sync_external_drawer_place(model: &Entity<Model>, cx: &mut App) {
             return;
         };
         cx.update(|cx| {
-            let (is_saving, current, window, project_form_open) = {
+            let (is_saving, current_gen, current, window, project_form_open) = {
                 let m = model.read(cx);
                 (
                     m.drawer_place_keeper.is_saving(),
+                    m.drawer_place_keeper.save_generation(),
                     m.drawer_place,
                     m.agent_window,
                     m.agent.project_form_open(),
                 )
             };
-            if is_saving || latest == current {
+            if is_saving || current_gen != start_gen || latest == current {
                 return;
             }
             if let Some(handle) = window {
