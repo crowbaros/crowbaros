@@ -1444,7 +1444,10 @@ fn off_instance_says_whether_its_program_is_installed_and_a_terminal_install_swi
     let before = read_reply(&mut person);
     let cc = find_instance(&before, "claude-code");
     assert_eq!(cc["state"], "off", "{before}");
-    assert_eq!(cc["installed"], false, "an off instance with no program is not installed: {before}");
+    assert_eq!(
+        cc["installed"], false,
+        "an off instance with no program is not installed: {before}"
+    );
 
     // The person installs it at a terminal: the program appears at its path.
     std::fs::create_dir_all(program.parent().unwrap()).unwrap();
@@ -1455,7 +1458,10 @@ fn off_instance_says_whether_its_program_is_installed_and_a_terminal_install_swi
     assert_eq!(after["reply"], "instances", "{after}");
     let cc = find_instance(&after, "claude-code");
     assert_eq!(cc["installed"], true, "the next look sees the install: {after}");
-    assert_eq!(cc["state"], "off", "an install at a terminal switches nothing on: {after}");
+    assert_eq!(
+        cc["state"], "off",
+        "an install at a terminal switches nothing on: {after}"
+    );
     assert_eq!(cc["enabled"], false, "{after}");
 
     lever.signal(libc::SIGTERM);
