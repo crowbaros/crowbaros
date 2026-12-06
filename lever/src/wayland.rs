@@ -535,21 +535,46 @@ impl ContextCache {
         }
     }
 
-    /// The window's preferred scale in 120ths: the largest scale among
-    /// displays its rectangle overlaps (matching Fulcrum's `preferred_scale`),
-    /// falling back to its named display's scale, or 120 (1x).
+    /// The window's preferred scale in 120ths, matching Fulcrum's
+    /// `preferred_scale` from desktop context:
+    /// - An unshown window (`display: None`, e.g. an unvisited Agent's
+    ///   workspace) is on no display and uses `SCALE_ONE` (120).
+    /// - An Agent's workspace window (`thread.is_some()` or `workspace == 0`)
+    ///   only enters its named display.
+    /// - Otherwise, the largest scale among displays whose logical rectangle
+    ///   (`output.logical_size()` from physical mode pixels and `scale_120`)
+    ///   the window overlaps, falling back to its named display or `SCALE_ONE`.
+    ///   If desktop context lags behind Fulcrum's `entered` set, the bridge's
+    ///   `frame_scale` tries 1× before scaling.
     fn window_scale_120(&self, window_id: &str) -> u32 {
         let Some(window) = self.windows.get(window_id) else {
             return crate::tree::bridge::SCALE_ONE;
         };
+        let Some(display_name) = window.display.as_deref() else {
+            return crate::tree::bridge::SCALE_ONE;
+        };
+        let named_scale = self
+            .displays
+            .get(display_name)
+            .filter(|d| d.scale > 0)
+            .map_or(crate::tree::bridge::SCALE_ONE, |d| d.scale as u32);
+        if window.thread.is_some() || window.workspace == 0 {
+            return named_scale;
+        }
         if let Some(rect) = &window.rect {
             let mut best: Option<u32> = None;
             for display in self.displays.values() {
-                let overlaps = i64::from(rect.x) < i64::from(display.x) + i64::from(display.width)
+                if display.scale <= 0 {
+                    continue;
+                }
+                let scale = i64::from(display.scale);
+                let logical_w = (i64::from(display.width) * 120 + scale / 2) / scale;
+                let logical_h = (i64::from(display.height) * 120 + scale / 2) / scale;
+                let overlaps = i64::from(rect.x) < i64::from(display.x) + logical_w
                     && i64::from(rect.x) + i64::from(rect.width) > i64::from(display.x)
-                    && i64::from(rect.y) < i64::from(display.y) + i64::from(display.height)
+                    && i64::from(rect.y) < i64::from(display.y) + logical_h
                     && i64::from(rect.y) + i64::from(rect.height) > i64::from(display.y);
-                if overlaps && display.scale > 0 {
+                if overlaps {
                     let s = display.scale as u32;
                     best = Some(best.map_or(s, |b| b.max(s)));
                 }
@@ -558,12 +583,7 @@ impl ContextCache {
                 return scale;
             }
         }
-        window
-            .display
-            .as_deref()
-            .and_then(|name| self.displays.get(name))
-            .filter(|d| d.scale > 0)
-            .map_or(crate::tree::bridge::SCALE_ONE, |d| d.scale as u32)
+        named_scale
     }
 
     fn to_desktop_context(&self) -> DesktopContext {
@@ -3379,44 +3399,46 @@ mod tests {
     #[test]
     fn context_cache_computes_window_scale_from_overlapping_displays() {
         let mut cache = ContextCache::default();
+        // 4K display at 2.0x (240/120) on the left: physical 3840x2160, logical 1920x1080 at x=0..1920.
         cache.apply(crowbar_agent_context_v1::Event::Display {
             name: "DP-1".into(),
-            width: 1920,
-            height: 1080,
+            width: 3840,
+            height: 2160,
             x: 0,
-            y: 0,
-            scale: 120,
-        });
-        cache.apply(crowbar_agent_context_v1::Event::Display {
-            name: "eDP-1".into(),
-            width: 1280,
-            height: 800,
-            x: 1920,
             y: 0,
             scale: 240,
         });
-        // On DP-1 alone -> 120.
+        // 1.25x (150/120) display to its right: physical 2560x1440, logical 2048x1152 at x=1920..3968.
+        cache.apply(crowbar_agent_context_v1::Event::Display {
+            name: "DP-2".into(),
+            width: 2560,
+            height: 1440,
+            x: 1920,
+            y: 0,
+            scale: 150,
+        });
+        // Wholly on DP-2 at logical x=2000: must NOT falsely overlap DP-1's raw 3840 physical width.
         cache.apply(crowbar_agent_context_v1::Event::Window {
             id: "0x1".into(),
             app_id: "com.crowbaros.StudioSettings".into(),
             title: "Studio Settings".into(),
             workspace: 1,
-            display: Some("DP-1".into()),
+            display: Some("DP-2".into()),
             mode: crowbar_agent_context_v1::window_mode::FLOATING,
-            x: 100,
+            x: 2000,
             y: 100,
             width: 980,
             height: 720,
             attention: 0,
             thread: None,
         });
-        // Straddling DP-1 (120) and eDP-1 (240) -> max 240.
+        // Straddling DP-1 (240) and DP-2 (150) -> max 240.
         cache.apply(crowbar_agent_context_v1::Event::Window {
             id: "0x2".into(),
             app_id: "com.crowbaros.StudioSettings".into(),
             title: "Studio Settings".into(),
             workspace: 1,
-            display: Some("DP-1".into()),
+            display: Some("DP-2".into()),
             mode: crowbar_agent_context_v1::window_mode::FLOATING,
             x: 1500,
             y: 100,
@@ -3425,7 +3447,7 @@ mod tests {
             attention: 0,
             thread: None,
         });
-        // Off-screen Agent workspace (no overlapping display, no named display) -> 120.
+        // Unshown Agent's workspace window: display is None even though its local rect starts at (0, 0).
         cache.apply(crowbar_agent_context_v1::Event::Window {
             id: "0x3".into(),
             app_id: "com.crowbaros.StudioSettings".into(),
@@ -3433,16 +3455,32 @@ mod tests {
             workspace: 0,
             display: None,
             mode: crowbar_agent_context_v1::window_mode::FLOATING,
-            x: 5000,
-            y: 5000,
+            x: 0,
+            y: 0,
             width: 980,
             height: 720,
             attention: 0,
             thread: Some("t-1".into()),
         });
-        assert_eq!(cache.window_scale_120("0x1"), 120);
+        // Visited Agent's workspace window on DP-2: stays at DP-2's scale even if its rect overlaps x=1920.
+        cache.apply(crowbar_agent_context_v1::Event::Window {
+            id: "0x4".into(),
+            app_id: "com.crowbaros.StudioSettings".into(),
+            title: "Studio Settings".into(),
+            workspace: 0,
+            display: Some("DP-2".into()),
+            mode: crowbar_agent_context_v1::window_mode::FLOATING,
+            x: 1500,
+            y: 100,
+            width: 980,
+            height: 720,
+            attention: 0,
+            thread: Some("t-2".into()),
+        });
+        assert_eq!(cache.window_scale_120("0x1"), 150);
         assert_eq!(cache.window_scale_120("0x2"), 240);
         assert_eq!(cache.window_scale_120("0x3"), 120);
+        assert_eq!(cache.window_scale_120("0x4"), 150);
         assert_eq!(cache.window_scale_120("0x99"), 120);
     }
 

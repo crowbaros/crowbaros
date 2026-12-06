@@ -1,6 +1,6 @@
-diff -ruN a/gpui/src/app/test_context.rs b/gpui/src/app/test_context.rs
---- a/gpui/src/app/test_context.rs	2006-07-23 20:21:28.000000000 -0500
-+++ b/gpui/src/app/test_context.rs	2026-12-06 00:49:51.759521282 -0600
+diff --git a/gpui/src/app/test_context.rs b/gpui/src/app/test_context.rs
+--- a/gpui/src/app/test_context.rs
++++ b/gpui/src/app/test_context.rs
 @@ -1038,6 +1038,23 @@
          self.simulate_window_scale_factor_change(self.window, scale_factor)
      }
@@ -25,9 +25,9 @@ diff -ruN a/gpui/src/app/test_context.rs b/gpui/src/app/test_context.rs
      /// Returns the bounds of the element with the given debug selector.
      ///
      /// Returns `None` in builds without `debug_assertions`, which don't record
-diff -ruN a/gpui/src/elements/div.rs b/gpui/src/elements/div.rs
---- a/gpui/src/elements/div.rs	2006-07-23 20:21:28.000000000 -0500
-+++ b/gpui/src/elements/div.rs	2026-12-06 00:49:51.759202696 -0600
+diff --git a/gpui/src/elements/div.rs b/gpui/src/elements/div.rs
+--- a/gpui/src/elements/div.rs
++++ b/gpui/src/elements/div.rs
 @@ -1449,6 +1449,12 @@
          self
      }
@@ -59,9 +59,9 @@ diff -ruN a/gpui/src/elements/div.rs b/gpui/src/elements/div.rs
          if let Some(selected) = self.aria.selected {
              node.set_selected(selected);
          }
-diff -ruN a/gpui/src/platform/test/window.rs b/gpui/src/platform/test/window.rs
---- a/gpui/src/platform/test/window.rs	2006-07-23 20:21:28.000000000 -0500
-+++ b/gpui/src/platform/test/window.rs	2026-12-06 00:49:51.759419400 -0600
+diff --git a/gpui/src/platform/test/window.rs b/gpui/src/platform/test/window.rs
+--- a/gpui/src/platform/test/window.rs
++++ b/gpui/src/platform/test/window.rs
 @@ -65,6 +65,8 @@
      decorations: Decorations,
      external_drag_files: Vec<(PathBuf, bool)>,
@@ -114,9 +114,9 @@ diff -ruN a/gpui/src/platform/test/window.rs b/gpui/src/platform/test/window.rs
 +        self.0.lock().last_a11y_tree_update = Some(tree_update);
 +    }
  }
-diff -ruN a/gpui_linux/src/linux/wayland/window.rs b/gpui_linux/src/linux/wayland/window.rs
---- a/gpui_linux/src/linux/wayland/window.rs	2026-12-06 00:36:51.486230425 -0600
-+++ b/gpui_linux/src/linux/wayland/window.rs	2026-12-06 00:49:51.759757536 -0600
+diff --git a/gpui_linux/src/linux/wayland/window.rs b/gpui_linux/src/linux/wayland/window.rs
+--- a/gpui_linux/src/linux/wayland/window.rs
++++ b/gpui_linux/src/linux/wayland/window.rs
 @@ -1563,6 +1563,7 @@
              if let Some(renderer) = &mut state.renderer {
                  renderer.update_drawable_size(device_bounds.size);

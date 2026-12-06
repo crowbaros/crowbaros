@@ -4,6 +4,12 @@
 //! Every first-party GPUI app can call [`assert_window_tree`] in a `#[gpui::test]`
 //! to ensure its window publishes an AccessKit tree and every control in that
 //! tree has a non-empty name.
+//!
+//! Note: GPUI emits AccessKit nodes only for elements that declare an explicit
+//! `.role(...)`. Shared `crowbar-ui` primitives (`button`, `action_chip`,
+//! `TextInput`) set roles automatically; custom interactive elements must set
+//! `.role(...)` themselves, and app tests should also assert that expected
+//! controls appear in the returned [`TreeReport`].
 
 use std::fmt;
 
@@ -330,7 +336,7 @@ mod tests {
     fn passes_for_named_controls_reports_states_protects_passwords_and_clicks_land(cx: &mut TestAppContext) {
         let clicks = Rc::new(Cell::new(0));
         let clicks_ref = clicks.clone();
-        let (_, cx): (Entity<NamedControlsView>, &mut VisualTestContext) = cx.add_window_view(|window, cx| {
+        let (view, cx): (Entity<NamedControlsView>, &mut VisualTestContext) = cx.add_window_view(|window, cx| {
             window.set_window_title("Tree Test");
             let text_input = cx.new(|cx| {
                 let mut input = TextInput::new("Snapshot name", 48, cx).with_aria_label("Snapshot name");
@@ -371,10 +377,51 @@ mod tests {
             .expect("PasswordInput in tree");
         assert_eq!(pass.value, None, "password input must never expose secret value");
 
+        // Visually revealing a sensitive input ("Show passphrase") must keep it
+        // as PasswordInput and never publish the secret in aria_value or TextRun.
+        cx.update(|_, cx| {
+            let pw = view.read(cx).password_input.clone();
+            pw.update(cx, |input, cx| input.set_masked(false, cx));
+        });
+        let raw_after_reveal = capture_window_tree(cx).expect("tree update after unmask");
+        let revealed = audit_tree(Some(&raw_after_reveal)).expect("valid tree after unmask");
+        let pass_revealed = revealed
+            .find(Role::PasswordInput, "Wi-Fi passphrase")
+            .expect("unmasked sensitive input stays PasswordInput");
+        assert_eq!(
+            pass_revealed.value, None,
+            "unmasked sensitive input must never expose secret value"
+        );
+        assert!(
+            raw_after_reveal
+                .nodes
+                .iter()
+                .all(|(_, node)| node.value() != Some("hunter2-secret")),
+            "secret must not appear on any AccessKit node (including TextRun) after unmask"
+        );
+
+        // Clicking at tree bounds works at both 1x and HiDPI (2x) scale factors.
         let scale = cx.update(|window, _| window.scale_factor());
         let center = save.center_logical(scale).expect("Save button has non-empty bounds");
         cx.simulate_click(center, Modifiers::none());
         cx.run_until_parked();
         assert_eq!(clicks.get(), 1, "clicking at the tree's bounds activates the control");
+
+        cx.simulate_scale_factor_change(2.0);
+        cx.run_until_parked();
+        let hidpi_report = assert_window_tree(cx);
+        let hidpi_save = hidpi_report.find(Role::Button, "Save").expect("Save button in 2x tree");
+        let hidpi_scale = cx.update(|window, _| window.scale_factor());
+        assert_eq!(hidpi_scale, 2.0);
+        let hidpi_center = hidpi_save
+            .center_logical(hidpi_scale)
+            .expect("Save button has non-empty bounds at 2x");
+        cx.simulate_click(hidpi_center, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(
+            clicks.get(),
+            2,
+            "clicking at unscaled 2x tree bounds activates the control"
+        );
     }
 }

@@ -446,11 +446,7 @@ impl NetworkPage {
                                     p,
                                     show_passphrase,
                                 )
-                                .aria_label(if show_passphrase {
-                                    "Hide passphrase"
-                                } else {
-                                    "Show passphrase"
-                                })
+                                .aria_label("Show passphrase")
                                 .aria_toggled(toggled(show_passphrase))
                                 .on_click(cx.listener(|this, _, w, cx| {
                                     let handle = this.pages.network.passphrase_input.update(cx, |input, cx| {

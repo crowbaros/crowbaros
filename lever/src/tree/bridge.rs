@@ -387,11 +387,13 @@ pub fn frame_offset(frame: (i32, i32, i32, i32), watch: &Watch) -> (i32, i32) {
 }
 
 /// Offset in the frame's own coordinate space and the scale (in 120ths) to
-/// divide by to obtain the window's logical coordinates.
-pub fn frame_transform(frame: (i32, i32, i32, i32), watch: &Watch) -> ((i32, i32), u32) {
-    let scale = frame_scale((frame.2, frame.3), watch).unwrap_or(SCALE_ONE);
+/// divide by to obtain the window's logical coordinates, or `None` if the
+/// frame's size no longer matches `watch` (for example after a resize or scale
+/// transition between matching and walking the tree).
+pub fn frame_transform(frame: (i32, i32, i32, i32), watch: &Watch) -> Option<((i32, i32), u32)> {
+    let scale = frame_scale((frame.2, frame.3), watch)?;
     if scale == SCALE_ONE {
-        return (frame_offset(frame, watch), SCALE_ONE);
+        return Some((frame_offset(frame, watch), SCALE_ONE));
     }
     let (fx, fy, fw, fh) = frame;
     let (scaled_window, scaled_surface, slack) = scaled_box(watch, scale);
@@ -406,7 +408,7 @@ pub fn frame_transform(frame: (i32, i32, i32, i32), watch: &Watch) -> ((i32, i32
     } else {
         (nx, ny)
     };
-    (offset, scale)
+    Some((offset, scale))
 }
 /// What a node's value is: the text of one that takes typing or has no name
 /// of its own, or its number.
@@ -577,7 +579,9 @@ impl<B: Bus> BridgeCore<B> {
         watch: &Watch,
     ) -> Result<(BTreeMap<u32, OutNode>, u32), String> {
         let root = self.bus.node(frame)?;
-        let (offset, scale) = frame_transform(root.extents.unwrap_or_default(), watch);
+        let Some((offset, scale)) = root.extents.and_then(|ext| frame_transform(ext, watch)) else {
+            return Err("The window's size changed while its tree was read.".into());
+        };
         let deadline = Instant::now() + WALK_TIME;
         let mut reads = 1usize;
         let mut seen: HashSet<NodeKey> = HashSet::from([frame.clone()]);
@@ -1226,5 +1230,26 @@ pub(crate) mod tests {
         let mut bridge_1x = BridgeCore::new(bus_1x);
         let outputs_1x = bridge_1x.watch(watch("0x5", 853, "Notes", (400, 300)));
         assert!(matches!(&outputs_1x[..], [Output::Unavailable { .. }]));
+
+        // A scaled window with a client shadow (surface larger than window geometry)
+        // subtracts the scaled geometry offset before unscaling.
+        let shadow_watch = Watch {
+            window_id: "0x6".into(),
+            pid: 854,
+            title: "Shadowed".into(),
+            alike: 1,
+            geometry: (20, 20, 400, 300),
+            surface: (440, 340),
+            scale_120: 180,
+        };
+        assert_eq!(
+            frame_transform((0, 0, 660, 510), &shadow_watch),
+            Some(((-30, -30), 180))
+        );
+
+        // If the frame's size no longer matches the watch (e.g. mid-read resize),
+        // frame_transform returns None instead of falling back to 1x and publishing
+        // unscaled device-pixel coordinates.
+        assert_eq!(frame_transform((0, 0, 1200, 900), &shadow_watch), None);
     }
 }

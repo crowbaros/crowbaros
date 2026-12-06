@@ -14,7 +14,7 @@ use crowbar_actions::fulcrum::{FulcrumBridge, FulcrumError};
 use crowbar_actions::input::InputSettings;
 use crowbar_actions::power::PowerSettings;
 use crowbar_actions::snapshots::{Snapshot, SnapshotInventory};
-use crowbar_ui::{assert_window_tree, bind_text_input_keys};
+use crowbar_ui::{assert_window_tree, bind_text_input_keys, capture_window_tree};
 use gpui::{Entity, Modifiers, Role, TestAppContext, Toggled, VisualTestContext, px, size};
 
 use crate::Settings;
@@ -275,7 +275,7 @@ impl AudioBackend for FakeAudio {
                 AudioEndpoint {
                     id: 2,
                     name: "HDMI Output".into(),
-                    volume: 0.50,
+                    volume: 1.25,
                     muted: true,
                     is_default: false,
                 },
@@ -461,7 +461,7 @@ fn studio_settings_passes_shared_tree_audit_across_every_page_and_clicks_land(cx
     );
     assert!(displays.find(Role::RadioButton, "Display DP-1").is_some());
     assert!(displays.find(Role::RadioButton, "Display HDMI-A-1").is_some());
-    assert!(displays.find(Role::Button, "Place DP-1 Left HDMI-A-1").is_some());
+    assert!(displays.find(Role::Button, "Place DP-1 left of HDMI-A-1").is_some());
     assert!(displays.find(Role::RadioButton, "Scale 150%").is_some());
     assert!(displays.find(Role::RadioButton, "1920 × 1080 @ 60 Hz").is_some());
     click_control(cx, Role::RadioButton, "Scale 150%");
@@ -475,7 +475,7 @@ fn studio_settings_passes_shared_tree_audit_across_every_page_and_clicks_land(cx
     assert!(!displays_dirty.find(Role::Button, "Apply changes").unwrap().disabled);
     click_control(cx, Role::Button, "Undo");
 
-    // 3. Network (including opening the masked passphrase prompt by clicking its button).
+    // 3. Network (including typing into the masked passphrase prompt and toggling "Show passphrase").
     click_control(cx, Role::Tab, "Network");
     let network = assert_window_tree(cx);
     assert!(network.find(Role::Button, "Disconnect Wi-Fi").is_some());
@@ -483,23 +483,79 @@ fn studio_settings_passes_shared_tree_audit_across_every_page_and_clicks_land(cx
     assert!(network.find(Role::Button, "Forget StudioNet").is_some());
     assert!(network.find(Role::Button, "Connect to CoffeeShop").is_some());
     click_control(cx, Role::Button, "Connect to CoffeeShop");
+    cx.simulate_input("s3cr3t-wifi-pass");
+    cx.run_until_parked();
+    let prompt_raw = capture_window_tree(cx).expect("tree update with passphrase prompt");
     let prompt = assert_window_tree(cx);
+    assert!(
+        !prompt
+            .find(Role::Button, "Submit passphrase for CoffeeShop")
+            .unwrap()
+            .disabled,
+        "typed passphrase should enable submit button"
+    );
     let pass = prompt
         .find(Role::PasswordInput, "Wi-Fi passphrase")
         .expect("masked passphrase field in tree");
     assert_eq!(pass.value, None, "password input must not leak value");
-    assert!(prompt.find(Role::Button, "Show passphrase").is_some());
+    assert!(
+        prompt_raw
+            .nodes
+            .iter()
+            .all(|(_, node)| node.value() != Some("s3cr3t-wifi-pass")),
+        "secret must not appear anywhere in the tree while masked"
+    );
+    assert_eq!(
+        prompt.find(Role::Button, "Show passphrase").and_then(|n| n.toggled),
+        Some(Toggled::False)
+    );
     assert!(prompt.find(Role::Button, "Cancel").is_some());
-    assert!(prompt.find(Role::Button, "Submit passphrase for CoffeeShop").is_some());
     assert!(prompt.find(Role::Button, "Connect to CoffeeShop").is_some());
+
+    // Revealing the passphrase visually must still keep it as PasswordInput with no text in the tree.
+    click_control(cx, Role::Button, "Show passphrase");
+    let revealed_raw = capture_window_tree(cx).expect("tree update after Show passphrase");
+    let revealed = assert_window_tree(cx);
+    assert_eq!(
+        revealed.find(Role::Button, "Show passphrase").and_then(|n| n.toggled),
+        Some(Toggled::True)
+    );
+    let pass_revealed = revealed
+        .find(Role::PasswordInput, "Wi-Fi passphrase")
+        .expect("revealed passphrase field must stay PasswordInput");
+    assert_eq!(
+        pass_revealed.value, None,
+        "revealed passphrase field must not leak value"
+    );
+    assert!(
+        revealed_raw
+            .nodes
+            .iter()
+            .all(|(_, node)| node.value() != Some("s3cr3t-wifi-pass")),
+        "secret must not appear anywhere in the tree after clicking Show passphrase"
+    );
 
     // 4. Sound
     click_control(cx, Role::Tab, "Sound");
+    let sound_raw = capture_window_tree(cx).expect("tree update on Sound page");
     let sound = assert_window_tree(cx);
     let slider = sound
         .find(Role::Slider, "Speakers volume")
         .expect("Speakers volume slider");
     assert_eq!(slider.numeric_value, Some(75.0));
+    let amplified_slider = sound
+        .find(Role::Slider, "HDMI Output volume")
+        .expect("HDMI Output volume slider");
+    assert_eq!(amplified_slider.numeric_value, Some(125.0));
+    let amplified_max = sound_raw
+        .nodes
+        .iter()
+        .find(|(id, _)| *id == amplified_slider.id)
+        .and_then(|(_, node)| node.max_numeric_value());
+    assert!(
+        amplified_max.is_some_and(|max| max >= 125.0),
+        "amplified slider max ({amplified_max:?}) must be >= current value 125%"
+    );
     assert!(sound.find(Role::Button, "Decrease Speakers volume").is_some());
     assert!(sound.find(Role::Button, "Increase Speakers volume").is_some());
     assert_eq!(
@@ -508,7 +564,7 @@ fn studio_settings_passes_shared_tree_audit_across_every_page_and_clicks_land(cx
     );
     assert!(sound.find(Role::Button, "Set HDMI Output as default").is_some());
     assert_eq!(
-        sound.find(Role::Button, "Unmute HDMI Output").and_then(|n| n.toggled),
+        sound.find(Role::Button, "Mute HDMI Output").and_then(|n| n.toggled),
         Some(Toggled::True)
     );
 

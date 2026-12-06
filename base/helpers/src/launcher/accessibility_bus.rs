@@ -92,6 +92,8 @@ pub fn enable_command(person: &Account, locale: &str) -> Command {
             "call",
             "--address",
             &session_bus::address(person.uid),
+            "--timeout",
+            "5",
             "--dest",
             "org.a11y.Bus",
             "--object-path",
@@ -102,8 +104,7 @@ pub fn enable_command(person: &Account, locale: &str) -> Command {
             "IsEnabled",
             "<true>",
         ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null());
+        .stdin(Stdio::null());
     sys::end_with_parent(&mut command);
     command
 }
@@ -151,14 +152,22 @@ fn wait_until_it_answers(child: &mut Child, socket: &Path, timeout: Duration) ->
     }
 }
 
-fn try_enable(enable: &mut dyn FnMut() -> Result<(), String>, log: &mut dyn FnMut(&str)) -> bool {
+fn try_enable(
+    enable: &mut dyn FnMut() -> Result<(), String>,
+    last_error: &mut Option<String>,
+    log: &mut dyn FnMut(&str),
+) -> bool {
     match enable() {
         Ok(()) => {
+            *last_error = None;
             log("Enabled org.a11y.Status.IsEnabled on the accessibility bus");
             true
         }
         Err(error) => {
-            log(&format!("Could not enable org.a11y.Status.IsEnabled: {error}"));
+            if last_error.as_deref() != Some(error.as_str()) {
+                log(&format!("Could not enable org.a11y.Status.IsEnabled: {error}"));
+                *last_error = Some(error);
+            }
             false
         }
     }
@@ -181,16 +190,18 @@ pub fn keep_running(
 ) {
     let mut round = 0;
     let mut enabled = false;
+    let mut last_error: Option<String> = None;
     while rounds.is_none_or(|most| round < most) {
         round += 1;
         if answers(socket) {
             if !enabled {
-                enabled = try_enable(enable, log);
+                enabled = try_enable(enable, &mut last_error, log);
             }
             std::thread::sleep(timing.check);
             continue;
         }
         enabled = false;
+        last_error = None;
         let mut child = match spawn() {
             Ok(child) => child,
             Err(error) => {
@@ -213,14 +224,14 @@ pub fn keep_running(
                 continue;
             }
         }
-        enabled = try_enable(enable, log);
+        enabled = try_enable(enable, &mut last_error, log);
         let status = loop {
             std::thread::sleep(timing.check);
             match child.try_wait() {
                 Ok(Some(status)) => break status.to_string(),
                 Ok(None) => {
                     if !enabled {
-                        enabled = try_enable(enable, log);
+                        enabled = try_enable(enable, &mut last_error, log);
                     }
                     continue;
                 }
@@ -344,6 +355,8 @@ mod tests {
                 "call",
                 "--address",
                 "unix:path=/run/user/1003/bus",
+                "--timeout",
+                "5",
                 "--dest",
                 "org.a11y.Bus",
                 "--object-path",
@@ -425,10 +438,10 @@ mod tests {
         let dir = TempDir::new();
         let path = dir.0.join("bus");
         let mut attempts = 0;
-        let mut spawn = || stand_in(&path, 0.2);
+        let mut spawn = || stand_in(&path, 0.25);
         let mut enable = || {
             attempts += 1;
-            if attempts == 1 {
+            if attempts <= 2 {
                 Err("org.a11y.Bus not ready yet".into())
             } else {
                 Ok(())
@@ -443,8 +456,12 @@ mod tests {
             &mut |line| lines.push(line.to_string()),
             Some(1),
         );
-        assert_eq!(attempts, 2, "{lines:?}");
-        assert!(lines.iter().any(|l| l.contains("Could not enable")), "{lines:?}");
+        assert_eq!(attempts, 3, "{lines:?}");
+        assert_eq!(
+            lines.iter().filter(|l| l.contains("Could not enable")).count(),
+            1,
+            "identical retry errors should not spam the log: {lines:?}"
+        );
         assert!(
             lines.iter().any(|l| l.contains("Enabled org.a11y.Status.IsEnabled")),
             "{lines:?}"

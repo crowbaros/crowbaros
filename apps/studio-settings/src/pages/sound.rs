@@ -272,7 +272,7 @@ impl SoundPage {
             .aria_label(format!("{} volume", endpoint.name))
             .aria_numeric_value(pct as f64)
             .aria_min_numeric_value(0.0)
-            .aria_max_numeric_value(100.0)
+            .aria_max_numeric_value(pct.max(100) as f64)
             .aria_numeric_value_step(5.0)
             .flex_1()
             .h(px(14.))
@@ -396,7 +396,7 @@ impl SoundPage {
                     )
                     .child(
                         action_chip((kind.mute_id(), index), if muted { "Unmute" } else { "Mute" }, p, muted)
-                            .aria_label(format!("{} {}", if muted { "Unmute" } else { "Mute" }, endpoint.name))
+                            .aria_label(format!("Mute {}", endpoint.name))
                             .aria_toggled(toggled(muted))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.pages

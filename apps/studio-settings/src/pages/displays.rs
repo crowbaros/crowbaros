@@ -513,10 +513,16 @@ impl SettingsPage for DisplaysPage {
                             .flex()
                             .gap_2()
                             .children(RelativeSide::ALL.into_iter().enumerate().map(|(si, side)| {
+                                let phrase = match side {
+                                    RelativeSide::Left => "left of",
+                                    RelativeSide::Right => "right of",
+                                    RelativeSide::Above => "above",
+                                    RelativeSide::Below => "below",
+                                };
                                 div()
                                     .id(("display-side", si))
                                     .role(Role::Button)
-                                    .aria_label(format!("Place {selected_name} {} {anchor_name}", side.label()))
+                                    .aria_label(format!("Place {selected_name} {phrase} {anchor_name}"))
                                     .aria_disabled(in_flight)
                                     .h(px(30.))
                                     .px_3()
