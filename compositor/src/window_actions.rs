@@ -5,7 +5,8 @@
 //! call is that thread's, and on the person's actions socket, where a call is
 //! the person's own unless the caller's control group is a thread's. It lists
 //! windows, shows a workspace, moves a window to one, gives a window the
-//! keyboard, and asks a window to close.
+//! keyboard, asks a window to close, and hears that a thread is starting an
+//! app.
 //!
 //! - **Arranging needs no share.** It uses nothing a window holds.
 //! - **The shell's surfaces are out of reach.** The shell's windows, the
@@ -23,6 +24,11 @@
 //!   A close always may move it, since the app may answer with a window of
 //!   its own.
 //!   The person's own call is their own hand, and is never refused for it.
+//! - **An app a thread starts never takes the person's keyboard while they
+//!   type.** `starting_app`, which `crowbar apps start` sends before a thread
+//!   starts an app, holds it for [`STARTING_APP_HOLD`]: a window of the
+//!   person's apps that maps while they type opens beneath the window their
+//!   keys go to and leaves the keyboard there (`windows.rs`).
 
 use std::{
     borrow::Cow,
@@ -45,10 +51,14 @@ use crate::{
 };
 
 /// The version of `crowbar_windows_v1` Fulcrum speaks.
-pub const WINDOWS_VERSION: u32 = 1;
+pub const WINDOWS_VERSION: u32 = 2;
 
 /// How long after the person's last key they still count as typing.
 pub const TYPING_QUIET: Duration = Duration::from_secs(5);
+
+/// How long after a thread says it is starting an app a window of the
+/// person's apps that maps while they type does not take their keyboard.
+pub const STARTING_APP_HOLD: Duration = Duration::from_secs(20);
 
 /// The most bytes of an app ID or a title a list gives.
 const MAX_LABEL_BYTES: usize = 512;
@@ -66,6 +76,12 @@ pub(crate) struct WindowActionsState {
     last_typed: Option<Instant>,
     /// How long the person counts as typing after their last key.
     typing_quiet: Duration,
+    /// Until when a window of the person's apps that maps while they type
+    /// does not take their keyboard, after a thread said it was starting an
+    /// app.
+    starting_app_until: Option<Instant>,
+    /// How long a thread's `starting_app` holds.
+    starting_app_hold: Duration,
 }
 
 impl Default for WindowActionsState {
@@ -75,6 +91,8 @@ impl Default for WindowActionsState {
             typing_keys: Vec::new(),
             last_typed: None,
             typing_quiet: TYPING_QUIET,
+            starting_app_until: None,
+            starting_app_hold: STARTING_APP_HOLD,
         }
     }
 }
@@ -178,6 +196,11 @@ impl State {
         self.window_actions.typing_quiet = quiet;
     }
 
+    /// For the tests: how long a thread's `starting_app` holds.
+    pub fn set_starting_app_hold(&mut self, hold: Duration) {
+        self.window_actions.starting_app_hold = hold;
+    }
+
     /// Whether the person is typing now.
     pub fn person_is_typing(&self) -> bool {
         let state = &self.window_actions;
@@ -242,7 +265,7 @@ impl State {
     }
 
     /// The window a keyboard focus is in, itself or through a popup.
-    fn window_of_focus(&self, focus: SurfaceId) -> Option<SurfaceId> {
+    pub(crate) fn window_of_focus(&self, focus: SurfaceId) -> Option<SurfaceId> {
         let root = self.root_of(focus);
         if self.windows.iter().any(|window| window.surface == root) {
             return Some(root);
@@ -438,6 +461,30 @@ impl State {
         Ok(())
     }
 
+    /// A thread is about to start an app: for a while, a window of the
+    /// person's apps that maps while they type does not take their keyboard
+    /// (`windows.rs`). Answered done, locked or not: it changes no window.
+    fn starting_app(&mut self, client_id: ClientId, id: NewId) -> Result<(), ProtocolError> {
+        let object = self.make_windows_op(client_id, id)?;
+        let who = self
+            .window_actions_thread(client_id)
+            .unwrap_or_else(|| "the person".to_string());
+        log::info!("windows: {who} is starting an app");
+        self.window_actions.starting_app_until = Some(Instant::now() + self.window_actions.starting_app_hold);
+        self.answer_windows_op(client_id, object, Ok(()));
+        Ok(())
+    }
+
+    /// Whether a new window of the person's apps that maps now must leave
+    /// their keyboard where it is: they are typing, and a thread said a
+    /// little while ago that it was starting an app.
+    pub(crate) fn holds_keyboard_for_a_starting_app(&self) -> bool {
+        self.window_actions
+            .starting_app_until
+            .is_some_and(|until| Instant::now() < until)
+            && self.person_is_typing()
+    }
+
     /// Handles a request on `crowbar_windows_v1`.
     pub(crate) fn windows_request(
         &mut self,
@@ -448,6 +495,7 @@ impl State {
         let (id, action) = match request {
             Request::Destroy => return Ok(()),
             Request::List { id } => return self.list_windows(client_id, id),
+            Request::StartingApp { id } => return self.starting_app(client_id, id),
             Request::ShowWorkspace { id, workspace } => (id, Self::workspace_argument(workspace).map(Action::Show)),
             Request::MoveWindow { id, window, workspace } => (
                 id,

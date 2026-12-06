@@ -452,7 +452,7 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Start an installed desktop application by its ID.".to_string(),
-            description: "Start a desktop application by its launcher entry ID (from 'apps list') through Base's launcher service so it runs as the person's app outside any thread's control group. Optionally pass local file paths or a link (URI) to open.".to_string(),
+            description: "Start a desktop application by its launcher entry ID (from 'apps list'). Optionally pass local file paths or a link (URI) to open. Called by a thread, it starts the thread's own app: its windows open in the thread's Agent's workspace, where the thread uses them with no share, and never take the person's keyboard. Pass 'for': 'person' to start it as the person's app on their workspace, for the person to use, through Base's launcher service and outside the thread's control group; its window still never takes the person's keyboard while they type. Called by the person, it always starts the person's app.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({
@@ -473,6 +473,11 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
                         "type": "string",
                         "minLength": 1,
                         "description": "Optional URI link to open in the app, such as 'https://example.org' (cannot be combined with 'files')."
+                    },
+                    "for": {
+                        "type": "string",
+                        "enum": ["agent", "person"],
+                        "description": "Whose app to start. 'agent' (a thread's default) starts it in the calling thread's Agent's workspace, to work in. 'person' starts it on the person's workspace, for the person to use. Only a thread may pass 'agent'."
                     }
                 },
                 "required": ["id"],
@@ -491,10 +496,15 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
                     },
                     "started": {
                         "type": "boolean",
-                        "description": "Always true when Base's launcher service accepted and started the application."
+                        "description": "Always true when the application was started."
+                    },
+                    "for": {
+                        "type": "string",
+                        "enum": ["agent", "person"],
+                        "description": "Whose app was started: 'agent', in the calling thread's Agent's workspace, or 'person', on the person's workspace."
                     }
                 },
-                "required": ["id", "name", "started"],
+                "required": ["id", "name", "started", "for"],
                 "additionalProperties": false
             }),
         },

@@ -251,8 +251,11 @@ says. Nothing in the desktop runs as root to start an app.
   link arguments) when the shell asks on `/run/crowbar-launch/socket`, which
   takes requests from the shell's UID alone, and also listens on
   `/run/user/1003/crowbar-launcher/socket` (`0700` directory, `0600` socket,
-  person's UID alone, `launch` only) so `crowbar apps start` starts apps as the
-  person's apps outside any Lever thread's control group. Apps get what a login gives the
+  person's UID alone, `launch` only) so `crowbar apps start` starts the
+  person's apps outside any Lever thread's control group: every app the
+  person starts with it, and one a thread starts with `for: "person"`. A
+  thread's own app does not come here: `crowbar` starts it on the thread's
+  socket, in its Agent's workspace. Apps get what a login gives the
   person: their home, the system's locale, and a `PATH` with their
   `~/.local/bin` first, where `crowbar-install` links a vendor app's command.
   A login shell at a console gets that `PATH` from

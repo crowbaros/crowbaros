@@ -72,7 +72,7 @@ impl WindowsClient {
     pub fn connect(path: &Path) -> Result<Self, WireFailure> {
         let mut raw = RawWayland::connect(path)?;
         Self::sync(&mut raw)?;
-        let windows = raw.bind_global(crowbar_windows_v1::NAME, 1)?;
+        let windows = raw.bind_global(crowbar_windows_v1::NAME, crowbar_windows_v1::VERSION)?;
         Ok(Self { raw, windows })
     }
 
@@ -214,6 +214,14 @@ impl WindowsClient {
                 window: window.to_string(),
             },
         )?;
+        self.answer(id)
+    }
+
+    /// Says a thread is about to start an app (version 2).
+    pub fn starting_app(&mut self) -> Result<Answer, WireFailure> {
+        let id = self.raw.alloc_id();
+        self.raw
+            .send(self.windows, crowbar_windows_v1::Request::StartingApp { id: NewId(id) })?;
         self.answer(id)
     }
 }

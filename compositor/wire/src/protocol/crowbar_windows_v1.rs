@@ -12,9 +12,9 @@ pub mod crowbar_windows_v1 {
     use super::*;
 
     pub const NAME: &str = "crowbar_windows_v1";
-    pub const VERSION: u32 = 1;
+    pub const VERSION: u32 = 2;
 
-    pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "list", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_windows_list_v1") }, ] }, MessageInfo { name: "show_workspace", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_windows_op_v1") }, ArgInfo { name: "workspace", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "move_window", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_windows_op_v1") }, ArgInfo { name: "window", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "workspace", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "focus_window", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_windows_op_v1") }, ArgInfo { name: "window", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "close_window", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_windows_op_v1") }, ArgInfo { name: "window", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, ], events: &[] };
+    pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "list", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_windows_list_v1") }, ] }, MessageInfo { name: "show_workspace", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_windows_op_v1") }, ArgInfo { name: "workspace", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "move_window", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_windows_op_v1") }, ArgInfo { name: "window", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "workspace", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "focus_window", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_windows_op_v1") }, ArgInfo { name: "window", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "close_window", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_windows_op_v1") }, ArgInfo { name: "window", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, MessageInfo { name: "starting_app", since: 2, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_windows_op_v1") }, ] }, ], events: &[] };
 
     /// Every request of this interface, by opcode.
     #[derive(Debug)]
@@ -46,6 +46,10 @@ pub mod crowbar_windows_v1 {
         },
         /// destroy the windows object
         Destroy,
+        /// say an app is about to start
+        StartingApp {
+            id: NewId,
+        },
     }
 
     impl Request {
@@ -57,6 +61,7 @@ pub mod crowbar_windows_v1 {
                 Self::FocusWindow { .. } => 3,
                 Self::CloseWindow { .. } => 4,
                 Self::Destroy => 5,
+                Self::StartingApp { .. } => 6,
             }
         }
 
@@ -83,6 +88,9 @@ pub mod crowbar_windows_v1 {
                     window: args.string()?,
                 },
                 5 => Self::Destroy,
+                6 => Self::StartingApp {
+                    id: args.new_id()?,
+                },
                 _ => return Err(DecodeError::UnknownOpcode(opcode)),
             };
             args.finish()?;
@@ -112,6 +120,9 @@ pub mod crowbar_windows_v1 {
                     out.string(&window);
                 }
                 Self::Destroy => {}
+                Self::StartingApp { id } => {
+                    out.new_id(id);
+                }
             }
         }
     }

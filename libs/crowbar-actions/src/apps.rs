@@ -8,12 +8,25 @@
 //! `/usr/local/share:/usr/share`) using the same XDG precedence, masking,
 //! visibility, locale, and `TryExec` rules as the shell's launcher.
 //!
-//! `apps start` starts an application by its desktop entry ID through Base's
-//! launcher service (`crowbar-launcher`), so the launched app runs as the
-//! person's app in Base's desktop environment and outside any Lever thread's
-//! control group.
+//! `apps start` starts an application by its desktop entry ID (#612):
+//!
+//! - **Called by a thread**, it starts the app as the thread's own: `gio
+//!   launch` on the thread's Wayland socket, in the thread's control group,
+//!   so its windows open in the thread's Agent's workspace and never take the
+//!   person's keyboard (ADR 0053).
+//! - **Called by a thread with `for: "person"`**, or **called by the person**,
+//!   it starts the person's app through Base's launcher service
+//!   (`crowbar-launcher`), on the person's workspace and outside any thread's
+//!   control group.
+//!
+//! Before a thread starts any app, it tells Fulcrum on its own socket
+//! (`starting_app`), so that a window of the person's apps that opens while
+//! the person types never takes their keyboard (ADR 0057). That covers a
+//! person's app the thread started for them, and an app that hands a
+//! thread's start to a copy of it the person already runs.
 
 use crate::error::ActionError;
+use crate::windows::{self, Door, WindowOp, WindowsPort};
 pub use crowbar_ipc::line::MAX_LAUNCH_REQUEST_BYTES;
 use crowbar_ipc::line::{LineError, line_exchange_with_timeouts};
 use serde::{Deserialize, Serialize};
@@ -26,8 +39,10 @@ use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
-use std::time::Duration;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// Environment variable overriding Base's launcher service socket path.
 ///
@@ -53,6 +68,16 @@ const MAX_SCAN_ENTRIES: usize = 10_000;
 const MAX_PERSONAL_SCANNED: usize = 65_536;
 const MAX_PERSONAL_LISTED: usize = 4096;
 const MAX_LAUNCH_REPLY_BYTES: usize = 65_537;
+/// Where an app's output goes, as Base's launcher service sends the person's
+/// apps' output. The person owns it on Base.
+pub const APPS_LOG: &str = "/var/log/crowbar-apps.log";
+/// How long `gio launch` may take to start a thread's app, as Base's launcher
+/// service allows for the person's.
+const THREAD_LAUNCH_TIMEOUT: Duration = Duration::from_secs(8);
+/// Most bytes of the apps' log read back for `gio`'s reason a launch failed.
+const MAX_DIAGNOSTIC_SCAN_BYTES: u64 = 4096;
+/// Longest reason a failed launch reports.
+const MAX_DIAGNOSTIC_BYTES: usize = 256;
 /// Slightly below Lever's 10 s OS action timeout while above `crowbar-launcher`'s
 /// 8 s `gio launch` timeout so launcher timeouts return a structured refusal.
 const LAUNCH_READ_TIMEOUT: Duration = Duration::from_secs(9);
@@ -116,6 +141,27 @@ pub struct AppList {
     pub apps: Vec<AppInfo>,
 }
 
+/// Whose app `apps start` starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StartFor {
+    /// The calling thread's own app, in its Agent's workspace. A thread's
+    /// start is this unless it says otherwise.
+    Agent,
+    /// The person's app, on the person's workspace, through Base's launcher
+    /// service. The person's own start is always this.
+    Person,
+}
+
+impl StartFor {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Agent => "agent",
+            Self::Person => "person",
+        }
+    }
+}
+
 /// Typed arguments accepted by `apps start`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -125,6 +171,10 @@ pub struct AppsStartArgs {
     pub files: Vec<String>,
     #[serde(default)]
     pub link: Option<String>,
+    /// Whose app to start. Absent, a thread starts its own and the person
+    /// theirs.
+    #[serde(default, rename = "for", skip_serializing_if = "Option::is_none")]
+    pub start_for: Option<StartFor>,
 }
 
 /// Typed answer returned by `apps start`.
@@ -133,6 +183,47 @@ pub struct AppStartResult {
     pub id: String,
     pub name: String,
     pub started: bool,
+    /// Whose app it started.
+    #[serde(rename = "for")]
+    pub started_for: StartFor,
+}
+
+/// Who calls `apps start`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Caller {
+    /// The person, at a terminal, a console, or over SSH.
+    Person,
+    /// A thread, by its ID, with its own Wayland socket.
+    Thread { id: String, socket: PathBuf },
+}
+
+impl Caller {
+    /// The caller, from the environment read through `var`: a thread when
+    /// `CROWBAR_THREAD_ID` is non-empty, with the socket in `WAYLAND_DISPLAY`
+    /// ([`windows::resolve_door`]). A thread with no socket of its own is an
+    /// error, never the person.
+    pub fn from_env(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<Self, ActionError> {
+        let thread = var(crate::root_helper::ENV_THREAD_ID)
+            .filter(|id| !id.is_empty())
+            .map(|id| id.to_string_lossy().into_owned());
+        let Some(id) = thread else {
+            return Ok(Self::Person);
+        };
+        match windows::resolve_door(var)? {
+            Door::Thread(socket) => Ok(Self::Thread { id, socket }),
+            Door::Person(_) => Err(ActionError::internal("A thread's call resolved to the person's door.")),
+        }
+    }
+}
+
+/// What `apps start` reaches: Base's launcher service for the person's apps,
+/// Fulcrum's `crowbar_windows_v1` on the thread's socket, the `gio` that
+/// starts a thread's app, and the log its output goes to.
+pub struct Launch<'a> {
+    pub launcher_socket: &'a Path,
+    pub windows: &'a dyn WindowsPort,
+    pub gio: &'a Path,
+    pub apps_log: &'a Path,
 }
 
 /// Resolves Base's launcher service socket path for the current process:
@@ -872,24 +963,33 @@ pub fn launch_desktop_at(socket: &Path, desktop: &Path, args: &[String]) -> Resu
     }
 }
 
-/// Starts an app by its desktop entry ID through Base's launcher service using
-/// the caller's XDG directories, current working directory, and default
-/// launcher socket.
+/// Starts an app by its desktop entry ID as the caller in the environment
+/// ([`Caller::from_env`]) asks, using the caller's XDG directories and
+/// current working directory.
 pub fn start(args: &AppsStartArgs) -> Result<AppStartResult, ActionError> {
     let cwd = env::current_dir().map_err(|e| ActionError::io(format!("Could not read current directory: {e}")))?;
-    start_with(
+    let caller = Caller::from_env(|name| env::var_os(name))?;
+    let windows = windows::SocketWindows::from_env();
+    start_as(
         args,
+        &caller,
         personal_application_dir().as_deref(),
         &system_application_dirs(),
         &current_locale(),
         &cwd,
-        &default_launcher_socket_path(),
+        &Launch {
+            launcher_socket: &default_launcher_socket_path(),
+            windows: &windows,
+            gio: Path::new("gio"),
+            apps_log: Path::new(APPS_LOG),
+        },
     )
 }
 
-/// Starts an app by its desktop entry ID using explicit personal and system
-/// `applications` directories, locale, working directory (for resolving
-/// relative file paths), and launcher socket path.
+/// Starts the person's app by its desktop entry ID through Base's launcher
+/// service at `socket`, using explicit personal and system `applications`
+/// directories, locale, and working directory (for resolving relative file
+/// paths).
 pub fn start_with(
     args: &AppsStartArgs,
     personal_dir: Option<&Path>,
@@ -898,6 +998,79 @@ pub fn start_with(
     cwd: &Path,
     socket: &Path,
 ) -> Result<AppStartResult, ActionError> {
+    let windows = windows::SocketWindows::disabled();
+    start_as(
+        args,
+        &Caller::Person,
+        personal_dir,
+        system_dirs,
+        locale,
+        cwd,
+        &Launch {
+            launcher_socket: socket,
+            windows: &windows,
+            gio: Path::new("gio"),
+            apps_log: Path::new(APPS_LOG),
+        },
+    )
+}
+
+/// Starts an app by its desktop entry ID for `caller`.
+///
+/// A thread starts its own app by default, with `gio launch` on its own
+/// socket, and the person's with `for: "person"`, through the launcher. Either
+/// way it first tells Fulcrum, and starts nothing if Fulcrum does not answer.
+/// The person always starts their own, through the launcher.
+pub fn start_as(
+    args: &AppsStartArgs,
+    caller: &Caller,
+    personal_dir: Option<&Path>,
+    system_dirs: &[PathBuf],
+    locale: &str,
+    cwd: &Path,
+    launch: &Launch<'_>,
+) -> Result<AppStartResult, ActionError> {
+    let started_for = match (caller, args.start_for) {
+        (Caller::Thread { .. }, None) => StartFor::Agent,
+        (_, Some(start_for)) => start_for,
+        (Caller::Person, None) => StartFor::Person,
+    };
+    if *caller == Caller::Person && started_for == StartFor::Agent {
+        return Err(ActionError::invalid_input(
+            "Only a thread has an Agent's workspace to start an app in. Leave out 'for' to start your own app.",
+        ));
+    }
+    let (entry, launch_args) = resolve_start(args, personal_dir, system_dirs, locale, cwd)?;
+
+    if let Caller::Thread { .. } = caller {
+        match launch.windows.perform(&WindowOp::StartingApp)? {
+            windows::Answer::Done(()) => {}
+            windows::Answer::Refused(refusal) => return Err(windows::refusal_error(refusal)),
+        }
+    }
+    match (caller, started_for) {
+        (Caller::Thread { id, socket }, StartFor::Agent) => {
+            launch_for_thread(launch.gio, &entry.path, &launch_args, id, socket, launch.apps_log)?;
+        }
+        _ => launch_desktop_at(launch.launcher_socket, &entry.path, &launch_args)?,
+    }
+    Ok(AppStartResult {
+        id: entry.id.clone(),
+        name: entry.name.clone(),
+        started: true,
+        started_for,
+    })
+}
+
+/// Checks `apps start`'s arguments and finds the desktop entry, returning it
+/// with the file or link arguments to launch it with.
+fn resolve_start(
+    args: &AppsStartArgs,
+    personal_dir: Option<&Path>,
+    system_dirs: &[PathBuf],
+    locale: &str,
+    cwd: &Path,
+) -> Result<(DesktopEntry, Vec<String>), ActionError> {
     if args.id.is_empty() || args.id.trim() != args.id || args.id.contains('/') || args.id.contains('\0') {
         return Err(ActionError::invalid_input(format!(
             "Invalid app ID '{}'. Run 'crowbar apps list' to see available app IDs.",
@@ -961,12 +1134,100 @@ pub fn start_with(
 
     validate_args_for_desktop_file(&entry.path, &launch_args).map_err(ActionError::invalid_input)?;
 
-    launch_desktop_at(socket, &entry.path, &launch_args)?;
-    Ok(AppStartResult {
-        id: entry.id.clone(),
-        name: entry.name.clone(),
-        started: true,
-    })
+    Ok((entry.clone(), launch_args))
+}
+
+/// Starts a thread's app: `gio launch` for the entry, with the thread's ID and
+/// its own Wayland socket, in a process group of its own so it outlives this
+/// call, and in this process's control group, which is the thread's. Its
+/// output goes to the apps' log, or nowhere where that cannot be opened.
+/// Waits for `gio` to finish, as it does once the app has started.
+fn launch_for_thread(
+    gio: &Path,
+    desktop: &Path,
+    args: &[String],
+    thread: &str,
+    socket: &Path,
+    apps_log: &Path,
+) -> Result<(), ActionError> {
+    let mut command = Command::new(gio);
+    command.arg("launch");
+    if !args.is_empty() {
+        command.arg("--");
+    }
+    command
+        .arg(desktop)
+        .args(args)
+        .env(crate::root_helper::ENV_THREAD_ID, thread)
+        .env("WAYLAND_DISPLAY", socket)
+        .stdin(Stdio::null())
+        .process_group(0);
+    if let Some(home) = env::var_os("HOME").filter(|home| Path::new(home).is_absolute()) {
+        command.current_dir(home);
+    }
+    let log = fs::OpenOptions::new().append(true).open(apps_log).ok();
+    let start_offset = log
+        .as_ref()
+        .and_then(|log| log.metadata().ok())
+        .map_or(0, |meta| meta.len());
+    match log.as_ref().map(File::try_clone) {
+        Some(Ok(out)) => {
+            command.stdout(out).stderr(log.expect("opened above"));
+        }
+        _ => {
+            command.stdout(Stdio::null()).stderr(Stdio::null());
+        }
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|e| ActionError::unavailable(format!("Could not run {} to start the app: {e}", gio.display())))?;
+    let deadline = Instant::now() + THREAD_LAUNCH_TIMEOUT;
+    loop {
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|e| ActionError::io(format!("Failed waiting for {}: {e}", gio.display())))?
+        {
+            if status.success() {
+                return Ok(());
+            }
+            return Err(ActionError::io(match read_launch_diagnostic(apps_log, start_offset) {
+                Some(detail) => format!("The application failed to launch: {detail}"),
+                None => "The application failed to launch.".to_string(),
+            }));
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(ActionError::unavailable(format!(
+                "The launch took longer than {} seconds.",
+                THREAD_LAUNCH_TIMEOUT.as_secs()
+            )));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The bounded line `gio` itself wrote to the apps' log at or after
+/// `start_offset`. Running apps write to the same log, so no other line
+/// counts.
+fn read_launch_diagnostic(log_path: &Path, start_offset: u64) -> Option<String> {
+    use std::io::{Seek, SeekFrom};
+    let mut file = File::open(log_path).ok()?;
+    file.seek(SeekFrom::Start(start_offset)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_DIAGNOSTIC_SCAN_BYTES).read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let chosen = text.lines().map(str::trim).find(|line| line.starts_with("gio:"))?;
+    let cleaned: String = chosen.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut end = trimmed.len().min(MAX_DIAGNOSTIC_BYTES);
+    while !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    Some(trimmed[..end].to_string())
 }
 
 #[cfg(test)]
@@ -1168,6 +1429,7 @@ mod tests {
                 id: "com.crowbaros.Editor.desktop".into(),
                 files: vec!["notes.md".into(), "/etc/hosts".into()],
                 link: None,
+                start_for: None,
             },
             None,
             std::slice::from_ref(&apps_dir),
@@ -1182,6 +1444,7 @@ mod tests {
                 id: "com.crowbaros.Editor.desktop".into(),
                 name: "Editor".into(),
                 started: true,
+                started_for: StartFor::Person,
             }
         );
 
@@ -1191,6 +1454,7 @@ mod tests {
                 id: "browser.desktop".into(),
                 files: Vec::new(),
                 link: Some("https://example.org/docs".into()),
+                start_for: None,
             },
             None,
             std::slice::from_ref(&apps_dir),
@@ -1208,6 +1472,7 @@ mod tests {
                     id: "com.crowbaros.Editor.desktop".into(),
                     files: Vec::new(),
                     link: Some("file:///tmp/notes.md".into()),
+                    start_for: None,
                 },
                 None,
                 std::slice::from_ref(&apps_dir),
@@ -1224,6 +1489,7 @@ mod tests {
                     id: "dbus.desktop".into(),
                     files: Vec::new(),
                     link: Some("https://example.org/dbus".into()),
+                    start_for: None,
                 },
                 None,
                 std::slice::from_ref(&apps_dir),
@@ -1241,6 +1507,7 @@ mod tests {
                 id: "com.crowbaros.Editor.desktop".into(),
                 files: Vec::new(),
                 link: None,
+                start_for: None,
             },
             None,
             std::slice::from_ref(&apps_dir),
@@ -1262,6 +1529,7 @@ mod tests {
                 id: "foot.desktop".into(),
                 files: vec!["notes.md".into()],
                 link: None,
+                start_for: None,
             },
             None,
             std::slice::from_ref(&apps_dir),
@@ -1326,6 +1594,7 @@ mod tests {
                 id: "com.crowbaros.Editor.desktop".into(),
                 files: Vec::new(),
                 link: Some("https://example.org/docs".into()),
+                start_for: None,
             },
             None,
             std::slice::from_ref(&apps_dir),
@@ -1347,6 +1616,7 @@ mod tests {
                     id: id.into(),
                     files: Vec::new(),
                     link: Some("https://example.org".into()),
+                    start_for: None,
                 },
                 None,
                 std::slice::from_ref(&apps_dir),
@@ -1366,6 +1636,7 @@ mod tests {
                 id: "com.crowbaros.Editor.desktop".into(),
                 files: big_files,
                 link: None,
+                start_for: None,
             },
             None,
             std::slice::from_ref(&apps_dir),
@@ -1387,6 +1658,7 @@ mod tests {
                 id: "com.crowbaros.Editor".into(),
                 files: Vec::new(),
                 link: None,
+                start_for: None,
             },
             None,
             std::slice::from_ref(&apps_dir),
@@ -1408,6 +1680,7 @@ mod tests {
                 id: "browser.desktop".into(),
                 files: Vec::new(),
                 link: Some("not-a-uri".into()),
+                start_for: None,
             },
             None,
             std::slice::from_ref(&apps_dir),
@@ -1423,6 +1696,7 @@ mod tests {
                 id: "browser.desktop".into(),
                 files: vec!["notes.md".into()],
                 link: Some("https://example.org".into()),
+                start_for: None,
             },
             None,
             std::slice::from_ref(&apps_dir),
@@ -1439,6 +1713,7 @@ mod tests {
                 id: "com.crowbaros.Editor.desktop".into(),
                 files: Vec::new(),
                 link: None,
+                start_for: None,
             },
             None,
             std::slice::from_ref(&apps_dir),
@@ -1476,5 +1751,68 @@ mod tests {
         assert!(names_a_folder(Path::new("../lib/app/")));
         assert!(names_a_folder(Path::new("/usr/lib/app/.")));
         assert!(!names_a_folder(Path::new("../lib/app/app")));
+    }
+
+    struct Answering;
+
+    impl crate::windows::WindowsPort for Answering {
+        fn list(&self) -> Result<crate::windows::Answer<crate::windows::WindowList>, ActionError> {
+            Err(ActionError::internal("not listed here"))
+        }
+
+        fn perform(&self, op: &WindowOp) -> Result<crate::windows::Answer<()>, ActionError> {
+            assert_eq!(*op, WindowOp::StartingApp);
+            Ok(crate::windows::Answer::Done(()))
+        }
+    }
+
+    #[test]
+    fn a_threads_failed_launch_says_what_gio_said_in_the_apps_log() {
+        let tmp = TempDir::new("thread-gio-fails");
+        let apps_dir = tmp.0.join("applications");
+        fs::create_dir_all(&apps_dir).unwrap();
+        fs::write(
+            apps_dir.join("gone.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Gone\nExec=gone\n",
+        )
+        .unwrap();
+        let gio = tmp.0.join("gio");
+        fs::write(
+            &gio,
+            "#!/bin/sh\necho 'an app writing as it runs'\necho 'gio: Failed to execute child process \u{201c}gone\u{201d}' >&2\nexit 2\n",
+        )
+        .unwrap();
+        fs::set_permissions(&gio, fs::Permissions::from_mode(0o755)).unwrap();
+        let log = tmp.0.join("apps.log");
+        fs::write(&log, "gio: an earlier failure that is not this one\n").unwrap();
+
+        let err = start_as(
+            &AppsStartArgs {
+                id: "gone.desktop".into(),
+                files: Vec::new(),
+                link: None,
+                start_for: None,
+            },
+            &Caller::Thread {
+                id: "t-1".into(),
+                socket: tmp.0.join("thread"),
+            },
+            None,
+            std::slice::from_ref(&apps_dir),
+            "en_US",
+            &tmp.0,
+            &Launch {
+                launcher_socket: &tmp.0.join("no-launcher"),
+                windows: &Answering,
+                gio: &gio,
+                apps_log: &log,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::IoError);
+        assert_eq!(
+            err.message,
+            "The application failed to launch: gio: Failed to execute child process \u{201c}gone\u{201d}"
+        );
     }
 }

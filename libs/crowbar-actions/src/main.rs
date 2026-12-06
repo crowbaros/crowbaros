@@ -51,8 +51,8 @@ fn action_help(id: ActionId) -> String {
             desc.description
         ),
         ActionId::AppsStart => format!(
-            "Usage: crowbar apps start <id> [file-or-link ...] [--json]\n\
-             \x20      crowbar apps start --id <id> [--file <path>]... [--link <uri>] [--json] [--input <json|->]\n\n{}\n",
+            "Usage: crowbar apps start <id> [file-or-link ...] [--for <agent|person>] [--json]\n\
+             \x20      crowbar apps start --id <id> [--file <path>]... [--link <uri>] [--for <agent|person>] [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
         ActionId::InputGet => format!("Usage: crowbar input get [--json]\n\n{}\n", desc.description),
@@ -610,6 +610,7 @@ fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErr
             let mut app_id: Option<String> = None;
             let mut files: Vec<String> = Vec::new();
             let mut link: Option<String> = None;
+            let mut start_for: Option<String> = None;
             let mut literal = false;
             let mut i = 0;
             while i < flags.len() {
@@ -651,6 +652,13 @@ fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErr
                             }
                             link = Some(val);
                         }
+                        "--for" => {
+                            let val = take_val(&mut i)?;
+                            if start_for.is_some() {
+                                return Err(ActionError::invalid_input("--for may only be specified once."));
+                            }
+                            start_for = Some(val);
+                        }
                         other => {
                             return Err(ActionError::invalid_input(format!(
                                 "Unknown option '{other}' for apps start."
@@ -683,6 +691,9 @@ fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErr
             }
             if let Some(uri) = link {
                 map.insert("link".to_string(), Value::from(uri));
+            }
+            if let Some(whose) = start_for {
+                map.insert("for".to_string(), Value::from(whose));
             }
             Ok(Value::Object(map))
         }

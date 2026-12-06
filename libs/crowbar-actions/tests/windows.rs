@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! The `crowbar` command's actions on windows against a scripted Fulcrum: a
 //! Unix-socket peer that speaks `crowbar_windows_v1` with fulcrum-wire's own
-//! codec, as Fulcrum does.
+//! codec, as Fulcrum does. A thread's `apps start` is here too: it tells
+//! Fulcrum on the thread's own socket before it starts anything (#612).
 
 use fulcrum_wire::protocol::crowbar_windows_v1::{crowbar_windows_list_v1, crowbar_windows_op_v1, crowbar_windows_v1};
 use fulcrum_wire::protocol::wayland::{wl_callback, wl_display, wl_registry};
@@ -132,7 +133,7 @@ fn serve(mut conn: Connection, script: Script, deadline: Instant) -> Vec<String>
                             wl_registry::Event::Global {
                                 name: GLOBAL_NAME,
                                 interface: crowbar_windows_v1::NAME.into(),
-                                version: 1,
+                                version: crowbar_windows_v1::VERSION,
                             },
                         );
                     }
@@ -146,7 +147,7 @@ fn serve(mut conn: Connection, script: Script, deadline: Instant) -> Vec<String>
                 wl_registry::Request::decode(msg.header.opcode, &mut reader).unwrap();
             assert_eq!(name, GLOBAL_NAME);
             assert_eq!(id.interface, crowbar_windows_v1::NAME);
-            assert_eq!(id.version, 1);
+            assert_eq!(id.version, crowbar_windows_v1::VERSION);
             windows = id.id;
         } else if msg.header.object == windows {
             let request = crowbar_windows_v1::Request::decode(msg.header.opcode, &mut reader).unwrap();
@@ -164,6 +165,7 @@ fn serve(mut conn: Connection, script: Script, deadline: Instant) -> Vec<String>
                 crowbar_windows_v1::Request::CloseWindow { id, window } => {
                     (format!("close_window {window}"), id.0, false)
                 }
+                crowbar_windows_v1::Request::StartingApp { id } => ("starting_app".to_string(), id.0, false),
                 crowbar_windows_v1::Request::Destroy => {
                     seen.push("destroy".to_string());
                     continue;
@@ -509,4 +511,214 @@ fn a_fulcrum_without_the_protocol_or_an_answer_is_unavailable() {
     assert!(message.contains("did not answer"), "{message}");
     assert!(took < Duration::from_secs(8), "took {took:?}");
     assert_eq!(peer.requests(), ["focus_window 0x2"]);
+}
+
+/// A desktop and a launcher for a thread's `apps start`: one app, a `gio`
+/// that writes down how it was run, and Base's launcher service, which
+/// answers every launch ok and counts them.
+struct AppsDesktop {
+    dir: TempDir,
+    desktop: PathBuf,
+    gio_out: PathBuf,
+    launcher: PathBuf,
+    launches: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+}
+
+impl AppsDesktop {
+    fn new(label: &str) -> Self {
+        let dir = TempDir::new(label);
+        let apps = dir.0.join("data/applications");
+        fs::create_dir_all(&apps).unwrap();
+        let desktop = apps.join("com.example.Calc.desktop");
+        fs::write(&desktop, "[Desktop Entry]\nType=Application\nName=Calc\nExec=calc %u\n").unwrap();
+        let bin = dir.0.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let gio_out = dir.0.join("gio.out");
+        let gio = bin.join("gio");
+        fs::write(
+            &gio,
+            format!(
+                "#!/bin/sh\n\
+                 {{ echo \"args=$*\"; echo \"display=$WAYLAND_DISPLAY\"; echo \"thread=$CROWBAR_THREAD_ID\"; \
+                 echo \"pid=$$\"; echo \"pgid=$(cut -d' ' -f5 /proc/$$/stat)\"; }} > {}\n",
+                gio_out.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&gio, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+        let launcher = dir.0.join("launcher");
+        let listener = UnixListener::bind(&launcher).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let launches = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = launches.clone();
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                let Ok((stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                stream.set_nonblocking(false).unwrap();
+                let mut line = String::new();
+                std::io::BufRead::read_line(&mut std::io::BufReader::new(&stream), &mut line).unwrap();
+                seen.lock().unwrap().push(serde_json::from_str::<Value>(&line).unwrap());
+                (&stream).write_all(b"{\"ok\":true}\n").unwrap();
+            }
+        });
+        Self {
+            dir,
+            desktop,
+            gio_out,
+            launcher,
+            launches,
+        }
+    }
+
+    fn start(&self, args: &[&str], thread_socket: Option<&Path>) -> Output {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_crowbar"));
+        cmd.arg("apps")
+            .arg("start")
+            .args(args)
+            .env_clear()
+            .env("HOME", &self.dir.0)
+            .env("XDG_DATA_DIRS", self.dir.0.join("data"))
+            .env("PATH", format!("{}:/usr/bin:/bin", self.dir.0.join("bin").display()))
+            .env("CROWBAR_LAUNCH_SOCKET", &self.launcher)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(socket) = thread_socket {
+            cmd.env("CROWBAR_THREAD_ID", "t-1").env("WAYLAND_DISPLAY", socket);
+        }
+        cmd.output().unwrap()
+    }
+
+    /// What `gio` was run with, once it has run.
+    fn gio_run(&self) -> Option<String> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if let Ok(text) = fs::read_to_string(&self.gio_out)
+                && text.contains("pgid=")
+            {
+                return Some(text);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        None
+    }
+
+    fn launches(&self) -> Vec<Value> {
+        // The launcher answers before the action returns; nothing is late.
+        self.launches.lock().unwrap().clone()
+    }
+}
+
+fn line<'a>(text: &'a str, key: &str) -> &'a str {
+    text.lines()
+        .find_map(|line| line.strip_prefix(&format!("{key}=")))
+        .unwrap_or_else(|| panic!("no {key} in {text}"))
+}
+
+#[test]
+fn a_threads_apps_start_opens_the_app_on_its_own_socket_and_never_reaches_the_launcher() {
+    let desktop = AppsDesktop::new("thread-app");
+    let socket = desktop.dir.0.join("thread");
+    let peer = Peer::start(&socket, Script::Done(Vec::new()));
+
+    let out = desktop.start(&["com.example.Calc.desktop", "--json"], Some(&socket));
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        value,
+        json!({"id": "com.example.Calc.desktop", "name": "Calc", "started": true, "for": "agent"})
+    );
+    // Fulcrum heard first, on the thread's socket, so that a window that
+    // still comes in on the person's socket leaves their keyboard alone.
+    assert_eq!(peer.requests(), ["starting_app", "destroy"]);
+    let ran = desktop.gio_run().expect("gio ran");
+    assert_eq!(line(&ran, "args"), format!("launch {}", desktop.desktop.display()));
+    // The app's windows come in on the thread's own socket, so they open in
+    // its Agent's workspace and never take the person's keyboard.
+    assert_eq!(line(&ran, "display"), socket.display().to_string());
+    assert_eq!(line(&ran, "thread"), "t-1");
+    // In a process group of its own, so the app outlives `crowbar`, whose
+    // group Lever ends when the call is done.
+    assert_eq!(line(&ran, "pgid"), line(&ran, "pid"));
+    assert!(
+        desktop.launches().is_empty(),
+        "a thread's app went to the person's launcher"
+    );
+}
+
+#[test]
+fn a_threads_apps_start_for_the_person_tells_fulcrum_and_then_goes_through_the_launcher() {
+    let desktop = AppsDesktop::new("thread-person");
+    let socket = desktop.dir.0.join("thread");
+    let peer = Peer::start(&socket, Script::Done(Vec::new()));
+
+    let out = desktop.start(
+        &["com.example.Calc.desktop", "--for", "person", "--json"],
+        Some(&socket),
+    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value["for"], "person");
+    assert_eq!(peer.requests(), ["starting_app", "destroy"]);
+    assert_eq!(
+        desktop.launches(),
+        [json!({"op": "launch", "desktop": desktop.desktop.to_str().unwrap()})]
+    );
+    assert!(
+        !desktop.gio_out.exists(),
+        "the person's app was started on the thread's socket"
+    );
+}
+
+#[test]
+fn a_thread_starts_no_app_when_fulcrum_cannot_hold_the_persons_keyboard() {
+    let desktop = AppsDesktop::new("thread-refused");
+    for args in [
+        &["com.example.Calc.desktop", "--json"][..],
+        &["com.example.Calc.desktop", "--for", "person", "--json"],
+    ] {
+        // Fulcrum does not answer on the thread's socket.
+        let socket = desktop.dir.0.join("silent");
+        let _ = fs::remove_file(&socket);
+        let out = desktop.start(args, Some(&socket));
+        assert_eq!(json_error(&out).0, "unavailable", "{args:?}");
+        // A thread with no socket of its own.
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_crowbar"));
+        let out = cmd
+            .args(["apps", "start"])
+            .args(args)
+            .env_clear()
+            .env("HOME", &desktop.dir.0)
+            .env("XDG_DATA_DIRS", desktop.dir.0.join("data"))
+            .env("PATH", format!("{}:/usr/bin:/bin", desktop.dir.0.join("bin").display()))
+            .env("CROWBAR_LAUNCH_SOCKET", &desktop.launcher)
+            .env("CROWBAR_THREAD_ID", "t-1")
+            .output()
+            .unwrap();
+        assert_eq!(json_error(&out).0, "unavailable", "{args:?}");
+    }
+    assert!(!desktop.gio_out.exists());
+    assert!(desktop.launches().is_empty());
+}
+
+#[test]
+fn the_persons_apps_start_goes_through_the_launcher_and_has_no_agents_workspace() {
+    let desktop = AppsDesktop::new("person-app");
+    let out = desktop.start(&["com.example.Calc.desktop", "--json"], None);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value["for"], "person");
+    assert_eq!(desktop.launches().len(), 1);
+
+    let out = desktop.start(&["com.example.Calc.desktop", "--for", "agent", "--json"], None);
+    let (kind, message) = json_error(&out);
+    assert_eq!(kind, "invalid-input");
+    assert!(message.contains("thread"), "{message}");
+    assert_eq!(desktop.launches().len(), 1);
+    assert!(!desktop.gio_out.exists());
 }

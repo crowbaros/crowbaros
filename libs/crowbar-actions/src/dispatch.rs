@@ -428,7 +428,15 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
         }
         ActionId::AppsStart => {
             if let Ok(started) = serde_json::from_value::<AppStartResult>(output.clone()) {
-                format!("Started {} ({}).", started.name, started.id)
+                match started.started_for {
+                    apps::StartFor::Agent => {
+                        format!(
+                            "Started {} ({}) in this thread's Agent's workspace.",
+                            started.name, started.id
+                        )
+                    }
+                    apps::StartFor::Person => format!("Started {} ({}).", started.name, started.id),
+                }
             } else {
                 serde_json::to_string_pretty(output).unwrap_or_default()
             }

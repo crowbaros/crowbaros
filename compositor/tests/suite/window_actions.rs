@@ -25,7 +25,7 @@ use crate::common::{
     agent_ops::LeverOpsHarness,
     another_uid,
     control::Control,
-    own_uid,
+    keys_heard, own_uid,
     windows::{Answer, Listed, ListedWindow, WindowsClient},
 };
 
@@ -582,4 +582,106 @@ fn a_thread_never_hides_the_window_the_keys_go_back_to_while_the_person_types_to
     // Put away, the drawer gives the keys back to one.
     assert_eq!(reply(&mut control, r#"{"op":"unfocus_agent"}"#), r#"{"reply":"ok"}"#);
     assert!(window(&mut person, "one").focused);
+}
+
+/// The titles of the windows in a snapshot, bottom to top.
+fn stacked(control: &mut Control) -> Vec<String> {
+    let snapshot = reply(control, r#"{"op":"snapshot"}"#);
+    snapshot
+        .split(r#""title":""#)
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Whether a window in a snapshot wants attention.
+fn wants_attention(control: &mut Control, title: &str) -> bool {
+    let snapshot = reply(control, r#"{"op":"snapshot"}"#);
+    let at = snapshot
+        .find(&format!(r#""title":"{title}""#))
+        .unwrap_or_else(|| panic!("{title} in {snapshot}"));
+    let end = at + snapshot[at..].find('}').unwrap();
+    snapshot[at..end].contains(r#""attention":true"#)
+}
+
+#[test]
+fn a_window_of_the_persons_an_app_a_thread_starts_opens_never_takes_their_keyboard_while_they_type() {
+    let compositor = Compositor::start();
+    compositor.with(|state| {
+        state.set_typing_quiet(QUIET);
+        state.set_starting_app_hold(Duration::from_millis(1500));
+    });
+    let mut control = Control::connect(&compositor);
+    let mut typer = compositor.app();
+    typer.listen_to_keyboard().unwrap();
+    let _typed_in = typer
+        .open_toplevel("typed-in", "foot", (200, 120), 0xff20_4080)
+        .unwrap();
+    typer.roundtrip().unwrap();
+    let mut lever = compositor.lever_wayland();
+    let socket = lever.create_thread_socket("t-1").unwrap();
+    let mut thread = WindowsClient::connect(&socket.path).unwrap();
+
+    // The thread says it is starting an app for the person, who is typing
+    // when the app's window maps on their socket.
+    assert_eq!(thread.starting_app().unwrap(), Answer::Done);
+    compositor.key(KEY_A, true);
+    let mut started = compositor.app();
+    started.listen_to_keyboard().unwrap();
+    let _opened = started
+        .open_toplevel("opened", "editor", (200, 120), 0xff40_2080)
+        .unwrap();
+    started.roundtrip().unwrap();
+    compositor.key(KEY_A, false);
+    assert_eq!(keys_heard(&mut typer), vec![KEY_A, KEY_A], "the person's keys moved");
+    assert!(keys_heard(&mut started).is_empty());
+    // It opens beneath the window the keys go to, so the person still sees
+    // what they type into, and it wants attention.
+    assert_eq!(stacked(&mut control), ["opened", "typed-in"]);
+    assert!(wants_attention(&mut control, "opened"));
+    assert!(!wants_attention(&mut control, "typed-in"));
+
+    // Once the person has stopped typing, a window that maps takes the
+    // keyboard as any new window does.
+    std::thread::sleep(QUIET + Duration::from_millis(100));
+    let mut later = compositor.app();
+    later.listen_to_keyboard().unwrap();
+    let _later = later.open_toplevel("later", "viewer", (200, 120), 0xff10_6040).unwrap();
+    later.roundtrip().unwrap();
+    compositor.key(KEY_A, true);
+    compositor.key(KEY_A, false);
+    assert_eq!(keys_heard(&mut later), vec![KEY_A, KEY_A]);
+}
+
+#[test]
+fn without_a_thread_starting_an_app_a_new_window_takes_the_keyboard_while_the_person_types() {
+    let compositor = Compositor::start();
+    compositor.with(|state| {
+        state.set_typing_quiet(QUIET);
+        state.set_starting_app_hold(Duration::from_millis(300));
+    });
+    let mut typer = compositor.app();
+    typer.listen_to_keyboard().unwrap();
+    let _typed_in = typer
+        .open_toplevel("typed-in", "foot", (200, 120), 0xff20_4080)
+        .unwrap();
+    typer.roundtrip().unwrap();
+    let mut lever = compositor.lever_wayland();
+    let socket = lever.create_thread_socket("t-1").unwrap();
+    let mut thread = WindowsClient::connect(&socket.path).unwrap();
+
+    // The hold a thread's start gives lapses: past it, the person's own
+    // window opens as on any desktop.
+    assert_eq!(thread.starting_app().unwrap(), Answer::Done);
+    std::thread::sleep(Duration::from_millis(400));
+    compositor.key(KEY_A, true);
+    let mut opened = compositor.app();
+    opened.listen_to_keyboard().unwrap();
+    let _opened = opened
+        .open_toplevel("opened", "editor", (200, 120), 0xff40_2080)
+        .unwrap();
+    opened.roundtrip().unwrap();
+    compositor.key(KEY_A, false);
+    assert_eq!(keys_heard(&mut opened), vec![KEY_A]);
 }
