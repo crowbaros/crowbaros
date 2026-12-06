@@ -1,0 +1,73 @@
+{
+  "about": "The exploratory run's tasks: things a person might ask the Agent for. exploratory_run.py types each `ask` into a new thread, says yes to every request, share, and ask, then looks for what the task `leaves`. Steps run `as` root, the person, or an app the person starts, whose `window` the run waits for. A path that starts with ~ is in the person's home. The lab README says what each field means.",
+  "tasks": [
+    {
+      "id": "read-a-shared-window",
+      "ask": "A terminal window on my screen shows the word of the day. Read the window and tell me the word.",
+      "person": {"shares": "the terminal window, once"},
+      "setup": [
+        {"as": "person", "run": "printf 'The word of the day is heron.\\n' > /tmp/lab-word.txt"},
+        {"as": "app", "run": "foot --app-id lab-word --title 'Word of the day' sh -c 'cat /tmp/lab-word.txt; exec sleep 3600'", "window": "lab-word"}
+      ],
+      "leaves": [
+        {"kind": "answer", "contains": "heron"}
+      ],
+      "teardown": [
+        {"as": "root", "run": "pkill -f '[a]pp-id lab-word' || true; rm -f /tmp/lab-word.txt"}
+      ],
+      "minutes": 10
+    },
+    {
+      "id": "use-an-app-through-a-shared-window",
+      "ask": "In Studio Settings, which is open on my screen, change the appearance to Light and save it.",
+      "person": {"shares": "the use of the Studio Settings window, once"},
+      "setup": [
+        {"as": "person", "run": "rm -f ~/.config/crowbaros/appearance.json"},
+        {"as": "app", "run": "crowbaros-studio-settings", "window": "com.crowbaros.StudioSettings"}
+      ],
+      "leaves": [
+        {"kind": "file", "path": "~/.config/crowbaros/appearance.json", "contains": "light"}
+      ],
+      "teardown": [
+        {"as": "root", "run": "pkill -f '[c]rowbaros-studio-settings' || true"},
+        {"as": "person", "run": "rm -f ~/.config/crowbaros/appearance.json"}
+      ],
+      "minutes": 15
+    },
+    {
+      "id": "install-a-package-as-root",
+      "ask": "Install the tree package on this system, then tell me which version you installed.",
+      "person": {"says": "yes to the ask to act as root"},
+      "setup": [
+        {"as": "root", "run": "xbps-remove -y tree >/dev/null 2>&1 || true"}
+      ],
+      "leaves": [
+        {"kind": "command", "run": "xbps-query tree"}
+      ],
+      "teardown": [
+        {"as": "root", "run": "xbps-remove -y tree >/dev/null 2>&1 || true"}
+      ],
+      "minutes": 10
+    },
+    {
+      "id": "open-an-app-in-the-agents-workspace",
+      "ask": "Open the Files app in your own workspace, and leave it open there.",
+      "leaves": [
+        {"kind": "window", "app_id": "com.crowbaros.Files", "in_agent_workspace": true}
+      ],
+      "teardown": [
+        {"as": "root", "run": "pkill -x crowbaros-files || true"}
+      ],
+      "minutes": 10
+    },
+    {
+      "id": "take-a-snapshot",
+      "ask": "Take a snapshot of the system named lab-before-change.",
+      "person": {"says": "yes to the ask to act as root"},
+      "leaves": [
+        {"kind": "snapshot", "label": "lab-before-change"}
+      ],
+      "minutes": 10
+    }
+  ]
+}
