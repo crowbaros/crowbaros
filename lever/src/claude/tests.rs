@@ -1017,3 +1017,21 @@ fn format_exit_plan_mode_normalizes_tracked_plan_path() {
     );
     assert_eq!(body.as_deref(), Some("Normalized plan body"));
 }
+
+#[test]
+fn an_os_actions_call_carries_every_field_of_its_input() {
+    let home = Path::new("/home/person");
+    let search = format_tool_call(
+        "mcp__crowbar__software_search",
+        &json!({ "query": "firefox", "limit": 5 }),
+        home,
+        None,
+    );
+    assert_eq!(search.title, "crowbar_software_search");
+    let input: serde_json::Value = serde_json::from_str(&search.detail.expect("the input")).unwrap();
+    assert_eq!(input, json!({ "query": "firefox", "limit": 5 }));
+
+    // Lever's own tools keep the one field that says what they do.
+    let terminal = format_tool_call("mcp__crowbar__read_terminal", &json!({ "path": "/dev/pts/3" }), home, None);
+    assert_eq!(terminal.detail.as_deref(), Some("/dev/pts/3"));
+}

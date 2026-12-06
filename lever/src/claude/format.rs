@@ -299,7 +299,7 @@ pub(crate) fn format_tool_call(
         let detail = if tool == mcp::TOOL_MAKE_PROJECT {
             mcp::format_make_project_detail(input, home)
         } else {
-            crowbar_tool_detail(input)
+            mcp::os_action_input_detail(tool, input).or_else(|| crowbar_tool_detail(input))
         };
         return FormattedTool {
             kind,

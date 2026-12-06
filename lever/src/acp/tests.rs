@@ -1427,3 +1427,27 @@ fn live_acp_reusing_share_call_id_for_non_share_tool_keeps_non_share_output() {
     );
     Box::new(harness).kill_tree(&[]);
 }
+
+#[test]
+fn an_os_actions_request_carries_every_field_of_its_input() {
+    let home = Path::new("/home/person");
+    let start: ToolCallUpdateFields = serde_json::from_value(json!({
+        "kind": "other", "title": "crowbar_apps_start",
+        "rawInput": { "id": "chromium.desktop", "link": "https://example.org" }
+    }))
+    .unwrap();
+    let (detail, path) = request_detail(Some(ToolKind::Other), &start, home);
+    assert_eq!(path, None);
+    let input: Value = serde_json::from_str(&detail.expect("the input")).unwrap();
+    assert_eq!(input, json!({ "id": "chromium.desktop", "link": "https://example.org" }));
+
+    // A field Lever would otherwise show alone comes with the rest.
+    let search: ToolCallUpdateFields = serde_json::from_value(json!({
+        "kind": "other", "title": "crowbar_software_search",
+        "rawInput": { "query": "firefox", "limit": 5 }
+    }))
+    .unwrap();
+    let (detail, _) = request_detail(Some(ToolKind::Other), &search, home);
+    let input: Value = serde_json::from_str(&detail.expect("the input")).unwrap();
+    assert_eq!(input, json!({ "query": "firefox", "limit": 5 }));
+}

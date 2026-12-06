@@ -135,6 +135,27 @@ pub fn is_builtin_tool(name: &str) -> bool {
         .is_some_and(|arr| arr.iter().any(|t| t.get("name").and_then(Value::as_str) == Some(name)))
 }
 
+/// What a call to one of the OS actions Lever serves shows the person: its
+/// whole input, as JSON, so the request names every field the act will use.
+/// `tool` is the action's tool name with no server prefix. `None` for one of
+/// Lever's own tools, or a call with no input.
+pub(crate) fn os_action_input_detail(tool: &str, input: &Value) -> Option<String> {
+    fn strip(value: &Value) -> Value {
+        match value {
+            Value::String(s) => Value::String(crate::fulcrum::strip_share_fences(s)),
+            Value::Array(items) => Value::Array(items.iter().map(strip).collect()),
+            Value::Object(map) => Value::Object(map.iter().map(|(k, v)| (k.clone(), strip(v))).collect()),
+            other => other.clone(),
+        }
+    }
+    if tool.is_empty() || is_builtin_tool(tool) {
+        return None;
+    }
+    let map = input.as_object().filter(|m| !m.is_empty())?;
+    // A share's text never enters the record, even inside an action's input.
+    serde_json::to_string(&strip(&Value::Object(map.clone()))).ok()
+}
+
 /// Returns Lever's built-in MCP tool definitions followed by any dynamic OS action
 /// tools discovered from `crowbar describe`.
 pub fn tool_definitions_with_extra(extra: &[Value]) -> Value {

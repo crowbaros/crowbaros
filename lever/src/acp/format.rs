@@ -161,9 +161,18 @@ pub(super) fn request_detail(
                 .as_deref()
                 .filter(|t| *t == mcp::TOOL_MAKE_PROJECT || t.ends_with(&format!("_{}", mcp::TOOL_MAKE_PROJECT)))
                 .and_then(|_| input.and_then(|v| mcp::format_make_project_detail(v, home)));
+            let action_detail = fields
+                .title
+                .as_deref()
+                .and_then(|t| t.strip_prefix(mcp::MCP_SERVER_NAME)?.strip_prefix('_'))
+                .zip(input)
+                .and_then(|(tool, input)| mcp::os_action_input_detail(tool, input));
             let code_detail = field("code").map(|c| truncate_detail_lines(c.trim_end()));
             (
-                mcp_detail.or(code_detail).or_else(|| tool_detail(content, None, input)),
+                mcp_detail
+                    .or(action_detail)
+                    .or(code_detail)
+                    .or_else(|| tool_detail(content, None, input)),
                 None,
             )
         }
