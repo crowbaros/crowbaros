@@ -657,14 +657,62 @@ mod tests {
     }
 
     fn write_fake_xbps_query(dir: &Path, script_body: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-        let script = dir.join("fake-xbps-query.sh");
-        let content = format!("#!/bin/sh\nset -eu\n{script_body}\n");
-        std::fs::write(&script, content).unwrap();
-        let mut perms = std::fs::metadata(&script).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&script, perms).unwrap();
+        let script = dir.join(format!("fake-xbps-query-{}.sh", unique()));
+        write_script(&script, &format!("#!/bin/sh\nset -eu\n{script_body}\n"));
         script
+    }
+
+    fn unique() -> usize {
+        static SEQ: AtomicUsize = AtomicUsize::new(0);
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Writes an executable script from a child `sh`, so the only descriptor
+    /// open for writing it lives in that child. Written from this process,
+    /// another test thread's fork could inherit the descriptor before its
+    /// exec, and running the script then fails with "Text file busy".
+    fn write_script(path: &Path, content: &str) {
+        use std::io::Write;
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(content.as_bytes()).unwrap();
+        assert!(child.wait().unwrap().success(), "could not write {}", path.display());
+    }
+
+    #[test]
+    fn a_fake_script_runs_while_other_threads_start_programs() {
+        let dir = TempDir::new("busy");
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let spawners: Vec<_> = (0..4)
+            .map(|_| {
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        let _ = Command::new("/bin/true").status();
+                    }
+                })
+            })
+            .collect();
+        let failures: Vec<String> = (0..300)
+            .filter_map(|_| {
+                let script = write_fake_xbps_query(&dir.0, "exit 0");
+                Command::new(&script).status().err().map(|e| e.to_string())
+            })
+            .collect();
+        stop.store(true, Ordering::Relaxed);
+        for spawner in spawners {
+            spawner.join().unwrap();
+        }
+        assert!(
+            failures.is_empty(),
+            "{} of 300 runs failed: {:?}",
+            failures.len(),
+            failures.first()
+        );
     }
 
     struct TempDir(PathBuf);
