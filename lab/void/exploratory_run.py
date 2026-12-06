@@ -24,9 +24,9 @@ The guest's disk is always deleted, killed first if it will not stop: the lab
 account's password is published, so a disk that ever held the token is not
 kept.
 
-Lever reads a sensitive value from the keyring only once #631 lands. Until
-then the instance stays locked, and the run says so and stops before the
-first task.
+Lever reads the token from the keyring as it starts Claude Code (#631). While
+Lever holds the instance locked it cannot, and the run says so and stops
+before the first task.
 """
 import argparse
 import json
@@ -65,8 +65,8 @@ FINDINGS_FORMAT = 'crowbaros-exploratory-findings/1'
 PERSON_UID = void_base.PERSON_UID
 LEVER_PERSON_SOCKET = f'/run/user/{PERSON_UID}/crowbar-lever/person'
 # The keyring item's attributes, as `secret-tool` takes them: key, value, ...
-# #631 decides what Lever looks up. Change these to match it.
-KEYRING_ATTRIBUTES = ('service', 'crowbaros-lever', 'instance', INSTANCE_ID, 'variable', HARNESS_TOKEN_VAR)
+# They are what Lever looks a sensitive value up by, in `lever/src/keyring.rs`.
+KEYRING_ATTRIBUTES = ('crowbaros', 'lever-env', 'instance', INSTANCE_ID, 'variable', HARNESS_TOKEN_VAR)
 # What Fulcrum logs when a thread's ask waits for the person (ADR 0054).
 ASK_WAITS = "a thread's ask waits"
 # The states a turn ends in.
@@ -260,9 +260,8 @@ def instance_ready(session):
     state = status.get('state')
     if state == 'locked':
         raise NotSignedIn(
-            'Lever holds the Claude Code instance locked. Lever does not yet read a sensitive value '
-            'from the keyring (#631), so it cannot start Claude Code with the token. The run stops '
-            'before its first task.')
+            f'Lever holds the Claude Code instance locked: {status.get("state_detail") or "no detail"} '
+            'It cannot read the token from the keyring, so the run stops before its first task.')
     if state != 'signed-in':
         raise NotSignedIn(f'The Claude Code instance is {state}: {status.get("state_detail") or "no detail"}')
     return status

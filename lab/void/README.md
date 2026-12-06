@@ -371,11 +371,12 @@ it was in is named in the findings, with the token taken out. No shot is kept
 while the drawer's text holds it, the last capture of a run included, nor
 while the drawer cannot be read.
 
-**Lever does not yet read a sensitive value from the keyring.** That is #631.
-Until it lands, Lever holds the instance locked. The run then says so and
-stops before the first task, with its findings saying why. The keyring
-item's attributes are `KEYRING_ATTRIBUTES` in `exploratory_run.py`. If #631
-looks a sensitive value up by others, change them to match.
+Lever reads the token from the keyring as it starts Claude Code (#631). The
+keyring item's attributes are `KEYRING_ATTRIBUTES` in `exploratory_run.py`,
+and a test holds them to the ones Lever looks a sensitive value up by, in
+`lever/src/keyring.rs`. While Lever holds the instance locked it cannot read
+the token. The run then says so and stops before the first task, with its
+findings saying why. No run has yet stored the token this way in a guest.
 
 ### Tasks
 

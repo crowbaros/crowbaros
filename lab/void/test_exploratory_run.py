@@ -101,6 +101,14 @@ class TheTokenIsInNoLogOrFile(unittest.TestCase):
             self.assertIn(attribute, clear)
         self.assertNotIn(TOKEN, store + clear)
 
+    def test_the_keyring_item_has_the_attributes_lever_looks_a_sensitive_value_up_by(self):
+        source = (LAB.parents[1] / 'lever/src/keyring.rs').read_text()
+        said = dict(re.findall(r'pub const (ATTR_\w+): &str = "([^"]+)";', source))
+        self.assertEqual(er.KEYRING_ATTRIBUTES, (
+            said['ATTR_OWNER_KEY'], said['ATTR_OWNER_VAL'],
+            said['ATTR_INSTANCE_KEY'], er.INSTANCE_ID,
+            said['ATTR_VARIABLE_KEY'], er.HARNESS_TOKEN_VAR))
+
     def test_lever_is_told_the_name_of_the_token_and_never_its_value(self):
         settings = er.lever_settings('/home/crowbar')
         text = json.dumps(settings)
@@ -810,11 +818,11 @@ class TheWholeRun(unittest.TestCase):
 
     def test_a_run_lever_will_not_sign_in_stops_before_its_tasks_and_says_why(self):
         code, error, calls, vm, findings, work = self.run_main(
-            instance_ready=er.NotSignedIn(f'locked until #631; Lever said {TOKEN}'))
+            instance_ready=er.NotSignedIn(f'Lever holds the Claude Code instance locked; Lever said {TOKEN}'))
         self.assertEqual(code, 1)
         self.assertNotIn('drive_task', calls)
         self.assertIn('take_token', calls)
-        self.assertIn('#631', findings['run']['stopped'])
+        self.assertIn('locked', findings['run']['stopped'])
         self.assertFalse(vm.disk.exists())
         self.assert_nothing_holds_the_token(work)
 
@@ -837,8 +845,8 @@ class TheWholeRun(unittest.TestCase):
 
 
 class GivingTheTokenToLever(unittest.TestCase):
-    """Lever reads a sensitive value from the keyring only once #631 lands.
-    Until then the instance stays locked, and the run says so and stops."""
+    """Lever reads the token from the keyring as it starts Claude Code. While
+    it holds the instance locked it cannot, and the run says so and stops."""
 
     def session(self, state):
         sent = []
@@ -849,6 +857,7 @@ class GivingTheTokenToLever(unittest.TestCase):
                 if 'check-instances' in command:
                     reply = {'reply': 'instances', 'instances': [
                         {'id': er.INSTANCE_ID, 'kind': 'claude-code', 'state': state,
+                         'state_detail': 'Keyring is locked.' if state == 'locked' else None,
                          'version': '2.1.400', 'signed_in_as': 'lab@example.org' if state == 'signed-in' else None}]}
                     return subprocess.CompletedProcess([], 0, json.dumps(reply), '')
                 return subprocess.CompletedProcess([], 0, '', '')
@@ -871,11 +880,12 @@ class GivingTheTokenToLever(unittest.TestCase):
         self.assertEqual(stdin, [TOKEN])
         self.assertFalse(any(TOKEN in c for c, _ in sent))
 
-    def test_a_locked_instance_stops_the_run_and_names_the_issue(self):
+    def test_a_locked_instance_stops_the_run_and_says_what_lever_said(self):
         session, _ = self.session('locked')
         with self.assertRaises(er.NotSignedIn) as raised:
             er.instance_ready(session)
-        self.assertIn('#631', str(raised.exception))
+        self.assertIn('locked', str(raised.exception))
+        self.assertIn('Keyring is locked.', str(raised.exception))
 
     def test_a_signed_in_instance_says_who_and_which_version(self):
         session, _ = self.session('signed-in')
