@@ -320,7 +320,11 @@ fn nothing_is_hovered_once_the_pointer_leaves_the_window() {
     assert!(window.contains("self.mouse_hit_test = self.pointer_hit_test(&self.rendered_frame);"));
     let exited = between(&window, "PlatformInput::MouseExited(mouse_exited) => {", "}");
     assert!(exited.contains("self.refresh();"));
-    let placed = between(&window, "// window first, and is back with the next event that places it.", "\n        }\n");
+    let placed = between(
+        &window,
+        "// window first, and is back with the next event that places it.",
+        "\n        }\n",
+    );
     assert!(placed.contains("PlatformInput::MouseExited(_) | PlatformInput::FileDrop(FileDropEvent::Exited) => {"));
     assert!(placed.contains("PlatformInput::FileDrop(_) | PlatformInput::MousePressure(_) => {}"));
     let div = source("gpui/src/elements/div.rs");
