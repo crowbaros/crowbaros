@@ -19,6 +19,7 @@ use std::os::fd::RawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// Environment variable overriding the `crowbar` command path (useful for tests).
@@ -39,7 +40,11 @@ pub const DEFAULT_CROWBAR_BIN: &str = "/usr/local/bin/crowbar";
 
 const EXPECTED_SCHEMA_VERSION: u32 = 1;
 const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(4);
-const INVOKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Maximum time Lever waits for one non-root OS action invocation, matching
+/// `IN_TURN_ROOT_WAIT` inside the MCP bridge's 210 s limit so long-running
+/// actions (such as downloading a vendor app or waiting on a recipe's Fulcrum
+/// ask) do not time out prematurely.
+const INVOKE_TIMEOUT: Duration = Duration::from_secs(170);
 const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 
 /// Permission metadata for one OS action discovered from `crowbar describe`.
@@ -227,8 +232,33 @@ fn run_bounded(
     thread_id: Option<&str>,
     cgroup_dir: Option<&Path>,
     wayland_display: Option<&Path>,
+    log: Option<&mut Log>,
+    timeout: Duration,
+) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
+    run_bounded_cancellable(
+        program,
+        args,
+        stdin_bytes,
+        thread_id,
+        cgroup_dir,
+        wayland_display,
+        log,
+        timeout,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_bounded_cancellable(
+    program: &Path,
+    args: &[&str],
+    stdin_bytes: Option<&[u8]>,
+    thread_id: Option<&str>,
+    cgroup_dir: Option<&Path>,
+    wayland_display: Option<&Path>,
     mut log: Option<&mut Log>,
     timeout: Duration,
+    cancel: Option<&AtomicBool>,
 ) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
     let build_cmd = || {
         let mut cmd = Command::new(program);
@@ -288,6 +318,18 @@ fn run_bounded(
         None
     };
 
+    let cleanup = |mut worker: crate::sys::WorkerChild,
+                   stdin_thread: Option<std::thread::JoinHandle<()>>,
+                   out_thread: std::thread::JoinHandle<(Vec<u8>, bool)>,
+                   err_thread: std::thread::JoinHandle<(Vec<u8>, bool)>| {
+        let _ = worker.finish(Duration::from_millis(50));
+        if let Some(t) = stdin_thread {
+            let _ = t.join();
+        }
+        let _ = out_thread.join();
+        let _ = err_thread.join();
+    };
+
     let deadline = Instant::now() + timeout;
     let status = loop {
         match worker.child().try_wait() {
@@ -296,24 +338,21 @@ fn run_bounded(
                 break status;
             }
             Ok(None) => {
+                if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                    cleanup(worker, stdin_thread, out_thread, err_thread);
+                    return Err("The crowbar command was cancelled.".to_string());
+                }
                 if Instant::now() >= deadline {
-                    let _ = worker.finish(Duration::from_millis(50));
-                    if let Some(t) = stdin_thread {
-                        let _ = t.join();
-                    }
-                    let _ = out_thread.join();
-                    let _ = err_thread.join();
-                    return Err("The crowbar command timed out.".to_string());
+                    cleanup(worker, stdin_thread, out_thread, err_thread);
+                    return Err(
+                        "The crowbar command timed out. Check the current state (for example with the matching list or get action) before retrying."
+                            .to_string(),
+                    );
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
             Err(e) => {
-                let _ = worker.finish(Duration::from_millis(50));
-                if let Some(t) = stdin_thread {
-                    let _ = t.join();
-                }
-                let _ = out_thread.join();
-                let _ = err_thread.join();
+                cleanup(worker, stdin_thread, out_thread, err_thread);
                 return Err(format!("Failed waiting for crowbar: {e}"));
             }
         }
@@ -412,6 +451,10 @@ impl ActionCatalog {
         }
     }
 
+    pub fn binary(&self) -> Option<&Path> {
+        self.binary.as_deref()
+    }
+
     pub fn watcher_fd(&self) -> Option<RawFd> {
         self.watcher.as_ref().map(StoreWatcher::fd)
     }
@@ -489,6 +532,7 @@ impl ActionCatalog {
     /// thread's own Fulcrum socket when there is one, so an action that reaches
     /// Fulcrum does so as that thread. With no socket, the child has no
     /// `WAYLAND_DISPLAY`, and an action that needs one reports it unavailable.
+    #[cfg(test)]
     pub fn invoke(
         &self,
         action: &ActionTool,
@@ -501,56 +545,82 @@ impl ActionCatalog {
         let Some(bin) = self.binary.as_ref() else {
             return (false, "The crowbar command is not configured.".to_string());
         };
-        if thread_id.is_empty() {
-            return (false, "Missing calling thread ID for action invocation.".to_string());
-        }
-        let payload = match arguments {
-            Value::Null => json!({}),
-            Value::Object(_) => arguments.clone(),
-            _ => return (false, format!("{} arguments must be a JSON object.", action.tool_name)),
-        };
-        let bytes = match serde_json::to_vec(&payload) {
-            Ok(b) => b,
-            Err(e) => return (false, format!("Failed to encode arguments: {e}")),
-        };
-        match run_bounded(
+        invoke_binary(
             bin,
-            &[&action.thing, &action.act, "--json", "--input", "-"],
-            Some(&bytes),
-            Some(thread_id),
+            action,
+            arguments,
+            thread_id,
             cgroup_dir,
             wayland_display,
             log,
-            INVOKE_TIMEOUT,
-        ) {
-            Ok((0, stdout, _)) => {
-                let text = String::from_utf8_lossy(&stdout).trim().to_string();
-                (true, text)
-            }
-            Ok((code, stdout, stderr)) => {
-                if let Ok(val) = serde_json::from_slice::<Value>(&stderr)
-                    && let Some(err_obj) = val.get("error").and_then(Value::as_object)
-                {
-                    let kind = err_obj.get("kind").and_then(Value::as_str).unwrap_or("error");
-                    let msg = err_obj
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("Action failed.");
-                    return (false, format!("{kind}: {msg}"));
-                }
-                let err_text = String::from_utf8_lossy(&stderr).trim().to_string();
-                let out_text = String::from_utf8_lossy(&stdout).trim().to_string();
-                let detail = if !err_text.is_empty() {
-                    err_text
-                } else if !out_text.is_empty() {
-                    out_text
-                } else {
-                    format!("crowbar exited with status {code}.")
-                };
-                (false, detail)
-            }
-            Err(err) => (false, err),
+            None,
+        )
+    }
+}
+
+/// Invokes one discovered OS action using an explicit `crowbar` binary path,
+/// suitable for running off Lever's main event loop with cancellation support.
+#[allow(clippy::too_many_arguments)]
+pub fn invoke_binary(
+    bin: &Path,
+    action: &ActionTool,
+    arguments: &Value,
+    thread_id: &str,
+    cgroup_dir: Option<&Path>,
+    wayland_display: Option<&Path>,
+    log: Option<&mut Log>,
+    cancel: Option<&AtomicBool>,
+) -> (bool, String) {
+    if thread_id.is_empty() {
+        return (false, "Missing calling thread ID for action invocation.".to_string());
+    }
+    let payload = match arguments {
+        Value::Null => json!({}),
+        Value::Object(_) => arguments.clone(),
+        _ => return (false, format!("{} arguments must be a JSON object.", action.tool_name)),
+    };
+    let bytes = match serde_json::to_vec(&payload) {
+        Ok(b) => b,
+        Err(e) => return (false, format!("Failed to encode arguments: {e}")),
+    };
+    match run_bounded_cancellable(
+        bin,
+        &[&action.thing, &action.act, "--json", "--input", "-"],
+        Some(&bytes),
+        Some(thread_id),
+        cgroup_dir,
+        wayland_display,
+        log,
+        INVOKE_TIMEOUT,
+        cancel,
+    ) {
+        Ok((0, stdout, _)) => {
+            let text = String::from_utf8_lossy(&stdout).trim().to_string();
+            (true, text)
         }
+        Ok((code, stdout, stderr)) => {
+            if let Ok(val) = serde_json::from_slice::<Value>(&stderr)
+                && let Some(err_obj) = val.get("error").and_then(Value::as_object)
+            {
+                let kind = err_obj.get("kind").and_then(Value::as_str).unwrap_or("error");
+                let msg = err_obj
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Action failed.");
+                return (false, format!("{kind}: {msg}"));
+            }
+            let err_text = String::from_utf8_lossy(&stderr).trim().to_string();
+            let out_text = String::from_utf8_lossy(&stdout).trim().to_string();
+            let detail = if !err_text.is_empty() {
+                err_text
+            } else if !out_text.is_empty() {
+                out_text
+            } else {
+                format!("crowbar exited with status {code}.")
+            };
+            (false, detail)
+        }
+        Err(err) => (false, err),
     }
 }
 

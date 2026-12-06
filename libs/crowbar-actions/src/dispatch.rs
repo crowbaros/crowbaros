@@ -15,6 +15,11 @@ use crate::software::{
     self, SoftwareInstallArgs, SoftwarePackage, SoftwareRemoveArgs, SoftwareResult, SoftwareSearchArgs,
     SoftwareSearchResult, SoftwareShowArgs, SoftwareUpdateArgs,
 };
+use crate::vendor_apps::{
+    self, VendorAppDetails, VendorAppInstallResult, VendorAppList, VendorAppRemoveResult, VendorAppSaveArgs,
+    VendorAppSaveResult, VendorAppUpdateResult, VendorAppsInstallArgs, VendorAppsListArgs, VendorAppsRemoveArgs,
+    VendorAppsShowArgs, VendorAppsUpdateArgs,
+};
 use crate::windows::{
     self, SocketWindows, WindowCloseAsked, WindowFocused, WindowList, WindowMoved, WindowsCloseArgs, WindowsFocusArgs,
     WindowsListArgs, WindowsMoveArgs, WindowsPort, WorkspaceShown, WorkspacesShowArgs,
@@ -336,6 +341,42 @@ pub fn run_json_streaming_in(
             let result = windows::close_window(ctx.windows, &parsed)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
+        ActionId::VendorAppsList => {
+            let _: VendorAppsListArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for vendor-apps list: {e}")))?;
+            let result = vendor_apps::list()?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::VendorAppsShow => {
+            let parsed: VendorAppsShowArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for vendor-apps show: {e}")))?;
+            let result = vendor_apps::show(&parsed.name)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::VendorAppsSave => {
+            let parsed: VendorAppSaveArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for vendor-apps save: {e}")))?;
+            let result = vendor_apps::save(&parsed)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::VendorAppsInstall => {
+            let parsed: VendorAppsInstallArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for vendor-apps install: {e}")))?;
+            let result = vendor_apps::install_at(ctx.root_helper_socket, &parsed.name, on_output)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::VendorAppsRemove => {
+            let parsed: VendorAppsRemoveArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for vendor-apps remove: {e}")))?;
+            let result = vendor_apps::remove_at(ctx.root_helper_socket, &parsed.name, on_output)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::VendorAppsUpdate => {
+            let parsed: VendorAppsUpdateArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for vendor-apps update: {e}")))?;
+            let result = vendor_apps::update_at(ctx.root_helper_socket, &parsed.names, on_output)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
     };
     Ok((id, value))
 }
@@ -549,7 +590,161 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
             Ok(asked) => format!("Asked {} to close.", asked.window),
             Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
         },
+        ActionId::VendorAppsList => match serde_json::from_value::<VendorAppList>(output.clone()) {
+            Ok(list) => format_vendor_app_list(&list),
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::VendorAppsShow => match serde_json::from_value::<VendorAppDetails>(output.clone()) {
+            Ok(details) => format_vendor_app_show(&details),
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::VendorAppsSave => match serde_json::from_value::<VendorAppSaveResult>(output.clone()) {
+            Ok(saved) => format_vendor_app_save(&saved),
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::VendorAppsInstall => match serde_json::from_value::<VendorAppInstallResult>(output.clone()) {
+            Ok(res) => match &res.version {
+                Some(v) => format!("Installed {} ({}).", printable(&res.name), printable(v)),
+                None => format!("Installed {} ({}).", printable(&res.name), printable(&res.release)),
+            },
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::VendorAppsRemove => match serde_json::from_value::<VendorAppRemoveResult>(output.clone()) {
+            Ok(res) => format!("Removed {}.", printable(&res.name)),
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::VendorAppsUpdate => match serde_json::from_value::<VendorAppUpdateResult>(output.clone()) {
+            Ok(res) => {
+                if res.results.is_empty() {
+                    "No vendor apps are installed.".to_string()
+                } else {
+                    res.results
+                        .iter()
+                        .map(|item| match &item.message {
+                            Some(msg) => printable(msg),
+                            None => format!("{}: {}", printable(&item.name), printable(&item.status)),
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                }
+            }
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
     }
+}
+
+fn format_vendor_app_list(list: &VendorAppList) -> String {
+    let mut lines = Vec::new();
+    if list.apps.is_empty() {
+        lines.push("No vendor apps known.".to_string());
+    } else {
+        let rows: Vec<[String; 4]> = list
+            .apps
+            .iter()
+            .map(|app| {
+                let state = if app.installed {
+                    match (&app.version, &app.version_error) {
+                        (Some(v), _) => format!("installed ({})", printable(v)),
+                        (None, Some(err)) => format!("installed (no version: {})", printable(err)),
+                        (None, None) => "installed".to_string(),
+                    }
+                } else {
+                    "available".to_string()
+                };
+                let mut src = app.source.clone();
+                if app.needs_root {
+                    src.push_str(", root");
+                }
+                [printable(&app.name), state, src, printable(&app.description)]
+            })
+            .collect();
+        let w0 = rows.iter().map(|r| r[0].chars().count()).max().unwrap_or(0);
+        let w1 = rows.iter().map(|r| r[1].chars().count()).max().unwrap_or(0);
+        let w2 = rows.iter().map(|r| r[2].chars().count()).max().unwrap_or(0);
+        for [name, state, src, desc] in rows {
+            lines.push(
+                format!("{name:<w0$}  {state:<w1$}  {src:<w2$}  {desc}")
+                    .trim_end()
+                    .to_string(),
+            );
+        }
+    }
+    for warning in &list.warnings {
+        lines.push(format!("warning: {}", printable(warning)));
+    }
+    lines.join("\n")
+}
+
+fn format_vendor_app_show(details: &VendorAppDetails) -> String {
+    let mut lines = vec![format!("name: {}", printable(&details.name))];
+    if !details.description.is_empty() {
+        lines.push(format!("description: {}", printable(&details.description)));
+    }
+    lines.push(format!("source: {}", printable(&details.source)));
+    if details.replaces_shipped {
+        lines.push("replaces-shipped: true".to_string());
+    }
+    if let Some(format) = &details.format {
+        lines.push(format!("format: {}", printable(format)));
+    }
+    if let Some(origin) = &details.origin {
+        lines.push(format!("origin: {}", printable(origin)));
+    }
+    if let Some(updates_itself) = details.updates_itself {
+        lines.push(format!("updates-itself: {updates_itself}"));
+    }
+    lines.push(format!("needs-root: {}", details.needs_root));
+    if details.installed {
+        let ver = match (&details.version, &details.version_error) {
+            (Some(v), _) => format!("yes ({})", printable(v)),
+            (None, Some(err)) => format!("yes (no version: {})", printable(err)),
+            (None, None) => "yes".to_string(),
+        };
+        lines.push(format!("installed: {ver}"));
+    } else {
+        lines.push("installed: no".to_string());
+    }
+    if let Some(path) = &details.recipe_path {
+        lines.push(format!("recipe: {}", printable(path)));
+    }
+    if !details.root_packages.is_empty() {
+        lines.push(format!("root-packages: {}", details.root_packages.join(", ")));
+    }
+    for cmd in &details.root_install {
+        lines.push(format!(
+            "root-install: {} (in {})",
+            printable(&cmd.argv.join(" ")),
+            printable(&cmd.cwd)
+        ));
+    }
+    for cmd in &details.root_remove {
+        lines.push(format!(
+            "root-remove: {} (in {})",
+            printable(&cmd.argv.join(" ")),
+            printable(&cmd.cwd)
+        ));
+    }
+    lines.join("\n")
+}
+
+fn format_vendor_app_save(saved: &VendorAppSaveResult) -> String {
+    let mut lines = vec![format!(
+        "Saved recipe {} to {}.",
+        printable(&saved.name),
+        printable(&saved.path)
+    )];
+    if saved.replaces_shipped {
+        lines.push("This recipe takes the place of CrowbarOS's shipped recipe of the same name.".to_string());
+    }
+    if let Some(rel) = &saved.checked_release {
+        lines.push(format!(
+            "Verified release {} ({}, sha256 {}).",
+            printable(&rel.release),
+            printable(&rel.asset),
+            printable(&rel.sha256)
+        ));
+    }
+    lines.join("\n")
 }
 
 /// A cell as a terminal may show it: an app chooses its own title and app

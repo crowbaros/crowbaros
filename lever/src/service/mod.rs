@@ -219,10 +219,193 @@ pub struct Service {
     request_peer: Option<crate::channel::PeerProcess>,
     /// A thread's acts as root waiting on the person's ask (ADR 0054, #566).
     root_asks: root_asks::RootAskCoordinator,
+    /// Non-blocking worker invocations for non-root OS actions (`crowbar`), so
+    /// long-running actions (downloads or recipes waiting on a Fulcrum ask)
+    /// never stall Lever's event loop.
+    pending_actions: PendingActions,
     /// Lever's bridge from the accessibility bus to Fulcrum's trees (#530).
     trees: trees::TreeBridgeState,
     /// The runs that write threads' titles (ADR 0065).
     titles: titles::TitleCoordinator,
+}
+
+struct PendingActionEntry {
+    req_id: u64,
+    thread_id: String,
+    turn: Option<u64>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Coordinates background worker threads running non-root `crowbar` OS actions.
+struct PendingActions {
+    wake_rx: Option<std::os::unix::net::UnixStream>,
+    wake_tx: Option<std::os::unix::net::UnixStream>,
+    next_req_id: u64,
+    tx: std::sync::mpsc::Sender<(u64, u64, bool, String)>,
+    rx: std::sync::mpsc::Receiver<(u64, u64, bool, String)>,
+    active: HashMap<u64, PendingActionEntry>,
+}
+
+impl Default for PendingActions {
+    fn default() -> Self {
+        let (wake_rx, wake_tx) = match std::os::unix::net::UnixStream::pair() {
+            Ok((rx, tx)) => {
+                let _ = rx.set_nonblocking(true);
+                let _ = tx.set_nonblocking(true);
+                (Some(rx), Some(tx))
+            }
+            Err(_) => (None, None),
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        Self {
+            wake_rx,
+            wake_tx,
+            next_req_id: 0,
+            tx,
+            rx,
+            active: HashMap::new(),
+        }
+    }
+}
+
+impl Drop for PendingActions {
+    fn drop(&mut self) {
+        for entry in self.active.values() {
+            entry.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+impl PendingActions {
+    fn wake_fd(&self) -> Option<RawFd> {
+        use std::os::fd::AsRawFd;
+        self.wake_rx.as_ref().map(AsRawFd::as_raw_fd)
+    }
+
+    fn drain_wake(&mut self) {
+        use std::io::Read;
+        if let Some(rx) = self.wake_rx.as_mut() {
+            let mut buf = [0u8; 64];
+            while rx.read(&mut buf).is_ok_and(|n| n > 0) {}
+        }
+    }
+
+    fn has_work_for_thread(&self, thread_id: &str) -> bool {
+        self.active.values().any(|e| e.thread_id == thread_id)
+    }
+
+    fn has_work_for_turn(&self, thread_id: &str, turn: u64) -> bool {
+        self.active
+            .values()
+            .any(|e| e.thread_id == thread_id && e.turn == Some(turn))
+    }
+
+    fn active_thread_ids(&self) -> Vec<String> {
+        self.active.values().map(|e| e.thread_id.clone()).collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn(
+        &mut self,
+        peer_id: u64,
+        thread_id: String,
+        turn: Option<u64>,
+        bin: PathBuf,
+        action: crate::actions::ActionTool,
+        arguments: serde_json::Value,
+        cgroup_dir: Option<PathBuf>,
+        wayland_display: Option<PathBuf>,
+    ) {
+        if let Some(prev) = self.active.remove(&peer_id) {
+            prev.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.next_req_id = self.next_req_id.wrapping_add(1);
+        let req_id = self.next_req_id;
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.active.insert(
+            peer_id,
+            PendingActionEntry {
+                req_id,
+                thread_id: thread_id.clone(),
+                turn,
+                cancel: cancel.clone(),
+            },
+        );
+        let tx = self.tx.clone();
+        let wake = self.wake_tx.as_ref().and_then(|s| s.try_clone().ok());
+        std::thread::spawn(move || {
+            let (ok, text) = crate::actions::invoke_binary(
+                &bin,
+                &action,
+                &arguments,
+                &thread_id,
+                cgroup_dir.as_deref(),
+                wayland_display.as_deref(),
+                None,
+                Some(&cancel),
+            );
+            let _ = tx.send((peer_id, req_id, ok, text));
+            if let Some(mut w) = wake {
+                use std::io::Write;
+                let _ = w.write_all(&[1]);
+            }
+        });
+    }
+
+    fn drain_replies(&mut self) -> Vec<PeerReply> {
+        self.drain_wake();
+        let mut replies = Vec::new();
+        while let Ok((peer_id, req_id, ok, text)) = self.rx.try_recv() {
+            if self.active.get(&peer_id).is_some_and(|e| e.req_id == req_id) {
+                self.active.remove(&peer_id);
+                replies.push(PeerReply {
+                    peer_id,
+                    message: json!({
+                        "reply": "mcp-result",
+                        "ok": ok,
+                        "text": text,
+                    }),
+                    subscribe: None,
+                });
+            }
+        }
+        replies
+    }
+
+    fn cancel_peer(&mut self, peer_id: u64) {
+        if let Some(entry) = self.active.remove(&peer_id) {
+            entry.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    fn cancel_thread(&mut self, thread_id: &str, why: &str) -> Vec<PeerReply> {
+        self.cancel_for_turn(thread_id, None, why)
+    }
+
+    fn cancel_for_turn(&mut self, thread_id: &str, turn: Option<u64>, why: &str) -> Vec<PeerReply> {
+        let matching: Vec<u64> = self
+            .active
+            .iter()
+            .filter(|(_, entry)| entry.thread_id == thread_id && turn.is_none_or(|t| entry.turn == Some(t)))
+            .map(|(peer, _)| *peer)
+            .collect();
+        let mut replies = Vec::new();
+        for peer_id in matching {
+            if let Some(entry) = self.active.remove(&peer_id) {
+                entry.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                replies.push(PeerReply {
+                    peer_id,
+                    message: json!({
+                        "reply": "mcp-result",
+                        "ok": false,
+                        "text": why,
+                    }),
+                    subscribe: None,
+                });
+            }
+        }
+        replies
+    }
 }
 
 impl Service {
@@ -403,6 +586,7 @@ impl Service {
             later: later::LaterWaits::default(),
             request_peer: None,
             root_asks: root_asks::RootAskCoordinator::default(),
+            pending_actions: PendingActions::default(),
             trees: trees::TreeBridgeState::default(),
             titles: titles::TitleCoordinator::default(),
         }
@@ -732,6 +916,7 @@ impl Service {
                 self.terminal_reads.has_work_for_thread(tid)
                     || self.captures.has_work_for_thread(tid)
                     || self.waits.has_work_for_thread(tid)
+                    || self.pending_actions.has_work_for_thread(tid)
             })
             || self.catalog.has_active_work_for(key)
             || self.discovery.has_active_work_for(key)
@@ -856,6 +1041,7 @@ impl Service {
             || self.captures.has_work_for_turn(tid, active.turn)
             || self.waits.has_work_for_turn(tid, active.turn)
             || self.root_asks.has_work_for_turn(tid, active.turn)
+            || self.pending_actions.has_work_for_turn(tid, active.turn)
         {
             return None;
         }
@@ -927,6 +1113,7 @@ impl Service {
         let wait_effects = self.process_waits();
         let root_effects = self.process_root_asks(log);
         effects.extend(root_effects);
+        effects.replies.extend(self.pending_actions.drain_replies());
         effects
             .broadcasts
             .extend(std::mem::take(&mut self.pending_peer_broadcasts));
@@ -967,6 +1154,7 @@ impl Service {
                     && !self.terminal_reads.has_work_for_turn(tid, t.turn)
                     && !self.captures.has_work_for_turn(tid, t.turn)
                     && !self.waits.has_work_for_turn(tid, t.turn)
+                    && !self.pending_actions.has_work_for_turn(tid, t.turn)
                     && !self
                         .turns
                         .working_subagents
@@ -1084,6 +1272,7 @@ impl Service {
         let cancelled_waits = self.cancel_waits_for_peer(peer_id, "The connection closed.");
         self.pending_peer_broadcasts.extend(cancelled_waits);
         self.captures.cancel_for_peer(peer_id, "The connection closed.");
+        self.pending_actions.cancel_peer(peer_id);
         if was_surface && self.surface_peers.is_empty() && !self.turns.waiting_shares.is_empty() {
             let no_surface = self.withdraw_waiting_shares(
                 |_| true,

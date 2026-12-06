@@ -1215,6 +1215,10 @@ impl Service {
         ));
         self.captures
             .cancel_for_turn(thread_id, Some(turn), "The turn ended before the capture finished.");
+        let cancelled_actions =
+            self.pending_actions
+                .cancel_for_turn(thread_id, Some(turn), "The turn ended before the action finished.");
+        self.pending_peer_replies.extend(cancelled_actions);
         match outcome {
             TurnOutcome::Done => {
                 broadcasts.extend(self.end_turn(thread_id, turn, "done", None, log));

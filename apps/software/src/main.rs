@@ -254,6 +254,11 @@ impl Render for Packages {
                         self.workflow_button("updates".into(), "Check updates", true, w, cx, |app, _, cx| {
                             app.preview(Operation::Updates, cx)
                         }),
+                    )
+                    .child(
+                        self.workflow_button("vendor-apps".into(), "Vendor apps", true, w, cx, |app, w, cx| {
+                            app.vendor_apps(w, cx)
+                        }),
                     ),
             )
             .child(

@@ -43,7 +43,7 @@ class Changes(unittest.TestCase):
                                   'base/void_base.py': 'print("Base")\n' * 20,
                                   'compositor/src/main.rs': 'fn main() {}\n' * 20,
                                   'lever/src/main.rs': 'fn main() {}\n' * 20,
-                                  'crowbar-install/src/main.rs': 'fn main() {}\n' * 20,
+                                  'libs/crowbar-actions/src/main.rs': 'fn main() {}\n' * 20,
                                   'lab/void/guest.py': 'print("the guest")\n' * 20})
 
     def git(self, *args):
@@ -170,12 +170,12 @@ class Changes(unittest.TestCase):
                          {'code': 'true', 'compositor': 'false', 'boot': 'true'})
 
     def test_crowbar_install_needs_the_code_jobs_and_the_boot(self):
-        head = self.commit({'crowbar-install/src/main.rs': 'fn main() { loop {} }\n'})
+        head = self.commit({'libs/crowbar-actions/src/bin/crowbar_install.rs': 'fn main() { loop {} }\n'})
         self.assertEqual(self.needs(base=self.first, head=head),
                          {'code': 'true', 'compositor': 'false', 'boot': 'true'})
-        recipe = self.commit({'crowbar-install/recipes/codex.toml': 'format = "tarball"\n'})
+        recipe = self.commit({'libs/crowbar-actions/recipes/codex.toml': 'format = "tarball"\n'})
         self.assertEqual(self.needs(base=head, head=recipe)['code'], 'true')
-        readme = self.commit({'crowbar-install/README.md': 'The README\n'})
+        readme = self.commit({'libs/crowbar-actions/README.md': 'The README\n'})
         self.assertEqual(self.needs(base=recipe, head=readme),
                          {'code': 'false', 'compositor': 'false', 'boot': 'false'})
 
@@ -192,10 +192,9 @@ class Changes(unittest.TestCase):
         matrix = next(line for line in text.splitlines() if 'project: [lever' in line)
         projects = matrix.split('[', 1)[1].rstrip(']').split(', ')
         self.assertEqual(sorted(projects), sorted([
-            'lever', 'crowbar-install', 'base/helpers', 'base/portal', 'base/notify',
+            'lever', 'base/helpers', 'base/portal', 'base/notify',
             'libs/crowbar-ipc', 'libs/crowbar-fs', 'libs/crowbar-actions', 'libs/crowbar-theme']))
         # The Base boot's build cache is keyed on each Cargo.lock Base builds.
-        self.assertEqual(text.count("'crowbar-install/Cargo.lock'"), 2)
         self.assertEqual(text.count("'libs/crowbar-actions/Cargo.lock'"), 2)
         self.assertIn('needs: [changes, check, rust, shell, compositor, boot]', text)
 

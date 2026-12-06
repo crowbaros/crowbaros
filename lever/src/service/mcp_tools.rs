@@ -783,25 +783,30 @@ impl Service {
                     };
                     return self.begin_root_ask(peer_id, &thread_id, turn, vec![act], log);
                 }
+                let Some(bin) = self.actions.binary().map(Path::to_path_buf) else {
+                    return mcp_error("The crowbar command is not configured.");
+                };
+                if !matches!(arguments, Value::Null | Value::Object(_)) {
+                    return mcp_error(&format!("{} arguments must be a JSON object.", action.tool_name));
+                }
                 let cgroup_dir = self.cgroups.prepare_thread_group(&thread_id, log);
                 // Every action runs with the thread's own Wayland socket, so
                 // one that reaches Fulcrum does so as this thread.
                 let wayland_display = self.thread_wayland_socket(&thread_id, log);
                 self.sync_fulcrum_wayland_generation();
-                let (ok, text) = self.actions.invoke(
-                    &action,
-                    arguments,
-                    &thread_id,
-                    cgroup_dir.as_deref(),
-                    wayland_display.as_deref(),
-                    Some(log),
+                let turn = self.turns.working_turns.get(&thread_id).map(|t| t.turn);
+                self.pending_actions.spawn(
+                    peer_id,
+                    thread_id,
+                    turn,
+                    bin,
+                    action,
+                    arguments.clone(),
+                    cgroup_dir,
+                    wayland_display,
                 );
                 RequestOutcome {
-                    reply: Some(json!({
-                        "reply": "mcp-result",
-                        "ok": ok,
-                        "text": text,
-                    })),
+                    reply: None,
                     subscribe: None,
                     broadcasts: Vec::new(),
                 }

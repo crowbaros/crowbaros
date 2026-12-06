@@ -2532,12 +2532,12 @@ class CrowbarInstallChecks(unittest.TestCase):
         self.checks = {name: (command, ok, as_person) for name, command, ok, *as_person in boot_checks.CHECKS}
 
     def test_the_image_ships_the_program_and_the_recipes_as_root_s(self):
-        self.assertIn(('crowbar-install', 'install'), image.PROJECTS)
-        self.assertEqual(image.PROGRAMS['crowbar-install'], 'crowbar-install')
-        self.assertTrue((rootfs.ROOT / 'crowbar-install/recipes/codex.toml').is_file())
+        self.assertIn(('libs/crowbar-actions', 'actions'), image.PROJECTS)
+        self.assertEqual(image.PROGRAMS['crowbar-install'], 'libs/crowbar-actions')
+        self.assertTrue((rootfs.ROOT / 'libs/crowbar-actions/recipes/codex.toml').is_file())
         script = (rootfs.HERE / 'host/image.sh').read_text()
         self.assertIn('install -d "$R/usr/share/crowbaros/recipes"', script)
-        self.assertIn('install -m 644 "$REPO_ROOT"/crowbar-install/recipes/*.toml "$R/usr/share/crowbaros/recipes/"',
+        self.assertIn('install -m 644 "$REPO_ROOT"/libs/crowbar-actions/recipes/*.toml "$R/usr/share/crowbaros/recipes/"',
                       script)
 
     def test_the_check_runs_as_the_person_and_the_root_check_as_root(self):
@@ -3000,6 +3000,54 @@ class CrowbarActionsChecks(unittest.TestCase):
                 'act': 'restart',
                 'mutates': True,
                 'needs_root': True,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'vendor-apps',
+                'act': 'list',
+                'mutates': False,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'vendor-apps',
+                'act': 'show',
+                'mutates': False,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'vendor-apps',
+                'act': 'save',
+                'mutates': True,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'vendor-apps',
+                'act': 'install',
+                'mutates': True,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'vendor-apps',
+                'act': 'remove',
+                'mutates': True,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'vendor-apps',
+                'act': 'update',
+                'mutates': True,
+                'needs_root': False,
                 'input_schema': {'type': 'object'},
                 'output_schema': {'type': 'object'},
             },

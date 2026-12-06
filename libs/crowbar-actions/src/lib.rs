@@ -19,6 +19,7 @@ pub mod services;
 pub mod snapshots;
 pub mod software;
 pub mod terminal;
+pub mod vendor_apps;
 pub mod watch;
 pub mod windows;
 

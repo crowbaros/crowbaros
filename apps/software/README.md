@@ -45,6 +45,15 @@ Fulcrum confirms the exact act bytes. Recursive removal includes newly unused
 dependencies and refuses a removal that would break other installed packages.
 The GUI runs as the person and never spawns a terminal or `sudo`.
 
+Choose **Vendor apps** in the top bar to browse known vendor-app recipes
+(CrowbarOS's shipped recipes in `/usr/share/crowbaros/recipes/` and the
+person's own in `~/.config/crowbaros/recipes/`) through
+`crowbar_actions::vendor_apps::list` and `show`, and to **Install**, **Update**,
+or **Remove** them through `crowbar_actions::vendor_apps`. Recipes without
+`[root]` run completely as the person with no ask; recipes declaring `[root]`
+acts send their whole ordered list to Base's root helper behind one Fulcrum ask
+before anything changes in home, streaming live output into the window.
+
 ## Build and run on Void
 
 From this directory with Base's GPUI build dependencies installed:

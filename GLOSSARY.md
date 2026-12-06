@@ -40,7 +40,7 @@ A program the person installs that Void's repositories do not carry, taken from 
 _Avoid_: Third-party app, external app
 
 **Recipe**:
-The file that describes one vendor app: where its releases come from, which file to take, and how the download is checked.
+The file that describes one vendor app: where its releases come from, which file to take, how the download is checked, and any optional root acts to run through Base's root helper behind one ask.
 _Avoid_: Manifest, formula, package
 
 **Desktop**:

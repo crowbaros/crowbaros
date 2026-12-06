@@ -142,6 +142,31 @@ fn action_help(id: ActionId) -> String {
              \x20      crowbar windows close --window <0x...> [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
+        ActionId::VendorAppsList => format!(
+            "Usage: crowbar vendor-apps list [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::VendorAppsShow => format!(
+            "Usage: crowbar vendor-apps show <name> [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::VendorAppsSave => format!(
+            "Usage: crowbar vendor-apps save <name> (--file <path> | --toml <toml>) [--check-release] [--json]\n\
+             \x20      crowbar vendor-apps save --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::VendorAppsInstall => format!(
+            "Usage: crowbar vendor-apps install <name> [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::VendorAppsRemove => format!(
+            "Usage: crowbar vendor-apps remove <name> [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::VendorAppsUpdate => format!(
+            "Usage: crowbar vendor-apps update [<name>...] [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
     }
 }
 
@@ -371,8 +396,18 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         windows: &windows,
         root_helper_socket: &socket,
     };
+    let mut json_log_tail = String::new();
+    const MAX_JSON_ERROR_TAIL: usize = 2048;
     let (id, output) = run_json_streaming_in(thing, act, args_value, &ctx, |stream, text| {
         if json_requested {
+            json_log_tail.push_str(text);
+            if json_log_tail.len() > MAX_JSON_ERROR_TAIL {
+                let mut cut = json_log_tail.len() - MAX_JSON_ERROR_TAIL;
+                while cut < json_log_tail.len() && !json_log_tail.is_char_boundary(cut) {
+                    cut += 1;
+                }
+                json_log_tail.drain(..cut);
+            }
             return;
         }
         match stream {
@@ -386,7 +421,15 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
             }
         }
     })
-    .map_err(|e| (e, json_requested))?;
+    .map_err(|mut e| {
+        if json_requested {
+            let tail = json_log_tail.trim();
+            if !tail.is_empty() && !e.message.contains(tail) {
+                e.message = format!("{}\n\nLast output:\n{tail}", e.message);
+            }
+        }
+        (e, json_requested)
+    })?;
     if json_requested {
         let encoded = serde_json::to_string_pretty(&output)
             .map_err(|e| (ActionError::internal(e.to_string()), json_requested))?;
@@ -407,7 +450,8 @@ fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErr
         | ActionId::PowerSleep
         | ActionId::SnapshotsList
         | ActionId::ServicesList
-        | ActionId::WindowsList => {
+        | ActionId::WindowsList
+        | ActionId::VendorAppsList => {
             if let Some(unexpected) = flags.first() {
                 return Err(ActionError::invalid_input(format!(
                     "Unexpected argument '{unexpected}' for {} {}.",
@@ -425,6 +469,22 @@ fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErr
             [package] if !package.starts_with('-') => Ok(json!({ "package": package })),
             _ => Err(ActionError::invalid_input("Usage: crowbar software show <package>")),
         },
+        ActionId::VendorAppsShow | ActionId::VendorAppsInstall | ActionId::VendorAppsRemove => match flags {
+            [name] if !name.starts_with('-') => Ok(json!({ "name": name })),
+            _ => Err(ActionError::invalid_input(format!(
+                "Usage: crowbar vendor-apps {} <name>",
+                id.act()
+            ))),
+        },
+        ActionId::VendorAppsUpdate => {
+            if let Some(bad) = flags.iter().find(|f| f.starts_with('-')) {
+                return Err(ActionError::invalid_input(format!(
+                    "Unknown option '{bad}' for vendor-apps update."
+                )));
+            }
+            Ok(json!({ "names": flags }))
+        }
+        ActionId::VendorAppsSave => parse_vendor_apps_save_flags(flags),
         ActionId::SoftwareUpdate => {
             if let Some(unexpected) = flags.first() {
                 return Err(ActionError::invalid_input(format!(
@@ -720,6 +780,94 @@ fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErr
             Ok(Value::Object(map))
         }
     }
+}
+
+fn parse_vendor_apps_save_flags(flags: &[String]) -> Result<Value, ActionError> {
+    let mut name: Option<String> = None;
+    let mut toml_text: Option<String> = None;
+    let mut check_release = false;
+    let mut i = 0;
+    while i < flags.len() {
+        let raw = &flags[i];
+        let (flag, inline_val) = split_flag(raw);
+        let take_val = |i: &mut usize| -> Result<String, ActionError> {
+            if let Some(v) = inline_val {
+                Ok(v.to_string())
+            } else {
+                *i += 1;
+                flags
+                    .get(*i)
+                    .cloned()
+                    .ok_or_else(|| ActionError::invalid_input(format!("Missing value for {flag}.")))
+            }
+        };
+        match flag {
+            "--file" => {
+                if toml_text.is_some() {
+                    return Err(ActionError::invalid_input("Specify only one of --file or --toml."));
+                }
+                let path = take_val(&mut i)?;
+                let file = std::fs::File::open(&path)
+                    .map_err(|e| ActionError::io(format!("Cannot read recipe file '{path}': {e}")))?;
+                let mut bytes = Vec::new();
+                file.take(MAX_INPUT_BYTES + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|e| ActionError::io(format!("Cannot read recipe file '{path}': {e}")))?;
+                if bytes.len() as u64 > MAX_INPUT_BYTES {
+                    return Err(ActionError::invalid_input(format!(
+                        "Recipe file '{path}' exceeds the {MAX_INPUT_BYTES}-byte limit."
+                    )));
+                }
+                let text = String::from_utf8(bytes)
+                    .map_err(|_| ActionError::invalid_input(format!("Recipe file '{path}' is not valid UTF-8.")))?;
+                toml_text = Some(text);
+            }
+            "--toml" => {
+                if toml_text.is_some() {
+                    return Err(ActionError::invalid_input("Specify only one of --file or --toml."));
+                }
+                toml_text = Some(take_val(&mut i)?);
+            }
+            "--check-release" => {
+                check_release = if let Some(v) = inline_val {
+                    parse_bool("--check-release", v)?
+                } else {
+                    true
+                };
+            }
+            other if other.starts_with('-') => {
+                return Err(ActionError::invalid_input(format!(
+                    "Unknown option '{other}' for vendor-apps save."
+                )));
+            }
+            _ => {
+                if name.is_some() {
+                    return Err(ActionError::invalid_input(
+                        "Usage: crowbar vendor-apps save <name> (--file <path> | --toml <toml>) [--check-release]",
+                    ));
+                }
+                name = Some(raw.clone());
+            }
+        }
+        i += 1;
+    }
+    let Some(name) = name else {
+        return Err(ActionError::invalid_input(
+            "Usage: crowbar vendor-apps save <name> (--file <path> | --toml <toml>) [--check-release]",
+        ));
+    };
+    let Some(toml) = toml_text else {
+        return Err(ActionError::invalid_input(
+            "Pass --file <path>, --toml <toml>, or --input <json|-> for vendor-apps save.",
+        ));
+    };
+    let mut map = Map::new();
+    map.insert("name".to_string(), Value::from(name));
+    map.insert("toml".to_string(), Value::from(toml));
+    if check_release {
+        map.insert("check_release".to_string(), Value::Bool(true));
+    }
+    Ok(Value::Object(map))
 }
 
 /// Reads `--window` and `--workspace` for an action on windows, or the same
