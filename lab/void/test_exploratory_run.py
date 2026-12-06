@@ -184,6 +184,14 @@ class TheTasks(unittest.TestCase):
                 for pattern in re.findall(r"pkill -f '([^']+)'", step['run']):
                     self.assertIsNone(re.search(pattern, step['run']), (t['id'], step['run']))
 
+    def test_no_step_looks_for_a_process_by_a_name_the_kernel_cuts_short(self):
+        # `pkill -x NAME` matches the process's name, which Linux keeps to
+        # 15 characters: a longer one matches nothing.
+        for t in self.tasks:
+            for step in t.get('setup', []) + t.get('teardown', []):
+                for name in re.findall(r'pkill (?:-\w+ )*-x (\S+)', step['run']):
+                    self.assertLessEqual(len(name.strip('\'"')), 15, (t['id'], step['run']))
+
     def test_every_app_a_task_starts_names_the_window_to_wait_for(self):
         for t in self.tasks:
             for step in t.get('setup', []):
@@ -338,6 +346,13 @@ class FakeDrawer:
         self.question_answered = False
         self.stops = True
         self.stopped = False
+        # A thread's ask, as Fulcrum holds it: `asks` have waited, and
+        # `asks_taken` of them had the person's yes. A long ask takes a yes
+        # only once End has scrolled it to its end.
+        self.asks_taken = 0
+        self.ask_is_long = False
+        self.ask_at_its_end = False
+        self.chords_ignored = 0
 
     # What the runner asks of a DesktopSession.
     def log(self, message):
@@ -358,6 +373,14 @@ class FakeDrawer:
         self.keys.append(keys)
         if keys == ('meta_l', 'spc'):
             self.drawer_up = not self.drawer_up
+        if keys == ('end',):
+            self.ask_at_its_end = True
+        if keys == ('ctrl', 'alt', 'ret') and self.asks > self.asks_taken:
+            if self.chords_ignored:
+                self.chords_ignored -= 1
+            elif self.ask_at_its_end or not self.ask_is_long:
+                self.asks_taken = self.asks
+                self.ask_at_its_end = False
         question = self.question()
         if question is None:
             return
@@ -458,6 +481,8 @@ class FakeDrawer:
         view = {'drawer_up': self.drawer_up, 'controls': controls,
                 'state': {'list_view': False, 'connected': connected,
                           'thread': 't1' if self.typed else None, 'model': er.MODEL, 'turns': turns}}
+        if self.asks > self.asks_taken:
+            view['state']['ask_threads'] = ['t1']
         if state and not waiting:
             self.step = min(self.step + 1, len(self.turn) - 1)
         return view
@@ -562,6 +587,21 @@ class DrivingATask(unittest.TestCase):
                              [('command', 'once'), ('see_window', 'once')])
             self.assertEqual(record['requests'][1]['detail'], 'Word of the day')
 
+    def test_a_request_is_answered_before_a_share_that_waits_with_it(self):
+        # The shell queues a turn's requests before its shares and draws only
+        # the first: the share's controls come once the request is answered.
+        with tempfile.TemporaryDirectory() as tmp:
+            share = {'request': 's1', 'state': 'waiting', 'kind': 'see_window', 'label': 'Word of the day',
+                     'target': 'window:abc'}
+            answered = dict(request('r1'), state='answered')
+            drawer = FakeDrawer(tmp, [asking(request('r1'), shares=[share]), asking(answered, shares=[share]),
+                                      done()])
+            record = self.drive(drawer)
+            self.assertIsNone(record['error'])
+            self.assertEqual([(r['kind'], r['answered']) for r in record['requests']],
+                             [('command', 'once'), ('see_window', 'once')])
+            self.assertEqual(record['turn_end'], 'done')
+
     def test_two_requests_at_once_are_answered_one_after_the_other(self):
         # The drawer draws one waiting request at a time ("Ask 1/N").
         with tempfile.TemporaryDirectory() as tmp:
@@ -645,6 +685,35 @@ class DrivingATask(unittest.TestCase):
             drawer.agent_view = view
             record = self.drive(drawer)
             self.assertIn(('ctrl', 'alt', 'ret'), drawer.keys)
+            self.assertEqual(record['asks'], 1)
+
+    def with_an_ask(self, tmp, **how):
+        drawer = FakeDrawer(tmp, [working(), working(), working(), working(), done()])
+        for name, value in how.items():
+            setattr(drawer, name, value)
+        original = drawer.agent_view
+
+        def view():
+            if drawer.polls == 1:
+                drawer.asks = 1
+            return original()
+        drawer.agent_view = view
+        return drawer
+
+    def test_a_long_ask_is_scrolled_to_its_end_before_the_yes(self):
+        # Fulcrum takes a yes only once the whole act has shown.
+        with tempfile.TemporaryDirectory() as tmp:
+            drawer = self.with_an_ask(tmp, ask_is_long=True)
+            record = self.drive(drawer)
+            self.assertLess(drawer.keys.index(('end',)), drawer.keys.index(('ctrl', 'alt', 'ret')))
+            self.assertEqual(record['asks'], 1)
+            self.assertEqual(drawer.asks_taken, 1)
+
+    def test_a_yes_fulcrum_did_not_take_is_not_counted_and_is_given_again(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            drawer = self.with_an_ask(tmp, chords_ignored=1)
+            record = self.drive(drawer)
+            self.assertEqual(drawer.keys.count(('ctrl', 'alt', 'ret')), 2)
             self.assertEqual(record['asks'], 1)
 
     def test_the_drawer_is_up_when_the_person_says_yes_to_an_ask(self):

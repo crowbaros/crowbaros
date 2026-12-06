@@ -29,7 +29,7 @@
         {"kind": "file", "path": "~/.config/crowbaros/appearance.json", "contains": "light"}
       ],
       "teardown": [
-        {"as": "root", "run": "pkill -x crowbaros-studio-settings || true"},
+        {"as": "root", "run": "pkill -f '[c]rowbaros-studio-settings' || true"},
         {"as": "person", "run": "rm -f ~/.config/crowbaros/appearance.json"}
       ],
       "minutes": 15

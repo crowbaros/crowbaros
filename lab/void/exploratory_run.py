@@ -74,6 +74,8 @@ ASK_WAITS = "a thread's ask waits"
 TURN_ENDS = ('done', 'failed', 'stopped', 'interrupted')
 # How many looks a turn asked to stop is given to end.
 STOP_LOOKS = 30
+# How many looks Fulcrum is given to take the person's yes to an ask.
+ASK_LOOKS = 5
 # What the person types for a question that offers no options.
 WORDS_FOR_A_QUESTION = 'Yes, go ahead.'
 # What may be looked for after a task, and what each kind needs.
@@ -447,22 +449,16 @@ def drive_task(session, task, redactor, poll=2.0, clock=time.monotonic, sleep=ti
     def answer_one(last, answered):
         """Answers the first waiting request, question, or share not yet
         answered, as the person who asked would. The drawer draws one at a
-        time. Returns whether it answered one."""
-        for share in _waiting(last, 'share_requests'):
-            if share['request'] in answered:
-                continue
-            cid = f"share-answer:{share['request']}:once"
-            click(drawer_showing(cid, lambda v: _control(v, cid)), cid)
-            answered.add(share['request'])
-            record['requests'].append({'kind': share.get('kind'), 'answered': 'once',
-                                       'detail': redactor.redact(share.get('label') or share.get('target') or '')})
-            return True
+        time, a turn's requests before its shares. Returns whether it
+        answered one."""
         for request in _waiting(last, 'requests'):
             rid = request['request']
             entry = {'kind': request.get('kind'), 'detail': redactor.redact(request.get('detail', '')),
                      'answered': None}
             if rid in answered:
-                continue
+                # Its answer is on its way, or it offered none. The drawer
+                # shows nothing else until it goes.
+                return False
             answered.add(rid)
             if request.get('kind') == 'question':
                 questions = request.get('questions') or []
@@ -496,6 +492,15 @@ def drive_task(session, task, redactor, poll=2.0, clock=time.monotonic, sleep=ti
             cid = f'answer:{rid}:{answer}'
             click(drawer_showing(cid, lambda v: _control(v, cid)), cid)
             record['requests'].append(dict(entry, answered=answer))
+            return True
+        for share in _waiting(last, 'share_requests'):
+            if share['request'] in answered:
+                continue
+            cid = f"share-answer:{share['request']}:once"
+            click(drawer_showing(cid, lambda v: _control(v, cid)), cid)
+            answered.add(share['request'])
+            record['requests'].append({'kind': share.get('kind'), 'answered': 'once',
+                                       'detail': redactor.redact(share.get('label') or share.get('target') or '')})
             return True
         return False
 
@@ -533,10 +538,22 @@ def drive_task(session, task, redactor, poll=2.0, clock=time.monotonic, sleep=ti
                 # A thread's ask never brings the drawer up: the yes is given
                 # over it, and counts only after half a second shown, unchanged.
                 view = drawer_showing('the ask', lambda v: True)
+                # Fulcrum takes a yes only once the whole act has shown: End
+                # scrolls a long one to its end, and does nothing to a short
+                # one. The half second starts again from there.
+                session.key('end')
                 sleep(1.5)
                 shot('ask', view)
                 session.key('ctrl', 'alt', 'ret')
-                record['asks'] += 1
+                # Counted only once Fulcrum no longer holds the ask. Otherwise
+                # the next look gives the yes again.
+                for _ in range(ASK_LOOKS):
+                    sleep(1.0)
+                    if record['thread'] not in session.agent_view()['state'].get('ask_threads', []):
+                        record['asks'] += 1
+                        break
+                else:
+                    session.log(f'{task["id"]}: Fulcrum did not take the yes to the ask; giving it again')
                 acted = True
             if last and not acted and last['state']['kind'] in TURN_ENDS:
                 record['turn_end'] = last['state']['kind']
