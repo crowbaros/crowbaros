@@ -823,7 +823,9 @@ class Runs(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         vm = self.Guest(temporary.name)
 
-        def run_suite(session, built):
+        def run_suite(session, built, skip):
+            # The VM skips nothing.
+            self.assertEqual(skip, {})
             if scenario:
                 session.begin_scenario(scenario)
             session.record('stub', passes)
@@ -892,7 +894,7 @@ class Scorecards(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         vm = Runs.Guest(temporary.name)
 
-        def run(session, built, name=None):
+        def run(session, built, name=None, skip=None):
             # What the run's diagnostics keep of the guest: Fulcrum's log, and
             # a capture.
             (vm.work / 'compositor.log').write_text(
@@ -1304,8 +1306,8 @@ class OneScenarioAlone(unittest.TestCase):
         ran = []
         with patch.object(base, 'preflight'), patch.object(guest.Guest, 'create', return_value=vm), \
                 patch.object(guest, 'build_base', return_value={}), \
-                patch.object(desktop_check, 'run_alone', lambda session, built, name: ran.append(name)), \
-                patch.object(desktop_check, 'run_suite', lambda session, built: ran.append('suite')), \
+                patch.object(desktop_check, 'run_alone', lambda session, built, name, skip: ran.append(name)), \
+                patch.object(desktop_check, 'run_suite', lambda session, built, skip: ran.append('suite')), \
                 patch('sys.argv', ['desktop_check.py', '--only', 'identities']), \
                 contextlib.redirect_stdout(io.StringIO()):
             desktop_check.main()
