@@ -232,7 +232,7 @@ impl LeverSettingsView {
                                 }
                                 if !this.did_initial_probe {
                                     this.did_initial_probe = true;
-                                    this.spawn_check_again(None, true, cx);
+                                    this.spawn_check_again(true, cx);
                                 }
                                 if diff.draft_changed {
                                     this.sync_detail_inputs(cx);
@@ -500,9 +500,9 @@ impl LeverSettingsView {
         .detach();
     }
 
-    /// Asks Lever to look again at one instance, or at all of them.
-    pub fn spawn_check_again(&mut self, target: Option<String>, silent: bool, cx: &mut Context<Self>) {
-        let Some(start_seq) = self.state.begin_look(target.clone(), silent) else {
+    /// Asks Lever to look again at every instance.
+    pub fn spawn_check_again(&mut self, silent: bool, cx: &mut Context<Self>) {
+        let Some(start_seq) = self.state.begin_look(silent) else {
             return;
         };
         cx.notify();
@@ -510,7 +510,7 @@ impl LeverSettingsView {
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { backend.check_instances(target.as_deref()) })
+                .spawn(async move { backend.check_instances(None) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(diff) = this.state.apply_check_result(start_seq, res, silent) {
@@ -521,8 +521,8 @@ impl LeverSettingsView {
                         this.sync_detail_inputs(cx);
                     }
                 }
-                if let Some(next) = this.state.take_queued_look() {
-                    this.spawn_check_again(next, true, cx);
+                if this.state.take_queued_look() {
+                    this.spawn_check_again(true, cx);
                 }
                 this.sync_input_disabled(cx);
                 cx.notify();
@@ -626,7 +626,7 @@ impl LeverSettingsView {
                 // Look at every instance: another may run the program the
                 // recipe just put in place.
                 if this.state.apply_install_result(res, this.backend.as_ref()) {
-                    this.spawn_check_again(None, true, cx);
+                    this.spawn_check_again(true, cx);
                 }
                 this.sync_input_disabled(cx);
                 cx.notify();

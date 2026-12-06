@@ -83,7 +83,7 @@ pub fn render_harnesses(
                     check_focused,
                     palette,
                     view.action_cb(cx, |this, _, cx| {
-                        this.spawn_check_again(None, false, cx);
+                        this.spawn_check_again(false, cx);
                     }),
                 )),
         )
@@ -475,17 +475,14 @@ fn render_instance_detail(
                             .text_color(rgb(palette.text))
                             .child("Status"),
                     )
-                    .child(status_line(inst, crate::state::state_label(inst), palette))
-                    .when_some(installing, |d, run| {
+                    .child(status_line(inst, state.instance_label(&id), palette))
+                    .when_some(installing.and_then(|run| run.latest.clone()), |d, line| {
                         d.child(
                             div()
                                 .truncate()
                                 .text_size(px(TEXT_SUPPORTING))
                                 .text_color(rgb(palette.muted))
-                                .child(match run.latest.as_deref() {
-                                    Some(line) => line.to_string(),
-                                    None => format!("Installing {}…", run.name),
-                                }),
+                                .child(line),
                         )
                     })
                     .when_some(

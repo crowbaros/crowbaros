@@ -536,8 +536,8 @@ pub struct LeverSettingsState {
     pub add_wizard: Option<AddHarnessWizard>,
     pub confirm: Option<PendingConfirm>,
     pub install: Option<InstallRun>,
-    /// A look asked for while another ran: at one instance, or at all.
-    pub queued_look: Option<Option<String>>,
+    /// Whether a look was asked for while another ran.
+    pub queued_look: bool,
     /// The instance whose recipe `vendor-apps show` is being asked about.
     pub install_lookup: Option<String>,
 }
@@ -574,7 +574,7 @@ impl LeverSettingsState {
             add_wizard: None,
             confirm: None,
             install: None,
-            queued_look: None,
+            queued_look: false,
             install_lookup: None,
         }
     }
@@ -607,7 +607,7 @@ impl LeverSettingsState {
         self.connected = false;
         self.connection_error = Some(message);
         self.checking = false;
-        self.queued_look = None;
+        self.queued_look = false;
         self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
         self.confirm = None;
         self.add_wizard = None;
@@ -652,6 +652,13 @@ impl LeverSettingsState {
         } else {
             false
         };
+
+        // An Install confirm goes once Lever finds nothing left to install.
+        if let Some(PendingConfirm::Install { id, .. }) = self.confirm.as_ref()
+            && !self.instance(id).is_some_and(can_install)
+        {
+            self.confirm = None;
+        }
 
         let next_selected = self.selected_instance();
         let selected_offer_stale = match (prev_selected.as_ref(), next_selected) {
@@ -1284,26 +1291,20 @@ impl LeverSettingsState {
         Some(self.snapshot_seq)
     }
 
-    /// Starts a look at one instance, or at all. While another runs, the
-    /// look is queued to follow it, and None is returned.
-    pub fn begin_look(&mut self, target: Option<String>, silent: bool) -> Option<u64> {
+    /// Starts a look at every instance. While another runs, the look is
+    /// queued to follow it, and None is returned. Only silent looks are
+    /// queued: Check again is disabled while a look runs.
+    pub fn begin_look(&mut self, silent: bool) -> Option<u64> {
         if self.connected && self.checking {
-            self.queued_look = Some(match self.queued_look.take() {
-                None => target,
-                Some(queued) if queued == target => queued,
-                Some(_) => None,
-            });
+            self.queued_look = true;
             return None;
         }
         self.begin_check(silent)
     }
 
-    /// The look queued while another ran, once that one has ended.
-    pub fn take_queued_look(&mut self) -> Option<Option<String>> {
-        if self.checking {
-            return None;
-        }
-        self.queued_look.take()
+    /// Whether a look was queued while another ran, once that one has ended.
+    pub fn take_queued_look(&mut self) -> bool {
+        !self.checking && std::mem::take(&mut self.queued_look)
     }
 
     pub fn apply_check_result(
@@ -1409,7 +1410,11 @@ impl LeverSettingsState {
     /// the origin the confirm names. None while another install runs, or
     /// when the instance has nothing to install.
     pub fn request_install(&mut self, instance_id: &str) -> Option<String> {
-        if !self.require_connected() || self.install.is_some() || self.install_lookup.is_some() {
+        if !self.require_connected()
+            || self.install.is_some()
+            || self.install_lookup.is_some()
+            || self.confirm.is_some()
+        {
             return None;
         }
         let inst = self.instance(instance_id)?;
@@ -1441,7 +1446,9 @@ impl LeverSettingsState {
         self.install_lookup = None;
         // The answer may come late: ask nothing over another question, once
         // Lever is gone, or once there is nothing left to install.
-        let shown = self.page == PageId::Harnesses && self.add_wizard.is_none();
+        let shown = self.page == PageId::Harnesses
+            && self.add_wizard.is_none()
+            && self.selected_id.as_deref() == Some(instance_id);
         if self.confirm.is_some() || self.install.is_some() || !self.connected || !shown {
             return;
         }
@@ -1878,10 +1885,6 @@ impl LeverSettingsState {
         self.request_close()
     }
 
-    /// Requests closing the window; asks for confirmation when there are
-    /// unsaved draft edits while connected (DESIGN.md unsaved-close pattern).
-    /// When disconnected from Lever, edits cannot be saved, so closing discards
-    /// them without blocking the window from closing.
     /// Whether closing now drops edits: unsaved edits Lever could still
     /// take. Read as the close confirm shows, so edits made after it asked
     /// count too.
@@ -1889,6 +1892,11 @@ impl LeverSettingsState {
         self.connected && self.draft_is_dirty()
     }
 
+    /// Requests closing the window. While an install runs it asks first,
+    /// since closing stops it. Otherwise it asks when there are unsaved
+    /// draft edits while connected (DESIGN.md unsaved-close pattern). When
+    /// disconnected from Lever, edits cannot be saved, so closing discards
+    /// them without blocking the window from closing.
     pub fn request_close(&mut self) -> bool {
         if let Some(run) = self.install.as_ref() {
             self.confirm = Some(PendingConfirm::StopInstallClose { name: run.name.clone() });
@@ -2454,6 +2462,7 @@ mod tests {
         let backend = FakeBackend::with_defaults();
         let mut state = LeverSettingsState::new(PageId::Harnesses);
         state.load_initial(&backend);
+        assert!(state.select_instance_local("claude-code"));
 
         assert!(can_install(state.instance("claude-code").unwrap()));
         assert_eq!(
@@ -2504,6 +2513,7 @@ mod tests {
         let backend = FakeBackend::with_defaults();
         let mut state = LeverSettingsState::new(PageId::Harnesses);
         state.load_initial(&backend);
+        assert!(state.select_instance_local("claude-code"));
         install_failing(
             &backend,
             "https://downloads.claude.ai/claude-code-releases/latest answered with HTTP status 503",
@@ -2537,6 +2547,7 @@ mod tests {
         let backend = FakeBackend::with_defaults();
         let mut state = LeverSettingsState::new(PageId::Harnesses);
         state.load_initial(&backend);
+        assert!(state.select_instance_local("claude-code"));
         backend.inner.lock().unwrap().install_output = vec![
             "Fetching Claude Code 2.1.340\n".into(),
             "Checked its SHA-256\nInstalled".into(),
@@ -2598,6 +2609,7 @@ mod tests {
         let backend = FakeBackend::with_defaults();
         let mut state = LeverSettingsState::new(PageId::Harnesses);
         state.load_initial(&backend);
+        assert!(state.select_instance_local("claude-code"));
         let recipe = state.request_install("claude-code").unwrap();
         state.apply_install_details("claude-code", backend.vendor_app(&recipe));
         assert!(state.execute_confirm(&backend));
@@ -2622,6 +2634,7 @@ mod tests {
         let backend = FakeBackend::with_defaults();
         let mut state = LeverSettingsState::new(PageId::Harnesses);
         state.load_initial(&backend);
+        assert!(state.select_instance_local("claude-code"));
         let recipe = state.request_install("claude-code").unwrap();
 
         let mut details = backend.vendor_app(&recipe).unwrap();
@@ -2646,22 +2659,16 @@ mod tests {
         let backend = FakeBackend::with_defaults();
         let mut state = LeverSettingsState::new(PageId::Harnesses);
         state.load_initial(&backend);
+        assert!(state.select_instance_local("claude-code"));
         let first = state.begin_check_again().unwrap();
-        assert_eq!(
-            state.begin_look(Some("claude-code".into()), true),
-            None,
-            "one look at a time"
-        );
+        assert_eq!(state.begin_look(true), None, "one look at a time");
         state.apply_check_result(first, backend.check_instances(None), true);
-        assert_eq!(
-            state.take_queued_look(),
-            Some(Some("claude-code".to_string())),
-            "the look asked for meanwhile runs next"
-        );
-        assert_eq!(state.take_queued_look(), None);
+        assert!(state.take_queued_look(), "the look asked for meanwhile runs next");
+        assert!(!state.take_queued_look());
     }
 
     fn start_install(state: &mut LeverSettingsState, backend: &FakeBackend) {
+        state.select_instance_local("claude-code");
         let recipe = state.request_install("claude-code").unwrap();
         state.apply_install_details("claude-code", backend.vendor_app(&recipe));
         assert!(state.execute_confirm(backend));
@@ -2703,6 +2710,7 @@ mod tests {
         let backend = FakeBackend::with_defaults();
         let mut state = LeverSettingsState::new(PageId::Harnesses);
         state.load_initial(&backend);
+        assert!(state.select_instance_local("claude-code"));
         let recipe = state.request_install("claude-code").unwrap();
         assert!(state.install_lookup_pending(), "Install waits for the lookup");
         assert_eq!(
@@ -2789,7 +2797,7 @@ mod tests {
             run_install(&mut state, &backend),
             "Lever still looks at what was installed"
         );
-        assert!(state.begin_look(None, true).is_some());
+        assert!(state.begin_look(true).is_some());
         assert_eq!(
             state.refusal_error.as_deref(),
             Some("Could not write lever.json: disk full"),
@@ -2806,6 +2814,7 @@ mod tests {
         let backend = FakeBackend::with_defaults();
         let mut state = LeverSettingsState::new(PageId::Harnesses);
         state.load_initial(&backend);
+        assert!(state.select_instance_local("claude-code"));
         let recipe = state.request_install("claude-code").unwrap();
         state.apply_install_details("claude-code", backend.vendor_app(&recipe));
         assert!(matches!(state.confirm, Some(PendingConfirm::Install { .. })));
@@ -2839,6 +2848,7 @@ mod tests {
         let backend = FakeBackend::with_defaults();
         let mut state = LeverSettingsState::new(PageId::Harnesses);
         state.load_initial(&backend);
+        assert!(state.select_instance_local("claude-code"));
         let recipe = state.request_install("claude-code").unwrap();
         state.set_page_local(PageId::Threads, &backend);
         state.apply_install_details("claude-code", backend.vendor_app(&recipe));
@@ -2851,9 +2861,47 @@ mod tests {
         let mut state = LeverSettingsState::new(PageId::Harnesses);
         state.load_initial(&backend);
         state.begin_check_again().unwrap();
-        assert_eq!(state.begin_look(None, true), None);
+        assert_eq!(state.begin_look(true), None);
         state.apply_disconnected("Lever stopped.".into());
-        assert_eq!(state.take_queued_look(), None);
+        assert!(!state.take_queued_look());
+    }
+
+    #[test]
+    fn a_recipe_lookup_that_returns_after_another_harness_was_picked_asks_nothing() {
+        let backend = FakeBackend::with_defaults();
+        let mut state = LeverSettingsState::new(PageId::Harnesses);
+        state.load_initial(&backend);
+        assert!(state.select_instance_local("claude-code"));
+        let recipe = state.request_install("claude-code").unwrap();
+        assert!(state.select_instance_local("opencode"));
+        state.apply_install_details("claude-code", backend.vendor_app(&recipe));
+        assert_eq!(state.confirm, None);
+    }
+
+    #[test]
+    fn an_install_confirm_goes_once_lever_sees_the_program() {
+        let backend = FakeBackend::with_defaults();
+        let mut state = LeverSettingsState::new(PageId::Harnesses);
+        state.load_initial(&backend);
+        assert!(state.select_instance_local("claude-code"));
+        let recipe = state.request_install("claude-code").unwrap();
+        state.apply_install_details("claude-code", backend.vendor_app(&recipe));
+        assert!(matches!(state.confirm, Some(PendingConfirm::Install { .. })));
+        assert_eq!(
+            state.request_install("claude-code"),
+            None,
+            "no second lookup under a confirm"
+        );
+
+        let mut looked = backend.instances().unwrap();
+        looked
+            .instances
+            .iter_mut()
+            .find(|i| i.config.id == "claude-code")
+            .unwrap()
+            .installed = true;
+        state.apply_snapshot(looked);
+        assert_eq!(state.confirm, None);
     }
 
     #[test]
