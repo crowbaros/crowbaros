@@ -380,12 +380,39 @@ class Refusals(unittest.TestCase):
             machine.ssh('sv restart crowbar-compositor')
         self.assertEqual(ran, [])
         self.assertFalse(machine.running())
-        # Nor does the input driver or a capture connect to it.
+        # Nor does the input driver or a capture connect to it, nor to a
+        # rebooted machine that has not answered yet.
         with patch.object(hardware.subprocess, 'Popen') as popen, self.assertRaises(hardware.WrongDisk):
             hardware.Devices(machine, lambda: FOUR_K).key('a', True)
         popen.assert_not_called()
         with self.assertRaises(hardware.WrongDisk):
             hardware.Devices(machine, lambda: FOUR_K).screendump(Path(temporary.name) / 'x.png', 0)
+
+    def test_nothing_connects_to_a_rebooted_machine_before_it_answers(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+
+        class Down(LocalMachine):
+            def _run(self, command, timeout, user='root', input=None):
+                return subprocess.CompletedProcess([], 255, '', 'connection refused')
+
+        machine = Down(temporary.name)
+        machine.ssh = hardware.Machine.ssh.__get__(machine)
+        machine.boot_before = 'the boot before'
+        with patch.object(hardware.subprocess, 'Popen') as popen, self.assertRaises(RuntimeError):
+            hardware.Devices(machine, lambda: FOUR_K).key('a', True)
+        popen.assert_not_called()
+
+    def test_a_display_plugged_in_mid_run_is_hidden_too(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        reply = {'reply': 'outputs', 'outputs': [{'name': 'DP-2', 'identity': 'ACM Other 99 SN0099'}]}
+        machine = LocalMachine(temporary.name, responder=lambda c: (0, 'crowbar:x:1003:1003::/home/crowbar:/bin/sh'
+                                                                  if c.startswith('getent') else json.dumps(reply)))
+        session = desktop_session.DesktopSession(machine)
+        self.addCleanup(session.close)
+        session.displays({'op': 'outputs'})
+        self.assertIn('ACM Other 99 SN0099', machine.hidden)
 
     def test_a_run_whose_reboot_wait_ended_early_reads_nothing_of_another_disk(self):
         temporary = tempfile.TemporaryDirectory()
@@ -448,8 +475,9 @@ class Naming(unittest.TestCase):
             record = (machine.work / 'run.json').read_text()
             self.assertNotIn('example', record)
             self.assertEqual(json.loads(record)['target'], 'hardware')
+            self.addCleanup(machine.stop)
             self.assertIn('root@machine.example.org', machine.ssh_args())
-            # What SSH keeps of the machine in the run's directory names no host.
+            # What SSH keeps of the machine names no host.
             self.assertIn('HashKnownHosts=yes', machine.ssh_args())
 
 

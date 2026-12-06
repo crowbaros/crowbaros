@@ -480,7 +480,8 @@ class Machine:
         """Raise `WrongDisk` if the machine came up on another disk after a
         reboot, before anything connects to it other than by `ssh`."""
         if self.wrong_disk or self.boot_before is not None:
-            self.ssh('true', check=False, timeout=15)
+            # A machine that does not answer yet is no machine to connect to.
+            self.ssh('true', timeout=15)
 
     def devices(self, layout):
         return Devices(self, layout)

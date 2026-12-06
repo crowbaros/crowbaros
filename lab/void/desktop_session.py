@@ -621,7 +621,11 @@ class DesktopSession:
         """One request to the shell's display bridge, as Studio Settings
         makes it, and its reply."""
         self._layout = (None, 0.0)
-        return json.loads(self.python(display_request(request), self.person()[0]))
+        reply = json.loads(self.python(display_request(request), self.person()[0]))
+        hide = getattr(self.guest, 'hide', None)
+        for output in reply.get('outputs', []) if hide and isinstance(reply, dict) else ():
+            hide(output.get('identity'))
+        return reply
 
     def clipboard(self, mime, app_class='com.crowbaros.Viewer'):
         """Read the compositor's actual selection as another ordinary client."""
