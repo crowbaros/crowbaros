@@ -614,14 +614,15 @@ def studio_settings_appearance_flow(session, terminal):
     return settings, saved
 
 
-def studio_settings_pages_flow(session, settings, built):
+def studio_settings_pages_flow(session, built):
     """Exercise all Studio Settings pages in Light and Dark themes after reboot."""
+    settings_class = 'com.crowbaros.StudioSettings'
     log_offset = len(session.app_log())
     session.click(720, 935)
     session.wait('Settings restored Light after reboot',
                  lambda: 'event=opened theme=Light' in session.app_log()[log_offset:])
     session.wait('Settings after reboot',
-                 lambda: any(c['class'] == settings['class'] for c in session.snapshot()['clients']))
+                 lambda: any(c['class'] == settings_class for c in session.snapshot()['clients']))
     session.check('post-reboot session uses the same built binaries',
                   session.run('sha256sum /usr/local/bin/crowbaros-studio-settings').startswith(
                       built['crowbaros-studio-settings']))

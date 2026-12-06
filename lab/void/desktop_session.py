@@ -168,18 +168,40 @@ else:
 """
 
 
+class ScenarioEvidence(evidence_mod.EvidenceLog):
+    """The desktop check's evidence: each row names the scenario that
+    recorded it, or holds `None` when no scenario had begun."""
+
+    scenario = None
+
+    def record(self, name, condition, detail=''):
+        passed = super().record(name, condition, detail)
+        self.results[-1] = {'scenario': self.scenario, **self.results[-1]}
+        return passed
+
+
 class DesktopSession:
     """Driver for one booted CrowbarOS desktop guest run."""
 
     def __init__(self, vm, qmp=None, evidence=None):
         self.guest = vm
         self.work = vm.work
-        self.evidence = evidence or evidence_mod.EvidenceLog(self.work / 'desktop.log', separator=' — ')
+        self.evidence = evidence or ScenarioEvidence(self.work / 'desktop.log', separator=' — ')
         self.qmp = qmp
 
     @property
     def results(self):
         return self.evidence.results
+
+    @property
+    def scenario(self):
+        """The scenario whose checks are being recorded, by its name."""
+        return self.evidence.scenario
+
+    def begin_scenario(self, name):
+        """Name the scenario that begins on every row recorded from now on."""
+        self.evidence.scenario = name
+        self.log(f'SCENARIO: {name}')
 
     @property
     def logfile(self):
