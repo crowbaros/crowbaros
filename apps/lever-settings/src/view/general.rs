@@ -16,7 +16,7 @@ pub fn render_general(
     view: &LeverSettingsView,
     state: &LeverSettingsState,
     palette: UiPalette,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<LeverSettingsView>,
 ) -> impl IntoElement {
     let enabled = state.connected;
@@ -36,6 +36,8 @@ pub fn render_general(
         "Docked drawer"
     };
 
+    let surface_focus = view.focus_for("general-surface-select", cx);
+    let surface_focused = surface_focus.is_focused(window);
     let mut surface_group = settings_group(palette).child(settings_row(
         "Open as",
         Some("Show the Agent's surface as a docked drawer or a window of its own."),
@@ -45,8 +47,10 @@ pub fn render_general(
             open_as_label,
             open == Some(Dropdown::GeneralSurface),
             enabled,
+            &surface_focus,
+            surface_focused,
             palette,
-            cx.listener(|this, _, _, cx| {
+            view.action_cb(cx, |this, _, cx| {
                 this.toggle_dropdown(Dropdown::GeneralSurface);
                 cx.notify();
             }),
@@ -55,13 +59,19 @@ pub fn render_general(
     ));
 
     if open == Some(Dropdown::GeneralSurface) && enabled {
+        let docked_focus = view.focus_for("general-surface-docked", cx);
+        let docked_focused = docked_focus.is_focused(window);
+        let popped_focus = view.focus_for("general-surface-popped", cx);
+        let popped_focused = popped_focus.is_focused(window);
         let menu = dropdown_box(palette)
             .child(select_option(
                 "general-surface-docked",
                 "Docked drawer",
                 !place.popped,
+                &docked_focus,
+                docked_focused,
                 palette,
-                cx.listener(|this, _, _, cx| {
+                view.action_cb(cx, |this, _, cx| {
                     this.open_dropdown = None;
                     this.state.set_drawer_popped(false, this.backend.as_ref());
                     cx.notify();
@@ -71,8 +81,10 @@ pub fn render_general(
                 "general-surface-popped",
                 "Popped-out window",
                 place.popped,
+                &popped_focus,
+                popped_focused,
                 palette,
-                cx.listener(|this, _, _, cx| {
+                view.action_cb(cx, |this, _, cx| {
                     this.open_dropdown = None;
                     this.state.set_drawer_popped(true, this.backend.as_ref());
                     cx.notify();
@@ -81,6 +93,8 @@ pub fn render_general(
         surface_group = surface_group.child(dropdown_wrap(menu));
     }
 
+    let width_focus = view.focus_for("general-width-select", cx);
+    let width_focused = width_focus.is_focused(window);
     surface_group = surface_group.child(hairline(palette)).child(settings_row(
         "Drawer width",
         Some("How much of the display the docked drawer takes."),
@@ -90,8 +104,10 @@ pub fn render_general(
             width_label,
             open == Some(Dropdown::GeneralWidth),
             enabled,
+            &width_focus,
+            width_focused,
             palette,
-            cx.listener(|this, _, _, cx| {
+            view.action_cb(cx, |this, _, cx| {
                 this.toggle_dropdown(Dropdown::GeneralWidth);
                 cx.notify();
             }),
@@ -103,12 +119,17 @@ pub fn render_general(
         let mut menu = dropdown_box(palette);
         for (idx, (label, preset)) in WIDTH_PRESETS.iter().enumerate() {
             let preset_val = *preset;
+            let opt_id = format!("general-width-opt-{idx}");
+            let opt_focus = view.focus_for(&opt_id, cx);
+            let opt_focused = opt_focus.is_focused(window);
             menu = menu.child(select_option(
-                format!("general-width-opt-{idx}"),
+                opt_id,
                 *label,
                 place.preset_matches(preset_val),
+                &opt_focus,
+                opt_focused,
                 palette,
-                cx.listener(move |this, _, _, cx| {
+                view.action_cb(cx, move |this, _, cx| {
                     this.open_dropdown = None;
                     this.state.set_drawer_fraction(preset_val, this.backend.as_ref());
                     cx.notify();

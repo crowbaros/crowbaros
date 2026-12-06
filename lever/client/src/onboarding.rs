@@ -215,6 +215,24 @@ fn run_harness_login(instance: Option<&HarnessInstanceConfig>) -> ExitCode {
     }
 }
 
+fn validate_requested_target(
+    requested: Option<&str>,
+    lever_reached: bool,
+    target: Option<&HarnessInstanceConfig>,
+) -> std::result::Result<(), String> {
+    if let Some(id) = requested {
+        if !lever_reached {
+            return Err(format!(
+                "Lever is not running, so harness instance '{id}' cannot be looked up."
+            ));
+        }
+        if target.is_none() {
+            return Err(format!("There is no harness instance '{id}'."));
+        }
+    }
+    Ok(())
+}
+
 /// `crowbar-agent login [--harness ID]`: runs the harness's own sign-in in this
 /// terminal against the named instance (or active OpenCode instance when none
 /// is named), then asks Lever to look again and refreshes Models on success.
@@ -224,11 +242,8 @@ pub fn login(requested: Option<&str>) -> ExitCode {
         lever_reached = true;
         fetch_login_instance(&mut lever, requested)
     });
-    if let Some(id) = requested
-        && lever_reached
-        && target.is_none()
-    {
-        eprintln!("crowbar-agent: There is no harness instance '{id}'.");
+    if let Err(why) = validate_requested_target(requested, lever_reached, target.as_ref()) {
+        eprintln!("crowbar-agent: {why}");
         return ExitCode::FAILURE;
     }
     let code = run_harness_login(target.as_ref());
@@ -452,5 +467,18 @@ mod tests {
             resolve_login_instance(&snap, None).map(|i| i.id.as_str()),
             Some("opencode")
         );
+    }
+
+    #[test]
+    fn named_login_refuses_when_lever_is_unreachable() {
+        let err = validate_requested_target(Some("claude-work"), false, None).unwrap_err();
+        assert!(err.contains("Lever is not running"), "{err}");
+        assert!(err.contains("claude-work"), "{err}");
+
+        let err = validate_requested_target(Some("missing"), true, None).unwrap_err();
+        assert!(err.contains("missing"), "{err}");
+
+        // Unnamed login still falls back when Lever is down.
+        assert!(validate_requested_target(None, false, None).is_ok());
     }
 }

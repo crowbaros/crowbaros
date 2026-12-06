@@ -3949,3 +3949,371 @@ fn multi_instance_picker_fetches_each_enabled_instance_and_sends_chosen_instance
         "{free_effects:?}"
     );
 }
+
+#[test]
+fn pending_instance_does_not_leak_to_later_threads_after_send_or_new_thread() {
+    use crowbar_ipc::protocol::{
+        HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
+        InstancesSnapshot, NewThreadStart,
+    };
+
+    let make_inst = |id: &str, name: &str| HarnessInstanceStatus {
+        config: HarnessInstanceConfig {
+            id: id.into(),
+            kind: HarnessKind::OpenCode,
+            name: name.into(),
+            accent: "#6e9cd8".into(),
+            enabled: true,
+            program: "/usr/local/bin/opencode".into(),
+            config_dir: None,
+            args: vec!["acp".into()],
+            env: Default::default(),
+            sensitive_env: Vec::new(),
+            free_hosted_models: true,
+            models: InstanceModelsConfig::default(),
+            watch_paths: Vec::new(),
+        },
+        builtin: false,
+        state: InstanceState::SignedIn,
+        version: None,
+        signed_in_as: None,
+        state_detail: None,
+    };
+
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+    let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
+        instances: vec![make_inst("opencode", "OpenCode"), make_inst("work", "Work")],
+        new_thread: NewThreadStart {
+            instance: Some("opencode".into()),
+            ..Default::default()
+        },
+        last_pick: Default::default(),
+        settings_path: None,
+        settings_error: None,
+    }));
+
+    // Pick a Model from the second instance and send the first thread.
+    let _ = ctrl.handle_intent(AgentIntent::Pick(crate::slash::Run::PickInstanceModel {
+        instance: "work".into(),
+        model: "work/model".into(),
+    }));
+    assert_eq!(ctrl.state().pending_instance.as_deref(), Some("work"));
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("first".into()));
+    let _ = ctrl.handle_intent(AgentIntent::Enter);
+    let _ = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-1".into(),
+        turn: 1,
+    });
+    assert_eq!(ctrl.state().thread_instance.as_deref(), Some("work"));
+    assert_eq!(ctrl.state().pending_instance, None);
+
+    // Start a fresh thread: configured starting harness ("opencode") applies,
+    // not the earlier one-off pick ("work").
+    let _ = ctrl.handle_event(AgentEvent::Done {
+        thread: "t-1".into(),
+        turn: 1,
+    });
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+    assert_eq!(ctrl.state().pending_instance, None);
+    assert_eq!(ctrl.state().active_instance(), Some("opencode"));
+}
+
+#[test]
+fn instances_update_invalidates_cached_offers_when_models_config_changes() {
+    use crowbar_ipc::protocol::{
+        HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
+        InstancesSnapshot,
+    };
+
+    let make_inst = |id: &str, hidden: Vec<String>| HarnessInstanceStatus {
+        config: HarnessInstanceConfig {
+            id: id.into(),
+            kind: HarnessKind::OpenCode,
+            name: id.into(),
+            accent: "#6e9cd8".into(),
+            enabled: true,
+            program: "/usr/local/bin/opencode".into(),
+            config_dir: None,
+            args: vec!["acp".into()],
+            env: Default::default(),
+            sensitive_env: Vec::new(),
+            free_hosted_models: true,
+            models: InstanceModelsConfig {
+                hidden,
+                ..Default::default()
+            },
+            watch_paths: Vec::new(),
+        },
+        builtin: false,
+        state: InstanceState::SignedIn,
+        version: None,
+        signed_in_as: None,
+        state_detail: None,
+    };
+
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+    let _ = ctrl.handle_intent(AgentIntent::PickerOpened);
+    let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
+        instances: vec![make_inst("opencode", vec![]), make_inst("second", vec![])],
+        new_thread: Default::default(),
+        last_pick: Default::default(),
+        settings_path: None,
+        settings_error: None,
+    }));
+    let _ = ctrl.handle_event(AgentEvent::Offer(Offer {
+        instance: Some("second".into()),
+        models: vec![ModelInfo {
+            id: "second/a".into(),
+            name: "A".into(),
+            provider: Some("second".into()),
+            provider_name: None,
+            starred: false,
+            added: false,
+        }],
+        modes: vec![],
+        default_model: None,
+        free_hosted_models: true,
+        supported: true,
+        steering: false,
+    }));
+    assert!(ctrl.state().instance_offers.contains_key("second"));
+
+    // Updating the second instance's hidden Models evicts its cached offer and
+    // causes the open picker to fetch a fresh offer for it.
+    let effects = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
+        instances: vec![
+            make_inst("opencode", vec![]),
+            make_inst("second", vec!["second/a".into()]),
+        ],
+        new_thread: Default::default(),
+        last_pick: Default::default(),
+        settings_path: None,
+        settings_error: None,
+    }));
+    assert!(!ctrl.state().instance_offers.contains_key("second"));
+    assert!(
+        effects.contains(&AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
+            instance: Some("second".into()),
+            refresh: false,
+        })),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn no_harness_first_run_card_focuses_surface_and_moves_focus_to_composer_when_enabled() {
+    let mut ctrl = AgentController::new(true);
+    let _ = ctrl.handle_event(AgentEvent::Connected {
+        status: StatusInfo {
+            lever_version: "0.2.0".into(),
+            harness_started: false,
+            harnesses: Vec::new(),
+            harness_ids: Vec::new(),
+            free_hosted_models: false,
+            models_chosen: false,
+            default_mode: None,
+            new_thread: Default::default(),
+            last_pick: Default::default(),
+            settings_error: None,
+        },
+        resumed: None,
+        preserved_thread: None,
+        resume_error: None,
+    });
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+    let opened = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    assert!(opened.contains(&AgentEffect::Focus(FocusTarget::Surface)), "{opened:?}");
+
+    // Switching a harness on in Lever Settings moves focus into the composer.
+    let ready = ctrl.handle_event(AgentEvent::Status(StatusInfo {
+        lever_version: "0.2.0".into(),
+        harness_started: true,
+        harnesses: vec!["OpenCode".into()],
+        harness_ids: vec!["opencode".into()],
+        free_hosted_models: true,
+        models_chosen: true,
+        default_mode: None,
+        new_thread: Default::default(),
+        last_pick: Default::default(),
+        settings_error: None,
+    }));
+    assert!(ready.contains(&AgentEffect::Focus(FocusTarget::Composer)), "{ready:?}");
+}
+
+#[test]
+fn picking_settings_from_slash_menu_clears_slash_draft() {
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("/model ".into()));
+
+    let effects = ctrl.handle_intent(AgentIntent::Pick(crate::slash::Run::Settings));
+    assert!(
+        effects.contains(&AgentEffect::LaunchSettings { page: None }),
+        "{effects:?}"
+    );
+    assert!(
+        effects.contains(&AgentEffect::SetComposerText(String::new())),
+        "expected slash draft cleared: {effects:?}"
+    );
+}
+
+#[test]
+fn two_opencode_instances_keep_free_models_switch_display_and_target_aligned() {
+    use crowbar_ipc::protocol::{
+        HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
+        InstancesSnapshot, NewThreadStart,
+    };
+
+    let make_oc = |id: &str, free: bool| HarnessInstanceStatus {
+        config: HarnessInstanceConfig {
+            id: id.into(),
+            kind: HarnessKind::OpenCode,
+            name: id.into(),
+            accent: "#6e9cd8".into(),
+            enabled: true,
+            program: "/usr/local/bin/opencode".into(),
+            config_dir: None,
+            args: vec!["acp".into()],
+            env: Default::default(),
+            sensitive_env: Vec::new(),
+            free_hosted_models: free,
+            models: InstanceModelsConfig::default(),
+            watch_paths: Vec::new(),
+        },
+        builtin: false,
+        state: InstanceState::SignedIn,
+        version: None,
+        signed_in_as: None,
+        state_detail: None,
+    };
+
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+    let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
+        instances: vec![make_oc("oc-a", true), make_oc("oc-b", false)],
+        new_thread: NewThreadStart {
+            instance: Some("oc-b".into()),
+            ..Default::default()
+        },
+        last_pick: Default::default(),
+        settings_path: None,
+        settings_error: None,
+    }));
+
+    // Active instance is oc-b, so display and toggle target both refer to oc-b.
+    assert_eq!(ctrl.state().opencode_instance_id(), Some("oc-b"));
+    assert!(!ctrl.state().opencode_free_hosted_models());
+    let effects = ctrl.handle_intent(AgentIntent::ModelPickerFreeModels(true));
+    assert!(
+        effects.contains(&AgentEffect::SendLeverCommand(AgentCommand::SetFreeModels {
+            enabled: true,
+            instance: Some("oc-b".into()),
+        })),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn empty_offer_on_unready_instance_does_not_block_when_another_instance_is_ready() {
+    use crowbar_ipc::protocol::{
+        HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
+        InstancesSnapshot, NewThreadStart,
+    };
+
+    let mut ctrl = AgentController::new(true);
+    let _ = ctrl.handle_event(AgentEvent::Connected {
+        status: StatusInfo {
+            lever_version: "0.2.0".into(),
+            harness_started: true,
+            harnesses: vec!["OpenCode".into(), "Claude Code".into()],
+            harness_ids: vec!["opencode".into(), "claude".into()],
+            free_hosted_models: false,
+            models_chosen: true,
+            default_mode: None,
+            new_thread: NewThreadStart {
+                instance: Some("opencode".into()),
+                ..Default::default()
+            },
+            last_pick: Default::default(),
+            settings_error: None,
+        },
+        resumed: None,
+        preserved_thread: None,
+        resume_error: None,
+    });
+    let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
+        instances: vec![
+            HarnessInstanceStatus {
+                config: HarnessInstanceConfig {
+                    id: "opencode".into(),
+                    kind: HarnessKind::OpenCode,
+                    name: "OpenCode".into(),
+                    accent: "#6e9cd8".into(),
+                    enabled: true,
+                    program: "/usr/local/bin/opencode".into(),
+                    config_dir: None,
+                    args: vec!["acp".into()],
+                    env: Default::default(),
+                    sensitive_env: Vec::new(),
+                    free_hosted_models: false,
+                    models: InstanceModelsConfig::default(),
+                    watch_paths: Vec::new(),
+                },
+                builtin: true,
+                state: InstanceState::NotSignedIn,
+                version: None,
+                signed_in_as: None,
+                state_detail: None,
+            },
+            HarnessInstanceStatus {
+                config: HarnessInstanceConfig {
+                    id: "claude".into(),
+                    kind: HarnessKind::ClaudeCode,
+                    name: "Claude Code".into(),
+                    accent: "#d97757".into(),
+                    enabled: true,
+                    program: "~/.local/bin/claude".into(),
+                    config_dir: None,
+                    args: Vec::new(),
+                    env: Default::default(),
+                    sensitive_env: Vec::new(),
+                    free_hosted_models: false,
+                    models: InstanceModelsConfig::default(),
+                    watch_paths: Vec::new(),
+                },
+                builtin: true,
+                state: InstanceState::SignedIn,
+                version: None,
+                signed_in_as: None,
+                state_detail: None,
+            },
+        ],
+        new_thread: NewThreadStart {
+            instance: Some("opencode".into()),
+            ..Default::default()
+        },
+        last_pick: Default::default(),
+        settings_path: None,
+        settings_error: None,
+    }));
+
+    // An empty offer for unsigned-in OpenCode must not flip models_chosen back
+    // to false while Claude Code is enabled and signed in.
+    let _ = ctrl.handle_event(AgentEvent::Offer(Offer {
+        instance: Some("opencode".into()),
+        models: Vec::new(),
+        modes: Vec::new(),
+        default_model: None,
+        free_hosted_models: false,
+        supported: true,
+        steering: false,
+    }));
+    assert!(ctrl.state().models_chosen);
+    assert!(!ctrl.state().needs_first_run_card());
+}

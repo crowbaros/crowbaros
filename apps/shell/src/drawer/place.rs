@@ -154,13 +154,17 @@ impl Keeper {
 
     /// The place as it was last kept, or the default.
     pub fn read(&self) -> DrawerPlace {
+        self.try_read().unwrap_or_default()
+    }
+
+    /// Re-reads the kept place, returning `None` when there is no backing store
+    /// or the launcher service cannot be reached. Unlike [`Self::read`], a
+    /// transient launcher error does not masquerade as the default place.
+    pub fn try_read(&self) -> Option<DrawerPlace> {
         match self {
-            Keeper::Nowhere => DrawerPlace::default(),
-            Keeper::File(path) => read(Some(path)),
-            Keeper::Launcher(launcher, _) => launcher
-                .drawer_place()
-                .map(|value| from_value(&value))
-                .unwrap_or_default(),
+            Keeper::Nowhere => None,
+            Keeper::File(path) => Some(read(Some(path))),
+            Keeper::Launcher(launcher, _) => launcher.drawer_place().ok().map(|value| from_value(&value)),
         }
     }
 
@@ -301,6 +305,7 @@ mod tests {
         let nowhere = Keeper::Nowhere;
         nowhere.keep(place);
         assert_eq!(nowhere.read(), DrawerPlace::default());
+        assert_eq!(nowhere.try_read(), None);
     }
 
     #[test]

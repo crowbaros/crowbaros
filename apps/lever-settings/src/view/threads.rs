@@ -15,7 +15,7 @@ pub fn render_threads(
     view: &LeverSettingsView,
     state: &LeverSettingsState,
     palette: UiPalette,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<LeverSettingsView>,
 ) -> impl IntoElement {
     let enabled = state.connected;
@@ -31,11 +31,18 @@ pub fn render_threads(
         .or_else(|| chosen_instance.clone())
         .unwrap_or_else(|| "Last picked".into());
 
-    let models = chosen_instance
+    // Use live resolved Models and exclude hidden ones so external edits to
+    // lever.json (order, starred, hidden, added) reflect here immediately.
+    let models: Vec<_> = chosen_instance
         .as_deref()
-        .and_then(|id| state.offers.get(id))
-        .map(|o| o.models.as_slice())
-        .unwrap_or(&[]);
+        .map(|id| {
+            state
+                .resolved_models_for(id)
+                .into_iter()
+                .filter(|m| !m.hidden)
+                .collect()
+        })
+        .unwrap_or_default();
 
     let model_label = chosen_model
         .as_deref()
@@ -72,7 +79,12 @@ pub fn render_threads(
         })
         .unwrap_or_else(|| "Default".into());
 
-    let last_pick_note = match (state.last_pick.instance.as_deref(), state.last_pick.model.as_deref()) {
+    let last_pick_inst_name = state
+        .last_pick
+        .instance
+        .as_deref()
+        .map(|id| state.instance(id).map(|i| i.config.name.as_str()).unwrap_or(id));
+    let last_pick_note = match (last_pick_inst_name, state.last_pick.model.as_deref()) {
         (Some(inst), Some(model)) => {
             format!("When left on Last picked, new threads currently start on {inst} · {model}.")
         }
@@ -83,6 +95,8 @@ pub fn render_threads(
     let open = view.open_dropdown;
     let effective_mode = chosen_mode.as_deref().unwrap_or("ask-first");
 
+    let harness_focus = view.focus_for("threads-harness-select", cx);
+    let harness_focused = harness_focus.is_focused(window);
     let mut group = settings_group(palette)
         // Row 1: Harness
         .child(settings_row(
@@ -94,8 +108,10 @@ pub fn render_threads(
                 harness_label,
                 open == Some(Dropdown::ThreadsHarness),
                 enabled,
+                &harness_focus,
+                harness_focused,
                 palette,
-                cx.listener(|this, _, _, cx| {
+                view.action_cb(cx, |this, _, cx| {
                     this.toggle_dropdown(Dropdown::ThreadsHarness);
                     cx.notify();
                 }),
@@ -103,13 +119,17 @@ pub fn render_threads(
             palette,
         ));
 
-    if open == Some(Dropdown::ThreadsHarness) {
+    if open == Some(Dropdown::ThreadsHarness) && enabled {
+        let last_focus = view.focus_for("threads-harness-opt-last", cx);
+        let last_focused = last_focus.is_focused(window);
         let mut opts = dropdown_box(palette).child(select_option(
             "threads-harness-opt-last",
             "Last picked",
             chosen_instance.is_none(),
+            &last_focus,
+            last_focused,
             palette,
-            cx.listener(|this, _, _, cx| {
+            view.action_cb(cx, |this, _, cx| {
                 this.open_dropdown = None;
                 this.state.set_new_thread_instance(None, this.backend.as_ref());
                 cx.notify();
@@ -118,16 +138,31 @@ pub fn render_threads(
         for inst in &enabled_instances {
             let id = inst.config.id.clone();
             let active = chosen_instance.as_deref() == Some(id.as_str());
+            let opt_id = format!("threads-harness-opt-{id}");
+            let opt_focus = view.focus_for(&opt_id, cx);
+            let opt_focused = opt_focus.is_focused(window);
             let id_click = id.clone();
             opts = opts.child(select_option(
-                format!("threads-harness-opt-{id}"),
+                opt_id,
                 inst.config.name.clone(),
                 active,
+                &opt_focus,
+                opt_focused,
                 palette,
-                cx.listener(move |this, _, _, cx| {
+                view.action_cb(cx, move |this, _, cx| {
                     this.open_dropdown = None;
-                    this.state
-                        .set_new_thread_instance(Some(id_click.clone()), this.backend.as_ref());
+                    let mut next = this.state.new_thread.clone();
+                    if next.instance.as_deref() != Some(id_click.as_str()) {
+                        next.instance = Some(id_click.clone());
+                        next.model = None;
+                        next.effort = None;
+                    }
+                    if this
+                        .state
+                        .set_new_thread_instance(Some(id_click.clone()), this.backend.as_ref())
+                    {
+                        this.spawn_preload_threads_data(cx);
+                    }
                     cx.notify();
                 }),
             ));
@@ -137,6 +172,8 @@ pub fn render_threads(
 
     // Row 2: Model
     let model_enabled = enabled && chosen_instance.is_some();
+    let model_focus = view.focus_for("threads-model-select", cx);
+    let model_focused = model_focus.is_focused(window);
     group = group.child(hairline(palette)).child(settings_row(
         "Model",
         Some(if chosen_instance.is_none() {
@@ -150,8 +187,10 @@ pub fn render_threads(
             model_label,
             open == Some(Dropdown::ThreadsModel),
             model_enabled,
+            &model_focus,
+            model_focused,
             palette,
-            cx.listener(|this, _, _, cx| {
+            view.action_cb(cx, |this, _, cx| {
                 this.toggle_dropdown(Dropdown::ThreadsModel);
                 cx.notify();
             }),
@@ -160,18 +199,22 @@ pub fn render_threads(
     ));
 
     if open == Some(Dropdown::ThreadsModel) && model_enabled {
+        let last_focus = view.focus_for("threads-model-opt-last", cx);
+        let last_focused = last_focus.is_focused(window);
         let mut opts = dropdown_box(palette).child(select_option(
             "threads-model-opt-last",
             "Last picked",
             chosen_model.is_none(),
+            &last_focus,
+            last_focused,
             palette,
-            cx.listener(|this, _, _, cx| {
+            view.action_cb(cx, |this, _, cx| {
                 this.open_dropdown = None;
                 this.state.set_new_thread_model(None, this.backend.as_ref());
                 cx.notify();
             }),
         ));
-        for m in models {
+        for m in &models {
             let id = m.id.clone();
             let active = chosen_model.as_deref() == Some(id.as_str());
             let label = if m.starred {
@@ -179,16 +222,26 @@ pub fn render_threads(
             } else {
                 m.name.clone()
             };
+            let opt_id = format!("threads-model-opt-{id}");
+            let opt_focus = view.focus_for(&opt_id, cx);
+            let opt_focused = opt_focus.is_focused(window);
             let id_click = id.clone();
             opts = opts.child(select_option(
-                format!("threads-model-opt-{id}"),
+                opt_id,
                 label,
                 active,
+                &opt_focus,
+                opt_focused,
                 palette,
-                cx.listener(move |this, _, _, cx| {
+                view.action_cb(cx, move |this, _, cx| {
                     this.open_dropdown = None;
-                    this.state
-                        .set_new_thread_model(Some(id_click.clone()), this.backend.as_ref());
+                    if this
+                        .state
+                        .set_new_thread_model(Some(id_click.clone()), this.backend.as_ref())
+                        && let Some(inst) = this.state.new_thread.instance.clone()
+                    {
+                        this.spawn_fetch_efforts(inst, id_click.clone(), cx);
+                    }
                     cx.notify();
                 }),
             ));
@@ -198,6 +251,8 @@ pub fn render_threads(
 
     // Row 3: Effort
     let effort_enabled = enabled && chosen_instance.is_some() && chosen_model.is_some() && !efforts.is_empty();
+    let effort_focus = view.focus_for("threads-effort-select", cx);
+    let effort_focused = effort_focus.is_focused(window);
     group = group.child(hairline(palette)).child(settings_row(
         "Effort",
         Some(if chosen_model.is_none() {
@@ -213,8 +268,10 @@ pub fn render_threads(
             effort_label,
             open == Some(Dropdown::ThreadsEffort),
             effort_enabled,
+            &effort_focus,
+            effort_focused,
             palette,
-            cx.listener(|this, _, _, cx| {
+            view.action_cb(cx, |this, _, cx| {
                 this.toggle_dropdown(Dropdown::ThreadsEffort);
                 cx.notify();
             }),
@@ -223,12 +280,16 @@ pub fn render_threads(
     ));
 
     if open == Some(Dropdown::ThreadsEffort) && effort_enabled {
+        let def_focus = view.focus_for("threads-effort-opt-default", cx);
+        let def_focused = def_focus.is_focused(window);
         let mut opts = dropdown_box(palette).child(select_option(
             "threads-effort-opt-default",
             "Default",
             chosen_effort.is_none(),
+            &def_focus,
+            def_focused,
             palette,
-            cx.listener(|this, _, _, cx| {
+            view.action_cb(cx, |this, _, cx| {
                 this.open_dropdown = None;
                 this.state.set_new_thread_effort(None, this.backend.as_ref());
                 cx.notify();
@@ -237,13 +298,18 @@ pub fn render_threads(
         for level in efforts {
             let id = level.id.clone();
             let active = chosen_effort.as_deref() == Some(id.as_str());
+            let opt_id = format!("threads-effort-opt-{id}");
+            let opt_focus = view.focus_for(&opt_id, cx);
+            let opt_focused = opt_focus.is_focused(window);
             let id_click = id.clone();
             opts = opts.child(select_option(
-                format!("threads-effort-opt-{id}"),
+                opt_id,
                 level.name.clone(),
                 active,
+                &opt_focus,
+                opt_focused,
                 palette,
-                cx.listener(move |this, _, _, cx| {
+                view.action_cb(cx, move |this, _, cx| {
                     this.open_dropdown = None;
                     this.state
                         .set_new_thread_effort(Some(id_click.clone()), this.backend.as_ref());
@@ -261,6 +327,8 @@ pub fn render_threads(
         .map(|(_, label)| *label)
         .unwrap_or("Ask first");
 
+    let mode_focus = view.focus_for("threads-mode-select", cx);
+    let mode_focused = mode_focus.is_focused(window);
     group = group.child(hairline(palette)).child(settings_row(
         "Mode",
         Some("How much the Agent asks before it acts."),
@@ -270,8 +338,10 @@ pub fn render_threads(
             mode_label,
             open == Some(Dropdown::ThreadsMode),
             enabled,
+            &mode_focus,
+            mode_focused,
             palette,
-            cx.listener(|this, _, _, cx| {
+            view.action_cb(cx, |this, _, cx| {
                 this.toggle_dropdown(Dropdown::ThreadsMode);
                 cx.notify();
             }),
@@ -283,12 +353,17 @@ pub fn render_threads(
         let mut opts = dropdown_box(palette);
         for (mode_id, label) in STARTING_MODES {
             let id_owned = (*mode_id).to_string();
+            let opt_id = format!("threads-mode-opt-{mode_id}");
+            let opt_focus = view.focus_for(&opt_id, cx);
+            let opt_focused = opt_focus.is_focused(window);
             opts = opts.child(select_option(
-                format!("threads-mode-opt-{mode_id}"),
+                opt_id,
                 *label,
                 effective_mode == *mode_id,
+                &opt_focus,
+                opt_focused,
                 palette,
-                cx.listener(move |this, _, _, cx| {
+                view.action_cb(cx, move |this, _, cx| {
                     this.open_dropdown = None;
                     this.state
                         .set_new_thread_mode(Some(id_owned.clone()), this.backend.as_ref());

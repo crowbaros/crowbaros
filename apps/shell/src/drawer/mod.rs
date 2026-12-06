@@ -1372,6 +1372,13 @@ impl AgentSurface {
     /// Moves the surface between the drawer and a window of its own. What it
     /// shows stays: the thread, and what the message box holds.
     pub(crate) fn move_to(&mut self, popped: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_to_with_persist(popped, true, window, cx);
+    }
+
+    /// Moves the surface between the drawer and a window of its own, persisting
+    /// the change to `drawer.json` only when initiated locally (not when
+    /// mirroring a change already saved by Lever Settings).
+    fn move_to_with_persist(&mut self, popped: bool, persist: bool, window: &mut Window, cx: &mut Context<Self>) {
         // A form the person is filling in stays where it is: moving the
         // surface would put it away, and what they typed with it.
         if self.popped == popped || self.model.read(cx).agent.project_form_open() {
@@ -1392,7 +1399,9 @@ impl AgentSurface {
                 cx.update(|cx| {
                     model.update(cx, |m, _| {
                         m.drawer_place.popped = popped;
-                        m.drawer_place_keeper.keep(m.drawer_place);
+                        if persist {
+                            m.drawer_place_keeper.keep(m.drawer_place);
+                        }
                     });
                     if model.read(cx).agent_window.is_none() {
                         show_agent_surface(&model, &summon, cx);
@@ -1516,8 +1525,9 @@ fn agent_window_options() -> WindowOptions {
 fn show_agent_surface(model: &Entity<Model>, summon: &compositor::Summon, cx: &mut App) {
     let place = {
         let keeper = model.read(cx).drawer_place_keeper.clone();
-        if !keeper.is_saving() {
-            let latest = keeper.read();
+        if !keeper.is_saving()
+            && let Some(latest) = keeper.try_read()
+        {
             model.update(cx, |m, _| m.drawer_place = latest);
         }
         model.read(cx).drawer_place
@@ -1561,39 +1571,86 @@ fn show_agent_surface(model: &Entity<Model>, summon: &compositor::Summon, cx: &m
     }
 }
 
-/// Re-reads `~/.config/crowbaros/drawer.json` (via the launcher service) so
-/// changes saved from Lever Settings apply to the Agent's surface without a
-/// restart. Skips reading while a local drag/pop-out save is in flight.
-pub fn sync_external_drawer_place(model: &Entity<Model>, cx: &mut App) -> bool {
-    let (keeper, current, window) = {
+/// Polls `~/.config/crowbaros/drawer.json` (via the launcher service) on a
+/// background thread so changes saved from Lever Settings apply to the Agent's
+/// surface without blocking the shell's UI thread or restarting the shell.
+/// Skips polling while a local save or an earlier poll is already in flight.
+pub fn spawn_sync_external_drawer_place(model: &Entity<Model>, cx: &mut App) {
+    use std::sync::atomic::Ordering;
+
+    let (keeper, polling) = {
         let m = model.read(cx);
-        (m.drawer_place_keeper.clone(), m.drawer_place, m.agent_window)
+        (m.drawer_place_keeper.clone(), m.drawer_place_polling.clone())
     };
-    if keeper.is_saving() {
-        return false;
+    if matches!(keeper, place::Keeper::Nowhere) || keeper.is_saving() {
+        return;
     }
-    let latest = keeper.read();
-    if latest == current {
-        return false;
+    if polling
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
     }
-    model.update(cx, |m, _| m.drawer_place = latest);
-    if let Some(handle) = window {
-        if latest.popped != current.popped {
-            let _ = handle.update(cx, |surface, w, cx| surface.move_to(latest.popped, w, cx));
-        } else if !latest.popped {
-            let _ = handle.update(cx, |surface, w, cx| {
-                let width = place::drawer_width(surface.display_width, latest.fraction);
-                let viewport = w.viewport_size();
-                if (width - f32::from(viewport.width)).abs() >= 0.5 {
-                    w.resize(size(px(width), viewport.height));
+    let model = model.clone();
+    cx.spawn(async move |cx| {
+        let latest = cx.background_executor().spawn(async move { keeper.try_read() }).await;
+        polling.store(false, Ordering::Release);
+        let Some(latest) = latest else {
+            return;
+        };
+        cx.update(|cx| {
+            let (is_saving, current, window, project_form_open) = {
+                let m = model.read(cx);
+                (
+                    m.drawer_place_keeper.is_saving(),
+                    m.drawer_place,
+                    m.agent_window,
+                    m.agent.project_form_open(),
+                )
+            };
+            if is_saving || latest == current {
+                return;
+            }
+            if let Some(handle) = window {
+                // Do not fight an active edge-resize drag.
+                let dragging = handle
+                    .read_with(cx, |surface, _| surface.resize_grab.is_some())
+                    .unwrap_or(false);
+                if dragging {
+                    return;
                 }
-                surface.left = (surface.display_width - width).max(0.);
-                cx.notify();
-            });
-        }
-        return true;
-    }
-    false
+                if latest.popped != current.popped {
+                    // Defer popping/docking while the project form is open so the
+                    // next poll applies it once the person finishes the form.
+                    if project_form_open {
+                        return;
+                    }
+                    model.update(cx, |m, _| m.drawer_place = latest);
+                    let _ = handle.update(cx, |surface, w, cx| {
+                        surface.move_to_with_persist(latest.popped, false, w, cx);
+                    });
+                } else {
+                    model.update(cx, |m, _| m.drawer_place = latest);
+                    if !latest.popped {
+                        let _ = handle.update(cx, |surface, w, cx| {
+                            let width = place::drawer_width(surface.display_width, latest.fraction);
+                            let viewport = w.viewport_size();
+                            if (width - f32::from(viewport.width)).abs() >= 0.5 {
+                                w.resize(size(px(width), viewport.height));
+                            }
+                            surface.left = (surface.display_width - width).max(0.);
+                            cx.notify();
+                        });
+                        crate::notifications::follow_agent(&model, cx);
+                        cx.refresh_windows();
+                    }
+                }
+            } else {
+                model.update(cx, |m, _| m.drawer_place = latest);
+            }
+        });
+    })
+    .detach();
 }
 
 /// The summon gesture: closes any active exclusive shell popover (so it cannot

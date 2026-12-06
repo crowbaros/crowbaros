@@ -158,7 +158,7 @@ impl LiveLeverBackend {
                     if tx.is_closed() {
                         break;
                     }
-                    let deadline = Instant::now() + Duration::from_secs(5);
+                    let deadline = Instant::now() + REQUEST_TIMEOUT;
                     let Ok(mut stream) = backend.connect(deadline) else {
                         if !sent_initial_disconnect {
                             sent_initial_disconnect = true;
@@ -190,6 +190,13 @@ impl LiveLeverBackend {
                                 )));
                             }
                         };
+                        // Subscribe to `watch` BEFORE fetching the initial
+                        // `instances` snapshot so no settings edit committed
+                        // between the two can be missed.
+                        stream
+                            .write_frame_before(&ClientRequest::Watch, deadline)
+                            .map_err(|e| BackendError::Disconnected(e.to_string()))?;
+                        let _ = read_next_reply(&mut stream, deadline)?;
                         stream
                             .write_frame_before(&ClientRequest::Instances, deadline)
                             .map_err(|e| BackendError::Disconnected(e.to_string()))?;
@@ -201,10 +208,6 @@ impl LiveLeverBackend {
                                 )));
                             }
                         };
-                        stream
-                            .write_frame_before(&ClientRequest::Watch, deadline)
-                            .map_err(|e| BackendError::Disconnected(e.to_string()))?;
-                        let _ = read_next_reply(&mut stream, deadline)?;
                         Ok((status, snapshot))
                     })();
 
@@ -287,7 +290,7 @@ impl LiveLeverBackend {
 
 fn check_drawer_change(
     backend: &LiveLeverBackend,
-    last_fp: &mut Option<(Option<std::time::SystemTime>, u64)>,
+    last_fp: &mut Option<(Option<std::time::SystemTime>, u64, u64)>,
     tx: &async_channel::Sender<LiveEvent>,
 ) -> Result<(), ()> {
     let Some(path) = backend.drawer_path.as_deref() else {
@@ -547,7 +550,15 @@ mod tests {
                 .write_all(&encode_frame(&ServerMessage::Reply(Reply::Status(status))))
                 .unwrap();
 
-            // 2. instances
+            // 2. watch (subscribed before instances so no edit can slip in between)
+            let req: ClientRequest =
+                serde_json::from_slice(&read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap()).unwrap();
+            assert!(matches!(req, ClientRequest::Watch));
+            stream
+                .write_all(&encode_frame(&ServerMessage::Reply(Reply::Ok)))
+                .unwrap();
+
+            // 3. instances
             let req: ClientRequest =
                 serde_json::from_slice(&read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap()).unwrap();
             assert!(matches!(req, ClientRequest::Instances));
@@ -555,14 +566,6 @@ mod tests {
                 .write_all(&encode_frame(&ServerMessage::Reply(
                     Reply::Instances(sample_snapshot()),
                 )))
-                .unwrap();
-
-            // 3. watch
-            let req: ClientRequest =
-                serde_json::from_slice(&read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap()).unwrap();
-            assert!(matches!(req, ClientRequest::Watch));
-            stream
-                .write_all(&encode_frame(&ServerMessage::Reply(Reply::Ok)))
                 .unwrap();
 
             // 4. Push live instances event (simulating file edit on disk!)

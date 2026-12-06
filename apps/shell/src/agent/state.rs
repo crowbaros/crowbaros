@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Core Agent state machine updated by Lever surface events.
 
-use crowbar_ipc::protocol::{HarnessInstanceStatus, HarnessKind};
+use crowbar_ipc::protocol::{HarnessInstanceStatus, HarnessKind, InstanceState};
 use serde::Serialize;
 
 use super::types::{
@@ -299,13 +299,32 @@ impl AgentState {
         self.instances.iter().filter(|i| i.config.enabled).collect()
     }
 
-    /// ID of the first enabled OpenCode instance, for the picker's free hosted
-    /// Models switch.
+    /// ID of the OpenCode instance the picker's free hosted Models switch
+    /// targets: the active instance if it is an enabled OpenCode instance, or
+    /// the first enabled OpenCode instance otherwise.
     pub fn opencode_instance_id(&self) -> Option<&str> {
+        if let Some(active) = self.active_instance()
+            && self
+                .instances
+                .iter()
+                .any(|i| i.config.enabled && i.config.kind == HarnessKind::OpenCode && i.config.id == active)
+        {
+            return Some(active);
+        }
         self.instances
             .iter()
             .find(|i| i.config.enabled && i.config.kind == HarnessKind::OpenCode)
             .map(|i| i.config.id.as_str())
+    }
+
+    /// Free hosted Models state of the OpenCode instance returned by
+    /// [`Self::opencode_instance_id`], falling back to the top-level status
+    /// flag before instances have loaded.
+    pub fn opencode_free_hosted_models(&self) -> bool {
+        self.opencode_instance_id()
+            .and_then(|id| self.instances.iter().find(|i| i.config.id == id))
+            .map(|i| i.config.free_hosted_models)
+            .unwrap_or(self.free_hosted_models)
     }
 
     /// Whether an OpenCode instance is switched on (or instances have not
@@ -1033,6 +1052,7 @@ impl AgentState {
         let prev_active = self.active_instance().map(str::to_string);
         self.clear_thread();
         self.thread = thread;
+        self.pending_instance = None;
         self.pending_mode = None;
         self.pending_model = None;
         self.pending_effort = None;
@@ -1223,6 +1243,9 @@ impl AgentState {
                 self.harness_started = false;
                 self.harnesses.clear();
                 self.enabled_instance_ids.clear();
+                self.instances.clear();
+                self.instance_offers.clear();
+                self.pending_instance = None;
                 self.default_instance = None;
                 self.server_last_pick = LastPick::default();
                 self.offer_instance = None;
@@ -1246,12 +1269,20 @@ impl AgentState {
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     self.turns.clear();
                     self.title = None;
+                    self.thread_instance = self.pending_instance.take().or_else(|| self.default_instance.clone());
+                    self.thread_harness_name = self
+                        .thread_instance
+                        .as_deref()
+                        .and_then(|id| self.instances.iter().find(|i| i.config.id == id))
+                        .map(|i| i.config.name.clone());
                     self.model = self.new_thread_model();
                     self.effort = self.new_thread_effort();
                     self.pending_model = None;
                     self.pending_effort = None;
                     self.thread_commands = None;
                     self.mode = self.pending_mode.take().or_else(|| self.default_mode.clone());
+                } else {
+                    self.pending_instance = None;
                 }
                 self.thread = Some(thread);
                 self.active_turn = Some(turn);
@@ -1628,7 +1659,15 @@ impl AgentState {
                 self.steering = offer.steering;
                 self.offer_known = true;
                 self.offer_unsupported = !offer.supported;
-                self.models_chosen = !offer.supported || !self.models.is_empty() || self.free_hosted_models;
+                let other_instance_ready = self.instances.iter().any(|i| {
+                    i.config.enabled
+                        && Some(i.config.id.as_str()) != self.offer_instance.as_deref()
+                        && matches!(i.state, InstanceState::Ready | InstanceState::SignedIn)
+                }) || self.instance_offers.iter().any(|(id, cached)| {
+                    Some(id.as_str()) != self.offer_instance.as_deref() && !cached.models.is_empty()
+                });
+                self.models_chosen =
+                    !offer.supported || !self.models.is_empty() || self.free_hosted_models || other_instance_ready;
                 let new_ids: Vec<String> = self.models.iter().map(|m| m.id.clone()).collect();
                 if new_ids != prev_ids {
                     self.efforts.retain(|id, _| self.models.iter().any(|m| &m.id == id));
@@ -1844,6 +1883,27 @@ impl AgentState {
                     || self.no_harness != no_harness
                     || self.new_thread != snapshot.new_thread
                     || self.settings_error != snapshot.settings_error;
+                let mut catalog_invalidated = false;
+                let mut active_offer_invalidated = false;
+                for next in &snapshot.instances {
+                    let prev = self.instances.iter().find(|p| p.config.id == next.config.id);
+                    let offer_changed = match prev {
+                        Some(old) => {
+                            old.config.models != next.config.models
+                                || old.config.free_hosted_models != next.config.free_hosted_models
+                                || old.state != next.state
+                                || (!old.config.enabled && next.config.enabled)
+                        }
+                        None => next.config.enabled,
+                    };
+                    if offer_changed {
+                        self.instance_offers.remove(&next.config.id);
+                        catalog_invalidated = true;
+                        if prev_active.as_deref() == Some(next.config.id.as_str()) {
+                            active_offer_invalidated = true;
+                        }
+                    }
+                }
                 self.harnesses = enabled_names;
                 self.enabled_instance_ids = enabled_ids.clone();
                 self.instances = snapshot.instances.clone();
@@ -1854,10 +1914,8 @@ impl AgentState {
                     changed = true;
                 }
                 self.instance_offers.retain(|id, _| enabled_ids.iter().any(|e| e == id));
-                if let Some(oc_inst) = self
-                    .instances
-                    .iter()
-                    .find(|i| i.config.enabled && i.config.kind == HarnessKind::OpenCode)
+                if let Some(oc_id) = self.opencode_instance_id().map(str::to_string)
+                    && let Some(oc_inst) = self.instances.iter().find(|i| i.config.id == oc_id)
                     && self.free_hosted_models != oc_inst.config.free_hosted_models
                 {
                     self.free_hosted_models = oc_inst.config.free_hosted_models;
@@ -1877,6 +1935,16 @@ impl AgentState {
                     changed = true;
                 }
                 self.reset_catalog_for_instance_switch(prev_active);
+                if active_offer_invalidated {
+                    self.offer_known = false;
+                    self.offer_unsupported = false;
+                    self.modes_error = None;
+                    self.efforts.clear();
+                }
+                if catalog_invalidated {
+                    self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
+                    changed = true;
+                }
                 if let Some(ref tid) = self.thread_instance
                     && let Some(inst) = snapshot.instances.iter().find(|i| i.config.id == *tid)
                     && self.thread_harness_name.as_deref() != Some(inst.config.name.as_str())

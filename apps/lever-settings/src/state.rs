@@ -274,34 +274,147 @@ impl InstanceDraft {
         self != &saved
     }
 
-    pub fn apply_to(&self, base: &HarnessInstanceConfig) -> HarnessInstanceConfig {
-        let mut next = base.clone();
-        next.name = self.name.trim().to_string();
-        next.accent = self.accent.trim().to_string();
-        next.program = self.program.trim().to_string();
-        next.config_dir = {
+    /// Merges ONLY the fields modified relative to `origin` onto `latest`, so
+    /// unrelated external edits in `lever.json` are preserved instead of
+    /// overwritten when saving a draft.
+    pub fn apply_diff_to(
+        &self,
+        origin: &HarnessInstanceConfig,
+        latest: &HarnessInstanceConfig,
+    ) -> HarnessInstanceConfig {
+        let orig = Self::from_config(origin);
+        let mut next = latest.clone();
+        if self.name != orig.name {
+            next.name = self.name.trim().to_string();
+        }
+        if self.accent != orig.accent {
+            next.accent = self.accent.trim().to_string();
+        }
+        if self.program != orig.program {
+            next.program = self.program.trim().to_string();
+        }
+        if self.config_dir != orig.config_dir {
             let trimmed = self.config_dir.trim();
-            if trimmed.is_empty() {
+            next.config_dir = if trimmed.is_empty() {
                 None
             } else {
                 Some(trimmed.to_string())
-            }
-        };
-        next.args = self.args.clone();
-        next.env = self
-            .env
-            .iter()
-            .filter(|(k, _)| !k.trim().is_empty())
-            .map(|(k, v)| (k.trim().to_string(), v.clone()))
-            .collect();
+            };
+        }
+        if self.args != orig.args {
+            next.args = self.args.clone();
+        }
+        if self.env != orig.env {
+            next.env = self
+                .env
+                .iter()
+                .filter(|(k, _)| !k.trim().is_empty())
+                .map(|(k, v)| (k.trim().to_string(), v.clone()))
+                .collect();
+        }
         next
     }
+}
+
+/// Formats launch arguments with shell-style quoting so arguments containing
+/// spaces, quotes, or backslashes survive editing round-trips losslessly.
+pub fn format_shell_args(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| {
+            if arg.is_empty() {
+                "\"\"".to_string()
+            } else if arg.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\')) {
+                let mut out = String::with_capacity(arg.len() + 2);
+                out.push('"');
+                for c in arg.chars() {
+                    if matches!(c, '"' | '\\') {
+                        out.push('\\');
+                    }
+                    out.push(c);
+                }
+                out.push('"');
+                out
+            } else {
+                arg.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Parses shell-style quoted launch arguments (supporting double quotes, single
+/// quotes, and backslash escapes).
+pub fn parse_shell_args(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_token = false;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut chars = raw.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        if in_single {
+            if c == '\'' {
+                in_single = false;
+            } else {
+                cur.push(c);
+            }
+        } else if in_double {
+            match c {
+                '"' => in_double = false,
+                '\\' => {
+                    if let Some(&next) = chars.peek() {
+                        if matches!(next, '"' | '\\') {
+                            cur.push(chars.next().unwrap());
+                        } else {
+                            cur.push('\\');
+                        }
+                    } else {
+                        cur.push('\\');
+                    }
+                }
+                _ => cur.push(c),
+            }
+        } else {
+            match c {
+                '\'' => {
+                    in_single = true;
+                    in_token = true;
+                }
+                '"' => {
+                    in_double = true;
+                    in_token = true;
+                }
+                '\\' => {
+                    in_token = true;
+                    if let Some(next) = chars.next() {
+                        cur.push(next);
+                    }
+                }
+                c if c.is_whitespace() => {
+                    if in_token {
+                        out.push(std::mem::take(&mut cur));
+                        in_token = false;
+                    }
+                }
+                _ => {
+                    in_token = true;
+                    cur.push(c);
+                }
+            }
+        }
+    }
+    if in_token {
+        out.push(cur);
+    }
+    out
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PendingConfirm {
     RemoveInstance { id: String, name: String },
     ResetInstance { id: String, name: String },
+    DiscardUnsavedClose,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -324,6 +437,7 @@ pub struct LeverSettingsState {
     pub instances: Vec<HarnessInstanceStatus>,
     pub selected_id: Option<String>,
     pub draft: Option<InstanceDraft>,
+    pub draft_base: Option<HarnessInstanceConfig>,
     pub new_thread: NewThreadStart,
     pub last_pick: LastPick,
     pub offers: BTreeMap<String, Offer>,
@@ -354,6 +468,7 @@ impl LeverSettingsState {
             instances: Vec::new(),
             selected_id: None,
             draft: None,
+            draft_base: None,
             new_thread: NewThreadStart::default(),
             last_pick: LastPick::default(),
             offers: BTreeMap::new(),
@@ -373,6 +488,9 @@ impl LeverSettingsState {
             (Ok(status), Ok(snapshot)) => {
                 self.apply_connected(status, snapshot);
                 self.preload_selected_models(backend);
+                if self.page == PageId::Threads {
+                    self.preload_threads_data(backend);
+                }
             }
             (Err(err), _) | (_, Err(err)) => {
                 self.apply_disconnected(err.to_string());
@@ -395,12 +513,17 @@ impl LeverSettingsState {
         self.add_wizard = None;
     }
 
+    fn reset_draft_from_selected(&mut self) {
+        let cfg = self.selected_instance().map(|i| i.config.clone());
+        self.draft = cfg.as_ref().map(InstanceDraft::from_config);
+        self.draft_base = cfg;
+    }
+
     pub fn apply_snapshot(&mut self, snapshot: InstancesSnapshot) {
-        let was_dirty = self
-            .draft
-            .as_ref()
-            .zip(self.selected_instance())
-            .is_some_and(|(d, inst)| d.is_dirty_against(&inst.config));
+        // Receiving a live snapshot on the healthy watch stream proves Lever is up.
+        self.connected = true;
+        self.connection_error = None;
+        let was_dirty = self.draft_is_dirty();
 
         self.settings_path = snapshot.settings_path;
         self.settings_error = snapshot.settings_error;
@@ -414,9 +537,9 @@ impl LeverSettingsState {
             .is_some_and(|id| self.instances.iter().any(|i| i.config.id == id));
         if !still_present {
             self.selected_id = self.instances.first().map(|i| i.config.id.clone());
-            self.draft = self.selected_instance().map(|i| InstanceDraft::from_config(&i.config));
+            self.reset_draft_from_selected();
         } else if !was_dirty {
-            self.draft = self.selected_instance().map(|i| InstanceDraft::from_config(&i.config));
+            self.reset_draft_from_selected();
         }
     }
 
@@ -491,10 +614,11 @@ impl LeverSettingsState {
         self.instances.iter().find(|i| i.config.id == id)
     }
 
+    #[cfg(test)]
     pub fn select_instance(&mut self, id: &str, backend: &dyn LeverBackend) {
         if self.instances.iter().any(|i| i.config.id == id) {
             self.selected_id = Some(id.to_string());
-            self.draft = self.selected_instance().map(|i| InstanceDraft::from_config(&i.config));
+            self.reset_draft_from_selected();
             self.add_wizard = None;
             self.confirm = None;
             self.refusal_error = None;
@@ -502,65 +626,102 @@ impl LeverSettingsState {
         }
     }
 
-    pub fn set_page(&mut self, page: PageId, backend: &dyn LeverBackend) {
+    /// Selects `id` without blocking on a synchronous Models fetch; callers in
+    /// the UI spawn an async Models load for the returned ID.
+    pub fn select_instance_local(&mut self, id: &str) -> Option<String> {
+        if !self.instances.iter().any(|i| i.config.id == id) {
+            return None;
+        }
+        self.selected_id = Some(id.to_string());
+        self.reset_draft_from_selected();
+        self.add_wizard = None;
+        self.confirm = None;
+        self.refusal_error = None;
+        self.selected_models_fetch_target()
+    }
+
+    pub fn selected_models_fetch_target(&self) -> Option<String> {
+        if !self.connected {
+            return None;
+        }
+        let inst = self.selected_instance()?;
+        if !inst.config.enabled || matches!(inst.state, InstanceState::NotInstalled | InstanceState::Off) {
+            return None;
+        }
+        Some(inst.config.id.clone())
+    }
+
+    pub fn threads_fetch_target(&self) -> Option<(String, Option<String>)> {
+        if !self.connected {
+            return None;
+        }
+        let id = self.new_thread.instance.clone().or_else(|| {
+            self.instances
+                .iter()
+                .find(|i| i.config.enabled)
+                .map(|i| i.config.id.clone())
+        })?;
+        Some((id, self.new_thread.model.clone()))
+    }
+
+    pub fn set_page_local(&mut self, page: PageId, backend: &dyn LeverBackend) {
         self.page = page;
         self.confirm = None;
-        if page == PageId::Threads && self.connected {
-            self.preload_threads_data(backend);
-        } else if page == PageId::Harnesses && self.connected {
-            self.preload_selected_models(backend);
-        } else if page == PageId::General {
+        if page == PageId::General {
             self.drawer_place = backend.read_drawer_place();
         }
     }
 
-    pub fn preload_selected_models(&mut self, backend: &dyn LeverBackend) {
-        if !self.connected {
-            return;
+    pub fn set_page(&mut self, page: PageId, backend: &dyn LeverBackend) {
+        self.set_page_local(page, backend);
+        if page == PageId::Threads && self.connected {
+            self.preload_threads_data(backend);
+        } else if page == PageId::Harnesses && self.connected {
+            self.preload_selected_models(backend);
         }
-        let Some(inst) = self.selected_instance() else {
+    }
+
+    pub fn preload_selected_models(&mut self, backend: &dyn LeverBackend) {
+        let Some(id) = self.selected_models_fetch_target() else {
             return;
         };
-        if !inst.config.enabled || matches!(inst.state, InstanceState::NotInstalled | InstanceState::Off) {
-            return;
-        }
-        let id = inst.config.id.clone();
         if let Ok(offer) = backend.models(&id, false, true) {
             self.offers.insert(id, offer);
         }
     }
 
     pub fn preload_threads_data(&mut self, backend: &dyn LeverBackend) {
-        if !self.connected {
+        let Some((id, model)) = self.threads_fetch_target() else {
             return;
+        };
+        // Always fetch with include_hidden=true so Threads never overwrites and
+        // drops hidden Models from Harnesses' offer cache.
+        if let Ok(offer) = backend.models(&id, false, true) {
+            self.offers.insert(id.clone(), offer);
         }
-        let target_id = self.new_thread.instance.clone().or_else(|| {
-            self.instances
-                .iter()
-                .find(|i| i.config.enabled)
-                .map(|i| i.config.id.clone())
-        });
-        if let Some(id) = target_id {
-            if let Ok(offer) = backend.models(&id, false, false) {
-                self.offers.insert(id.clone(), offer);
-            }
-            if let Some(model) = self.new_thread.model.clone()
-                && let Ok(efforts) = backend.efforts(&id, &model)
-            {
-                self.efforts.insert((id, model), efforts);
-            }
+        if let Some(model) = model
+            && let Ok(efforts) = backend.efforts(&id, &model)
+        {
+            self.efforts.insert((id, model), efforts);
         }
     }
 
     pub fn draft_is_dirty(&self) -> bool {
-        self.draft
+        let Some(draft) = self.draft.as_ref() else {
+            return false;
+        };
+        let Some(base) = self
+            .draft_base
             .as_ref()
-            .zip(self.selected_instance())
-            .is_some_and(|(d, i)| d.is_dirty_against(&i.config))
+            .or_else(|| self.selected_instance().map(|i| &i.config))
+        else {
+            return false;
+        };
+        draft.is_dirty_against(base)
     }
 
     pub fn discard_draft(&mut self) {
-        self.draft = self.selected_instance().map(|i| InstanceDraft::from_config(&i.config));
+        self.reset_draft_from_selected();
         self.refusal_error = None;
     }
 
@@ -581,14 +742,17 @@ impl LeverSettingsState {
         }
     }
 
-    fn upsert_status(&mut self, updated: HarnessInstanceStatus) {
+    fn upsert_status(&mut self, updated: HarnessInstanceStatus, reset_draft: bool) {
+        let is_selected = self.selected_id.as_deref() == Some(updated.config.id.as_str());
+        let was_dirty = is_selected && self.draft_is_dirty();
         if let Some(existing) = self.instances.iter_mut().find(|i| i.config.id == updated.config.id) {
             *existing = updated.clone();
         } else {
             self.instances.push(updated.clone());
         }
-        if self.selected_id.as_deref() == Some(updated.config.id.as_str()) {
+        if is_selected && (reset_draft || !was_dirty) {
             self.draft = Some(InstanceDraft::from_config(&updated.config));
+            self.draft_base = Some(updated.config);
         }
     }
 
@@ -605,7 +769,7 @@ impl LeverSettingsState {
         self.refusal_error = None;
         match backend.update_instance(next) {
             Ok(status) => {
-                self.upsert_status(status);
+                self.upsert_status(status, false);
                 self.notice = Some(if enabled {
                     format!("Switched {name} on.")
                 } else {
@@ -651,14 +815,15 @@ impl LeverSettingsState {
         if !self.require_connected() {
             return false;
         }
-        let (Some(draft), Some(base)) = (self.draft.clone(), self.selected_instance().cloned()) else {
+        let (Some(draft), Some(latest)) = (self.draft.clone(), self.selected_instance().cloned()) else {
             return false;
         };
-        let next = draft.apply_to(&base.config);
+        let origin = self.draft_base.as_ref().unwrap_or(&latest.config);
+        let next = draft.apply_diff_to(origin, &latest.config);
         self.refusal_error = None;
         match backend.update_instance(next) {
             Ok(updated) => {
-                self.upsert_status(updated);
+                self.upsert_status(updated, true);
                 self.notice = Some("Saved harness settings.".into());
                 true
             }
@@ -669,14 +834,103 @@ impl LeverSettingsState {
         }
     }
 
+    /// Saves ONLY the accent colour on the selected instance without
+    /// silently committing unrelated unsaved text edits.
     pub fn set_draft_accent_and_save(&mut self, hex: &str, backend: &dyn LeverBackend) -> bool {
         if !self.require_connected() {
             return false;
         }
-        if let Some(draft) = self.draft.as_mut() {
-            draft.accent = hex.to_string();
+        let Some(current) = self.selected_instance().cloned() else {
+            return false;
+        };
+        let mut next = current.config;
+        next.accent = hex.trim().to_string();
+        self.refusal_error = None;
+        match backend.update_instance(next) {
+            Ok(updated) => {
+                if let Some(d) = self.draft.as_mut() {
+                    d.accent = updated.config.accent.clone();
+                }
+                if let Some(b) = self.draft_base.as_mut() {
+                    b.accent = updated.config.accent.clone();
+                }
+                self.upsert_status(updated, false);
+                self.notice = Some("Saved accent colour.".into());
+                true
+            }
+            Err(err) => {
+                self.handle_backend_error(err);
+                false
+            }
         }
-        self.save_draft(backend)
+    }
+
+    /// Adds or replaces one environment variable on the selected instance
+    /// without committing unrelated unsaved text edits.
+    pub fn add_env_var(&mut self, key: &str, value: String, backend: &dyn LeverBackend) -> bool {
+        if !self.require_connected() {
+            return false;
+        }
+        let key = key.trim();
+        if key.is_empty() {
+            return false;
+        }
+        let Some(current) = self.selected_instance().cloned() else {
+            return false;
+        };
+        let mut next = current.config;
+        next.env.insert(key.to_string(), value);
+        self.refusal_error = None;
+        match backend.update_instance(next) {
+            Ok(updated) => {
+                if let Some(d) = self.draft.as_mut() {
+                    d.env = updated.config.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                }
+                if let Some(b) = self.draft_base.as_mut() {
+                    b.env = updated.config.env.clone();
+                }
+                self.upsert_status(updated, false);
+                self.notice = Some(format!("Saved environment variable {key}."));
+                true
+            }
+            Err(err) => {
+                self.handle_backend_error(err);
+                false
+            }
+        }
+    }
+
+    /// Removes one environment variable from the selected instance without
+    /// committing unrelated unsaved text edits.
+    pub fn remove_env_var(&mut self, key: &str, backend: &dyn LeverBackend) -> bool {
+        if !self.require_connected() {
+            return false;
+        }
+        let Some(current) = self.selected_instance().cloned() else {
+            return false;
+        };
+        let mut next = current.config;
+        if next.env.remove(key).is_none() {
+            return false;
+        }
+        self.refusal_error = None;
+        match backend.update_instance(next) {
+            Ok(updated) => {
+                if let Some(d) = self.draft.as_mut() {
+                    d.env = updated.config.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                }
+                if let Some(b) = self.draft_base.as_mut() {
+                    b.env = updated.config.env.clone();
+                }
+                self.upsert_status(updated, false);
+                self.notice = Some(format!("Removed environment variable {key}."));
+                true
+            }
+            Err(err) => {
+                self.handle_backend_error(err);
+                false
+            }
+        }
     }
 
     pub fn toggle_model_hidden(&mut self, instance_id: &str, model_id: &str, backend: &dyn LeverBackend) -> bool {
@@ -700,7 +954,11 @@ impl LeverSettingsState {
     }
 
     pub fn move_model(&mut self, instance_id: &str, model_id: &str, delta: isize, backend: &dyn LeverBackend) -> bool {
-        let mut order: Vec<String> = self.visible_model_ids(instance_id);
+        let mut order: Vec<String> = self
+            .resolved_models_for(instance_id)
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
         let Some(pos) = order.iter().position(|m| m == model_id) else {
             return false;
         };
@@ -756,44 +1014,6 @@ impl LeverSettingsState {
         })
     }
 
-    fn visible_model_ids(&self, instance_id: &str) -> Vec<String> {
-        let mut ids: Vec<String> = Vec::new();
-        if let Some(offer) = self.offers.get(instance_id) {
-            for m in &offer.models {
-                if !ids.contains(&m.id) {
-                    ids.push(m.id.clone());
-                }
-            }
-        }
-        if let Some(inst) = self.instance(instance_id) {
-            for m in &inst.config.models.added {
-                if !ids.contains(&m.id) {
-                    ids.push(m.id.clone());
-                }
-            }
-            for id in &inst.config.models.hidden {
-                if !ids.contains(id) {
-                    ids.push(id.clone());
-                }
-            }
-            if !inst.config.models.order.is_empty() {
-                let mut ordered = Vec::new();
-                for o in &inst.config.models.order {
-                    if ids.contains(o) && !ordered.contains(o) {
-                        ordered.push(o.clone());
-                    }
-                }
-                for id in ids {
-                    if !ordered.contains(&id) {
-                        ordered.push(id);
-                    }
-                }
-                return ordered;
-            }
-        }
-        ids
-    }
-
     fn mutate_models<F>(&mut self, instance_id: &str, backend: &dyn LeverBackend, edit: F) -> bool
     where
         F: FnOnce(&mut InstanceModelsConfig),
@@ -809,7 +1029,7 @@ impl LeverSettingsState {
         self.refusal_error = None;
         match backend.update_instance(next) {
             Ok(updated) => {
-                self.upsert_status(updated);
+                self.upsert_status(updated, false);
                 if let Ok(offer) = backend.models(instance_id, false, true) {
                     self.offers.insert(instance_id.to_string(), offer);
                 }
@@ -822,36 +1042,60 @@ impl LeverSettingsState {
         }
     }
 
+    #[cfg(test)]
     pub fn refresh_models_for(&mut self, instance_id: &str, backend: &dyn LeverBackend) -> bool {
         if !self.require_connected() {
             return false;
         }
         self.refusal_error = None;
-        match backend.models(instance_id, true, true) {
+        let res = backend.models(instance_id, true, true);
+        self.apply_models_result(instance_id, res, true)
+    }
+
+    pub fn apply_models_result(
+        &mut self,
+        instance_id: &str,
+        res: Result<Offer, BackendError>,
+        notify_on_ok: bool,
+    ) -> bool {
+        match res {
             Ok(offer) => {
                 self.offers.insert(instance_id.to_string(), offer);
-                self.notice = Some("Refreshed Models.".into());
+                if notify_on_ok {
+                    self.notice = Some("Refreshed Models.".into());
+                }
                 true
             }
             Err(err) => {
-                self.handle_backend_error(err);
+                if notify_on_ok {
+                    self.handle_backend_error(err);
+                }
                 false
             }
         }
     }
 
-    pub fn check_again(&mut self, backend: &dyn LeverBackend) -> bool {
-        if !self.require_connected() {
+    pub fn apply_efforts_result(&mut self, instance_id: &str, model: &str, res: Result<Vec<EffortInfo>, BackendError>) {
+        if let Ok(levels) = res {
+            self.efforts
+                .insert((instance_id.to_string(), model.to_string()), levels);
+        }
+    }
+
+    pub fn begin_check_again(&mut self) -> bool {
+        if !self.require_connected() || self.checking {
             return false;
         }
         self.checking = true;
         self.refusal_error = None;
-        let res = backend.check_instances(None);
+        true
+    }
+
+    pub fn apply_check_result(&mut self, res: Result<InstancesSnapshot, BackendError>) -> bool {
         self.checking = false;
         match res {
             Ok(snapshot) => {
                 self.apply_snapshot(snapshot);
-                self.preload_selected_models(backend);
                 self.notice = Some("Checked all harnesses.".into());
                 true
             }
@@ -862,21 +1106,36 @@ impl LeverSettingsState {
         }
     }
 
-    pub fn sign_in(&mut self, instance_id: &str, backend: &dyn LeverBackend) -> bool {
-        if !self.require_connected() {
+    #[cfg(test)]
+    pub fn check_again(&mut self, backend: &dyn LeverBackend) -> bool {
+        if !self.begin_check_again() {
             return false;
         }
-        let Some(inst) = self.instance(instance_id) else {
-            return false;
-        };
+        let res = backend.check_instances(None);
+        let ok = self.apply_check_result(res);
+        if ok {
+            self.preload_selected_models(backend);
+        }
+        ok
+    }
+
+    pub fn prepare_sign_in(&mut self, instance_id: &str) -> Option<(String, String)> {
+        if !self.require_connected() {
+            return None;
+        }
+        let inst = self.instance(instance_id)?;
         let kind = inst.config.kind;
         let name = inst.config.name.clone();
         if kind == HarnessKind::Acp {
             self.refusal_error = Some("Agent Client Protocol commands have no sign-in flow.".into());
-            return false;
+            return None;
         }
         self.refusal_error = None;
-        match backend.launch_sign_in(instance_id) {
+        Some((instance_id.to_string(), name))
+    }
+
+    pub fn apply_sign_in_result(&mut self, name: &str, res: Result<(), BackendError>) -> bool {
+        match res {
             Ok(()) => {
                 self.notice = Some(format!(
                     "Opened sign-in terminal for {name}. Lever will re-check when it closes."
@@ -888,6 +1147,15 @@ impl LeverSettingsState {
                 false
             }
         }
+    }
+
+    #[cfg(test)]
+    pub fn sign_in(&mut self, instance_id: &str, backend: &dyn LeverBackend) -> bool {
+        let Some((id, name)) = self.prepare_sign_in(instance_id) else {
+            return false;
+        };
+        let res = backend.launch_sign_in(&id);
+        self.apply_sign_in_result(&name, res)
     }
 
     pub fn start_add_wizard(&mut self) {
@@ -924,9 +1192,9 @@ impl LeverSettingsState {
             Ok(created) => {
                 let id = created.config.id.clone();
                 let name = created.config.name.clone();
-                self.upsert_status(created);
+                self.upsert_status(created, true);
                 self.selected_id = Some(id.clone());
-                self.draft = self.selected_instance().map(|i| InstanceDraft::from_config(&i.config));
+                self.reset_draft_from_selected();
                 self.add_wizard = None;
                 self.notice = Some(format!("Added harness '{name}'."));
                 self.preload_selected_models(backend);
@@ -975,12 +1243,16 @@ impl LeverSettingsState {
     }
 
     pub fn execute_confirm(&mut self, backend: &dyn LeverBackend) -> bool {
-        if !self.require_connected() {
-            return false;
-        }
         let Some(confirm) = self.confirm.take() else {
             return false;
         };
+        if matches!(confirm, PendingConfirm::DiscardUnsavedClose) {
+            self.discard_draft();
+            return true;
+        }
+        if !self.require_connected() {
+            return false;
+        }
         self.refusal_error = None;
         match confirm {
             PendingConfirm::RemoveInstance { id, name } => match backend.remove_instance(&id) {
@@ -994,7 +1266,7 @@ impl LeverSettingsState {
                     }
                     if self.selected_id.as_deref() == Some(id.as_str()) {
                         self.selected_id = self.instances.first().map(|i| i.config.id.clone());
-                        self.draft = self.selected_instance().map(|i| InstanceDraft::from_config(&i.config));
+                        self.reset_draft_from_selected();
                     }
                     self.notice = Some(format!("Removed harness '{name}'."));
                     true
@@ -1006,7 +1278,7 @@ impl LeverSettingsState {
             },
             PendingConfirm::ResetInstance { id, name } => match backend.reset_instance(&id) {
                 Ok(reset) => {
-                    self.upsert_status(reset);
+                    self.upsert_status(reset, true);
                     self.notice = Some(format!("Reset '{name}' to its default settings."));
                     true
                 }
@@ -1015,6 +1287,7 @@ impl LeverSettingsState {
                     false
                 }
             },
+            PendingConfirm::DiscardUnsavedClose => unreachable!(),
         }
     }
 
@@ -1031,7 +1304,7 @@ impl LeverSettingsState {
         let ok = self.save_new_thread(next, backend);
         if ok
             && let Some(id) = instance
-            && let Ok(offer) = backend.models(&id, false, false)
+            && let Ok(offer) = backend.models(&id, false, true)
         {
             self.offers.insert(id, offer);
         }
@@ -1128,7 +1401,8 @@ impl LeverSettingsState {
     }
 
     /// Handles `Escape`: cancels an inline confirmation or Add wizard first;
-    /// returns `true` if the window itself should close.
+    /// if unsaved edits exist on Harnesses, asks before discarding; otherwise
+    /// returns `true` to close the window.
     pub fn handle_escape(&mut self) -> bool {
         if self.confirm.is_some() {
             self.confirm = None;
@@ -1136,6 +1410,16 @@ impl LeverSettingsState {
         }
         if self.add_wizard.is_some() {
             self.add_wizard = None;
+            return false;
+        }
+        self.request_close()
+    }
+
+    /// Requests closing the window; asks for confirmation when there are
+    /// unsaved draft edits (DESIGN.md unsaved-close pattern).
+    pub fn request_close(&mut self) -> bool {
+        if self.connected && self.draft_is_dirty() {
+            self.confirm = Some(PendingConfirm::DiscardUnsavedClose);
             return false;
         }
         true
@@ -1553,6 +1837,7 @@ mod tests {
 
         fn write_drawer_place(&self, place: DrawerPlace) -> Result<(), BackendError> {
             let mut inner = self.inner.lock().unwrap();
+            Self::take_refusal(&mut inner)?;
             inner.writes += 1;
             inner.drawer = place;
             Ok(())
@@ -1800,6 +2085,164 @@ mod tests {
         assert!(state.finish_add_wizard(&backend));
         assert!(!state.sign_in("custom-acp", &backend));
         assert!(state.refusal_error.as_deref().unwrap().contains("no sign-in"));
+
+        // Refusals across Add, Remove, Reset, Threads, Free Models, Models Refresh, Sign-in, and Drawer write.
+        state.start_add_wizard();
+        {
+            let w = state.add_wizard.as_mut().unwrap();
+            w.select_kind(HarnessKind::OpenCode);
+            w.next_step().unwrap();
+            w.set_name("OpenCode".into()); // collides with built-in id "opencode"
+            w.next_step().unwrap();
+        }
+        assert!(!state.finish_add_wizard(&backend));
+        assert!(
+            state
+                .add_wizard
+                .as_ref()
+                .and_then(|w| w.error.as_deref())
+                .is_some_and(|e| e.contains("already exists"))
+        );
+        state.cancel_add_wizard();
+
+        state.select_instance("custom-acp", &backend);
+        backend.refuse_next("refused", "Cannot remove while a thread is working.");
+        state.request_remove_selected();
+        assert!(!state.execute_confirm(&backend));
+        assert_eq!(
+            state.refusal_error.as_deref(),
+            Some("Cannot remove while a thread is working.")
+        );
+        assert!(state.instance("custom-acp").is_some());
+
+        state.select_instance("opencode", &backend);
+        backend.refuse_next("settings-error", "Fix Lever's settings file first.");
+        state.request_reset_selected();
+        assert!(!state.execute_confirm(&backend));
+        assert_eq!(state.refusal_error.as_deref(), Some("Fix Lever's settings file first."));
+
+        backend.refuse_next("invalid-request", "New threads cannot start in plan mode.");
+        assert!(!state.set_new_thread_mode(Some("plan".into()), &backend));
+        assert_eq!(
+            state.refusal_error.as_deref(),
+            Some("New threads cannot start in plan mode.")
+        );
+
+        backend.refuse_next("unsupported", "Not an OpenCode instance.");
+        assert!(!state.toggle_free_hosted_models("custom-acp", true, &backend));
+        assert_eq!(state.refusal_error.as_deref(), Some("Not an OpenCode instance."));
+
+        backend.refuse_next("locked", "Desktop is locked.");
+        assert!(!state.refresh_models_for("opencode", &backend));
+        assert_eq!(state.refusal_error.as_deref(), Some("Desktop is locked."));
+
+        backend.refuse_next("transport", "Launcher socket unavailable.");
+        assert!(!state.sign_in("opencode", &backend));
+        assert_eq!(state.refusal_error.as_deref(), Some("Launcher socket unavailable."));
+
+        backend.refuse_next("storage-error", "Could not save drawer settings: read-only fs");
+        assert!(!state.set_drawer_popped(true, &backend));
+        assert_eq!(
+            state.refusal_error.as_deref(),
+            Some("Could not save drawer settings: read-only fs")
+        );
+    }
+
+    #[test]
+    fn shell_args_roundtrip_preserves_spaces_quotes_and_empty_args() {
+        let original = vec![
+            "acp".to_string(),
+            "--config".to_string(),
+            "/path with spaces/cfg.json".to_string(),
+            "a\"b\\c".to_string(),
+            "".to_string(),
+        ];
+        let formatted = format_shell_args(&original);
+        assert_eq!(parse_shell_args(&formatted), original);
+        assert_eq!(
+            parse_shell_args("acp '--dir' '/my path'"),
+            vec!["acp", "--dir", "/my path"]
+        );
+    }
+
+    #[test]
+    fn save_draft_merges_only_edited_fields_and_toggles_preserve_unsaved_edits() {
+        let backend = FakeBackend::with_defaults();
+        let mut state = LeverSettingsState::new(PageId::Harnesses);
+        state.load_initial(&backend);
+
+        // User edits ONLY display name in the draft.
+        state.draft.as_mut().unwrap().name = "My OpenCode".into();
+        assert!(state.draft_is_dirty());
+
+        // Escape and close both prompt instead of discarding unsaved edits.
+        assert!(!state.handle_escape());
+        assert_eq!(state.confirm, Some(PendingConfirm::DiscardUnsavedClose));
+        assert!(!state.handle_escape()); // Escape cancels the confirm dialog
+        assert!(state.confirm.is_none());
+        assert!(state.draft_is_dirty());
+
+        // Switching instance off or starring a Model keeps unsaved draft edits intact.
+        assert!(state.toggle_instance_enabled("opencode", false, &backend));
+        assert_eq!(state.draft.as_ref().unwrap().name, "My OpenCode");
+        assert!(state.toggle_model_starred("opencode", "openai/gpt-5", &backend));
+        assert_eq!(state.draft.as_ref().unwrap().name, "My OpenCode");
+
+        // Changing accent or adding an env var saves ONLY that change, keeping unsaved name draft.
+        assert!(state.set_draft_accent_and_save("#5EC287", &backend));
+        assert_eq!(state.instance("opencode").unwrap().config.accent, "#5EC287");
+        assert_eq!(state.instance("opencode").unwrap().config.name, "OpenCode");
+        assert_eq!(state.draft.as_ref().unwrap().name, "My OpenCode");
+
+        assert!(state.add_env_var("FOO", "bar".into(), &backend));
+        assert_eq!(
+            state
+                .instance("opencode")
+                .unwrap()
+                .config
+                .env
+                .get("FOO")
+                .map(String::as_str),
+            Some("bar")
+        );
+        assert_eq!(state.instance("opencode").unwrap().config.name, "OpenCode");
+        assert_eq!(state.draft.as_ref().unwrap().name, "My OpenCode");
+
+        // Meanwhile, an external edit in lever.json updates `program`.
+        let mut external = backend.instances().unwrap();
+        external.instances[0].config.program = "/opt/opencode/bin/opencode".into();
+        state.apply_snapshot(external);
+
+        // Saving the draft writes ONLY the edited name and preserves the external program path!
+        assert!(state.save_draft(&backend));
+        let saved = &state.instance("opencode").unwrap().config;
+        assert_eq!(saved.name, "My OpenCode");
+        assert_eq!(saved.program, "/opt/opencode/bin/opencode");
+        assert!(!state.draft_is_dirty());
+    }
+
+    #[test]
+    fn move_model_ignores_stale_hidden_ids_and_threads_preload_keeps_hidden_models() {
+        let backend = FakeBackend::with_defaults();
+        let mut state = LeverSettingsState::new(PageId::Harnesses);
+        state.load_initial(&backend);
+
+        // Hide a stale Model ID that is no longer in offers or added.
+        let mut snap = backend.instances().unwrap();
+        snap.instances[0].config.models.hidden.push("stale/gone".into());
+        snap.instances[0].config.models.hidden.push("openai/gpt-5".into());
+        state.apply_snapshot(snap);
+
+        // Switching to Threads and preloading must NOT wipe hidden Models from offers.
+        state.set_page(PageId::Threads, &backend);
+        let rows = state.resolved_models_for("opencode");
+        assert!(rows.iter().any(|r| r.id == "openai/gpt-5" && r.hidden));
+        assert!(!rows.iter().any(|r| r.id == "stale/gone"));
+
+        // Moving the second visible row up succeeds in a single step despite stale hidden ID.
+        let second_id = rows[1].id.clone();
+        assert!(state.move_model("opencode", &second_id, -1, &backend));
+        assert_eq!(state.resolved_models_for("opencode")[0].id, second_id);
     }
 
     #[test]

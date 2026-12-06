@@ -162,7 +162,7 @@ fn live_setup(
 ) {
     let live = Arc::new(LiveLeverBackend::system(socket));
     let mut state = LeverSettingsState::new(page);
-    state.load_initial(live.as_ref());
+    state.drawer_place = live.read_drawer_place();
     let (tx, rx) = async_channel::unbounded();
     live.spawn_watcher(tx);
     (state, live, Some(rx))

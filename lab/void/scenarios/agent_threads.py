@@ -1054,6 +1054,33 @@ def _slash_commands_model_and_effort(stub):
             refused['state']['error'])
     stub.empty_the_box()
 
+    # /settings opens Lever Settings, empties the message box, and Escape closes it.
+    s.type('/settings')
+    s.key('ret')
+    slash_settings_win = s.wait(
+        '/settings launches com.crowbaros.LeverSettings',
+        lambda: next((c for c in s.snapshot()['clients']
+                      if c.get('class') == 'com.crowbaros.LeverSettings'), None),
+        timeout=20,
+    )
+    s.key('esc')
+    s.wait(
+        'Escape closes Lever Settings opened by /settings',
+        lambda: not any(c.get('class') == 'com.crowbaros.LeverSettings'
+                        for c in s.snapshot()['clients']),
+        timeout=15,
+    )
+    s.key('meta_l', 'spc')
+    after_settings = s.wait(
+        '/settings cleared the message box',
+        lambda: (v := s.agent_view()) and v['drawer_up'] and v.get('draft') == '' and v,
+    )
+    s.check(
+        '/settings opens Lever Settings, empties the message box, and Escape closes it',
+        bool(slash_settings_win) and after_settings.get('draft') == '',
+        f'win={slash_settings_win!r} draft={after_settings.get("draft")!r}',
+    )
+
     # 1d. /model rail, search, and /effort list.
     s.type('/model ')
     picker = s.wait(

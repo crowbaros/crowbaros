@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
-//! The Harnesses page: ONE unified split panel matching T3 Code's quiet,
-//! flat, hairline-divided layout (left instance rail + right flat editor or
-//! 3-step Add harness wizard) with CrowbarOS's `DESIGN.md` palette.
+//! The Harnesses page: a unified split panel (left instance rail + right
+//! flat editor or 3-step Add harness wizard) using CrowbarOS's `DESIGN.md`
+//! palette.
 
 use crate::state::{ACCENT_SWATCHES, AddHarnessWizard, AddStep, LeverSettingsState, parse_hex_color};
 use crate::view::LeverSettingsView;
 use crate::view::widgets::{
-    accent_u32, disconnected_notice, ghost_action, ghost_icon_action, hairline, harness_icon, status_line,
-    subtle_button, switch,
+    accent_u32, attach_activation, disconnected_notice, ghost_action, ghost_icon_action, hairline, harness_icon,
+    status_line, subtle_button, switch,
 };
 use crowbar_ipc::protocol::{HarnessInstanceStatus, HarnessKind, InstanceState};
 use crowbar_ui::{
@@ -20,10 +20,14 @@ pub fn render_harnesses(
     view: &LeverSettingsView,
     state: &LeverSettingsState,
     palette: UiPalette,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<LeverSettingsView>,
 ) -> impl IntoElement {
     let connected = state.connected;
+    let add_top_focus = view.focus_for("harnesses-add-top", cx);
+    let add_top_focused = add_top_focus.is_focused(window);
+    let check_focus = view.focus_for("harnesses-check-again", cx);
+    let check_focused = check_focus.is_focused(window);
 
     div()
         .w_full()
@@ -57,8 +61,10 @@ pub fn render_harnesses(
                             "Add harness",
                             false,
                             connected,
+                            &add_top_focus,
+                            add_top_focused,
                             palette,
-                            cx.listener(|this, _, _, cx| {
+                            view.action_cb(cx, |this, _, cx| {
                                 this.open_add_wizard(cx);
                                 cx.notify();
                             }),
@@ -73,11 +79,11 @@ pub fn render_harnesses(
                     },
                     false,
                     connected && !state.checking,
+                    &check_focus,
+                    check_focused,
                     palette,
-                    cx.listener(|this, _, _, cx| {
-                        this.state.check_again(this.backend.as_ref());
-                        this.sync_detail_inputs(cx);
-                        cx.notify();
+                    view.action_cb(cx, |this, _, cx| {
+                        this.spawn_check_again(cx);
                     }),
                 )),
         )
@@ -102,7 +108,7 @@ pub fn render_harnesses(
                 .border_color(rgb(palette.line))
                 .overflow_hidden()
                 .flex()
-                .child(render_left_rail(state, palette, cx))
+                .child(render_left_rail(view, state, palette, window, cx))
                 .child(div().w(px(1.0)).h_full().bg(rgb(palette.line)).opacity(0.45))
                 .child(
                     div()
@@ -112,9 +118,9 @@ pub fn render_harnesses(
                         .h_full()
                         .overflow_y_scroll()
                         .child(if let Some(wizard) = state.add_wizard.as_ref() {
-                            render_add_wizard(view, wizard, connected, palette, cx)
+                            render_add_wizard(view, wizard, connected, palette, window, cx)
                         } else if let Some(inst) = state.selected_instance() {
-                            render_instance_detail(view, state, inst, palette, cx)
+                            render_instance_detail(view, state, inst, palette, window, cx)
                         } else {
                             div()
                                 .p(px(24.0))
@@ -131,8 +137,10 @@ pub fn render_harnesses(
 }
 
 fn render_left_rail(
+    view: &LeverSettingsView,
     state: &LeverSettingsState,
     palette: UiPalette,
+    window: &Window,
     cx: &mut Context<LeverSettingsView>,
 ) -> gpui::Stateful<Div> {
     let connected = state.connected;
@@ -156,125 +164,151 @@ fn render_left_rail(
         let id_toggle = id.clone();
         let next_enabled = !inst.config.enabled;
         let version_text = inst.version.as_deref().map(|v| format!("v{v}"));
+        let row_id = format!("harness-row-{id}");
+        let row_focus = view.focus_for(&row_id, cx);
+        let row_focused = row_focus.is_focused(window);
+        let sw_id = format!("harness-switch-{id}");
+        let sw_focus = view.focus_for(&sw_id, cx);
+        let sw_focused = sw_focus.is_focused(window);
 
-        rail = rail.child(
-            div()
-                .id(format!("harness-row-{id}"))
-                .role(Role::ListItem)
-                .aria_label(format!("{}, {}", inst.config.name, crate::state::state_label(inst)))
-                .aria_selected(selected)
-                .w_full()
-                .px(px(14.0))
-                .py(px(12.0))
-                .when(selected, |d| d.bg(rgb(palette.surface)))
-                .when(!selected, |d| d.hover(move |s| s.bg(rgb(palette.surface))))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.state.select_instance(&id_select, this.backend.as_ref());
-                    this.color_picker_open = false;
-                    this.adding_env = false;
-                    this.adding_model = false;
-                    this.sync_detail_inputs(cx);
-                    cx.notify();
-                }))
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .when(!inst.config.enabled && !selected, |d| d.opacity(0.6))
-                        .flex()
-                        .items_start()
-                        .gap(px(10.0))
-                        .child(
-                            div()
-                                .pt(px(2.0))
-                                .child(harness_icon(inst.config.kind, &inst.config.accent, 20.0)),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .flex()
-                                        .items_baseline()
-                                        .gap(px(6.0))
-                                        .child(
-                                            div()
-                                                .text_size(px(TEXT_LABEL))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(rgb(palette.text))
-                                                .truncate()
-                                                .child(inst.config.name.clone()),
-                                        )
-                                        .when_some(version_text, |d, v| {
-                                            d.child(
-                                                div()
-                                                    .flex_none()
-                                                    .font_family(FONT_MONO)
-                                                    .text_size(px(TEXT_TECHNICAL))
-                                                    .text_color(rgb(palette.muted))
-                                                    .child(v),
-                                            )
-                                        }),
-                                )
-                                .child(status_line(inst, palette)),
-                        ),
-                )
-                .child(switch(
-                    format!("harness-switch-{id}"),
-                    format!("Enable {}", inst.config.name),
-                    inst.config.enabled,
-                    connected,
-                    palette,
-                    cx.listener(move |this, _, _, cx| {
-                        this.state
-                            .toggle_instance_enabled(&id_toggle, next_enabled, this.backend.as_ref());
-                        this.sync_detail_inputs(cx);
-                        cx.notify();
-                    }),
-                )),
-        );
-    }
-
-    // Flat "+ Add harness" row at bottom of list (matching T3 Code)
-    if !state.instances.is_empty() {
-        rail = rail.child(hairline(palette));
-    }
-    rail = rail.child(
-        div()
-            .id("harness-list-add")
-            .role(Role::Button)
-            .aria_label("Add harness")
+        let row = div()
+            .id(row_id)
+            .role(Role::ListItem)
+            .aria_label(format!("{}, {}", inst.config.name, crate::state::state_label(inst)))
+            .aria_selected(selected)
             .w_full()
             .px(px(14.0))
             .py(px(12.0))
+            .when(selected, |d| d.bg(rgb(palette.surface)))
+            .when(!selected, |d| d.hover(move |s| s.bg(rgb(palette.surface))))
+            .cursor_pointer()
             .flex()
             .items_center()
             .gap(px(10.0))
-            .text_size(px(TEXT_BODY))
-            .text_color(rgb(palette.muted))
-            .when(connected, |d| {
-                d.cursor_pointer()
-                    .hover(move |s| s.bg(rgb(palette.surface)).text_color(rgb(palette.text)))
-            })
-            .when(!connected, |d| d.opacity(0.45))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if connected {
-                    this.open_add_wizard(cx);
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .when(!inst.config.enabled && !selected, |d| d.opacity(0.6))
+                    .flex()
+                    .items_start()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .pt(px(2.0))
+                            .child(harness_icon(inst.config.kind, &inst.config.accent, 20.0)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_baseline()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(TEXT_LABEL))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(palette.text))
+                                            .truncate()
+                                            .child(inst.config.name.clone()),
+                                    )
+                                    .when_some(version_text, |d, v| {
+                                        d.child(
+                                            div()
+                                                .flex_none()
+                                                .font_family(FONT_MONO)
+                                                .text_size(px(TEXT_TECHNICAL))
+                                                .text_color(rgb(palette.muted))
+                                                .child(v),
+                                        )
+                                    }),
+                            )
+                            .child(status_line(inst, palette)),
+                    ),
+            )
+            .child(switch(
+                sw_id,
+                format!("Enable {}", inst.config.name),
+                inst.config.enabled,
+                connected,
+                &sw_focus,
+                sw_focused,
+                palette,
+                view.action_cb(cx, move |this, _, cx| {
+                    if this
+                        .state
+                        .toggle_instance_enabled(&id_toggle, next_enabled, this.backend.as_ref())
+                        && next_enabled
+                    {
+                        this.spawn_preload_selected_models(cx);
+                    }
                     cx.notify();
-                }
-            }))
-            .child("+")
-            .child("Add harness"),
-    );
+                }),
+            ));
+
+        rail = rail.child(attach_activation(
+            row,
+            &row_focus,
+            row_focused,
+            true,
+            false,
+            palette,
+            view.action_cb(cx, move |this, _, cx| {
+                this.state.select_instance_local(&id_select);
+                this.spawn_preload_selected_models(cx);
+                this.color_picker_open = false;
+                this.adding_env = false;
+                this.adding_model = false;
+                this.sync_detail_inputs(cx);
+                cx.notify();
+            }),
+        ));
+    }
+
+    // Flat "+ Add harness" row at bottom of list
+    if !state.instances.is_empty() {
+        rail = rail.child(hairline(palette));
+    }
+    let add_list_focus = view.focus_for("harness-list-add", cx);
+    let add_list_focused = add_list_focus.is_focused(window);
+    let add_row = div()
+        .id("harness-list-add")
+        .role(Role::Button)
+        .aria_label("Add harness")
+        .w_full()
+        .px(px(14.0))
+        .py(px(12.0))
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .text_size(px(TEXT_BODY))
+        .text_color(rgb(palette.muted))
+        .when(connected, |d| {
+            d.cursor_pointer()
+                .hover(move |s| s.bg(rgb(palette.surface)).text_color(rgb(palette.text)))
+        })
+        .when(!connected, |d| d.opacity(0.45))
+        .child("+")
+        .child("Add harness");
+    rail = rail.child(attach_activation(
+        add_row,
+        &add_list_focus,
+        add_list_focused,
+        connected,
+        false,
+        palette,
+        view.action_cb(cx, |this, _, cx| {
+            this.open_add_wizard(cx);
+            cx.notify();
+        }),
+    ));
 
     rail
 }
@@ -284,6 +318,7 @@ fn render_instance_detail(
     state: &LeverSettingsState,
     inst: &HarnessInstanceStatus,
     palette: UiPalette,
+    window: &Window,
     cx: &mut Context<LeverSettingsView>,
 ) -> Div {
     let connected = state.connected;
@@ -331,13 +366,19 @@ fn render_instance_detail(
                     .items_center()
                     .gap(px(6.0))
                     .when(dirty && connected, |d| {
+                        let discard_focus = view.focus_for("detail-discard", cx);
+                        let discard_focused = discard_focus.is_focused(window);
+                        let save_focus = view.focus_for("detail-save", cx);
+                        let save_focused = save_focus.is_focused(window);
                         d.child(ghost_action(
                             "detail-discard",
                             "Discard",
                             false,
                             true,
+                            &discard_focus,
+                            discard_focused,
                             palette,
-                            cx.listener(|this, _, _, cx| {
+                            view.action_cb(cx, |this, _, cx| {
                                 this.state.discard_draft();
                                 this.sync_detail_inputs(cx);
                                 cx.notify();
@@ -349,8 +390,10 @@ fn render_instance_detail(
                             true,
                             false,
                             true,
+                            &save_focus,
+                            save_focused,
                             palette,
-                            cx.listener(|this, _, _, cx| {
+                            view.action_cb(cx, |this, _, cx| {
                                 this.pull_detail_inputs(cx);
                                 this.state.save_draft(this.backend.as_ref());
                                 this.sync_detail_inputs(cx);
@@ -368,26 +411,36 @@ fn render_instance_detail(
                         )
                     })
                     .child(if inst.builtin {
+                        let reset_id = format!("harness-reset-{id}");
+                        let reset_focus = view.focus_for(&reset_id, cx);
+                        let reset_focused = reset_focus.is_focused(window);
                         ghost_icon_action(
-                            format!("harness-reset-{id}"),
+                            reset_id,
                             "↺",
                             format!("Reset {} to defaults", inst.config.name),
                             false,
                             connected,
+                            &reset_focus,
+                            reset_focused,
                             palette,
-                            cx.listener(|this, _, _, cx| {
+                            view.action_cb(cx, |this, _, cx| {
                                 this.state.request_reset_selected();
                                 cx.notify();
                             }),
                         )
                     } else {
+                        let rm_id = format!("harness-remove-{id}");
+                        let rm_focus = view.focus_for(&rm_id, cx);
+                        let rm_focused = rm_focus.is_focused(window);
                         ghost_action(
-                            format!("harness-remove-{id}"),
+                            rm_id,
                             "Remove",
                             true,
                             connected,
+                            &rm_focus,
+                            rm_focused,
                             palette,
-                            cx.listener(|this, _, _, cx| {
+                            view.action_cb(cx, |this, _, cx| {
                                 this.state.request_remove_selected();
                                 cx.notify();
                             }),
@@ -431,21 +484,53 @@ fn render_instance_detail(
                     }),
             )
             .when(inst.config.kind != HarnessKind::Acp, |d| {
+                let sign_id = format!("harness-sign-in-{id}");
+                let sign_focus = view.focus_for(&sign_id, cx);
+                let sign_focused = sign_focus.is_focused(window);
                 d.child(ghost_action(
-                    format!("harness-sign-in-{id}"),
+                    sign_id,
                     "Sign in",
                     false,
                     can_sign_in,
+                    &sign_focus,
+                    sign_focused,
                     palette,
-                    cx.listener(move |this, _, _, cx| {
-                        this.state.sign_in(&id_sign_in, this.backend.as_ref());
-                        cx.notify();
+                    view.action_cb(cx, move |this, _, cx| {
+                        this.spawn_sign_in(id_sign_in.clone(), cx);
                     }),
                 ))
             }),
     );
 
     // 3. Display name + compact inline accent colour dot (opens swatch strip on click)
+    let accent_trig_focus = view.focus_for("detail-accent-trigger", cx);
+    let accent_trig_focused = accent_trig_focus.is_focused(window);
+    let accent_trigger = attach_activation(
+        div()
+            .id("detail-accent-trigger")
+            .role(Role::Button)
+            .aria_label("Choose accent colour")
+            .w(px(20.0))
+            .h(px(20.0))
+            .rounded_full()
+            .bg(rgb(accent_color))
+            .border_1()
+            .border_color(rgb(if view.color_picker_open || (accent_trig_focused && connected) {
+                palette.focus
+            } else {
+                palette.line
+            }))
+            .when(connected, |d| d.cursor_pointer().hover(|s| s.opacity(0.85))),
+        &accent_trig_focus,
+        accent_trig_focused,
+        connected,
+        false,
+        palette,
+        view.action_cb(cx, |this, _, cx| {
+            this.color_picker_open = !this.color_picker_open;
+            cx.notify();
+        }),
+    );
     pane = pane
         .child(hairline(palette))
         .child(
@@ -469,45 +554,29 @@ fn render_instance_detail(
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .child(
-                            div()
-                                .id("detail-accent-trigger")
-                                .role(Role::Button)
-                                .aria_label("Choose accent colour")
-                                .w(px(20.0))
-                                .h(px(20.0))
-                                .rounded_full()
-                                .bg(rgb(accent_color))
-                                .border_1()
-                                .border_color(rgb(if view.color_picker_open {
-                                    palette.text
-                                } else {
-                                    palette.line
-                                }))
-                                .when(connected, |d| d.cursor_pointer().hover(|s| s.opacity(0.85)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if connected {
-                                        this.color_picker_open = !this.color_picker_open;
-                                        cx.notify();
-                                    }
-                                })),
-                        )
+                        .child(accent_trigger)
                         .child(div().w(px(220.0)).child(view.name_input.clone())),
                 ),
         )
         .when(view.color_picker_open, |d| {
             d.child(render_inline_color_strip(
+                view,
                 "detail-accent",
                 accent,
                 view.accent_input.clone(),
                 connected,
                 palette,
+                window,
                 cx,
                 |this, hex, cx| {
-                    this.pull_detail_inputs(cx);
-                    this.state.set_draft_accent_and_save(hex, this.backend.as_ref());
-                    this.sync_detail_inputs(cx);
-                    this.color_picker_open = false;
+                    if this.state.set_draft_accent_and_save(hex, this.backend.as_ref()) {
+                        this.accent_input.update(cx, |i, cx| {
+                            if i.text() != hex {
+                                i.set_text(hex.to_string(), cx);
+                            }
+                        });
+                        this.color_picker_open = false;
+                    }
                     cx.notify();
                 },
             ))
@@ -517,6 +586,9 @@ fn render_instance_detail(
     if inst.config.kind == HarnessKind::OpenCode {
         let id_free = id.clone();
         let free_on = inst.config.free_hosted_models;
+        let free_id = format!("harness-free-models-{id}");
+        let free_focus = view.focus_for(&free_id, cx);
+        let free_focused = free_focus.is_focused(window);
         pane = pane.child(hairline(palette)).child(
             div()
                 .w_full()
@@ -548,12 +620,14 @@ fn render_instance_detail(
                         ),
                 )
                 .child(switch(
-                    format!("harness-free-models-{id}"),
+                    free_id,
                     "OpenCode free hosted Models",
                     free_on,
                     connected,
+                    &free_focus,
+                    free_focused,
                     palette,
-                    cx.listener(move |this, _, _, cx| {
+                    view.action_cb(cx, move |this, _, cx| {
                         this.state
                             .toggle_free_hosted_models(&id_free, !free_on, this.backend.as_ref());
                         cx.notify();
@@ -616,17 +690,23 @@ fn render_instance_detail(
                         .text_color(rgb(palette.text))
                         .child("Environment"),
                 )
-                .child(ghost_action(
-                    "detail-toggle-add-env",
-                    if view.adding_env { "Cancel" } else { "+ Add variable" },
-                    false,
-                    connected,
-                    palette,
-                    cx.listener(|this, _, _, cx| {
-                        this.adding_env = !this.adding_env;
-                        cx.notify();
-                    }),
-                )),
+                .child({
+                    let toggle_env_focus = view.focus_for("detail-toggle-add-env", cx);
+                    let toggle_env_focused = toggle_env_focus.is_focused(window);
+                    ghost_action(
+                        "detail-toggle-add-env",
+                        if view.adding_env { "Cancel" } else { "+ Add variable" },
+                        false,
+                        connected,
+                        &toggle_env_focus,
+                        toggle_env_focused,
+                        palette,
+                        view.action_cb(cx, |this, _, cx| {
+                            this.adding_env = !this.adding_env;
+                            cx.notify();
+                        }),
+                    )
+                }),
         )
         .when(draft_env.is_empty() && !view.adding_env, |d| {
             d.child(
@@ -640,6 +720,10 @@ fn render_instance_detail(
         });
 
     for (idx, (k, v)) in draft_env.iter().enumerate() {
+        let rm_env_id = format!("detail-rm-env-{idx}");
+        let rm_env_focus = view.focus_for(&rm_env_id, cx);
+        let rm_env_focused = rm_env_focus.is_focused(window);
+        let key_to_remove = k.clone();
         pane = pane.child(
             div()
                 .w_full()
@@ -660,20 +744,16 @@ fn render_instance_detail(
                         .child(format!("{k}={v}")),
                 )
                 .child(ghost_icon_action(
-                    format!("detail-rm-env-{idx}"),
+                    rm_env_id,
                     "×",
                     format!("Remove environment variable {k}"),
                     false,
                     connected,
+                    &rm_env_focus,
+                    rm_env_focused,
                     palette,
-                    cx.listener(move |this, _, _, cx| {
-                        if let Some(d) = this.state.draft.as_mut()
-                            && idx < d.env.len()
-                        {
-                            d.env.remove(idx);
-                            this.state.save_draft(this.backend.as_ref());
-                            this.sync_detail_inputs(cx);
-                        }
+                    view.action_cb(cx, move |this, _, cx| {
+                        this.state.remove_env_var(&key_to_remove, this.backend.as_ref());
                         cx.notify();
                     }),
                 )),
@@ -681,6 +761,8 @@ fn render_instance_detail(
     }
 
     if view.adding_env {
+        let add_env_focus = view.focus_for("detail-add-env", cx);
+        let add_env_focused = add_env_focus.is_focused(window);
         pane = pane.child(
             div()
                 .w_full()
@@ -697,19 +779,19 @@ fn render_instance_detail(
                     false,
                     false,
                     connected,
+                    &add_env_focus,
+                    add_env_focused,
                     palette,
-                    cx.listener(|this, _, _, cx| {
-                        let k = this.new_env_key_input.update(cx, |i, cx| i.take_text(cx));
-                        let v = this.new_env_val_input.update(cx, |i, cx| i.take_text(cx));
-                        let key = k.trim();
-                        if !key.is_empty() && this.state.draft.is_some() {
-                            this.pull_detail_inputs(cx);
-                            if let Some(d) = this.state.draft.as_mut() {
-                                d.env.retain(|(ek, _)| ek != key);
-                                d.env.push((key.to_string(), v));
-                            }
-                            this.state.save_draft(this.backend.as_ref());
-                            this.sync_detail_inputs(cx);
+                    view.action_cb(cx, |this, _, cx| {
+                        let k = this.new_env_key_input.read(cx).text().to_string();
+                        let v = this.new_env_val_input.read(cx).text().to_string();
+                        if this.state.add_env_var(&k, v, this.backend.as_ref()) {
+                            this.new_env_key_input.update(cx, |i, cx| {
+                                let _ = i.take_text(cx);
+                            });
+                            this.new_env_val_input.update(cx, |i, cx| {
+                                let _ = i.take_text(cx);
+                            });
                             this.adding_env = false;
                         }
                         cx.notify();
@@ -718,8 +800,8 @@ fn render_instance_detail(
         );
     }
 
-    // 7. Models section (dense flat rows matching T3 Code Image 2!)
-    pane = pane.child(render_models_section(view, state, inst, palette, cx));
+    // 7. Models section (dense flat rows)
+    pane = pane.child(render_models_section(view, state, inst, palette, window, cx));
 
     pane
 }
@@ -767,6 +849,7 @@ fn render_models_section(
     state: &LeverSettingsState,
     inst: &HarnessInstanceStatus,
     palette: UiPalette,
+    window: &Window,
     cx: &mut Context<LeverSettingsView>,
 ) -> Div {
     let connected = state.connected;
@@ -777,6 +860,11 @@ fn render_models_section(
     let total = rows.len();
     let id_refresh = id.clone();
     let id_add = id.clone();
+    let refresh_id = format!("models-refresh-{id}");
+    let refresh_focus = view.focus_for(&refresh_id, cx);
+    let refresh_focused = refresh_focus.is_focused(window);
+    let toggle_add_focus = view.focus_for("models-toggle-add", cx);
+    let toggle_add_focused = toggle_add_focus.is_focused(window);
 
     let mut section = div().w_full().pt(px(20.0)).flex().flex_col().child(
         div()
@@ -817,14 +905,15 @@ fn render_models_section(
                     .items_center()
                     .gap(px(4.0))
                     .child(ghost_action(
-                        format!("models-refresh-{id}"),
+                        refresh_id,
                         "Refresh",
                         false,
                         connected && inst.config.enabled,
+                        &refresh_focus,
+                        refresh_focused,
                         palette,
-                        cx.listener(move |this, _, _, cx| {
-                            this.state.refresh_models_for(&id_refresh, this.backend.as_ref());
-                            cx.notify();
+                        view.action_cb(cx, move |this, _, cx| {
+                            this.spawn_refresh_models(id_refresh.clone(), cx);
                         }),
                     ))
                     .child(ghost_action(
@@ -832,8 +921,10 @@ fn render_models_section(
                         if view.adding_model { "Cancel" } else { "+ Add Model" },
                         false,
                         connected,
+                        &toggle_add_focus,
+                        toggle_add_focused,
                         palette,
-                        cx.listener(|this, _, _, cx| {
+                        view.action_cb(cx, |this, _, cx| {
                             this.adding_model = !this.adding_model;
                             cx.notify();
                         }),
@@ -842,6 +933,8 @@ fn render_models_section(
     );
 
     if view.adding_model {
+        let submit_focus = view.focus_for("models-add-submit", cx);
+        let submit_focused = submit_focus.is_focused(window);
         section = section.child(
             div()
                 .w_full()
@@ -858,11 +951,19 @@ fn render_models_section(
                     false,
                     false,
                     connected,
+                    &submit_focus,
+                    submit_focused,
                     palette,
-                    cx.listener(move |this, _, _, cx| {
-                        let mid = this.new_model_id_input.update(cx, |i, cx| i.take_text(cx));
-                        let name = this.new_model_name_input.update(cx, |i, cx| i.take_text(cx));
+                    view.action_cb(cx, move |this, _, cx| {
+                        let mid = this.new_model_id_input.read(cx).text().to_string();
+                        let name = this.new_model_name_input.read(cx).text().to_string();
                         if this.state.add_custom_model(&id_add, &mid, &name, this.backend.as_ref()) {
+                            this.new_model_id_input.update(cx, |i, cx| {
+                                let _ = i.take_text(cx);
+                            });
+                            this.new_model_name_input.update(cx, |i, cx| {
+                                let _ = i.take_text(cx);
+                            });
                             this.adding_model = false;
                         }
                         cx.notify();
@@ -895,6 +996,47 @@ fn render_models_section(
         let mid_down = mid.clone();
         let mid_rm = mid.clone();
 
+        let star_id = format!("model-star-{idx}");
+        let star_focus = view.focus_for(&star_id, cx);
+        let star_focused = star_focus.is_focused(window);
+        let up_id = format!("model-up-{idx}");
+        let up_focus = view.focus_for(&up_id, cx);
+        let up_focused = up_focus.is_focused(window);
+        let down_id = format!("model-down-{idx}");
+        let down_focus = view.focus_for(&down_id, cx);
+        let down_focused = down_focus.is_focused(window);
+        let vis_id = format!("model-vis-{idx}");
+        let vis_focus = view.focus_for(&vis_id, cx);
+        let vis_focused = vis_focus.is_focused(window);
+
+        let star_btn = attach_activation(
+            div()
+                .id(star_id)
+                .role(Role::Button)
+                .aria_label(if row.starred {
+                    format!("Unstar Model {mid}")
+                } else {
+                    format!("Star Model {mid}")
+                })
+                .flex_none()
+                .px(px(2.0))
+                .rounded(px(4.0))
+                .text_size(px(13.0))
+                .text_color(rgb(if row.starred { palette.accent } else { palette.muted }))
+                .when(connected, |d| d.cursor_pointer().hover(|s| s.opacity(0.8)))
+                .child(if row.starred { "★" } else { "☆" }),
+            &star_focus,
+            star_focused,
+            connected,
+            false,
+            palette,
+            view.action_cb(cx, move |this, _, cx| {
+                this.state
+                    .toggle_model_starred(&inst_star, &mid_star, this.backend.as_ref());
+                cx.notify();
+            }),
+        );
+
         section = section.child(
             div()
                 .w_full()
@@ -912,29 +1054,7 @@ fn render_models_section(
                         .flex()
                         .items_center()
                         .gap(px(6.0))
-                        .child(
-                            div()
-                                .id(format!("model-star-{idx}"))
-                                .role(Role::Button)
-                                .aria_label(if row.starred {
-                                    format!("Unstar Model {mid}")
-                                } else {
-                                    format!("Star Model {mid}")
-                                })
-                                .flex_none()
-                                .px(px(2.0))
-                                .text_size(px(13.0))
-                                .text_color(rgb(if row.starred { palette.accent } else { palette.muted }))
-                                .when(connected, |d| d.cursor_pointer().hover(|s| s.opacity(0.8)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if connected {
-                                        this.state
-                                            .toggle_model_starred(&inst_star, &mid_star, this.backend.as_ref());
-                                        cx.notify();
-                                    }
-                                }))
-                                .child(if row.starred { "★" } else { "☆" }),
-                        )
+                        .child(star_btn)
                         .child(
                             div()
                                 .text_size(px(TEXT_BODY))
@@ -958,50 +1078,61 @@ fn render_models_section(
                         .items_center()
                         .gap(px(4.0))
                         .child(ghost_icon_action(
-                            format!("model-up-{idx}"),
+                            up_id,
                             "↑",
                             format!("Move Model {mid} up"),
                             false,
                             connected && idx > 0,
+                            &up_focus,
+                            up_focused,
                             palette,
-                            cx.listener(move |this, _, _, cx| {
+                            view.action_cb(cx, move |this, _, cx| {
                                 this.state.move_model(&inst_up, &mid_up, -1, this.backend.as_ref());
                                 cx.notify();
                             }),
                         ))
                         .child(ghost_icon_action(
-                            format!("model-down-{idx}"),
+                            down_id,
                             "↓",
                             format!("Move Model {mid} down"),
                             false,
                             connected && idx + 1 < total,
+                            &down_focus,
+                            down_focused,
                             palette,
-                            cx.listener(move |this, _, _, cx| {
+                            view.action_cb(cx, move |this, _, cx| {
                                 this.state.move_model(&inst_down, &mid_down, 1, this.backend.as_ref());
                                 cx.notify();
                             }),
                         ))
                         .when(row.added, |d| {
+                            let rm_id = format!("model-rm-{idx}");
+                            let rm_focus = view.focus_for(&rm_id, cx);
+                            let rm_focused = rm_focus.is_focused(window);
                             d.child(ghost_icon_action(
-                                format!("model-rm-{idx}"),
+                                rm_id,
                                 "×",
                                 format!("Remove added Model {mid}"),
                                 true,
                                 connected,
+                                &rm_focus,
+                                rm_focused,
                                 palette,
-                                cx.listener(move |this, _, _, cx| {
+                                view.action_cb(cx, move |this, _, cx| {
                                     this.state.remove_custom_model(&inst_rm, &mid_rm, this.backend.as_ref());
                                     cx.notify();
                                 }),
                             ))
                         })
                         .child(switch(
-                            format!("model-vis-{idx}"),
+                            vis_id,
                             format!("Show Model {}", mid_hide),
                             !row.hidden,
                             connected,
+                            &vis_focus,
+                            vis_focused,
                             palette,
-                            cx.listener(move |this, _, _, cx| {
+                            view.action_cb(cx, move |this, _, cx| {
                                 this.state
                                     .toggle_model_hidden(&inst_hide, &mid_hide, this.backend.as_ref());
                                 cx.notify();
@@ -1019,9 +1150,10 @@ fn render_add_wizard(
     wizard: &AddHarnessWizard,
     connected: bool,
     palette: UiPalette,
+    window: &Window,
     cx: &mut Context<LeverSettingsView>,
 ) -> Div {
-    // 3-step pill stepper bar matching T3 Code Image 3: "1 Kind | 2 Identity | 3 Settings"
+    // 3-step pill stepper bar: "1 Kind | 2 Identity | 3 Settings"
     let steps = [
         (AddStep::Kind, "1", "Kind"),
         (AddStep::Identity, "2", "Identity"),
@@ -1109,18 +1241,24 @@ fn render_add_wizard(
                                 .child("Add another harness instance or an Agent Client Protocol command."),
                         ),
                 )
-                .child(ghost_icon_action(
-                    "add-wizard-close",
-                    "×",
-                    "Close Add harness",
-                    false,
-                    true,
-                    palette,
-                    cx.listener(|this, _, _, cx| {
-                        this.state.cancel_add_wizard();
-                        cx.notify();
-                    }),
-                )),
+                .child({
+                    let close_focus = view.focus_for("add-wizard-close", cx);
+                    let close_focused = close_focus.is_focused(window);
+                    ghost_icon_action(
+                        "add-wizard-close",
+                        "×",
+                        "Close Add harness",
+                        false,
+                        true,
+                        &close_focus,
+                        close_focused,
+                        palette,
+                        view.action_cb(cx, |this, _, cx| {
+                            this.state.cancel_add_wizard();
+                            cx.notify();
+                        }),
+                    )
+                }),
         )
         .child(stepper);
 
@@ -1146,71 +1284,86 @@ fn render_add_wizard(
             let mut list = div().flex().flex_col().gap(px(8.0));
             for (kind, title, desc) in kinds {
                 let active = wizard.kind == kind;
-                list = list.child(
-                    div()
-                        .id(format!("add-kind-{}", kind.as_str()))
-                        .role(Role::RadioButton)
-                        .aria_label(title)
-                        .aria_selected(active)
-                        .w_full()
-                        .px(px(14.0))
-                        .py(px(12.0))
-                        .rounded(px(RADIUS_CONTROL))
-                        .bg(rgb(palette.canvas))
-                        .border_1()
-                        .border_color(rgb(if active { palette.accent } else { palette.line }))
-                        .cursor_pointer()
-                        .hover(|s| s.opacity(0.92))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(w) = this.state.add_wizard.as_mut() {
-                                w.select_kind(kind);
-                            }
-                            this.sync_wizard_inputs(cx);
-                            cx.notify();
-                        }))
-                        .flex()
-                        .items_center()
-                        .gap(px(12.0))
-                        .child(harness_icon(kind, crate::state::default_accent_for(kind), 24.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .text_size(px(TEXT_LABEL))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(palette.text))
-                                        .child(title),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(TEXT_SUPPORTING))
-                                        .text_color(rgb(palette.muted))
-                                        .child(desc),
-                                ),
-                        )
-                        .when(active, |d| {
-                            d.child(
+                let kind_id = format!("add-kind-{}", kind.as_str());
+                let kind_focus = view.focus_for(&kind_id, cx);
+                let kind_focused = kind_focus.is_focused(window);
+                let card = div()
+                    .id(kind_id)
+                    .role(Role::RadioButton)
+                    .aria_label(title)
+                    .aria_selected(active)
+                    .w_full()
+                    .px(px(14.0))
+                    .py(px(12.0))
+                    .rounded(px(RADIUS_CONTROL))
+                    .bg(rgb(palette.canvas))
+                    .border_1()
+                    .border_color(rgb(if kind_focused {
+                        palette.focus
+                    } else if active {
+                        palette.accent
+                    } else {
+                        palette.line
+                    }))
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.92))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(harness_icon(kind, crate::state::default_accent_for(kind), 24.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
                                 div()
-                                    .flex_none()
-                                    .w(px(18.0))
-                                    .h(px(18.0))
-                                    .rounded_full()
-                                    .bg(rgb(palette.accent))
-                                    .text_color(rgb(palette.on_accent))
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child("✓"),
+                                    .text_size(px(TEXT_LABEL))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(palette.text))
+                                    .child(title),
                             )
-                        }),
-                );
+                            .child(
+                                div()
+                                    .text_size(px(TEXT_SUPPORTING))
+                                    .text_color(rgb(palette.muted))
+                                    .child(desc),
+                            ),
+                    )
+                    .when(active, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .w(px(18.0))
+                                .h(px(18.0))
+                                .rounded_full()
+                                .bg(rgb(palette.accent))
+                                .text_color(rgb(palette.on_accent))
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::BOLD)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child("✓"),
+                        )
+                    });
+                list = list.child(attach_activation(
+                    card,
+                    &kind_focus,
+                    kind_focused,
+                    true,
+                    false,
+                    palette,
+                    view.action_cb(cx, move |this, _, cx| {
+                        if let Some(w) = this.state.add_wizard.as_mut() {
+                            w.select_kind(kind);
+                        }
+                        this.sync_wizard_inputs(cx);
+                        cx.notify();
+                    }),
+                ));
             }
             body = body.child(list);
         }
@@ -1235,11 +1388,13 @@ fn render_add_wizard(
                     ))
                     .child(hairline(palette))
                     .child(render_inline_color_strip(
+                        view,
                         "wiz-accent",
                         &wizard.accent,
                         view.wiz_accent_input.clone(),
                         connected,
                         palette,
+                        window,
                         cx,
                         |this, hex, cx| {
                             if let Some(w) = this.state.add_wizard.as_mut() {
@@ -1254,6 +1409,9 @@ fn render_add_wizard(
         AddStep::Settings => {
             let mut env_list = div().flex().flex_col().gap(px(4.0));
             for (idx, (k, v)) in wizard.env.iter().enumerate() {
+                let rm_id = format!("wiz-rm-env-{idx}");
+                let rm_focus = view.focus_for(&rm_id, cx);
+                let rm_focused = rm_focus.is_focused(window);
                 env_list = env_list.child(
                     div()
                         .w_full()
@@ -1270,13 +1428,15 @@ fn render_add_wizard(
                                 .child(format!("{k}={v}")),
                         )
                         .child(ghost_icon_action(
-                            format!("wiz-rm-env-{idx}"),
+                            rm_id,
                             "×",
                             format!("Remove environment variable {k}"),
                             false,
                             connected,
+                            &rm_focus,
+                            rm_focused,
                             palette,
-                            cx.listener(move |this, _, _, cx| {
+                            view.action_cb(cx, move |this, _, cx| {
                                 if let Some(w) = this.state.add_wizard.as_mut()
                                     && idx < w.env.len()
                                 {
@@ -1288,6 +1448,8 @@ fn render_add_wizard(
                 );
             }
 
+            let wiz_add_env_focus = view.focus_for("wiz-add-env", cx);
+            let wiz_add_env_focused = wiz_add_env_focus.is_focused(window);
             body = body.child(
                 div()
                     .w_full()
@@ -1341,8 +1503,10 @@ fn render_add_wizard(
                                 "+ Add",
                                 false,
                                 connected,
+                                &wiz_add_env_focus,
+                                wiz_add_env_focused,
                                 palette,
-                                cx.listener(|this, _, _, cx| {
+                                view.action_cb(cx, |this, _, cx| {
                                     let k = this.wiz_new_env_key_input.update(cx, |i, cx| i.take_text(cx));
                                     let v = this.wiz_new_env_val_input.update(cx, |i, cx| i.take_text(cx));
                                     let key = k.trim();
@@ -1369,6 +1533,8 @@ fn render_add_wizard(
         );
     }
 
+    let wiz_cancel_focus = view.focus_for("add-wizard-cancel", cx);
+    let wiz_cancel_focused = wiz_cancel_focus.is_focused(window);
     let footer = div()
         .w_full()
         .pt(px(8.0))
@@ -1381,21 +1547,27 @@ fn render_add_wizard(
             "Cancel",
             false,
             true,
+            &wiz_cancel_focus,
+            wiz_cancel_focused,
             palette,
-            cx.listener(|this, _, _, cx| {
+            view.action_cb(cx, |this, _, cx| {
                 this.state.cancel_add_wizard();
                 cx.notify();
             }),
         ))
         .when(wizard.step != AddStep::Kind, |d| {
+            let back_focus = view.focus_for("add-wizard-back", cx);
+            let back_focused = back_focus.is_focused(window);
             d.child(subtle_button(
                 "add-wizard-back",
                 "Back",
                 false,
                 false,
                 true,
+                &back_focus,
+                back_focused,
                 palette,
-                cx.listener(|this, _, _, cx| {
+                view.action_cb(cx, |this, _, cx| {
                     if let Some(w) = this.state.add_wizard.as_mut() {
                         w.prev_step();
                     }
@@ -1405,14 +1577,18 @@ fn render_add_wizard(
             ))
         })
         .child(if wizard.step == AddStep::Settings {
+            let create_focus = view.focus_for("add-wizard-create", cx);
+            let create_focused = create_focus.is_focused(window);
             subtle_button(
                 "add-wizard-create",
                 "Add harness",
                 true,
                 false,
                 connected,
+                &create_focus,
+                create_focused,
                 palette,
-                cx.listener(|this, _, _, cx| {
+                view.action_cb(cx, |this, _, cx| {
                     this.pull_wizard_inputs(cx);
                     if this.state.finish_add_wizard(this.backend.as_ref()) {
                         this.sync_detail_inputs(cx);
@@ -1421,14 +1597,18 @@ fn render_add_wizard(
                 }),
             )
         } else {
+            let next_focus = view.focus_for("add-wizard-next", cx);
+            let next_focused = next_focus.is_focused(window);
             subtle_button(
                 "add-wizard-next",
                 "Continue",
                 true,
                 false,
                 connected,
+                &next_focus,
+                next_focused,
                 palette,
-                cx.listener(|this, _, _, cx| {
+                view.action_cb(cx, |this, _, cx| {
                     this.pull_wizard_inputs(cx);
                     if let Some(w) = this.state.add_wizard.as_mut() {
                         let _ = w.next_step();
@@ -1442,12 +1622,15 @@ fn render_add_wizard(
     body.child(hairline(palette)).child(footer)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_inline_color_strip(
+    view: &LeverSettingsView,
     id_prefix: &'static str,
     current_hex: &str,
     input: gpui::Entity<crowbar_ui::TextInput>,
     enabled: bool,
     palette: UiPalette,
+    window: &Window,
     cx: &mut Context<LeverSettingsView>,
     on_pick: impl Fn(&mut LeverSettingsView, &'static str, &mut Context<LeverSettingsView>) + Copy + 'static,
 ) -> Div {
@@ -1456,25 +1639,36 @@ fn render_inline_color_strip(
         let color_u32 = parse_hex_color(hex).unwrap_or(0x49d7e8);
         let active = current_hex.eq_ignore_ascii_case(hex);
         let hex_val = *hex;
-        swatches = swatches.child(
-            div()
-                .id(format!("{id_prefix}-{name}"))
-                .role(Role::RadioButton)
-                .aria_label(format!("Accent colour {name}"))
-                .aria_selected(active)
-                .w(px(20.0))
-                .h(px(20.0))
-                .rounded_full()
-                .bg(rgb(color_u32))
-                .border_2()
-                .border_color(rgb(if active { palette.text } else { palette.canvas }))
-                .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.85)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if enabled {
-                        on_pick(this, hex_val, cx);
-                    }
-                })),
-        );
+        let sw_id = format!("{id_prefix}-{name}");
+        let sw_focus = view.focus_for(&sw_id, cx);
+        let sw_focused = sw_focus.is_focused(window);
+        let dot = div()
+            .id(sw_id)
+            .role(Role::RadioButton)
+            .aria_label(format!("Accent colour {name}"))
+            .aria_selected(active)
+            .w(px(20.0))
+            .h(px(20.0))
+            .rounded_full()
+            .bg(rgb(color_u32))
+            .border_2()
+            .border_color(rgb(if sw_focused && enabled {
+                palette.focus
+            } else if active {
+                palette.text
+            } else {
+                palette.canvas
+            }))
+            .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.85)));
+        swatches = swatches.child(attach_activation(
+            dot,
+            &sw_focus,
+            sw_focused,
+            enabled,
+            false,
+            palette,
+            view.action_cb(cx, move |this, _, cx| on_pick(this, hex_val, cx)),
+        ));
     }
 
     div()

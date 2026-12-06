@@ -4,6 +4,7 @@
 
 use crowbar_fs::{config, read};
 use serde::{Deserialize, Serialize};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -47,7 +48,13 @@ impl DrawerPlace {
     }
 }
 
+/// Matches Base's launcher service (`$HOME/.config/crowbaros/drawer.json`) so
+/// Lever Settings and the shell always read and write the same file even when
+/// `XDG_CONFIG_HOME` is overridden.
 pub fn default_drawer_path() -> Option<PathBuf> {
+    if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+        return Some(PathBuf::from(home).join(".config/crowbaros").join(DRAWER_FILE));
+    }
     config::crowbar_config_path(DRAWER_FILE).ok()
 }
 
@@ -76,9 +83,9 @@ pub fn write_drawer_place_at(path: &Path, place: DrawerPlace) -> Result<(), Stri
     config::write_private_atomic(path, &body).map_err(|e| format!("Could not save drawer settings: {e}"))
 }
 
-pub fn file_fingerprint(path: &Path) -> Option<(Option<SystemTime>, u64)> {
+pub fn file_fingerprint(path: &Path) -> Option<(Option<SystemTime>, u64, u64)> {
     let meta = std::fs::metadata(path).ok()?;
-    Some((meta.modified().ok(), meta.len()))
+    Some((meta.modified().ok(), meta.len(), meta.ino()))
 }
 
 #[cfg(test)]

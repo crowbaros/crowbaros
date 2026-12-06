@@ -1,14 +1,52 @@
 // SPDX-License-Identifier: MIT
-//! Quiet, low-chrome UI primitives for Lever Settings inspired by T3 Code's
-//! grouped hairline settings rows and CrowbarOS's `DESIGN.md` palette.
-//! Every interactive control sets AccessKit roles and labels for Fulcrum.
+//! Quiet, low-chrome UI primitives for Lever Settings using grouped hairline
+//! settings rows and CrowbarOS's `DESIGN.md` palette. Every interactive control
+//! is keyboard-focusable (Tab + Enter/Space) and sets AccessKit roles and
+//! labels for Fulcrum.
 
 use crate::state::{default_accent_for, parse_hex_color, state_label};
 use crowbar_ipc::protocol::{HarnessInstanceStatus, HarnessKind, InstanceState};
 use crowbar_ui::{
     FONT_MONO, RADIUS_CARD, RADIUS_CONTROL, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette,
 };
-use gpui::{ClickEvent, Div, FontWeight, Role, SharedString, Stateful, Toggled, Window, div, prelude::*, px, rgb};
+use gpui::{
+    Div, FocusHandle, FontWeight, KeyDownEvent, Role, SharedString, Stateful, Toggled, Window, div, prelude::*, px, rgb,
+};
+use std::rc::Rc;
+
+type ActivateCb = Rc<dyn Fn(&mut Window, &mut gpui::App)>;
+
+/// Attaches mouse click + `Enter`/`Space` keyboard activation and a visible
+/// focus border when `focus` holds focus.
+pub fn attach_activation(
+    el: Stateful<Div>,
+    focus: &FocusHandle,
+    focused: bool,
+    enabled: bool,
+    stop_prop: bool,
+    palette: UiPalette,
+    on_activate: impl Fn(&mut Window, &mut gpui::App) + 'static,
+) -> Stateful<Div> {
+    let cb: ActivateCb = Rc::new(on_activate);
+    let cb_click = Rc::clone(&cb);
+    let cb_key = cb;
+    el.when(enabled, |d| d.track_focus(focus))
+        .when(focused && enabled, |d| d.border_1().border_color(rgb(palette.focus)))
+        .on_click(move |_, window, cx| {
+            if stop_prop {
+                cx.stop_propagation();
+            }
+            if enabled {
+                cb_click(window, cx);
+            }
+        })
+        .on_key_down(move |ev: &KeyDownEvent, window, cx| {
+            if enabled && matches!(ev.keystroke.key.as_str(), "enter" | "space") {
+                cx.stop_propagation();
+                cb_key(window, cx);
+            }
+        })
+}
 
 pub fn harness_monogram(kind: HarnessKind) -> &'static str {
     match kind {
@@ -149,22 +187,31 @@ pub fn settings_row(
 }
 
 /// Compact pill switch (34x20px, no redundant On/Off text).
+#[allow(clippy::too_many_arguments)]
 pub fn switch(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     on: bool,
     enabled: bool,
+    focus: &FocusHandle,
+    focused: bool,
     palette: UiPalette,
-    on_toggle: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    on_toggle: impl Fn(&mut Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
     let id = id.into();
     let label = label.into();
     let track_bg = if on { palette.accent } else { palette.canvas };
     let thumb_bg = if on { palette.on_accent } else { palette.muted };
-    let border = if on { palette.accent } else { palette.line };
+    let border = if focused && enabled {
+        palette.focus
+    } else if on {
+        palette.accent
+    } else {
+        palette.line
+    };
     let toggled = if on { Toggled::True } else { Toggled::False };
 
-    div()
+    let el = div()
         .id(id)
         .flex_none()
         .role(Role::Switch)
@@ -184,47 +231,64 @@ pub fn switch(
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.88)))
         .when(!enabled, |d| d.opacity(0.45))
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |ev, window, cx| {
-            cx.stop_propagation();
-            if enabled {
-                on_toggle(ev, window, cx);
-            }
-        })
-        .child(div().w(px(14.0)).h(px(14.0)).rounded_full().bg(rgb(thumb_bg)))
+        .child(div().w(px(14.0)).h(px(14.0)).rounded_full().bg(rgb(thumb_bg)));
+    attach_activation(el, focus, focused, enabled, true, palette, on_toggle)
 }
 
 /// Quiet borderless ghost action (no heavy box around secondary/utility controls).
+#[allow(clippy::too_many_arguments)]
 pub fn ghost_action(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     danger: bool,
     enabled: bool,
+    focus: &FocusHandle,
+    focused: bool,
     palette: UiPalette,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    on_click: impl Fn(&mut Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
     let label = label.into();
-    ghost_icon_action(id, label.clone(), label, danger, enabled, palette, on_click)
+    ghost_icon_action(
+        id,
+        label.clone(),
+        label,
+        danger,
+        enabled,
+        focus,
+        focused,
+        palette,
+        on_click,
+    )
 }
 
 /// Quiet borderless ghost action with an explicit AccessKit `aria_label` (used
 /// for icon/glyph-only controls like `×`, `+`, `↺`, `↑`, `↓`).
+#[allow(clippy::too_many_arguments)]
 pub fn ghost_icon_action(
     id: impl Into<SharedString>,
     glyph: impl Into<SharedString>,
     aria_label: impl Into<SharedString>,
     danger: bool,
     enabled: bool,
+    focus: &FocusHandle,
+    focused: bool,
     palette: UiPalette,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    on_click: impl Fn(&mut Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
     let fg = if danger { palette.danger } else { palette.muted };
-    div()
+    let el = div()
         .id(id.into())
         .role(Role::Button)
         .aria_label(aria_label.into())
         .h(px(28.0))
         .px(px(8.0))
         .rounded(px(6.0))
+        .border_1()
+        .border_color(if focused && enabled {
+            rgb(palette.focus)
+        } else {
+            gpui::transparent_black().into()
+        })
         .flex()
         .items_center()
         .justify_center()
@@ -238,12 +302,8 @@ pub fn ghost_icon_action(
             })
         })
         .when(!enabled, |d| d.opacity(0.4))
-        .on_click(move |ev, w, cx| {
-            if enabled {
-                on_click(ev, w, cx);
-            }
-        })
-        .child(glyph.into())
+        .child(glyph.into());
+    attach_activation(el, focus, focused, enabled, false, palette, on_click)
 }
 
 /// Container for an inline dropdown menu below a `select_trigger`.
@@ -273,14 +333,17 @@ pub fn dropdown_wrap(menu: Div) -> Div {
 }
 
 /// Subtle bordered control reserved for primary or explicit confirmation actions.
+#[allow(clippy::too_many_arguments)]
 pub fn subtle_button(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     primary: bool,
     danger: bool,
     enabled: bool,
+    focus: &FocusHandle,
+    focused: bool,
     palette: UiPalette,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    on_click: impl Fn(&mut Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
     let label = label.into();
     let (bg, fg, border) = if primary {
@@ -290,7 +353,7 @@ pub fn subtle_button(
     } else {
         (palette.canvas, palette.text, palette.line)
     };
-    div()
+    let el = div()
         .id(id.into())
         .role(Role::Button)
         .aria_label(label.clone())
@@ -299,7 +362,7 @@ pub fn subtle_button(
         .rounded(px(8.0))
         .bg(rgb(bg))
         .border_1()
-        .border_color(rgb(border))
+        .border_color(rgb(if focused && enabled { palette.focus } else { border }))
         .flex()
         .items_center()
         .justify_center()
@@ -308,28 +371,29 @@ pub fn subtle_button(
         .text_color(rgb(fg))
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.86)))
         .when(!enabled, |d| d.opacity(0.45))
-        .on_click(move |ev, w, cx| {
-            if enabled {
-                on_click(ev, w, cx);
-            }
-        })
-        .child(label)
+        .child(label);
+    attach_activation(el, focus, focused, enabled, false, palette, on_click)
 }
 
 /// Clean single-trigger Select control (one quiet field showing current value + chevron).
+#[allow(clippy::too_many_arguments)]
 pub fn select_trigger(
     id: impl Into<SharedString>,
     aria_label: impl Into<SharedString>,
     value_label: impl Into<SharedString>,
     open: bool,
     enabled: bool,
+    focus: &FocusHandle,
+    focused: bool,
     palette: UiPalette,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    on_click: impl Fn(&mut Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
-    div()
+    let value_label = value_label.into();
+    let el = div()
         .id(id.into())
         .role(Role::ComboBox)
         .aria_label(aria_label.into())
+        .aria_value(value_label.clone())
         .aria_expanded(open)
         .min_w(px(196.0))
         .h(px(32.0))
@@ -337,18 +401,17 @@ pub fn select_trigger(
         .rounded(px(8.0))
         .bg(rgb(palette.canvas))
         .border_1()
-        .border_color(rgb(if open { palette.focus } else { palette.line }))
+        .border_color(rgb(if open || (focused && enabled) {
+            palette.focus
+        } else {
+            palette.line
+        }))
         .flex()
         .items_center()
         .justify_between()
         .gap(px(10.0))
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.9)))
         .when(!enabled, |d| d.opacity(0.45))
-        .on_click(move |ev, w, cx| {
-            if enabled {
-                on_click(ev, w, cx);
-            }
-        })
         .child(
             div()
                 .flex_1()
@@ -356,7 +419,7 @@ pub fn select_trigger(
                 .truncate()
                 .text_size(px(TEXT_BODY))
                 .text_color(rgb(palette.text))
-                .child(value_label.into()),
+                .child(value_label),
         )
         .child(
             div()
@@ -364,18 +427,22 @@ pub fn select_trigger(
                 .text_size(px(11.0))
                 .text_color(rgb(palette.muted))
                 .child(if open { "▴" } else { "▾" }),
-        )
+        );
+    attach_activation(el, focus, focused, enabled, false, palette, on_click)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn select_option(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     selected: bool,
+    focus: &FocusHandle,
+    focused: bool,
     palette: UiPalette,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    on_click: impl Fn(&mut Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
     let label = label.into();
-    div()
+    let el = div()
         .id(id.into())
         .role(Role::ListBoxOption)
         .aria_label(label.clone())
@@ -384,6 +451,12 @@ pub fn select_option(
         .h(px(30.0))
         .px(px(10.0))
         .rounded(px(6.0))
+        .border_1()
+        .border_color(if focused {
+            rgb(palette.focus)
+        } else {
+            gpui::transparent_black().into()
+        })
         .when(selected, |d| d.bg(rgb(palette.surface_elevated)))
         .cursor_pointer()
         .hover(move |s| s.bg(rgb(palette.surface)))
@@ -391,7 +464,6 @@ pub fn select_option(
         .items_center()
         .justify_between()
         .gap(px(10.0))
-        .on_click(on_click)
         .child(
             div()
                 .flex_1()
@@ -414,7 +486,8 @@ pub fn select_option(
                     .text_color(rgb(palette.accent))
                     .child("✓"),
             )
-        })
+        });
+    attach_activation(el, focus, focused, true, false, palette, on_click)
 }
 
 pub fn mono_value(value: impl Into<SharedString>, palette: UiPalette) -> Div {

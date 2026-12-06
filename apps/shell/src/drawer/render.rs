@@ -3437,6 +3437,8 @@ impl AgentSurface {
             for inst in &enabled_instances {
                 let inst_id = inst.config.id.as_str();
                 let accent = parse_hex_accent(&inst.config.accent).unwrap_or(p.focus);
+                let offer_known_for_inst =
+                    state.instance_offers.contains_key(inst_id) || (active_inst == Some(inst_id) && state.offer_known);
                 let offer_models: &[agent::types::ModelInfo] = state
                     .instance_offers
                     .get(inst_id)
@@ -3451,7 +3453,6 @@ impl AgentSurface {
                             || m.id.to_lowercase().contains(&query)
                             || inst.config.name.to_lowercase().contains(&query)
                     })
-                    .take(8)
                     .collect();
                 if !query.is_empty() && filtered.is_empty() {
                     continue;
@@ -3481,7 +3482,11 @@ impl AgentSurface {
                             .py(px(3.))
                             .text_size(px(style::SMALL))
                             .text_color(rgb(p.muted))
-                            .child("No Models available"),
+                            .child(if !offer_known_for_inst {
+                                "Asking the harness for its Models…"
+                            } else {
+                                "No Models available"
+                            }),
                     );
                 } else {
                     for model in filtered {
@@ -3682,7 +3687,7 @@ impl AgentSurface {
             ));
         }
 
-        let free = state.free_hosted_models;
+        let free = state.opencode_free_hosted_models();
         let show_free = state.show_free_models_switch();
         let sources = div()
             .w_full()
@@ -3703,6 +3708,7 @@ impl AgentSurface {
                 settings_control("picker-settings", p)
                     .child(tracked(&self.frame, "picker-settings".into(), false))
                     .on_click(cx.listener(|this, _, w, cx| {
+                        this.close_picker(false, w, cx);
                         this.dispatch_intent(AgentIntent::Pick(Run::Settings), w, cx);
                     })),
             );
@@ -4278,6 +4284,8 @@ fn parse_hex_accent(raw: &str) -> Option<u32> {
 fn settings_control(id: &'static str, p: Palette) -> Stateful<Div> {
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label("Lever Settings")
         .relative()
         .flex_none()
         .h(px(26.))
@@ -5501,7 +5509,7 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Div {
         let state = &controller.state;
-        let free = state.connected && !state.loading && !state.sending && !state.needs_model_choice();
+        let free = state.connected && !state.loading && !state.sending && !state.needs_first_run_card();
         let fill = if p.is_dark() {
             style::mix(p.canvas, p.surface, 0.3)
         } else {
@@ -5569,6 +5577,8 @@ impl AgentSurface {
             .child(
                 div()
                     .id(id)
+                    .role(Role::Button)
+                    .aria_label("Lever Settings")
                     .relative()
                     .h(px(30.))
                     .px(px(8.))
@@ -5583,7 +5593,7 @@ impl AgentSurface {
                     .hover(move |s| s.bg(rgb(style::hover_fill(p))).text_color(rgb(p.text)))
                     .child(icon("gear", p.muted, 14.))
                     .child("Lever Settings")
-                    .child(tracked(&self.frame, "open-lever-settings".into(), false))
+                    .child(tracked(&self.frame, id.to_string(), false))
                     .on_click(cx.listener(|this, _, w, cx| {
                         this.action(ThreadAction::OpenSettings { page: None }, w, cx);
                     })),
@@ -7460,7 +7470,7 @@ impl Render for AgentSurface {
                 let (needs_choice, form_open, list_view, confirm_delete) = {
                     let a = &this.model.read(cx).agent;
                     (
-                        a.state().needs_model_choice(),
+                        a.state().needs_first_run_card(),
                         a.project_form_open(),
                         a.state().list_view,
                         a.confirm_delete(),

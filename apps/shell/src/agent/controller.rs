@@ -676,7 +676,7 @@ impl AgentController {
     pub fn new(configured: bool) -> Self {
         let state = AgentState::new(configured);
         let seen_catalog_epoch = state.catalog_epoch;
-        let was_choosing = state.needs_model_choice();
+        let was_choosing = state.needs_first_run_card();
         Self {
             state,
             drawer_up: false,
@@ -1026,7 +1026,8 @@ impl AgentController {
 
     /// Pure read-only calculation of the open slash menu, if any.
     pub fn menu(&self) -> Option<Menu> {
-        if self.state.needs_model_choice() || self.state.list_view || self.confirm_delete || self.project_form_open() {
+        if self.state.needs_first_run_card() || self.state.list_view || self.confirm_delete || self.project_form_open()
+        {
             return None;
         }
         if self.dismissed.as_deref() == Some(self.current_draft.as_str()) {
@@ -1080,7 +1081,7 @@ impl AgentController {
         self.picker_open = false;
         self.share_menu = None;
         self.visual_picker_target = None;
-        self.was_choosing = self.state.needs_model_choice();
+        self.was_choosing = self.state.needs_first_run_card();
     }
 
     /// Handles an event arriving from Lever's surface socket.
@@ -1359,7 +1360,7 @@ impl AgentController {
                 if !self.state.turns.is_empty() {
                     effects.push(AgentEffect::ScrollToBottom);
                 }
-                let target = if self.state.list_view || self.state.needs_model_choice() {
+                let target = if self.state.list_view || self.state.needs_first_run_card() {
                     FocusTarget::Surface
                 } else {
                     FocusTarget::Composer
@@ -1388,7 +1389,7 @@ impl AgentController {
                 effects.push(AgentEffect::RefreshWindows);
             }
             AgentIntent::TakeKeyboard => {
-                let target = if self.state.list_view || self.state.needs_model_choice() {
+                let target = if self.state.list_view || self.state.needs_first_run_card() {
                     FocusTarget::Surface
                 } else {
                     FocusTarget::Composer
@@ -2038,7 +2039,7 @@ impl AgentController {
     }
 
     fn reconcile_ui(&mut self, effects: &mut Vec<AgentEffect>) {
-        let needs_choice = self.state.needs_model_choice();
+        let needs_choice = self.state.needs_first_run_card();
         if self.was_choosing && !needs_choice {
             self.was_choosing = false;
             if !self.state.list_view {
@@ -2071,6 +2072,10 @@ impl AgentController {
         if self.seen_catalog_epoch != self.state.catalog_epoch {
             self.seen_catalog_epoch = self.state.catalog_epoch;
             self.asked_offer = false;
+            self.asked_instance_offers.clear();
+            if self.state.instances.is_empty() {
+                self.asked_instances = false;
+            }
             self.asked_efforts.clear();
             self.asked_commands = None;
             self.asked_home = false;
@@ -3198,7 +3203,8 @@ impl AgentController {
                 }
             }
             Run::Settings => {
-                if typed {
+                self.picker_open = false;
+                if typed || self.current_draft.starts_with('/') {
                     self.set_composer_text("", effects);
                 }
                 if self.apply_action(ThreadAction::OpenSettings { page: None }, effects) {
@@ -3264,7 +3270,8 @@ impl AgentController {
     }
 
     fn enter(&mut self, effects: &mut Vec<AgentEffect>) {
-        if self.state.needs_model_choice() || self.state.list_view || self.confirm_delete || self.project_form_open() {
+        if self.state.needs_first_run_card() || self.state.list_view || self.confirm_delete || self.project_form_open()
+        {
             return;
         }
         if let Some(menu) = self.menu()
@@ -3291,7 +3298,7 @@ impl AgentController {
         if trimmed.is_empty() {
             return;
         }
-        if self.state.needs_model_choice() {
+        if self.state.needs_first_run_card() {
             return;
         }
         if self.state.no_models_available() {

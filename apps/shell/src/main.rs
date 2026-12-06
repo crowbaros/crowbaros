@@ -343,9 +343,9 @@ fn tick(model: &Entity<Model>, cx: &mut App) -> bool {
     if timer_changed && let Some(w) = calendar_handle {
         let _ = w.update(cx, |_, _, cx| cx.notify());
     }
-    let drawer_changed = drawer::sync_external_drawer_place(model, cx);
+    drawer::spawn_sync_external_drawer_place(model, cx);
     notifications::follow_agent(model, cx);
-    refresh || drawer_changed
+    refresh
 }
 
 fn main() -> anyhow::Result<()> {
