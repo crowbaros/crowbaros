@@ -350,6 +350,16 @@ class Compare(unittest.TestCase):
                          ('runs of one scenario, and noise is measured over the whole suite', None))
         self.assertFalse(report['regressed'])
 
+    def test_timings_of_runs_that_reached_different_scenarios_are_not_judged(self):
+        second = made_up()
+        second['scenarios']['snapshots'] = {'result': 'pass', 'checks': [check('a snapshot is taken')]}
+        second['timings']['bar-after-workspaces-change']['value'] = 90.0
+        report = scorecard.compare(made_up(), second, NOISE)
+        timing = report['timings'][0]
+        self.assertEqual((timing['verdict'], timing['threshold']),
+                         ('runs that did not reach the same scenarios', None))
+        self.assertFalse(report['regressed'])
+
     def test_a_timing_measured_in_one_run_alone_is_not_judged(self):
         timing, report = self.timing(24.0, None)
         self.assertEqual(timing['verdict'], 'measured in one run alone')
@@ -501,7 +511,8 @@ class CommandLine(unittest.TestCase):
         self.assertIn('RAN DIFFERENTLY: snapshots: not run -> pass', out)
         self.assertIn('SKIPPED DIFFERENTLY: boot-lock / a wrong password does not unlock: pass -> skipped — why',
                       out)
-        self.assertIn('NOT JUDGED: bar-after-workspaces-change 24.0 -> 90.0 ms: no measured noise', out)
+        self.assertIn('NOT JUDGED: bar-after-workspaces-change 24.0 -> 90.0 ms: '
+                      'runs that did not reach the same scenarios', out)
         self.assertIn('SHOT ONLY IN A: apps-dark-editor', out)
 
 
@@ -510,12 +521,24 @@ class Noise(unittest.TestCase):
     on one target."""
 
     def runs(self, values, **changes):
+        """Runs of the whole suite that passed, each with its bar timing."""
         cards = []
         for n, value in enumerate(values):
-            card = made_up(written=f'2026-12-06T10:0{n}:00Z', **changes)
+            card = made_up(written=f'2026-12-06T10:0{n}:00Z', result='pass', **changes)
+            card['scenarios']['snapshots'] = {'result': 'pass', 'checks': [check('a snapshot is taken')]}
             card['timings']['bar-after-workspaces-change']['value'] = value
             cards.append(card)
         return cards
+
+    def test_a_run_that_failed_or_did_not_reach_every_scenario_is_refused(self):
+        # A run cut short made fewer changes of workspace: its timing is of
+        # other work, and would go into the noise.
+        cards = self.runs([24.0, 25.0, 900.0])
+        cards[2]['scenarios']['snapshots'] = {'result': 'not run', 'checks': []}
+        cards[2]['result'] = 'fail'
+        with self.assertRaises(scorecard.Unreadable) as refused:
+            scorecard.noise(cards)
+        self.assertIn('passed', str(refused.exception))
 
     def test_the_threshold_is_the_spread_of_the_runs(self):
         measured = scorecard.noise(self.runs([24.0, 26.5, 25.0]))

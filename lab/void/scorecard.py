@@ -240,7 +240,14 @@ def _timings_apart(a, b):
         return 'runs of different scenarios'
     if a.get('only') is not None:
         return 'runs of one scenario, and noise is measured over the whole suite'
+    if _reached(a) != _reached(b):
+        return 'runs that did not reach the same scenarios'
     return None
+
+
+def _reached(scorecard):
+    """The scenarios a run got to, whatever came of them."""
+    return {name for name, scenario in scorecard['scenarios'].items() if scenario.get('result') != 'not run'}
 
 
 def compare(a, b, noise):
@@ -384,6 +391,9 @@ def noise(scorecards):
         raise Unreadable('noise is measured over runs of one commit on one target, renderer, and GPU')
     if any(s.get('only') is not None for s in scorecards):
         raise Unreadable('noise is measured over runs of the whole suite, not of one scenario')
+    if any(s.get('result') != 'pass' or _reached(s) != set(s['scenarios']) for s in scorecards):
+        raise Unreadable('noise is measured over runs of the whole suite that passed: a run cut short '
+                         'timed other work')
     if len({s['written'] for s in scorecards}) != len(scorecards):
         raise Unreadable('noise is measured over runs that are each different: one was given more than once')
     measured = {}

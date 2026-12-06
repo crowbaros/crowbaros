@@ -301,8 +301,8 @@ DIFFERENTLY` (a scenario skipped or not run in one run and not the other),
 `SKIPPED DIFFERENTLY`, `SLOWER`, `FASTER`, `WITHIN NOISE`, `NOT JUDGED` (a
 timing with no measured noise, measured in one run alone, or from runs on
 different targets, with different renderers or GPUs, of different scenarios,
-or of one scenario, since noise is measured over the whole suite), `SHOT
-ONLY IN A` or `B`, and `DIFFERS` when the runs
+of one scenario, since noise is measured over the whole suite, or that did
+not reach the same scenarios), `SHOT ONLY IN A` or `B`, and `DIFFERS` when the runs
 differ in uncommitted changes, target, `only`, Model, or harness. A detail
 of several lines is put on one. The last line is `RESULT: nothing regressed` or `RESULT: regressed:`
 with what did. Either run being no evidence adds `NOT EVIDENCE`. The JSON
@@ -321,7 +321,8 @@ commit, and held by target in `timing_noise.json`. It is the spread of the
 runs' values, so only a move larger than any seen between runs of the same
 commit counts. To measure it, run the whole suite at least three times on
 one commit with no changes, on one target, renderer, and GPU, then give each
-run once. A run of one scenario is refused: a timing is over all a run did.
+run once. A run of one scenario is refused, and so is a run that failed or
+did not reach every scenario: a timing is over all a run did.
 
 ```sh
 lab/void/scorecard.py noise RUN RUN RUN --write
