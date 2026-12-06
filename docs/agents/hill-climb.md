@@ -124,8 +124,11 @@ build is written to its disk first.
 
 ### 4. Compare
 
+With no last scorecard there is nothing to compare: skip this step, and take
+every failure in the new scorecard as new in step 5.
+
 ```sh
-lab/void/scorecard.py compare "$last" "$run"
+[ -n "$last" ] && lab/void/scorecard.py compare "$last" "$run"
 ```
 
 Each line starts with what it reports. The ones the hill climb acts on:
@@ -225,12 +228,25 @@ The desktop check's `<name>` scenario failed on `main` at <commit>, on <the VM, 
 **Rerun only this scenario:**
 
 ```sh
-lab/void/desktop_check.py --only <name>
+<the command for the run's target, below>
 ```
 
 Filed by the hill climb (`docs/agents/hill-climb.md`). Keep the first line:
 the next run finds this issue by it.
 ````
+
+The rerun command is for the target the run was on, since a failure on real
+hardware may pass on the VM:
+
+```sh
+lab/void/desktop_check.py --only <name>                      # the VM
+CROWBAR_HARDWARE=<ssh destination> \
+  lab/void/desktop_check.py --target hardware --only <name>  # real hardware
+```
+
+For real hardware, the body also says to write a lab build of the commit to
+the machine's disk first, and leaves `<ssh destination>` as it is: the
+machine is never named.
 
 `gh` cannot attach an image. List the shots that show the failure by name,
 and put their paths in the report, so the person drops them into the issue.
@@ -294,7 +310,10 @@ the person, so it may name the runner's paths.
 ## Picking up a finding
 
 Run the issue's scenario alone on `main`, then on your branch, and compare
-the two:
+the two. Use the issue's own rerun command, so both runs are on the target
+the finding came from: for real hardware that is `--target hardware`, with a
+lab build of each commit freshly written to the machine's disk before its
+run.
 
 ```sh
 lab/void/desktop_check.py --only <name>                # on main: it fails
