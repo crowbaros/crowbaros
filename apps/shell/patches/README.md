@@ -176,3 +176,19 @@ Upstream tracks the hidden half as zed#66730; nothing upstream clips the
 bounds yet. `TestWindow` and `VisualTestContext` gain `simulate_a11y_action`,
 so `crowbar-ui`'s `tree_check` tests can send a Click as AT-SPI's DoAction
 does.
+
+### pointer-leave: nothing is hovered once the pointer leaves a window
+
+When the pointer leaves a window, Wayland says `wl_pointer.leave` and GPUI
+gives the window a `MouseExited`. GPUI kept the pointer's last position and
+went on hit testing at it, so the element under that spot stayed hovered. An
+`on_hover` that `MouseExited` turned off was turned on again the next frame,
+and a tooltip, which did not listen for `MouseExited` at all, stayed until the
+pointer came back to the window (#615). A mouse is seldom on an element as it
+leaves, since it moves across the window first; an absolute pointer, as a
+VM's tablet, can jump straight from the element to another window.
+
+With the patch the window keeps that the pointer left, until the next event
+that places it, and nothing is under it meanwhile. It draws again, so hover
+styles go, and a tooltip goes, or is not shown if it was waiting to show.
+`libs/crowbar-ui/tests/pointer_leave.rs` drives it through GPUI's test window.

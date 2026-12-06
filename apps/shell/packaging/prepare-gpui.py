@@ -41,6 +41,7 @@ PATCHES = [
     "gpui-pre-0.3.15-server-decorations.patch",
     "gpui-pre-0.3.15-a11y-tree.patch",
     "gpui-pre-0.3.15-a11y-scroll-clip.patch",
+    "gpui-pre-0.3.15-pointer-leave.patch",
 ]
 MARKER = ".crowbaros-generated"
 

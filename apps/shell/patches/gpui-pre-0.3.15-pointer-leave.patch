@@ -1,0 +1,115 @@
+diff --git a/gpui/src/elements/div.rs b/gpui/src/elements/div.rs
+--- a/gpui/src/elements/div.rs
++++ b/gpui/src/elements/div.rs
+@@ -3324,6 +3324,7 @@ impl Interactivity {
+                     let source_bounds = hitbox.bounds;
+                     move |window: &Window| {
+                         !window.last_input_was_keyboard()
++                            && !window.pointer_left()
+                             && pending_mouse_down.borrow().is_none()
+                             && source_bounds.contains(&window.mouse_position())
+                     }
+@@ -3909,6 +3910,17 @@ pub(crate) fn register_tooltip_mouse_handlers(
+         }
+     });
+ 
++    // The pointer left the window, from on the element or its tooltip, with
++    // no move off them first. Neither is under it now.
++    window.on_mouse_event({
++        let active_tooltip = active_tooltip.clone();
++        move |_: &MouseExitEvent, phase, window: &mut Window, _cx| {
++            if phase.capture() {
++                clear_active_tooltip(&active_tooltip, window);
++            }
++        }
++    });
++
+     window.on_mouse_event({
+         let active_tooltip = active_tooltip.clone();
+         move |_: &ScrollEvent, _phase, window: &mut Window, _cx| {
+diff --git a/gpui/src/window.rs b/gpui/src/window.rs
+--- a/gpui/src/window.rs
++++ b/gpui/src/window.rs
+@@ -1277,6 +1277,9 @@ pub struct Window {
+     focus_lost_path: SmallVec<[FocusId; 8]>,
+     default_prevented: bool,
+     mouse_position: Point<Pixels>,
++    /// The pointer left the window, and has not come back. The window keeps
++    /// its last position, but nothing in it is under the pointer.
++    pointer_left: bool,
+     mouse_hit_test: HitTest,
+     modifiers: Modifiers,
+     capslock: Capslock,
+@@ -2476,6 +2479,7 @@ impl Window {
+             focus_lost_path: SmallVec::new(),
+             default_prevented: true,
+             mouse_position,
++            pointer_left: false,
+             mouse_hit_test: HitTest::default(),
+             modifiers,
+             capslock,
+@@ -3794,6 +3798,21 @@ impl Window {
+         self.mouse_position
+     }
+ 
++    /// Whether the pointer left the window and has not come back. Its last
++    /// position is still [`Self::mouse_position`], but nothing is hovered.
++    pub fn pointer_left(&self) -> bool {
++        self.pointer_left
++    }
++
++    /// What is under the pointer in `frame`: nothing, once it left the window.
++    fn pointer_hit_test(&self, frame: &Frame) -> HitTest {
++        if self.pointer_left {
++            HitTest::default()
++        } else {
++            frame.hit_test(self.mouse_position)
++        }
++    }
++
+     /// Captures the pointer for the given hitbox. While captured, all mouse move and mouse up
+     /// events will be routed to listeners that check this hitbox's `is_hovered` status,
+     /// regardless of actual hit testing. This enables drag operations that continue
+@@ -4175,7 +4194,7 @@ impl Window {
+             tooltip_element = self.prepaint_tooltip(cx);
+         }
+ 
+-        self.mouse_hit_test = self.next_frame.hit_test(self.mouse_position);
++        self.mouse_hit_test = self.pointer_hit_test(&self.next_frame);
+ 
+         // Now actually paint the elements.
+         #[cfg(feature = "profiler")]
+@@ -6264,6 +6283,8 @@ impl Window {
+             }
+             PlatformInput::MouseExited(mouse_exited) => {
+                 self.modifiers = mouse_exited.modifiers;
++                // What was under the pointer is not now, so hover styles go.
++                self.refresh();
+                 PlatformInput::MouseExited(mouse_exited)
+             }
+             PlatformInput::ModifiersChanged(modifiers_changed) => {
+@@ -6356,6 +6377,15 @@ impl Window {
+             PlatformInput::KeyDown(_) | PlatformInput::KeyUp(_) => event,
+         };
+ 
++        // The pointer leaves as the platform says, with no move outside the
++        // window first, and is back with the next event that places it.
++        if event.mouse_event().is_some() || event.touch_event().is_some() {
++            self.pointer_left = matches!(
++                event,
++                PlatformInput::MouseExited(_) | PlatformInput::FileDrop(FileDropEvent::Exited)
++            );
++        }
++
+         if let Some(any_mouse_event) = event.mouse_event() {
+             self.dispatch_mouse_event(any_mouse_event, cx);
+         } else if let Some(any_key_event) = event.keyboard_event() {
+@@ -6573,7 +6603,7 @@ impl Window {
+     }
+ 
+     fn dispatch_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {
+-        self.mouse_hit_test = self.rendered_frame.hit_test(self.mouse_position());
++        self.mouse_hit_test = self.pointer_hit_test(&self.rendered_frame);
+ 
+         #[cfg(any(feature = "inspector", debug_assertions))]
+         if self.is_inspector_picking(cx) {
