@@ -207,10 +207,10 @@ impl<'a> Journal<'a> {
             (Taken::Launcher, Some(found)) => found == beneath::Kind::File,
         };
         if !fits {
-            eprintln!(
+            crate::vendor_apps::emit_err_line(&format!(
                 "crowbar-install: ~/{path} is not the {} the app put there, so it is left as it is",
                 if kind == Taken::Link { "link" } else { "file" }
-            );
+            ));
             return Ok(());
         }
         let had = there.is_some();
@@ -264,10 +264,10 @@ impl<'a> Journal<'a> {
         self.home.write_record(&self.app, record)?;
         self.done = true;
         for problem in self.clean_up() {
-            eprintln!(
+            crate::vendor_apps::emit_err_line(&format!(
                 "crowbar-install: {} is installed, but {problem}; the next run tries again",
                 self.app
-            );
+            ));
         }
         Ok(())
     }
@@ -339,7 +339,9 @@ fn stop_step(
         return Ok(());
     }
     if crate::vendor_apps::step::stop_left(step, id, wait)? {
-        eprintln!("crowbar-install: {app}'s install step had left processes running, and they are stopped");
+        crate::vendor_apps::emit_err_line(&format!(
+            "crowbar-install: {app}'s install step had left processes running, and they are stopped"
+        ));
     }
     Ok(())
 }
@@ -347,10 +349,10 @@ fn stop_step(
 /// Says that an install is not put back yet, and why: its journal is kept
 /// for the next run.
 fn report_kept(app: &str, why: &str) {
-    eprintln!(
+    crate::vendor_apps::emit_err_line(&format!(
         "crowbar-install: {app}'s last install is not put back yet: {why}. Its journal is kept, and the next \
          run tries again"
-    );
+    ));
 }
 
 /// Says whether an install was put back whole, or what could not be.
@@ -363,12 +365,12 @@ fn report_undone(app: &str, problems: Vec<String>, stopped: bool) {
         }
         return;
     }
-    eprintln!(
+    crate::vendor_apps::emit_err_line(&format!(
         "crowbar-install: {app}'s last install could not all be put back, and its journal is kept, so the \
          next run tries again:"
-    );
+    ));
     for problem in problems {
-        eprintln!("  {problem}");
+        crate::vendor_apps::emit_err_line(&format!("  {problem}"));
     }
 }
 
@@ -518,7 +520,9 @@ pub fn recover(home: &Home, app: &str) -> Result<(), String> {
             .is_some_and(|r| r.install_id == written.id);
     if committed {
         for problem in clean_up(home, app, &written.entries) {
-            eprintln!("crowbar-install: {app} is installed, but {problem}; the next run tries again");
+            crate::vendor_apps::emit_err_line(&format!(
+                "crowbar-install: {app} is installed, but {problem}; the next run tries again"
+            ));
         }
     } else {
         report_undone(app, undo(home, app, &written.entries), true);
@@ -535,7 +539,9 @@ pub fn journals(names: &[String]) -> Vec<String> {
         .filter_map(|(file, app)| match check_name(app) {
             Ok(()) => Some(app.to_string()),
             Err(_) => {
-                eprintln!("crowbar-install: {file} is not an app's journal, so it is left as it is");
+                crate::vendor_apps::emit_err_line(&format!(
+                    "crowbar-install: {file} is not an app's journal, so it is left as it is"
+                ));
                 None
             }
         })

@@ -563,3 +563,75 @@ fn save_rejects_bad_recipe_and_writes_nothing() {
     assert_eq!(out.status.code(), Some(2));
     assert!(!home.join(".config/crowbaros/recipes/bad-app.toml").exists());
 }
+
+#[test]
+fn root_recipe_preflight_conflict_refuses_before_raising_root_ask() {
+    let dir = TempDir::new("root-preflight");
+    let home = dir.0.join("home");
+    let shipped = dir.0.join("shipped");
+    let missing_sock = dir.0.join("must-never-connect.sock");
+    fs::create_dir_all(home.join(".local/bin")).unwrap();
+    fs::create_dir_all(&shipped).unwrap();
+    // Place the person's own file where the recipe wants to link `rooted`.
+    fs::write(home.join(".local/bin/rooted"), b"#!/bin/sh\necho mine\n").unwrap();
+
+    let server = StandIn::new();
+    let asset = format!("rooted-{ARCH}.tar.gz");
+    server.publish_github(
+        "example/rooted",
+        "v1.0.0",
+        &asset,
+        tarball("rooted", b"#!/bin/sh\necho 'rooted 1.0.0'\n"),
+    );
+
+    let recipe = format!(
+        r#"description = "App with root acts and a conflicting link"
+format = "tarball"
+updates_itself = false
+version = ["rooted", "--version"]
+
+[origin]
+github = "example/rooted"
+api = "{}"
+
+[assets]
+{ARCH} = "{asset}"
+
+[checksum]
+source = "github-digest"
+
+[links]
+rooted = "bin/rooted"
+
+[root]
+packages = ["libfoo"]
+"#,
+        server.base()
+    );
+    fs::write(shipped.join("rooted.toml"), recipe).unwrap();
+
+    // If preflight failed to catch the link conflict first, crowbar would try to
+    // connect to `missing_sock` and fail with unavailable instead of conflict.
+    let out = run_crowbar(
+        &home,
+        &shipped,
+        &missing_sock,
+        None,
+        &["vendor-apps", "install", "rooted", "--json"],
+        None,
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "expected conflict exit 3 before touching root helper; stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(err["error"]["kind"], "conflict");
+    assert_eq!(
+        server.downloads.load(Ordering::SeqCst),
+        0,
+        "must not download on preflight conflict"
+    );
+}

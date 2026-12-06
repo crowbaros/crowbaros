@@ -14,5 +14,5 @@
 ## Consequences
 
 - Asking the Agent to install a vendor app with a shipped recipe (such as `claude-code`, `codex`, `google-chrome`, or `t3-code`) uses `vendor_apps_list` and `vendor_apps_install` directly. Asking for an app without a recipe lets the Agent author and verify a recipe with `vendor_apps_save` and then install it the same way.
-- Lever runs non-root `crowbar` OS actions off its main event loop with a 170-second timeout (matching the in-turn root wait inside the MCP bridge's 210-second limit) so downloads and recipes waiting on a Fulcrum ask neither time out at 10 seconds nor stall the Agent's surface.
+- Lever runs non-root `crowbar` OS actions off its main event loop with a 170-second timeout (matching the in-turn root wait inside the MCP bridge's 210-second limit) so downloads and recipes waiting on a Fulcrum ask neither time out at 10 seconds nor stall the Agent's surface. Because `vendor-apps` declares `needs_root: false` (so Lever needs no per-action code), a `[root]` recipe ask invoked from Lever must be answered within that 170-second in-turn window rather than parking past it; generalizing parked asks across arbitrary async actions is left to a future change if needed.
 - `crowbar-install/` as a separate Cargo project is retired; its unit tests, integration tests, and recipes run under `libs/crowbar-actions` in CI.

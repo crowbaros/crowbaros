@@ -177,7 +177,9 @@ impl Home {
                 continue;
             };
             if crate::vendor_apps::recipe::check_name(app).is_err() {
-                eprintln!("crowbar-install: {name} is not an app's set-aside folder, so it is left as it is");
+                crate::vendor_apps::emit_err_line(&format!(
+                    "crowbar-install: {name} is not an app's set-aside folder, so it is left as it is"
+                ));
             } else if crate::vendor_apps::journal::kept(self, app) {
                 // The journal kept is what decides for this app, next time.
             } else if self.backup(app).exists() {
@@ -189,11 +191,13 @@ impl Home {
                 continue;
             }
             if crate::vendor_apps::recipe::check_name(name).is_err() {
-                eprintln!("crowbar-install: {name} is not an app's folder, so it is left as it is");
+                crate::vendor_apps::emit_err_line(&format!(
+                    "crowbar-install: {name} is not an app's folder, so it is left as it is"
+                ));
             } else if crate::vendor_apps::journal::kept(self, name) {
                 // The journal kept is what decides for this app, next time.
             } else if let Err(e) = self.remove_app(name) {
-                eprintln!("crowbar-install: {e}");
+                crate::vendor_apps::emit_err_line(&format!("crowbar-install: {e}"));
             }
         }
         Ok(Lock { _file: file })
@@ -208,7 +212,9 @@ impl Home {
             // The install is whole; what it set aside going is tidying, and
             // the next run tries again.
             if let Err(e) = self.drop_backup(name) {
-                eprintln!("crowbar-install: {name} is installed, but {e}; the next run tries again");
+                crate::vendor_apps::emit_err_line(&format!(
+                    "crowbar-install: {name} is installed, but {e}; the next run tries again"
+                ));
             }
             return Ok(());
         }

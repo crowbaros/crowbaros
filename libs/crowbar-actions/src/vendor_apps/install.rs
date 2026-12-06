@@ -2,16 +2,16 @@
 //! remove.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use crowbar_ipc::root_helper::OutputStream;
+use crowbar_ipc::root_helper::RootAct;
 
 use crate::error::ActionError;
 use crate::root_helper;
 use crate::vendor_apps::format::appimage::{self, AppImage};
 use crate::vendor_apps::journal::Journal;
 use crate::vendor_apps::origin::{self, Release};
-use crate::vendor_apps::recipe::{Format, Found, Places, Recipe, RootCommand, with_version};
+use crate::vendor_apps::recipe::{Format, Found, Places, RootCommand, with_version};
 use crate::vendor_apps::store::{AppImageRecord, Home, Lock, Record, STAGED};
 use crate::vendor_apps::{
     CheckedRelease, VendorAppDetails, VendorAppInstallResult, VendorAppList, VendorAppRemoveResult, VendorAppSaveArgs,
@@ -37,21 +37,6 @@ impl Context {
             arch: std::env::consts::ARCH,
             musl: machine::is_musl(),
         })
-    }
-
-    /// Constructs a context rooted at explicit directories (for tests).
-    pub fn with_paths(home: PathBuf, shipped: PathBuf) -> Context {
-        let home = Home::at(&home);
-        let places = Places {
-            person: home.recipes(),
-            shipped,
-        };
-        Context {
-            home,
-            places,
-            arch: std::env::consts::ARCH,
-            musl: machine::is_musl(),
-        }
     }
 
     /// The recipe of this name, saying where it came from, or why there is
@@ -93,6 +78,16 @@ fn refuse_systems_root() -> Result<(), ActionError> {
     Ok(())
 }
 
+fn record_version(cx: &Context, name: &str, record: Option<&Record>) -> (Option<String>, Option<String>) {
+    match record {
+        Some(rec) => match reported_version(cx, name, rec) {
+            Ok(v) => (Some(v), None),
+            Err(e) => (None, Some(e)),
+        },
+        None => (None, None),
+    }
+}
+
 /// Lists every known vendor-app recipe (shipped and person's own, plus any
 /// installed app whose recipe is missing) with installed status and version.
 pub fn list_apps(cx: &Context) -> Result<VendorAppList, ActionError> {
@@ -107,13 +102,7 @@ pub fn list_apps(cx: &Context) -> Result<VendorAppList, ActionError> {
     for name in all_names {
         let found = by_name.get(&name);
         let record = installed.get(&name);
-        let (version, version_error) = match record {
-            Some(rec) => match reported_version(cx, &name, rec) {
-                Ok(v) => (Some(v), None),
-                Err(e) => (None, Some(e)),
-            },
-            None => (None, None),
-        };
+        let (version, version_error) = record_version(cx, &name, record);
         let summary = match found {
             Some(f) => VendorAppSummary {
                 name: name.clone(),
@@ -163,13 +152,7 @@ pub fn show_app(cx: &Context, name: &str) -> Result<VendorAppDetails, ActionErro
     if found.is_none() && record.is_none() {
         return Err(missing_recipe_error(cx, name));
     }
-    let (version, version_error) = match &record {
-        Some(rec) => match reported_version(cx, name, rec) {
-            Ok(v) => (Some(v), None),
-            Err(e) => (None, Some(e)),
-        },
-        None => (None, None),
-    };
+    let (version, version_error) = record_version(cx, name, record.as_ref());
     let installed_path = record.as_ref().map(|_| cx.home.app(name).display().to_string());
     match found {
         Some(f) => {
@@ -324,7 +307,9 @@ pub fn install(cx: &Context, name: &str) -> Result<(), String> {
 
 /// Typed `vendor-apps install`: carries out the recipe, running any `[root]`
 /// acts through Base's root helper behind one Fulcrum ask before touching
-/// anything in home. On a `no`, nothing runs and nothing changes.
+/// anything in home. Pre-install checks (asset, checksum, lock recovery,
+/// `link_is_free`, `step::check_free`) run first so a recipe that cannot
+/// install never raises a root ask. On a `no`, nothing runs and nothing changes.
 pub fn install_app(cx: &Context, root_helper_socket: &Path, name: &str) -> Result<VendorAppInstallResult, ActionError> {
     refuse_systems_root()?;
     let found = cx.recipe(name)?;
@@ -335,26 +320,77 @@ pub fn install_app(cx: &Context, root_helper_socket: &Path, name: &str) -> Resul
         .machine(cx.arch, cx.musl)
         .map_err(ActionError::invalid_input)?;
     let release = origin::release(&found.recipe, &machine).map_err(ActionError::unavailable)?;
-    let root_acts_ran = run_recipe_root_install_acts(root_helper_socket, &found.recipe, &release.tag)?;
+    let root_acts = found.recipe.install_root_acts(&release.tag);
+    let root_acts_ran = if root_acts.is_empty() {
+        0
+    } else {
+        preflight_install(cx, &found, &release, &machine, None)?;
+        run_root_acts(root_helper_socket, "root", &root_acts)?
+    };
     let lock = cx.home.lock().map_err(ActionError::io)?;
     put_in_place(cx, &found, &release, &lock, root_acts_ran).map_err(classify_install_error)
 }
 
-fn run_recipe_root_install_acts(
-    root_helper_socket: &Path,
-    recipe: &Recipe,
-    release_tag: &str,
-) -> Result<usize, ActionError> {
-    let acts = recipe.install_root_acts(release_tag);
+enum Preflight {
+    Proceed,
+    Skipped(String),
+}
+
+/// Validates release asset, checksum metadata, kept journals, link freedom,
+/// install-step path freedom, and (for updates) that the installed record has
+/// not changed, before raising any Fulcrum root ask.
+fn preflight_install(
+    cx: &Context,
+    found: &Found,
+    release: &Release,
+    machine: &str,
+    expected_record: Option<&Record>,
+) -> Result<Preflight, ActionError> {
+    let recipe = &found.recipe;
+    let name = &found.name;
+    let asset_name = recipe
+        .asset_of(machine, &release.tag)
+        .map_err(ActionError::invalid_input)?;
+    let asset = release.asset(&asset_name).map_err(ActionError::unavailable)?;
+    let _ = checksum::expected(&recipe.checksum, release, asset, machine).map_err(ActionError::unavailable)?;
+    let _lock = cx.home.lock().map_err(ActionError::io)?;
+    crate::vendor_apps::journal::refuse_while_kept(&cx.home, name, "installed").map_err(ActionError::conflict)?;
+    let replacing = cx.home.record(name).map_err(ActionError::io)?;
+    if let Some(expected) = expected_record {
+        match replacing.as_ref() {
+            Some(now) if now == expected => {}
+            None => {
+                return Ok(Preflight::Skipped(format!(
+                    "{name} was removed while its update was looked up, so it is not installed again."
+                )));
+            }
+            Some(_) => {
+                return Ok(Preflight::Skipped(format!(
+                    "{name} was installed again while its update was looked up, so it is left as it now is."
+                )));
+            }
+        }
+    }
+    if let Some(step) = &recipe.install {
+        let made_before = replacing.as_ref().map(|old| old.creates.as_slice()).unwrap_or_default();
+        step::check_free(&cx.home, name, step, made_before).map_err(classify_install_error)?;
+    }
+    for link in recipe.links_for(cx.arch).keys() {
+        cx.home.link_is_free(link, name).map_err(classify_install_error)?;
+    }
+    Ok(Preflight::Proceed)
+}
+
+fn run_root_acts(root_helper_socket: &Path, label: &str, acts: &[RootAct]) -> Result<usize, ActionError> {
     if acts.is_empty() {
         return Ok(0);
     }
     emit_out_line(&format!(
-        "Running {} root {} behind one Fulcrum ask...",
+        "Running {} {label} {} behind one Fulcrum ask...",
         acts.len(),
         if acts.len() == 1 { "act" } else { "acts" }
     ));
-    root_helper::run_acts_streaming(root_helper_socket, &acts, |stream, text| {
+    root_helper::run_acts_streaming(root_helper_socket, acts, |stream, text| {
         crate::vendor_apps::emit_chunk(stream, text);
     })?;
     Ok(acts.len())
@@ -788,13 +824,21 @@ pub fn update_apps(
     if failed.is_empty() {
         Ok(VendorAppUpdateResult { results })
     } else if failed.len() == 1
-        && names.len() == 1
         && let Some(err) = first_error
     {
         Err(err)
     } else {
-        let kind = first_error.map(|e| e.kind).unwrap_or(crate::error::ErrorKind::IoError);
-        Err(ActionError::new(kind, format!("not updated: {}", failed.join(", "))))
+        let (kind, detail) = match first_error {
+            Some(err) => (
+                err.kind,
+                format!("not updated: {} ({})", failed.join(", "), err.message),
+            ),
+            None => (
+                crate::error::ErrorKind::IoError,
+                format!("not updated: {}", failed.join(", ")),
+            ),
+        };
+        Err(ActionError::new(kind, detail))
     }
 }
 
@@ -927,7 +971,23 @@ fn update_one(
         )),
     }
     emit_out_line(&found.describe());
-    let root_acts_ran = run_recipe_root_install_acts(root_helper_socket, &found.recipe, &release.tag)?;
+    let root_acts = found.recipe.install_root_acts(&release.tag);
+    let root_acts_ran = if root_acts.is_empty() {
+        0
+    } else {
+        if let Preflight::Skipped(msg) = preflight_install(cx, &found, &release, &machine, Some(record))? {
+            emit_out_line(&msg);
+            return Ok(VendorAppUpdateItem {
+                name: name.to_string(),
+                status: "skipped".to_string(),
+                release: Some(release.tag),
+                version: None,
+                message: Some(msg),
+                root_acts_ran: 0,
+            });
+        }
+        run_root_acts(root_helper_socket, "root", &root_acts)?
+    };
     let lock = cx.home.lock().map_err(ActionError::io)?;
     // The release was looked up with no lock held; another run may have
     // removed or installed the app meanwhile.
@@ -1001,15 +1061,7 @@ pub fn remove_app(cx: &Context, root_helper_socket: &Path, name: &str) -> Result
             crate::vendor_apps::recipe::check_root_command(cmd).map_err(ActionError::corrupt_state)?;
             acts.push(cmd.to_root_act(None));
         }
-        emit_out_line(&format!(
-            "Running {} root removal {} behind one Fulcrum ask...",
-            acts.len(),
-            if acts.len() == 1 { "act" } else { "acts" }
-        ));
-        root_helper::run_acts_streaming(root_helper_socket, &acts, |stream, text| {
-            crate::vendor_apps::emit_chunk(stream, text);
-        })?;
-        root_acts_ran = acts.len();
+        root_acts_ran = run_root_acts(root_helper_socket, "root removal", &acts)?;
     }
 
     let _lock = cx.home.lock().map_err(ActionError::io)?;
@@ -1051,7 +1103,6 @@ pub fn remove_app(cx: &Context, root_helper_socket: &Path, name: &str) -> Result
     cx.home.remove_app(name).map_err(ActionError::io)?;
     emit_out_line(&format!("Removed {}.", cx.home.show(&folder)));
     emit_out_line(&format!("{name}'s own settings and data in your home are kept."));
-    let _ = OutputStream::Stdout;
     Ok(VendorAppRemoveResult {
         name: name.to_string(),
         removed_path: folder.display().to_string(),

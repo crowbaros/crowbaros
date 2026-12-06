@@ -1487,8 +1487,7 @@ fn vendor_app_save_input_schema() -> Value {
                             "suite": { "type": "string", "description": "Apt suite (e.g. 'stable')." },
                             "component": { "type": "string", "description": "Apt component (e.g. 'main')." },
                             "package": { "type": "string", "description": "Debian package name in the apt index." },
-                            "tag": { "type": "string", "description": "Optional pinned release tag or version." },
-                            "api": { "type": "string", "description": "Optional GitHub API override (tests only)." }
+                            "tag": { "type": "string", "description": "Optional pinned release tag or version." }
                         },
                         "additionalProperties": false
                     },

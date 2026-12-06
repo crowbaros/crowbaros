@@ -37,7 +37,6 @@ pub(super) struct Workflow {
     vendor_apps: Vec<VendorAppSummary>,
     vendor_visible: Vec<usize>,
     vendor_warnings: Vec<String>,
-    vendor_loaded: bool,
     vendor_details: Option<VendorAppDetails>,
     vendor_scroll: UniformListScrollHandle,
     output: VecDeque<char>,
@@ -77,7 +76,6 @@ impl Workflow {
             vendor_apps: vec![],
             vendor_visible: vec![],
             vendor_warnings: vec![],
-            vendor_loaded: false,
             vendor_details: None,
             vendor_scroll: UniformListScrollHandle::default(),
             output: VecDeque::new(),
@@ -95,6 +93,18 @@ impl Workflow {
         self.vendor_details = None;
         self.generation += 1;
         self.generation
+    }
+
+    fn append_output(&mut self, chunk: &str) {
+        let log = &mut self.output;
+        log.extend(
+            chunk
+                .chars()
+                .filter(|c| !c.is_control() || matches!(c, '\n' | '\t' | '\r'))
+                .map(|c| if c == '\r' { '\n' } else { c }),
+        );
+        log.drain(..log.len().saturating_sub(16_384));
+        self.output_scroll.scroll_to_bottom();
     }
 }
 
@@ -196,15 +206,7 @@ impl Packages {
             });
             while let Ok(chunk) = rx.recv().await {
                 let _ = this.update(cx, |app, cx| {
-                    let log = &mut app.workflow.output;
-                    log.extend(
-                        chunk
-                            .chars()
-                            .filter(|c| !c.is_control() || matches!(c, '\n' | '\t' | '\r'))
-                            .map(|c| if c == '\r' { '\n' } else { c }),
-                    );
-                    log.drain(..log.len().saturating_sub(16_384));
-                    app.workflow.output_scroll.scroll_to_bottom();
+                    app.workflow.append_output(&chunk);
                     cx.notify();
                 });
             }
@@ -223,11 +225,8 @@ impl Packages {
     }
 
     pub fn vendor_apps(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.workflow.start(Page::VendorApps);
-        self.workflow.pending = false;
         self.workflow.vendor_input.read(cx).focus_handle(cx).focus(w, cx);
         self.load_vendor_apps(cx);
-        cx.notify();
     }
 
     fn load_vendor_apps(&mut self, cx: &mut Context<Self>) {
@@ -247,7 +246,6 @@ impl Packages {
                     Ok(list) => {
                         app.workflow.vendor_apps = list.apps;
                         app.workflow.vendor_warnings = list.warnings;
-                        app.workflow.vendor_loaded = true;
                         app.refilter_vendor_apps(cx);
                     }
                     Err(error) => {
@@ -306,15 +304,7 @@ impl Packages {
             });
             while let Ok(chunk) = rx.recv().await {
                 let _ = this.update(cx, |app, cx| {
-                    let log = &mut app.workflow.output;
-                    log.extend(
-                        chunk
-                            .chars()
-                            .filter(|c| !c.is_control() || matches!(c, '\n' | '\t' | '\r'))
-                            .map(|c| if c == '\r' { '\n' } else { c }),
-                    );
-                    log.drain(..log.len().saturating_sub(16_384));
-                    app.workflow.output_scroll.scroll_to_bottom();
+                    app.workflow.append_output(&chunk);
                     cx.notify();
                 });
             }
@@ -323,12 +313,12 @@ impl Packages {
                 app.workflow.page = Page::VendorFinished(op);
                 app.workflow.pending = false;
                 app.workflow.error = result.err();
-                app.workflow.vendor_loaded = false;
                 app.workflow
                     .buttons
                     .handle("back-vendor-apps-done".into(), cx)
                     .focus(w, cx);
-                cx.notify();
+                // Refresh Void's Installed view too in case `[root] packages` changed XBPS packages.
+                app.load(cx);
             });
         })
         .detach();

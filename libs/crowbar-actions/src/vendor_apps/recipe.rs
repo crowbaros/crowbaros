@@ -1,5 +1,5 @@
-//! A recipe: one TOML file that describes one vendor app (ADR 0040), and
-//! where the command looks for it. The README lists every key.
+//! A recipe: one TOML file that describes one vendor app (ADR 0040, ADR 0065),
+//! and where the command looks for it. `recipes/README.md` lists every key.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -751,17 +751,35 @@ impl Recipe {
         {
             out.push_str("\n[signature]\n");
             for (k, v) in sig {
-                if let Some(s) = v.as_str() {
-                    out.push_str(&format!("{} = {}\n", toml_key(k), toml_str(s)));
-                } else if let Some(b) = v.as_bool() {
-                    out.push_str(&format!("{} = {b}\n", toml_key(k)));
-                } else if let Some(i) = v.as_integer() {
-                    out.push_str(&format!("{} = {i}\n", toml_key(k)));
+                if let Some(formatted) = toml_inline_value(v) {
+                    out.push_str(&format!("{} = {formatted}\n", toml_key(k)));
                 }
             }
         }
 
         out
+    }
+}
+
+fn toml_inline_value(v: &toml::Value) -> Option<String> {
+    match v {
+        toml::Value::String(s) => Some(toml_str(s)),
+        toml::Value::Integer(i) => Some(i.to_string()),
+        toml::Value::Float(f) if f.is_finite() => Some(f.to_string()),
+        toml::Value::Boolean(b) => Some(b.to_string()),
+        toml::Value::Datetime(dt) => Some(dt.to_string()),
+        toml::Value::Array(items) => {
+            let parts: Option<Vec<String>> = items.iter().map(toml_inline_value).collect();
+            Some(format!("[{}]", parts?.join(", ")))
+        }
+        toml::Value::Table(map) => {
+            let mut parts = Vec::with_capacity(map.len());
+            for (k, val) in map {
+                parts.push(format!("{} = {}", toml_key(k), toml_inline_value(val)?));
+            }
+            Some(format!("{{ {} }}", parts.join(", ")))
+        }
+        toml::Value::Float(_) => None,
     }
 }
 

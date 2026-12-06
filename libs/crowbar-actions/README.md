@@ -428,7 +428,9 @@ Vendor app recipes ([ADR 0040](../../docs/adr/0040-a-recipe-installs-a-vendor-ap
 [ADR 0065](../../docs/adr/0065-vendor-app-recipes-become-actions-and-may-declare-root-acts-behind-the-ask.md))
 live in `src/vendor_apps/`, with CrowbarOS's four shipped recipes in
 [`recipes/`](recipes/) (`claude-code.toml`, `codex.toml`, `google-chrome.toml`,
-and `t3-code.toml`, installed to `/usr/share/crowbaros/recipes/`).
+and `t3-code.toml`, installed to `/usr/share/crowbaros/recipes/`). See
+[`recipes/README.md`](recipes/README.md) for the complete recipe key reference,
+format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
 
 - **The `crowbar-install` command stays as a thin CLI face** on
   `crowbar_actions::vendor_apps` (`src/bin/crowbar_install.rs`, installed by

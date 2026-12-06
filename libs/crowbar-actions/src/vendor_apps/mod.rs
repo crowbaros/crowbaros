@@ -272,34 +272,19 @@ pub(crate) fn emit_err_line(line: &str) {
 /// Lists all known vendor-app recipes and which are installed, with versions.
 pub fn list() -> Result<VendorAppList, ActionError> {
     let cx = install::Context::from_env().map_err(ActionError::unavailable)?;
-    list_in(&cx)
-}
-
-/// Same as [`list`] with an explicit [`install::Context`].
-pub fn list_in(cx: &install::Context) -> Result<VendorAppList, ActionError> {
-    with_output_sink(|_, _| {}, || install::list_apps(cx))
+    with_output_sink(|_, _| {}, || install::list_apps(&cx))
 }
 
 /// Shows one vendor app's recipe details, TOML, installed state, and root acts.
 pub fn show(name: &str) -> Result<VendorAppDetails, ActionError> {
     let cx = install::Context::from_env().map_err(ActionError::unavailable)?;
-    show_in(&cx, name)
-}
-
-/// Same as [`show`] with an explicit [`install::Context`].
-pub fn show_in(cx: &install::Context, name: &str) -> Result<VendorAppDetails, ActionError> {
-    with_output_sink(|_, _| {}, || install::show_app(cx, name))
+    with_output_sink(|_, _| {}, || install::show_app(&cx, name))
 }
 
 /// Validates and saves a person's recipe in `~/.config/crowbaros/recipes/<name>.toml`.
 pub fn save(args: &VendorAppSaveArgs) -> Result<VendorAppSaveResult, ActionError> {
     let cx = install::Context::from_env().map_err(ActionError::unavailable)?;
-    save_in(&cx, args)
-}
-
-/// Same as [`save`] with an explicit [`install::Context`].
-pub fn save_in(cx: &install::Context, args: &VendorAppSaveArgs) -> Result<VendorAppSaveResult, ActionError> {
-    with_output_sink(|_, _| {}, || install::save_recipe(cx, args))
+    with_output_sink(|_, _| {}, || install::save_recipe(&cx, args))
 }
 
 /// Installs a vendor app by recipe name using the default root helper socket,
@@ -315,17 +300,7 @@ pub fn install_at(
     on_output: impl FnMut(OutputStream, &str),
 ) -> Result<VendorAppInstallResult, ActionError> {
     let cx = install::Context::from_env().map_err(ActionError::unavailable)?;
-    install_in(&cx, root_helper_socket, name, on_output)
-}
-
-/// Same as [`install_at`] with an explicit [`install::Context`].
-pub fn install_in(
-    cx: &install::Context,
-    root_helper_socket: &Path,
-    name: &str,
-    on_output: impl FnMut(OutputStream, &str),
-) -> Result<VendorAppInstallResult, ActionError> {
-    with_output_sink(on_output, || install::install_app(cx, root_helper_socket, name))
+    with_output_sink(on_output, || install::install_app(&cx, root_helper_socket, name))
 }
 
 /// Removes an installed vendor app using the default root helper socket,
@@ -341,17 +316,7 @@ pub fn remove_at(
     on_output: impl FnMut(OutputStream, &str),
 ) -> Result<VendorAppRemoveResult, ActionError> {
     let cx = install::Context::from_env().map_err(ActionError::unavailable)?;
-    remove_in(&cx, root_helper_socket, name, on_output)
-}
-
-/// Same as [`remove_at`] with an explicit [`install::Context`].
-pub fn remove_in(
-    cx: &install::Context,
-    root_helper_socket: &Path,
-    name: &str,
-    on_output: impl FnMut(OutputStream, &str),
-) -> Result<VendorAppRemoveResult, ActionError> {
-    with_output_sink(on_output, || install::remove_app(cx, root_helper_socket, name))
+    with_output_sink(on_output, || install::remove_app(&cx, root_helper_socket, name))
 }
 
 /// Updates installed vendor apps (or the named subset) using the default root
@@ -370,17 +335,7 @@ pub fn update_at(
     on_output: impl FnMut(OutputStream, &str),
 ) -> Result<VendorAppUpdateResult, ActionError> {
     let cx = install::Context::from_env().map_err(ActionError::unavailable)?;
-    update_in(&cx, root_helper_socket, names, on_output)
-}
-
-/// Same as [`update_at`] with an explicit [`install::Context`].
-pub fn update_in(
-    cx: &install::Context,
-    root_helper_socket: &Path,
-    names: &[String],
-    on_output: impl FnMut(OutputStream, &str),
-) -> Result<VendorAppUpdateResult, ActionError> {
-    with_output_sink(on_output, || install::update_apps(cx, root_helper_socket, names))
+    with_output_sink(on_output, || install::update_apps(&cx, root_helper_socket, names))
 }
 
 /// Whether this process is the system's root: user ID 0, which is 0 outside
