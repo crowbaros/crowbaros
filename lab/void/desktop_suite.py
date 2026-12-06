@@ -9,6 +9,7 @@ runs no setup steps. Every check a scenario records names it, in
 `results.json`.
 """
 from dataclasses import dataclass
+import itertools
 import re
 import time
 from typing import Callable
@@ -22,6 +23,9 @@ SETTINGS_CLASS = 'com.crowbaros.StudioSettings'
 DOCK_Y = 935
 TERMINAL_X = 680
 SETTINGS_X = 720
+# Two points in the middle of the first display, for moving the pointer
+# between so that Fulcrum draws.
+STILL_POINTS = ((640, 480), (660, 500))
 
 
 def unlocked(session, state):
@@ -58,11 +62,22 @@ def terminal(session, state):
 
 def settings(session, state):
     """Studio Settings opened from the dock, as the suite leaves it open, and
-    drawn: Fulcrum has reported its commits."""
+    drawn: Fulcrum has reported its commits. Fulcrum reports only as
+    something commits or it draws a frame, and no sooner than five seconds
+    after its last report, so a window that opens just after a report and
+    then keeps still would go unreported. Each look moves the pointer first,
+    which makes Fulcrum draw."""
     from_the_dock(session, SETTINGS_X, SETTINGS_CLASS, 'Studio Settings')
-    session.wait('Fulcrum reports what Studio Settings drew', lambda: re.search(
-        re.escape(SETTINGS_CLASS) + r': [1-9]',
-        session.run("grep 'commits so far' /var/log/crowbar-compositor.log | tail -1 || true")))
+    looks = itertools.count()
+
+    def reported():
+        x, y = STILL_POINTS[next(looks) % len(STILL_POINTS)]
+        session.qmp.pointer(x / 1280, y / 960)
+        return re.search(
+            re.escape(SETTINGS_CLASS) + r': [1-9]',
+            session.run("grep 'commits so far' /var/log/crowbar-compositor.log | tail -1 || true"))
+
+    session.wait('Fulcrum reports what Studio Settings drew', reported)
 
 
 def second_display(session, state):

@@ -961,9 +961,16 @@ class FakeDesktop:
         self.second = None
         self.frames = 0
         self.commands = []
+        # Fulcrum reports only as something commits or it draws a frame, and
+        # no sooner than five seconds after its last report. Set, a window
+        # that opens just after a report draws unreported, and the next
+        # report comes when the pointer next moves.
+        self.reported_just_before = False
 
     # QMP
     def pointer(self, x, y):
+        if self.reported_just_before and (x, y) != self.at:
+            self.report()
         self.at = (x, y)
 
     def click(self):
@@ -974,7 +981,8 @@ class FakeDesktop:
             if window is None:
                 window = {'class': app, 'address': hex(0x40 + len(self.clients))}
                 self.clients.append(window)
-                self.report()
+                if not self.reported_just_before:
+                    self.report()
             self.active = window
 
     def key(self, qcode, down):
@@ -1072,6 +1080,11 @@ class SetupSteps(unittest.TestCase):
         self.setup('unlocked', 'terminal', 'settings')
         self.assertEqual([c['class'] for c in self.desktop.clients], ['foot', 'com.crowbaros.StudioSettings'])
         self.assertEqual(self.desktop.active['class'], 'com.crowbaros.StudioSettings')
+        self.assertIn('com.crowbaros.StudioSettings: 3', self.desktop.compositor_text)
+
+    def test_settings_moves_the_pointer_so_a_still_desktop_reports_what_studio_settings_drew(self):
+        self.desktop.reported_just_before = True
+        self.setup('unlocked', 'terminal', 'settings')
         self.assertIn('com.crowbaros.StudioSettings: 3', self.desktop.compositor_text)
 
     def test_light_saves_the_light_appearance_and_hands_on_what_was_saved(self):
