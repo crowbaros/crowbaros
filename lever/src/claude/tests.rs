@@ -468,6 +468,7 @@ fn initialize_error_and_version_floor_clear_pending_state_without_retry() {
         assert!(matches!(events.first(), Some(HarnessEvent::SessionFailed { .. })));
         assert!(h.pending_session.is_none());
         assert!(!h.resuming_existing);
+        assert!(h.transport.is_none());
         assert!(!h.can_retry_missing_resume());
         let eof_events = h.on_readable();
         assert!(
@@ -771,4 +772,242 @@ printf '%s\n' '{"type":"control_response","response":{"subtype":"success","reque
     assert_eq!(got.signed_in_as.as_deref(), Some("fast@example.org"));
     assert_eq!(got.version.as_deref(), Some("2.1.337"));
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn can_steer_requires_active_turn_without_deferred_finish_or_stop() {
+    use super::*;
+    use crate::harness::{Harness, HarnessConfig, HarnessDialect, HarnessEvent, HarnessLaunchOptions};
+
+    let cfg = HarnessConfig {
+        id: "claude-code".into(),
+        name: "Claude Code".into(),
+        program: "/bin/false".into(),
+        args: Vec::new(),
+        env: vec![("HOME".into(), "/home/person".into())],
+        watch_paths: Vec::new(),
+        dialect: Some(HarnessDialect::ClaudeCode),
+    };
+    let mut h = ClaudeHarness::spawn_with_options(
+        &cfg,
+        HarnessLaunchOptions {
+            thread_id: Some("t-steer".into()),
+            cgroup_dir: None,
+            mcp_server: None,
+            wayland_display: None,
+            free_hosted_models: false,
+        },
+    )
+    .unwrap();
+    h.session_to_thread.insert("ses-1".into(), "t-steer".into());
+
+    assert!(!h.can_steer("ses-1"));
+    h.active_turn = Some((1, "t-steer".into()));
+    assert!(h.can_steer("ses-1"));
+    assert!(!h.can_steer("other-ses"));
+
+    h.stop_requested = true;
+    assert!(!h.can_steer("ses-1"));
+    h.stop_requested = false;
+
+    h.active_turn = None;
+    h.deferred_turn_finish = Some((1, "t-steer".into(), TurnOutcome::Done));
+    assert!(!h.can_steer("ses-1"));
+
+    h.steer("t-steer", 42, "ses-1", None, &[], "late message");
+    assert!(h.pending_steers.is_empty());
+    assert!(matches!(
+        h.pending_events.back(),
+        Some(HarnessEvent::SteerAnswered {
+            steer: 42,
+            taken: Err(_),
+        })
+    ));
+}
+
+#[test]
+fn cancel_async_message_distinguishes_confirmed_cancel_stop_and_unconfirmed() {
+    use super::*;
+    use crate::harness::{HarnessConfig, HarnessDialect, HarnessEvent, HarnessLaunchOptions, TurnOutcome};
+
+    let make_harness = |outcome: TurnOutcome| {
+        let cfg = HarnessConfig {
+            id: "claude-code".into(),
+            name: "Claude Code".into(),
+            program: "/bin/false".into(),
+            args: Vec::new(),
+            env: vec![("HOME".into(), "/home/person".into())],
+            watch_paths: Vec::new(),
+            dialect: Some(HarnessDialect::ClaudeCode),
+        };
+        let mut h = ClaudeHarness::spawn_with_options(
+            &cfg,
+            HarnessLaunchOptions {
+                thread_id: Some("t-cancel".into()),
+                cgroup_dir: None,
+                mcp_server: None,
+                wayland_display: None,
+                free_hosted_models: false,
+            },
+        )
+        .unwrap();
+        h.pending_steers.push(PendingSteer {
+            steer_id: 7,
+            uuid: "u-7".into(),
+            cancel_sent: true,
+        });
+        h.pending_controls.insert(
+            "req_c".into(),
+            PendingControl::CancelAsyncMessage {
+                steer_id: 7,
+                uuid: "u-7".into(),
+            },
+        );
+        h.deferred_turn_finish = Some((1, "t-cancel".into(), outcome));
+        h
+    };
+
+    // Normal completion + cancelled: true => Err (requeue).
+    let mut h1 = make_harness(TurnOutcome::Done);
+    let mut ev1 = Vec::new();
+    h1.handle_message(
+        json!({
+            "type": "control_response",
+            "response": { "subtype": "success", "request_id": "req_c", "response": { "cancelled": true } }
+        }),
+        &mut ev1,
+    );
+    assert!(matches!(
+        ev1.first(),
+        Some(HarnessEvent::SteerAnswered {
+            steer: 7,
+            taken: Err(_)
+        })
+    ));
+
+    // Normal completion + cancelled: false => Ok(()) (do not double-replay).
+    let mut h2 = make_harness(TurnOutcome::Done);
+    let mut ev2 = Vec::new();
+    h2.handle_message(
+        json!({
+            "type": "control_response",
+            "response": { "subtype": "success", "request_id": "req_c", "response": { "cancelled": false } }
+        }),
+        &mut ev2,
+    );
+    assert!(matches!(
+        ev2.first(),
+        Some(HarnessEvent::SteerAnswered {
+            steer: 7,
+            taken: Ok(())
+        })
+    ));
+
+    // Normal completion + error => Ok(()).
+    let mut h3 = make_harness(TurnOutcome::Done);
+    let mut ev3 = Vec::new();
+    h3.handle_message(
+        json!({
+            "type": "control_response",
+            "response": { "subtype": "error", "request_id": "req_c", "error": "already ran" }
+        }),
+        &mut ev3,
+    );
+    assert!(matches!(
+        ev3.first(),
+        Some(HarnessEvent::SteerAnswered {
+            steer: 7,
+            taken: Ok(())
+        })
+    ));
+
+    // Stopped + cancelled: false => Err("Stopped before the message was taken.").
+    let mut h4 = make_harness(TurnOutcome::Stopped);
+    let mut ev4 = Vec::new();
+    h4.handle_message(
+        json!({
+            "type": "control_response",
+            "response": { "subtype": "success", "request_id": "req_c", "response": { "cancelled": false } }
+        }),
+        &mut ev4,
+    );
+    assert!(matches!(
+        ev4.first(),
+        Some(HarnessEvent::SteerAnswered { steer: 7, taken: Err(msg) }) if msg == "Stopped before the message was taken."
+    ));
+}
+
+#[test]
+fn empty_second_text_block_does_not_duplicate_first_streamed_block() {
+    use super::*;
+    use crate::harness::{HarnessConfig, HarnessDialect, HarnessEvent, HarnessLaunchOptions};
+
+    let cfg = HarnessConfig {
+        id: "claude-code".into(),
+        name: "Claude Code".into(),
+        program: "/bin/false".into(),
+        args: Vec::new(),
+        env: vec![("HOME".into(), "/home/person".into())],
+        watch_paths: Vec::new(),
+        dialect: Some(HarnessDialect::ClaudeCode),
+    };
+    let mut h = ClaudeHarness::spawn_with_options(
+        &cfg,
+        HarnessLaunchOptions {
+            thread_id: Some("t-blk".into()),
+            cgroup_dir: None,
+            mcp_server: None,
+            wayland_display: None,
+            free_hosted_models: false,
+        },
+    )
+    .unwrap();
+    h.active_turn = Some((1, "t-blk".into()));
+
+    let mut events = Vec::new();
+    h.handle_message(
+        json!({ "type": "stream_event", "event": { "type": "message_start" } }),
+        &mut events,
+    );
+    h.handle_message(
+        json!({
+            "type": "stream_event",
+            "event": { "type": "content_block_delta", "delta": { "type": "text_delta", "text": "Hello" } }
+        }),
+        &mut events,
+    );
+    h.handle_message(
+        json!({
+            "type": "stream_event",
+            "event": { "type": "content_block_start", "content_block": { "type": "text", "text": "" } }
+        }),
+        &mut events,
+    );
+    h.handle_message(
+        json!({
+            "type": "assistant",
+            "message": { "content": [{ "type": "text", "text": "Hello" }] }
+        }),
+        &mut events,
+    );
+    let chunks: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            HarnessEvent::TextChunk { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(chunks, ["Hello"]);
+}
+
+#[test]
+fn format_exit_plan_mode_normalizes_tracked_plan_path() {
+    let tracked = HashMap::from([("/tmp/plans/p.md".to_string(), "Normalized plan body".to_string())]);
+    let (_, body) = format_exit_plan_mode(
+        &json!({ "planFilePath": "/tmp/plans/../plans/p.md" }),
+        Path::new("/tmp/nonexistent-plans"),
+        &tracked,
+        None,
+    );
+    assert_eq!(body.as_deref(), Some("Normalized plan body"));
 }

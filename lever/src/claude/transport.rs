@@ -373,7 +373,8 @@ pub(crate) fn prepare_spawn_env(
         }
         set_var(&mut env_set, &mut env_remove, k, v);
         if !is_probe && k == "CLAUDE_CONFIG_DIR" && !v.trim().is_empty() {
-            let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(v);
+            let expanded = crate::settings::expand_tilde(v.trim());
+            let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&expanded);
         }
     }
 

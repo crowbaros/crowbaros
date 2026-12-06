@@ -730,7 +730,17 @@ pub(crate) fn format_exit_plan_mode(
         let trimmed = text.trim();
         (!trimmed.is_empty()).then(|| trimmed.to_string())
     };
-    let from_tracked = || plan_path.and_then(|p| tracked_plan_files.get(p).cloned());
+    let from_tracked = || {
+        plan_path.and_then(|p| {
+            tracked_plan_files
+                .get(p)
+                .or_else(|| {
+                    let norm = super::normalize_lexical(Path::new(p));
+                    tracked_plan_files.get(norm.to_string_lossy().as_ref())
+                })
+                .cloned()
+        })
+    };
     let body = direct
         .or_else(from_disk)
         .or_else(from_tracked)

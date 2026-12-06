@@ -4767,6 +4767,12 @@ fn message_bubble(text: String, p: Palette) -> Div {
     div().w_full().flex().justify_end().child(said)
 }
 
+/// Whether the drawer can currently offer "Send again" on a failed turn:
+/// Lever is reachable, sending is allowed, and no structured question owns the composer.
+pub(crate) fn can_offer_send_again(reachable: bool, controller: &agent::AgentRenderSnapshot) -> bool {
+    reachable && controller.state.can_send() && controller.pending_question.is_none()
+}
+
 /// Whether a failed turn offers to send its message again: the thread's
 /// newest turn, begun by the person, while a message can be sent and the
 /// message box holds nothing the send would take the place of.
@@ -6999,7 +7005,7 @@ impl AgentSurface {
             let again = offers_send_again(
                 turn,
                 newest,
-                self.reachable && controller.state.can_send(),
+                can_offer_send_again(self.reachable, controller),
                 &controller.draft,
             );
             let action = again.then(|| {
@@ -9221,5 +9227,45 @@ mod tests {
         assert!(!docked_ask_visible(true, false));
         assert!(!docked_ask_visible(false, true));
         assert!(!docked_ask_visible(true, true));
+    }
+
+    #[test]
+    fn send_again_is_hidden_while_structured_question_is_pending() {
+        use super::can_offer_send_again;
+        use crate::agent::PendingQuestionSnapshot;
+        use crowbar_ipc::protocol::{RequestQuestion, RequestQuestionOption};
+
+        let mut snap = crate::agent::AgentController::new(true).render_snapshot();
+        snap.state.thread = Some("t-1".into());
+        snap.state.connected = true;
+        snap.state.models_chosen = true;
+        assert!(can_offer_send_again(true, &snap));
+
+        snap.pending_question = Some(PendingQuestionSnapshot {
+            request_id: "req-q".into(),
+            question_index: 0,
+            question_count: 1,
+            active_question: RequestQuestion {
+                id: "q-1".into(),
+                header: Some("Choice".into()),
+                prompt: "Pick one".into(),
+                options: vec![RequestQuestionOption {
+                    id: "opt-1".into(),
+                    label: "A".into(),
+                    description: None,
+                    preview: None,
+                }],
+                multi_select: false,
+            },
+            selected_options: Vec::new(),
+            custom_answer: String::new(),
+            collapsed: false,
+            can_advance: false,
+            is_last_question: true,
+            is_complete: false,
+            sending: false,
+            dismissible: true,
+        });
+        assert!(!can_offer_send_again(true, &snap));
     }
 }

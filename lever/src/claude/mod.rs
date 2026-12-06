@@ -564,6 +564,9 @@ impl ClaudeHarness {
                     }
                     self.pending_session = None;
                     self.resuming_existing = false;
+                    if let Some(t) = self.transport.take() {
+                        t.stop();
+                    }
                     let message = self.redact_for_thread(Some(&thread_id), err_msg);
                     events.push(HarnessEvent::SessionFailed {
                         thread_id,
@@ -733,16 +736,27 @@ impl ClaudeHarness {
                     .position(|s| s.steer_id == steer_id || s.uuid == uuid)
                 {
                     let steer = self.pending_steers.remove(pos);
-                    let msg = if self.stop_requested
-                        || matches!(self.deferred_turn_finish, Some((_, _, TurnOutcome::Stopped)))
-                    {
-                        "Stopped before the message was taken."
+                    let stopped =
+                        self.stop_requested || matches!(self.deferred_turn_finish, Some((_, _, TurnOutcome::Stopped)));
+                    let confirmed_cancelled = ok && body.get("cancelled").and_then(Value::as_bool) == Some(true);
+                    let taken = if confirmed_cancelled {
+                        let msg = if stopped {
+                            "Stopped before the message was taken."
+                        } else {
+                            "The turn ended before the message was taken."
+                        };
+                        Err(msg.to_string())
+                    } else if stopped {
+                        Err("Stopped before the message was taken.".to_string())
                     } else {
-                        "The turn ended before the message was taken."
+                        // On normal completion, `cancelled: false` or an error means
+                        // Claude Code did not confirm dropping the message from its
+                        // queue, so do not hand it back to Lever to replay twice.
+                        Ok(())
                     };
                     events.push(HarnessEvent::SteerAnswered {
                         steer: steer.steer_id,
-                        taken: Err(msg.to_string()),
+                        taken,
                     });
                 }
                 self.flush_deferred_turn_finish(events);
@@ -964,19 +978,6 @@ impl ClaudeHarness {
                     self.subagent_stream_saw_text.remove(pid);
                 } else {
                     self.main_stream_saw_text = false;
-                }
-            }
-            "content_block_start" => {
-                let block_type = ev
-                    .get("content_block")
-                    .and_then(|b| b.get("type"))
-                    .and_then(Value::as_str);
-                if block_type == Some("text") {
-                    if let Some(pid) = parent_id {
-                        self.subagent_stream_saw_text.remove(pid);
-                    } else {
-                        self.main_stream_saw_text = false;
-                    }
                 }
             }
             "content_block_delta" => {
@@ -1593,6 +1594,8 @@ fn is_missing_session_text(text: &str) -> bool {
     lower.contains("no conversation found")
 }
 
+/// Missing `claude_code_version` is tolerated here because
+/// `probe_program_version` already enforces `--version` before launch.
 fn check_claude_version(body: &Value) -> Option<String> {
     let raw = body.get("claude_code_version").and_then(Value::as_str)?;
     let parsed = crate::probe::parse_semver(raw)?;
@@ -1606,7 +1609,7 @@ fn check_claude_version(body: &Value) -> Option<String> {
     })
 }
 
-fn normalize_lexical(path: &Path) -> PathBuf {
+pub(crate) fn normalize_lexical(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for comp in path.components() {
         match comp {
@@ -1903,6 +1906,13 @@ impl Harness for ClaudeHarness {
         self.send_json(&line);
     }
 
+    fn can_steer(&self, session_id: &str) -> bool {
+        self.active_turn.is_some()
+            && self.deferred_turn_finish.is_none()
+            && !self.stop_requested
+            && self.session_to_thread.contains_key(session_id)
+    }
+
     fn steer(
         &mut self,
         _thread_id: &str,
@@ -1912,6 +1922,13 @@ impl Harness for ClaudeHarness {
         images: &[PromptImage],
         text: &str,
     ) {
+        if !self.can_steer(session_id) {
+            self.pending_events.push_back(HarnessEvent::SteerAnswered {
+                steer,
+                taken: Err("The turn is no longer accepting steers.".to_string()),
+            });
+            return;
+        }
         let steer_uuid = new_uuid_v4();
         self.pending_steers.push(PendingSteer {
             steer_id: steer,

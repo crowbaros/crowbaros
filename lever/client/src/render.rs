@@ -304,12 +304,14 @@ pub fn show_request(
             if asking {
                 if request.kind == "question" && !request.questions.is_empty() {
                     let q = &request.questions[0];
-                    let hint = if q.multi_select {
-                        "comma-separated 1..N / custom / no to skip"
-                    } else if q.options.is_empty() {
-                        "custom / no to skip"
-                    } else {
-                        "1..N / custom / no to skip"
+                    let can_skip = answers.iter().any(|a| a == "no");
+                    let hint = match (q.multi_select, q.options.is_empty(), can_skip) {
+                        (true, _, true) => "comma-separated 1..N / custom / no to skip",
+                        (true, _, false) => "comma-separated 1..N / custom",
+                        (false, true, true) => "custom / no to skip",
+                        (false, true, false) => "custom",
+                        (false, false, true) => "1..N / custom / no to skip",
+                        (false, false, false) => "1..N / custom",
                     };
                     eprint!("Answer Q1/{} [{hint}]: ", request.questions.len());
                     let _ = stderr().flush();

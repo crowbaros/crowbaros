@@ -883,7 +883,6 @@ impl AgentController {
         self.pending_ask_snapshot(pq.as_ref())
     }
 
-    #[cfg(test)]
     pub fn current_draft(&self) -> &str {
         &self.current_draft
     }
@@ -4116,9 +4115,9 @@ impl AgentController {
         let prev = self.pending_question.take()?;
         if preserve_progress {
             if self.saved_question_progress.len() >= 16
-                && let Some(oldest_key) = self.saved_question_progress.keys().next().cloned()
+                && let Some(evict_key) = self.saved_question_progress.keys().next().cloned()
             {
-                self.saved_question_progress.remove(&oldest_key);
+                self.saved_question_progress.remove(&evict_key);
             }
             self.saved_question_progress.insert(
                 prev.request_id,
