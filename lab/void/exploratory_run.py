@@ -24,9 +24,10 @@ The guest's disk is always deleted, killed first if it will not stop: the lab
 account's password is published, so a disk that ever held the token is not
 kept.
 
-Lever reads the token from the keyring as it starts Claude Code (#631). While
-Lever holds the instance locked it cannot, and the run says so and stops
-before the first task.
+Lever reads the token from the keyring as it starts Claude Code (#631), but
+its probe does not see a token held there (#663), so it reports the instance
+not signed in. Until that is fixed, or while Lever holds the instance locked,
+the run says so and stops before the first task.
 """
 import argparse
 import contextlib
@@ -261,9 +262,9 @@ def take_token(session):
 
 def instance_ready(session):
     """Asks Lever to look at the Claude Code instance, and returns its status
-    when Lever finds the token in the keyring for it. Lever's probe does not
-    see a token held there (#663), so it may still call the instance not
-    signed in. Otherwise NotSignedIn says why."""
+    when it is signed in. Otherwise NotSignedIn says why. Lever's probe does
+    not see a token held in the keyring (#663): until it does, it reports the
+    instance not signed in though it finds the token, and the run stops."""
     person, _ = session.person()
     ask = guest.ask_framed(LEVER_PERSON_SOCKET, {'op': 'check-instances', 'id': INSTANCE_ID},
                            timeout=60, strict=True)
@@ -280,25 +281,26 @@ def instance_ready(session):
         raise NotSignedIn(
             f'Lever holds the Claude Code instance locked: {status.get("state_detail") or "no detail"} '
             'It cannot read the token from the keyring, so the run stops before its first task.')
-    if state not in ('signed-in', 'not-signed-in'):
-        raise NotSignedIn(f'The Claude Code instance is {state}: {status.get("state_detail") or "no detail"}')
-    if HARNESS_TOKEN_VAR not in (status.get('sensitive_env_set') or []):
+    if state == 'not-signed-in':
+        if HARNESS_TOKEN_VAR in (status.get('sensitive_env_set') or []):
+            raise NotSignedIn(
+                f"Lever finds {HARNESS_TOKEN_VAR} in the person's keyring for the Claude Code instance and still "
+                'reports it not signed in: its probe does not see a token held in the keyring (#663). The '
+                'drawer then offers no composer for a new thread, so the run stops before its first task.')
         raise NotSignedIn(
             f"Lever does not find {HARNESS_TOKEN_VAR} in the person's keyring for the Claude Code instance, "
             'so Claude Code would start without it. The run stops before its first task.')
+    if state != 'signed-in':
+        raise NotSignedIn(f'The Claude Code instance is {state}: {status.get("state_detail") or "no detail"}')
     return status
 
 
 def sign_in_note(status):
     """What the sign-in took, for the findings. Never whose account it is:
     findings are filed as public issues."""
-    note = (f"{TOKEN_ENV} from the runner, given to Claude Code as {HARNESS_TOKEN_VAR}, the "
+    return (f"{TOKEN_ENV} from the runner, given to Claude Code as {HARNESS_TOKEN_VAR}, the "
             f"instance's sensitive value in the person's keyring; Lever reports the instance "
             f"{status.get('state')}")
-    if status.get('state') != 'signed-in':
-        note += ('. Its probe does not see a token held in the keyring (#663); it gives the token to '
-                 'Claude Code as a turn starts')
-    return note
 
 
 def describe(leave):

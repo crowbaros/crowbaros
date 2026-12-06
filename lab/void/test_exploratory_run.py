@@ -1101,22 +1101,22 @@ class GivingTheTokenToLever(unittest.TestCase):
         self.assertIn('locked', str(raised.exception))
         self.assertIn('Keyring is locked.', str(raised.exception))
 
-    def test_an_instance_lever_calls_not_signed_in_goes_on_when_the_keyring_holds_its_token(self):
-        # Lever's probe does not see a token held in the keyring (#663), and
-        # still gives it to Claude Code as a turn starts.
+    def test_an_instance_lever_calls_not_signed_in_though_the_keyring_holds_its_token_stops_the_run(self):
+        # Lever's probe does not see a token held in the keyring (#663). The
+        # drawer then offers its first-run card and no composer, so no task
+        # could be typed.
         session, _ = self.session('not-signed-in')
-        status = er.instance_ready(session)
-        self.assertEqual(status['state'], 'not-signed-in')
-        note = er.sign_in_note(status)
-        self.assertIn('not-signed-in', note)
-        self.assertIn('#663', note)
+        with self.assertRaises(er.NotSignedIn) as raised:
+            er.instance_ready(session)
+        self.assertIn('#663', str(raised.exception))
+        self.assertIn('finds', str(raised.exception))
 
     def test_an_instance_whose_token_lever_does_not_find_in_the_keyring_stops_the_run(self):
-        for state in ('not-signed-in', 'signed-in'):
-            session, _ = self.session(state, in_keyring=())
-            with self.assertRaises(er.NotSignedIn) as raised:
-                er.instance_ready(session)
-            self.assertIn('keyring', str(raised.exception), state)
+        session, _ = self.session('not-signed-in', in_keyring=())
+        with self.assertRaises(er.NotSignedIn) as raised:
+            er.instance_ready(session)
+        self.assertIn('does not find', str(raised.exception))
+        self.assertNotIn('#663', str(raised.exception))
 
     def test_an_instance_that_is_not_installed_or_too_old_stops_the_run(self):
         for state in ('not-installed', 'unsupported-version', 'off'):

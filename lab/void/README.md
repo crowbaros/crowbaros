@@ -375,13 +375,14 @@ while the drawer cannot be read.
 Lever reads the token from the keyring as it starts Claude Code (#631). The
 keyring item's attributes are `KEYRING_ATTRIBUTES` in `exploratory_run.py`,
 and a test holds them to the ones Lever looks a sensitive value up by, in
-`lever/src/keyring.rs`. The run goes on to its tasks once Lever lists the
-token as set in the keyring for the instance. Lever's probe does not see a
-token held there, so it may still report the instance `not-signed-in`
-(#663), and the findings say what it reported. While Lever holds the
-instance locked, or does not find the token, the run says so and stops
-before the first task, with its findings saying why. No run has yet stored
-the token this way in a guest.
+`lever/src/keyring.rs`. The run goes on to its tasks once Lever reports the
+instance signed in. **Lever's probe does not yet see a token held in the
+keyring (#663)**, so it reports the instance `not-signed-in` though it finds
+the token, and the drawer then offers no composer for a new thread. Until
+that is fixed, the run says so and stops before the first task, with its
+findings saying why. It stops the same way while Lever holds the instance
+locked or does not find the token. No run has yet stored the token this way
+in a guest.
 
 ### Tasks
 
