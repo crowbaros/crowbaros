@@ -232,6 +232,15 @@ Agent's workspace in the desktop context the harness reads, marks the windows
 the thread opened as its own (`"yours": true` in `desktop_context`), and never
 turns a refusal on one of them into a share card or a `locked` error.
 
+The thread's `apps_start` tool opens an app there: `crowbar apps start`, run
+for a thread, starts it on the thread's socket and in its control group, so
+the app is the thread's and ends with it. With `for: "person"`, it starts the
+person's app on the person's workspace instead, for the person to use. Either
+way, no window that comes of it takes the person's keyboard while they type
+([the actions' README](../libs/crowbar-actions/README.md#apps)). Lever has no
+code of its own for this: the tool and its description come from
+`crowbar describe`.
+
 ## The harness
 
 Lever is the client in ACP and the harness is the agent. What Lever does with
@@ -723,7 +732,7 @@ ACP today:
   thread's call, Lever also sets `WAYLAND_DISPLAY` to that thread's own
   Fulcrum Wayland socket (made then if the thread has none yet), so an action
   that reaches Fulcrum, such as `windows list`, `workspaces show`,
-  `windows move`, `windows focus`, and `windows close`
+  `windows move`, `windows focus`, `windows close`, and `apps start`
   ([ADR 0057](../docs/adr/0057-arranging-the-persons-windows-needs-no-share-and-never-moves-the-keyboard-while-they-type.md)),
   does so as that thread, with no code of its own in Lever. It removes Lever's
   own `WAYLAND_DISPLAY` from `crowbar describe` and from a call for which no

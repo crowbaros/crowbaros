@@ -181,10 +181,22 @@ pub fn validate_window_id(window: &str) -> Result<(), ActionError> {
 /// One action that changes where windows are.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WindowOp {
-    ShowWorkspace { workspace: u32 },
-    MoveWindow { window: String, workspace: u32 },
-    FocusWindow { window: String },
-    CloseWindow { window: String },
+    ShowWorkspace {
+        workspace: u32,
+    },
+    MoveWindow {
+        window: String,
+        workspace: u32,
+    },
+    FocusWindow {
+        window: String,
+    },
+    CloseWindow {
+        window: String,
+    },
+    /// A thread is about to start an app: for a while, a window of the
+    /// person's apps that maps while they type does not take their keyboard.
+    StartingApp,
 }
 
 /// Fulcrum's refusal: one of `crowbar_windows_op_v1`'s reasons and a message
@@ -462,6 +474,14 @@ impl WindowsPort for SocketWindows {
             }
             WindowOp::FocusWindow { window } => crowbar_windows_v1::Request::FocusWindow { id, window },
             WindowOp::CloseWindow { window } => crowbar_windows_v1::Request::CloseWindow { id, window },
+            WindowOp::StartingApp => {
+                if client.windows_version < 2 {
+                    return Err(ActionError::unavailable(
+                        "Fulcrum is too old to keep the person's keyboard while an app starts.",
+                    ));
+                }
+                crowbar_windows_v1::Request::StartingApp { id }
+            }
         };
         client.send(windows, request)?;
         let msg = client.next_for(op_id)?;
@@ -484,6 +504,8 @@ struct Client {
     registry: u32,
     path: PathBuf,
     deadline: Instant,
+    /// The version of `crowbar_windows_v1` bound.
+    windows_version: u32,
 }
 
 fn wait_for(stream: &UnixStream, flags: PollFlags, deadline: Instant) -> bool {
@@ -530,6 +552,7 @@ impl Client {
             registry: 0,
             path: path.to_path_buf(),
             deadline,
+            windows_version: 0,
         };
         client.registry = client.alloc_id();
         let registry = NewId(client.registry);
@@ -644,7 +667,8 @@ impl Client {
         }
     }
 
-    /// Reads every global, then binds `crowbar_windows_v1` version 1.
+    /// Reads every global, then binds `crowbar_windows_v1` at the highest
+    /// version both sides speak.
     fn bind_windows(&mut self) -> Result<u32, ActionError> {
         let callback = self.alloc_id();
         self.send(
@@ -663,7 +687,7 @@ impl Client {
                 }
             }
         }
-        let Some((name, interface, _)) = globals
+        let Some((name, interface, offered)) = globals
             .into_iter()
             .find(|(_, interface, _)| interface == crowbar_windows_v1::NAME)
         else {
@@ -675,17 +699,15 @@ impl Client {
         };
         let id = self.alloc_id();
         let registry = self.registry;
+        let version = offered.clamp(1, crowbar_windows_v1::VERSION);
         self.send(
             registry,
             wl_registry::Request::Bind {
                 name,
-                id: DynamicNewId {
-                    interface,
-                    version: 1,
-                    id,
-                },
+                id: DynamicNewId { interface, version, id },
             },
         )?;
+        self.windows_version = version;
         Ok(id)
     }
 

@@ -812,7 +812,7 @@ fn apps_list_and_start_work_for_cli_and_stdin_and_report_errors() {
     let started: Value = serde_json::from_slice(&start_stdin.stdout).unwrap();
     assert_eq!(
         started,
-        json!({"id": "com.crowbaros.Editor.desktop", "name": "Editor", "started": true})
+        json!({"id": "com.crowbaros.Editor.desktop", "name": "Editor", "started": true, "for": "person"})
     );
 
     // 5. `crowbar apps start` with `--` passes a leading-dash filename safely.

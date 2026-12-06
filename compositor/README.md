@@ -213,7 +213,10 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   window raises and activates it. A new window takes the keyboard, and a
   dialog does where its parent has it. When the window with the keyboard goes
   away, the keyboard returns to the window that had it before, if it is still
-  on the workspace in view. A new window that does not get it,
+  on the workspace in view. A new window of the person's apps that maps while
+  the person types, soon after a thread said it was starting an app
+  (`starting_app`, [below](#the-actions-on-windows-and-workspaces)), does not
+  take it. A new window that does not get it,
   as one that maps while the session is locked, wants attention, which the
   shell's snapshot shows.
   The shell's `launching` request is still answered, and changes nothing.
@@ -864,7 +867,9 @@ gives a caller that is not the shell the actions on windows and workspaces
 ([ADR 0049](../docs/adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md)):
 `crowbar windows list`, `workspaces show`, `windows move`, `windows focus`, and
 `windows close`. `src/window_actions.rs` serves them, over
-`crowbar_windows_v1` (`protocols/crowbar-windows-v1.xml`).
+`crowbar_windows_v1` (`protocols/crowbar-windows-v1.xml`), version 2. It also
+hears `starting_app`, which `crowbar apps start` sends before a thread starts
+an app (#612).
 
 **How `crowbar` reaches Fulcrum.** One protocol, on two sockets:
 
@@ -905,6 +910,7 @@ or `invalid_request`:
 | `move_window(window, workspace)` | Moves a window to a workspace. The workspace that shows stays |
 | `focus_window(window)` | Shows the window's workspace, raises it, and gives it the keyboard, as the shell's `focus_window` does |
 | `close_window(window)` | Sends the window `xdg_toplevel.close`, as Super+W does. The app may ask the person first, or refuse |
+| `starting_app` (version 2) | Says a thread is about to start an app. For twenty seconds after (`STARTING_APP_HOLD`), a window of the person's apps with no parent that maps while the person types does not take their keyboard: it opens beneath the window their keys go to, which stays raised, and wants attention. A window that maps once they have stopped typing takes the keyboard, as any new window does. Answered `done`, locked or not, since it changes no window |
 
 **What no request reaches.** The shell's windows, the Agent's surface among
 them, are never listed, and a request that names one, or any ID that is no
@@ -934,6 +940,17 @@ the keyboard where it is goes ahead. The person's own call, on the person's
 actions socket from outside every thread's control group, is their own hand
 and is never refused for typing.
 
+**An app a thread starts.** `crowbar apps start` called by a thread runs the
+app on the thread's own socket, so its windows open in the thread's Agent's
+workspace and never take the person's keyboard. With `for: "person"`, it
+goes through Base's launcher onto the person's socket instead. Either way,
+`crowbar` sends `starting_app` first, so a window of the person's that comes
+of it, the one the person asked for or one an app hands to a copy of itself
+already running, leaves the person's keys where they are while they type
+(ADR 0057). Fulcrum cannot tell which of the person's new windows came of the
+start, so for the hold every one that maps while the person types is held
+alike.
+
 ## Layout
 
 | Path | Contents |
@@ -947,7 +964,7 @@ and is never refused for typing.
 | `src/policy.rs` | The one place that says which client is offered which global |
 | `src/thread_sockets.rs` | Per-thread Wayland sockets managed by Lever via `crowbar_agent_manager_v1` (ADR 0047) |
 | `src/trees.rs` | Each watched window's tree of controls: Lever's bridge, the bound, and reads on a thread's socket under its shares (ADR 0047, #530) |
-| `src/window_actions.rs` | `crowbar_windows_v1`: the actions on windows and workspaces for a thread and for the person's `crowbar`, the shell's surfaces out of reach, the lock, and the note of the person typing (ADR 0057) |
+| `src/window_actions.rs` | `crowbar_windows_v1`: the actions on windows and workspaces for a thread and for the person's `crowbar`, the shell's surfaces out of reach, the lock, the note of the person typing, and the hold a thread's `starting_app` puts on the keyboard (ADR 0057) |
 | `src/agent_ops.rs` | Wayland `crowbar_agent_context_v1` desktop context push/refresh, `crowbar_agent_ops_v1` input ops, and descriptor-streamed clipboard/selection reads (ADR 0047) |
 | `src/capture.rs` | Thread-scoped `ext_foreign_toplevel_list_v1`, `ext_image_capture_source_v1`, and `ext_image_copy_capture_v1` SHM frame capture (ADR 0047) |
 | `src/virtual_input.rs` | A thread's `zwp_virtual_keyboard_v1` and `zwlr_virtual_pointer_v1`, run through the Agent's pointer's ops (ADR 0059) |

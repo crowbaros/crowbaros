@@ -38,9 +38,13 @@
     request that names one is refused not_found. Every request is refused
     locked while the desktop is locked. A thread's request that would change
     where the person's keys go is refused typing while the person types.
+
+    Version 2 adds starting_app, which the `crowbar` command sends before a
+    thread starts an app, so that a window of the person's apps that opens
+    while the person types never takes their keyboard.
   </description>
 
-  <interface name="crowbar_windows_v1" version="1">
+  <interface name="crowbar_windows_v1" version="2">
     <description summary="arrange the person's windows and workspaces">
       Each request makes an object that is answered exactly once. Window IDs
       are Fulcrum's stable IDs (0x...), as the desktop context gives them.
@@ -90,6 +94,20 @@
 
     <request name="destroy" type="destructor">
       <description summary="destroy the windows object"/>
+    </request>
+
+    <request name="starting_app" since="2">
+      <description summary="say an app is about to start">
+        A thread is about to start an app. For a while after (Fulcrum's
+        README says how long), a window of the person's apps with no parent
+        that maps while the person types does not take their keyboard: it
+        opens beneath the window their keys go to and wants attention. Once
+        the person has stopped typing, such a window takes the keyboard as
+        any new window does. A window on a thread's socket never takes the
+        person's keyboard in any case. Fulcrum answers done, locked or not:
+        this changes no window.
+      </description>
+      <arg name="id" type="new_id" interface="crowbar_windows_op_v1"/>
     </request>
   </interface>
 

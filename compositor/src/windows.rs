@@ -8,7 +8,10 @@
 //! parent, and stays above it: raising a window raises its dialogs with it.
 //! A parent that unmaps passes its dialogs to its own parent. The parent may be
 //! another client's window, named through xdg-foreign (`xdg_foreign.rs`).
-//! A dialog takes the keyboard only if its parent has it. A new window
+//! A dialog takes the keyboard only if its parent has it. A window of the
+//! person's that maps while they type, soon after a thread said it was
+//! starting an app, opens beneath the window their keys go to and does not
+//! take it (`window_actions.rs`). A new window
 //! that does not get the keyboard, as one that maps while the session is
 //! locked, wants attention, which the snapshot tells the shell, until it
 //! gets it. An idle window
@@ -415,6 +418,23 @@ impl State {
             // takes the person's keyboard (`agent_workspaces.rs`).
             None if self.window_thread(surface).is_some() => {
                 self.raise(surface);
+                false
+            }
+            // A window of the person's that maps while they type, soon
+            // after a thread started an app, opens beneath the window their
+            // keys go to and leaves the keyboard there (ADR 0057). It wants
+            // attention instead.
+            None if self.holds_keyboard_for_a_starting_app() => {
+                if let Some(typed_in) = self
+                    .seat
+                    .desktop_keyboard_focus
+                    .and_then(|focus| self.window_of_focus(focus))
+                {
+                    crate::log::info!(
+                        "window mapped while the person types after a thread started an app: it leaves their keyboard where it is"
+                    );
+                    self.raise(typed_in);
+                }
                 false
             }
             None => true,

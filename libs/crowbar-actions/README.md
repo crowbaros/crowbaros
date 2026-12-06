@@ -31,12 +31,11 @@ conventions:
        precedence, masking, visibility, locale, and `TryExec` rules as the
        shell's launcher.
      - `apps start` (`mutates: true`, `needs_root: false`) — starts an app by
-       its desktop entry ID (optionally with `files` or a `link`) through
-       Base's launcher service (`$CROWBAR_LAUNCH_SOCKET`, otherwise
-       `$XDG_RUNTIME_DIR/crowbar-launcher/socket` or
-       `/run/user/<euid>/crowbar-launcher/socket`), so apps started from a
-       thread's tool call run as the person's app outside that thread's
-       control group.
+       its desktop entry ID (optionally with `files` or a `link`). Called by a
+       thread, it starts the thread's own app, whose windows open in the
+       thread's Agent's workspace; with `for: "person"` (`--for person`), the
+       person's app on the person's workspace. Called by the person, it starts
+       the person's app. See [Apps](#apps) below.
    - Input actions:
      - `input get` (`mutates: false`, `needs_root: false`) — reads keyboard
        layout, key repeat rate/delay, pointer speed, and natural scrolling live
@@ -362,6 +361,52 @@ of the caller as the person, with no root and no ask:
   `unavailable` (exit `4`), spawn I/O failures report `io-error` (exit `1`),
   and unparseable `xbps-query` output reports `corrupt-state` (exit `6`).
 
+## Apps
+
+`apps start` ([`src/apps.rs`](src/apps.rs), #612) starts a desktop entry for
+whoever calls it, and its `for` input says whose app it is:
+
+- **A thread's own app, by default.** When `CROWBAR_THREAD_ID` is non-empty,
+  the call is a thread's, and `apps start` runs `gio launch` itself, with
+  `WAYLAND_DISPLAY` set to the thread's own Wayland socket, in a process group
+  of its own so the app outlives the call, and in the thread's control group,
+  where Lever ran `crowbar`. The app's windows open in the thread's Agent's
+  workspace, where the thread uses them with no share, and never take the
+  person's keyboard ([ADR 0053](../../docs/adr/0053-an-agents-workspace-needs-no-display.md)).
+  The app outlives the thread's harness going idle. Deleting the thread, or a
+  stop Lever has to force, ends it, as it ends anything else the thread runs
+  ([ADR 0050](../../docs/adr/0050-a-thread-has-a-harness-process-and-a-process-group-of-its-own.md)). Its output goes to `/var/log/crowbar-apps.log`,
+  as the person's apps' does, and `gio`'s own line there is the error's message
+  when the launch fails. A thread with no socket of its own starts nothing
+  (`unavailable`). The answer has `"for": "agent"`.
+- **The person's app, when a thread passes `for: "person"`** (`--for person`),
+  for an app the person is to use, such as Files at their Downloads. It goes
+  through Base's launcher service (`$CROWBAR_LAUNCH_SOCKET`, otherwise
+  `$XDG_RUNTIME_DIR/crowbar-launcher/socket` or
+  `/run/user/<euid>/crowbar-launcher/socket`), so it runs as the person's app,
+  on the person's workspace, outside the thread's control group, and outlives
+  the thread. The answer has `"for": "person"`.
+- **The person's own call** always starts the person's app through the
+  launcher, as before. `for: "agent"` is refused `invalid-input`: only a thread
+  has an Agent's workspace.
+
+**The person's keyboard.** Before a thread starts any app, `apps start` sends
+`starting_app` on Fulcrum's `crowbar_windows_v1` (version 2) on the thread's
+own socket, and starts nothing if Fulcrum does not answer (`unavailable`).
+For a while after, a window of the person's apps that opens while the person
+types does not take their keyboard: it opens beneath the window their keys
+go to and wants attention ([ADR 0057](../../docs/adr/0057-arranging-the-persons-windows-needs-no-share-and-never-moves-the-keyboard-while-they-type.md);
+[Fulcrum's README](../../compositor/README.md) says for how long). Once the
+person has stopped typing, it takes the keyboard as any new window does. This
+covers the person's app a thread starts for them, and a thread's start that an
+app hands to a copy of itself the person already runs.
+
+**An app that hands its start elsewhere.** An app that the session bus starts
+(`DBusActivatable=true`), or that passes a second start to a copy already
+running, opens its window where that copy runs, whatever socket the thread's
+`gio` had. Base's own apps do neither. A thread's Chromium has a profile of its
+own for this reason ([ADR 0061](../../docs/adr/0061-a-threads-chromium-has-a-profile-of-its-own-kept-until-the-thread-is-deleted.md)).
+
 ## Windows and workspaces
 
 `windows list`, `workspaces show`, `windows move`, `windows focus`, and
@@ -369,8 +414,9 @@ of the caller as the person, with no root and no ask:
 Fulcrum's private Wayland protocol
 [`crowbar_windows_v1`](../../compositor/protocols/crowbar-windows-v1.xml),
 with a small blocking client on `fulcrum-wire` that connects, reads the
-registry, binds `crowbar_windows_v1` version 1, sends the request, and reads
-Fulcrum's answer, all within 4 seconds. A socket that does not offer the
+registry, binds `crowbar_windows_v1` at the highest version both speak (2
+today; `starting_app`, which [`apps start`](#apps) sends, needs 2), sends the
+request, and reads Fulcrum's answer, all within 4 seconds. A socket that does not offer the
 protocol is `unavailable`.
 
 **The door.** Who calls decides which socket the call goes to:

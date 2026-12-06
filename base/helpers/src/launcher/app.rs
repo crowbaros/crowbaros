@@ -3,16 +3,10 @@
 
 use super::{accessibility_bus, session_bus};
 use crate::sys::{self, Account};
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-const APPS_LOG: &str = "/var/log/crowbar-apps.log";
-/// Maximum bytes scanned from the apps log to extract a launch failure reason.
-const MAX_DIAGNOSTIC_SCAN_BYTES: u64 = 4096;
-/// Maximum byte length of the launch failure diagnostic returned to callers.
-const MAX_DIAGNOSTIC_BYTES: usize = 256;
 /// The compositor's socket for apps, as Base links it into the person's
 /// runtime directory.
 const WAYLAND_DISPLAY: &str = "wayland-0";
@@ -168,31 +162,10 @@ pub(super) fn person_tool(program: &str, person: &Account) -> Command {
     command
 }
 
-/// Reads the bounded line `gio` itself wrote to `log_path` at or after
-/// `start_offset`. Running apps write to the same log, so no other line counts.
-fn read_launch_diagnostic(log_path: &Path, start_offset: u64) -> Option<String> {
-    let mut file = std::fs::File::open(log_path).ok()?;
-    file.seek(SeekFrom::Start(start_offset)).ok()?;
-    let mut bytes = Vec::new();
-    file.take(MAX_DIAGNOSTIC_SCAN_BYTES).read_to_end(&mut bytes).ok()?;
-    let text = String::from_utf8_lossy(&bytes);
-    let chosen = text.lines().map(str::trim).find(|line| line.starts_with("gio:"))?;
-    let cleaned: String = chosen.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-    let trimmed = cleaned.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let mut end = trimmed.len().min(MAX_DIAGNOSTIC_BYTES);
-    while !trimmed.is_char_boundary(end) {
-        end -= 1;
-    }
-    Some(trimmed[..end].to_string())
-}
-
 /// Runs a launch in a session of its own, its output to the apps' log, and
 /// waits for it to finish, as `gio launch` does once the app has started.
 pub(super) fn run_launch(command: &mut Command) -> Result<(), String> {
-    run_launch_with_log(command, Path::new(APPS_LOG))
+    run_launch_with_log(command, Path::new(crowbar_actions::apps::APPS_LOG))
 }
 
 pub(super) fn run_launch_with_log(command: &mut Command, log_path: &Path) -> Result<(), String> {
@@ -210,7 +183,7 @@ pub(super) fn run_launch_with_log(command: &mut Command, log_path: &Path) -> Res
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             return if status.success() {
                 Ok(())
-            } else if let Some(detail) = read_launch_diagnostic(log_path, start_offset) {
+            } else if let Some(detail) = crowbar_actions::apps::read_launch_diagnostic(log_path, start_offset) {
                 Err(format!("The application failed to launch: {detail}"))
             } else {
                 Err("The application failed to launch".into())
