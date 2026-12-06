@@ -5925,3 +5925,36 @@ fn a_thread_that_could_not_be_opened_is_not_looked_at() {
     assert!(seen(&effects), "{effects:?}");
     assert_eq!(ctrl.render_snapshot().looked_at.as_deref(), Some("t-2"));
 }
+
+#[test]
+fn a_thread_is_not_looked_at_while_a_delete_is_asked_about_in_its_place() {
+    let mut ctrl = controller_with_two_threads();
+    let mut one = listed_thread("t-1", "First", "/home/person/Code/site");
+    one.unread = true;
+    let front_unread = AgentEvent::Threads {
+        threads: vec![one, listed_thread("t-2", "Second", "")],
+        finished: false,
+    };
+    let seen = |effects: &[AgentEffect]| {
+        has_command(
+            effects,
+            |cmd| matches!(cmd, AgentCommand::MarkUnread { thread, unread: false } if thread == "t-1"),
+        )
+    };
+
+    // The question about another row's thread is on screen where the thread
+    // in front was, when a turn of the thread in front ends.
+    let _ = act(&mut ctrl, ThreadAction::AskDeleteThread("t-2".into()));
+    let effects = ctrl.handle_event(front_unread);
+    assert!(!seen(&effects), "{effects:?}");
+    assert_eq!(
+        ctrl.render_snapshot().looked_at,
+        None,
+        "its row says a turn ended unread"
+    );
+
+    // The question is put away, and the thread is on screen again.
+    let effects = act(&mut ctrl, ThreadAction::CancelDelete);
+    assert!(seen(&effects), "{effects:?}");
+    assert_eq!(ctrl.render_snapshot().looked_at.as_deref(), Some("t-1"));
+}

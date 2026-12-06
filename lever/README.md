@@ -1532,8 +1532,10 @@ and one of its Models (`set-title-model`). With none set, or when that
 instance is off, removed, not installed, locked, or a version Lever does not
 support, the thread's own harness writes the title, on its small Model where
 Lever knows one (Claude Code's `haiku`) and on the thread's own Model
-otherwise. A run that starts and then fails, as one on an instance that is
-not signed in does, writes no title, and Lever tries no other harness.
+otherwise. An instance that is not signed in is tried all the same, since it
+may still have a Model to offer, as OpenCode does with its free hosted
+Models. A run that starts and then fails writes no title, and Lever tries no
+other harness.
 
 **A new thread's first title.** A new thread on Claude Code is titled by a
 Model when its first message is sent, since Claude Code titles no session
