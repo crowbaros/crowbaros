@@ -2298,6 +2298,14 @@ class NvidiaCheck(unittest.TestCase):
     def test_a_module_that_is_not_there_fails(self):
         self.assertFalse(self.module('virtio_gpu\nvirtio_net\n'))
 
+    def test_with_an_nvidia_card_the_loaded_module_passes(self):
+        # A real machine with an NVIDIA GPU loads the module (#619); the VM
+        # has no such card, and its PCI devices are QEMU's and Red Hat's.
+        built = '/lib/modules/6.18.64_1/kernel/drivers/video/nvidia.ko\n'
+        self.assertTrue(self.module(built + 'pci 0x1022\npci 0x10de\nnvidia_drm\nnvidia_modeset\nnvidia\n'))
+        self.assertFalse(self.module(built + 'pci 0x1234\npci 0x1af4\nnvidia_drm\nnvidia\n'))
+        self.assertTrue(self.module(built + 'pci 0x1234\npci 0x1af4\nvirtio_gpu\n'))
+
     OPTIONS = 'options nvidia NVreg_PreserveVideoMemoryAllocations=1 NVreg_TemporaryFilePath=/var/tmp\n'
 
     def test_both_options_and_var_tmp_on_the_root_pass(self):
