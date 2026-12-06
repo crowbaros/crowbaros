@@ -257,6 +257,13 @@ fn near(a: (i32, i32), b: (i32, i32)) -> bool {
     near_within(a, b, SIZE_SLACK)
 }
 
+fn scaled_box(watch: &Watch, scale: u32) -> ((i32, i32), (i32, i32), i32) {
+    let slack = scale_dim(SIZE_SLACK, scale).max(SIZE_SLACK);
+    let window = (scale_dim(watch.geometry.2, scale), scale_dim(watch.geometry.3, scale));
+    let surface = (scale_dim(watch.surface.0, scale), scale_dim(watch.surface.1, scale));
+    (window, surface, slack)
+}
+
 /// The scale (in 120ths) at which a frame of this size matches `watch`:
 /// `120` for toolkits reporting logical coordinates (GTK 4, Qt 6, Chromium at
 /// 1x), or `watch.scale_120` for toolkits reporting device pixels (GPUI /
@@ -272,9 +279,7 @@ fn frame_scale(frame: (i32, i32), watch: &Watch) -> Option<u32> {
     }
     let scale = effective_scale(watch);
     if scale != SCALE_ONE {
-        let slack = scale_dim(SIZE_SLACK, scale).max(SIZE_SLACK);
-        let scaled_window = (scale_dim(window.0, scale), scale_dim(window.1, scale));
-        let scaled_surface = (scale_dim(watch.surface.0, scale), scale_dim(watch.surface.1, scale));
+        let (scaled_window, scaled_surface, slack) = scaled_box(watch, scale);
         if near_within(frame, scaled_window, slack) || near_within(frame, scaled_surface, slack) {
             return Some(scale);
         }
@@ -389,9 +394,7 @@ pub fn frame_transform(frame: (i32, i32, i32, i32), watch: &Watch) -> ((i32, i32
         return (frame_offset(frame, watch), SCALE_ONE);
     }
     let (fx, fy, fw, fh) = frame;
-    let slack = scale_dim(SIZE_SLACK, scale).max(SIZE_SLACK);
-    let scaled_window = (scale_dim(watch.geometry.2, scale), scale_dim(watch.geometry.3, scale));
-    let scaled_surface = (scale_dim(watch.surface.0, scale), scale_dim(watch.surface.1, scale));
+    let (scaled_window, scaled_surface, slack) = scaled_box(watch, scale);
     let (nx, ny) = (fx.saturating_neg(), fy.saturating_neg());
     let offset = if near_within((fw, fh), scaled_window, slack) {
         (nx, ny)

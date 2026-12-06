@@ -8,8 +8,13 @@ use crowbar_ui::{
     section_header,
 };
 use gpui::{
-    Context, Div, ElementId, FocusHandle, FontWeight, SharedString, Stateful, Window, div, prelude::*, px, rgb,
+    Context, Div, ElementId, FocusHandle, FontWeight, SharedString, Stateful, Toggled, Window, div, prelude::*, px, rgb,
 };
+
+/// Maps a boolean toggle state to AccessKit's [`Toggled`].
+pub fn toggled(on: bool) -> Toggled {
+    if on { Toggled::True } else { Toggled::False }
+}
 
 /// Creates a page-local keyboard tab stop.
 pub fn tab_focus(cx: &mut Context<Settings>) -> FocusHandle {

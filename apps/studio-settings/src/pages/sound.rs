@@ -4,13 +4,13 @@
 use crate::Settings;
 use crate::async_state::AsyncState;
 use crate::pages::SettingsPage;
-use crate::pages::common::{message_card, page_header, tab_focus, unavailable_card};
+use crate::pages::common::{message_card, page_header, tab_focus, toggled, unavailable_card};
 use crate::sound::{AudioBackend, AudioEndpoint, SoundError, SoundSnapshot};
 use crate::theme::Palette;
 use crowbar_ui::{
     FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, action_chip, badge, card, divider, section_header,
 };
-use gpui::{Context, Div, FocusHandle, FontWeight, Role, Toggled, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px, rgb};
 use std::sync::{Arc, mpsc};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -397,7 +397,7 @@ impl SoundPage {
                     .child(
                         action_chip((kind.mute_id(), index), if muted { "Unmute" } else { "Mute" }, p, muted)
                             .aria_label(format!("{} {}", if muted { "Unmute" } else { "Mute" }, endpoint.name))
-                            .aria_toggled(if muted { Toggled::True } else { Toggled::False })
+                            .aria_toggled(toggled(muted))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.pages
                                     .sound

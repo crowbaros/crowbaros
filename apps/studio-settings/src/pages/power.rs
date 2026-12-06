@@ -7,7 +7,7 @@
 use crate::Settings;
 use crate::async_state::{AsyncData, AsyncState};
 use crate::pages::SettingsPage;
-use crate::pages::common::{message_card, page_header, tab_focus};
+use crate::pages::common::{message_card, page_header, tab_focus, toggled};
 use crate::theme::Palette;
 use crowbar_actions::fulcrum::FulcrumBridge;
 use crowbar_actions::power::{
@@ -15,7 +15,7 @@ use crowbar_actions::power::{
 };
 use crowbar_actions::watch::PowerSnapshot;
 use crowbar_ui::{action_chip, badge, card, divider, section_header};
-use gpui::{Context, Div, FocusHandle, Role, Toggled, Window, div, prelude::*};
+use gpui::{Context, Div, FocusHandle, Role, Window, div, prelude::*};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -326,7 +326,7 @@ impl SettingsPage for PowerPage {
                     action_chip(("power-lock", i), label, p, selected)
                         .role(Role::RadioButton)
                         .aria_label(format!("Automatic screen lock: {label}"))
-                        .aria_toggled(if selected { Toggled::True } else { Toggled::False })
+                        .aria_toggled(toggled(selected))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.pages.power.apply_change(change.clone(), cx);
                         }))
@@ -368,7 +368,7 @@ impl SettingsPage for PowerPage {
                         action_chip(("power-suspend", i), label, p, selected)
                             .role(Role::RadioButton)
                             .aria_label(format!("Automatic suspend: {label}"))
-                            .aria_toggled(if selected { Toggled::True } else { Toggled::False })
+                            .aria_toggled(toggled(selected))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.pages.power.apply_change(change.clone(), cx);
                             }))

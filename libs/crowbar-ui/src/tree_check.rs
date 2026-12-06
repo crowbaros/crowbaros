@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Shared accessibility-tree audit helpers for CrowbarOS GPUI apps (ADR 0047, #542).
+//! Shared window-tree audit helpers for CrowbarOS GPUI apps (ADR 0047, #542).
 //!
 //! Every first-party GPUI app can call [`assert_window_tree`] in a `#[gpui::test]`
 //! to ensure its window publishes an AccessKit tree and every control in that
@@ -27,8 +27,8 @@ pub enum TreeIssue {
 impl fmt::Display for TreeIssue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoTree => write!(f, "window emitted no accessibility tree"),
-            Self::EmptyTree => write!(f, "window accessibility tree contains no controls"),
+            Self::NoTree => write!(f, "window emitted no tree"),
+            Self::EmptyTree => write!(f, "window tree contains no controls"),
             Self::UnnamedControl { id, role } => {
                 write!(f, "control {id} ({role:?}) has no accessible name")
             }
@@ -76,11 +76,6 @@ impl TreeReport {
     /// Finds the first control matching both role and exact accessible name.
     pub fn find(&self, role: Role, name: &str) -> Option<&TreeControl> {
         self.controls.iter().find(|c| c.role == role && c.name == name)
-    }
-
-    /// Finds the first control with the exact accessible name.
-    pub fn find_by_name(&self, name: &str) -> Option<&TreeControl> {
-        self.controls.iter().find(|c| c.name == name)
     }
 }
 
@@ -152,14 +147,14 @@ pub fn capture_window_tree(cx: &mut gpui::VisualTestContext) -> Option<TreeUpdat
     }
 }
 
-/// Captures and audits `cx`'s test window's accessibility tree.
+/// Captures and audits `cx`'s test window tree.
 #[cfg(any(test, feature = "test-support"))]
 pub fn check_window_tree(cx: &mut gpui::VisualTestContext) -> Result<TreeReport, Vec<TreeIssue>> {
     let update = capture_window_tree(cx);
     audit_tree(update.as_ref())
 }
 
-/// Asserts that `cx`'s test window publishes an accessibility tree with at
+/// Asserts that `cx`'s test window publishes a tree with at
 /// least one control and that every control has a non-empty name.
 #[cfg(any(test, feature = "test-support"))]
 pub fn assert_window_tree(cx: &mut gpui::VisualTestContext) -> TreeReport {
@@ -168,7 +163,7 @@ pub fn assert_window_tree(cx: &mut gpui::VisualTestContext) -> TreeReport {
         Err(issues) => {
             let lines: Vec<String> = issues.iter().map(ToString::to_string).collect();
             panic!(
-                "accessibility tree audit failed ({} issue(s)):\n  - {}",
+                "window tree audit failed ({} issue(s)):\n  - {}",
                 lines.len(),
                 lines.join("\n  - ")
             );
@@ -280,6 +275,53 @@ mod tests {
         let err = check_window_tree(cx).unwrap_err();
         assert!(
             matches!(err.as_slice(), [TreeIssue::UnnamedControl { role: Role::Button, .. }]),
+            "{err:?}"
+        );
+    }
+
+    struct UnnamedTextInputView {
+        input: Entity<TextInput>,
+    }
+    impl Render for UnnamedTextInputView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().child(self.input.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn fails_for_an_unnamed_text_input(cx: &mut TestAppContext) {
+        let (_, cx): (Entity<UnnamedTextInputView>, &mut VisualTestContext) = cx.add_window_view(|_, cx| {
+            let input = cx.new(|cx| TextInput::new("", 32, cx));
+            UnnamedTextInputView { input }
+        });
+        let err = check_window_tree(cx).unwrap_err();
+        assert!(
+            matches!(
+                err.as_slice(),
+                [TreeIssue::UnnamedControl {
+                    role: Role::TextInput,
+                    ..
+                }]
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn fails_for_an_unnamed_password_input(cx: &mut TestAppContext) {
+        let (_, cx): (Entity<UnnamedTextInputView>, &mut VisualTestContext) = cx.add_window_view(|_, cx| {
+            let input = cx.new(|cx| TextInput::new_masked("", 32, cx));
+            UnnamedTextInputView { input }
+        });
+        let err = check_window_tree(cx).unwrap_err();
+        assert!(
+            matches!(
+                err.as_slice(),
+                [TreeIssue::UnnamedControl {
+                    role: Role::PasswordInput,
+                    ..
+                }]
+            ),
             "{err:?}"
         );
     }

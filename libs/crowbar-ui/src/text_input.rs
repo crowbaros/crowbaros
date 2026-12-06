@@ -186,11 +186,6 @@ impl TextInput {
         self
     }
 
-    /// Updates the accessible label reported to assistive technology.
-    pub fn set_aria_label(&mut self, label: impl Into<SharedString>) {
-        self.aria_label = Some(label.into());
-    }
-
     pub fn text(&self) -> &str {
         self.state.text()
     }
@@ -723,26 +718,17 @@ impl Render for TextInput {
 
         let masked = self.is_masked();
         let placeholder = self.state.placeholder().to_string();
-        let accessible_name: SharedString =
-            self.aria_label
-                .clone()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| {
-                    let fallback = placeholder.trim().trim_end_matches(['…', '.']).trim();
-                    if !fallback.is_empty() {
-                        fallback.to_string().into()
-                    } else if masked {
-                        "Password".into()
-                    } else {
-                        "Text input".into()
-                    }
-                });
+        let accessible_name: Option<SharedString> =
+            self.aria_label.clone().filter(|s| !s.trim().is_empty()).or_else(|| {
+                let fallback = placeholder.trim().trim_end_matches(['…', '.']).trim();
+                (!fallback.is_empty()).then(|| fallback.to_string().into())
+            });
         let exposed_text = (!masked).then(|| self.state.text().to_string());
 
         let mut root = div()
             .id(("crowbar-text-input", cx.entity_id()))
             .role(if masked { Role::PasswordInput } else { Role::TextInput })
-            .aria_label(accessible_name)
+            .when_some(accessible_name, |d, name| d.aria_label(name))
             .aria_disabled(self.disabled)
             .when(!placeholder.is_empty(), |d| d.aria_placeholder(placeholder))
             .when_some(exposed_text, |d, text| {

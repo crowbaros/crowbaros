@@ -5,12 +5,12 @@ use crate::Settings;
 use crate::async_state::AsyncState;
 use crate::default_apps::{self, AppCategory, CategoryState, DefaultAppsPaths};
 use crate::pages::SettingsPage;
-use crate::pages::common::{message_card, page_header, tab_focus};
+use crate::pages::common::{message_card, page_header, tab_focus, toggled};
 use crate::theme::Palette;
 use crowbar_ui::{
     FONT_MONO, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, action_chip, badge, card, divider, section_header,
 };
-use gpui::{Context, Div, FocusHandle, FontWeight, Role, Toggled, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px, rgb};
 
 /// Pure, GPUI-independent state machine for the Default Apps page.
 pub struct DefaultAppsState {
@@ -231,7 +231,7 @@ impl SettingsPage for DefaultAppsPage {
                         action_chip(("default-app", ci * 100 + ai), candidate.name.clone(), p, selected)
                             .role(Role::RadioButton)
                             .aria_label(format!("{}: {}", cat.category.label(), candidate.name))
-                            .aria_toggled(if selected { Toggled::True } else { Toggled::False })
+                            .aria_toggled(toggled(selected))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.pages
                                     .default_apps

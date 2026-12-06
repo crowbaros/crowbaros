@@ -2,7 +2,7 @@
 //! Appearance page: theme, wallpaper, Studio Mode, and reduced motion.
 
 use crate::Settings;
-use crate::pages::common::{tab_focus, toggle_pill};
+use crate::pages::common::{tab_focus, toggle_pill, toggled};
 use crate::pages::{FooterMode, MotionConnector, SettingsPage};
 use crate::session;
 use crate::theme::{self, Palette};
@@ -12,9 +12,7 @@ use crowbar_actions::appearance::{
 use crowbar_actions::watch::AppearanceSnapshot;
 use crowbar_theme::ActiveTheme;
 use crowbar_ui::divider;
-use gpui::{
-    Context, Div, FocusHandle, FontWeight, ObjectFit, Role, Stateful, Toggled, Window, div, img, prelude::*, px, rgb,
-};
+use gpui::{Context, Div, FocusHandle, FontWeight, ObjectFit, Role, Stateful, Window, div, img, prelude::*, px, rgb};
 use std::path::PathBuf;
 
 pub fn wallpaper_path(wallpaper: Wallpaper) -> Option<PathBuf> {
@@ -339,7 +337,7 @@ impl AppearancePage {
             .id(("theme", index))
             .role(Role::RadioButton)
             .aria_label(format!("Theme: {}", theme.label()))
-            .aria_toggled(if selected { Toggled::True } else { Toggled::False })
+            .aria_toggled(toggled(selected))
             .track_focus(handle)
             .flex_1()
             .min_w(px(0.))
@@ -441,7 +439,7 @@ impl AppearancePage {
             .id(("wallpaper", index))
             .role(Role::RadioButton)
             .aria_label(format!("Wallpaper: {}", wallpaper.label()))
-            .aria_toggled(if selected { Toggled::True } else { Toggled::False })
+            .aria_toggled(toggled(selected))
             .track_focus(handle)
             .flex_1()
             .min_w(px(0.))
@@ -501,7 +499,7 @@ impl AppearancePage {
             .role(Role::Switch)
             .aria_label(title)
             .aria_description(description)
-            .aria_toggled(if value { Toggled::True } else { Toggled::False })
+            .aria_toggled(toggled(value))
             .track_focus(handle)
             .flex()
             .items_center()

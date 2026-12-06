@@ -268,6 +268,8 @@ fn wayland_sets_a11y_root_bounds_and_test_window_captures_tree_updates() {
     assert!(wayland.contains("adapter.set_root_window_bounds(rect, rect)"));
     let init = between(&wayland, "fn a11y_init(", "fn a11y_tree_update(");
     assert!(init.contains("sync_a11y_window_bounds(&mut state)"));
+    let bounds = between(&wayland, "fn a11y_update_window_bounds(", "\n}\n");
+    assert!(bounds.contains("sync_a11y_window_bounds(&mut state)"));
     let resize = between(&wayland, "pub fn set_size_and_scale(", "fn notify_resize(");
     assert!(resize.contains("sync_a11y_window_bounds(&mut state)"));
     let div = source("gpui/src/elements/div.rs");

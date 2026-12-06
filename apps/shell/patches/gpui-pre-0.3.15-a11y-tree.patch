@@ -80,7 +80,7 @@ diff -ruN a/gpui/src/platform/test/window.rs b/gpui/src/platform/test/window.rs
          })))
      }
      pub fn simulate_close(&self) {
-@@ -258,6 +262,31 @@
+@@ -258,6 +262,20 @@
          self.0.lock().resize_callback = Some(callback);
      }
  
@@ -93,17 +93,6 @@ diff -ruN a/gpui/src/platform/test/window.rs b/gpui/src/platform/test/window.rs
 +        initial
 +    }
 +
-+    /// Simulates assistive technology deactivating accessibility on this test window.
-+    pub fn deactivate_a11y(&self) {
-+        let Some(callbacks) = self.0.lock().a11y_callbacks.take() else {
-+            return;
-+        };
-+        (callbacks.deactivation)();
-+        let mut state = self.0.lock();
-+        state.last_a11y_tree_update = None;
-+        state.a11y_callbacks = Some(callbacks);
-+    }
-+
 +    /// Returns the most recent [`accesskit::TreeUpdate`] sent to this test window.
 +    pub fn last_a11y_tree_update(&self) -> Option<accesskit::TreeUpdate> {
 +        self.0.lock().last_a11y_tree_update.clone()
@@ -112,7 +101,7 @@ diff -ruN a/gpui/src/platform/test/window.rs b/gpui/src/platform/test/window.rs
      /// Simulates a display scale change through the resize callback, preserving logical bounds.
      pub fn simulate_scale_factor_change(&mut self, scale_factor: f32) {
          let size = {
-@@ -739,4 +768,12 @@
+@@ -739,4 +757,12 @@
      fn window_decorations(&self) -> Decorations {
          self.0.lock().decorations
      }

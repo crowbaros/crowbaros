@@ -601,6 +601,20 @@ struct LiveThreadSocket {
     path: PathBuf,
 }
 
+fn refresh_tree_watch_scales(
+    context: &ContextCache,
+    tree_watches: &mut HashMap<String, crate::tree::bridge::Watch>,
+    tree_events: &mut VecDeque<TreeBridgeEvent>,
+) {
+    for (window_id, watch) in tree_watches.iter_mut() {
+        let scale_120 = context.window_scale_120(window_id);
+        if watch.scale_120 != scale_120 {
+            watch.scale_120 = scale_120;
+            tree_events.push_back(TreeBridgeEvent::Watch(watch.clone()));
+        }
+    }
+}
+
 struct ManagerConn {
     raw: RawWayland,
     manager_id: u32,
@@ -809,13 +823,7 @@ impl FulcrumWaylandManager {
                 let done = matches!(ev, crowbar_agent_context_v1::Event::Done);
                 conn.context.apply(ev);
                 if done {
-                    for (window_id, watch) in conn.tree_watches.iter_mut() {
-                        let scale_120 = conn.context.window_scale_120(window_id);
-                        if watch.scale_120 != scale_120 {
-                            watch.scale_120 = scale_120;
-                            conn.tree_events.push_back(TreeBridgeEvent::Watch(watch.clone()));
-                        }
-                    }
+                    refresh_tree_watch_scales(&conn.context, &mut conn.tree_watches, &mut conn.tree_events);
                 }
             }
             return;
@@ -4824,5 +4832,77 @@ mod tests {
         mgr.shutdown();
         server.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refresh_tree_watch_scales_emits_updated_watch_when_display_scale_changes() {
+        let mut context = ContextCache::default();
+        context.apply(crowbar_agent_context_v1::Event::Display {
+            name: "DP-1".into(),
+            width: 1920,
+            height: 1080,
+            x: 0,
+            y: 0,
+            scale: 120,
+        });
+        context.apply(crowbar_agent_context_v1::Event::Window {
+            id: "0x1".into(),
+            app_id: "studio-settings".into(),
+            title: "Studio Settings".into(),
+            workspace: 1,
+            display: Some("DP-1".into()),
+            mode: crowbar_agent_context_v1::window_mode::FLOATING,
+            x: 100,
+            y: 100,
+            width: 980,
+            height: 720,
+            attention: 0,
+            thread: None,
+        });
+        context.apply(crowbar_agent_context_v1::Event::Done);
+
+        let watch = crate::tree::bridge::Watch {
+            window_id: "0x1".into(),
+            pid: 42,
+            title: "Studio Settings".into(),
+            alike: 1,
+            geometry: (0, 0, 980, 720),
+            surface: (980, 720),
+            scale_120: context.window_scale_120("0x1"),
+        };
+        assert_eq!(watch.scale_120, 120);
+
+        let mut watches = HashMap::from([("0x1".to_string(), watch)]);
+        let mut events = VecDeque::new();
+
+        // Unchanged scale produces no event.
+        refresh_tree_watch_scales(&context, &mut watches, &mut events);
+        assert!(events.is_empty());
+
+        // Display switches to 150% (180/120): Done triggers an updated Watch event.
+        context.apply(crowbar_agent_context_v1::Event::Display {
+            name: "DP-1".into(),
+            width: 1920,
+            height: 1080,
+            x: 0,
+            y: 0,
+            scale: 180,
+        });
+        context.apply(crowbar_agent_context_v1::Event::Done);
+        refresh_tree_watch_scales(&context, &mut watches, &mut events);
+
+        assert_eq!(events.len(), 1);
+        match events.pop_front().unwrap() {
+            TreeBridgeEvent::Watch(updated) => {
+                assert_eq!(updated.window_id, "0x1");
+                assert_eq!(updated.scale_120, 180);
+            }
+            other => panic!("expected updated Watch event, got {other:?}"),
+        }
+        assert_eq!(watches["0x1"].scale_120, 180);
+
+        // Subsequent Done at the same scale does not re-emit.
+        refresh_tree_watch_scales(&context, &mut watches, &mut events);
+        assert!(events.is_empty());
     }
 }

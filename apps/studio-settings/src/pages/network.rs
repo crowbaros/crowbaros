@@ -6,15 +6,13 @@ use crate::Settings;
 use crate::async_state::AsyncState;
 use crate::network::{LinkState, NetworkBackend, NetworkError, NetworkSnapshot, WifiNetwork, WifiState, WifiStation};
 use crate::pages::SettingsPage;
-use crate::pages::common::{message_card, page_button, page_header, tab_focus, unavailable_card};
+use crate::pages::common::{message_card, page_button, page_header, tab_focus, toggled, unavailable_card};
 use crate::theme::Palette;
 use crowbar_ui::{
     FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, TextInput, TextInputEvent,
     action_chip, badge, card, divider, section_header,
 };
-use gpui::{
-    Context, Div, Entity, FocusHandle, Focusable, FontWeight, Subscription, Toggled, Window, div, prelude::*, px, rgb,
-};
+use gpui::{Context, Div, Entity, FocusHandle, Focusable, FontWeight, Subscription, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
 pub const MAX_WIFI_PASSPHRASE: usize = 63;
@@ -453,7 +451,7 @@ impl NetworkPage {
                                 } else {
                                     "Show passphrase"
                                 })
-                                .aria_toggled(if show_passphrase { Toggled::True } else { Toggled::False })
+                                .aria_toggled(toggled(show_passphrase))
                                 .on_click(cx.listener(|this, _, w, cx| {
                                     let handle = this.pages.network.passphrase_input.update(cx, |input, cx| {
                                         let next_masked = !input.is_masked();
@@ -481,7 +479,7 @@ impl NetworkPage {
                             )
                             .child(
                                 action_chip("wifi-prompt-submit", "Connect", p, can_submit)
-                                    .aria_label(format!("Connect to {}", prompt.ssid))
+                                    .aria_label(format!("Submit passphrase for {}", prompt.ssid))
                                     .aria_disabled(!can_submit)
                                     .on_click(cx.listener(|this, _, w, cx| {
                                         this.pages.network.submit_passphrase(Some(w), cx);

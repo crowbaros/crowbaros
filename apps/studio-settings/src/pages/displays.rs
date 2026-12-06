@@ -8,13 +8,13 @@ use crate::displays::{
     format_refresh, format_scale, logical_size, project_diagram,
 };
 use crate::fulcrum::FulcrumControl;
-use crate::pages::common::{message_card, page_header, tab_focus, unavailable_card};
+use crate::pages::common::{message_card, page_header, tab_focus, toggled, unavailable_card};
 use crate::pages::{FooterMode, SettingsPage};
 use crate::theme::Palette;
 use crowbar_ui::{
     FONT_MONO, TEXT_SECTION, TEXT_SELECTION_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, action_chip, badge, card,
 };
-use gpui::{Context, Div, FocusHandle, FontWeight, Role, Toggled, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -400,7 +400,7 @@ impl SettingsPage for DisplaysPage {
                     .id(("display-node", i))
                     .role(Role::RadioButton)
                     .aria_label(format!("Display {}", output.name))
-                    .aria_toggled(if is_selected { Toggled::True } else { Toggled::False })
+                    .aria_toggled(toggled(is_selected))
                     .absolute()
                     .left(px(rect.x))
                     .top(px(rect.y))
@@ -644,7 +644,7 @@ impl SettingsPage for DisplaysPage {
                             action_chip(("display-scale", si), format_scale(scale), p, is_active)
                                 .role(Role::RadioButton)
                                 .aria_label(format!("Scale {}", format_scale(scale)))
-                                .aria_toggled(if is_active { Toggled::True } else { Toggled::False })
+                                .aria_toggled(toggled(is_active))
                                 .aria_disabled(in_flight)
                                 .when(in_flight, |d| d.opacity(0.45))
                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -689,7 +689,7 @@ impl SettingsPage for DisplaysPage {
                         mode.height,
                         format_refresh(mode.refresh)
                     ))
-                    .aria_toggled(if is_selected { Toggled::True } else { Toggled::False })
+                    .aria_toggled(toggled(is_selected))
                     .aria_disabled(in_flight)
                     .px_4()
                     .py_3()

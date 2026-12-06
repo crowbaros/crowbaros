@@ -151,6 +151,19 @@ fn wait_until_it_answers(child: &mut Child, socket: &Path, timeout: Duration) ->
     }
 }
 
+fn try_enable(enable: &mut dyn FnMut() -> Result<(), String>, log: &mut dyn FnMut(&str)) -> bool {
+    match enable() {
+        Ok(()) => {
+            log("Enabled org.a11y.Status.IsEnabled on the accessibility bus");
+            true
+        }
+        Err(error) => {
+            log(&format!("Could not enable org.a11y.Status.IsEnabled: {error}"));
+            false
+        }
+    }
+}
+
 /// Keeps an accessibility bus answering at `socket`, `rounds` times, or for
 /// good when that is None. While one answers, whoever started it, it starts
 /// none: D-Bus activation may have started one when an app asked first. When
@@ -172,15 +185,7 @@ pub fn keep_running(
         round += 1;
         if answers(socket) {
             if !enabled {
-                match enable() {
-                    Ok(()) => {
-                        enabled = true;
-                        log("Enabled org.a11y.Status.IsEnabled on the accessibility bus");
-                    }
-                    Err(error) => {
-                        log(&format!("Could not enable org.a11y.Status.IsEnabled: {error}"));
-                    }
-                }
+                enabled = try_enable(enable, log);
             }
             std::thread::sleep(timing.check);
             continue;
@@ -208,30 +213,14 @@ pub fn keep_running(
                 continue;
             }
         }
-        match enable() {
-            Ok(()) => {
-                enabled = true;
-                log("Enabled org.a11y.Status.IsEnabled on the accessibility bus");
-            }
-            Err(error) => {
-                log(&format!("Could not enable org.a11y.Status.IsEnabled: {error}"));
-            }
-        }
+        enabled = try_enable(enable, log);
         let status = loop {
             std::thread::sleep(timing.check);
             match child.try_wait() {
                 Ok(Some(status)) => break status.to_string(),
                 Ok(None) => {
                     if !enabled {
-                        match enable() {
-                            Ok(()) => {
-                                enabled = true;
-                                log("Enabled org.a11y.Status.IsEnabled on the accessibility bus");
-                            }
-                            Err(error) => {
-                                log(&format!("Could not enable org.a11y.Status.IsEnabled: {error}"));
-                            }
-                        }
+                        enabled = try_enable(enable, log);
                     }
                     continue;
                 }

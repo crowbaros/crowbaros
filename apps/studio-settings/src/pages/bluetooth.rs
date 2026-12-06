@@ -5,12 +5,12 @@ use crate::Settings;
 use crate::async_state::AsyncState;
 use crate::bluetooth::{BluetoothAdapter, BluetoothBackend, BluetoothDevice, BluetoothError, BluetoothState};
 use crate::pages::SettingsPage;
-use crate::pages::common::{message_card, page_button, page_header, tab_focus, unavailable_card};
+use crate::pages::common::{message_card, page_button, page_header, tab_focus, toggled, unavailable_card};
 use crate::theme::Palette;
 use crowbar_ui::{
     FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_TECHNICAL, action_chip, badge, card, divider, section_header,
 };
-use gpui::{Context, Div, FocusHandle, FontWeight, Role, Toggled, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
 /// Pure, GPUI-independent state machine for the Bluetooth page.
@@ -226,7 +226,7 @@ impl BluetoothPage {
                                 .id("bluetooth-power-toggle")
                                 .role(Role::Switch)
                                 .aria_label("Bluetooth power")
-                                .aria_toggled(if adapter.powered { Toggled::True } else { Toggled::False })
+                                .aria_toggled(toggled(adapter.powered))
                                 .track_focus(&self.power_focus)
                                 .w(px(44.))
                                 .h(px(26.))

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Accessibility-tree audit and tree-driven click tests for Studio Settings (#542).
+//! Window-tree audit and tree-driven click tests for Studio Settings (#542).
 
 use std::fs;
 use std::path::PathBuf;
@@ -490,6 +490,7 @@ fn studio_settings_passes_shared_tree_audit_across_every_page_and_clicks_land(cx
     assert_eq!(pass.value, None, "password input must not leak value");
     assert!(prompt.find(Role::Button, "Show passphrase").is_some());
     assert!(prompt.find(Role::Button, "Cancel").is_some());
+    assert!(prompt.find(Role::Button, "Submit passphrase for CoffeeShop").is_some());
     assert!(prompt.find(Role::Button, "Connect to CoffeeShop").is_some());
 
     // 4. Sound
