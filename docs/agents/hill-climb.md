@@ -99,15 +99,25 @@ otherwise. Its last line ends `Evidence: <run directory>`. Set `run` to that
 directory, which holds `desktop.log`, `results.json`, `scorecard.json`, and the
 shots. Most of a run is the build: give it no short timeout.
 
-On real hardware: the hardware target lands with #619, which names its
-option. The skill needs it to:
+On real hardware, with a lab build of this commit freshly written to the
+machine's disk:
 
-- run against a machine named in the runner's environment or its own config,
-  never in the repository;
-- refuse a disk that is not a lab build, before any check;
-- name the build the disk holds in its log;
-- skip each scenario only the VM can run, with the reason;
-- write `scorecard.json` with `target.kind` set to `hardware`.
+```sh
+CROWBAR_HARDWARE=<ssh destination> lab/void/desktop_check.py --target hardware
+```
+
+It builds nothing. The machine is named in the runner's environment or its
+own SSH config, never in the repository. The run:
+
+- stops before any check, and says why, on a disk that is not a lab build or
+  that has run the scenarios before;
+- names the build the disk holds in its log, and says `NOT EVIDENCE` when the
+  disk was built from another commit than the checkout: write the disk again;
+- skips what only the VM can do, each with its reason;
+- writes `scorecard.json` with `target.kind` set to `hardware`.
+
+The lab's README, under On real hardware, says what it skips and what it
+keeps out of its files.
 
 **Your skill** says how the test machine is reached, and how a fresh lab
 build is written to its disk first.
@@ -247,7 +257,7 @@ the lab's README says:
 lab/void/exploratory_run.py
 ```
 
-Until #631 lands, Lever holds the instance locked, so the run stops before the
+When Lever does not report the instance signed in, the run stops before the
 first task. Its findings' `run.stopped` says why. Report that, and file
 nothing.
 
