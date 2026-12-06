@@ -838,6 +838,12 @@ class ScenarioNames(unittest.TestCase):
         places = [text.index(f'\n  {scenario.name} ') for scenario in desktop_suite.SCENARIOS]
         self.assertEqual(places, sorted(places))
 
+    def test_the_readme_lists_every_name_in_the_suites_order_with_what_it_needs(self):
+        text = (Path(desktop_check.__file__).parent / 'README.md').read_text()
+        rows = re.findall(r'^\| `([a-z-]+)` \| ([^|]+) \|$', text, re.M)
+        self.assertEqual(rows, [(s.name, ', '.join(s.needs) or 'nothing: it starts locked')
+                                for s in desktop_suite.SCENARIOS])
+
 
 class TheSuite(unittest.TestCase):
     """The whole suite: every scenario, on one boot, in today's order."""

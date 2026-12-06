@@ -16,6 +16,7 @@ tag.
 | --- | --- |
 | `compositor_check.py` | The check of the [compositor](../../compositor/README.md) on a TTY in Base's image |
 | `desktop_check.py` | Thin CLI orchestrator for the desktop check and Base boot checks, on a fresh copy of Base's image, with retained diagnostics |
+| `desktop_suite.py` | The registry of the desktop check's scenarios, by name and in the suite's order, with the setup each needs to run alone |
 | `desktop_session.py` | Deep `DesktopSession` guest driver: QMP input/captures, pixel/region checks, IPC queries, `~/.config` backup/restore, and diagnostics |
 | `scenarios/` | Domain-organized desktop check scenarios: `shell.py`, `apps.py`, `fulcrum.py`, `notifications.py`, `agent_surface.py`, `agent_threads.py` (with `StubModelSession`), and `portal.py` |
 | `claude_check.py` | Headless Base boot check installing real Claude Code via `crowbar-install claude-code` and driving Lever against `stub_model.py` |
@@ -225,6 +226,63 @@ service/kernel diagnostics, screenshots, and the failed disk in that run's
 directory. The desktop's accounts and services are described in
 [Base's README](../../base/README.md#the-desktops-accounts).
 
+### One scenario at a time
+
+`desktop_check.py --only <name>` boots the same image and runs one scenario
+alone, in place of the suite. `desktop_check.py --help` lists the names with
+what each checks; `desktop_suite.py` holds them. In the suite, each scenario
+finds the desktop as the one before it left it. Run alone, it first has set up
+what it needs, and only then records its own checks. Each row of
+`results.json` names the scenario that recorded it, as `scenario`.
+
+The setup steps:
+
+- `unlocked`: the password typed at the lock screen the session starts behind.
+- `light`: the Light appearance saved, and the shell following it.
+- `terminal`: a Terminal opened from the dock.
+- `settings`: Studio Settings opened from the dock, and drawn.
+- `second-display`: a second display plugged in to the right of the first.
+
+The scenarios, in the order the suite runs them:
+
+| Name | Set up first when run alone |
+| --- | --- |
+| `boot-lock` | nothing: it starts locked |
+| `default-apps` | unlocked |
+| `apps-dark` | unlocked |
+| `screenshot-dark` | unlocked |
+| `notifications-dark` | unlocked |
+| `popovers-and-locks` | unlocked |
+| `compositor-restart` | unlocked |
+| `settings-appearance` | unlocked, terminal |
+| `identities` | unlocked, terminal, settings |
+| `socket-refusals` | unlocked |
+| `display-bridge` | unlocked |
+| `between-apps` | unlocked |
+| `shell-restart` | unlocked, terminal |
+| `rendering-idle` | unlocked, settings |
+| `display-unplugged` | unlocked, terminal |
+| `reboot-persistence` | unlocked, light |
+| `apps-light` | unlocked, light |
+| `screenshot-light` | unlocked, light |
+| `notifications-light` | unlocked, light |
+| `settings-pages` | unlocked, light |
+| `files-archive` | unlocked |
+| `files-transfers` | unlocked |
+| `files-and-browser` | unlocked |
+| `agent-surface` | unlocked, light |
+| `lever-idle` | unlocked |
+| `agent-threads` | unlocked, terminal, settings, second-display |
+| `snapshots` | unlocked |
+
+These run only with `--only`, and are not in the suite:
+
+| Name | Set up first |
+| --- | --- |
+| `portal` | unlocked |
+| `launcher` | unlocked |
+| `lever-settings-install` | unlocked |
+
 `desktop_check.py --only default-apps` unlocks the desktop and exercises Packages
 and playback from Files. Packages searches a local XBPS repository with a
 single fixture, previews an install, update and removal, and confirms each
@@ -232,7 +290,7 @@ through Fulcrum. The check reads the installed version and payload after each
 transaction and restores the guest's repository configuration. Files opens
 a WAV and a WebM by double-click. The check reads mpv's selected track,
 filename and advancing playback position over its IPC socket. The host needs
-`ffmpeg` to generate the media. Both scenarios also run in the full suite.
+`ffmpeg` to generate the media. It also runs in the full suite.
 
 `desktop_check.py --only portal` boots the same image, unlocks, and runs the
 portal's scenario alone, in place of Base's boot checks and the rest
