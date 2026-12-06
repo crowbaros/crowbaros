@@ -2244,7 +2244,7 @@ fn scene(name: &str) -> Scene {
 }
 
 /// The bar gallery's scenes, by name.
-pub const BAR_SCENES: [&str; 4] = ["plain", "agent-workspaces", "visiting", "menu"];
+pub const BAR_SCENES: [&str; 5] = ["plain", "agent-workspaces", "visiting", "menu", "themes"];
 
 /// What the bar gallery shows: a scene, in a theme.
 struct BarOptions {
@@ -2341,6 +2341,22 @@ fn bar_threads() -> AgentEvent {
     }
 }
 
+/// The installed themes a bar scene knows of: the built-ins, with the one
+/// matching `theme` active on its first background.
+fn bar_theme_catalog(theme: Theme) -> crate::appearance::ThemeCatalog {
+    let id = match theme {
+        Theme::Dark => "nullkeel-dark",
+        Theme::Light => "nullkeel-light",
+        Theme::WarmPaper => "warm-paper",
+    };
+    let active = crowbar_theme::builtin_theme(id).expect("a built-in theme");
+    let background = active.backgrounds.first().cloned();
+    crate::appearance::ThemeCatalog {
+        active: crowbar_theme::ActiveTheme::from_theme(active, false, background),
+        themes: crowbar_theme::builtin_themes(),
+    }
+}
+
 /// Shows the bar in a scene: `--bar-gallery <scene>`.
 pub fn run_bar(args: Vec<String>) -> anyhow::Result<()> {
     let options = bar_options(args)?;
@@ -2374,6 +2390,9 @@ pub fn run_bar(args: Vec<String>) -> anyhow::Result<()> {
         model.update(cx, |m, _| {
             m.snapshot = bar_snapshot(&scene);
             m.clock = "Fri, Dec 4 · 09:15".into();
+            if scene == "themes" {
+                m.themes = Some(bar_theme_catalog(options.theme));
+            }
         });
         if scene != "plain" {
             handle_agent_event(&model, bar_threads(), cx);
@@ -2410,6 +2429,9 @@ pub fn run_bar(args: Vec<String>) -> anyhow::Result<()> {
             // and t-bank's chip.
             crate::agent_workspaces::toggle_menu(model.clone(), "t-build".into(), 172., cx);
         }
+        if scene == "themes" {
+            crate::appearance::toggle_theme_switcher(model.clone(), cx);
+        }
         cx.refresh_windows();
     });
     Ok(())
@@ -2417,7 +2439,7 @@ pub fn run_bar(args: Vec<String>) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BAR_SCENES, SCENES, Then, bar_options, bar_snapshot, options, scene};
+    use super::{BAR_SCENES, SCENES, Then, bar_options, bar_snapshot, bar_theme_catalog, options, scene};
     use crate::{
         agent::{AgentController, AgentIntent, ThreadAction},
         appearance::Theme,
@@ -2528,6 +2550,20 @@ mod tests {
         assert!(bar_options(vec!["nowhere".into()]).is_err());
         assert!(bar_options(vec!["plain".into(), "--width".into(), "900".into()]).is_err());
         assert!(bar_options(vec!["plain".into(), "--display-width".into(), "1280".into()]).is_ok());
+    }
+
+    #[test]
+    fn the_bar_knows_the_built_in_themes_with_the_chosen_one_active() {
+        for (theme, id) in [
+            (Theme::Dark, "nullkeel-dark"),
+            (Theme::Light, "nullkeel-light"),
+            (Theme::WarmPaper, "warm-paper"),
+        ] {
+            let catalog = bar_theme_catalog(theme);
+            assert_eq!(catalog.themes.len(), 7);
+            assert_eq!(catalog.active.theme_id, id);
+            assert_eq!(catalog.active.background.as_deref(), Some("signal-feather.png"));
+        }
     }
 
     #[test]
