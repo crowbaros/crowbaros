@@ -14,6 +14,7 @@ import re
 import time
 from typing import Callable
 
+import guest
 from scenarios import (agent_surface, agent_threads, apps, default_apps, fulcrum, launcher_entries, lever_settings,
                        notifications, portal, screenshot, shell, snapshots)
 from guest import Unsupported
@@ -141,6 +142,20 @@ def _default_apps(session, state):
     default_apps.playback(session)
 
 
+def _lever_settings_install(session, state):
+    # Its controls were measured inside Lever Settings' window, which Fulcrum
+    # centres: on a display of another size the window is elsewhere, or
+    # smaller, and a point placed on the display misses them. Until they are
+    # found from the window's tree, the scenario is skipped there.
+    first = session.layout()[0]
+    if (first['width'], first['height']) != (guest.LAB_WIDTH, guest.LAB_HEIGHT):
+        session.skip(SCENARIO_SKIPPED,
+                     f"its controls were measured in Lever Settings' window on the lab's {guest.LAB_WIDTH} by "
+                     f"{guest.LAB_HEIGHT} display, and this display is {first['width']} by {first['height']}")
+        return
+    lever_settings.install_claude_code(session)
+
+
 SCENARIOS = (
     Scenario('boot-lock', "The session starts locked, Base's boot checks pass, and only the password unlocks it",
              lambda session, state: shell.boot_lock_and_base_checks(session, state['built']), needs=(),
@@ -208,7 +223,7 @@ SCENARIOS = (
     Scenario('launcher', "The person's own launcher entry, with its icon, in Dark and in Light",
              lambda session, state: launcher_entries.launcher_entries(session), in_suite=False),
     Scenario('lever-settings-install', 'Claude Code installs from Lever Settings; the guest needs the network',
-             lambda session, state: lever_settings.install_claude_code(session), in_suite=False),
+             _lever_settings_install, in_suite=False),
 )
 SUITE = tuple(scenario for scenario in SCENARIOS if scenario.in_suite)
 BY_NAME = {scenario.name: scenario for scenario in SCENARIOS}

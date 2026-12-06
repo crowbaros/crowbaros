@@ -539,6 +539,26 @@ class DesktopSession:
         self.type(password)
         self.key('ret')
 
+    def may_show_the_machine(self):
+        """Whether the display may show what this target keeps out of its
+        captures: a capture was skipped and none taken since, Quick Settings
+        is open, or Studio Settings is, whose pages name the machine's
+        network and displays. A desktop that cannot be read may. A target
+        that skips no capture has nothing to keep out."""
+        if self.showing_the_machine:
+            return True
+        if not self.skip_captures:
+            return False
+        try:
+            log = self.guest.ssh('cat /var/log/crowbar-shell.log', check=False, timeout=6)
+            if log.returncode:
+                return True
+            if log.stdout.rfind('SHELL quick-settings open=true') > log.stdout.rfind('SHELL quick-settings open=false'):
+                return True
+            return any(c.get('class') == 'com.crowbaros.StudioSettings' for c in self.snapshot().get('clients', []))
+        except Exception:  # noqa: BLE001 - what cannot be read is not captured
+            return True
+
     def capture(self, name, head=0):
         """Capture a display as `name`.png in the run's directory; `name` may
         hold a folder. A desktop that refuses a capture while it is locked,
@@ -744,8 +764,8 @@ print(base64.b64encode(result.stdout).decode('ascii'))
         try:
             if self.devices is None:
                 self.connect()
-            if self.showing_the_machine:
-                self.skip('capture final-or-failure', 'the display may still show what a skipped capture hid')
+            if self.may_show_the_machine():
+                self.skip('capture final-or-failure', 'the display may show what this target keeps out of its captures')
             else:
                 self.capture('final-or-failure')
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, guest.CaptureRefused,

@@ -418,8 +418,9 @@ Files, Viewer, and Lever Settings, the screenshot overlay's drag, the
 notification cards, and the launcher's first icon. A point inside a window
 is placed by where it sits on the display, not in the window, so on a
 display of another size it can miss the control even when the window keeps
-its size: Lever Settings' Install, in the last third of the lab's display,
-is the plainest case.
+its size. Lever Settings' Install, in the last third of the lab's display,
+is the plainest case, so `lever-settings-install` runs only on a display of
+the lab's size, and is recorded as skipped on any other.
 
 What real hardware skips, each with its reason in `results.json`:
 
@@ -437,8 +438,10 @@ What real hardware skips, each with its reason in `results.json`:
   Settings' Displays, Network, Bluetooth, and About pages, which may show
   the machine's addresses, its network's name, its monitor's serial, or
   what it is (`SHOWS_THE_MACHINE`), each recorded as a skipped check. The
-  checks of those pages still run. While the display may still show one of
-  them, a failed run's `final-or-failure` capture is skipped too.
+  checks of those pages still run. A failed run's `final-or-failure` capture
+  is skipped too while the display may show one of them: after such a
+  skipped capture, while Quick Settings is open, while Studio Settings is
+  open, or when the desktop cannot be read.
 
 `agent-threads` runs on one display, as its `second-display` setup step
 cannot plug in a second.

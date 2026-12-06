@@ -1124,6 +1124,9 @@ class SuiteSession(desktop_session.DesktopSession):
     def ready(self):
         self.readied += 1
 
+    def layout(self):
+        return [{'name': 'Virtual-1', 'x': 0, 'y': 0, 'width': 1280, 'height': 960}]
+
 
 class ScenarioNames(unittest.TestCase):
     """Every scenario has a short, stable name that `--only` takes."""
@@ -1267,6 +1270,24 @@ class TheSuite(unittest.TestCase):
         self.assertEqual(leaves, {'boot-lock': ('unlocked',), 'compositor-restart': ('terminal',),
                                   'settings-appearance': ('settings', 'light'),
                                   'agent-surface': ('second-display',)})
+
+    def install_on(self, width, height):
+        calls = ScenarioCalls(self)
+        session = SuiteSession(self)
+        session.layout = lambda: [{'name': 'DP-1', 'x': 0, 'y': 0, 'width': width, 'height': height}]
+        with patch.dict(desktop_suite.SETUP, self.stand_ins([])):
+            desktop_suite.run_alone(session, 'BUILT', 'lever-settings-install')
+        return calls, session
+
+    def test_a_scenario_measured_in_a_window_on_the_labs_display_is_skipped_on_another(self):
+        # Fulcrum centres Lever Settings' window, so on a display of another
+        # size its controls are not where a point placed on the display lands.
+        calls, session = self.install_on(1920, 1080)
+        self.assertNotIn('install_claude_code', [function for _, function, _ in calls.calls])
+        self.assertEqual(session.results[-1]['name'], desktop_suite.SCENARIO_SKIPPED)
+        self.assertIn('1920 by 1080', session.results[-1]['detail'])
+        calls, session = self.install_on(1280, 960)
+        self.assertIn('install_claude_code', [function for _, function, _ in calls.calls])
 
     def test_a_skip_of_a_name_not_in_the_suite_is_refused(self):
         with self.assertRaises(KeyError):

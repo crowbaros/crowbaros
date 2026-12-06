@@ -494,6 +494,8 @@ class HardwareSession(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.locked = False
+        self.clients = []
+        self.shell_text = ''
         self.machine = LocalMachine(temporary.name, responder=self.responder)
         self.devices = Recorder()
         self.session = desktop_session.DesktopSession(self.machine, devices=self.devices)
@@ -504,7 +506,9 @@ class HardwareSession(unittest.TestCase):
             return 0, json.dumps({'reply': 'outputs', 'outputs': [dict(FOUR_K[0], width=3840, height=2160,
                                                                        identity='ACM Monitor 27 SN0042')]})
         if 'control.sock' in command:
-            return 0, json.dumps({'locked': self.locked})
+            return 0, json.dumps({'locked': self.locked, 'clients': self.clients})
+        if command == 'cat /var/log/crowbar-shell.log':
+            return (0, self.shell_text) if self.shell_text is not None else (1, '')
         if command.startswith('getent passwd'):
             return 0, 'crowbar:x:1003:1003::/home/crowbar:/bin/bash\n'
         return 1, ''
@@ -534,6 +538,37 @@ class HardwareSession(unittest.TestCase):
         self.assertFalse((self.machine.work / 'final-or-failure.png').exists())
         self.assertEqual(self.session.results[-1]['name'], 'capture final-or-failure')
         self.session.capture('01b-calendar-dark')
+        self.session.diagnostics()
+        self.assertTrue((self.machine.work / 'final-or-failure.png').exists())
+
+    def failure_capture(self):
+        self.session.skip_captures = {'quick-settings': "Quick Settings may show the machine's network"}
+        self.session.diagnostics()
+        return (self.machine.work / 'final-or-failure.png').exists()
+
+    def test_a_failure_with_quick_settings_open_takes_no_capture_though_none_was_skipped_yet(self):
+        # A wait that fails after Quick Settings opens, before its capture.
+        self.shell_text = 'SHELL quick-settings open=true\nSHELL quick-settings open=false\n' \
+                          'SHELL quick-settings open=true\n'
+        self.assertFalse(self.failure_capture())
+        self.assertEqual(self.session.results[-1]['name'], 'capture final-or-failure')
+
+    def test_a_failure_with_studio_settings_open_takes_no_capture(self):
+        # Its Network, Bluetooth, About, and Displays pages show the machine.
+        self.clients = [{'class': 'com.crowbaros.StudioSettings', 'address': '0x40'}]
+        self.assertFalse(self.failure_capture())
+
+    def test_a_failure_whose_desktop_cannot_be_read_takes_no_capture(self):
+        self.shell_text = None
+        self.assertFalse(self.failure_capture())
+
+    def test_a_failure_with_neither_open_takes_the_capture(self):
+        self.shell_text = 'SHELL quick-settings open=true\nSHELL quick-settings open=false\n'
+        self.clients = [{'class': 'foot', 'address': '0x40'}]
+        self.assertTrue(self.failure_capture())
+
+    def test_the_vm_takes_its_failure_capture_whatever_is_open(self):
+        self.shell_text = 'SHELL quick-settings open=true\n'
         self.session.diagnostics()
         self.assertTrue((self.machine.work / 'final-or-failure.png').exists())
 
