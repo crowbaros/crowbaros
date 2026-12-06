@@ -37,8 +37,8 @@
     ]
   },
   "backgrounds": [
-    "quiet-signal.png",
     "signal-feather.png",
-    "nightwatch.png"
+    "nightwatch.png",
+    "quiet-signal.png"
   ]
 }

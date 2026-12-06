@@ -43,8 +43,10 @@ cargo run --release --locked --features gallery -- --bar-gallery agent-workspace
 Its scenes are `plain`, the person's terminal on workspace 1 and no thread's
 window; `agent-workspaces`, the same with two threads' chips, the second with
 the Agent's pointer at work; `visiting`, with the person looking at the first
-thread's Agent's workspace; and `menu`, with the first chip's menu of windows
-open, one in the Agent's workspace and one on workspace 2.
+thread's Agent's workspace; `menu`, with the first chip's menu of windows
+open, one in the Agent's workspace and one on workspace 2; and `themes`, the
+same desktop as `agent-workspaces` with the Quick Theme Switcher open over the
+built-in themes, the one `--theme` names active.
 
 The shell builds on our copy of GPUI, `gpui-pre` 0.3.15 with our patches,
 which `packaging/prepare-gpui.py` makes in `gpui-source/` and every app of ours

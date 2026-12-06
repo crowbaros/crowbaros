@@ -135,8 +135,8 @@ pub fn nullkeel_light() -> Theme {
         },
         backgrounds: vec![
             "signal-feather.png".into(),
-            "quiet-signal.png".into(),
             "nightwatch.png".into(),
+            "quiet-signal.png".into(),
         ],
         root_dir: None,
         builtin: true,
@@ -169,9 +169,9 @@ pub fn warm_paper() -> Theme {
             ],
         },
         backgrounds: vec![
-            "quiet-signal.png".into(),
             "signal-feather.png".into(),
             "nightwatch.png".into(),
+            "quiet-signal.png".into(),
         ],
         root_dir: None,
         builtin: true,
@@ -203,7 +203,7 @@ pub fn catppuccin_mocha() -> Theme {
                 0xa6e3a1, 0xf9e2af, 0x89b4fa, 0xf5c2e7, 0x94e2d5, 0xa6adc8,
             ],
         },
-        backgrounds: vec!["nightwatch.png".into(), "signal-feather.png".into()],
+        backgrounds: vec!["signal-feather.png".into(), "nightwatch.png".into()],
         root_dir: None,
         builtin: true,
     }
@@ -234,7 +234,7 @@ pub fn tokyo_night() -> Theme {
                 0x9ece6a, 0xe0af68, 0x7aa2f7, 0xbb9af7, 0x7dcfff, 0xc0caf5,
             ],
         },
-        backgrounds: vec!["nightwatch.png".into(), "signal-feather.png".into()],
+        backgrounds: vec!["signal-feather.png".into(), "nightwatch.png".into()],
         root_dir: None,
         builtin: true,
     }
