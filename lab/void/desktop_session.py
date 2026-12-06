@@ -227,6 +227,11 @@ class DesktopSession:
         self.devices = devices
         # Each capture the run took, by name, and the scenario that took it.
         self.shots = {}
+        # Checks the target skips, by name, each with why: on real hardware,
+        # those that hold the VM's own devices to be there or not.
+        self.skip_checks = {}
+        # The displays, as last read, and when.
+        self._layout = (None, 0.0)
         # The harness behind the Agent's scenarios, when a scenario installed
         # one in place of the OpenCode Base pins: name, version, and how the
         # version was read.
@@ -278,10 +283,21 @@ class DesktopSession:
         self.evidence.log(self.redact(message))
 
     def record(self, name, condition, detail=''):
+        if name in self.skip_checks:
+            self.skip(name, self.skip_checks[name])
+            return True
         return self.evidence.record(name, condition, self.redact(detail))
 
     def check(self, name, condition, detail=''):
+        if name in self.skip_checks:
+            self.skip(name, self.skip_checks[name])
+            return True
         return self.evidence.check(name, condition, self.redact(detail), fatal=True)
+
+    def save(self, name, text):
+        """Keep `text` in the run's directory as `name`, with what the target
+        hides taken out."""
+        (self.work / name).write_text(self.redact(text))
 
     def failed(self):
         return self.evidence.failed()
@@ -361,7 +377,7 @@ class DesktopSession:
         # What the drawer showed when it was waited for in vain, for the
         # evidence: a wait on it says only that it was not as asked.
         try:
-            (self.work / 'timeout-agent-view.json').write_text(json.dumps(self.agent_view(), indent=1))
+            self.save('timeout-agent-view.json', json.dumps(self.agent_view(), indent=1))
         except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
             pass
         raise TimeoutError(name)
@@ -388,7 +404,11 @@ class DesktopSession:
     def layout(self):
         """The displays as the desktop lays them out, in logical pixels, from
         the shell's display bridge. Read without a line in the log: a click
-        may read it."""
+        may read it. A drag's moves share one reading for a second; plugging
+        a display in, configuring one, and rebooting read it afresh."""
+        outputs, read = self._layout
+        if outputs is not None and time.monotonic() - read < 1:
+            return outputs
         code = display_request({'op': 'outputs'})
         person = self.person()[0]
         result = self.guest.ssh(f'chpst -u {person}:{person} python3 -c ' + shlex.quote(code), check=False, timeout=10)
@@ -398,7 +418,9 @@ class DesktopSession:
             raise RuntimeError('the display bridge gave no layout: ' + (result.stdout + result.stderr).strip())
         if not outputs:
             raise RuntimeError('the desktop has no display')
-        return guest.logical(outputs)
+        outputs = guest.logical(outputs)
+        self._layout = (outputs, time.monotonic())
+        return outputs
 
     def point(self, x, y):
         """Move the pointer to a point on the lab's canvas, which the target
@@ -460,11 +482,13 @@ class DesktopSession:
     def plug_display(self, head, width, height):
         """Plug a display into a connector. A target that cannot says why,
         by raising `guest.Unsupported`."""
+        self._layout = (None, 0.0)
         self.guest.plug_monitor(head, width, height)
 
     def reboot(self, program='reboot'):
         """Reboot with `program`, in the background so SSH can answer first,
         once the target is ready to come back to the same disk."""
+        self._layout = (None, 0.0)
         self.guest.prepare_reboot()
         self.run(f"nohup sh -c 'sleep 1; {program}' >/dev/null 2>&1 &")
 
@@ -573,6 +597,7 @@ class DesktopSession:
     def displays(self, request):
         """One request to the shell's display bridge, as Studio Settings
         makes it, and its reply."""
+        self._layout = (None, 0.0)
         return json.loads(self.python(display_request(request), self.person()[0]))
 
     def clipboard(self, mime, app_class='com.crowbaros.Viewer'):
@@ -679,5 +704,6 @@ print(base64.b64encode(result.stdout).decode('ascii'))
             if self.devices is None:
                 self.connect()
             self.capture('final-or-failure')
-        except (OSError, RuntimeError, ValueError, guest.CaptureRefused) as error:
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, guest.CaptureRefused,
+                guest.Unsupported) as error:
             self.log(f'Could not capture final display: {error}')

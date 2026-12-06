@@ -9,6 +9,8 @@ import json
 import shlex
 import time
 
+import guest
+
 SETTINGS_CLASS = 'com.crowbaros.StudioSettings'
 APP = '/usr/bin/adwaita-1-demo'
 PICKER_CLASS = 'xdg-desktop-portal-gtk'
@@ -179,13 +181,14 @@ def _classes(session):
 def _display(session, name):
     """Captures the whole display as `name`, once what it shows has settled."""
     time.sleep(2)
-    return session.region(name, 0, 0, WIDTH, HEIGHT)
+    session.capture(name)
+    return b''.join(guest.png_pixels(session.work / f'{name}.png')[2])
 
 
 def _size(session, name):
     """How many pixels wide and high the capture `name` is: the lab's
     display's, or the target's own."""
-    return session.box(name, 0, 0, WIDTH, HEIGHT)[2:]
+    return guest.png_pixels(session.work / f'{name}.png')[:2]
 
 
 def _app_window(session, desktop, name, log):

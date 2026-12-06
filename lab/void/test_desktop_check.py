@@ -40,6 +40,9 @@ class FakeGuest:
     def prepare_reboot(self):
         """As the VM: its own firmware variables boot its own disk."""
 
+    def plug_monitor(self, head, width, height):
+        self.calls.append(('qemu', f'plug {head} {width}x{height}'))
+
 
 class FakeQmp:
     """Keys go nowhere but to `pressed`."""
@@ -156,6 +159,7 @@ class TheVmsInput(unittest.TestCase):
         # With the second display to the right, what `click_v1` and the
         # Agent's surface scenario's `x / (1280 + 1024)` sent.
         self.outputs.append({'name': 'Virtual-2', 'x': 1280, 'y': 0, 'width': 1024, 'height': 768, 'scale': 120})
+        self.session.plug_display(1, 1024, 768)
         self.qmp.sent.clear()
         self.session.point_at(1280 + 500, 300)
         self.session.click_at(1015.5, 40)
@@ -193,6 +197,37 @@ class TheVmsInput(unittest.TestCase):
         self.assertEqual(self.session.box('first', 2, 1, 4, 3), (2, 1, 4, 3))
         with self.assertRaises(ValueError):
             self.session.region_of('first', 5, 0, 3, 1)
+
+    def test_the_drawer_is_where_fulcrum_puts_it_on_the_vms_display_and_on_another(self):
+        self.assertEqual(agent_surface.drawer_place(self.outputs[0]), 'output=Virtual-1 at=853,0 size=427x960')
+        self.assertEqual(agent_surface.drawer_place({'name': 'DP-1', 'x': 0, 'y': 0, 'width': 1280, 'height': 720}),
+                         'output=DP-1 at=853,0 size=427x720')
+        self.assertEqual(agent_surface.drawer_place({'name': 'DP-1', 'x': 0, 'y': 0, 'width': 1024, 'height': 768}),
+                         'output=DP-1 at=683,0 size=341x768')
+
+    def test_a_check_the_target_skips_is_recorded_skipped_with_its_reason(self):
+        self.session.skip_checks = {'the network': "the VM's card"}
+        self.assertTrue(self.session.check('the network', False))
+        self.session.record('the sound', True)
+        self.assertEqual([(r['name'], r['passed'], r.get('detail')) for r in self.session.results],
+                         [('the network', None, "the VM's card"), ('the sound', True, '')])
+
+    def test_the_layout_is_read_once_for_a_drag_and_again_after_a_display_changes(self):
+        reads = lambda: sum('/run/crowbar-displays/socket' in c for _, c in self.session.guest.calls)
+        self.session.layout()
+        self.session.layout()
+        self.assertEqual(reads(), 1)
+        self.session.plug_display(1, 1024, 768)
+        self.session.layout()
+        self.assertEqual(reads(), 2)
+
+    def test_diagnostics_end_even_when_the_last_capture_times_out(self):
+        class Hung(RecordingQmp):
+            def screendump(self, path, head):
+                raise subprocess.TimeoutExpired('grim', 60)
+        self.session.devices = Hung()
+        self.session.diagnostics()
+        self.assertIn('Could not capture final display', (self.session.work / 'desktop.log').read_text())
 
     def test_captures_and_pixels_are_qemus_screendumps(self):
         self.session.capture('first')

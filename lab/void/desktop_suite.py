@@ -215,6 +215,16 @@ SUITE = tuple(scenario for scenario in SCENARIOS if scenario.in_suite)
 BY_NAME = {scenario.name: scenario for scenario in SCENARIOS}
 
 
+# Checks that hold the VM's own devices to be there or not, by name, each with
+# why a real machine skips it: its devices are its own.
+VM_DEVICES = {
+    'Settings Network page loads Ethernet and calm Wi-Fi unavailable state':
+        "it expects the VM's one Ethernet card and no Wi-Fi",
+    'Settings Bluetooth page shows calm unavailable state without adapter':
+        "it expects the VM's lack of a Bluetooth adapter",
+}
+
+
 def start(session):
     """The target's keyboard, pointer, and captures, and the shell ready."""
     session.connect()

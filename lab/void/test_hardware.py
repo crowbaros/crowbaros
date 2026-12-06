@@ -63,6 +63,17 @@ class Placing(unittest.TestCase):
         # The drawer's ground, at the right and low down.
         self.assertEqual(hardware.PLACEMENT.image((1250, 700, 1, 1), 0, size, layout), (3750, 1380, 3, 3))
 
+    def test_a_box_across_a_third_keeps_its_size_and_stays_in_the_capture(self):
+        wide = lambda: [{'name': 'DP-1', 'x': 0, 'y': 0, 'width': 1920, 'height': 1080, 'scale': 120}]
+        # The emoji the Characters picker shows straddles the first third.
+        self.assertEqual(hardware.PLACEMENT.image((396, 174, 38, 40), 0, (1920, 1080), wide)[2:], (38, 40))
+        # Viewer's text panel straddles a third down the display.
+        self.assertEqual(hardware.PLACEMENT.image((980, 220, 268, 180), 0, (3840, 2160), lambda: FOUR_K)[2:],
+                         (804, 540))
+        small = lambda: [{'name': 'DP-1', 'x': 0, 'y': 0, 'width': 1024, 'height': 600, 'scale': 120}]
+        left, top, width, height = hardware.PLACEMENT.image((980, 220, 268, 180), 0, (1024, 600), small)
+        self.assertTrue(0 <= left and left + width <= 1024 and 0 <= top and top + height <= 600)
+
 
 class Captures(unittest.TestCase):
     def test_a_ppm_from_grim_becomes_a_png_the_checks_read(self):
@@ -75,7 +86,7 @@ class Captures(unittest.TestCase):
             self.assertEqual(guest.png_pixels(path), (3, 2, [pixels[:9], pixels[9:]]))
 
     def test_a_ppm_cut_short_or_of_another_kind_is_refused(self):
-        for data in (b'P6 3 2 255\n' + bytes(5), b'P5 3 2 255\n' + bytes(6)):
+        for data in (b'P6 3 2 255\n' + bytes(5), b'P5 3 2 255\n' + bytes(6), b'P6 3', b'P6 # no end', b''):
             with self.assertRaises(ValueError):
                 hardware.read_ppm(data)
 
@@ -161,7 +172,8 @@ class TheDriver(unittest.TestCase):
                           or (_ for _ in ()).throw(OSError('no machine'))):
             with self.assertRaises(OSError):
                 self.devices.key('a', True)
-        self.assertEqual(started[0][-1], 'python3 -c ' + __import__('shlex').quote(hardware.DRIVER.read_text()))
+        self.assertEqual(started[0][-1], 'modprobe uinput 2>/dev/null; python3 -c '
+                         + __import__('shlex').quote(hardware.DRIVER.read_text()))
 
 
 class Grim(unittest.TestCase):
@@ -200,10 +212,14 @@ class Redacting(unittest.TestCase):
                 'inet 192.0.2.17/24 brd 192.0.2.255 scope global\n'
                 'inet6 2001:db8::1a2b:3c4d/64 and fe80::1/64\n'
                 'link/ether 02:00:5e:10:00:01 brd ff:ff:ff:ff:ff:ff\n'
-                'search example.org; machine is up\n')
+                'search example.org; machine is up\n'
+                'host MACHINE.EXAMPLE.ORG, and router.example.org\n'
+                'DMI: Maker Model 123/BOARD, BIOS 1.0 01/01/2026\n')
         redacted = self.machine.redact(text)
-        for secret in ('machine.example.org', '192.0.2', '2001:db8', 'fe80::1', '02:00:5e', 'example.org'):
+        for secret in ('machine.example.org', '192.0.2', '2001:db8', 'fe80::1', '02:00:5e', 'example.org',
+                       'EXAMPLE', 'Maker Model'):
             self.assertNotIn(secret, redacted)
+        self.assertIn("DMI: the machine's model", redacted)
         self.assertNotIn(' machine is up', redacted)
 
     def test_what_the_lab_itself_writes_is_left_alone(self):
@@ -234,8 +250,8 @@ class Refusals(unittest.TestCase):
                 return 0, f'{account}:x:{base.PERSON_UID}:{base.PERSON_UID}::/home/{account}:/bin/bash\n'
             if command == 'cat ' + hardware.BUILD_MARK:
                 return (0, json.dumps(mark)) if mark is not None else (1, '')
-            if command == 'test -e ' + hardware.RAN:
-                return (0 if ran else 1), ''
+            if command.startswith(f'mkdir -p /var/lib/crowbar-lab && mkdir {hardware.RAN} && '):
+                return (1 if ran else 0), ''
             return 0, ''
         return LocalMachine(temporary.name, responder=responder)
 
@@ -244,8 +260,8 @@ class Refusals(unittest.TestCase):
             machine.start()
         self.assertFalse(machine.verified)
         self.assertFalse(machine.running())
-        self.assertFalse([c for c in machine.commands if not c.startswith(('test ', 'getent ', 'cat '))],
-                         'a refused disk is only read')
+        self.assertFalse([c for c in machine.commands if not c.startswith(('test ', 'getent ', 'cat ', 'mkdir -p '))],
+                         'a refused disk is only read, or claimed by a run that finds it claimed')
 
     def test_a_disk_without_the_stub_model_is_not_a_lab_build(self):
         self.refused(self.machine(stub=False), hardware.NotALabBuild, 'not a lab build')
@@ -265,16 +281,54 @@ class Refusals(unittest.TestCase):
         machine.start()
         self.assertTrue(machine.verified)
         self.assertEqual((machine.revision, machine.dirty, machine.build), ('c' * 40, False, MARK))
-        self.assertTrue(machine.commands[-1].startswith(f'mkdir -p /var/lib/crowbar-lab && echo '))
-        self.assertTrue(machine.commands[-1].endswith(f' > {hardware.RAN}'))
+        # One mkdir claims the disk: a second run's fails.
+        self.assertTrue(machine.commands[-1].startswith(f'mkdir -p /var/lib/crowbar-lab && mkdir {hardware.RAN} && '))
+        self.assertTrue(machine.commands[-1].endswith(f' > {hardware.RAN}/begun'))
         self.assertEqual(machine.describe(),
                          f"The machine's disk holds the lab build of {'c' * 40}, built 2026-12-06T10:00:00Z")
 
     def test_the_firmware_boots_the_same_disk_after_a_reboot(self):
         machine = self.machine()
         machine.prepare_reboot()
-        self.assertIn('BootCurrent-' + hardware.EFI_GLOBAL, machine.commands[-1])
-        self.assertIn('BootNext-' + hardware.EFI_GLOBAL, machine.commands[-1])
+        self.assertIn('&& python3 -c', machine.commands[-2])
+        self.assertIn('BootNext-' + hardware.EFI_GLOBAL, machine.commands[-2])
+        with tempfile.TemporaryDirectory() as efivars:
+            current = Path(efivars, 'BootCurrent-' + hardware.EFI_GLOBAL)
+            current.write_bytes(bytes([6, 0, 0, 0, 3, 0]))
+            out = subprocess.run([sys.executable, '-c', hardware.BOOT_NEXT.format(efivars=efivars)],
+                                 capture_output=True, text=True, check=True).stdout
+            self.assertEqual(Path(efivars, 'BootNext-' + hardware.EFI_GLOBAL).read_bytes(),
+                             bytes([7, 0, 0, 0, 3, 0]))
+            self.assertEqual(out.strip(), 'Boot0003')
+
+    def test_after_a_reboot_nothing_runs_on_another_disk(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        boot, lab_disk, ran = ['one'], [True], []
+
+        class Rebooting(LocalMachine):
+            def _run(self, command, timeout, user='root', input=None):
+                ran.append(command)
+                if command == 'cat /proc/sys/kernel/random/boot_id':
+                    return subprocess.CompletedProcess([], 0, boot[0] + '\n', '')
+                if command.startswith('test -f ' + hardware.BUILD_MARK):
+                    return subprocess.CompletedProcess([], 0 if lab_disk[0] else 1, '', '')
+                return subprocess.CompletedProcess([], 0, '', '')
+
+        machine = Rebooting(temporary.name)
+        machine.ssh = hardware.Machine.ssh.__get__(machine)
+        machine.prepare_reboot()
+        machine.ssh('true')
+        self.assertIsNotNone(machine.boot_before, 'the same boot is not yet the next one')
+        boot[0] = 'two'
+        machine.ssh('true')
+        self.assertIsNone(machine.boot_before)
+        self.assertIn(f'test -f {hardware.BUILD_MARK} && test -d {hardware.RAN}', ran)
+        machine.prepare_reboot()
+        boot[0], lab_disk[0] = 'three', False
+        with self.assertRaisesRegex(hardware.NotALabBuild, 'after a reboot'):
+            machine.ssh('sv restart crowbar-compositor')
+        self.assertNotIn('sv restart crowbar-compositor', ran)
 
     def test_nothing_plugs_a_display_into_real_hardware(self):
         with self.assertRaises(guest.Unsupported):
@@ -295,6 +349,8 @@ class Naming(unittest.TestCase):
             self.assertNotIn('example', record)
             self.assertEqual(json.loads(record)['target'], 'hardware')
             self.assertIn('root@machine.example.org', machine.ssh_args())
+            # What SSH keeps of the machine in the run's directory names no host.
+            self.assertIn('HashKnownHosts=yes', machine.ssh_args())
 
 
 class HardwareSession(unittest.TestCase):
@@ -344,12 +400,13 @@ class HardwareSession(unittest.TestCase):
         with self.assertRaises(guest.CaptureRefused):
             self.session.capture('01-boot')
 
-    def test_what_the_session_logs_names_no_machine(self):
+    def test_what_the_session_logs_and_saves_names_no_machine(self):
         self.session.log('ssh: connect to host machine.example.org (192.0.2.17) port 22')
         self.session.record('reach', False, 'from 192.0.2.17')
-        text = (self.machine.work / 'desktop.log').read_text()
+        self.session.save('identities.json', '{"env": ["SSH_CONNECTION=192.0.2.9 50000 192.0.2.17 22"]}')
+        text = (self.machine.work / 'desktop.log').read_text() + (self.machine.work / 'identities.json').read_text()
         self.assertNotIn('example.org', text)
-        self.assertNotIn('192.0.2.17', text)
+        self.assertNotIn('192.0.2', text)
 
 
 class Recorder:
@@ -418,14 +475,17 @@ class HardwareRuns(unittest.TestCase):
         def redact(self, text):
             return text.replace('machine.example.org', 'the-machine')
 
-    def main(self, *arguments, refuse=None):
+    def main(self, *arguments, refuse=None, checkout=MARK['commit']):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         machine = self.Machine(temporary.name, refuse)
+        machine.checkout = checkout
+        sessions = []
         calls = []
 
         def run(session, built, *name, skip):
             calls.append((built, name, skip))
+            sessions.append(session)
             session.begin_scenario(name[0] if name else 'boot-lock')
             session.record('stub', True)
 
@@ -437,6 +497,7 @@ class HardwareRuns(unittest.TestCase):
                 patch('sys.argv', ['desktop_check.py', '--target', 'hardware', *arguments]), \
                 contextlib.redirect_stdout(io.StringIO()):
             code = desktop_check.main()
+        self.sessions = sessions
         return machine, code, calls, (machine.work / 'desktop.log').read_text()
 
     def test_the_suite_runs_on_the_lab_build_and_skips_what_only_the_vm_can_run(self):
@@ -453,6 +514,15 @@ class HardwareRuns(unittest.TestCase):
         card = json.loads((machine.work / 'scorecard.json').read_text())
         self.assertEqual((card['target']['kind'], card['commit'], card['evidence']), ('hardware', MARK['commit'], True))
         self.assertEqual(code, 0)
+        # Checks of the VM's own devices are the target's to skip.
+        self.assertEqual(self.sessions[0].skip_checks, desktop_suite.VM_DEVICES)
+
+    def test_a_disk_built_from_another_commit_is_no_evidence(self):
+        machine, code, _, log = self.main(checkout='f' * 40)
+        self.assertIn(f"NOT EVIDENCE: the disk holds the build of {MARK['commit']}, and the scenarios come from "
+                      + 'f' * 40, log)
+        self.assertFalse((machine.work / 'results.json').exists())
+        self.assertFalse(json.loads((machine.work / 'scorecard-not-evidence.json').read_text())['evidence'])
 
     def test_one_scenario_alone_skips_it_only_if_only_the_vm_can_run_it(self):
         _, _, calls, _ = self.main('--only', 'display-unplugged')

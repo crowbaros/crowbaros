@@ -70,7 +70,7 @@ QCODES = {
     'print': 99, 'alt_r': 100, 'home': 102, 'up': 103, 'pgup': 104, 'left': 105, 'right': 106, 'end': 107,
     'down': 108, 'pgdn': 109, 'insert': 110, 'delete': 111, 'audiomute': 113, 'volumedown': 114,
     'volumeup': 115, 'power': 116, 'kp_equals': 117, 'pause': 119, 'kp_comma': 121, 'meta_l': 125,
-    'meta_r': 126, 'compose': 127, 'menu': 127,
+    'meta_r': 126, 'compose': 127, 'menu': 139,
 }
 QCODES.update({str(digit): 2 + (digit - 1) % 10 for digit in range(10)})
 for first, row in ((16, 'qwertyuiop'), (30, 'asdfghjkl'), (44, 'zxcvbnm')):

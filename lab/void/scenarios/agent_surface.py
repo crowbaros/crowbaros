@@ -7,6 +7,15 @@ from desktop_session import AGENT_TERMINAL_SETUP, CANVAS, DRAWER_POINT, drawer_r
 from guest import Unsupported
 
 
+def drawer_place(display):
+    """Where Fulcrum logs the drawer on `display`, as the desktop lays it out:
+    on its right, its full height and a third of its width. On the VM's first
+    display, `output=Virtual-1 at=853,0 size=427x960`."""
+    third = round(display['width'] / 3)
+    return (f"output={display['name']} at={display['x'] + display['width'] - third},{display['y']} "
+            f"size={third}x{display['height']}")
+
+
 def agent_surface(session):
     """The summon gesture, Super+Space, and the Agent's surface (#294): a
     drawer on the right of the display the pointer is on. It runs after the
@@ -26,7 +35,10 @@ def agent_surface(session):
                             lambda: next((c for c in session.snapshot()['clients'] if c['class'] == 'foot'), None))
     session.wait('Terminal has the keyboard', lambda: active() == terminal['address'])
 
-    def summon(waits_for, output='Virtual-1', keyboard=False):
+    first = session.layout()[0]
+    drawer = drawer_place(first)
+
+    def summon(waits_for, output=first['name'], keyboard=False):
         """Super+Space, once the shell has done what the gesture asks.
         Fulcrum logs the display it named and where the keyboard was."""
         told = f'summon output={output} keyboard={str(keyboard).lower()}'
@@ -46,7 +58,7 @@ def agent_surface(session):
     placed = session.run(f"grep -e '{shown}' /var/log/crowbar-compositor.log | tail -1").strip()
     session.check("Super+Space brings the Agent's surface up on the right of the display the pointer is on, "
                   'its full height and a third of its width',
-                  told and 'output=Virtual-1 at=853,0 size=427x960' in placed and drawn('11-agent-surface'), placed)
+                  told and drawer in placed and drawn('11-agent-surface'), placed)
     session.check('summoning takes the keyboard from the window that had it', not active())
     session.key('esc')
     time.sleep(1)

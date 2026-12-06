@@ -80,9 +80,11 @@ print(hashlib.sha256(p.stdout).hexdigest())
     time.sleep(.25)
     session.capture(f'screenshot-{theme}-region-overlay')
     session.key('ret')
-    # The box dragged over, in the display's pixels: 360 by 240 on the lab's.
-    region = session.box(f'screenshot-{theme}-region-overlay', 240, 180, 360, 240)[2:]
-    saved(before, region, 'region', tolerance=max(1, round(region[0] / 360)))
+    # The box dragged over, in the display's pixels, from where each end of
+    # the drag landed: 360 by 240 on the lab's display.
+    start = session.box(f'screenshot-{theme}-region-overlay', 240, 180, 1, 1)
+    end = session.box(f'screenshot-{theme}-region-overlay', 600, 420, 1, 1)
+    saved(before, (end[0] - start[0], end[1] - start[1]), 'region', tolerance=max(1, start[2]))
 
     target = session.ask_framed('/run/crowbar-trusted/compositor/control', '{"op":"prepare_screenshot"}', user='crowbar-shell')
     before = files()

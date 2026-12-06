@@ -38,10 +38,20 @@ KEY = 'CROWBAR_HARDWARE_KEY'
 # Only a lab image carries these (`base/host/image.sh`).
 STUB_MODEL = '/usr/local/lib/crowbar-lab/stub-model.py'
 BUILD_MARK = '/usr/local/lib/crowbar-lab/build.json'
-# Written as a run begins, so a disk that has run the scenarios says so.
+# Made as a run begins, at once and once only, so a disk that has run the
+# scenarios says so and two runs cannot both claim it.
 RAN = '/var/lib/crowbar-lab/scenarios-ran'
 DRIVER = Path(__file__).resolve().parent / 'uinput_driver.py'
 EFI_GLOBAL = '8be4df61-93ca-11d2-aa0d-00e098032b8c'
+# Python run as root on the machine: its next boot is the entry it booted
+# from. A variable in efivarfs is its attributes, then its value.
+BOOT_NEXT = f'''
+import pathlib, struct
+efi = pathlib.Path({{efivars!r}})
+current = (efi / 'BootCurrent-{EFI_GLOBAL}').read_bytes()[4:6]
+(efi / 'BootNext-{EFI_GLOBAL}').write_bytes(struct.pack('<I', 7) + current)
+print('Boot%04X' % struct.unpack('<H', current))
+'''
 
 # What a log about a real machine must not hold: its addresses on the network
 # and its network cards'. Loopback stays.
@@ -49,6 +59,8 @@ IPV4 = re.compile(r'\b(?!127\.)(?:\d{1,3}\.){3}\d{1,3}\b')
 IPV6 = re.compile(r'(?<![\w:])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:)+:(?:[0-9a-f]{1,4}:?)*'
                   r'[0-9a-f]{0,4})(?![\w:])', re.I)
 MAC = re.compile(r'\b[0-9a-f]{2}(?::[0-9a-f]{2}){5}\b', re.I)
+# The kernel names the machine's maker and model on its `DMI:` line.
+DMI = re.compile(r'DMI: .*')
 # Words the lab itself uses, which a machine's name may share.
 LAB_WORDS = {'crowbar', 'crowbaros', 'root', 'localhost', 'the', 'machine'}
 
@@ -93,13 +105,18 @@ class Placement:
         return guest.desktop_fraction(x, y, layout())
 
     def image(self, box, head, size, layout):
+        """The box keeps its size, and goes where its middle is placed, kept
+        within the capture: a box as big as the lab's canvas is the whole of
+        a smaller display."""
         output = layout()[head]
         across, down = size[0] / output['width'], size[1] / output['height']
         x, y, width, height = box
-        left, right = (place(value, guest.LAB_WIDTH, output['width']) for value in (x, x + width))
-        top, bottom = (place(value, guest.LAB_HEIGHT, output['height']) for value in (y, y + height))
-        return (round(left * across), round(top * down),
-                max(1, round((right - left) * across)), max(1, round((bottom - top) * down)))
+        left = place(x + width / 2, guest.LAB_WIDTH, output['width']) - width / 2
+        top = place(y + height / 2, guest.LAB_HEIGHT, output['height']) - height / 2
+        wide = min(size[0], max(1, round(width * across)))
+        high = min(size[1], max(1, round(height * down)))
+        return (min(max(round(left * across), 0), size[0] - wide), min(max(round(top * down), 0), size[1] - high),
+                wide, high)
 
 
 PLACEMENT = Placement()
@@ -109,13 +126,17 @@ def read_ppm(data):
     """The width, height, and pixels of a binary PPM, as `grim -t ppm` writes."""
     fields, at = [], 0
     while len(fields) < 4:
-        while data[at:at + 1].isspace():
+        while at < len(data) and data[at:at + 1].isspace():
             at += 1
+        if at >= len(data):
+            raise ValueError('the PPM ends in its header')
         if data[at:at + 1] == b'#':
-            at = data.index(b'\n', at) + 1
+            at = data.find(b'\n', at)
+            if at < 0:
+                raise ValueError('the PPM ends in its header')
             continue
         end = at
-        while not data[end:end + 1].isspace():
+        while end < len(data) and not data[end:end + 1].isspace():
             end += 1
         fields.append(data[at:end])
         at = end
@@ -143,7 +164,8 @@ class Devices:
         self.errors = []
 
     def _start(self):
-        command = 'python3 -c ' + shlex.quote(DRIVER.read_text())
+        # Base loads uinput only when something asks for it.
+        command = 'modprobe uinput 2>/dev/null; python3 -c ' + shlex.quote(DRIVER.read_text())
         self.process = subprocess.Popen(self.machine.ssh_args() + [command], stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
         stderr = self.process.stderr
@@ -255,6 +277,9 @@ class Machine:
         self.revision = ''
         self.dirty = False
         self.verified = False
+        # The boot before a reboot, until the machine is seen to come back on
+        # this disk.
+        self.boot_before = None
         self._names = self._machine_names()
 
     @classmethod
@@ -297,7 +322,8 @@ class Machine:
         """`text` with the machine's names and every network address in it
         replaced, for what the run logs and saves."""
         for name in self._names:
-            text = re.sub(r'(?<![\w.-])' + re.escape(name) + r'(?![\w-])', 'the-machine', text)
+            text = re.sub(r'(?<![\w-])' + re.escape(name) + r'(?![\w-])', 'the-machine', text, flags=re.I)
+        text = DMI.sub("DMI: the machine's model", text)
         text = MAC.sub('xx:xx:xx:xx:xx:xx', text)
         text = IPV6.sub('an-ipv6-address', text)
         return IPV4.sub('an-ipv4-address', text)
@@ -307,15 +333,29 @@ class Machine:
                 '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=3',
                 # A freshly written disk has new host keys, so each run keeps its own.
                 '-o', 'StrictHostKeyChecking=accept-new', '-o', f'UserKnownHostsFile={self.known_hosts}',
+                # The file is in the run's directory: it names no host.
+                '-o', 'HashKnownHosts=yes',
                 '-o', 'GlobalKnownHostsFile=/dev/null', '-o', 'LogLevel=ERROR', f'{user}@{self.destination}']
 
     def ssh(self, command, check=True, timeout=120, user='root', input=None):
-        result = subprocess.run(self.ssh_args(user) + [command], input=input, text=True, capture_output=True,
-                                timeout=timeout)
+        if self.boot_before is not None:
+            # Once the machine has booted again, the first command it answers
+            # finds the disk this run claimed, or nothing more runs there.
+            booted = self._run('cat /proc/sys/kernel/random/boot_id', 15)
+            if booted.returncode == 0 and booted.stdout.strip() != self.boot_before:
+                self.boot_before = None
+                if self._run(f'test -f {BUILD_MARK} && test -d {RAN}', 15).returncode:
+                    raise NotALabBuild('after a reboot the machine came up on a disk that is not the lab build '
+                                       'this run began on')
+        result = self._run(command, timeout, user, input)
         if check and result.returncode != 0:
             raise RuntimeError(self.redact(f'machine command failed ({result.returncode}): {command}\n'
                                            f'{result.stdout}{result.stderr}'))
         return result
+
+    def _run(self, command, timeout, user='root', input=None):
+        return subprocess.run(self.ssh_args(user) + [command], input=input, text=True, capture_output=True,
+                              timeout=timeout)
 
     def reachable(self, timeout=15):
         try:
@@ -350,11 +390,14 @@ class Machine:
         except (ValueError, KeyError, TypeError):
             raise NotALabBuild(f"the machine's disk has no mark of the build it holds at {BUILD_MARK}: it is "
                                'a lab build from before builds carried one. Write a fresh lab build to it')
-        if self.ssh(f'test -e {RAN}', check=False).returncode == 0:
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        claimed = self.ssh(f'mkdir -p {os.path.dirname(RAN)} && mkdir {RAN} && echo {stamp} > {RAN}/begun',
+                           check=False)
+        if claimed.returncode == 255:
+            raise RuntimeError(self.redact('the machine did not answer: ' + claimed.stderr.strip()))
+        if claimed.returncode:
             raise NotFresh("the machine's disk has run the scenarios before, and they count on a new disk. "
                            'Write a fresh lab build to it')
-        stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-        self.ssh(f'mkdir -p {os.path.dirname(RAN)} && echo {stamp} > {RAN}')
         self.build, self.revision, self.dirty, self.verified = build, commit, dirty, True
 
     def describe(self):
@@ -378,16 +421,10 @@ class Machine:
         """Have the firmware boot this disk once more: its next boot is the
         boot entry it booted from. A real machine may boot another disk by
         default."""
-        code = f'''
-import pathlib, struct
-efi = pathlib.Path('/sys/firmware/efi/efivars')
-current = (efi / 'BootCurrent-{EFI_GLOBAL}').read_bytes()[4:6]
-(efi / 'BootNext-{EFI_GLOBAL}').write_bytes(struct.pack('<I', 7) + current)
-print('Boot%04X' % struct.unpack('<H', current))
-'''
-        self.ssh('grep -q " /sys/firmware/efi/efivars efivarfs " /proc/mounts '
-                 '|| mount -t efivarfs efivarfs /sys/firmware/efi/efivars; '
-                 'python3 -c ' + shlex.quote(code))
+        self.ssh('{ grep -q " /sys/firmware/efi/efivars efivarfs " /proc/mounts '
+                 '|| mount -t efivarfs efivarfs /sys/firmware/efi/efivars; } && '
+                 'python3 -c ' + shlex.quote(BOOT_NEXT.format(efivars='/sys/firmware/efi/efivars')))
+        self.boot_before = self.ssh('cat /proc/sys/kernel/random/boot_id').stdout.strip()
 
     def stop(self):
         """Nothing: the machine stays up, to be looked at."""

@@ -82,7 +82,7 @@ for proc in Path('/proc').glob('[0-9]*'):
  except (FileNotFoundError, ProcessLookupError): pass
 print(json.dumps({'processes': found, 'seat_members': seat.gr_mem, 'seat_gid': seat.gr_gid, 'netdev_gid': grp.getgrnam('netdev').gr_gid}))
 """.replace('PERSON', str(void_base.PERSON_UID))))
-    (session.work / 'identities.json').write_text(json.dumps(report, indent=2) + '\n')
+    session.save('identities.json', json.dumps(report, indent=2) + '\n')
     found = report['processes']
     person = void_base.PERSON_UID
     for name, uid in [('crowbar-compositor', 1000), ('crowbaros-shell', 1001)]:

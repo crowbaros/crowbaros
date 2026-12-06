@@ -435,7 +435,7 @@ class StubModelSession:
                            ('agent-model.jsonl', f'{self.tmp}/stub.jsonl')]:
             try:
                 result = s.guest.ssh(f'cat {path}', check=False)
-                (s.work / name).write_text(result.stdout)
+                s.save(name, result.stdout)
             except Exception as error:
                 safe_log(f'stub cleanup: could not save {name}: {error}')
         for command in (
@@ -840,7 +840,7 @@ def _ask_first_and_requests(stub):
         and '[Desktop context' in tool_prompts[0]
         and 'id: 0x' in tool_prompts[0]
         and 'app_id: foot' in tool_prompts[0]
-        and 'Virtual-1' not in tool_prompts[0]
+        and s.layout()[0]['name'] not in tool_prompts[0]
         and not any(e.get('forbidden_found') for e in stub_entries)
         and stub.window_secret not in stub_raw
         and stub.clipboard_secret not in stub_raw

@@ -353,8 +353,10 @@ The machine is named at run time, never in this repository:
 `CROWBAR_HARDWARE` is its SSH destination, a host or a name in your own SSH
 config, and `CROWBAR_HARDWARE_KEY` the key that logs in as root there, by
 default Base's `.lab/base/id_ed25519`, which every image of Base authorizes.
-The run keeps the machine's names, its network addresses, and its network
-cards' addresses out of its log, its results, and the diagnostics it saves. Its captures are of the machine's
+The run keeps the machine's names, its network addresses, its network
+cards' addresses, and the model the kernel names out of its log, its results,
+and the files it saves, and SSH keeps the machine's host key under a hashed
+name. Its captures are of the machine's
 real display, so look at one before you share it.
 
 **Each run wants a freshly written lab build.** Every VM run boots a new copy
@@ -374,8 +376,13 @@ run stops, and says why, unless:
   which the run's log names: the commit, whether the checkout had changes,
   when it was built, and each program's digest, which the `boot-lock`
   scenario checks the programs on the disk against;
-- it has not run the scenarios before: a run writes
-  `/var/lib/crowbar-lab/scenarios-ran` as it begins.
+- it has not run the scenarios before: a run makes
+  `/var/lib/crowbar-lab/scenarios-ran` as it begins, with one `mkdir`, so
+  two runs cannot both claim the disk.
+
+A disk built from another commit than the checkout the scenarios come from
+runs, but the run says `NOT EVIDENCE` and writes `results-not-evidence.json`
+and `scorecard-not-evidence.json`, as `--no-build` does on the VM.
 
 On the machine, the keyboard and pointer are `uinput_driver.py`, run as root
 over one SSH connection: Fulcrum takes it up as a new device, as it would a
@@ -386,7 +393,9 @@ log and by where the keyboard went, never by a pixel. A locked desktop gives
 a capture no pixels, so each capture of the lock screen is recorded as a
 skipped check, `capture <name>`, with the reason. Before a scenario reboots,
 the run sets the firmware's `BootNext` to the boot entry the machine booted
-from, so it comes back to the same disk.
+from, so it comes back to the same disk, and once the machine has booted
+again, the first command it answers finds this run's claim on the disk, or
+the run stops.
 
 The scenarios' fixed points were measured on the VM's 1280 by 960 display.
 On another display the target places each one: a point in the first third
@@ -394,13 +403,17 @@ of an axis keeps its distance from that edge, one in the last third its
 distance from the far edge, and one between its distance from the middle,
 so the dock's entries, the bar's controls, and the middle of a window
 centred on the display land where they do on the VM. Pixel and region reads
-are placed the same way, in the capture's own pixels. A scenario that finds
+are placed the same way, in the capture's own pixels: a box keeps its size,
+goes where its middle is placed, and stays within the capture. A scenario that finds
 a point at run time clicks it as it is (`click_at`): the drawer's controls
 and the mark's Stop, from the shell's control socket, and a window's middle,
 from Fulcrum. The rest are placed: the dock and the bar, the windows of
 Files, Viewer, and Lever Settings, the screenshot overlay's drag, the
-notification cards, and the launcher's first icon. Where a window has
-another size on a display of another size, a placed point can miss it.
+notification cards, and the launcher's first icon. A point inside a window
+is placed by where it sits on the display, not in the window, so on a
+display of another size it can miss the control even when the window keeps
+its size: Lever Settings' Install, in the last third of the lab's display,
+is the plainest case.
 
 What real hardware skips, each with its reason in `results.json`:
 
@@ -411,6 +424,9 @@ What real hardware skips, each with its reason in `results.json`:
   plug one in. The rest of the scenario runs.
 - Each capture taken while the desktop is locked, such as
   `00-locked-at-boot`: the run records it as a skipped check.
+- In `settings-pages`, the checks that the Network page shows the VM's one
+  Ethernet card and no Wi-Fi, and that the Bluetooth page shows no adapter:
+  a real machine's devices are its own (`VM_DEVICES` in `desktop_suite.py`).
 
 `agent-threads` runs on one display, as its `second-display` setup step
 cannot plug in a second.

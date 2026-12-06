@@ -26,6 +26,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 import desktop_session  # noqa: E402
+import desktop_suite  # noqa: E402
 from desktop_suite import BY_NAME, SCENARIOS, SUITE, run_alone, run_suite, vm_only  # noqa: E402
 import guest  # noqa: E402
 import hardware  # noqa: E402
@@ -104,6 +105,9 @@ def main():
         vm = guest.Guest.create(runs, 'crowbaros-desktop-check')
     session = desktop_session.DesktopSession(vm)
     skip = skips(args.target, args.only)
+    # Whether the run is evidence: not with --no-build, nor on a disk built
+    # from another commit than the scenarios.
+    evidence = args.build
     try:
         if on_hardware:
             session.log(f'Evidence: {vm.work}, on real hardware, from the checkout at {vm.checkout}'
@@ -111,7 +115,13 @@ def main():
             # The disk must be a fresh lab build before anything on it changes.
             vm.start()
             session.log(vm.describe())
+            if vm.build['commit'] != vm.checkout:
+                # The scenarios are this checkout's; the programs, the disk's.
+                evidence = False
+                session.log(f'NOT EVIDENCE: the disk holds the build of {vm.build["commit"]}, and the scenarios '
+                            f'come from {vm.checkout}. Write a lab build of this checkout to the disk')
             built = vm.build['programs']
+            session.skip_checks = dict(desktop_suite.VM_DEVICES)
             for name, reason in skip.items():
                 session.log(f'Skipped on real hardware: {name}: {reason}')
         else:
@@ -142,13 +152,13 @@ def main():
         if vm.running():
             session.diagnostics()
             vm.stop()
-        results_name = 'results.json' if args.build else 'results-not-evidence.json'
+        results_name = 'results.json' if evidence else 'results-not-evidence.json'
         session.write_results(vm.work / results_name)
         # Which scenario took each capture.
         (vm.work / 'shots.json').write_text(json.dumps(session.shots, indent=1) + '\n')
-        card_path = vm.work / ('scorecard.json' if args.build else 'scorecard-not-evidence.json')
+        card_path = vm.work / ('scorecard.json' if evidence else 'scorecard-not-evidence.json')
         try:
-            scorecard.write(card_path, scorecard_of(session, vm, args.only, evidence=args.build,
+            scorecard.write(card_path, scorecard_of(session, vm, args.only, evidence=evidence,
                                                     kind=getattr(vm, 'kind', 'vm')))
             session.log(f'Scorecard: {card_path}')
         except Exception as error:
@@ -164,8 +174,8 @@ def main():
             session.log('The run changed nothing on the machine.')
         elif not failed and not vm.discard_disk():
             session.log('The guest did not stop, so its disk is kept.')
-        session.log(session.summary(not_evidence=not args.build))
-        session.log(f'{"Evidence" if args.build else "Not evidence"}: {vm.work}')
+        session.log(session.summary(not_evidence=not evidence))
+        session.log(f'{"Evidence" if evidence else "Not evidence"}: {vm.work}')
         session.close()
     return int(failed != 0)
 
