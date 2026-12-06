@@ -33,8 +33,9 @@ def unlocked(session, state):
 
 
 def light(session, state):
-    """The Light appearance saved, as Studio Settings saves it in the suite,
-    and the shell following it. What was saved is handed on as `saved`."""
+    """The Light appearance saved in the person's preferences, as the suite
+    leaves it from Studio Settings on, and the shell following it. What was
+    saved is handed on as `saved`."""
     notifications.use_theme(session, 'light')
     state['saved'] = session.preferences()
 
