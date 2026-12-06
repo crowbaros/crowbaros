@@ -289,7 +289,11 @@ def compare(a, b, noise):
         if was is None and now is None:
             continue
         unit = (a['timings'].get(name) or b['timings'][name])['unit']
-        threshold = None if apart else thresholds.get(name, {}).get('threshold')
+        entry = thresholds.get(name)
+        # Noise says nothing of a renderer or GPU it was not measured with.
+        elsewhere = entry is not None and any(
+            entry.get(part) != b['target'].get(part) for part in ('renderer', 'gpu'))
+        threshold = None if apart or elsewhere or entry is None else entry.get('threshold')
         timing = {'name': name, 'unit': unit, 'a': was, 'b': now, 'change': None, 'threshold': threshold}
         if was is None or now is None:
             timing['verdict'] = 'measured in one run alone'
@@ -297,6 +301,8 @@ def compare(a, b, noise):
             timing['change'] = round(now - was, 3)
             if apart:
                 timing['verdict'] = apart
+            elif elsewhere:
+                timing['verdict'] = 'noise was measured with another renderer or GPU'
             elif threshold is None:
                 timing['verdict'] = 'no measured noise'
             elif timing['change'] > threshold:
@@ -402,7 +408,8 @@ def noise(scorecards):
         if any(v is None for v in values):
             continue
         measured[name] = {'threshold': round(max(values) - min(values), 3), 'unit': 'ms', 'runs': len(values),
-                          'commit': scorecards[0]['commit']}
+                          'commit': scorecards[0]['commit'], 'renderer': scorecards[0]['target'].get('renderer'),
+                          'gpu': scorecards[0]['target'].get('gpu')}
     return {'kind': scorecards[0]['target']['kind'], 'timings': measured}
 
 

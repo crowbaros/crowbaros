@@ -301,8 +301,9 @@ DIFFERENTLY` (a scenario skipped or not run in one run and not the other),
 `SKIPPED DIFFERENTLY`, `SLOWER`, `FASTER`, `WITHIN NOISE`, `NOT JUDGED` (a
 timing with no measured noise, measured in one run alone, or from runs on
 different targets, with different renderers or GPUs, of different scenarios,
-of one scenario, since noise is measured over the whole suite, or that did
-not reach the same scenarios), `SHOT ONLY IN A` or `B`, and `DIFFERS` when the runs
+of one scenario, since noise is measured over the whole suite, that did not
+reach the same scenarios, or on a renderer or GPU the noise was not measured
+with), `SHOT ONLY IN A` or `B`, and `DIFFERS` when the runs
 differ in uncommitted changes, target, `only`, Model, or harness. A detail
 of several lines is put on one. The last line is `RESULT: nothing regressed` or `RESULT: regressed:`
 with what did. Either run being no evidence adds `NOT EVIDENCE`. The JSON
@@ -317,7 +318,8 @@ by more than its noise, and 2 when it cannot read a scorecard or the noise
 file, or one lacks a field the tool reads.
 
 Each timing's noise threshold is measured over repeated VM runs of one
-commit, and held by target in `timing_noise.json`. It is the spread of the
+commit, and held by target in `timing_noise.json`, with the renderer and GPU
+it was measured with: it judges no run on another. It is the spread of the
 runs' values, so only a move larger than any seen between runs of the same
 commit counts. To measure it, run the whole suite at least three times on
 one commit with no changes, on one target, renderer, and GPU, then give each

@@ -49,7 +49,7 @@ def made_up(**changes):
 
 
 NOISE = {'vm': {'bar-after-workspaces-change': {'threshold': 3.0, 'unit': 'ms', 'runs': 5,
-                                                'commit': 'b' * 40}},
+                                                'commit': 'b' * 40, 'renderer': 'gles', 'gpu': 'virgl'}},
          'hardware': {}}
 
 
@@ -360,6 +360,18 @@ class Compare(unittest.TestCase):
                          ('runs that did not reach the same scenarios', None))
         self.assertFalse(report['regressed'])
 
+    def test_noise_measured_with_another_renderer_or_gpu_judges_nothing(self):
+        # Two runs alike, on a renderer the noise was not measured with.
+        for entry in ({'renderer': 'pixman', 'gpu': 'llvmpipe'}, {'renderer': 'gles', 'gpu': 'another'}, {}):
+            measured = {k: v for k, v in NOISE['vm']['bar-after-workspaces-change'].items()
+                        if k not in ('renderer', 'gpu')}
+            noise = {'vm': {'bar-after-workspaces-change': {**measured, 'threshold': 876.0, **entry}},
+                     'hardware': {}}
+            timing, report = self.timing(24.0, 100.0, noise=noise)
+            self.assertEqual((timing['verdict'], timing['threshold']),
+                             ('noise was measured with another renderer or GPU', None), entry)
+            self.assertFalse(report['regressed'])
+
     def test_a_timing_measured_in_one_run_alone_is_not_judged(self):
         timing, report = self.timing(24.0, None)
         self.assertEqual(timing['verdict'], 'measured in one run alone')
@@ -543,7 +555,8 @@ class Noise(unittest.TestCase):
     def test_the_threshold_is_the_spread_of_the_runs(self):
         measured = scorecard.noise(self.runs([24.0, 26.5, 25.0]))
         self.assertEqual(measured, {'kind': 'vm', 'timings': {'bar-after-workspaces-change': {
-            'threshold': 2.5, 'unit': 'ms', 'runs': 3, 'commit': 'a' * 40}}})
+            'threshold': 2.5, 'unit': 'ms', 'runs': 3, 'commit': 'a' * 40, 'renderer': 'gles',
+            'gpu': 'virgl'}}})
 
     def test_fewer_than_three_runs_measure_nothing(self):
         with self.assertRaises(scorecard.Unreadable):
