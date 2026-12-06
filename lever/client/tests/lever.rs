@@ -1431,7 +1431,11 @@ fn a_request_that_comes_while_the_prompt_waits_is_asked_for_there() {
     screen_until(&mut keys, &mut shown, "[request] answered: once\r\n> ");
     keys.write_all(&[4]).unwrap();
     assert_eq!(child.wait().expect("crowbar-agent ends").code(), Some(0));
-    assert!(lab.rpc_messages().contains(r#""optionId":"once""#));
+    // Lever says the request is answered as it hands the answer to the
+    // harness, which takes it in its own time: the client may be gone first.
+    wait_for("the harness to take the answer", || {
+        lab.rpc_messages().contains(r#""optionId":"once""#)
+    });
 }
 
 #[test]
