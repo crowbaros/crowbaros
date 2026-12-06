@@ -69,7 +69,17 @@ conventions:
        files, or stage one to restore at the next boot, through Base's root
        helper behind one Fulcrum ask each. The person's home is never in a
        snapshot and stays as it is on a restore.
-   - Software actions:
+   - Software actions (see [Software](#software) below):
+     - `software search` (`mutates: false`, `needs_root: false`) — searches
+       Void's repositories for packages matching a name or description as the
+       person with no root and no ask (`crowbar software search <query> [--limit <1..500>]`),
+       returning each match's version, description, and installed version if
+       installed.
+     - `software show` (`mutates: false`, `needs_root: false`) — shows one Void
+       package's repository version, description, installed and download sizes,
+       license, homepage, repository, architecture, and whether and what
+       version is installed, as the person with no root and no ask
+       (`crowbar software show <package>`).
      - `software install` (`mutates: true`, `needs_root: true`) — installs one
        or more Void packages through Base's root helper behind Fulcrum's ask
        (`crowbar software install <pkg>... [--sync true|false]`), streaming
@@ -122,7 +132,8 @@ conventions:
      (for example `appearance_get`, `appearance_set`, `apps_list`, `apps_start`,
      `input_get`, `input_set`, `power_get`, `power_set`, `power_restart`,
      `power_off`, `power_sleep`, `snapshots_list`, `snapshots_create`,
-     `snapshots_restore`, `software_install`, `software_remove`,
+     `snapshots_restore`, `software_search`, `software_show`,
+     `software_install`, `software_remove`,
      `software_update`, `windows_list`, `workspaces_show`, `windows_move`,
      `windows_focus`, `windows_close`, `services_list`, `services_show`,
      `services_start`, `services_stop`, `services_restart`; OpenCode prefixes
@@ -289,6 +300,37 @@ covers Lever's calls straight to the root helper. `services list` marks each in
 `kept_up`, and every service action's description names them, so a thread
 sees the rule before it calls.
 
+## Software
+
+`software search` and `software show` ([`src/software.rs`](src/software.rs))
+spawn `/usr/bin/xbps-query` (`CROWBAR_XBPS_QUERY` for tests) as a child process
+of the caller as the person, with no root and no ask:
+
+- Both check `xbps-query -L` first and switch to `-MRs` / `-MR` (in-memory
+  repository sync) when any configured repository lacks a local index (`-1`),
+  or fail `unavailable` (exit `4`) when no repositories are configured or a
+  mirror fails to fetch. Both pass `--` before the query or package operand so
+  a leading hyphen never parses as an option.
+- `software search` returns `{"query", "packages", "total", "truncated"}`,
+  joining `-Rs` / `-MRs` matches with `xbps-query -l` so older installed
+  versions still report `installed: true` and `installed_version` (only
+  XBPS's `installed` / `ii` state counts as installed, never `half-removed`,
+  `unpacked`, `broken`, or `not-installed`). Through `crowbar` and `--json` /
+  Lever, `limit` defaults to `200` and accepts `1..=500` (so broad queries stay
+  well below Lever's 256 KiB output limit), while Packages passes `limit: None`
+  in-process to browse all matches. Queries over 256 characters, queries
+  containing control characters, or `limit: 0` fail `invalid-input` (exit `2`)
+  before invoking `xbps-query`; a search with no matches succeeds with
+  `packages: []` and `total: 0`.
+- `software show` queries the repository record (`-R` / `-MR`) and looks up
+  the canonical `pkgname` in the local database (`xbps-query -- <pkgname>`),
+  falling back to the local database alone if a package is only installed
+  locally (`state: installed`). Invalid package selectors (verified locally;
+  versions may include `~`) and missing packages fail `invalid-input`
+  (exit `2`); mirror failures or a missing `xbps-query` binary report
+  `unavailable` (exit `4`), spawn I/O failures report `io-error` (exit `1`),
+  and unparseable `xbps-query` output reports `corrupt-state` (exit `6`).
+
 ## Windows and workspaces
 
 `windows list`, `workspaces show`, `windows move`, `windows focus`, and
@@ -360,7 +402,10 @@ Monitor (`apps/monitor`), and the shell (`apps/shell`): no covered surface may
 write a setting file or run a system command with code of its own where an
 action exists. Monitor lists and changes services only through
 `crowbar_actions::services`, and no surface reads Base's service report, runs
-`sv`, or reaches `/var/service` itself.
+`sv`, or reaches `/var/service` itself. Software searches, shows details,
+installs, removes, and updates Void packages only through
+`crowbar_actions::software`, never spawning a terminal, `sudo`, or its own
+repository `xbps-query` calls.
 
 One table — `COVERED_SURFACES` in [`tests/parity.rs`](tests/parity.rs) — lists
 every covered page or app and the actions that own it. `every_action_id_is_covered_by_a_parity_rule`

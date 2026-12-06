@@ -991,6 +991,8 @@ def crowbar_describes_its_actions(out):
         (("snapshots", "list"), False, True),
         (("snapshots", "create"), True, True),
         (("snapshots", "restore"), True, True),
+        (("software", "search"), False, False),
+        (("software", "show"), False, False),
         (("software", "install"), True, True),
         (("software", "remove"), True, True),
         (("software", "update"), True, True),

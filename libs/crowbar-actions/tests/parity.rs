@@ -225,8 +225,10 @@ const COVERED_SURFACES: &[ParityRule] = &[
         forbidden_files: &[],
     },
     ParityRule {
-        surface: "Software — Packages (install, remove, update)",
+        surface: "Software — Packages",
         actions: &[
+            ActionId::SoftwareSearch,
+            ActionId::SoftwareShow,
             ActionId::SoftwareInstall,
             ActionId::SoftwareRemove,
             ActionId::SoftwareUpdate,
@@ -235,15 +237,37 @@ const COVERED_SURFACES: &[ParityRule] = &[
             "apps/software/src/transactions.rs",
             &[
                 "use crowbar_actions::",
+                "software::search(",
+                "software::show(",
                 "software::install_at(",
                 "software::remove_at(",
                 "software::update_at(",
             ],
         )],
-        forbidden_writes: &[(
-            &["apps/software/src"],
-            &["/usr/bin/sudo", "/usr/bin/foot", "\"sudo\"", "--transaction"],
-        )],
+        forbidden_writes: &[
+            (
+                &["apps/software/src"],
+                &[
+                    "/usr/bin/sudo",
+                    "/usr/bin/foot",
+                    "\"sudo\"",
+                    "--transaction",
+                    "\"-Rs\"",
+                    "\"-MRs\"",
+                    "\"-MR\"",
+                    "\"installed_size: \"",
+                ],
+            ),
+            // `apps/software/src/lib.rs` still queries `-l`/`-m` for the installed inventory (no action yet).
+            (
+                &[
+                    "apps/software/src/transactions.rs",
+                    "apps/software/src/workflow.rs",
+                    "apps/software/src/main.rs",
+                ],
+                &["xbps-query"],
+            ),
+        ],
         forbidden_files: &[],
     },
     ParityRule {
@@ -800,6 +824,52 @@ fn parity_checker_fails_when_input_or_power_page_writes_its_own_file_again() {
             .iter()
             .any(|v| v.contains("apps/monitor/src/main.rs") && v.contains("appearance_path(")),
         "Appearance parity rule must fail when Monitor writes via appearance_path(): {monitor_violations:?}"
+    );
+
+    let _ = fs::remove_dir_all(&fake_root);
+}
+
+#[test]
+fn parity_checker_fails_when_software_runs_xbps_query_for_search_or_details() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let id = SEQ.fetch_add(1, Ordering::Relaxed);
+    let fake_root = std::env::temp_dir().join(format!("cb-parity-sw-{}-{stamp}-{id}", std::process::id()));
+
+    fs::create_dir_all(fake_root.join("apps/software/src")).unwrap();
+    fs::write(fake_root.join("apps/software/src/main.rs"), "fn main() {}\n").unwrap();
+    fs::write(
+        fake_root.join("apps/software/src/workflow.rs"),
+        "pub struct Workflow;\n",
+    )
+    .unwrap();
+    fs::write(
+        fake_root.join("apps/software/src/transactions.rs"),
+        "use crowbar_actions::software;\n\
+         pub fn ok() { let _ = (software::search, software::show, software::install_at, software::remove_at, software::update_at); }\n\
+         pub fn rogue() { let _ = std::process::Command::new(\"/usr/bin/xbps-query\").args([\"-Rs\", \"tree\"]); }\n",
+    )
+    .unwrap();
+
+    let rule = COVERED_SURFACES
+        .iter()
+        .find(|r| r.actions.contains(&ActionId::SoftwareSearch))
+        .unwrap();
+    let violations = check_rule_against(&fake_root, rule);
+    assert!(
+        violations
+            .iter()
+            .any(|v| v.contains("apps/software/src/transactions.rs") && v.contains("xbps-query")),
+        "Software parity rule must fail on xbps-query in transactions.rs: {violations:?}"
+    );
+    assert!(
+        violations
+            .iter()
+            .any(|v| v.contains("apps/software/src/transactions.rs") && v.contains("\"-Rs\"")),
+        "Software parity rule must fail on \"-Rs\": {violations:?}"
     );
 
     let _ = fs::remove_dir_all(&fake_root);

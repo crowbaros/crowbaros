@@ -7,6 +7,7 @@ use crate::input::{
     REPEAT_RATE_MIN,
 };
 use crate::power::{LOCK_AFTER_MAX_SECS, SUSPEND_AFTER_MAX_SECS};
+use crate::software::{MAX_QUERY_CHARS, MAX_SEARCH_LIMIT};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -34,6 +35,8 @@ pub enum ActionId {
     SnapshotsList,
     SnapshotsCreate,
     SnapshotsRestore,
+    SoftwareSearch,
+    SoftwareShow,
     SoftwareInstall,
     SoftwareRemove,
     SoftwareUpdate,
@@ -51,7 +54,7 @@ pub enum ActionId {
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 27;
+    pub const COUNT: usize = 29;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -69,6 +72,8 @@ impl ActionId {
         Self::SnapshotsList,
         Self::SnapshotsCreate,
         Self::SnapshotsRestore,
+        Self::SoftwareSearch,
+        Self::SoftwareShow,
         Self::SoftwareInstall,
         Self::SoftwareRemove,
         Self::SoftwareUpdate,
@@ -101,19 +106,21 @@ impl ActionId {
             Self::SnapshotsList => 11,
             Self::SnapshotsCreate => 12,
             Self::SnapshotsRestore => 13,
-            Self::SoftwareInstall => 14,
-            Self::SoftwareRemove => 15,
-            Self::SoftwareUpdate => 16,
-            Self::WindowsList => 17,
-            Self::WorkspacesShow => 18,
-            Self::WindowsMove => 19,
-            Self::WindowsFocus => 20,
-            Self::WindowsClose => 21,
-            Self::ServicesList => 22,
-            Self::ServicesShow => 23,
-            Self::ServicesStart => 24,
-            Self::ServicesStop => 25,
-            Self::ServicesRestart => 26,
+            Self::SoftwareSearch => 14,
+            Self::SoftwareShow => 15,
+            Self::SoftwareInstall => 16,
+            Self::SoftwareRemove => 17,
+            Self::SoftwareUpdate => 18,
+            Self::WindowsList => 19,
+            Self::WorkspacesShow => 20,
+            Self::WindowsMove => 21,
+            Self::WindowsFocus => 22,
+            Self::WindowsClose => 23,
+            Self::ServicesList => 24,
+            Self::ServicesShow => 25,
+            Self::ServicesStart => 26,
+            Self::ServicesStop => 27,
+            Self::ServicesRestart => 28,
         }
     }
 
@@ -124,7 +131,11 @@ impl ActionId {
             Self::InputGet | Self::InputSet => "input",
             Self::PowerGet | Self::PowerSet | Self::PowerRestart | Self::PowerOff | Self::PowerSleep => "power",
             Self::SnapshotsList | Self::SnapshotsCreate | Self::SnapshotsRestore => "snapshots",
-            Self::SoftwareInstall | Self::SoftwareRemove | Self::SoftwareUpdate => "software",
+            Self::SoftwareSearch
+            | Self::SoftwareShow
+            | Self::SoftwareInstall
+            | Self::SoftwareRemove
+            | Self::SoftwareUpdate => "software",
             Self::WindowsList | Self::WindowsMove | Self::WindowsFocus | Self::WindowsClose => "windows",
             Self::WorkspacesShow => "workspaces",
             Self::ServicesList
@@ -147,6 +158,8 @@ impl ActionId {
             Self::PowerSleep => "sleep",
             Self::SnapshotsCreate => "create",
             Self::SnapshotsRestore => "restore",
+            Self::SoftwareSearch => "search",
+            Self::SoftwareShow => "show",
             Self::SoftwareInstall => "install",
             Self::SoftwareRemove => "remove",
             Self::SoftwareUpdate => "update",
@@ -690,6 +703,109 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
                 }),
             }
         }
+        ActionId::SoftwareSearch => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Search Void packages by name or description.".to_string(),
+            description: "Search Void Linux repositories for packages matching a name or description, returning each match's version, summary, and installed version if installed. Runs as the person with no root and no ask.".to_string(),
+            mutates: false,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "maxLength": MAX_QUERY_CHARS,
+                        "description": "Package name or description substring to match against Void packages (empty string lists available packages up to limit)."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_SEARCH_LIMIT,
+                        "description": "Maximum number of matches to return (defaults to 200, up to 500)."
+                    }
+                },
+                "required": ["query"],
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "packages": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string" },
+                                "version": { "type": "string" },
+                                "description": { "type": "string" },
+                                "installed": { "type": "boolean" },
+                                "installed_version": { "type": ["string", "null"] }
+                            },
+                            "required": ["name", "version", "description", "installed", "installed_version"],
+                            "additionalProperties": false
+                        }
+                    },
+                    "total": { "type": "integer", "minimum": 0 },
+                    "truncated": { "type": "boolean" }
+                },
+                "required": ["query", "packages", "total", "truncated"],
+                "additionalProperties": false
+            }),
+        },
+        ActionId::SoftwareShow => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Show details and installed status for a Void package.".to_string(),
+            description: "Show a Void Linux package's repository version, description, installed and download sizes, license, and whether and what version is installed. Runs as the person with no root and no ask.".to_string(),
+            mutates: false,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "package": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128,
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._+~-]*$",
+                        "description": "Void XBPS package name (or name-version identifier) to inspect."
+                    }
+                },
+                "required": ["package"],
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "version": { "type": "string" },
+                    "description": { "type": "string" },
+                    "installed": { "type": "boolean" },
+                    "installed_version": { "type": ["string", "null"] },
+                    "installed_size": { "type": ["string", "null"] },
+                    "download_size": { "type": ["string", "null"] },
+                    "license": { "type": ["string", "null"] },
+                    "homepage": { "type": ["string", "null"] },
+                    "repository": { "type": ["string", "null"] },
+                    "architecture": { "type": ["string", "null"] }
+                },
+                "required": [
+                    "name",
+                    "version",
+                    "description",
+                    "installed",
+                    "installed_version",
+                    "installed_size",
+                    "download_size",
+                    "license",
+                    "homepage",
+                    "repository",
+                    "architecture"
+                ],
+                "additionalProperties": false
+            }),
+        },
         ActionId::SoftwareInstall => ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
@@ -1199,6 +1315,22 @@ mod tests {
         let list = descriptor_for(ActionId::SnapshotsList);
         assert!(!list.mutates);
         assert!(list.needs_root);
+
+        for id in [ActionId::SoftwareSearch, ActionId::SoftwareShow] {
+            let desc = descriptor_for(id);
+            assert!(!desc.mutates, "{id:?}");
+            assert!(!desc.needs_root, "{id:?}");
+            assert_eq!(desc.input_schema["additionalProperties"], false, "{id:?}");
+            assert_eq!(desc.output_schema["additionalProperties"], false, "{id:?}");
+        }
+        assert_eq!(
+            descriptor_for(ActionId::SoftwareSearch).input_schema["required"],
+            json!(["query"])
+        );
+        assert_eq!(
+            descriptor_for(ActionId::SoftwareShow).input_schema["required"],
+            json!(["package"])
+        );
 
         for id in [
             ActionId::SoftwareInstall,
