@@ -1,0 +1,609 @@
+"""Tests for the exploratory run (`exploratory_run.py`) and for what keeps
+the scored runs on the stub Model.
+
+None of these boots a guest, calls a Model, or touches the host's keyring:
+the guest, the drawer, and the keyring are fakes. The token they use is made
+up here, and never a real one.
+"""
+import ast
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+
+import desktop_session
+import evidence
+import exploratory_run as er
+import guest
+from scenarios import agent_threads
+
+LAB = Path(__file__).resolve().parent
+# A made-up token, shaped like none in particular.
+TOKEN = 'lab-test-token-' + 'x7Q2' * 8
+
+
+def keys_of(record):
+    """Every key anywhere in a JSON value."""
+    if isinstance(record, dict):
+        return set(record) | {k for v in record.values() for k in keys_of(v)}
+    if isinstance(record, list):
+        return {k for v in record for k in keys_of(v)}
+    return set()
+
+
+class TheTokenComesFromTheRunnersEnvironment(unittest.TestCase):
+    def test_the_token_is_read_from_the_labs_own_variable(self):
+        self.assertEqual(er.read_token({er.TOKEN_ENV: f'  {TOKEN}\n'}), TOKEN)
+
+    def test_a_run_without_the_variable_stops_and_says_how_to_make_one(self):
+        with self.assertRaises(er.MissingToken) as raised:
+            er.read_token({})
+        self.assertIn(er.TOKEN_ENV, str(raised.exception))
+        self.assertIn('claude setup-token', str(raised.exception))
+
+    def test_a_token_claude_code_would_read_on_the_host_is_never_taken(self):
+        # A person's own Claude Code token on the runner is theirs, not the lab's.
+        with self.assertRaises(er.MissingToken):
+            er.read_token({er.HARNESS_TOKEN_VAR: TOKEN})
+
+    def test_a_value_of_more_than_one_line_is_refused(self):
+        with self.assertRaises(er.MissingToken):
+            er.read_token({er.TOKEN_ENV: 'one\ntwo'})
+
+
+class TheTokenIsInNoLogOrFile(unittest.TestCase):
+    def test_the_log_writes_the_token_nowhere_it_prints(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = er.RedactingLog(Path(tmp) / 'run.log', er.Redactor(TOKEN))
+            from contextlib import redirect_stdout
+            import io
+            out = io.StringIO()
+            with redirect_stdout(out):
+                log.log(f'guest$ echo {TOKEN}')
+                log.record('a check that quotes it', False, f'saw {TOKEN}')
+            log.close()
+            written = (Path(tmp) / 'run.log').read_text()
+            self.assertNotIn(TOKEN, written)
+            self.assertNotIn(TOKEN, out.getvalue())
+            self.assertNotIn(TOKEN, json.dumps(log.results))
+            self.assertIn(er.Redactor.MARK, written)
+
+    def test_every_file_the_run_keeps_is_scrubbed_and_named(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'lever.log').write_text(f'env CLAUDE_CODE_OAUTH_TOKEN={TOKEN}\n')
+            (root / 'deep').mkdir()
+            (root / 'deep' / 'model.jsonl').write_bytes(b'\x00binary ' + TOKEN.encode() + b' tail')
+            (root / 'clean.txt').write_text('nothing here\n')
+            found = er.Redactor(TOKEN).scrub_tree(root)
+            self.assertEqual(sorted(found), ['deep/model.jsonl', 'lever.log'])
+            for path in root.rglob('*'):
+                if path.is_file():
+                    self.assertNotIn(TOKEN.encode(), path.read_bytes())
+            self.assertEqual((root / 'clean.txt').read_text(), 'nothing here\n')
+
+    def test_the_token_goes_to_the_keyring_on_standard_input_alone(self):
+        store = er.keyring_command('crowbar', 'store')
+        clear = er.keyring_command('crowbar', 'clear')
+        self.assertIn('secret-tool store', store)
+        self.assertIn('secret-tool clear', clear)
+        for attribute in er.KEYRING_ATTRIBUTES:
+            self.assertIn(attribute, store)
+            self.assertIn(attribute, clear)
+        self.assertNotIn(TOKEN, store + clear)
+
+    def test_lever_is_told_the_name_of_the_token_and_never_its_value(self):
+        settings = er.lever_settings('/home/crowbar')
+        text = json.dumps(settings)
+        self.assertNotIn(TOKEN, text)
+        claude = next(i for i in settings['instances'] if i['id'] == er.INSTANCE_ID)
+        self.assertEqual(claude['kind'], 'claude-code')
+        self.assertTrue(claude['enabled'])
+        self.assertEqual(claude['sensitive_env'], [er.HARNESS_TOKEN_VAR])
+        self.assertNotIn(er.HARNESS_TOKEN_VAR, claude.get('env', {}))
+        # Nothing that would outrank the token, or turn it off, in Claude Code.
+        for name in ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL'):
+            self.assertNotIn(name, claude.get('env', {}))
+        self.assertNotIn('--bare', claude.get('args', []))
+        self.assertEqual(settings['new_thread']['instance'], er.INSTANCE_ID)
+        self.assertEqual(settings['new_thread']['model'], er.MODEL)
+
+
+class TheTasks(unittest.TestCase):
+    def setUp(self):
+        self.tasks = er.load_tasks(er.TASKS_PATH)
+
+    def test_the_tasks_kept_in_the_lab_load(self):
+        ids = [t['id'] for t in self.tasks]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertGreaterEqual(len(ids), 4)
+
+    def test_each_task_says_what_it_should_leave_behind(self):
+        kinds = {leave['kind'] for t in self.tasks for leave in t['leaves']}
+        for t in self.tasks:
+            self.assertTrue(t['leaves'], t['id'])
+        # The issue's examples: a snapshot, a file, a window in the Agent's
+        # workspace, and the answer a shared window gives.
+        self.assertLessEqual({'snapshot', 'file', 'window', 'answer'}, kinds)
+        self.assertTrue(any(leave['kind'] == 'window' and leave.get('in_agent_workspace')
+                            for t in self.tasks for leave in t['leaves']))
+
+    def test_the_issues_kinds_of_task_are_there(self):
+        asks = ' '.join(t['ask'].lower() for t in self.tasks)
+        for words in ('window', 'install', 'workspace', 'snapshot'):
+            self.assertIn(words, asks)
+        self.assertTrue(any(t.get('person', {}).get('shares') for t in self.tasks))
+
+    def test_every_ask_can_be_typed_through_qemu(self):
+        for t in self.tasks:
+            desktop_session.qmp_keys_for_text(t['ask'])
+
+    def write(self, tasks):
+        tmp = tempfile.NamedTemporaryFile('w', suffix='.json', delete=False)
+        json.dump({'tasks': tasks}, tmp)
+        tmp.close()
+        self.addCleanup(os.unlink, tmp.name)
+        return tmp.name
+
+    def test_a_task_with_nothing_to_leave_is_refused(self):
+        with self.assertRaises(er.TaskError):
+            er.load_tasks(self.write([{'id': 'a', 'ask': 'hello', 'leaves': []}]))
+
+    def test_an_unknown_kind_of_leave_is_refused(self):
+        with self.assertRaises(er.TaskError):
+            er.load_tasks(self.write([{'id': 'a', 'ask': 'hello', 'leaves': [{'kind': 'score'}]}]))
+
+    def test_an_ask_qemu_cannot_type_is_refused(self):
+        with self.assertRaises(er.TaskError):
+            er.load_tasks(self.write([{'id': 'a', 'ask': 'tab\there',
+                                       'leaves': [{'kind': 'answer', 'contains': 'x'}]}]))
+
+    def test_two_tasks_of_one_id_are_refused(self):
+        task = {'id': 'a', 'ask': 'hello', 'leaves': [{'kind': 'answer', 'contains': 'x'}]}
+        with self.assertRaises(er.TaskError):
+            er.load_tasks(self.write([task, dict(task)]))
+
+
+class FakeLooker:
+    def __init__(self, answer='', files=None, windows=(), snapshots=(), commands=None):
+        self._answer, self.files, self._windows = answer, files or {}, list(windows)
+        self._snapshots, self.commands = list(snapshots), commands or {}
+
+    def answer(self):
+        return self._answer
+
+    def file(self, path):
+        return self.files.get(path)
+
+    def windows(self):
+        return self._windows
+
+    def snapshots(self):
+        return self._snapshots
+
+    def command(self, run):
+        return self.commands.get(run, 1)
+
+
+class WhatATaskLeftBehind(unittest.TestCase):
+    def test_each_kind_is_looked_for_and_said_found_or_not(self):
+        leaves = [
+            {'kind': 'answer', 'contains': 'heron'},
+            {'kind': 'file', 'path': '~/.config/x.json', 'contains': 'light'},
+            {'kind': 'window', 'app_id': 'com.crowbaros.Files', 'in_agent_workspace': True},
+            {'kind': 'snapshot', 'label': 'lab-before'},
+            {'kind': 'command', 'run': 'xbps-query tree'},
+        ]
+        looker = FakeLooker(
+            answer='The word is Heron.',
+            files={'~/.config/x.json': '{"theme":"dark"}'},
+            windows=[{'class': 'com.crowbaros.Files', 'thread': 't1', 'title': 'Files'}],
+            snapshots=[{'label': 'lab-before'}],
+            commands={'xbps-query tree': 0},
+        )
+        found = er.check_leaves(leaves, looker, thread='t1')
+        self.assertEqual([f['seen'] for f in found], [True, False, True, True, True])
+        self.assertEqual([f['expected'] for f in found], leaves)
+        self.assertIn('dark', found[1]['found'])
+
+    def test_a_window_on_the_persons_workspace_is_not_the_agents(self):
+        looker = FakeLooker(windows=[{'class': 'com.crowbaros.Files', 'thread': None, 'title': 'Files'}])
+        found = er.check_leaves([{'kind': 'window', 'app_id': 'com.crowbaros.Files', 'in_agent_workspace': True}],
+                                looker, thread='t1')
+        self.assertFalse(found[0]['seen'])
+        self.assertIn("person's", found[0]['found'])
+
+    def test_a_look_that_fails_is_a_finding_and_not_a_crash(self):
+        class Broken(FakeLooker):
+            def snapshots(self):
+                raise RuntimeError('crowbar snapshots exited 1')
+        found = er.check_leaves([{'kind': 'snapshot', 'label': 'x'}], Broken(), thread='t1')
+        self.assertFalse(found[0]['seen'])
+        self.assertIn('exited 1', found[0]['found'])
+
+
+class FakeVm:
+    def __init__(self, work, stops=True):
+        self.work = Path(work)
+        self.disk = self.work / 'disk.raw'
+        self.disk.write_bytes(b'disk')
+        self.stops = stops
+        self.up = True
+        self.killed = False
+
+    def running(self):
+        return self.up
+
+    def stop(self):
+        if self.stops:
+            self.up = False
+
+    def kill(self):
+        self.killed = True
+        self.up = False
+
+    def discard_disk(self):
+        if self.up:
+            return False
+        self.disk.unlink(missing_ok=True)
+        return True
+
+
+class FakeDrawer:
+    """A guest whose drawer, Fulcrum, and person answer as a scripted turn says.
+
+    `turn` is a list of states the last turn goes through, one each poll."""
+
+    def __init__(self, work, turn, token_on_screen=False, clients=()):
+        self.work = Path(work)
+        self.turn = list(turn)
+        self.polls = 0
+        self.keys = []
+        self.typed = []
+        self.clicked = []
+        self.captured = []
+        self.ran = []
+        self.token_on_screen = token_on_screen
+        self.clients = list(clients)
+        self.logged = []
+        self.drawer_up = False
+        self.asks = 0
+        self.results = []
+
+    # What the runner asks of a DesktopSession.
+    def log(self, message):
+        self.logged.append(message)
+
+    def record(self, name, condition, detail=''):
+        self.results.append({'name': name, 'passed': bool(condition), 'detail': detail})
+        return bool(condition)
+
+    def wait(self, name, probe, timeout=40):
+        for _ in range(50):
+            value = probe()
+            if value:
+                return value
+        raise TimeoutError(name)
+
+    def key(self, *keys):
+        self.keys.append(keys)
+        if keys == ('meta_l', 'spc'):
+            self.drawer_up = not self.drawer_up
+
+    def type(self, text):
+        self.typed.append(text)
+
+    def click_v1(self, x, y):
+        self.clicked.append((x, y))
+
+    def capture(self, name, head=0):
+        self.captured.append(name)
+        (self.work / f'{name}.png').write_bytes(b'\x89PNG fake')
+
+    def run(self, command, timeout=20):
+        self.ran.append(command)
+        return ''
+
+    def as_app(self, command, out):
+        self.ran.append(('app', command))
+
+    def person(self):
+        return 'crowbar', '/home/crowbar'
+
+    def count(self, text, log='/var/log/crowbar-compositor.log'):
+        return self.asks
+
+    def snapshot(self):
+        return {'clients': self.clients}
+
+    def agent_view(self):
+        # The turn goes on only once the ask is typed, one state a look.
+        if self.typed:
+            self.polls += 1
+        state = self.turn[min(self.polls - 1, len(self.turn) - 1)] if self.turn and self.polls else None
+        turns = [state] if state else []
+        controls = []
+        for t in turns:
+            for r in t.get('requests', []):
+                if r['state'] == 'waiting':
+                    controls += [{'id': f"answer:{r['request']}:{a['answer']}", 'x': 10, 'y': 10, 'w': 10, 'h': 10}
+                                 for a in r['answers']]
+            for r in t.get('share_requests', []):
+                if r['state'] == 'waiting':
+                    controls += [{'id': f"share-answer:{r['request']}:{a}", 'x': 20, 'y': 20, 'w': 10, 'h': 10}
+                                 for a in ('once', 'allowance', 'no')]
+        answer = turns[-1].get('answer', '') if turns else ''
+        if self.token_on_screen:
+            answer += f' {TOKEN}'
+            turns = [dict(turns[-1], answer=answer)] if turns else turns
+        return {'drawer_up': self.drawer_up, 'controls': controls,
+                'state': {'list_view': False, 'thread': 't1' if self.typed else None,
+                          'model': er.MODEL, 'turns': turns}}
+
+
+def done(answer='The word is heron.'):
+    return {'state': {'kind': 'done'}, 'answer': answer}
+
+
+def working():
+    return {'state': {'kind': 'working'}, 'answer': ''}
+
+
+class DrivingATask(unittest.TestCase):
+    def task(self, **extra):
+        return dict({'id': 'read-word', 'ask': 'what word does the window show',
+                     'leaves': [{'kind': 'answer', 'contains': 'heron'}], 'minutes': 1}, **extra)
+
+    def drive(self, drawer, task=None, **kw):
+        task = task or self.task()
+        return er.drive_task(drawer, task, er.Redactor(TOKEN), poll=0, sleep=lambda seconds: None, **kw)
+
+    def test_the_ask_is_typed_into_a_new_thread_and_the_turn_is_followed_to_its_end(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            drawer = FakeDrawer(tmp, [working(), working(), done()])
+            record = self.drive(drawer)
+            self.assertEqual(drawer.typed, ['what word does the window show'])
+            self.assertIn(('ctrl', 'n'), drawer.keys)
+            self.assertEqual(record['asked'], 'what word does the window show')
+            self.assertEqual(record['turn_end'], 'done')
+            self.assertEqual(record['thread'], 't1')
+            self.assertEqual(record['model'], er.MODEL)
+            self.assertEqual(record['found'][0]['seen'], True)
+            self.assertTrue(record['shots'])
+            for shot in record['shots']:
+                self.assertTrue((Path(tmp) / shot).exists(), shot)
+
+    def test_the_person_says_yes_to_a_request_and_a_share(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            asking = {'state': {'kind': 'working'}, 'answer': '',
+                      'requests': [{'request': 'r1', 'state': 'waiting', 'kind': 'command',
+                                    'detail': 'ls', 'answers': [{'answer': 'once'}, {'answer': 'always'},
+                                                                {'answer': 'no'}]}]}
+            sharing = {'state': {'kind': 'working'}, 'answer': '',
+                       'share_requests': [{'request': 's1', 'state': 'waiting', 'kind': 'see_window'}]}
+            drawer = FakeDrawer(tmp, [asking, sharing, done()])
+            record = self.drive(drawer)
+            self.assertEqual(drawer.clicked, [(15, 15), (25, 25)])
+            self.assertEqual([(r['kind'], r['answered']) for r in record['requests']],
+                             [('command', 'once'), ('see_window', 'once')])
+
+    def test_the_person_says_yes_to_a_thread_ask_with_the_confirm_chord(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            drawer = FakeDrawer(tmp, [working(), working(), done()])
+            original = drawer.agent_view
+
+            def view():
+                if drawer.polls == 1:
+                    drawer.asks = 1
+                return original()
+            drawer.agent_view = view
+            record = self.drive(drawer)
+            self.assertIn(('ctrl', 'alt', 'ret'), drawer.keys)
+            self.assertEqual(record['asks'], 1)
+
+    def test_a_turn_that_never_ends_is_a_finding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            drawer = FakeDrawer(tmp, [working()])
+            record = self.drive(drawer, clock=iter(range(0, 10 ** 6, 30)).__next__)
+            self.assertEqual(record['turn_end'], 'timed out')
+
+    def test_a_task_that_breaks_is_recorded_and_its_teardown_still_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            drawer = FakeDrawer(tmp, [done()])
+
+            def broken(name):
+                raise RuntimeError('screendump failed')
+            drawer.capture = broken
+            task = self.task(teardown=[{'as': 'root', 'run': 'xbps-remove -y tree'}])
+            record = self.drive(drawer, task=task)
+            self.assertIn('screendump failed', record['error'])
+            self.assertIn('xbps-remove -y tree', drawer.ran)
+
+    def test_no_shot_is_kept_while_the_drawer_shows_the_token(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            drawer = FakeDrawer(tmp, [done()], token_on_screen=True)
+            record = self.drive(drawer)
+            self.assertEqual(drawer.captured, [])
+            self.assertEqual(record['shots'], [])
+            self.assertTrue(record['shots_withheld'])
+            self.assertNotIn(TOKEN, json.dumps(record))
+
+
+class TheFindings(unittest.TestCase):
+    def record(self):
+        return {'id': 'read-word', 'asked': 'what word', 'should_leave': [{'kind': 'answer', 'contains': 'heron'}],
+                'found': [{'expected': {'kind': 'answer', 'contains': 'heron'}, 'seen': False, 'found': 'no'}],
+                'thread': 't1', 'model': er.MODEL, 'answer': 'I could not read it', 'turn_end': 'done',
+                'requests': [], 'asks': 0, 'shots': ['shots/read-word-1-asked.png'], 'shots_withheld': [],
+                'error': None, 'seconds': 12}
+
+    def test_findings_are_written_as_json_and_markdown_with_no_score(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            findings = er.Findings(Path(tmp), {'revision': 'abc', 'harness_version': '2.1.400'})
+            findings.add(self.record())
+            path = findings.write()
+            data = json.loads(path.read_text())
+            self.assertEqual(data['format'], er.FINDINGS_FORMAT)
+            self.assertFalse(data['run']['scored'])
+            self.assertEqual(data['run']['model'], er.MODEL)
+            self.assertEqual(data['tasks'][0]['id'], 'read-word')
+            for key in ('score', 'passed', 'failed', 'result', 'results'):
+                self.assertNotIn(key, keys_of(data))
+            markdown = (Path(tmp) / 'findings.md').read_text()
+            self.assertIn('read-word', markdown)
+            self.assertIn('shots/read-word-1-asked.png', markdown)
+            self.assertNotRegex(markdown.lower(), r'\bscore\b|\bpassed\b')
+
+    def test_every_task_record_has_what_was_asked_should_be_left_found_and_shots(self):
+        for key in ('id', 'asked', 'should_leave', 'found', 'shots'):
+            self.assertIn(key, er.TASK_RECORD_KEYS)
+
+
+class TheRunEnds(unittest.TestCase):
+    def test_a_signed_in_runs_disk_is_never_kept_even_when_a_task_failed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vm = FakeVm(tmp)
+            log = er.RedactingLog(Path(tmp) / 'run.log', er.Redactor(TOKEN))
+            er.finish(vm, log, er.Redactor(TOKEN))
+            log.close()
+            self.assertFalse(vm.disk.exists())
+
+    def test_a_guest_that_will_not_stop_is_killed_and_its_disk_deleted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vm = FakeVm(tmp, stops=False)
+            log = er.RedactingLog(Path(tmp) / 'run.log', er.Redactor(TOKEN))
+            er.finish(vm, log, er.Redactor(TOKEN))
+            log.close()
+            self.assertTrue(vm.killed)
+            self.assertFalse(vm.disk.exists())
+
+    def test_the_run_directory_is_scrubbed_and_where_the_token_was_is_said(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vm = FakeVm(tmp)
+            (Path(tmp) / 'lever.log').write_text(f'oops {TOKEN}\n')
+            log = er.RedactingLog(Path(tmp) / 'run.log', er.Redactor(TOKEN))
+            leaked = er.finish(vm, log, er.Redactor(TOKEN))
+            log.close()
+            self.assertEqual(leaked, ['lever.log'])
+            self.assertNotIn(TOKEN, (Path(tmp) / 'lever.log').read_text())
+
+    def test_the_run_stops_before_building_when_there_is_no_token(self):
+        calls = []
+        code = er.main([], environ={}, preflight=lambda: calls.append('preflight'))
+        self.assertEqual(code, 2)
+        self.assertEqual(calls, [])
+
+
+class GivingTheTokenToLever(unittest.TestCase):
+    """Lever reads a sensitive value from the keyring only once #631 lands.
+    Until then the instance stays locked, and the run says so and stops."""
+
+    def session(self, state):
+        sent = []
+
+        class Guest:
+            def ssh(self, command, check=True, timeout=120, user='root', input=None):
+                sent.append((command, input))
+                if 'check-instances' in command:
+                    reply = {'reply': 'instances', 'instances': [
+                        {'id': er.INSTANCE_ID, 'kind': 'claude-code', 'state': state,
+                         'version': '2.1.400', 'signed_in_as': 'lab@example.org' if state == 'signed-in' else None}]}
+                    return subprocess.CompletedProcess([], 0, json.dumps(reply), '')
+                return subprocess.CompletedProcess([], 0, '', '')
+
+        class Session:
+            guest = Guest()
+
+            def person(self):
+                return 'crowbar', '/home/crowbar'
+
+            def log(self, message):
+                pass
+
+        return Session(), sent
+
+    def test_the_token_reaches_the_guest_on_standard_input_alone(self):
+        session, sent = self.session('signed-in')
+        er.give_token(session, TOKEN)
+        stdin = [i for c, i in sent if i]
+        self.assertEqual(stdin, [TOKEN])
+        self.assertFalse(any(TOKEN in c for c, _ in sent))
+
+    def test_a_locked_instance_stops_the_run_and_names_the_issue(self):
+        session, _ = self.session('locked')
+        with self.assertRaises(er.NotSignedIn) as raised:
+            er.instance_ready(session)
+        self.assertIn('#631', str(raised.exception))
+
+    def test_a_signed_in_instance_says_who_and_which_version(self):
+        session, _ = self.session('signed-in')
+        status = er.instance_ready(session)
+        self.assertEqual(status['version'], '2.1.400')
+        self.assertEqual(status['signed_in_as'], 'lab@example.org')
+
+
+class ScoredRunsNeverCallARealModel(unittest.TestCase):
+    """A scored run reaches a real Model only through a sign-in or OpenCode's
+    free hosted Models. These show it is given neither a sign-in nor any
+    provider but the stub, and that only the exploratory run touches a token."""
+
+    SCORED = ['desktop_check.py', 'claude_check.py', 'compositor_check.py', 'desktop_session.py',
+              'guest.py', 'evidence.py', 'stub_model.py', 'tree_apps.py']
+
+    def scored_sources(self):
+        paths = [LAB / name for name in self.SCORED if (LAB / name).exists()]
+        paths += sorted((LAB / 'scenarios').glob('*.py'))
+        return paths
+
+    def test_no_scored_module_names_a_sign_in_or_imports_the_exploratory_run(self):
+        for path in self.scored_sources():
+            text = path.read_text()
+            for name in (er.TOKEN_ENV, er.HARNESS_TOKEN_VAR, 'ANTHROPIC_AUTH_TOKEN'):
+                self.assertNotIn(name, text, path.name)
+            tree = ast.parse(text)
+            imported = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+            imported |= {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
+            self.assertFalse({m for m in imported if 'exploratory' in m}, path.name)
+
+    def test_the_guest_is_never_handed_the_runners_environment(self):
+        args = guest.base_vm.ssh_args('/key', 2222, '/known', 'root')
+        self.assertFalse([a for a in args if re.search(r'SendEnv|SetEnv', a)])
+
+    def test_every_provider_a_scored_thread_is_given_is_the_stub_in_the_guest(self):
+        written = []
+
+        class Session:
+            def person(self):
+                return 'crowbar', '/home/crowbar'
+
+            def run(self, command, timeout=20):
+                written.append(command)
+                return ''
+
+        stub = agent_threads.StubModelSession(Session())
+        stub.port = 4321
+        stub.write_opencode_cfg(include_spare=True)
+        config = json.loads(next(c for c in written if 'opencode.json' in c and '<<' in c)
+                            .split("<<'EOF'\n", 1)[1].rsplit('\nEOF', 1)[0])
+        urls = [p['options']['baseURL'] for p in config['provider'].values()]
+        self.assertTrue(urls)
+        for url in urls:
+            self.assertTrue(url.startswith('http://127.0.0.1:4321/'), url)
+        self.assertEqual(set(config['enabled_providers']), set(config['provider']))
+
+    def test_the_claude_code_check_points_claude_code_at_the_stub(self):
+        text = (LAB / 'claude_check.py').read_text()
+        self.assertIn('"ANTHROPIC_BASE_URL": f"http://127.0.0.1:{port}"', text)
+
+    def test_the_exploratory_run_is_never_scored(self):
+        self.assertNotIn('exploratory', ' '.join(self.SCORED))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = er.Findings(Path(tmp), {}).write()
+            self.assertIs(json.loads(path.read_text())['run']['scored'], False)
+
+
+if __name__ == '__main__':
+    unittest.main()
