@@ -1038,6 +1038,47 @@ class TheSuite(unittest.TestCase):
                                                'passed': None, 'detail': 'the target has one disk', 'skipped': True})
         self.assertEqual(session.evidence.begun[-1], 'snapshots')
 
+    def stand_ins(self, ran):
+        """Setup steps that record their names, and hand on what the real
+        ones do."""
+        hands_on = {'terminal': ('terminal', 'A TERMINAL'), 'light': ('saved', 'SAVED LIGHT')}
+
+        def step(name):
+            def run(session, state):
+                ran.append(name)
+                if name in hands_on:
+                    key, value = hands_on[name]
+                    state[key] = value
+            return run
+        return {name: step(name) for name in desktop_suite.SETUP}
+
+    def test_a_skipped_scenario_leaves_what_the_scenarios_after_it_count_on(self):
+        # The compositor's restart hands on the Terminal it opens, and the
+        # appearance flow what it saved: skipped, a setup step stands in.
+        for skipped, steps, then, got in (
+                ('compositor-restart', ['terminal'], 'studio_settings_appearance_flow', ('A TERMINAL',)),
+                ('settings-appearance', ['settings', 'light'], 'reboot_persistence_and_light_popovers',
+                 ('SAVED LIGHT',))):
+            calls, ran = ScenarioCalls(self), []
+            with patch.dict(desktop_suite.SETUP, self.stand_ins(ran)):
+                desktop_suite.run_suite(SuiteSession(self), 'BUILT', skip={skipped: 'the target cannot'})
+            self.assertEqual(ran, steps, skipped)
+            self.assertEqual(next(a for _, function, a in calls.calls if function == then), got, skipped)
+
+    def test_the_suite_runs_to_its_end_whichever_one_scenario_is_skipped(self):
+        for scenario in desktop_suite.SUITE:
+            ScenarioCalls(self)
+            session = SuiteSession(self)
+            with patch.dict(desktop_suite.SETUP, self.stand_ins([])):
+                desktop_suite.run_suite(session, 'BUILT', skip={scenario.name: 'the target cannot'})
+            self.assertEqual(session.evidence.begun[-1], desktop_suite.SUITE[-1].name, scenario.name)
+
+    def test_what_a_scenario_leaves_is_setup_steps_and_only_where_the_suite_counts_on_it(self):
+        leaves = {scenario.name: scenario.leaves for scenario in desktop_suite.SCENARIOS if scenario.leaves}
+        self.assertEqual(leaves, {'boot-lock': ('unlocked',), 'compositor-restart': ('terminal',),
+                                  'settings-appearance': ('settings', 'light'),
+                                  'agent-surface': ('second-display',)})
+
     def test_a_skip_of_a_name_not_in_the_suite_is_refused(self):
         with self.assertRaises(KeyError):
             desktop_suite.run_suite(SuiteSession(self), 'BUILT', skip={'no-such-scenario': 'why'})

@@ -228,6 +228,19 @@ def _differences(a, b):
     return notes
 
 
+def _timings_apart(a, b):
+    """Why one run's timings say nothing about the other's, or None: they
+    ran on different targets, drew with another renderer or GPU, or ran
+    different scenarios, and a timing is over all a run did."""
+    if a['target']['kind'] != b['target']['kind']:
+        return 'runs on different targets'
+    if any(a['target'].get(part) != b['target'].get(part) for part in ('renderer', 'gpu')):
+        return 'runs on different renderers or GPUs'
+    if a.get('only') != b.get('only'):
+        return 'runs of different scenarios'
+    return None
+
+
 def compare(a, b, noise):
     """What changed from run A to run B. Regressed: a check fails in B that
     did not fail in A, or a timing is slower by more than its noise."""
@@ -258,8 +271,8 @@ def compare(a, b, noise):
         now = b['scenarios'].get(name, {}).get('result', 'not run')
         if was != now and ({'skipped', 'not run'} & {was, now}):
             ran_differently.append({'scenario': name, 'a': was, 'b': now})
-    kind = b['target']['kind']
-    thresholds = noise.get(kind, {})
+    apart = _timings_apart(a, b)
+    thresholds = noise.get(b['target']['kind'], {})
     moved = []
     for name in [*a['timings'], *(n for n in b['timings'] if n not in a['timings'])]:
         was = a['timings'].get(name, {}).get('value')
@@ -267,15 +280,14 @@ def compare(a, b, noise):
         if was is None and now is None:
             continue
         unit = (a['timings'].get(name) or b['timings'][name])['unit']
-        same_target = a['target']['kind'] == kind
-        threshold = thresholds.get(name, {}).get('threshold') if same_target else None
+        threshold = None if apart else thresholds.get(name, {}).get('threshold')
         timing = {'name': name, 'unit': unit, 'a': was, 'b': now, 'change': None, 'threshold': threshold}
         if was is None or now is None:
             timing['verdict'] = 'measured in one run alone'
         else:
             timing['change'] = round(now - was, 3)
-            if not same_target:
-                timing['verdict'] = 'runs on different targets'
+            if apart:
+                timing['verdict'] = apart
             elif threshold is None:
                 timing['verdict'] = 'no measured noise'
             elif timing['change'] > threshold:

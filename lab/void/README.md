@@ -263,6 +263,9 @@ the reason as its `detail`: a scenario calls
 `run_suite(session, built, skip={name: reason})`, or the same `skip` to
 `run_alone`, and the scenario records one skipped check, `scenario skipped`.
 An unknown name or an empty reason is refused before the guest is touched.
+Where the scenarios after it count on what a skipped scenario leaves, such
+as the Terminal the compositor's restart opens, the setup steps it names as
+`leaves` run in its place.
 Nothing on the VM skips today.
 
 The timings, and where each is read:
@@ -297,7 +300,8 @@ Each line starts with what it reports: `NEWLY FAILS`, `NEWLY PASSES`, `RAN
 DIFFERENTLY` (a scenario skipped or not run in one run and not the other),
 `SKIPPED DIFFERENTLY`, `SLOWER`, `FASTER`, `WITHIN NOISE`, `NOT JUDGED` (a
 timing with no measured noise, measured in one run alone, or from runs on
-different targets), `SHOT ONLY IN A` or `B`, and `DIFFERS` when the runs
+different targets, with different renderers or GPUs, or of different
+scenarios), `SHOT ONLY IN A` or `B`, and `DIFFERS` when the runs
 differ in uncommitted changes, target, `only`, Model, or harness. A detail
 of several lines is put on one. The last line is `RESULT: nothing regressed` or `RESULT: regressed:`
 with what did. Either run being no evidence adds `NOT EVIDENCE`. The JSON

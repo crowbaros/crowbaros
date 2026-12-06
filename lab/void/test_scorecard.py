@@ -321,6 +321,26 @@ class Compare(unittest.TestCase):
         timing = scorecard.compare(made_up(), second, noise)['timings'][0]
         self.assertEqual((timing['verdict'], timing['threshold']), ('runs on different targets', None))
 
+    def test_a_timing_from_another_renderer_or_gpu_is_not_judged_and_says_so(self):
+        for part, other in (('renderer', 'pixman'), ('gpu', 'llvmpipe')):
+            second = made_up(target={**made_up()['target'], part: other})
+            second['timings']['bar-after-workspaces-change']['value'] = 90.0
+            report = scorecard.compare(made_up(), second, NOISE)
+            timing = report['timings'][0]
+            self.assertEqual((timing['verdict'], timing['threshold']),
+                             ('runs on different renderers or GPUs', None), part)
+            self.assertFalse(report['regressed'], part)
+
+    def test_a_timing_from_a_suite_run_and_a_run_of_one_scenario_is_not_judged_and_says_so(self):
+        # The bar's timing is over every change of workspace in the run, and
+        # the suite and one scenario alone make different ones.
+        second = made_up(only='apps-dark')
+        second['timings']['bar-after-workspaces-change']['value'] = 90.0
+        report = scorecard.compare(made_up(), second, NOISE)
+        timing = report['timings'][0]
+        self.assertEqual((timing['verdict'], timing['threshold']), ('runs of different scenarios', None))
+        self.assertFalse(report['regressed'])
+
     def test_a_timing_measured_in_one_run_alone_is_not_judged(self):
         timing, report = self.timing(24.0, None)
         self.assertEqual(timing['verdict'], 'measured in one run alone')
