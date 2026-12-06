@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crowbaros_software::transactions::{self, Operation, Preview, SearchHit};
+use crowbaros_software::transactions::{self, Operation, Preview, SearchHit, SoftwarePackage};
 use std::collections::VecDeque;
 
 #[derive(Clone)]
@@ -24,7 +24,7 @@ pub(super) struct Workflow {
     pending: bool,
     generation: u64,
     error: Option<String>,
-    metadata: String,
+    details: Option<SoftwarePackage>,
     preview: Option<Preview>,
     output: VecDeque<char>,
     output_scroll: gpui::ScrollHandle,
@@ -50,7 +50,7 @@ impl Workflow {
             pending: false,
             generation: 0,
             error: None,
-            metadata: String::new(),
+            details: None,
             preview: None,
             output: VecDeque::new(),
             output_scroll: gpui::ScrollHandle::new(),
@@ -62,6 +62,7 @@ impl Workflow {
         self.page = page;
         self.pending = true;
         self.error = None;
+        self.details = None;
         self.preview = None;
         self.generation += 1;
         self.generation
@@ -130,12 +131,11 @@ impl Packages {
     }
 
     fn details(&mut self, hit: SearchHit, cx: &mut Context<Self>) {
-        self.workflow.metadata.clear();
         self.request(
             Page::Details(hit.clone()),
             cx,
             move || transactions::details(&hit),
-            |flow, meta| flow.metadata = meta,
+            |flow, pkg| flow.details = Some(pkg),
         );
     }
 
@@ -363,15 +363,24 @@ impl Packages {
                 )
             }
             Page::Details(hit) => {
-                body = body
-                    .child(hit.description.clone())
-                    .child(format!("Version {}", hit.version))
-                    .child(
-                        hit.installed_version
-                            .as_ref()
-                            .map(|v| format!("Installed {v}"))
-                            .unwrap_or_else(|| "Available to install".into()),
-                    );
+                let pkg = self.workflow.details.as_ref();
+                let description = pkg
+                    .filter(|d| !d.description.is_empty())
+                    .map_or(hit.description.as_str(), |d| d.description.as_str())
+                    .to_owned();
+                let version = pkg.map_or(hit.version.as_str(), |d| d.version.as_str()).to_owned();
+                let installed_version = pkg
+                    .map(|d| d.installed_version.as_deref())
+                    .unwrap_or(hit.installed_version.as_deref())
+                    .map(str::to_owned);
+                let name = pkg.map_or(hit.name.as_str(), |d| d.name.as_str()).to_owned();
+                let details_line = pkg.map(transactions::format_details);
+                body = body.child(description).child(format!("Version {version}")).child(
+                    installed_version
+                        .as_ref()
+                        .map(|v| format!("Installed {v}"))
+                        .unwrap_or_else(|| "Available to install".into()),
+                );
                 let mut actions = div().flex().gap_2().child(self.workflow_button(
                     "back-search".into(),
                     "Repositories",
@@ -391,15 +400,15 @@ impl Packages {
                     ));
                 } else if self.workflow.pending {
                     body = body.child("Reading package details…");
-                } else {
-                    body = body.child(self.workflow.metadata.clone());
-                    if hit.installed_version.as_ref() != Some(&hit.version) {
-                        let label = if hit.installed_version.is_some() {
+                } else if let Some(details_line) = details_line {
+                    body = body.child(details_line);
+                    if installed_version.as_ref() != Some(&version) {
+                        let label = if installed_version.is_some() {
                             "Preview update"
                         } else {
                             "Preview install"
                         };
-                        let op = Operation::Install(format!("{}-{}", hit.name, hit.version));
+                        let op = Operation::Install(format!("{name}-{version}"));
                         actions = actions.child(self.workflow_button(
                             "preview-install".into(),
                             label,

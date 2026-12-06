@@ -11,11 +11,13 @@ to filter the current list. **Refresh** rereads the database. If XBPS fails,
 the window shows its error and offers **Retry**. Ctrl+L focuses the filter,
 Tab moves between controls, and Ctrl+Q closes the window.
 
-**Repositories** browses the configured XBPS indexes. Enter a name or
-description and press Enter to search. **Details** shows the repository
-version, installed version, installed size, and license. Searches can use
-the local indexes offline. When an index is missing, Packages asks XBPS to
-fetch it in memory. A failed query shows its diagnostic and a Retry control.
+**Repositories** browses the configured XBPS indexes through
+`crowbar_actions::software::search`. Enter a name or description and press
+Enter to search. **Details** calls `crowbar_actions::software::show` and shows
+the repository version, installed version, installed size, and license. Both run
+as the person with no root and no ask. Searches can use the local indexes
+offline. When an index is missing, `crowbar-actions` asks XBPS to fetch it in
+memory. A failed query shows its diagnostic and a Retry control.
 
 Choose **Preview install** in Details, **Remove…** beside an installed
 package, or **Check updates**. The preview lists each XBPS action and version.
@@ -34,7 +36,8 @@ Packages refreshes the installed inventory when the transaction finishes,
 including after a partial failure.
 
 The app combines `xbps-query -l` and `-m` for the installed inventory.
-Repository search uses `xbps-query -Rs`. The update preview uses
+Repository search and package details run through `crowbar-actions`
+(`software search` and `software show`), and the update preview uses
 `xbps-install -Mun` so reading current indexes needs no privileges.
 Execution runs through `crowbar-root-helper`, which executes `xbps-install -y`
 (or `-Sy`), `xbps-remove -Ry`, or `xbps-install -Suy` as root only after

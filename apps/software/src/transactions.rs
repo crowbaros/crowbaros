@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+pub use crowbar_actions::software::{SoftwarePackage, SoftwareSearchHit as SearchHit};
 use crowbar_actions::{ErrorKind, root_helper, software};
 use std::{
     collections::HashMap,
@@ -41,7 +42,7 @@ impl Operation {
 
     fn system_command(&self, preview: bool) -> Result<(&'static str, Vec<&str>), String> {
         let (tool, mut args) = self.command(preview)?;
-        if matches!(self, Self::Install(_)) && needs_index()? {
+        if matches!(self, Self::Install(_)) && software::needs_index().map_err(|e| e.message)? {
             args.insert(0, if preview { "-M" } else { "-S" });
         }
         Ok((tool, args))
@@ -89,71 +90,40 @@ fn check_output(program: &str, out: std::process::Output) -> Result<String, Stri
     String::from_utf8(out.stdout).map_err(|_| format!("{program} returned invalid text"))
 }
 
-#[derive(Clone, Debug)]
-pub struct SearchHit {
-    pub name: String,
-    pub version: String,
-    pub description: String,
-    pub installed_version: Option<String>,
-}
-
-fn parse_search(text: &str, installed: &HashMap<String, String>) -> Result<Vec<SearchHit>, String> {
-    text.lines()
-        .filter(|l| !l.starts_with("[*] Updating repository `"))
-        .map(|line| {
-            let (marker, rest) = line.split_once(' ').ok_or("Incomplete repository result")?;
-            if marker != "[*]" && marker != "[-]" {
-                return Err(format!("Unexpected repository result: {line}"));
-            }
-            let rest = rest.trim_start();
-            let (id, desc) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-            let (name, version) = split_id(id)?;
-            Ok(SearchHit {
-                name: name.into(),
-                version: version.into(),
-                description: desc.trim().into(),
-                installed_version: installed.get(name).cloned(),
-            })
-        })
-        .collect()
-}
-
 fn split_id(id: &str) -> Result<(&str, &str), String> {
     id.rsplit_once('-')
         .filter(|(name, v)| valid_name(name) && !v.is_empty())
         .ok_or_else(|| format!("Invalid XBPS package identifier: {id}"))
 }
 
-fn needs_index() -> Result<bool, String> {
-    let repos = output("/usr/bin/xbps-query", &["-L"])?;
-    if repos.trim().is_empty() {
-        return Err("No XBPS repositories are configured.".into());
-    }
-    Ok(repos.lines().any(|line| line.split_whitespace().next() == Some("-1")))
-}
-
 pub fn search(query: &str) -> Result<Vec<SearchHit>, String> {
-    let mode = if needs_index()? { "-MRs" } else { "-Rs" };
-    let text = output("/usr/bin/xbps-query", &[mode, query])?;
-    let installed = super::installed()?.into_iter().map(|p| (p.name, p.version)).collect();
-    parse_search(&text, &installed)
+    software::search(query, None)
+        .map(|res| res.packages)
+        .map_err(|e| e.message)
 }
 
-pub fn details(hit: &SearchHit) -> Result<String, String> {
-    let id = format!("{}-{}", hit.name, hit.version);
-    let mode = if needs_index()? { "-MR" } else { "-R" };
-    let result = output("/usr/bin/xbps-query", &[mode, "--", &id])?;
-    let prop = |name: &str| {
-        result
-            .lines()
-            .find_map(|l| l.strip_prefix(name))
-            .unwrap_or("Unavailable")
-    };
-    Ok(format!(
+#[cfg(test)]
+fn search_with(xbps_query: &Path, query: &str) -> Result<Vec<SearchHit>, String> {
+    software::search_with(xbps_query, query, None)
+        .map(|res| res.packages)
+        .map_err(|e| e.message)
+}
+
+pub fn details(hit: &SearchHit) -> Result<SoftwarePackage, String> {
+    software::show(&hit.name).map_err(|e| e.message)
+}
+
+#[cfg(test)]
+fn details_with(xbps_query: &Path, hit: &SearchHit) -> Result<SoftwarePackage, String> {
+    software::show_with(xbps_query, &hit.name).map_err(|e| e.message)
+}
+
+pub fn format_details(pkg: &SoftwarePackage) -> String {
+    format!(
         "Installed size {}   ·   License {}",
-        prop("installed_size: "),
-        prop("license: ")
-    ))
+        pkg.installed_size.as_deref().unwrap_or("Unavailable"),
+        pkg.license.as_deref().unwrap_or("Unavailable"),
+    )
 }
 
 #[derive(Debug, PartialEq)]
@@ -277,17 +247,170 @@ pub fn execute_at(socket: &Path, op: &Operation, mut progress: impl FnMut(&str))
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let id = SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("cb-sw-tx-{}-{label}-{id}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
-    fn repository_results_report_an_older_installed_version() {
-        let rows = parse_search(
-            "[-] a-lib-2_1    My library\n[*] bin-1_1 Tool",
-            &HashMap::from([("a-lib".into(), "1_1".into()), ("bin".into(), "1_1".into())]),
+    fn search_and_details_use_crowbar_actions_for_results_older_versions_empty_and_missing() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new("search-details");
+        let script = dir.0.join("fake-xbps-query.sh");
+        fs::write(
+            &script,
+            r#"#!/bin/sh
+set -eu
+case "${1:-}" in
+  -L) echo "14809 https://repo.example.org/current (RSA signed)" ;;
+  -Rs)
+    [ "${2:-}" = "--" ] || exit 1
+    case "${3:-}" in
+      a-lib)
+        echo "[-] a-lib-2_1    My library"
+        echo "[*] bin-1_1      Tool"
+        ;;
+      unp)
+        echo "[-] unp-2.0~pre9_1 Unpack almost anything"
+        ;;
+      halfrem)
+        echo "[*] halfrem-1_1    Half-removed tool"
+        ;;
+      nothing) ;;
+    esac
+    ;;
+  -l)
+    echo "ii a-lib-1_1 My library"
+    echo "ii bin-1_1 Tool"
+    echo "hr halfrem-1_1 Half-removed tool"
+    ;;
+  -R)
+    [ "${2:-}" = "--" ] || exit 1
+    case "${3:-}" in
+      a-lib)
+        echo "pkgname: a-lib"
+        echo "pkgver: a-lib-2_1"
+        echo "short_desc: My library"
+        echo "installed_size: 200KB"
+        echo "license: MIT"
+        ;;
+      unp)
+        echo "pkgname: unp"
+        echo "pkgver: unp-2.0~pre9_1"
+        echo "short_desc: Unpack almost anything"
+        echo "installed_size: 44KB"
+        echo "license: GPL-2.0-only"
+        ;;
+      halfrem)
+        echo "pkgname: halfrem"
+        echo "pkgver: halfrem-1_1"
+        echo "short_desc: Half-removed tool"
+        echo "installed_size: 12KB"
+        echo "license: MIT"
+        ;;
+      *) exit 2 ;;
+    esac
+    ;;
+  --)
+    case "${2:-}" in
+      a-lib)
+        echo "pkgname: a-lib"
+        echo "pkgver: a-lib-1_1"
+        echo "state: installed"
+        ;;
+      halfrem)
+        echo "pkgname: halfrem"
+        echo "pkgver: halfrem-1_1"
+        echo "state: half-removed"
+        ;;
+      *) exit 2 ;;
+    esac
+    ;;
+  *) exit 1 ;;
+esac
+"#,
         )
         .unwrap();
+        let mut perms = fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&script, perms).unwrap();
+
+        let rows = search_with(&script, "a-lib").unwrap();
+        assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].name, "a-lib");
         assert_eq!(rows[0].installed_version.as_deref(), Some("1_1"));
         assert_eq!(rows[1].description, "Tool");
-        assert!(parse_search("error", &HashMap::new()).is_err());
+
+        assert!(search_with(&script, "nothing").unwrap().is_empty());
+
+        let pkg = details_with(&script, &rows[0]).unwrap();
+        assert_eq!(pkg.installed_version.as_deref(), Some("1_1"));
+        assert_eq!(format_details(&pkg), "Installed size 200KB   ·   License MIT");
+
+        // Prerelease versions containing `~` open Details cleanly from search results.
+        let unp_rows = search_with(&script, "unp").unwrap();
+        assert_eq!(unp_rows.len(), 1);
+        assert_eq!(unp_rows[0].version, "2.0~pre9_1");
+        let unp_pkg = details_with(&script, &unp_rows[0]).unwrap();
+        assert_eq!(unp_pkg.version, "2.0~pre9_1");
+        assert_eq!(
+            format_details(&unp_pkg),
+            "Installed size 44KB   ·   License GPL-2.0-only"
+        );
+
+        // Half-removed packages must stay uninstalled in both Search and Details.
+        let halfrem_rows = search_with(&script, "halfrem").unwrap();
+        assert_eq!(halfrem_rows.len(), 1);
+        assert!(!halfrem_rows[0].installed);
+        assert_eq!(halfrem_rows[0].installed_version, None);
+        let halfrem_pkg = details_with(&script, &halfrem_rows[0]).unwrap();
+        assert!(!halfrem_pkg.installed);
+        assert_eq!(halfrem_pkg.installed_version, None);
+
+        let missing_hit = SearchHit {
+            name: "missing".into(),
+            version: "1_1".into(),
+            description: String::new(),
+            installed: false,
+            installed_version: None,
+        };
+        assert!(details_with(&script, &missing_hit).is_err());
+
+        let missing_meta = SoftwarePackage {
+            name: "x".into(),
+            version: "1_1".into(),
+            description: String::new(),
+            installed: false,
+            installed_version: None,
+            installed_size: None,
+            download_size: None,
+            license: None,
+            homepage: None,
+            repository: None,
+            architecture: None,
+        };
+        assert_eq!(
+            format_details(&missing_meta),
+            "Installed size Unavailable   ·   License Unavailable"
+        );
     }
     #[test]
     fn preview_accounts_for_the_prior_version_and_excludes_removed_archives() {

@@ -11,7 +11,10 @@ use crate::power::{self, Power, PowerAct, PowerActArgs, PowerActResult, PowerGet
 use crate::root_helper;
 use crate::services::{self, Service, ServiceAct, ServiceActResult, ServiceList, ServiceNameArgs, ServicesListArgs};
 use crate::snapshots::{self, SnapshotChange, SnapshotInventory, SnapshotLabelArgs, SnapshotsListArgs};
-use crate::software::{self, SoftwareInstallArgs, SoftwareRemoveArgs, SoftwareResult, SoftwareUpdateArgs};
+use crate::software::{
+    self, SoftwareInstallArgs, SoftwarePackage, SoftwareRemoveArgs, SoftwareResult, SoftwareSearchArgs,
+    SoftwareSearchResult, SoftwareShowArgs, SoftwareUpdateArgs,
+};
 use crate::windows::{
     self, SocketWindows, WindowCloseAsked, WindowFocused, WindowList, WindowMoved, WindowsCloseArgs, WindowsFocusArgs,
     WindowsListArgs, WindowsMoveArgs, WindowsPort, WorkspaceShown, WorkspacesShowArgs,
@@ -244,6 +247,23 @@ pub fn run_json_streaming_in(
             let result = snapshots::list_at(ctx.root_helper_socket)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
+        ActionId::SoftwareSearch => {
+            let parsed: SoftwareSearchArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for software search: {e}")))?;
+            let limit = parsed
+                .limit
+                .map(software::validate_search_limit)
+                .transpose()?
+                .unwrap_or(software::DEFAULT_SEARCH_LIMIT);
+            let result = software::search(&parsed.query, Some(limit))?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::SoftwareShow => {
+            let parsed: SoftwareShowArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for software show: {e}")))?;
+            let result = software::show(&parsed.package)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
         ActionId::SoftwareInstall => {
             let parsed: SoftwareInstallArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for software install: {e}")))?;
@@ -446,6 +466,14 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                 _ => serde_json::to_string_pretty(output).unwrap_or_default(),
             }
         }
+        ActionId::SoftwareSearch => match serde_json::from_value::<SoftwareSearchResult>(output.clone()) {
+            Ok(res) => format_software_search(&res),
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::SoftwareShow => match serde_json::from_value::<SoftwarePackage>(output.clone()) {
+            Ok(pkg) => format_software_show(&pkg),
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
         ActionId::SoftwareInstall | ActionId::SoftwareRemove | ActionId::SoftwareUpdate => {
             if let Ok(res) = serde_json::from_value::<SoftwareResult>(output.clone()) {
                 match res.action.as_str() {
@@ -594,6 +622,68 @@ fn format_window_list(list: &WindowList) -> String {
     for (window, row) in list.windows.iter().zip(&rows) {
         let mark = if window.focused { "* " } else { "  " };
         lines.push(line(mark, [&row[0], &row[1], &row[2], &row[3], &row[4]]));
+    }
+    lines.join("\n")
+}
+
+fn format_software_search(res: &SoftwareSearchResult) -> String {
+    if res.packages.is_empty() {
+        return if res.query.is_empty() {
+            "No packages found.".to_string()
+        } else {
+            format!("No packages matching '{}'.", printable(&res.query))
+        };
+    }
+    let rows: Vec<[String; 3]> = res
+        .packages
+        .iter()
+        .map(|hit| {
+            let id = format!("{}-{}", printable(&hit.name), printable(&hit.version));
+            let state = match &hit.installed_version {
+                Some(v) if v == &hit.version => "installed".to_string(),
+                Some(v) => format!("installed {}", printable(v)),
+                None => "available".to_string(),
+            };
+            [id, state, printable(&hit.description)]
+        })
+        .collect();
+    let id_w = rows.iter().map(|r| r[0].chars().count()).max().unwrap_or(0);
+    let st_w = rows.iter().map(|r| r[1].chars().count()).max().unwrap_or(0);
+    let mut lines: Vec<String> = rows
+        .iter()
+        .map(|[id, state, desc]| format!("{id:<id_w$}\t{state:<st_w$}\t{desc}").trim_end().to_string())
+        .collect();
+    if res.truncated {
+        lines.push(format!("Showing {} of {} matches.", res.packages.len(), res.total));
+    }
+    lines.join("\n")
+}
+
+fn format_software_show(pkg: &SoftwarePackage) -> String {
+    let mut lines = vec![
+        format!("name: {}", printable(&pkg.name)),
+        format!("version: {}", printable(&pkg.version)),
+    ];
+    if !pkg.description.is_empty() {
+        lines.push(format!("description: {}", printable(&pkg.description)));
+    }
+    let installed_line = match &pkg.installed_version {
+        Some(v) => format!("installed: yes ({})", printable(v)),
+        None if pkg.installed => "installed: yes".to_string(),
+        None => "installed: no".to_string(),
+    };
+    lines.push(installed_line);
+    for (label, value) in [
+        ("installed-size", pkg.installed_size.as_deref()),
+        ("download-size", pkg.download_size.as_deref()),
+        ("license", pkg.license.as_deref()),
+        ("homepage", pkg.homepage.as_deref()),
+        ("repository", pkg.repository.as_deref()),
+        ("architecture", pkg.architecture.as_deref()),
+    ] {
+        if let Some(val) = value {
+            lines.push(format!("{label}: {}", printable(val)));
+        }
     }
     lines.join("\n")
 }
@@ -902,5 +992,87 @@ mod tests {
         assert!(human.contains("warning: Appearance saved"), "{human}");
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn software_search_and_show_reject_bad_json_inputs_and_format_human_output() {
+        let (_root, paths) = fixture("software");
+        for (act, args) in [
+            ("search", json!({})),
+            ("search", json!({"query": "rg", "limit": 0})),
+            ("search", json!({"query": "rg", "limit": 501})),
+            ("search", json!({"query": "rg", "limit": null})),
+            ("search", json!({"query": "rg", "extra": true})),
+            ("show", json!({})),
+            ("show", json!({"package": "--repository"})),
+            ("show", json!({"package": "ripgrep", "extra": 1})),
+        ] {
+            let err = run_json("software", act, args.clone(), &paths).unwrap_err();
+            assert_eq!(err.kind, ErrorKind::InvalidInput, "software {act} {args}");
+        }
+
+        let empty_human = format_human(
+            ActionId::SoftwareSearch,
+            &json!({ "query": "no\nsuch", "packages": [], "total": 0, "truncated": false }),
+        );
+        assert_eq!(empty_human, "No packages matching 'no\\nsuch'.");
+
+        let list_human = format_human(
+            ActionId::SoftwareSearch,
+            &json!({
+                "query": "rg",
+                "packages": [
+                    {
+                        "name": "ripgrep",
+                        "version": "16.0.0_1",
+                        "description": "Fast\x1b[2J search",
+                        "installed": true,
+                        "installed_version": "16.0.0_1"
+                    },
+                    {
+                        "name": "a-lib",
+                        "version": "2_1",
+                        "description": "Old installed",
+                        "installed": true,
+                        "installed_version": "1_1"
+                    },
+                    {
+                        "name": "tree",
+                        "version": "2.3.2_1",
+                        "description": "Directory tree",
+                        "installed": false,
+                        "installed_version": null
+                    }
+                ],
+                "total": 10,
+                "truncated": true
+            }),
+        );
+        assert!(list_human.contains("ripgrep-16.0.0_1"), "{list_human}");
+        assert!(list_human.contains("installed 1_1"), "{list_human}");
+        assert!(list_human.contains("available"), "{list_human}");
+        assert!(list_human.contains("Fast\\u{1b}[2J search"), "{list_human}");
+        assert!(list_human.contains("Showing 3 of 10 matches."), "{list_human}");
+
+        let show_human = format_human(
+            ActionId::SoftwareShow,
+            &json!({
+                "name": "ripgrep",
+                "version": "16.0.0_1",
+                "description": "Fast search",
+                "installed": true,
+                "installed_version": "16.0.0_1",
+                "installed_size": "5388KB",
+                "download_size": "1692KB",
+                "license": "MIT",
+                "homepage": null,
+                "repository": null,
+                "architecture": "x86_64"
+            }),
+        );
+        assert!(show_human.contains("name: ripgrep\n"), "{show_human}");
+        assert!(show_human.contains("installed: yes (16.0.0_1)\n"), "{show_human}");
+        assert!(show_human.contains("installed-size: 5388KB\n"), "{show_human}");
+        assert!(!show_human.contains("homepage:"), "{show_human}");
     }
 }

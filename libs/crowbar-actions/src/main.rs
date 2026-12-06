@@ -10,6 +10,7 @@ use crowbar_actions::fulcrum::SocketFulcrumBridge;
 use crowbar_actions::input::{self, InputPaths};
 use crowbar_actions::power::{self, PowerPaths};
 use crowbar_actions::root_helper;
+use crowbar_actions::software;
 use crowbar_actions::windows::SocketWindows;
 use crowbar_ipc::root_helper::OutputStream;
 use serde_json::{Map, Value, json};
@@ -83,6 +84,15 @@ fn action_help(id: ActionId) -> String {
         ActionId::SnapshotsCreate | ActionId::SnapshotsRestore => format!(
             "Usage: crowbar snapshots {} <label> [--json] [--input <json|->]\n\n{}\n",
             id.act(),
+            desc.description
+        ),
+        ActionId::SoftwareSearch => format!(
+            "Usage: crowbar software search <query> [--limit <1..{}>] [--json] [--input <json|->]\n\n{}\n",
+            software::MAX_SEARCH_LIMIT,
+            desc.description
+        ),
+        ActionId::SoftwareShow => format!(
+            "Usage: crowbar software show <package> [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
         ActionId::SoftwareInstall => format!(
@@ -181,7 +191,10 @@ fn split_flag(arg: &str) -> (&str, Option<&str>) {
 }
 
 fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
-    let json_requested = raw_args.iter().any(|a| a == "--json");
+    let json_requested = raw_args
+        .iter()
+        .take_while(|a| a.as_str() != "--")
+        .any(|a| a == "--json");
     if raw_args.is_empty() {
         return Err((ActionError::invalid_input(usage().trim_end()), json_requested));
     }
@@ -407,6 +420,11 @@ fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErr
         ActionId::WorkspacesShow => parse_window_flags(id, flags, false, true),
         ActionId::WindowsMove => parse_window_flags(id, flags, true, true),
         ActionId::WindowsFocus | ActionId::WindowsClose => parse_window_flags(id, flags, true, false),
+        ActionId::SoftwareSearch => parse_software_search_flags(flags),
+        ActionId::SoftwareShow => match flags {
+            [package] if !package.starts_with('-') => Ok(json!({ "package": package })),
+            _ => Err(ActionError::invalid_input("Usage: crowbar software show <package>")),
+        },
         ActionId::SoftwareUpdate => {
             if let Some(unexpected) = flags.first() {
                 return Err(ActionError::invalid_input(format!(
@@ -784,6 +802,64 @@ fn parse_window_flags(
             )));
         };
         map.insert("workspace".to_string(), Value::from(workspace));
+    }
+    Ok(Value::Object(map))
+}
+
+fn parse_software_search_flags(flags: &[String]) -> Result<Value, ActionError> {
+    let mut query: Option<String> = None;
+    let mut limit: Option<usize> = None;
+    let mut literal = false;
+    let mut i = 0;
+    while i < flags.len() {
+        let raw = &flags[i];
+        if !literal && raw == "--" {
+            literal = true;
+            i += 1;
+            continue;
+        }
+        if !literal && raw.starts_with('-') {
+            let (flag, inline_val) = split_flag(raw);
+            if flag == "--limit" {
+                if limit.is_some() {
+                    return Err(ActionError::invalid_input("--limit may only be specified once."));
+                }
+                let raw_val = match inline_val {
+                    Some(v) => v,
+                    None => {
+                        i += 1;
+                        flags
+                            .get(i)
+                            .map(String::as_str)
+                            .ok_or_else(|| ActionError::invalid_input("Missing value for --limit."))?
+                    }
+                };
+                let val = parse_u32(flag, raw_val)? as usize;
+                limit = Some(software::validate_search_limit(val)?);
+            } else {
+                return Err(ActionError::invalid_input(format!(
+                    "Unknown option '{flag}' for software search."
+                )));
+            }
+        } else if query.is_some() {
+            return Err(ActionError::invalid_input(format!(
+                "Unexpected argument '{raw}' for software search."
+            )));
+        } else {
+            query = Some(raw.clone());
+        }
+        i += 1;
+    }
+    let Some(query) = query else {
+        return Err(ActionError::invalid_input(format!(
+            "Usage: crowbar software search <query> [--limit <1..{}>]",
+            software::MAX_SEARCH_LIMIT
+        )));
+    };
+    let mut map = Map::new();
+    map.insert("query".to_string(), Value::from(query));
+    if let Some(limit) = limit {
+        map.insert("limit".to_string(), json!(limit));
     }
     Ok(Value::Object(map))
 }

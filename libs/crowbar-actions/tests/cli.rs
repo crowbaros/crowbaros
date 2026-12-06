@@ -1324,3 +1324,255 @@ fn services_read_the_report_and_change_one_through_the_root_helper() {
     assert_eq!(server.join().unwrap(), vec![act("start"), act("stop"), act("restart")]);
     let _ = fs::remove_file(&sock_path);
 }
+
+#[test]
+fn software_search_and_show_work_for_cli_and_stdin_and_report_errors() {
+    use crowbar_actions::software::ENV_XBPS_QUERY;
+    use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = TempHome::new("software-query");
+    let log_path = home.root.join("xbps-query.log");
+    let script_path = home.root.join("fake-xbps-query.sh");
+    fs::write(
+        &script_path,
+        format!(
+            r#"#!/bin/sh
+set -eu
+echo "$*" >> "{log}"
+case "${{1:-}}" in
+  -L)
+    echo "14809 https://repo-default.voidlinux.org/current (RSA signed)"
+    ;;
+  -Rs)
+    [ "${{2:-}}" = "--" ] || exit 1
+    case "${{3:-}}" in
+      ripgrep)
+        echo "[*] ripgrep-16.0.0_1      Fast search tool"
+        echo "[-] ripgrep-all-0.10.10_1 Search PDFs and archives"
+        ;;
+      -dash)
+        echo "[-] dash-tool-1.0_1       Leading dash query"
+        ;;
+      --json)
+        echo "[-] json-tool-1.0_1       Literal flag query"
+        ;;
+      nonexistent)
+        ;;
+    esac
+    ;;
+  -l)
+    echo "ii ripgrep-16.0.0_1 Fast search tool"
+    ;;
+  -R)
+    [ "${{2:-}}" = "--" ] || exit 1
+    case "${{3:-}}" in
+      ripgrep)
+        echo "pkgname: ripgrep"
+        echo "pkgver: ripgrep-16.0.0_1"
+        echo "short_desc: Fast search tool"
+        echo "installed_size: 5388KB"
+        echo "filename-size: 1692KB"
+        echo "license: MIT"
+        ;;
+      tree)
+        echo "pkgname: tree"
+        echo "pkgver: tree-2.3.2_1"
+        echo "short_desc: Recursive directory listing"
+        echo "installed_size: 114KB"
+        echo "filename-size: 48KB"
+        echo "license: GPL-2.0-or-later"
+        ;;
+      unp-2.0~pre9_1)
+        echo "pkgname: unp"
+        echo "pkgver: unp-2.0~pre9_1"
+        echo "short_desc: Unpack almost anything"
+        echo "installed_size: 44KB"
+        echo "filename-size: 16KB"
+        echo "license: GPL-2.0-only"
+        ;;
+      *)
+        exit 2
+        ;;
+    esac
+    ;;
+  --)
+    case "${{2:-}}" in
+      ripgrep)
+        echo "pkgname: ripgrep"
+        echo "pkgver: ripgrep-16.0.0_1"
+        echo "state: installed"
+        ;;
+      *)
+        exit 2
+        ;;
+    esac
+    ;;
+  *)
+    echo "unexpected args: $*" >&2
+    exit 1
+    ;;
+esac
+"#,
+            log = log_path.display()
+        ),
+    )
+    .unwrap();
+    let mut perms = fs::metadata(&script_path).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&script_path, perms).unwrap();
+
+    let env = [(ENV_XBPS_QUERY, script_path.to_str().unwrap())];
+
+    // 1. `crowbar describe` lists `software search` and `software show` with no root and no mutation.
+    let desc_out = home.run(&["describe"], None);
+    assert!(desc_out.status.success());
+    let catalog: CatalogDescription = serde_json::from_slice(&desc_out.stdout).unwrap();
+    for act in ["search", "show"] {
+        let entry = catalog
+            .actions
+            .iter()
+            .find(|a| a.thing == "software" && a.act == act)
+            .unwrap_or_else(|| panic!("missing software {act} in describe"));
+        assert!(!entry.mutates, "software {act}");
+        assert!(!entry.needs_root, "software {act}");
+    }
+
+    // 2. Human search output.
+    let search_human = home.run_with_env(&["software", "search", "ripgrep"], None, &env);
+    assert!(
+        search_human.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&search_human.stderr)
+    );
+    let human_text = String::from_utf8(search_human.stdout).unwrap();
+    assert!(human_text.contains("ripgrep-16.0.0_1"), "{human_text}");
+    assert!(human_text.contains("installed"), "{human_text}");
+    assert!(human_text.contains("ripgrep-all-0.10.10_1"), "{human_text}");
+    assert!(human_text.contains("available"), "{human_text}");
+
+    // 3. JSON search via --limit and via --input -.
+    let search_limit = home.run_with_env(&["software", "search", "ripgrep", "--limit", "1", "--json"], None, &env);
+    assert!(search_limit.status.success());
+    let val: Value = serde_json::from_slice(&search_limit.stdout).unwrap();
+    assert_eq!(val["total"], 2);
+    assert_eq!(val["truncated"], true);
+    assert_eq!(val["packages"].as_array().unwrap().len(), 1);
+    assert_eq!(val["packages"][0]["name"], "ripgrep");
+    assert_eq!(val["packages"][0]["installed"], true);
+
+    let search_stdin = home.run_with_env(
+        &["software", "search", "--json", "--input", "-"],
+        Some(r#"{"query":"ripgrep"}"#),
+        &env,
+    );
+    assert!(search_stdin.status.success());
+    let val: Value = serde_json::from_slice(&search_stdin.stdout).unwrap();
+    assert_eq!(val["total"], 2);
+    assert_eq!(val["truncated"], false);
+
+    // 4. Leading-dash query via `--` separator and no-results search.
+    let search_dash = home.run_with_env(&["software", "search", "--json", "--", "-dash"], None, &env);
+    assert!(
+        search_dash.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&search_dash.stderr)
+    );
+    let val: Value = serde_json::from_slice(&search_dash.stdout).unwrap();
+    assert_eq!(val["packages"][0]["name"], "dash-tool");
+
+    let search_literal_json = home.run_with_env(&["software", "search", "--", "--json"], None, &env);
+    assert!(
+        search_literal_json.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&search_literal_json.stderr)
+    );
+    let literal_human = String::from_utf8(search_literal_json.stdout).unwrap();
+    assert!(literal_human.contains("json-tool-1.0_1"), "{literal_human}");
+    assert!(!literal_human.trim_start().starts_with('{'), "{literal_human}");
+
+    let search_empty = home.run_with_env(&["software", "search", "nonexistent", "--json"], None, &env);
+    assert!(search_empty.status.success());
+    let val: Value = serde_json::from_slice(&search_empty.stdout).unwrap();
+    assert_eq!(
+        val,
+        json!({ "query": "nonexistent", "packages": [], "total": 0, "truncated": false })
+    );
+
+    // 5. `crowbar software show` for installed and available packages, human and JSON.
+    let show_rg = home.run_with_env(&["software", "show", "ripgrep", "--json"], None, &env);
+    assert!(
+        show_rg.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&show_rg.stderr)
+    );
+    let val: Value = serde_json::from_slice(&show_rg.stdout).unwrap();
+    assert_eq!(val["name"], "ripgrep");
+    assert_eq!(val["version"], "16.0.0_1");
+    assert_eq!(val["installed"], true);
+    assert_eq!(val["installed_version"], "16.0.0_1");
+    assert_eq!(val["installed_size"], "5388KB");
+    assert_eq!(val["download_size"], "1692KB");
+    assert_eq!(val["license"], "MIT");
+
+    let show_tree_human = home.run_with_env(&["software", "show", "tree"], None, &env);
+    assert!(show_tree_human.status.success());
+    let tree_text = String::from_utf8(show_tree_human.stdout).unwrap();
+    assert!(tree_text.contains("name: tree"), "{tree_text}");
+    assert!(tree_text.contains("installed: no"), "{tree_text}");
+    assert!(tree_text.contains("installed-size: 114KB"), "{tree_text}");
+
+    let show_tree_json = home.run_with_env(
+        &["software", "show", "--json", "--input", "-"],
+        Some(r#"{"package":"tree"}"#),
+        &env,
+    );
+    assert!(show_tree_json.status.success());
+    let val: Value = serde_json::from_slice(&show_tree_json.stdout).unwrap();
+    assert_eq!(val["installed"], false);
+    assert_eq!(val["installed_version"], Value::Null);
+
+    let show_tilde = home.run_with_env(&["software", "show", "unp-2.0~pre9_1", "--json"], None, &env);
+    assert!(
+        show_tilde.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&show_tilde.stderr)
+    );
+    let val: Value = serde_json::from_slice(&show_tilde.stdout).unwrap();
+    assert_eq!(val["name"], "unp");
+    assert_eq!(val["version"], "2.0~pre9_1");
+    assert_eq!(val["installed"], false);
+
+    // 6. Missing package exits 2 (invalid-input); invalid flag/name rejected before calling xbps-query.
+    let show_missing = home.run_with_env(&["software", "show", "nonexistent", "--json"], None, &env);
+    assert_eq!(
+        show_missing.status.code(),
+        Some(i32::from(ErrorKind::InvalidInput.exit_code()))
+    );
+    let err: Value = serde_json::from_slice(&show_missing.stderr).unwrap();
+    assert_eq!(err["error"]["kind"], "invalid-input");
+
+    let log_before = fs::read_to_string(&log_path).unwrap();
+    let show_bad = home.run_with_env(&["software", "show", "--repository", "--json"], None, &env);
+    assert_eq!(
+        show_bad.status.code(),
+        Some(i32::from(ErrorKind::InvalidInput.exit_code()))
+    );
+    assert_eq!(fs::read_to_string(&log_path).unwrap(), log_before);
+
+    // 7. `--help` works for both actions.
+    let help_search = home.run(&["software", "search", "--help"], None);
+    assert!(help_search.status.success());
+    assert!(
+        String::from_utf8(help_search.stdout)
+            .unwrap()
+            .contains("crowbar software search")
+    );
+    let help_show = home.run(&["software", "show", "--help"], None);
+    assert!(help_show.status.success());
+    assert!(
+        String::from_utf8(help_show.stdout)
+            .unwrap()
+            .contains("crowbar software show")
+    );
+}

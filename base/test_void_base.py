@@ -1091,6 +1091,22 @@ class RootHelperChecks(unittest.TestCase):
         }
         missing_sw = 'path /usr/local/bin/crowbar\n' + json.dumps(catalog_no_sw)
         self.assertFalse(boot_checks.crowbar_describes_its_actions(missing_sw))
+        for act in ('search', 'show'):
+            catalog_no_sw_query = {
+                'schema_version': CrowbarActionsChecks.GOOD_CATALOG['schema_version'],
+                'actions': [dict(a) for a in CrowbarActionsChecks.GOOD_CATALOG['actions']
+                            if (a['thing'], a['act']) != ('software', act)],
+            }
+            missing = 'path /usr/local/bin/crowbar\n' + json.dumps(catalog_no_sw_query)
+            self.assertFalse(boot_checks.crowbar_describes_its_actions(missing), act)
+            for flag in ('mutates', 'needs_root'):
+                bad_flag = {
+                    'schema_version': 1,
+                    'actions': [dict(a, **{flag: True}) if (a['thing'], a['act']) == ('software', act) else dict(a)
+                                for a in CrowbarActionsChecks.GOOD_CATALOG['actions']],
+                }
+                self.assertFalse(boot_checks.crowbar_describes_its_actions(
+                    'path /usr/local/bin/crowbar\n' + json.dumps(bad_flag)), (act, flag))
         for act in ('list', 'show', 'start', 'stop', 'restart'):
             catalog_no_service = {
                 'schema_version': CrowbarActionsChecks.GOOD_CATALOG['schema_version'],
@@ -2864,6 +2880,22 @@ class CrowbarActionsChecks(unittest.TestCase):
                 'act': 'restore',
                 'mutates': True,
                 'needs_root': True,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'software',
+                'act': 'search',
+                'mutates': False,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'software',
+                'act': 'show',
+                'mutates': False,
+                'needs_root': False,
                 'input_schema': {'type': 'object'},
                 'output_schema': {'type': 'object'},
             },
