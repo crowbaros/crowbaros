@@ -426,8 +426,16 @@ fn start_accessibility_bus(person: &Account) {
     let person = person.clone();
     std::thread::spawn(move || {
         let mut spawn = || accessibility_bus::launcher_command(&person, &locale).spawn();
+        let mut enable = || accessibility_bus::enable_status(&person, &locale);
         let mut log = |line: &str| eprintln!("crowbar-launcher: {line}");
-        accessibility_bus::keep_running(&mut spawn, &socket, accessibility_bus::TIMING, &mut log, None)
+        accessibility_bus::keep_running(
+            &mut spawn,
+            &mut enable,
+            &socket,
+            accessibility_bus::TIMING,
+            &mut log,
+            None,
+        )
     });
 }
 

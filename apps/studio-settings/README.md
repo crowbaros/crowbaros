@@ -106,8 +106,11 @@ CrowbarOS's desktop the adapter reports that animations are absent; the legacy H
 motion and attempts to restore it after a failed rename. It is not a crash-safe transaction
 across the file and compositor. `--print-settings` reads preferences headlessly.
 
-Studio Mode is neutral styling, not display calibration. IME, screen-reader
-semantics, third-party themes, and the production Settings API require separate
+Studio Mode is neutral styling, not display calibration. Every control across
+all ten pages is exposed in GPUI's AccessKit tree with a role, accessible name,
+state, and bounds (with masked passphrases keeping their text out of the tree),
+and verified by `crowbar_ui::assert_window_tree` (`src/tree_tests.rs`, #542).
+IME, third-party themes, and the production Settings API require separate
 qualification. The shell follows saved preferences, including Studio Mode.
 Viewer can set a custom wallpaper. Choosing a built-in wallpaper here and
 saving removes that override, including when choosing the same built-in

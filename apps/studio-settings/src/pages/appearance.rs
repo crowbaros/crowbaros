@@ -12,7 +12,9 @@ use crowbar_actions::appearance::{
 use crowbar_actions::watch::AppearanceSnapshot;
 use crowbar_theme::ActiveTheme;
 use crowbar_ui::divider;
-use gpui::{Context, Div, FocusHandle, FontWeight, ObjectFit, Stateful, Window, div, img, prelude::*, px, rgb};
+use gpui::{
+    Context, Div, FocusHandle, FontWeight, ObjectFit, Role, Stateful, Toggled, Window, div, img, prelude::*, px, rgb,
+};
 use std::path::PathBuf;
 
 pub fn wallpaper_path(wallpaper: Wallpaper) -> Option<PathBuf> {
@@ -335,6 +337,9 @@ impl AppearancePage {
         let focus_click = handle.clone();
         div()
             .id(("theme", index))
+            .role(Role::RadioButton)
+            .aria_label(format!("Theme: {}", theme.label()))
+            .aria_toggled(if selected { Toggled::True } else { Toggled::False })
             .track_focus(handle)
             .flex_1()
             .min_w(px(0.))
@@ -434,6 +439,9 @@ impl AppearancePage {
         };
         div()
             .id(("wallpaper", index))
+            .role(Role::RadioButton)
+            .aria_label(format!("Wallpaper: {}", wallpaper.label()))
+            .aria_toggled(if selected { Toggled::True } else { Toggled::False })
             .track_focus(handle)
             .flex_1()
             .min_w(px(0.))
@@ -490,6 +498,10 @@ impl AppearancePage {
         let focus_click = handle.clone();
         div()
             .id(id)
+            .role(Role::Switch)
+            .aria_label(title)
+            .aria_description(description)
+            .aria_toggled(if value { Toggled::True } else { Toggled::False })
             .track_focus(handle)
             .flex()
             .items_center()

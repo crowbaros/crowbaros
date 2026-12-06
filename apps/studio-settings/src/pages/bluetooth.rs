@@ -10,7 +10,7 @@ use crate::theme::Palette;
 use crowbar_ui::{
     FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_TECHNICAL, action_chip, badge, card, divider, section_header,
 };
-use gpui::{Context, Div, FocusHandle, FontWeight, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FocusHandle, FontWeight, Role, Toggled, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
 /// Pure, GPUI-independent state machine for the Bluetooth page.
@@ -224,6 +224,9 @@ impl BluetoothPage {
                         .child(
                             div()
                                 .id("bluetooth-power-toggle")
+                                .role(Role::Switch)
+                                .aria_label("Bluetooth power")
+                                .aria_toggled(if adapter.powered { Toggled::True } else { Toggled::False })
                                 .track_focus(&self.power_focus)
                                 .w(px(44.))
                                 .h(px(26.))
@@ -352,24 +355,27 @@ impl BluetoothPage {
                             .items_center()
                             .gap_2()
                             .when(device.paired, |d| {
-                                d.child(action_chip(("bt-forget", i), "Forget", p, false).on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        let ap = adapter_path.clone();
-                                        let dp = dev_path_forget.clone();
-                                        let name = dev_name_forget.clone();
-                                        this.pages.bluetooth.mutate_bluetooth(
-                                            "forget",
-                                            format!("Forgetting {name}…"),
-                                            format!("Forgot {name}."),
-                                            move |b| b.forget(&ap, &dp),
-                                            cx,
-                                        );
-                                    },
-                                )))
+                                d.child(
+                                    action_chip(("bt-forget", i), "Forget", p, false)
+                                        .aria_label(format!("Forget {}", device.name))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let ap = adapter_path.clone();
+                                            let dp = dev_path_forget.clone();
+                                            let name = dev_name_forget.clone();
+                                            this.pages.bluetooth.mutate_bluetooth(
+                                                "forget",
+                                                format!("Forgetting {name}…"),
+                                                format!("Forgot {name}."),
+                                                move |b| b.forget(&ap, &dp),
+                                                cx,
+                                            );
+                                        })),
+                                )
                             })
                             .child(if device.connected {
-                                action_chip(("bt-disconnect", i), "Disconnect", p, false).on_click(cx.listener(
-                                    move |this, _, _, cx| {
+                                action_chip(("bt-disconnect", i), "Disconnect", p, false)
+                                    .aria_label(format!("Disconnect {}", device.name))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
                                         let dp = dev_path.clone();
                                         let name = dev_name.clone();
                                         this.pages.bluetooth.mutate_bluetooth(
@@ -379,11 +385,11 @@ impl BluetoothPage {
                                             move |b| b.disconnect(&dp),
                                             cx,
                                         );
-                                    },
-                                ))
+                                    }))
                             } else if device.paired {
-                                action_chip(("bt-connect", i), "Connect", p, true).on_click(cx.listener(
-                                    move |this, _, _, cx| {
+                                action_chip(("bt-connect", i), "Connect", p, true)
+                                    .aria_label(format!("Connect to {}", device.name))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
                                         let dp = dev_path.clone();
                                         let name = dev_name.clone();
                                         this.pages.bluetooth.mutate_bluetooth(
@@ -393,11 +399,11 @@ impl BluetoothPage {
                                             move |b| b.connect(&dp),
                                             cx,
                                         );
-                                    },
-                                ))
+                                    }))
                             } else {
-                                action_chip(("bt-pair", i), "Pair", p, true).on_click(cx.listener(
-                                    move |this, _, _, cx| {
+                                action_chip(("bt-pair", i), "Pair", p, true)
+                                    .aria_label(format!("Pair with {}", device.name))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
                                         let dp = dev_path.clone();
                                         let name = dev_name.clone();
                                         this.pages.bluetooth.mutate_bluetooth(
@@ -407,8 +413,7 @@ impl BluetoothPage {
                                             move |b| b.pair(&dp),
                                             cx,
                                         );
-                                    },
-                                ))
+                                    }))
                             }),
                     ),
             );

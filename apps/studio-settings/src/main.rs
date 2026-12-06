@@ -12,6 +12,8 @@ mod sound;
 mod storage;
 mod system_info;
 mod theme;
+#[cfg(test)]
+mod tree_tests;
 
 use crowbar_actions::appearance::{self, AppearancePaths};
 use crowbar_actions::input::InputPaths;
@@ -22,8 +24,8 @@ use crowbar_ui::{
     titlebar,
 };
 use gpui::{
-    App, Bounds, Context, FocusHandle, KeyBinding, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div,
-    prelude::*, px, rgb, size,
+    App, Bounds, Context, FocusHandle, KeyBinding, Role, TitlebarOptions, Window, WindowBounds, WindowOptions, actions,
+    div, prelude::*, px, rgb, size,
 };
 use pages::common::{page_action_button, page_button, tab_focus};
 use pages::{Backends, FooterMode, PageId, Pages, SettingsPage};
@@ -245,19 +247,26 @@ impl Render for Settings {
         let status = active.footer_status();
         let content = active.render(p, window, cx);
 
-        let mut nav = sidebar(SIDEBAR_WIDTH, p);
+        let mut nav = sidebar(SIDEBAR_WIDTH, p)
+            .id("settings-sidebar")
+            .role(Role::TabList)
+            .aria_label("Settings pages");
         for page_id in PageId::ALL {
-            nav = nav.child(page_action_button(
-                ("sidebar", page_id.index()),
-                &self.sidebar_focus[page_id.index()],
-                page_id.label(),
-                p,
-                window,
-                self.page == page_id,
-                true,
-                move |this, w, cx| this.select_page(page_id, w, cx),
-                cx,
-            ));
+            nav = nav.child(
+                page_action_button(
+                    ("sidebar", page_id.index()),
+                    &self.sidebar_focus[page_id.index()],
+                    page_id.label(),
+                    p,
+                    window,
+                    self.page == page_id,
+                    true,
+                    move |this, w, cx| this.select_page(page_id, w, cx),
+                    cx,
+                )
+                .role(Role::Tab)
+                .aria_selected(self.page == page_id),
+            );
         }
         nav = nav
             .child(div().flex_1())

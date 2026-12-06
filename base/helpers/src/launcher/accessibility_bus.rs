@@ -14,7 +14,7 @@
 //! An app reads from its environment whether to offer a tree: see
 //! [`ENVIRONMENT`].
 
-use super::app;
+use super::{app, session_bus};
 use crate::sys::{self, Account};
 use std::io;
 use std::os::unix::net::UnixStream;
@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 
 /// AT-SPI's bus launcher, from `at-spi2-core`.
 pub const LAUNCHER: &str = "/usr/libexec/at-spi-bus-launcher";
+/// GLib's D-Bus CLI, used to set `org.a11y.Status.IsEnabled` on the session bus.
+pub const GDBUS: &str = "/usr/bin/gdbus";
 
 /// What GTK, Qt, and Chromium read to offer the tree of their controls on
 /// the accessibility bus, as found on Base with GTK 4.22, Qt 6.11, and Chromium 158:
@@ -38,6 +40,9 @@ pub const LAUNCHER: &str = "/usr/libexec/at-spi-bus-launcher";
 ///   page, and which the person's own Chromium is not given (ADR 0047).
 ///   Base's Chromium wrapper gives it to a Chromium a thread starts, with a
 ///   profile of the thread's own (ADR 0061).
+/// - AccessKit on Linux (`accesskit_unix`, which GPUI uses) wakes only while
+///   `org.a11y.Status.IsEnabled` on the session bus is true. Setting
+///   `IsEnabled` alone leaves `ScreenReaderEnabled` false.
 pub const ENVIRONMENT: [(&str, &str); 2] = [
     ("QT_LINUX_ACCESSIBILITY_ALWAYS_ON", "1"),
     ("ACCESSIBILITY_ENABLED", "1"),
@@ -77,6 +82,49 @@ pub fn launcher_command(person: &Account, locale: &str) -> Command {
     command
 }
 
+/// Sets `org.a11y.Status.IsEnabled` to true on the person's session bus so
+/// AccessKit apps (including GPUI) wake and publish their trees, without
+/// turning `ScreenReaderEnabled` on.
+pub fn enable_command(person: &Account, locale: &str) -> Command {
+    let mut command = app::app_command(GDBUS, person, locale);
+    command
+        .args([
+            "call",
+            "--address",
+            &session_bus::address(person.uid),
+            "--dest",
+            "org.a11y.Bus",
+            "--object-path",
+            "/org/a11y/bus",
+            "--method",
+            "org.freedesktop.DBus.Properties.Set",
+            "org.a11y.Status",
+            "IsEnabled",
+            "<true>",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null());
+    sys::end_with_parent(&mut command);
+    command
+}
+
+/// Runs [`enable_command`] and reports any failure from `gdbus`.
+pub fn enable_status(person: &Account, locale: &str) -> Result<(), String> {
+    let output = enable_command(person, locale)
+        .output()
+        .map_err(|error| error.to_string())?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr.trim();
+    if stderr.is_empty() {
+        Err(format!("gdbus exited with {}", output.status))
+    } else {
+        Err(stderr.to_string())
+    }
+}
+
 /// Whether a bus answers at `socket`.
 fn answers(socket: &Path) -> bool {
     UnixStream::connect(socket).is_ok()
@@ -108,21 +156,36 @@ fn wait_until_it_answers(child: &mut Child, socket: &Path, timeout: Duration) ->
 /// none: D-Bus activation may have started one when an app asked first. When
 /// none does, it starts one with `spawn` and waits for it to answer, and
 /// then watches it until it ends, as it does when the session bus it is on
-/// ends.
+/// ends. Whenever a bus comes up, `enable` sets `org.a11y.Status.IsEnabled`
+/// so AccessKit apps wake.
 pub fn keep_running(
     spawn: &mut dyn FnMut() -> io::Result<Child>,
+    enable: &mut dyn FnMut() -> Result<(), String>,
     socket: &Path,
     timing: Timing,
     log: &mut dyn FnMut(&str),
     rounds: Option<usize>,
 ) {
     let mut round = 0;
+    let mut enabled = false;
     while rounds.is_none_or(|most| round < most) {
         round += 1;
         if answers(socket) {
+            if !enabled {
+                match enable() {
+                    Ok(()) => {
+                        enabled = true;
+                        log("Enabled org.a11y.Status.IsEnabled on the accessibility bus");
+                    }
+                    Err(error) => {
+                        log(&format!("Could not enable org.a11y.Status.IsEnabled: {error}"));
+                    }
+                }
+            }
             std::thread::sleep(timing.check);
             continue;
         }
+        enabled = false;
         let mut child = match spawn() {
             Ok(child) => child,
             Err(error) => {
@@ -145,11 +208,33 @@ pub fn keep_running(
                 continue;
             }
         }
+        match enable() {
+            Ok(()) => {
+                enabled = true;
+                log("Enabled org.a11y.Status.IsEnabled on the accessibility bus");
+            }
+            Err(error) => {
+                log(&format!("Could not enable org.a11y.Status.IsEnabled: {error}"));
+            }
+        }
         let status = loop {
             std::thread::sleep(timing.check);
             match child.try_wait() {
                 Ok(Some(status)) => break status.to_string(),
-                Ok(None) => continue,
+                Ok(None) => {
+                    if !enabled {
+                        match enable() {
+                            Ok(()) => {
+                                enabled = true;
+                                log("Enabled org.a11y.Status.IsEnabled on the accessibility bus");
+                            }
+                            Err(error) => {
+                                log(&format!("Could not enable org.a11y.Status.IsEnabled: {error}"));
+                            }
+                        }
+                    }
+                    continue;
+                }
                 Err(error) => {
                     let _ = child.kill();
                     let _ = child.wait();
@@ -157,6 +242,7 @@ pub fn keep_running(
                 }
             }
         };
+        enabled = false;
         log(&format!("The accessibility bus, process {pid}, exited: {status}"));
         std::thread::sleep(timing.pause);
     }
@@ -258,25 +344,66 @@ mod tests {
     }
 
     #[test]
+    fn the_enable_command_sets_is_enabled_on_the_persons_session_bus() {
+        let alex = person(Path::new("/home/alex"));
+        let command = enable_command(&alex, "en_GB.UTF-8");
+        assert_eq!(command.get_program(), GDBUS);
+        let args: Vec<_> = command.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(
+            args,
+            [
+                "call",
+                "--address",
+                "unix:path=/run/user/1003/bus",
+                "--dest",
+                "org.a11y.Bus",
+                "--object-path",
+                "/org/a11y/bus",
+                "--method",
+                "org.freedesktop.DBus.Properties.Set",
+                "org.a11y.Status",
+                "IsEnabled",
+                "<true>",
+            ]
+        );
+        assert_eq!(command.get_current_dir(), Some(Path::new("/home/alex")));
+    }
+
+    #[test]
     fn a_bus_is_started_when_none_answers_and_again_when_it_ends() {
         let dir = TempDir::new();
         let path = dir.0.join("bus");
         let mut started = 0;
+        let mut enabled = 0;
         let mut spawn = || {
             started += 1;
             stand_in(&path, 0.3)
         };
+        let mut enable = || {
+            enabled += 1;
+            Ok(())
+        };
         let mut lines = Vec::new();
         keep_running(
             &mut spawn,
+            &mut enable,
             &path,
             QUICK,
             &mut |line| lines.push(line.to_string()),
             Some(2),
         );
         assert_eq!(started, 2, "{lines:?}");
+        assert_eq!(enabled, 2, "{lines:?}");
         assert_eq!(
             lines.iter().filter(|l| l.contains("answers at")).count(),
+            2,
+            "{lines:?}"
+        );
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|l| l.contains("Enabled org.a11y.Status.IsEnabled"))
+                .count(),
             2,
             "{lines:?}"
         );
@@ -284,18 +411,55 @@ mod tests {
     }
 
     #[test]
-    fn no_bus_is_started_while_one_answers() {
+    fn no_bus_is_started_while_one_answers_and_status_is_enabled_once() {
         let dir = TempDir::new();
         let path = dir.0.join("bus");
         // One that D-Bus activation started when an app asked first.
         let _activated = UnixListener::bind(&path).unwrap();
         let mut started = 0;
+        let mut enabled = 0;
         let mut spawn = || {
             started += 1;
             stand_in(&path, 0.3)
         };
-        keep_running(&mut spawn, &path, QUICK, &mut |_| {}, Some(3));
+        let mut enable = || {
+            enabled += 1;
+            Ok(())
+        };
+        keep_running(&mut spawn, &mut enable, &path, QUICK, &mut |_| {}, Some(3));
         assert_eq!(started, 0);
+        assert_eq!(enabled, 1);
+    }
+
+    #[test]
+    fn enabling_is_retried_until_the_session_bus_answers() {
+        let dir = TempDir::new();
+        let path = dir.0.join("bus");
+        let mut attempts = 0;
+        let mut spawn = || stand_in(&path, 0.2);
+        let mut enable = || {
+            attempts += 1;
+            if attempts == 1 {
+                Err("org.a11y.Bus not ready yet".into())
+            } else {
+                Ok(())
+            }
+        };
+        let mut lines = Vec::new();
+        keep_running(
+            &mut spawn,
+            &mut enable,
+            &path,
+            QUICK,
+            &mut |line| lines.push(line.to_string()),
+            Some(1),
+        );
+        assert_eq!(attempts, 2, "{lines:?}");
+        assert!(lines.iter().any(|l| l.contains("Could not enable")), "{lines:?}");
+        assert!(
+            lines.iter().any(|l| l.contains("Enabled org.a11y.Status.IsEnabled")),
+            "{lines:?}"
+        );
     }
 
     #[test]
@@ -303,9 +467,11 @@ mod tests {
         let dir = TempDir::new();
         let path = dir.0.join("bus");
         let mut spawn = || Command::new("/bin/false").spawn();
+        let mut enable = || Ok(());
         let mut lines = Vec::new();
         keep_running(
             &mut spawn,
+            &mut enable,
             &path,
             QUICK,
             &mut |line| lines.push(line.to_string()),
@@ -316,6 +482,7 @@ mod tests {
         let mut lines = Vec::new();
         keep_running(
             &mut missing,
+            &mut enable,
             &path,
             QUICK,
             &mut |line| lines.push(line.to_string()),

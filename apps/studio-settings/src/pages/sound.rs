@@ -10,7 +10,7 @@ use crate::theme::Palette;
 use crowbar_ui::{
     FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, action_chip, badge, card, divider, section_header,
 };
-use gpui::{Context, Div, FocusHandle, FontWeight, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FocusHandle, FontWeight, Role, Toggled, Window, div, prelude::*, px, rgb};
 use std::sync::{Arc, mpsc};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -259,7 +259,21 @@ impl SoundPage {
         let current_vol = endpoint.volume;
         let filled_steps = ((pct.min(100) as f32) / 5.0).round() as usize;
 
+        let slider_id = (
+            match kind {
+                EndpointKind::Sink => "sink-slider",
+                EndpointKind::Source => "source-slider",
+            },
+            index,
+        );
         let mut track = div()
+            .id(slider_id)
+            .role(Role::Slider)
+            .aria_label(format!("{} volume", endpoint.name))
+            .aria_numeric_value(pct as f64)
+            .aria_min_numeric_value(0.0)
+            .aria_max_numeric_value(100.0)
+            .aria_numeric_value_step(5.0)
             .flex_1()
             .h(px(14.))
             .rounded_full()
@@ -325,6 +339,7 @@ impl SoundPage {
                         badge("Default", p, true).into_any_element()
                     } else {
                         action_chip((kind.default_id(), index), "Set default", p, false)
+                            .aria_label(format!("Set {} as default", endpoint.name))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.pages
                                     .sound
@@ -340,6 +355,7 @@ impl SoundPage {
                     .gap_2()
                     .child(
                         action_chip((kind.minus_id(), index), "−", p, false)
+                            .aria_label(format!("Decrease {} volume", endpoint.name))
                             .w(px(34.))
                             .px_0()
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -355,6 +371,7 @@ impl SoundPage {
                     .child(track)
                     .child(
                         action_chip((kind.plus_id(), index), "+", p, false)
+                            .aria_label(format!("Increase {} volume", endpoint.name))
                             .w(px(34.))
                             .px_0()
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -378,13 +395,14 @@ impl SoundPage {
                             .child(if muted { "Muted".to_string() } else { format!("{pct}%") }),
                     )
                     .child(
-                        action_chip((kind.mute_id(), index), if muted { "Unmute" } else { "Mute" }, p, muted).on_click(
-                            cx.listener(move |this, _, _, cx| {
+                        action_chip((kind.mute_id(), index), if muted { "Unmute" } else { "Mute" }, p, muted)
+                            .aria_label(format!("{} {}", if muted { "Unmute" } else { "Mute" }, endpoint.name))
+                            .aria_toggled(if muted { Toggled::True } else { Toggled::False })
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 this.pages
                                     .sound
                                     .mutate_sound(id, AudioOp::Mute, move |b| b.set_mute(id, !muted), cx);
-                            }),
-                        ),
+                            })),
                     ),
             )
     }

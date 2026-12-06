@@ -14,7 +14,7 @@ use crate::theme::Palette;
 use crowbar_ui::{
     FONT_MONO, TEXT_SECTION, TEXT_SELECTION_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, action_chip, badge, card,
 };
-use gpui::{Context, Div, FocusHandle, FontWeight, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FocusHandle, FontWeight, Role, Toggled, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -398,6 +398,9 @@ impl SettingsPage for DisplaysPage {
             stage = stage.child(
                 div()
                     .id(("display-node", i))
+                    .role(Role::RadioButton)
+                    .aria_label(format!("Display {}", output.name))
+                    .aria_toggled(if is_selected { Toggled::True } else { Toggled::False })
                     .absolute()
                     .left(px(rect.x))
                     .top(px(rect.y))
@@ -512,6 +515,9 @@ impl SettingsPage for DisplaysPage {
                             .children(RelativeSide::ALL.into_iter().enumerate().map(|(si, side)| {
                                 div()
                                     .id(("display-side", si))
+                                    .role(Role::Button)
+                                    .aria_label(format!("Place {selected_name} {} {anchor_name}", side.label()))
+                                    .aria_disabled(in_flight)
                                     .h(px(30.))
                                     .px_3()
                                     .rounded(px(8.))
@@ -636,6 +642,10 @@ impl SettingsPage for DisplaysPage {
                         .children(SCALES.into_iter().enumerate().map(|(si, scale)| {
                             let is_active = current_scale == scale;
                             action_chip(("display-scale", si), format_scale(scale), p, is_active)
+                                .role(Role::RadioButton)
+                                .aria_label(format!("Scale {}", format_scale(scale)))
+                                .aria_toggled(if is_active { Toggled::True } else { Toggled::False })
+                                .aria_disabled(in_flight)
                                 .when(in_flight, |d| d.opacity(0.45))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     if this.pages.displays.state.set_scale(selected, scale) {
@@ -672,6 +682,15 @@ impl SettingsPage for DisplaysPage {
             mode_list = mode_list.child(
                 div()
                     .id(("display-mode", mi))
+                    .role(Role::RadioButton)
+                    .aria_label(format!(
+                        "{} × {} @ {}",
+                        mode.width,
+                        mode.height,
+                        format_refresh(mode.refresh)
+                    ))
+                    .aria_toggled(if is_selected { Toggled::True } else { Toggled::False })
+                    .aria_disabled(in_flight)
                     .px_4()
                     .py_3()
                     .when(mi > 0, |d| d.border_t_1().border_color(rgb(p.line)))

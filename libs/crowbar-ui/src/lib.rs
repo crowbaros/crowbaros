@@ -13,6 +13,7 @@ pub mod focus;
 pub mod text_buffer;
 pub mod text_input;
 pub mod theme;
+pub mod tree_check;
 
 #[cfg(feature = "gpui-component")]
 pub use component_input::component_input;
@@ -30,6 +31,9 @@ pub use theme::{
 };
 #[cfg(feature = "gpui-component")]
 pub use theme::{sync_component_theme, watch_component_theme};
+pub use tree_check::{TreeControl, TreeIssue, TreeReport, audit_tree};
+#[cfg(any(test, feature = "test-support"))]
+pub use tree_check::{assert_window_tree, capture_window_tree, check_window_tree};
 
 use std::borrow::Cow;
 

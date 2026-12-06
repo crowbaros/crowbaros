@@ -15,7 +15,7 @@ use crowbar_actions::input::{
 };
 use crowbar_actions::watch::InputSnapshot;
 use crowbar_ui::{FONT_MONO, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, action_chip, card, divider, section_header};
-use gpui::{Context, Div, FocusHandle, FontWeight, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FocusHandle, FontWeight, Role, Toggled, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -348,11 +348,13 @@ impl SettingsPage for InputPage {
                                     layout: Some(code.to_string()),
                                     ..Default::default()
                                 };
-                                action_chip(("input-layout", i), label, p, selected).on_click(cx.listener(
-                                    move |this, _, _, cx| {
+                                action_chip(("input-layout", i), label, p, selected)
+                                    .role(Role::RadioButton)
+                                    .aria_label(format!("Keyboard layout: {label}"))
+                                    .aria_toggled(if selected { Toggled::True } else { Toggled::False })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
                                         this.pages.input.apply_change(change.clone(), cx);
-                                    },
-                                ))
+                                    }))
                             })),
                     ),
             )
@@ -393,11 +395,13 @@ impl SettingsPage for InputPage {
                                     repeat_rate: Some(rate),
                                     ..Default::default()
                                 };
-                                action_chip(("input-rate", i), format!("{rate}/s"), p, selected).on_click(cx.listener(
-                                    move |this, _, _, cx| {
+                                action_chip(("input-rate", i), format!("{rate}/s"), p, selected)
+                                    .role(Role::RadioButton)
+                                    .aria_label(format!("Repeat rate: {rate}/s"))
+                                    .aria_toggled(if selected { Toggled::True } else { Toggled::False })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
                                         this.pages.input.apply_change(change.clone(), cx);
-                                    },
-                                ))
+                                    }))
                             })),
                     ),
             )
@@ -438,11 +442,13 @@ impl SettingsPage for InputPage {
                                     repeat_delay: Some(delay),
                                     ..Default::default()
                                 };
-                                action_chip(("input-delay", i), format!("{delay} ms"), p, selected).on_click(
-                                    cx.listener(move |this, _, _, cx| {
+                                action_chip(("input-delay", i), format!("{delay} ms"), p, selected)
+                                    .role(Role::RadioButton)
+                                    .aria_label(format!("Repeat delay: {delay} ms"))
+                                    .aria_toggled(if selected { Toggled::True } else { Toggled::False })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
                                         this.pages.input.apply_change(change.clone(), cx);
-                                    }),
-                                )
+                                    }))
                             })),
                     ),
             );
@@ -500,11 +506,13 @@ impl SettingsPage for InputPage {
                                     pointer_speed: Some(speed),
                                     ..Default::default()
                                 };
-                                action_chip(("input-speed", i), label, p, selected).on_click(cx.listener(
-                                    move |this, _, _, cx| {
+                                action_chip(("input-speed", i), label, p, selected)
+                                    .role(Role::RadioButton)
+                                    .aria_label(format!("Pointer speed: {label}"))
+                                    .aria_toggled(if selected { Toggled::True } else { Toggled::False })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
                                         this.pages.input.apply_change(change.clone(), cx);
-                                    },
-                                ))
+                                    }))
                             })),
                     ),
             )
@@ -512,6 +520,10 @@ impl SettingsPage for InputPage {
             .child(
                 div()
                     .id("input-natural-scroll")
+                    .role(Role::Switch)
+                    .aria_label("Natural scrolling")
+                    .aria_description("Content tracks finger movement instead of scrollbar direction.")
+                    .aria_toggled(if nat { Toggled::True } else { Toggled::False })
                     .track_focus(&self.natural_scroll_focus)
                     .flex()
                     .items_center()

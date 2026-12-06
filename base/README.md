@@ -275,10 +275,13 @@ says. Nothing in the desktop runs as root to start an app.
   AT-SPI's `at-spi-bus-launcher`, from `at-spi2-core`, which takes
   `org.a11y.Bus` on the session bus and runs a bus at
   `/run/user/1003/at-spi/bus`. It starts it again whenever it ends, as it does
-  when the session bus under it restarts. Every app's environment tells Qt
-  (`QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1`) and Chromium (`ACCESSIBILITY_ENABLED=1`)
-  to offer the tree of their controls there; GTK 4 offers its own with nothing
-  set. Chromium then gives its window and nothing in it: the person's own
+  when the session bus under it restarts, and sets `org.a11y.Status.IsEnabled`
+  to true on the session bus (leaving `ScreenReaderEnabled` false) so AccessKit
+  apps such as our GPUI apps wake and publish their trees. Every app's
+  environment tells Qt (`QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1`) and Chromium
+  (`ACCESSIBILITY_ENABLED=1`) to offer the tree of their controls there; GTK 4
+  offers its own with nothing set. Chromium then gives its window and nothing in
+  it: the person's own
   Chromium is not started with the flag that would give its controls and every
   page's, which slows every page. Lever's bridge reads a window's tree from this
   bus only while a share lets a thread see the window. The bus takes the

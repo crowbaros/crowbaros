@@ -10,7 +10,7 @@ use crate::theme::Palette;
 use crowbar_ui::{
     FONT_MONO, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, action_chip, badge, card, divider, section_header,
 };
-use gpui::{Context, Div, FocusHandle, FontWeight, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FocusHandle, FontWeight, Role, Toggled, Window, div, prelude::*, px, rgb};
 
 /// Pure, GPUI-independent state machine for the Default Apps page.
 pub struct DefaultAppsState {
@@ -228,13 +228,15 @@ impl SettingsPage for DefaultAppsPage {
                     let id = candidate.desktop_id.clone();
                     let name = candidate.name.clone();
                     chips = chips.child(
-                        action_chip(("default-app", ci * 100 + ai), candidate.name.clone(), p, selected).on_click(
-                            cx.listener(move |this, _, _, cx| {
+                        action_chip(("default-app", ci * 100 + ai), candidate.name.clone(), p, selected)
+                            .role(Role::RadioButton)
+                            .aria_label(format!("{}: {}", cat.category.label(), candidate.name))
+                            .aria_toggled(if selected { Toggled::True } else { Toggled::False })
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 this.pages
                                     .default_apps
                                     .update_default_app(category, id.clone(), name.clone(), cx);
-                            }),
-                        ),
+                            })),
                     );
                 }
             }

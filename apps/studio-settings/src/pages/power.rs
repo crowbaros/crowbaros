@@ -15,7 +15,7 @@ use crowbar_actions::power::{
 };
 use crowbar_actions::watch::PowerSnapshot;
 use crowbar_ui::{action_chip, badge, card, divider, section_header};
-use gpui::{Context, Div, FocusHandle, Window, div, prelude::*};
+use gpui::{Context, Div, FocusHandle, Role, Toggled, Window, div, prelude::*};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -323,11 +323,13 @@ impl SettingsPage for PowerPage {
                         lock_after_secs: Some(secs),
                         suspend_after_secs: None,
                     };
-                    action_chip(("power-lock", i), label, p, selected).on_click(cx.listener(
-                        move |this, _, _, cx| {
+                    action_chip(("power-lock", i), label, p, selected)
+                        .role(Role::RadioButton)
+                        .aria_label(format!("Automatic screen lock: {label}"))
+                        .aria_toggled(if selected { Toggled::True } else { Toggled::False })
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             this.pages.power.apply_change(change.clone(), cx);
-                        },
-                    ))
+                        }))
                 }),
             ));
 
@@ -363,11 +365,13 @@ impl SettingsPage for PowerPage {
                             lock_after_secs: None,
                             suspend_after_secs: Some(secs),
                         };
-                        action_chip(("power-suspend", i), label, p, selected).on_click(cx.listener(
-                            move |this, _, _, cx| {
+                        action_chip(("power-suspend", i), label, p, selected)
+                            .role(Role::RadioButton)
+                            .aria_label(format!("Automatic suspend: {label}"))
+                            .aria_toggled(if selected { Toggled::True } else { Toggled::False })
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 this.pages.power.apply_change(change.clone(), cx);
-                            },
-                        ))
+                            }))
                     })),
             );
 
