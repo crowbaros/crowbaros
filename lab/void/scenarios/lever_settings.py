@@ -7,7 +7,6 @@ real `vendor-apps install` action for the `claude-code` recipe, so the guest
 needs the network. Captures of each step are in the run's directory, as
 `lever-settings-install-*.png`.
 """
-import re
 import time
 
 import guest
@@ -15,17 +14,13 @@ import guest
 void_base = guest.void_base
 
 APP_ID = 'com.crowbaros.LeverSettings'
-# Where controls sit in the 980 by 720 window, from its top left corner.
+# The lab display is 1280 by 960. Fulcrum centres Lever Settings' 980 by 720
+# window below the bar, so its top left corner lands here.
+ORIGIN = (150, 108)
+# Where controls sit in the window, from its top left corner.
 CLAUDE_CODE_ROW = (290, 208)
 INSTALL = (907, 192)
 CONFIRM_INSTALL = (928, 694)
-
-
-def window_origin(session):
-    """Where the compositor last placed Lever Settings."""
-    found = re.findall(rf'window mapped client=\S+ app_id={re.escape(APP_ID)} at=(-?\d+),(-?\d+)',
-                       session.compositor_log())
-    return tuple(int(v) for v in found[-1]) if found else None
 
 
 def claude_code_line(session):
@@ -51,11 +46,10 @@ def install_claude_code(session):
     s.type('lever settings')
     s.key('ret')
     s.wait('Lever Settings opens', lambda: s.snapshot()['active'].get('class') == APP_ID, timeout=30)
-    origin = s.wait('the compositor places Lever Settings', lambda: window_origin(s))
     time.sleep(1.5)
 
     def click(at):
-        s.click(origin[0] + at[0], origin[1] + at[1])
+        s.click(ORIGIN[0] + at[0], ORIGIN[1] + at[1])
         time.sleep(0.8)
 
     click(CLAUDE_CODE_ROW)
