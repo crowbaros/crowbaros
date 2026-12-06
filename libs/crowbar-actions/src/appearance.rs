@@ -496,16 +496,16 @@ fn write_error(config_dir: &Path, error: std::io::Error) -> ActionError {
     }
 }
 
-fn acquire_lock(lock: &fs::File, retry_on_contention: bool) -> Result<(), ActionError> {
-    let deadline = if retry_on_contention {
-        Some(std::time::Instant::now() + std::time::Duration::from_secs(1))
-    } else {
-        None
-    };
+/// Waits up to a second for the lock. A save that names the preferences it
+/// expects waits too: they are compared once the lock is held, so a change
+/// made meanwhile is still refused, and a hold that is not a save (a forked
+/// child that inherited the descriptor before its exec) is not.
+fn acquire_lock(lock: &fs::File) -> Result<(), ActionError> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
     loop {
         match lock.try_lock() {
             Ok(()) => return Ok(()),
-            Err(fs::TryLockError::WouldBlock) if deadline.is_some_and(|d| std::time::Instant::now() < d) => {
+            Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
                 std::thread::sleep(std::time::Duration::from_millis(15));
             }
             Err(_) => {
@@ -554,7 +554,7 @@ where
         .mode(0o600)
         .open(parent.join("appearance.lock"))
         .map_err(|e| write_error(parent, e))?;
-    acquire_lock(&lock, expected.is_none())?;
+    acquire_lock(&lock)?;
 
     let current = load_preferences(paths)?;
     if let Some(expected) = expected
@@ -994,6 +994,37 @@ mod tests {
         assert!(err.message.contains("motion was restored"));
         assert!(!motion.reduced.get());
         assert_eq!(motion.calls.get(), 2);
+    }
+
+    #[test]
+    fn a_save_with_expected_preferences_waits_out_a_brief_hold_on_the_lock() {
+        let fx = Fixture::new("brief-lock");
+        let first = AppearancePreferences {
+            theme: Theme::Light,
+            ..AppearancePreferences::default()
+        };
+        save_checked(&fx.paths, &first, &None, false, &NoAnimations).unwrap();
+
+        // Another holder of the lock, such as a forked child that inherited its
+        // descriptor before exec, lets go a moment later.
+        let held = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(fx.paths.config_dir().join("appearance.lock"))
+            .unwrap();
+        held.lock().unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(held);
+        });
+
+        let second = AppearancePreferences {
+            theme: Theme::WarmPaper,
+            ..first.clone()
+        };
+        let saved = save_checked(&fx.paths, &second, &Some(first), false, &NoAnimations).unwrap();
+        release.join().unwrap();
+        assert_eq!(saved.appearance.theme, Theme::WarmPaper);
     }
 
     #[test]

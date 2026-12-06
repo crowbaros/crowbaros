@@ -1329,12 +1329,11 @@ fn services_read_the_report_and_change_one_through_the_root_helper() {
 fn software_search_and_show_work_for_cli_and_stdin_and_report_errors() {
     use crowbar_actions::software::ENV_XBPS_QUERY;
     use serde_json::json;
-    use std::os::unix::fs::PermissionsExt;
 
     let home = TempHome::new("software-query");
     let log_path = home.root.join("xbps-query.log");
     let script_path = home.root.join("fake-xbps-query.sh");
-    fs::write(
+    write_script(
         &script_path,
         format!(
             r#"#!/bin/sh
@@ -1416,11 +1415,7 @@ esac
 "#,
             log = log_path.display()
         ),
-    )
-    .unwrap();
-    let mut perms = fs::metadata(&script_path).unwrap().permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&script_path, perms).unwrap();
+    );
 
     let env = [(ENV_XBPS_QUERY, script_path.to_str().unwrap())];
 
@@ -1575,4 +1570,19 @@ esac
             .unwrap()
             .contains("crowbar software show")
     );
+}
+
+/// Writes an executable script from a child `sh`, so the only descriptor open
+/// for writing it lives in that child. Written from this process, another test
+/// thread's fork could inherit the descriptor before its exec, and running the
+/// script then fails with "Text file busy".
+fn write_script(path: &Path, content: String) {
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(content.as_bytes()).unwrap();
+    assert!(child.wait().unwrap().success(), "could not write {}", path.display());
 }
