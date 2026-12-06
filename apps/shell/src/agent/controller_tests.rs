@@ -5745,8 +5745,22 @@ fn the_thread_the_drawer_shows_is_seen_once_and_one_marked_unread_stays_so_while
     // In the list, no thread is being looked at.
     let effects = act(&mut ctrl, ThreadAction::List);
     assert!(!seen(&effects, "t-1") && !seen(&effects, "t-2"));
-    // Opening the other thread looks at it.
+    // Opening the other thread looks at it, once Lever has given it: a
+    // thread that is still being opened has not been shown.
     let effects = act(&mut ctrl, ThreadAction::Open("t-2".into()));
+    assert!(!seen(&effects, "t-2"), "{effects:?}");
+    let effects = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        thread: "t-2".into(),
+        title: "Second".into(),
+        cwd: String::new(),
+        instance: None,
+        harness_name: None,
+        model: None,
+        effort: None,
+        mode: None,
+        working: false,
+        turns: Vec::new(),
+    }));
     assert!(seen(&effects, "t-2"), "{effects:?}");
 
     // With the drawer away nothing is looked at.

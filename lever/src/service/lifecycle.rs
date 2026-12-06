@@ -131,9 +131,28 @@ impl Service {
         // thread is no longer wanted, whether its record goes now or once
         // its harness has deleted its session.
         let ended_titles = self.end_title_runs_for(thread, log);
-        self.pending_peer_broadcasts.extend(ended_titles);
+        let mut outcome =
+            self.delete_sessions_then_record(peer_id, thread, &meta, instance_id.as_deref(), sessions, log);
+        // That its title is no longer being written is said before that the
+        // thread is gone.
+        let said = std::mem::replace(&mut outcome.broadcasts, ended_titles);
+        outcome.broadcasts.extend(said);
+        outcome
+    }
+
+    /// Asks the thread's harness to delete its sessions, where it can, and
+    /// then deletes the thread's record.
+    fn delete_sessions_then_record(
+        &mut self,
+        peer_id: u64,
+        thread: &str,
+        meta: &crate::store::ThreadMeta,
+        instance_id: Option<&str>,
+        sessions: VecDeque<DeleteTarget>,
+        log: &mut Log,
+    ) -> RequestOutcome {
         if !sessions.is_empty() {
-            let runnable = instance_id.as_deref().filter(|id| {
+            let runnable = instance_id.filter(|id| {
                 self.resolve_runnable_instance(id, true, meta.harness_name.as_deref())
                     .is_ok()
             });

@@ -2250,7 +2250,14 @@ impl AgentController {
         {
             self.seen_sent = None;
         }
-        if !self.drawer_up || self.state.list_view || self.confirm_delete || !self.state.configured {
+        // A thread still being opened has not been shown: it is looked at
+        // once Lever has given it, and not if it could not be opened.
+        if !self.drawer_up
+            || self.state.list_view
+            || self.state.loading
+            || self.confirm_delete
+            || !self.state.configured
+        {
             return;
         }
         let Some(thread) = self.state.thread.clone() else {

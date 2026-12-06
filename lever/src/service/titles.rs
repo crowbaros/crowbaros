@@ -356,7 +356,9 @@ impl Service {
         }
         // A title a Model is still writing would be for a name the person
         // has since replaced.
-        let mut broadcasts = vec![thread_updated(thread, json!({ "title": title, "titling": false }))];
+        // That a title was being written, and is no longer, is said by the
+        // ending of its run, once.
+        let mut broadcasts = vec![thread_updated(thread, json!({ "title": title }))];
         broadcasts.extend(self.end_title_runs_for(thread, log));
         ok_with(broadcasts)
     }
@@ -386,7 +388,9 @@ impl Service {
             // A client says a thread was looked at on its own, as it shows
             // the thread: that the thread has since gone is no refusal to
             // put before the person.
-            Err(_) if !unread => return ok_with(Vec::new()),
+            Err(outcome) if !unread && outcome.reply.as_ref().is_some_and(|reply| reply["code"] == "no-thread") => {
+                return ok_with(Vec::new());
+            }
             Err(outcome) => return outcome,
         };
         if unread && meta.latest_turn.is_none() {
@@ -705,11 +709,16 @@ impl Service {
         for event in events {
             let ended = "The harness ended before it wrote a title.";
             // Once the run has its outcome, only how its session and its
-            // harness end still matters: nothing else it says is taken.
+            // harness end still matters, and that nothing it asks to do is
+            // left unanswered: nothing else it says is taken.
             if run.outcome.is_some()
                 && !matches!(
                     event,
-                    HarnessEvent::SessionReady { .. } | HarnessEvent::SessionDeleted { .. } | HarnessEvent::Exited
+                    HarnessEvent::SessionReady { .. }
+                        | HarnessEvent::SessionFailed { .. }
+                        | HarnessEvent::SessionDeleted { .. }
+                        | HarnessEvent::PermissionRequested { .. }
+                        | HarnessEvent::Exited
                 )
             {
                 continue;
@@ -742,7 +751,9 @@ impl Service {
                 // No session was opened, so there is none to wait for.
                 HarnessEvent::SessionFailed { message, .. } => {
                     run.opening = false;
-                    run.outcome = Some(Err(message));
+                    if run.outcome.is_none() {
+                        run.outcome = Some(Err(message));
+                    }
                 }
                 HarnessEvent::ModelSetFailed { message, .. } => run.outcome = Some(Err(message)),
                 HarnessEvent::ModelSet { .. } if matches!(run.phase, Phase::Model) => Self::send_title_prompt(run),
@@ -752,8 +763,12 @@ impl Service {
                 // A title's run acts on nothing: what it asks to do is
                 // refused, and the run ends with no title.
                 HarnessEvent::PermissionRequested { handle, .. } => {
+                    // Answered whatever became of the run, so the harness
+                    // is never left waiting on it. A title already in stands.
                     run.harness.answer_permission(handle, None);
-                    run.outcome = Some(Err("The Model asked to act where a title was asked for.".to_string()));
+                    if run.outcome.is_none() {
+                        run.outcome = Some(Err("The Model asked to act where a title was asked for.".to_string()));
+                    }
                 }
                 HarnessEvent::PromptFinished { outcome, .. } if matches!(run.phase, Phase::Writing) => {
                     run.outcome = Some(match outcome {
@@ -932,12 +947,17 @@ impl Service {
             let Some(run) = self.titles.runs.get_mut(&id) else {
                 continue;
             };
-            if run.harness.has_pending_events() {
+            // What a harness wrote before it went is read before it is
+            // taken for gone: its answer may be the last thing it said.
+            let gone = run.harness.has_exited() || run.harness.fault().is_some();
+            if gone || run.harness.has_pending_events() {
                 broadcasts.extend(self.on_title_readable(id, log));
-                continue;
             }
+            let Some(run) = self.titles.runs.get_mut(&id) else {
+                continue;
+            };
             let now = Instant::now();
-            if run.harness.has_exited() || run.harness.fault().is_some() {
+            if gone {
                 // A harness that is gone opens and deletes no session,
                 // whatever became of the title: the run waits on neither.
                 run.session = None;
@@ -959,9 +979,10 @@ impl Service {
     /// Ends every run at once, as Lever stops.
     pub(super) fn stop_title_runs(&mut self) {
         self.titles.waiting.clear();
-        let runs = std::mem::take(&mut self.titles.runs);
-        let keep = self.active_harness_pids(None);
-        for (_, run) in runs {
+        // One at a time, so that ending one run's processes leaves the
+        // runs still to be ended alone.
+        while let Some((_, run)) = self.titles.runs.pop_first() {
+            let keep = self.active_harness_pids(None);
             run.harness.kill_tree(&keep);
         }
     }

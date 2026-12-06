@@ -1523,7 +1523,8 @@ title is no longer wanted, because the person named, archived, or deleted the
 thread meanwhile, is ended the same way. A harness that can delete a session
 deletes the run's, and discovery never lists it as a thread. When the run
 ends, its process and every process under it are ended. A thread that is
-being deleted is refused a title (`working`). Two titles are
+being deleted is refused a title (`working`). A run cut short when Lever
+stops is ended without its session being deleted. Two titles are
 written at once, and the rest wait.
 
 **Which Model writes it.** `titles` in `lever.json` names a harness instance

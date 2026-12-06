@@ -36,7 +36,7 @@ These are the facts as read on `main` on December 5, 2026:
 
 - A new Claude Code thread starts a second, short Claude Code process, and spends a few hundred of the account's tokens on its small Model.
 - A title's run sends the start and the newest part of a thread to the Model that writes it. When the person sets another instance for titles, that is another account, and may be another provider.
-- A harness that cannot delete a session, and has no way to save none, keeps the run's session in its own history.
+- A harness that cannot delete a session, and has no way to save none, keeps the run's session in its own history. So does one whose run is cut short when Lever stops. Lever lists neither as a thread.
 - A harness that takes long to start makes a title take as long.
 - A harness other than Claude Code keeps its own tools in a title's run. What it lets a session do without asking, such as reading a file, a run could do if what the thread says led the Model to. Lever refuses what the run asks for and cannot refuse what it does not ask for.
 - Lever's settings file gains `titles`, and its protocol gains `rename`, `regenerate-title`, and `set-title-model`.
