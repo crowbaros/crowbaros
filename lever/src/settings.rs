@@ -276,6 +276,7 @@ pub fn discovery_settings_equal(a: &HarnessInstanceConfig, b: &HarnessInstanceCo
         && a.config_dir == b.config_dir
         && a.args == b.args
         && a.env == b.env
+        && a.sensitive_env == b.sensitive_env
         && a.watch_paths == b.watch_paths
 }
 
@@ -973,5 +974,14 @@ mod tests {
         assert_eq!(mgr.on_watcher_readable(), ReloadOutcome::Updated);
         assert_eq!(mgr.settings().new_thread.mode.as_deref(), Some("full-access"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discovery_settings_equal_tracks_sensitive_env_changes() {
+        let a = builtin_opencode();
+        let mut b = a.clone();
+        assert!(discovery_settings_equal(&a, &b));
+        b.sensitive_env.push("OPENAI_API_KEY".into());
+        assert!(!discovery_settings_equal(&a, &b));
     }
 }

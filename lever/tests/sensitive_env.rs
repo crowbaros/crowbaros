@@ -108,12 +108,14 @@ impl InstanceProber for FakeProber {
     }
 
     fn probe_keyring_only(&self, instance: &HarnessInstanceConfig) -> KeyringProbe {
+        let local_signin = matches!(instance.kind, HarnessKind::OpenCode | HarnessKind::ClaudeCode).then_some(None);
         if instance.sensitive_env.is_empty() {
             return KeyringProbe {
                 sensitive_env_set: Vec::new(),
                 keyring_locked: false,
                 locked_detail: None,
                 keyring_probed: true,
+                local_signin,
             };
         }
         match self.keyring.status(&instance.id, &instance.sensitive_env) {
@@ -122,12 +124,14 @@ impl InstanceProber for FakeProber {
                 keyring_locked: true,
                 locked_detail: Some(msg),
                 keyring_probed: true,
+                local_signin: None,
             },
             crowbar_lever::keyring::KeyringStatus::Unlocked { set } => KeyringProbe {
                 sensitive_env_set: set,
                 keyring_locked: false,
                 locked_detail: None,
                 keyring_probed: true,
+                local_signin,
             },
         }
     }
@@ -1016,7 +1020,11 @@ fn keyring_wake_refreshes_keyring_only_without_running_full_harness_probes() {
     let dir = TempDir::new();
     let keyring = MemoryKeyring::locked();
     keyring.seed("count-acp", "API_KEY", "sk-count");
+    keyring.seed("opencode", "EXTRA_SECRET", "sk-extra");
     let mut cfg = LeverSettings::default();
+    if let Some(oc) = cfg.instances.iter_mut().find(|i| i.id == "opencode") {
+        oc.sensitive_env = vec!["EXTRA_SECRET".into()];
+    }
     cfg.instances.push(HarnessInstanceConfig {
         id: "count-acp".into(),
         kind: HarnessKind::Acp,
@@ -1048,13 +1056,17 @@ fn keyring_wake_refreshes_keyring_only_without_running_full_harness_probes() {
     let full_before = full_probes.load(Ordering::Relaxed);
     let kr_before = keyring_probes.load(Ordering::Relaxed);
 
-    // Unlock keyring and wake Lever: must run ONLY `probe_keyring_only`, zero full probes.
+    // Unlock keyring and wake Lever: must run ONLY `probe_keyring_only`, zero full probes,
+    // and restore OpenCode's SignedIn state (even without an account label or API-key var).
     keyring.set_locked(false);
     let _ = svc.on_keyring_changed(&mut log);
     let insts = instances_reply(&mut svc, &mut log, 1, true);
     let count = find_instance(&insts, "count-acp");
     assert_eq!(count["state"], "ready", "{count}");
     assert_eq!(count["sensitive_env_set"], json!(["API_KEY"]), "{count}");
+    let oc = find_instance(&insts, "opencode");
+    assert_eq!(oc["state"], "signed-in", "{oc}");
+    assert_eq!(oc["sensitive_env_set"], json!(["EXTRA_SECRET"]), "{oc}");
     assert_eq!(
         full_probes.load(Ordering::Relaxed),
         full_before,

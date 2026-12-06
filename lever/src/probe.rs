@@ -80,11 +80,13 @@ pub trait InstanceProber: Send + Sync {
     /// without starting any harness program).
     fn probe_keyring_only(&self, instance: &HarnessInstanceConfig) -> KeyringProbe {
         let res = self.probe(instance);
+        let local_signin = (res.state == InstanceState::SignedIn).then(|| res.signed_in_as.clone());
         KeyringProbe {
             sensitive_env_set: res.sensitive_env_set,
             keyring_locked: res.keyring_locked,
             locked_detail: res.keyring_locked.then_some(res.state_detail).flatten(),
             keyring_probed: res.keyring_probed,
+            local_signin,
         }
     }
 }
@@ -121,7 +123,11 @@ impl InstanceProber for SystemInstanceProber {
     }
 
     fn probe_keyring_only(&self, instance: &HarnessInstanceConfig) -> KeyringProbe {
-        probe_keyring(instance, self.keyring.as_ref(), true)
+        let mut kr = probe_keyring(instance, self.keyring.as_ref(), true);
+        if !kr.keyring_locked && instance.enabled {
+            kr.local_signin = detect_local_signin(instance, &kr.sensitive_env_set);
+        }
+        kr
     }
 }
 
@@ -132,6 +138,9 @@ pub struct KeyringProbe {
     pub keyring_locked: bool,
     pub locked_detail: Option<String>,
     pub keyring_probed: bool,
+    /// Zero-subprocess local sign-in detection (auth files / env / set
+    /// sensitive API keys) collected off the event loop when unlocked.
+    pub local_signin: Option<Option<String>>,
 }
 
 pub(crate) fn probe_keyring(
@@ -145,6 +154,7 @@ pub(crate) fn probe_keyring(
             keyring_locked: false,
             locked_detail: None,
             keyring_probed: true,
+            local_signin: None,
         };
     }
     if !query_keyring {
@@ -153,6 +163,7 @@ pub(crate) fn probe_keyring(
             keyring_locked: true,
             locked_detail: Some(KEYRING_LOCKED_DETAIL.to_string()),
             keyring_probed: false,
+            local_signin: None,
         };
     }
     match keyring.status(&instance.id, &instance.sensitive_env) {
@@ -161,13 +172,28 @@ pub(crate) fn probe_keyring(
             keyring_locked: true,
             locked_detail: Some(reason),
             keyring_probed: true,
+            local_signin: None,
         },
         KeyringStatus::Unlocked { set } => KeyringProbe {
             sensitive_env_set: set,
             keyring_locked: false,
             locked_detail: None,
             keyring_probed: true,
+            local_signin: None,
         },
+    }
+}
+
+/// Runs pure file/env sign-in detection without starting any harness subprocess.
+pub(crate) fn detect_local_signin(
+    instance: &HarnessInstanceConfig,
+    sensitive_env_set: &[String],
+) -> Option<Option<String>> {
+    let env = settings::effective_env(instance);
+    match instance.kind {
+        HarnessKind::OpenCode => detect_opencode_signin(&env, sensitive_env_set),
+        HarnessKind::ClaudeCode => detect_claude_code_signin(&env, sensitive_env_set),
+        HarnessKind::Acp => None,
     }
 }
 
@@ -192,6 +218,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
         keyring_locked,
         locked_detail,
         keyring_probed,
+        local_signin: _,
     } = probe_keyring(instance, keyring, run_version);
 
     if !instance.enabled {

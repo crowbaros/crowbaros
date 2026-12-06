@@ -40,6 +40,7 @@ impl InstanceProber for StaticReadyProber {
             keyring_locked,
             locked_detail,
             keyring_probed,
+            local_signin: _,
         } = crate::probe::probe_keyring(instance, self.keyring.as_ref(), true);
         if !instance.enabled {
             return ProbeResult {
@@ -82,7 +83,14 @@ impl InstanceProber for StaticReadyProber {
     }
 
     fn probe_keyring_only(&self, instance: &HarnessInstanceConfig) -> KeyringProbe {
-        crate::probe::probe_keyring(instance, self.keyring.as_ref(), true)
+        let mut kr = crate::probe::probe_keyring(instance, self.keyring.as_ref(), true);
+        if !kr.keyring_locked
+            && instance.enabled
+            && matches!(instance.kind, HarnessKind::OpenCode | HarnessKind::ClaudeCode)
+        {
+            kr.local_signin = Some(None);
+        }
+        kr
     }
 }
 
@@ -392,7 +400,12 @@ impl Service {
                                     existing.state = match inst.kind {
                                         HarnessKind::Acp => InstanceState::Ready,
                                         HarnessKind::OpenCode | HarnessKind::ClaudeCode => {
-                                            if existing.signed_in_as.is_some()
+                                            if let Some(who) = kr.local_signin.clone() {
+                                                if existing.signed_in_as.is_none() {
+                                                    existing.signed_in_as = who;
+                                                }
+                                                InstanceState::SignedIn
+                                            } else if existing.signed_in_as.is_some()
                                                 || crate::probe::sensitive_env_implies_signin(
                                                     inst.kind,
                                                     &existing.sensitive_env_set,
@@ -405,14 +418,18 @@ impl Service {
                                         }
                                     };
                                     existing.state_detail = None;
-                                } else if !kr.keyring_locked
-                                    && existing.state == InstanceState::NotSignedIn
-                                    && crate::probe::sensitive_env_implies_signin(
+                                } else if !kr.keyring_locked && existing.state == InstanceState::NotSignedIn {
+                                    if let Some(who) = kr.local_signin.clone() {
+                                        if existing.signed_in_as.is_none() {
+                                            existing.signed_in_as = who;
+                                        }
+                                        existing.state = InstanceState::SignedIn;
+                                    } else if crate::probe::sensitive_env_implies_signin(
                                         inst.kind,
                                         &existing.sensitive_env_set,
-                                    )
-                                {
-                                    existing.state = InstanceState::SignedIn;
+                                    ) {
+                                        existing.state = InstanceState::SignedIn;
+                                    }
                                 }
                             }
                             if *existing != prev_entry {
@@ -927,7 +944,11 @@ impl Service {
             return Err(error_outcome("instance-off", &msg));
         }
         let st = self.instance_status(inst);
-        let keyring_probed = self.instances.probed.get(&inst.id).is_none_or(|p| p.keyring_probed);
+        let keyring_probed = self
+            .instances
+            .probed
+            .get(&inst.id)
+            .map_or_else(|| inst.sensitive_env.is_empty(), |p| p.keyring_probed);
         match st.state {
             InstanceState::NotInstalled => {
                 return Err(error_outcome(
@@ -1212,6 +1233,7 @@ impl Service {
         let Some(probe) = self.instances.probed.get_mut(id) else {
             return;
         };
+        let was_locked = probe.keyring_locked;
         probe.keyring_locked = false;
         probe.keyring_probed = true;
         if let Some(removed_key) = removed {
@@ -1236,6 +1258,9 @@ impl Service {
                 }
             };
             probe.state_detail = None;
+        }
+        if was_locked {
+            self.resume_deferred_discovery_for(id);
         }
     }
 

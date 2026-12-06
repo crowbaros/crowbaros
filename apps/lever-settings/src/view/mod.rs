@@ -270,7 +270,13 @@ impl LeverSettingsView {
                                 this.sync_input_disabled(cx);
                             }
                             LiveEvent::Instances(snapshot) => {
+                                let prev_selected = this.state.selected_id.clone();
                                 let diff = this.state.apply_snapshot(*snapshot);
+                                if this.state.selected_id != prev_selected {
+                                    this.adding_env = false;
+                                    this.new_env_sensitive = false;
+                                    this.clear_secret_inputs(cx);
+                                }
                                 if diff.selected_offer_stale {
                                     this.spawn_preload_selected_models(cx);
                                 }
@@ -802,6 +808,10 @@ impl LeverSettingsView {
     }
 
     fn on_escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_dropdown.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.editing_secret_var.take().is_some() {
             self.clear_edit_secret_input(cx);
             cx.notify();
@@ -813,10 +823,7 @@ impl LeverSettingsView {
             cx.notify();
             return;
         }
-        if self.open_dropdown.take().is_some()
-            || std::mem::take(&mut self.color_picker_open)
-            || std::mem::take(&mut self.adding_model)
-        {
+        if std::mem::take(&mut self.color_picker_open) || std::mem::take(&mut self.adding_model) {
             cx.notify();
             return;
         }

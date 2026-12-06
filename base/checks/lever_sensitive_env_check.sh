@@ -270,6 +270,7 @@ echo "recovered-set $recovered_set"
 sv restart /var/service/crowbar-lever >/dev/null
 wait_lever_person
 t=$(($(date +%s) + 15))
+ready_after_restart=no
 while [ "$(date +%s)" -lt "$t" ]; do
     insts=$(printf '{"op":"instances"}' | lever_req)
     ready_after_restart=$(printf '%s' "$insts" | python3 -c '
@@ -327,7 +328,7 @@ print("leaked", leaked)
 rm_reply=$(printf '{"op":"remove-instance","id":"boot-secret-acp"}' | lever_req)
 echo "remove-reply $(python3 -c 'import json, sys; print(json.loads(sys.argv[1]).get("reply", ""))' "$rm_reply")"
 
-if [ "$(locked)" != "0" ]; then
+if [ "$(locked)" != "false" ]; then
     echo "keyring-after-remove locked-or-unreachable"
 else
     after_val=$(app timeout 10 secret-tool lookup crowbaros lever-env instance boot-secret-acp variable CROWBAR_BOOT_SECRET 2>/dev/null)
