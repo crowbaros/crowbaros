@@ -1167,13 +1167,14 @@ def run_thread_chromium_checks(ev, tree, ask_shell_control, nodes_of, find, brie
 
 
 def check_apps_start(ev):
-    """Verify `crowbar apps list` and `crowbar apps start` launch a real app
-    through Base's launcher service outside a Lever thread control group."""
+    """Verify `crowbar apps list` and the person's own `crowbar apps start`
+    launch a real app through Base's launcher service, as the person's app.
+    A thread's start is checked with the Agent's workspace
+    (`run_thread_apps_start_checks`)."""
     vm = ev.vm
     ev.log()
-    ev.log("== starting an app through Base's launcher with crowbar apps start (ADR 0049, ADR 0050)")
+    ev.log("== starting the person's app through Base's launcher with crowbar apps start (ADR 0049, #612)")
     person_sock = f"/run/user/{PERSON_UID}/crowbar-launcher/socket"
-    thread_cg = "/sys/fs/cgroup/crowbar-lever/threads/t-appscheck001"
     try:
         ev.run("sv up crowbar-launcher")
         launcher_up = wait_for(
@@ -1198,32 +1199,20 @@ def check_apps_start(ev):
         ev.check("crowbar apps list includes foot.desktop", "foot.desktop" in app_ids, f"count={len(app_ids)}")
 
         before_foot = ev.compositor_log().count("app_id=foot")
-        ev.run(f"chpst -u {PERSON}:{PERSON} mkdir -p {thread_cg}")
         start_out = ev.run(
-            f"sh -c 'printf \"%s\\n\" \"$$\" > {thread_cg}/cgroup.procs && "
-            f"exec chpst -u {PERSON}:{PERSON} env HOME=/home/{PERSON} XDG_RUNTIME_DIR=/run/user/{PERSON_UID} "
-            "CROWBAR_THREAD_ID=t-appscheck001 sh -c "
-            "\"echo caller_cgroup=\\$(cat /proc/self/cgroup); "
-            "exec /usr/local/bin/crowbar apps start foot.desktop --json\"'",
+            f"chpst -u {PERSON}:{PERSON} env HOME=/home/{PERSON} XDG_RUNTIME_DIR=/run/user/{PERSON_UID} "
+            "/usr/local/bin/crowbar apps start foot.desktop --json",
             check=False,
         )
-        caller_cg = ""
-        json_lines = []
-        for line in start_out.splitlines():
-            if line.startswith("caller_cgroup="):
-                caller_cg = line.split("=", 1)[1]
-            else:
-                json_lines.append(line)
         try:
-            started = json.loads("\n".join(json_lines))
+            started = json.loads(start_out)
         except ValueError:
             started = {}
         ev.check(
-            "crowbar apps start runs inside the simulated thread control group and succeeds",
-            "/crowbar-lever/threads/t-appscheck001" in caller_cg
-            and started.get("id") == "foot.desktop"
-            and started.get("started") is True,
-            f"caller_cg={caller_cg!r}, reply={started!r}",
+            "the person's crowbar apps start starts the person's app",
+            started.get("id") == "foot.desktop" and started.get("started") is True
+            and started.get("for") == "person",
+            f"reply={started!r}",
         )
 
         opened = wait_for(
@@ -1238,19 +1227,16 @@ def check_apps_start(ev):
         foot_pid = ev.run("pgrep -x foot | head -n 1", check=False).strip()
         if foot_pid.isdigit():
             foot_uid = ev.run(f"awk '/^Uid:/ {{print $2}}' /proc/{foot_pid}/status", check=False).strip()
-            foot_cg = ev.run(f"cat /proc/{foot_pid}/cgroup", check=False).strip()
             foot_env = ev.run(f"tr '\\0' '\\n' < /proc/{foot_pid}/environ", check=False)
             ev.check(
-                "foot started by crowbar apps start runs as the person outside the thread's control group",
+                "foot started by crowbar apps start runs as the person on the person's socket",
                 foot_uid == str(PERSON_UID)
-                and bool(foot_cg)
-                and "/crowbar-lever/threads/" not in foot_cg
                 and "WAYLAND_DISPLAY=wayland-0" in foot_env.splitlines()
                 and not any(line.startswith("CROWBAR_THREAD_ID=") for line in foot_env.splitlines()),
-                f"pid={foot_pid} uid={foot_uid} cgroup={foot_cg}",
+                f"pid={foot_pid} uid={foot_uid}",
             )
         else:
-            ev.check("foot started by crowbar apps start runs as the person outside the thread's control group", False, "no foot pid")
+            ev.check("foot started by crowbar apps start runs as the person on the person's socket", False, "no foot pid")
 
         # Verify a %u entry receives an HTTPS link unchanged via real `gio launch`,
         # while a no-placeholder entry (foot.desktop) refuses an HTTPS link with exit 2.
@@ -1290,7 +1276,6 @@ def check_apps_start(ev):
             "/tmp/crowbar-uri-check.sh /tmp/crowbar-uri-check.out /tmp/crowbar-uri-check.out.tmp",
             check=False,
         )
-        ev.run(f"rmdir {thread_cg} 2>/dev/null || true", check=False)
         ev.run("sv down crowbar-launcher", check=False)
         wait_for(
             ev,
@@ -1702,6 +1687,7 @@ def run_agent_input_checks(ev, qmp):
 
         run_stream_watch_checks(ev, qmp, ask_shell_control, ask_agent_driver, shared_addr, person_addr)
         run_agent_workspace_checks(ev, qmp, ask_shell_control, ask_agent_driver, person_addr)
+        run_thread_apps_start_checks(ev, qmp, ask_shell_control, ask_agent_driver, person_addr)
     finally:
         vm.ssh("pkill -f '[c]rowbar-probe' || true", check=False)
 
@@ -2107,6 +2093,132 @@ def run_agent_workspace_checks(ev, qmp, ask_shell_control, ask_agent_driver, per
     except (OSError, subprocess.SubprocessError) as error:
         ev.log(f"    recording not encoded: {error}")
     ev.run("pkill -f '[c]rowbar-probe inputlog agent-page' || true", check=False)
+
+
+def run_thread_apps_start_checks(ev, qmp, ask_shell_control, ask_agent_driver, person_addr):
+    """A thread's `crowbar apps start` starts the app on the thread's own
+    socket and in its control group, so its window opens in the thread's
+    Agent's workspace and the person keeps the keyboard. With `for: person` it
+    starts the person's app through Base's launcher, on the person's
+    workspace, and a window that maps while the person types leaves their
+    keyboard where it is (#612, ADR 0053, ADR 0057)."""
+    vm = ev.vm
+    ev.log()
+    ev.log("== a thread's crowbar apps start: its Agent's workspace, or the person's with for: person (#612)")
+    thread = "t-apps"
+    thread_cg = f"/sys/fs/cgroup/crowbar-lever/threads/{thread}"
+    person_sock = f"/run/user/{PERSON_UID}/crowbar-launcher/socket"
+    apps_dir = f"/home/{PERSON}/.local/share/applications"
+    sock_reply = ask_agent_driver({"op": "thread_socket", "thread": thread})
+    thread_sock = sock_reply.get("path", "")
+    if not thread_sock:
+        ev.check(f"Agent driver obtains {thread}'s thread Wayland socket", False, json.dumps(sock_reply))
+        return
+
+    def start(app, *extra):
+        """Runs `crowbar apps start` as the thread: in its control group, with
+        its ID and its own socket, as Lever runs it."""
+        command = (f"chpst -u {PERSON}:{PERSON} env HOME=/home/{PERSON} XDG_RUNTIME_DIR=/run/user/{PERSON_UID} "
+                   f"PATH=/usr/local/bin:/usr/bin:/bin CROWBAR_THREAD_ID={thread} "
+                   f"WAYLAND_DISPLAY={shlex.quote(thread_sock)} /usr/local/bin/crowbar apps start {app} "
+                   f"{' '.join(extra)} --json")
+        out = ev.run(f"sh -c 'printf \"%s\\n\" \"$$\" > {thread_cg}/cgroup.procs && exec {command}'",
+                     check=False)
+        try:
+            return json.loads(out)
+        except ValueError:
+            return {"output": out}
+
+    def process(title):
+        """The probe that opened `title`: its control group and its socket."""
+        pid = ev.run(f"pgrep -f '[c]rowbar-probe inputlog {title}' | head -n 1", check=False).strip()
+        if not pid.isdigit():
+            return {}
+        env = ev.run(f"tr '\\0' '\\n' < /proc/{pid}/environ", check=False).splitlines()
+        display = next((line.split("=", 1)[1] for line in env if line.startswith("WAYLAND_DISPLAY=")), "")
+        return {"cgroup": ev.run(f"cat /proc/{pid}/cgroup", check=False).strip(), "display": display}
+
+    def window(title):
+        snap = ask_shell_control({"op": "snapshot"})
+        windows = snap.get("windows", [])
+        found = next((w for w in windows if w.get("title") == title), {})
+        order = [w.get("title") for w in windows]
+        return snap, found, order
+
+    try:
+        ev.run("sv up crowbar-launcher")
+        wait_for(ev, "Base's launcher person socket",
+                 lambda: vm.ssh(f"test -S {person_sock} && echo ready", check=False).stdout.strip() == "ready")
+        ev.run(f"chpst -u {PERSON}:{PERSON} mkdir -p {thread_cg}")
+        ev.run("printf '#!/bin/sh\\nexec crowbar-probe inputlog \"$1\" >\"/tmp/$1.out\" 2>&1\\n' "
+               "> /tmp/cb-thread-app.sh && chmod 0755 /tmp/cb-thread-app.sh")
+        for title in ("thread-app", "person-app"):
+            ev.run(f"rm -f /tmp/{title}.out; chpst -u {PERSON}:{PERSON} sh -c 'mkdir -p {apps_dir} && "
+                   f"printf \"[Desktop Entry]\\nType=Application\\nName={title}\\n"
+                   f"Exec=/bin/sh /tmp/cb-thread-app.sh {title}\\n\" > {apps_dir}/cb-{title}.desktop'")
+        ask_shell_control({"op": "focus_workspace", "id": 1})
+        ask_shell_control({"op": "focus_window", "id": person_addr})
+        time.sleep(0.3)
+
+        # A thread's own app: its Agent's workspace, its control group, its socket.
+        started = start("cb-thread-app.desktop")
+        mapped = wait_for(ev, "the thread's app",
+                          lambda: "window mapped" in vm.ssh("cat /tmp/thread-app.out 2>/dev/null", check=False).stdout)
+        snap, app, _ = window("thread-app")
+        ev.check("a thread's crowbar apps start opens the app in its Agent's workspace, and the person keeps the keyboard",
+                 started.get("for") == "agent" and bool(mapped) and app.get("thread") == thread
+                 and app.get("workspace") == 0 and snap.get("active") == person_addr,
+                 json.dumps({"reply": started, "window": app, "active": snap.get("active")}))
+        proc = process("thread-app")
+        ev.check("the thread's app runs in the thread's control group, on the thread's socket",
+                 f"/crowbar-lever/threads/{thread}" in proc.get("cgroup", "") and proc.get("display") == thread_sock,
+                 json.dumps(proc))
+        heard_before = ev.run("cat /tmp/agent-person.out").count("key 25 pressed")
+        qmp.key("p", True)
+        qmp.key("p", False)
+        time.sleep(0.3)
+        ev.check("the person's next key goes to their own window, not the thread's app",
+                 ev.run("cat /tmp/agent-person.out").count("key 25 pressed") == heard_before + 1
+                 and "key 25 pressed" not in ev.run("cat /tmp/thread-app.out"))
+
+        # The person's app, started by the thread while the person holds a key down.
+        heard_before = ev.run("cat /tmp/agent-person.out").count("key 30 pressed")
+        qmp.key("a", True)
+        try:
+            started = start("cb-person-app.desktop", "--for", "person")
+            mapped = wait_for(ev, "the person's app",
+                              lambda: "window mapped" in vm.ssh("cat /tmp/person-app.out 2>/dev/null",
+                                                                check=False).stdout)
+            snap, app, order = window("person-app")
+        finally:
+            qmp.key("a", False)
+        time.sleep(0.3)
+        person_log = ev.run("cat /tmp/agent-person.out")
+        ev.check("with for: person, a thread starts the person's app on the person's workspace",
+                 started.get("for") == "person" and bool(mapped) and app.get("thread") is None
+                 and app.get("workspace") == 1,
+                 json.dumps({"reply": started, "window": app}))
+        ev.check("while the person types, it opens beneath the window they type into, wants attention, "
+                 "and their keys stay where they were",
+                 snap.get("active") == person_addr and app.get("attention") is True
+                 and "person-window" in order and order.index("person-window") > order.index("person-app")
+                 and person_log.count("key 30 pressed") == heard_before + 1
+                 and "key 30" not in ev.run("cat /tmp/person-app.out"),
+                 json.dumps({"active": snap.get("active"), "window": app, "order": order}))
+        proc = process("person-app")
+        ev.check("the person's app runs outside the thread's control group, on the person's socket",
+                 bool(proc) and f"/crowbar-lever/threads/{thread}" not in proc.get("cgroup", "")
+                 and proc.get("display") == "wayland-0",
+                 json.dumps(proc))
+        ev.check("Fulcrum logs the thread's start and the window that left the keyboard alone",
+                 f"windows: {thread} is starting an app" in ev.compositor_log()
+                 and "it leaves their keyboard where it is" in ev.compositor_log())
+    finally:
+        ev.run("pkill -f '[c]rowbar-probe inputlog (thread|person)-app'; "
+               f"rm -f /tmp/cb-thread-app.sh /tmp/thread-app.out /tmp/person-app.out "
+               f"{apps_dir}/cb-thread-app.desktop {apps_dir}/cb-person-app.desktop; true", check=False)
+        ev.run(f"rmdir {thread_cg} 2>/dev/null || true", check=False)
+        ev.run("sv down crowbar-launcher", check=False)
 
 
 if __name__ == "__main__":
