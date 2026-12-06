@@ -538,8 +538,8 @@ pub struct LeverSettingsState {
     pub install: Option<InstallRun>,
     /// Whether a look was asked for while another ran.
     pub queued_look: bool,
-    /// The instance whose recipe `vendor-apps show` is being asked about.
-    pub install_lookup: Option<String>,
+    /// Whether `vendor-apps show` is being asked about a recipe.
+    pub install_lookup: bool,
 }
 
 impl Default for LeverSettingsState {
@@ -575,7 +575,7 @@ impl LeverSettingsState {
             confirm: None,
             install: None,
             queued_look: false,
-            install_lookup: None,
+            install_lookup: false,
         }
     }
 
@@ -1410,11 +1410,7 @@ impl LeverSettingsState {
     /// the origin the confirm names. None while another install runs, or
     /// when the instance has nothing to install.
     pub fn request_install(&mut self, instance_id: &str) -> Option<String> {
-        if !self.require_connected()
-            || self.install.is_some()
-            || self.install_lookup.is_some()
-            || self.confirm.is_some()
-        {
+        if !self.require_connected() || self.install.is_some() || self.install_lookup || self.confirm.is_some() {
             return None;
         }
         let inst = self.instance(instance_id)?;
@@ -1423,13 +1419,13 @@ impl LeverSettingsState {
         }
         let recipe = install_recipe_for(&inst.config)?;
         self.refusal_error = None;
-        self.install_lookup = Some(instance_id.to_string());
+        self.install_lookup = true;
         Some(recipe.to_string())
     }
 
     /// Whether Install waits on `vendor-apps show`.
     pub fn install_lookup_pending(&self) -> bool {
-        self.install_lookup.is_some()
+        self.install_lookup
     }
 
     /// What an instance's row says of it: its state, or that it installs.
@@ -1443,7 +1439,7 @@ impl LeverSettingsState {
     /// Asks the person to confirm an install, naming where it downloads
     /// from, once `vendor-apps show` has said.
     pub fn apply_install_details(&mut self, instance_id: &str, res: Result<VendorAppDetails, BackendError>) {
-        self.install_lookup = None;
+        self.install_lookup = false;
         // The answer may come late: ask nothing over another question, once
         // Lever is gone, or once there is nothing left to install.
         let shown = self.page == PageId::Harnesses
@@ -1467,7 +1463,8 @@ impl LeverSettingsState {
                     name,
                     recipe: details.name,
                     origin,
-                    needs_root: details.needs_root,
+                    // Root acts for removing ask nothing at install.
+                    needs_root: !details.root_packages.is_empty() || !details.root_install.is_empty(),
                 });
             }
             Err(err) => {
@@ -1493,8 +1490,8 @@ impl LeverSettingsState {
     }
 
     /// Ends the install. A failure says what went wrong and switches
-    /// nothing on. A finished install switches the instance on and returns
-    /// true: Lever is then to look at it again.
+    /// nothing on. A finished install switches the instance on. Returns
+    /// whether Lever is then to look at every instance again.
     pub fn apply_install_result(&mut self, res: Result<(), BackendError>, backend: &dyn LeverBackend) -> bool {
         let Some(run) = self.install.take() else {
             return false;
@@ -1505,7 +1502,9 @@ impl LeverSettingsState {
         let name = run.name;
         if let Err(err) = res {
             self.refusal_error = Some(format!("{name} was not installed: {}", err.message()));
-            return false;
+            // A failed install rolls back what it placed, which a look made
+            // meanwhile may have seen.
+            return self.connected;
         }
         if !self.connected {
             self.notice = Some(format!(
@@ -1693,7 +1692,11 @@ impl LeverSettingsState {
             PendingConfirm::Install { id, name, recipe, .. } => {
                 // Lever may have looked again since the confirm opened.
                 let still_needed = self.instance(&id).is_some_and(can_install);
-                if !self.require_connected() || self.install.is_some() || !still_needed {
+                if !self.require_connected() || self.install.is_some() {
+                    return false;
+                }
+                if !still_needed {
+                    self.notice = Some(format!("{name} is already installed."));
                     return false;
                 }
                 self.refusal_error = None;
@@ -2526,8 +2529,13 @@ mod tests {
         assert_eq!(running.id, "claude-code");
         assert!(state.request_install("claude-code").is_none(), "one install at a time");
 
-        assert!(!run_install(&mut state, &backend));
+        assert!(
+            run_install(&mut state, &backend),
+            "Lever looks again: a rolled-back install may have taken the program away"
+        );
         assert_eq!(state.install, None);
+        let seq = state.begin_look(true).unwrap();
+        state.apply_check_result(seq, backend.check_instances(None), true);
         let error = state.refusal_error.clone().expect("the window says what went wrong");
         assert!(error.contains("Claude Code was not installed"), "{error}");
         assert!(error.contains("HTTP status 503"), "{error}");
@@ -2535,7 +2543,6 @@ mod tests {
         let inner = backend.inner.lock().unwrap();
         assert_eq!(inner.installs, vec!["claude-code"]);
         assert_eq!(inner.writes, 0, "a failed install switches nothing on");
-        assert_eq!(inner.checks, 0);
         drop(inner);
         let cc = state.instance("claude-code").unwrap();
         assert!(!cc.config.enabled);
@@ -2563,8 +2570,8 @@ mod tests {
         assert_eq!(state.install, None);
         assert_eq!(state.refusal_error, None);
 
-        let seq = state.begin_check_again().unwrap();
-        let looked = backend.check_instances(Some("claude-code"));
+        let seq = state.begin_look(true).unwrap();
+        let looked = backend.check_instances(None);
         state.apply_check_result(seq, looked, true);
 
         let cc = state.instance("claude-code").unwrap();
@@ -2639,7 +2646,18 @@ mod tests {
 
         let mut details = backend.vendor_app(&recipe).unwrap();
         assert!(!details.needs_root, "the shipped recipe raises no ask");
+        // Root acts only for removing ask nothing at install.
         details.needs_root = true;
+        details.root_remove = vec![serde_json::from_value(serde_json::json!({"argv": ["true"]})).unwrap()];
+        state.apply_install_details("claude-code", Ok(details.clone()));
+        assert!(matches!(
+            state.confirm,
+            Some(PendingConfirm::Install { needs_root: false, .. })
+        ));
+        state.cancel_confirm();
+        let recipe = state.request_install("claude-code").unwrap();
+        assert_eq!(recipe, "claude-code");
+        details.root_packages = vec!["git".into()];
         details.origin = None;
         state.apply_install_details("claude-code", Ok(details));
         assert_eq!(
@@ -2797,7 +2815,8 @@ mod tests {
             run_install(&mut state, &backend),
             "Lever still looks at what was installed"
         );
-        assert!(state.begin_look(true).is_some());
+        let seq = state.begin_look(true).unwrap();
+        state.apply_check_result(seq, backend.check_instances(None), true);
         assert_eq!(
             state.refusal_error.as_deref(),
             Some("Could not write lever.json: disk full"),
@@ -2828,6 +2847,7 @@ mod tests {
             .installed = true;
         assert!(!state.execute_confirm(&backend));
         assert_eq!(state.install, None);
+        assert_eq!(state.notice.as_deref(), Some("Claude Code is already installed."));
         assert!(backend.inner.lock().unwrap().installs.is_empty());
     }
 
