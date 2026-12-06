@@ -458,6 +458,23 @@ impl LastPick {
     }
 }
 
+/// The harness instance and Model that write a thread's title (ADR 0065).
+/// With no instance, the thread's own harness writes it; with no Model, that
+/// harness's small Model where Lever knows one, and the thread's otherwise.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TitleModel {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+impl TitleModel {
+    pub fn is_empty(&self) -> bool {
+        self.instance.is_none() && self.model.is_none()
+    }
+}
+
 /// Full harness-instance snapshot carried by `instances` replies and events.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstancesSnapshot {
@@ -467,6 +484,9 @@ pub struct InstancesSnapshot {
     pub new_thread: NewThreadStart,
     #[serde(default)]
     pub last_pick: LastPick,
+    /// Which harness instance and Model write a thread's title.
+    #[serde(default, skip_serializing_if = "TitleModel::is_empty")]
+    pub titles: TitleModel,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -675,6 +695,12 @@ pub struct ThreadSummary {
     pub subagents: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// A turn of the thread ended since the person last looked at it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unread: bool,
+    /// A Model is writing the thread's title.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub titling: bool,
 }
 
 /// One act on the wire (inside a turn, subagent, `act` event, or `subagent-act` event).
@@ -1078,6 +1104,29 @@ pub enum ClientRequest {
     Delete {
         thread: String,
     },
+    /// The person names the thread. The title stays theirs until they ask
+    /// for another.
+    Rename {
+        thread: String,
+        title: String,
+    },
+    /// Have a Model write the thread's title again, from the thread so far.
+    RegenerateTitle {
+        thread: String,
+    },
+    /// Show the thread as one the person has not looked at since its last
+    /// turn ended.
+    MarkUnread {
+        thread: String,
+    },
+    /// The person looked at the thread.
+    Seen {
+        thread: String,
+    },
+    /// The thread as Markdown: its title, then each message and its answer.
+    Transcript {
+        thread: String,
+    },
     MakeProject {
         thread: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1152,6 +1201,9 @@ pub enum ClientRequest {
     },
     SetLastPick {
         last_pick: LastPick,
+    },
+    SetTitleModel {
+        titles: TitleModel,
     },
     Waits {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1290,6 +1342,13 @@ pub enum Reply {
     LastPick {
         last_pick: LastPick,
     },
+    TitleModel {
+        titles: TitleModel,
+    },
+    Transcript {
+        thread: String,
+        markdown: String,
+    },
     McpTools {
         #[serde(default)]
         tools: Vec<Value>,
@@ -1371,6 +1430,12 @@ pub enum Event {
             deserialize_with = "deserialize_double_option"
         )]
         effort: Option<Option<String>>,
+        /// Whether a turn ended since the person last looked, when that changed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unread: Option<bool>,
+        /// Whether a Model is writing the title, when that changed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        titling: Option<bool>,
     },
     Message {
         thread: String,
@@ -1678,6 +1743,8 @@ mod tests {
                 mode: None,
                 model: None,
                 effort: None,
+                unread: None,
+                titling: None,
             })
         );
 
@@ -1694,6 +1761,8 @@ mod tests {
                 mode: None,
                 model: None,
                 effort: Some(None),
+                unread: None,
+                titling: None,
             })
         );
 
@@ -1710,6 +1779,8 @@ mod tests {
                 mode: None,
                 model: None,
                 effort: Some(Some("high".into())),
+                unread: None,
+                titling: None,
             })
         );
     }
@@ -2161,6 +2232,10 @@ mod tests {
                 model: Some("openai/gpt-5".into()),
                 effort: None,
             },
+            titles: TitleModel {
+                instance: Some("claude-code".into()),
+                model: Some("haiku".into()),
+            },
             settings_path: Some("/home/alice/.config/crowbaros/lever.json".into()),
             settings_error: None,
         };
@@ -2173,5 +2248,71 @@ mod tests {
         let ev_json = serde_json::to_value(&ev).unwrap();
         assert_eq!(ev_json["event"], "instances");
         assert_eq!(serde_json::from_value::<ServerMessage>(ev_json).unwrap(), ev);
+    }
+
+    #[test]
+    fn a_threads_title_and_unread_messages_keep_their_wire_names() {
+        for (request, op) in [
+            (
+                ClientRequest::Rename {
+                    thread: "t-1".into(),
+                    title: "Tidy the notes".into(),
+                },
+                json!({ "op": "rename", "thread": "t-1", "title": "Tidy the notes" }),
+            ),
+            (
+                ClientRequest::RegenerateTitle { thread: "t-1".into() },
+                json!({ "op": "regenerate-title", "thread": "t-1" }),
+            ),
+            (
+                ClientRequest::MarkUnread { thread: "t-1".into() },
+                json!({ "op": "mark-unread", "thread": "t-1" }),
+            ),
+            (
+                ClientRequest::Seen { thread: "t-1".into() },
+                json!({ "op": "seen", "thread": "t-1" }),
+            ),
+            (
+                ClientRequest::Transcript { thread: "t-1".into() },
+                json!({ "op": "transcript", "thread": "t-1" }),
+            ),
+            (
+                ClientRequest::SetTitleModel {
+                    titles: TitleModel {
+                        instance: Some("claude-code".into()),
+                        model: None,
+                    },
+                },
+                json!({ "op": "set-title-model", "titles": { "instance": "claude-code" } }),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(&request).unwrap(), op);
+            assert_eq!(serde_json::from_value::<ClientRequest>(op).unwrap(), request);
+        }
+
+        let transcript = json!({ "reply": "transcript", "thread": "t-1", "markdown": "# Tidy the notes\n" });
+        assert_eq!(
+            serde_json::from_value::<ServerMessage>(transcript).unwrap(),
+            ServerMessage::Reply(Reply::Transcript {
+                thread: "t-1".into(),
+                markdown: "# Tidy the notes\n".into(),
+            })
+        );
+
+        // A list from a Lever that says neither is a thread read, with no
+        // title being written.
+        let plain: ThreadSummary = serde_json::from_value(json!({ "thread": "t-1" })).unwrap();
+        assert!(!plain.unread && !plain.titling);
+        assert!(serde_json::to_value(&plain).unwrap().get("unread").is_none());
+        let marked: ThreadSummary =
+            serde_json::from_value(json!({ "thread": "t-1", "unread": true, "titling": true })).unwrap();
+        assert!(marked.unread && marked.titling);
+
+        let written: ServerMessage =
+            serde_json::from_value(json!({ "event": "thread-updated", "thread": "t-1", "titling": false })).unwrap();
+        let ServerMessage::Event(Event::ThreadUpdated { titling, unread, .. }) = written else {
+            panic!("expected a thread-updated event");
+        };
+        assert_eq!((titling, unread), (Some(false), None));
     }
 }

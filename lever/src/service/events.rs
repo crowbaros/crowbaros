@@ -238,6 +238,7 @@ impl Service {
                 }
                 effects.extend(self.dispatch_deletes_for(key, log));
             }
+            HarnessKey::Title(_) => {}
         }
         effects
     }
@@ -1151,9 +1152,17 @@ impl Service {
     }
 
     fn on_title_updated(&mut self, thread_id: &str, title: &str, log: &mut Log) -> Effects {
-        if let Err(err) = self.store.update_thread_title(thread_id, title, unix_now()) {
-            self.could_not_save(thread_id, &err, log);
-            return Effects::default();
+        // A title the person or a Model wrote stands over the harness's own.
+        match self
+            .store
+            .set_thread_title(thread_id, title, crate::store::TitleBy::Harness, unix_now())
+        {
+            Ok(true) => {}
+            Ok(false) => return Effects::default(),
+            Err(err) => {
+                self.could_not_save(thread_id, &err, log);
+                return Effects::default();
+            }
         }
         Effects {
             broadcasts: vec![Broadcast {

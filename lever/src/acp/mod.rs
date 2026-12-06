@@ -255,6 +255,7 @@ impl AcpHarness {
                 thread_id: None,
                 cgroup_dir: None,
                 wayland_display: None,
+                unsaved: false,
             },
         )
         .map_err(|e| e.to_string())

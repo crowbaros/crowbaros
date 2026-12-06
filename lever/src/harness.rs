@@ -66,6 +66,9 @@ pub struct HarnessLaunchOptions {
     /// Per-thread Fulcrum Wayland socket path exposed to the harness process
     /// (and everything it starts) as `WAYLAND_DISPLAY`.
     pub wayland_display: Option<PathBuf>,
+    /// The process is for a run of Lever's own, such as a title's, and no
+    /// thread's: the harness keeps no session of it where it can.
+    pub unsaved: bool,
 }
 
 /// Error returned when spawning a harness fails, separating cgroup placement

@@ -34,7 +34,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 pub use transport::sweep_stale_mcp_configs;
-use transport::{ClaudeTransport, prepare_spawn_env, probe_args, thread_args, write_private_mcp_config};
+use transport::{ClaudeTransport, prepare_spawn_env, probe_args, thread_args, unsaved_args, write_private_mcp_config};
 
 /// Production [`HarnessFactory`] routing Claude Code instances to
 /// [`ClaudeHarness`] and ACP instances to [`AcpHarness`].
@@ -324,17 +324,23 @@ impl ClaudeHarness {
             .map(|m| m.action_permissions.clone())
             .unwrap_or_default();
 
+        // A run of Lever's own is no thread: it is not told it is one, and
+        // it starts as a probe does.
+        let unsaved = self.options.unsaved;
         let (env_set, env_remove) = prepare_spawn_env(
             &self.config.env,
-            Some(&spawn.thread_id),
+            (!unsaved).then_some(spawn.thread_id.as_str()),
             self.options.wayland_display.as_deref(),
-            false,
+            unsaved,
         );
         let cwd_path = PathBuf::from(&spawn.cwd);
         let cwd_arg = cwd_path.is_dir().then_some(cwd_path.as_path());
 
         let mcp_cfg = write_private_mcp_config(&spawn.mcp_servers)?;
         let mut args = thread_args(&session_id, resume, mcp_cfg.path());
+        if unsaved {
+            args.extend(unsaved_args());
+        }
         args.extend(self.config.args.iter().cloned());
 
         let transport = match ClaudeTransport::spawn(
@@ -353,6 +359,9 @@ impl ClaudeHarness {
                 // via `sync_fallback_pid` once spawned.
                 let retry_cfg = write_private_mcp_config(&spawn.mcp_servers)?;
                 let mut retry_args = thread_args(&session_id, resume, retry_cfg.path());
+                if unsaved {
+                    retry_args.extend(unsaved_args());
+                }
                 retry_args.extend(self.config.args.iter().cloned());
                 ClaudeTransport::spawn(
                     &self.config.name,

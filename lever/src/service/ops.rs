@@ -155,6 +155,12 @@ impl Service {
             "status" => self.handle_status(is_person),
             "list" => self.handle_list(value),
             "archive" | "delete" => self.handle_lifecycle(peer_id, op, value, log),
+            "rename" => self.handle_rename(value, log),
+            "regenerate-title" => self.handle_regenerate_title(peer_id, value, log),
+            "mark-unread" => self.handle_mark_unread(value, true),
+            "seen" => self.handle_mark_unread(value, false),
+            "transcript" => self.handle_transcript(value),
+            "set-title-model" if is_person => self.handle_set_title_model(value, log),
             "make-project" => self.handle_make_project(value, log),
             "list-dirs" => self.handle_list_dirs(value),
             "send" => {
@@ -281,7 +287,11 @@ impl Service {
                                     t.harness_instance.as_deref(),
                                     t.harness_name.as_deref(),
                                 );
-                                thread_summary_json(t, name)
+                                let mut summary = thread_summary_json(t, name);
+                                if self.titles.is_writing(&t.id) {
+                                    summary["titling"] = json!(true);
+                                }
+                                summary
                             })
                             .collect::<Vec<_>>(),
                     })),
@@ -893,6 +903,9 @@ impl Service {
             thread_id: target.thread_id.clone(),
             message: msg_event,
         });
+        if target.new_thread {
+            broadcasts.extend(self.ask_for_first_title(&target.thread_id, log));
+        }
 
         let handoff_prompt = if target.needs_handoff && !target.new_thread {
             self.store.get_thread(&target.thread_id).ok().flatten().and_then(|rec| {

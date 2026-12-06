@@ -22,6 +22,39 @@ pub struct ThreadSummary {
     pub mode: String,
     /// How many subagents this thread has.
     pub subagents: u64,
+    /// A turn ended since the person last looked at the thread.
+    pub unread: bool,
+}
+
+/// Who wrote a thread's title. A thread whose title is still the first line
+/// of its first message has none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitleBy {
+    /// The thread's harness titled its own session.
+    Harness,
+    /// A Model wrote it when Lever asked (ADR 0065).
+    Model,
+    /// The person named the thread.
+    Person,
+}
+
+impl TitleBy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Harness => "harness",
+            Self::Model => "model",
+            Self::Person => "person",
+        }
+    }
+
+    pub(super) fn from_column(value: Option<&str>) -> Option<Self> {
+        match value {
+            Some("harness") => Some(Self::Harness),
+            Some("model") => Some(Self::Model),
+            Some("person") => Some(Self::Person),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

@@ -126,6 +126,7 @@ impl CatalogState {
                     .iter()
                     .any(|p| !p.in_flight_on_session && p.instance_id == *instance_id)
             }
+            HarnessKey::Title(_) => false,
         }
     }
 

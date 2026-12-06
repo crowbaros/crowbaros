@@ -461,6 +461,7 @@ impl Service {
             instances,
             new_thread: settings.new_thread.clone(),
             last_pick: self.instances.last_pick.clone(),
+            titles: settings.titles.clone(),
             settings_path: self.instances.settings.path_string(),
             settings_error: self.instances.settings.error().map(str::to_string),
         }
@@ -964,6 +965,9 @@ impl Service {
             next.new_thread.instance = None;
             next.new_thread.model = None;
             next.new_thread.effort = None;
+        }
+        if next.titles.instance.as_deref() == Some(id) {
+            next.titles = Default::default();
         }
         if let Err(err) = self.instances.settings.save(next) {
             return error_outcome("storage-error", &err);

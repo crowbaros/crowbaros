@@ -159,6 +159,9 @@ struct Script {
     rules: Vec<Rule>,
     #[serde(default)]
     default_steps: Vec<Step>,
+    /// What a run that Lever starts to write a thread's title answers.
+    #[serde(default)]
+    title: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -947,10 +950,26 @@ fn select_steps(script: &Script, prompt: &str, prior_count: usize) -> Vec<Step> 
     }]
 }
 
+/// Whether this process is a run of Lever's own that is no thread's, as a
+/// title's is: it has a session ID, as a probe has not, and saves no session.
+fn is_unsaved_run(cli: &Cli) -> bool {
+    cli.no_session_persistence && cli.session_id.is_some()
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
-    let cli = parse_cli(&args);
+    let mut cli = parse_cli(&args);
     let script = load_script(cli.script_path.as_deref());
+    // Such a run keeps a log of its own, so a test reads its threads'
+    // processes in theirs.
+    let unsaved_run = is_unsaved_run(&cli);
+    if unsaved_run {
+        cli.log_path = cli.log_path.map(|path| {
+            let mut name = path.into_os_string();
+            name.push(".titles");
+            PathBuf::from(name)
+        });
+    }
 
     let version_str = std::env::var("STUB_CLAUDE_VERSION")
         .ok()
@@ -1333,7 +1352,14 @@ fn main() -> ExitCode {
                     };
                     save_session(&guard.session_id, &persisted);
                 }
-                let steps = select_steps(&guard.script, &prompt, prior_count);
+                let steps = if unsaved_run {
+                    vec![Step::Text {
+                        text: guard.script.title.clone().unwrap_or_else(|| "Stub title".to_string()),
+                        stream: true,
+                    }]
+                } else {
+                    select_steps(&guard.script, &prompt, prior_count)
+                };
                 let model_now = guard.model.clone();
                 let mode_now = guard.permission_mode.clone();
                 let sid_now = guard.session_id.clone();

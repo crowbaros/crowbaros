@@ -231,6 +231,8 @@ pub(super) fn thread_summary_wire(t: &ThreadSummary, harness_name: Option<String
         waiting: t.waiting,
         subagents: t.subagents,
         mode: Some(t.mode.clone()),
+        unread: t.unread,
+        titling: false,
     }
 }
 

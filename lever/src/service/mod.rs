@@ -19,6 +19,7 @@ mod root_asks;
 mod shares;
 mod subagents;
 mod terminal;
+mod titles;
 mod trees;
 mod turns;
 mod waits;
@@ -83,20 +84,23 @@ pub enum HarnessKey {
     /// `efforts`, `commands`) and deleting sessions of idle threads, scoped
     /// to one harness instance ID.
     Probe(String),
+    /// A process that writes one thread's title and is no thread's
+    /// (ADR 0065). It is never among the service's harness slots.
+    Title(u64),
 }
 
 impl HarnessKey {
     pub fn thread_id(&self) -> Option<&str> {
         match self {
             Self::Thread(tid) => Some(tid.as_str()),
-            Self::Probe(_) => None,
+            Self::Probe(_) | Self::Title(_) => None,
         }
     }
 
     pub fn probe_instance_id(&self) -> Option<&str> {
         match self {
             Self::Probe(id) => Some(id.as_str()),
-            Self::Thread(_) => None,
+            Self::Thread(_) | Self::Title(_) => None,
         }
     }
 }
@@ -217,6 +221,8 @@ pub struct Service {
     root_asks: root_asks::RootAskCoordinator,
     /// Lever's bridge from the accessibility bus to Fulcrum's trees (#530).
     trees: trees::TreeBridgeState,
+    /// The runs that write threads' titles (ADR 0065).
+    titles: titles::TitleCoordinator,
 }
 
 impl Service {
@@ -255,6 +261,7 @@ impl Service {
             wake_quiet,
         );
         svc.reconcile_discovery();
+        svc.set_auto_titles(true);
         svc
     }
 
@@ -312,6 +319,7 @@ impl Service {
             version: settings::SETTINGS_VERSION,
             instances: settings_list,
             new_thread: Default::default(),
+            titles: Default::default(),
         };
         if let Ok(legacy_mode) = store.default_mode()
             && legacy_mode != crate::harness::STARTING_MODE
@@ -396,6 +404,7 @@ impl Service {
             request_peer: None,
             root_asks: root_asks::RootAskCoordinator::default(),
             trees: trees::TreeBridgeState::default(),
+            titles: titles::TitleCoordinator::default(),
         }
     }
 
@@ -540,6 +549,7 @@ impl Service {
                 stdout_fd: slot.harness.stdout_fd(),
                 stdin_fd: slot.harness.wants_write().then(|| slot.harness.stdin_fd()).flatten(),
             })
+            .chain(self.title_poll_fds())
             .collect()
     }
 
@@ -741,7 +751,7 @@ impl Service {
     fn slot_idle_timeout(&self, key: &HarnessKey) -> Duration {
         match key {
             HarnessKey::Thread(_) => self.idle_timeout,
-            HarnessKey::Probe(_) => self.idle_timeout.min(MAX_PROBE_IDLE_TIMEOUT),
+            HarnessKey::Probe(_) | HarnessKey::Title(_) => self.idle_timeout.min(MAX_PROBE_IDLE_TIMEOUT),
         }
     }
 
@@ -773,7 +783,7 @@ impl Service {
     /// Timeout in milliseconds for `poll(2)`, or `-1` when Lever waits for
     /// nothing but its peers and its harnesses.
     pub fn poll_timeout_ms(&self) -> libc::c_int {
-        if self.harnesses.values().any(|s| s.harness.has_pending_events()) {
+        if self.harnesses.values().any(|s| s.harness.has_pending_events()) || self.titles.has_pending_events() {
             return 0;
         }
         let idle = self
@@ -806,6 +816,7 @@ impl Service {
         let root_ask_timeout = self.root_asks.next_timeout();
         let capture_expiry = self.next_capture_expiry();
         let fulcrum_reconnect = self.next_fulcrum_reconnect();
+        let title_timeout = self.titles.next_timeout();
         match [
             idle,
             retry,
@@ -820,6 +831,7 @@ impl Service {
             root_ask_timeout,
             capture_expiry,
             fulcrum_reconnect,
+            title_timeout,
         ]
         .into_iter()
         .flatten()
@@ -897,6 +909,7 @@ impl Service {
                 }
             }
         }
+        effects.broadcasts.extend(self.process_titles(log));
         self.harvest_reaped_orphans();
         self.maybe_reconnect_fulcrum(false);
         self.give_up_unanswered_live_list(log);
@@ -1082,6 +1095,13 @@ impl Service {
     }
 
     pub fn on_harness_writable_for(&mut self, key: &HarnessKey, log: &mut Log) -> Effects {
+        if let HarnessKey::Title(id) = key {
+            let broadcasts = self.on_title_writable(*id, log);
+            return Effects {
+                broadcasts,
+                replies: self.take_peer_replies(),
+            };
+        }
         let ok = self.harnesses.get_mut(key).is_none_or(|s| s.harness.on_writable());
         if !ok {
             let mut effects = self.on_harness_exited_for(key, log);
@@ -1149,6 +1169,13 @@ impl Service {
     }
 
     pub fn on_harness_readable_for(&mut self, key: &HarnessKey, log: &mut Log) -> Effects {
+        if let HarnessKey::Title(id) = key {
+            let broadcasts = self.on_title_readable(*id, log);
+            return Effects {
+                broadcasts,
+                replies: self.take_peer_replies(),
+            };
+        }
         // What a turn changed before it ended is its own (#591).
         self.mark_own_turn_changes();
         let mut effects = self.drain_harness_readable_only(key, log);
@@ -1177,6 +1204,10 @@ impl Service {
         for key in keys {
             effects.extend(self.on_harness_readable_for(&key, log));
         }
+        for id in self.title_run_ids() {
+            effects.broadcasts.extend(self.on_title_readable(id, log));
+        }
+        effects.replies.extend(self.take_peer_replies());
         effects
     }
 
@@ -1193,6 +1224,7 @@ impl Service {
         for key in keys {
             self.stop_harness_slot(&key, "on Lever stop", log);
         }
+        self.stop_title_runs();
         // How requests and turns ended goes in first, if the database takes
         // it now. What was working ends here, and the record says so now,
         // not at the next start.
@@ -1236,6 +1268,7 @@ impl Service {
             thread_id: thread_id.clone(),
             cgroup_dir: cgroup_dir.clone(),
             wayland_display: wayland_display.clone(),
+            unsaved: false,
         };
         let (harness, in_cgroup) = match self.harness_factory.spawn(&cfg, spawn_opts) {
             Ok(harness) => (harness, cgroup_dir.is_some()),
@@ -1251,6 +1284,7 @@ impl Service {
                         thread_id: thread_id.clone(),
                         cgroup_dir: None,
                         wayland_display,
+                        unsaved: false,
                     },
                 ) {
                     Ok(harness) => (harness, false),
@@ -1424,6 +1458,7 @@ impl Service {
                     cat.models_refresh_pending = false;
                 }
             }
+            HarnessKey::Title(_) => {}
         }
         if let Some(inst_id) = instance_id
             && !self.harnesses.values().any(|s| s.instance_id == inst_id)
@@ -1544,6 +1579,7 @@ impl Service {
             HarnessKey::Probe(inst_id) => {
                 self.catalog.fail_pending_probe(inst_id, message, &mut replies);
             }
+            HarnessKey::Title(_) => {}
         }
         replies
     }

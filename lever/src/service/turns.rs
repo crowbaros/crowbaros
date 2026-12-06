@@ -842,7 +842,7 @@ impl TurnTracker {
                     || self.has_pending_steer(tid)
                     || has_delete
             }
-            HarnessKey::Probe(_) => has_delete,
+            HarnessKey::Probe(_) | HarnessKey::Title(_) => has_delete,
         }
     }
 

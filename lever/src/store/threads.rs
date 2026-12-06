@@ -368,8 +368,8 @@ impl Store {
         self.all_or_none("create discovered thread", || {
             self.conn
                 .execute(
-                    "INSERT INTO threads (id, title, cwd, harness_instance, harness_name, harness_session_id, mode, needs_history, created_at, updated_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?9)",
+                    "INSERT INTO threads (id, title, cwd, harness_instance, harness_name, harness_session_id, mode, needs_history, title_by, created_at, updated_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, 'harness', ?8, ?9)",
                     params![
                         id,
                         safe_title.as_ref(),
@@ -399,9 +399,11 @@ impl Store {
             .conn
             .execute(
                 "UPDATE threads \
-                 SET title = COALESCE(?1, title), updated_at = MAX(updated_at, ?2) \
+                 SET title = CASE WHEN title_by IN ('model', 'person') THEN title ELSE COALESCE(?1, title) END, \
+                     updated_at = MAX(updated_at, ?2) \
                  WHERE id = ?3 AND needs_history = 1 \
-                   AND ((?1 IS NOT NULL AND title <> ?1) OR updated_at < ?2)",
+                   AND ((?1 IS NOT NULL AND title <> ?1 AND COALESCE(title_by, 'harness') = 'harness') \
+                        OR updated_at < ?2)",
                 params![safe_title.as_deref(), updated, thread_id],
             )
             .map_err(|e| format!("could not update discovered thread: {e}"))?;
@@ -565,7 +567,7 @@ impl Store {
                 .execute(
                     "UPDATE threads \
                      SET needs_history = 0, \
-                         title = COALESCE(?1, title), \
+                         title = CASE WHEN title_by IN ('model', 'person') THEN title ELSE COALESCE(?1, title) END, \
                          model = COALESCE(model, ?2), \
                          effort = COALESCE(effort, ?3), \
                          updated_at = MAX(updated_at, ?4) \
@@ -661,15 +663,50 @@ impl Store {
             .map_err(|e| format!("could not store harness session id: {e}"))
     }
 
-    pub fn update_thread_title(&self, thread_id: &str, title: &str, now: i64) -> Result<(), String> {
+    /// Gives a thread the title `by` wrote, and says whether it took it. A
+    /// harness's title for its session never replaces one a Model or the
+    /// person wrote. Only a harness's title is activity of the thread: one
+    /// the person or a Model wrote leaves the thread where it is in the list.
+    pub fn set_thread_title(&self, thread_id: &str, title: &str, by: TitleBy, now: i64) -> Result<bool, String> {
         let safe_title = super::strip_base64_png_payloads(title);
-        self.conn
-            .execute(
-                "UPDATE threads SET title = ?1, updated_at = ?2 WHERE id = ?3",
+        let changed = match by {
+            TitleBy::Harness => self.conn.execute(
+                "UPDATE threads SET title = ?1, title_by = 'harness', updated_at = ?2 \
+                 WHERE id = ?3 AND COALESCE(title_by, 'harness') = 'harness'",
                 params![safe_title.as_ref(), now, thread_id],
+            ),
+            TitleBy::Model | TitleBy::Person => self.conn.execute(
+                "UPDATE threads SET title = ?1, title_by = ?2 WHERE id = ?3",
+                params![safe_title.as_ref(), by.as_str(), thread_id],
+            ),
+        }
+        .map_err(|e| format!("could not update thread title: {e}"))?;
+        Ok(changed > 0)
+    }
+
+    /// A thread's title and who wrote it.
+    pub fn thread_title(&self, thread_id: &str) -> Result<Option<(String, Option<TitleBy>)>, String> {
+        self.conn
+            .query_row(
+                "SELECT title, title_by FROM threads WHERE id = ?1",
+                params![thread_id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
             )
-            .map_err(|e| format!("could not update thread title: {e}"))?;
-        Ok(())
+            .optional()
+            .map(|row| row.map(|(title, by)| (title, TitleBy::from_column(by.as_deref()))))
+            .map_err(|e| format!("could not read thread title: {e}"))
+    }
+
+    /// Marks a thread unread, or read, and says whether that changed it.
+    pub fn set_thread_unread(&self, thread_id: &str, unread: bool) -> Result<bool, String> {
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE threads SET unread = ?2 WHERE id = ?1 AND unread <> ?2",
+                params![thread_id, unread],
+            )
+            .map_err(|e| format!("could not mark the thread read or unread: {e}"))?;
+        Ok(changed > 0)
     }
 
     pub fn list_threads(&self) -> Result<Vec<ThreadSummary>, String> {
@@ -683,7 +720,7 @@ impl Store {
                         t.mode, t.archived, t.effort, \
                         EXISTS (SELECT 1 FROM subagents WHERE thread_id = t.id AND state = 'working'), \
                         (SELECT COUNT(*) FROM subagents WHERE thread_id = t.id), \
-                        t.harness_instance, t.harness_name \
+                        t.harness_instance, t.harness_name, t.unread \
                  FROM threads t \
                  ORDER BY t.updated_at DESC, t.rowid DESC",
             )
@@ -713,6 +750,7 @@ impl Store {
                         .get::<_, Option<String>>(9)?
                         .unwrap_or_else(|| STARTING_MODE.to_string()),
                     subagents: r.get::<_, i64>(13)? as u64,
+                    unread: r.get(16)?,
                 })
             })
             .map_err(|e| format!("could not query threads: {e}"))?;
