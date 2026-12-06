@@ -194,6 +194,9 @@ pub enum ModePick {
     Refused,
 }
 
+/// Lever's code for a title it asked a Model for and did not get.
+pub(crate) const TITLE_FAILED: &str = "title-failed";
+
 impl AgentState {
     pub fn new(configured: bool) -> Self {
         Self {
@@ -2055,6 +2058,12 @@ impl AgentState {
                     changed = true;
                 }
                 changed
+            }
+            // A title that was not written says so, and ends nothing else
+            // the person has under way.
+            AgentEvent::Error { code, message, .. } if code == TITLE_FAILED => {
+                self.error = Some(message);
+                true
             }
             AgentEvent::Error { code, message, request } => {
                 // Request-correlated `answer-share` errors intentionally return

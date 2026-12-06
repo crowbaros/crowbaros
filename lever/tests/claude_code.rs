@@ -1647,6 +1647,10 @@ fn claude_threads_first_title_is_written_by_its_small_model_in_a_run_that_saves_
         .collect();
     assert!(argv.contains(&"--no-session-persistence"), "{argv:?}");
     assert!(argv.contains(&r#"{"disableAllHooks":true}"#), "{argv:?}");
+    // It has none of Claude Code's own tools, nor the person's tool servers.
+    let tools = argv.iter().position(|a| *a == "--tools").expect("--tools is given");
+    assert_eq!(argv.get(tools + 1), Some(&""), "{argv:?}");
+    assert!(argv.contains(&"--strict-mcp-config"), "{argv:?}");
     assert_eq!(spawn["claude_config_dir"], cfg.to_str().unwrap());
     assert_eq!(spawn["has_crowbar_mcp_auth_env"], false);
     assert!(

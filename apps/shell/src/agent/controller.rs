@@ -606,6 +606,9 @@ pub struct AgentRenderSnapshot {
     /// The thread the delete question is about, when it is not the one in
     /// front.
     pub delete_target: Option<String>,
+    /// The thread in front that the person marked unread, which its row
+    /// shows as unread though the drawer is showing the thread.
+    pub kept_unread: Option<String>,
     pub project: ProjectFormState,
     pub project_form_open: bool,
     pub expanded_acts: HashSet<String>,
@@ -1176,6 +1179,7 @@ impl AgentController {
             highlight: self.highlight,
             confirm_delete: self.confirm_delete,
             delete_target: self.delete_target.clone(),
+            kept_unread: self.kept_unread.clone(),
             project: self.project.clone(),
             project_form_open: self.project_form_open(),
             expanded_acts: self.expanded_acts.clone(),
@@ -1292,7 +1296,14 @@ impl AgentController {
         let is_disconnected = matches!(event, AgentEvent::Disconnected);
         let is_lifecycle = matches!(event, AgentEvent::Lifecycle { .. });
         let is_project_made = matches!(event, AgentEvent::ProjectMade { .. });
-        let is_error = matches!(event, AgentEvent::Error { .. });
+        // That no title was written is said long after it was asked for, and
+        // is no word on what the person has sent since.
+        let is_error = matches!(&event, AgentEvent::Error { code, .. } if code != super::state::TITLE_FAILED);
+        // Whether Lever heard that a thread was looked at is not known
+        // across a lost connection: it is told again.
+        if matches!(event, AgentEvent::Connected { .. } | AgentEvent::Disconnected) {
+            self.seen_sent = None;
+        }
         // A thread the person asked to copy goes to the clipboard as it comes.
         if let AgentEvent::Transcript { thread, markdown } = &event
             && self.copying.remove(thread)

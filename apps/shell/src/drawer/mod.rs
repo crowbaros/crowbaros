@@ -888,6 +888,8 @@ pub struct AgentSurface {
     pub(crate) thread_menu: Option<thread_list::ThreadMenu>,
     /// The thread whose title the person is typing over, in its row.
     pub(crate) renaming: Option<String>,
+    /// The title the field opened with: left as it is, it names nothing.
+    pub(crate) rename_was: String,
     pub(crate) rename_input: Entity<crowbar_ui::TextInput>,
     _rename_sub: Subscription,
     /// Takes the title typed when the keyboard leaves the field.
@@ -1079,6 +1081,7 @@ impl AgentSurface {
             _filter_sub: filter_sub,
             thread_menu: None,
             renaming: None,
+            rename_was: String::new(),
             rename_input,
             _rename_sub: rename_sub,
             rename_blur: None,

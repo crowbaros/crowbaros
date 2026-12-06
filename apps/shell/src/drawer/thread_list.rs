@@ -82,6 +82,12 @@ pub(crate) fn place_copy_menu(menu: (f32, f32), copy_row_top: f32, size: (f32, f
     place_menu((x, copy_row_top - MENU_PAD), size, within)
 }
 
+/// Whether the person changed the title in the field it is named in.
+pub(crate) fn title_was_typed(opened_with: &str, now: &str) -> bool {
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    words(opened_with) != words(now)
+}
+
 /// Dark or light ink, whichever reads on `ground`.
 fn ink_on(ground: u32) -> u32 {
     let channel = |shift: u32| ((ground >> shift) & 0xff) as f32 / 255.;
@@ -102,7 +108,7 @@ fn harness_icon(mark: &HarnessMark, p: Palette) -> Div {
         .bg(rgb(ground))
         .text_color(rgb(ink_on(ground)))
         .font_family("IBM Plex Mono")
-        .text_size(px(9.))
+        .text_size(px(10.))
         .font_weight(FontWeight::BOLD)
         .flex()
         .items_center()
@@ -420,7 +426,9 @@ impl AgentSurface {
                 model_name,
                 home,
                 state.waits_note(&thread.thread),
-                current,
+                // The thread the drawer shows is being looked at, but for
+                // one the person marked unread while it was in front.
+                current && controller.kept_unread.as_deref() != Some(thread.thread.as_str()),
                 now,
             );
             let place = RowPlace {
@@ -639,7 +647,7 @@ impl AgentSurface {
             .bg(rgb(p.elevated()))
             .border_1()
             .border_color(rgb(p.line))
-            .shadow_lg()
+            .shadow(style::popover_shadow(p))
             .flex()
             .flex_col()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -750,6 +758,7 @@ impl AgentSurface {
         };
         self.finish_rename(true, window, cx);
         let all = 0..title.len();
+        self.rename_was = title.clone();
         self.rename_input
             .update(cx, |input, cx| input.set_text_selected(title, all, cx));
         self.renaming = Some(thread);
@@ -772,8 +781,10 @@ impl AgentSurface {
         if self.rename_input.focus_handle(cx).is_focused(window) {
             window.focus(&self.focus, cx);
         }
-        if take {
-            let title = self.rename_input.read(cx).text().to_string();
+        let title = self.rename_input.read(cx).text().to_string();
+        // A field left as it opened names nothing: a title a Model or the
+        // harness gave while it was open is not written over with the old one.
+        if take && title_was_typed(&self.rename_was, &title) {
             self.dispatch_intent(AgentIntent::Action(ThreadAction::Rename { thread, title }), window, cx);
         }
         cx.notify();
@@ -785,7 +796,7 @@ mod tests {
     // Named one by one: GPUI's own `test` would stand in for Rust's.
     use super::{
         COPY_WIDTH, Dimmed, HarnessMark, MENU_EDGE, MenuEntry, MenuItem, harness_tip, ink_on, place_copy_menu,
-        place_menu, step_row,
+        place_menu, step_row, title_was_typed,
     };
 
     fn entries(enabled: &[bool]) -> Vec<MenuEntry> {
@@ -849,5 +860,17 @@ mod tests {
         assert_eq!(harness_tip(&mark(None)), "Claude Work");
         assert_eq!(harness_tip(&mark(Some(Dimmed::Off))), "Claude Work is off");
         assert_eq!(harness_tip(&mark(Some(Dimmed::Removed))), "Claude Work was removed");
+    }
+
+    #[test]
+    fn a_title_field_left_as_it_opened_names_nothing() {
+        assert!(!title_was_typed("Fix the list", "Fix the list"));
+        assert!(
+            !title_was_typed("Fix the list", "  Fix  the list "),
+            "spaces are not a new title"
+        );
+        assert!(title_was_typed("Fix the list", "Fix the thread list"));
+        // Emptied, it is the controller's to refuse, with a word to the person.
+        assert!(title_was_typed("Fix the list", ""));
     }
 }

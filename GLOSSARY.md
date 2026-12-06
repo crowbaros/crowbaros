@@ -122,7 +122,7 @@ A program the person runs to talk with the Agent, as themselves. It relays what 
 _Avoid_: Frontend, chat app
 
 **Lever Settings**:
-The app where the person sets the Agent up: its harness instances, where a new thread starts, and where the Agent's surface opens. It opens from the Agent's surface. Studio Settings is for the OS.
+The app where the person sets the Agent up: its harness instances, where a new thread starts, which Model writes a thread's title, and where the Agent's surface opens. It opens from the Agent's surface. Studio Settings is for the OS.
 _Avoid_: Agent settings, preferences
 
 **Person socket**:

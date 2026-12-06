@@ -66,6 +66,9 @@ struct TitleRun {
     text: String,
     deadline: Instant,
     outcome: Option<Result<String, String>>,
+    /// The title is no longer wanted: the run is ended as any other, and
+    /// what it wrote goes nowhere.
+    unwanted: bool,
 }
 
 pub(super) struct TitleCoordinator {
@@ -92,7 +95,9 @@ impl Default for TitleCoordinator {
 impl TitleCoordinator {
     /// Whether a title is being written for `thread_id`, or waits to be.
     pub(super) fn is_writing(&self, thread_id: &str) -> bool {
-        self.runs.values().any(|run| run.ask.thread_id == thread_id)
+        self.runs
+            .values()
+            .any(|run| !run.unwanted && run.ask.thread_id == thread_id)
             || self.waiting.iter().any(|ask| ask.thread_id == thread_id)
     }
 
@@ -163,7 +168,7 @@ fn head_and_tail(text: &str, max: usize) -> String {
 
 /// What is said in a thread, for the Model that titles it: the first message
 /// whole before anything else, then the newest turns for as long as they fit.
-fn conversation_for_title(record: &ThreadRecord) -> String {
+fn thread_so_far_for_title(record: &ThreadRecord) -> String {
     // A closing tag in what was said must not end the block it is quoted in.
     let quoted = |who: &str, text: &str| {
         let text = head_and_tail(text.trim(), MAX_MESSAGE_CHARS).replace("</conversation>", "</ conversation>");
@@ -222,7 +227,7 @@ pub(super) fn title_prompt(record: &ThreadRecord, regenerate: bool) -> String {
         ));
     }
     prompt.push_str("\n<conversation>\n");
-    prompt.push_str(&conversation_for_title(record));
+    prompt.push_str(&thread_so_far_for_title(record));
     prompt.push_str("\n</conversation>\n");
     prompt
 }
@@ -320,11 +325,9 @@ impl Service {
         }
         // A title a Model is still writing would be for a name the person
         // has since replaced.
-        self.end_title_runs_for(thread, log);
-        ok_with(vec![thread_updated(
-            thread,
-            json!({ "title": title, "titling": false }),
-        )])
+        let mut broadcasts = vec![thread_updated(thread, json!({ "title": title, "titling": false }))];
+        broadcasts.extend(self.end_title_runs_for(thread, log));
+        ok_with(broadcasts)
     }
 
     /// The person asks a Model for the thread's title again.
@@ -357,7 +360,7 @@ impl Service {
         }
     }
 
-    pub(super) fn handle_mark_unread(&mut self, value: &Value, unread: bool) -> RequestOutcome {
+    pub(super) fn handle_set_unread(&mut self, value: &Value, unread: bool) -> RequestOutcome {
         let thread = match thread_of(value) {
             Ok(thread) => thread,
             Err(outcome) => return outcome,
@@ -593,6 +596,7 @@ impl Service {
             text: String::new(),
             deadline: Instant::now() + self.titles.timeout,
             outcome: None,
+            unwanted: false,
         };
         if run.harness.is_initialized() {
             Self::open_title_session(&mut run);
@@ -675,11 +679,18 @@ impl Service {
         for event in events {
             let ended = "The harness ended before it wrote a title.";
             match event {
-                HarnessEvent::Initialized if matches!(run.phase, Phase::Starting) => Self::open_title_session(run),
+                HarnessEvent::Initialized if matches!(run.phase, Phase::Starting) && run.outcome.is_none() => {
+                    Self::open_title_session(run)
+                }
                 HarnessEvent::InitializeFailed { message } => run.outcome = Some(Err(message)),
                 HarnessEvent::SessionReady { session_id, .. } if matches!(run.phase, Phase::Session) => {
                     own_sessions.push(session_id.clone());
                     run.session = Some(session_id.clone());
+                    // A run that ended while its session was being opened
+                    // goes no further: the session is known now, to delete.
+                    if run.outcome.is_some() {
+                        continue;
+                    }
                     match run.model.clone() {
                         Some(model) => {
                             run.phase = Phase::Model;
@@ -744,6 +755,11 @@ impl Service {
         if run.outcome.is_none() {
             return Vec::new();
         }
+        // A session the harness is still opening is waited for, so that it
+        // can be deleted and is never taken for a thread.
+        if matches!(run.phase, Phase::Session) && run.session.is_none() && Instant::now() < run.deadline {
+            return Vec::new();
+        }
         if !matches!(run.phase, Phase::Deleting)
             && let Some(session) = run.session.clone()
             && run.harness.capabilities().supports_delete_session
@@ -761,6 +777,7 @@ impl Service {
         };
         run.harness.stop();
         let mut broadcasts = match run.outcome {
+            _ if run.unwanted => Vec::new(),
             Some(Ok(answer)) => self.title_written(&run.ask, &answer, log),
             Some(Err(why)) => self.title_failed(&run.ask, &why, log),
             None => Vec::new(),
@@ -774,8 +791,6 @@ impl Service {
             return self.title_failed(ask, "The Model wrote no title.", log);
         };
         let thread = ask.thread_id.as_str();
-        // The title is for the thread as it was named when it was asked
-        // for: one the person or its harness gave since stands.
         let current = match self.store.thread_title(thread) {
             Ok(Some(current)) => current,
             Ok(None) => {
@@ -788,7 +803,9 @@ impl Service {
                 return vec![thread_updated(thread, json!({ "titling": false }))];
             }
         };
-        let stands = current.0 != ask.was || (ask.asker.is_none() && current.1.is_some());
+        // A first title gives way to any title given since. One the person
+        // asked for stands over the harness's own, as a Model's does.
+        let stands = ask.asker.is_none() && (current.0 != ask.was || current.1.is_some());
         if stands {
             self.answer_title_asker(ask, Ok(()));
             return vec![thread_updated(thread, json!({ "titling": false }))];
@@ -836,7 +853,7 @@ impl Service {
 
     /// Ends the runs and the asks for `thread`'s title. Whoever asked for
     /// one hears that the thread has a title, which it has.
-    fn end_title_runs_for(&mut self, thread: &str, log: &mut Log) {
+    fn end_title_runs_for(&mut self, thread: &str, log: &mut Log) -> Vec<Broadcast> {
         let (ended, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.titles.waiting)
             .into_iter()
             .partition(|ask| ask.thread_id == thread);
@@ -848,16 +865,36 @@ impl Service {
             .titles
             .runs
             .iter()
-            .filter(|(_, run)| run.ask.thread_id == thread)
+            .filter(|(_, run)| !run.unwanted && run.ask.thread_id == thread)
             .map(|(id, _)| *id)
             .collect();
+        let mut broadcasts = Vec::new();
         for id in ids {
-            if let Some(run) = self.titles.runs.remove(&id) {
-                run.harness.stop();
-                self.answer_title_asker(&run.ask, Ok(()));
-                let _ = log.write(Event::Harness, &format!("ended the run writing a title for {thread}"));
+            let asker = self.titles.runs.get_mut(&id).map(|run| {
+                run.unwanted = true;
+                if run.outcome.is_none() {
+                    run.outcome = Some(Err("The title is no longer wanted.".to_string()));
+                }
+                if let Some(session) = run.session.as_deref() {
+                    run.harness.cancel_session(session);
+                }
+                // The run has as long to end as a session has to be deleted.
+                run.deadline = run.deadline.min(Instant::now() + DELETE_TIMEOUT);
+                TitleAsk {
+                    thread_id: run.ask.thread_id.clone(),
+                    asker: run.ask.asker.take(),
+                    was: String::new(),
+                }
+            });
+            if let Some(ask) = asker {
+                self.answer_title_asker(&ask, Ok(()));
             }
+            let _ = log.write(Event::Harness, &format!("ended the run writing a title for {thread}"));
+            broadcasts.extend(self.settle_title_run(id, log));
         }
+        // A title that waited its turn has it now.
+        broadcasts.extend(self.start_waiting_titles(log));
+        broadcasts
     }
 
     /// What Lever does for titles each time it wakes: reads what a run has
@@ -884,6 +921,7 @@ impl Service {
             }
             broadcasts.extend(self.settle_title_run(id, log));
         }
+        broadcasts.extend(self.start_waiting_titles(log));
         broadcasts
     }
 

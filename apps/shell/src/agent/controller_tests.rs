@@ -5736,6 +5736,11 @@ fn the_thread_the_drawer_shows_is_seen_once_and_one_marked_unread_stays_so_while
     )));
     let effects = ctrl.handle_event(unread(true, true));
     assert!(!seen(&effects, "t-1"), "{effects:?}");
+    assert_eq!(
+        ctrl.render_snapshot().kept_unread.as_deref(),
+        Some("t-1"),
+        "its row shows it unread"
+    );
 
     // In the list, no thread is being looked at.
     let effects = act(&mut ctrl, ThreadAction::List);
@@ -5752,4 +5757,61 @@ fn the_thread_the_drawer_shows_is_seen_once_and_one_marked_unread_stays_so_while
     // Until it comes back up, showing the thread.
     let effects = ctrl.handle_intent(AgentIntent::DrawerOpened);
     assert!(seen(&effects, "t-2"), "{effects:?}");
+}
+
+#[test]
+fn lever_is_told_again_that_a_thread_was_looked_at_after_a_lost_connection() {
+    let mut ctrl = controller_with_two_threads();
+    let unread_first = || {
+        let mut one = listed_thread("t-1", "First", "/home/person/Code/site");
+        one.unread = true;
+        AgentEvent::Threads {
+            threads: vec![one, listed_thread("t-2", "Second", "")],
+            finished: false,
+        }
+    };
+    let seen = |effects: &[AgentEffect]| {
+        has_command(
+            effects,
+            |cmd| matches!(cmd, AgentCommand::MarkUnread { thread, unread: false } if thread == "t-1"),
+        )
+    };
+    assert!(seen(&ctrl.handle_event(unread_first())));
+    // The connection goes before Lever answers, and comes back with the
+    // thread still unread: it is said again.
+    // Without that, its list coming again would not have Lever told twice.
+    assert!(!seen(&ctrl.handle_event(unread_first())));
+    let _ = ctrl.handle_event(AgentEvent::Disconnected);
+    let mut effects = ctrl.handle_event(AgentEvent::Connected {
+        status: status(true, true),
+        resumed: None,
+        preserved_thread: Some("t-1".into()),
+        resume_error: None,
+    });
+    effects.extend(ctrl.handle_event(unread_first()));
+    assert!(seen(&effects), "{effects:?}");
+}
+
+#[test]
+fn a_title_that_was_not_written_is_said_and_ends_nothing_the_person_has_under_way() {
+    let mut ctrl = controller_with_two_threads();
+    let _ = act(&mut ctrl, ThreadAction::RegenerateTitle("t-2".into()));
+    // The person sends in the thread in front before Lever says no title came.
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("carry on".into()));
+    let _ = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(ctrl.state().sending, "the message is on its way");
+    let effects = ctrl.handle_event(AgentEvent::Error {
+        code: "title-failed".into(),
+        message: "No title was written: The Model is out of credit.".into(),
+        request: None,
+    });
+    assert_eq!(
+        ctrl.state().error.as_deref(),
+        Some("No title was written: The Model is out of credit.")
+    );
+    assert!(ctrl.state().sending, "the send is still under way");
+    assert!(
+        !effects.iter().any(|e| matches!(e, AgentEffect::RevokeShare { .. })),
+        "{effects:?}"
+    );
 }

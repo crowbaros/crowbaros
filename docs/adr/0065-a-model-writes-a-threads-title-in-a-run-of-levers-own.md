@@ -15,7 +15,7 @@ These are the facts as read on `main` on December 5, 2026:
 
 - **A thread's title is the person's, a Model's, or its harness's, in that order.** The person names a thread in its row. A Model writes a title when the person asks, and for a new thread's first title where its harness writes none. The harness's own title for its session stands only until one of the other two is given.
 - **A Model writes a title in a run of Lever's own.** Lever starts a harness process for the one title, opens a session in it that is no thread's, gives it one prompt, and stops it when the answer is in. Nothing the run says reaches a thread's record.
-- **The run can do nothing but answer.** It is given none of CrowbarOS's tools. Anything it asks to do is refused, and ends it with no title. It ends after 90 seconds.
+- **The run is there to answer, and is given as little as its harness allows.** It is given none of CrowbarOS's tools. Claude Code is started with none of its own tools and none of the person's tool servers. Anything a run asks to do is refused, and ends it with no title. It ends after 90 seconds.
 - **The run leaves no session behind where the harness allows.** Claude Code is started so that it saves none and runs none of the person's hooks. A harness that can delete a session deletes the run's. Discovery never lists a run's session as a thread.
 - **The person says which harness instance and Model write titles**, in Lever Settings, and Lever keeps it in its settings file. With nothing set, the thread's own harness writes the title: on its small Model where Lever knows one, which is Claude Code's Haiku, and on the thread's own Model otherwise. When the instance the person set cannot run, the thread's own harness writes it.
 - **A new thread gets a first title from a Model only on Claude Code.** OpenCode titles its own sessions, and a program that speaks the Agent Client Protocol may. On those, a Model writes a title only when the person asks.
@@ -37,4 +37,5 @@ These are the facts as read on `main` on December 5, 2026:
 - A title's run sends the start and the newest part of a thread to the Model that writes it. When the person sets another instance for titles, that is another account, and may be another provider.
 - A harness that cannot delete a session, and has no way to save none, keeps the run's session in its own history.
 - A harness that takes long to start makes a title take as long.
+- A harness other than Claude Code keeps its own tools in a title's run. What it lets a session do without asking, such as reading a file, a run could do if what the thread says led the Model to. Lever refuses what the run asks for and cannot refuse what it does not ask for.
 - Lever's settings file gains `titles`, and its protocol gains `rename`, `regenerate-title`, and `set-title-model`.

@@ -1483,7 +1483,8 @@ person wrote.
 - `{"op":"regenerate-title","thread":"t-..."}` has a Model write the title
   again from the thread so far. The reply waits for the title: `{"reply":"ok"}`
   once the thread has it, or `error` with code `title-failed` and why none was
-  written. A thread that is being titled already answers `ok` at once. A thread
+  written. The title a Model writes when asked stands over one the harness
+  gave its session meanwhile. A thread that is being titled already answers `ok` at once. A thread
   whose history Lever has yet to read from its harness is refused
   (`needs-history`).
 - `{"op":"mark-unread","thread":"t-..."}` marks the thread unread, and
@@ -1502,7 +1503,12 @@ most), and takes the first line of the answer, without the quotes or the full
 stop a Model adds, up to 80 characters. The run is given none of CrowbarOS's
 tools, anything it asks to do is refused and ends it with no title, and it is
 ended after 90 seconds. Claude Code is started so that it saves no session of
-it and runs none of the person's hooks. A harness that can delete a session
+it, runs none of the person's hooks, and has none of its own tools or the
+person's tool servers (`--no-session-persistence`, `--tools ""`,
+`--strict-mcp-config`). Another harness keeps its own tools in the run, and
+what it lets a session do without asking, Lever cannot refuse. A run whose
+title is no longer wanted, because the person named the thread meanwhile, is
+ended the same way. A harness that can delete a session
 deletes the run's, and discovery never lists it as a thread. Two titles are
 written at once, and the rest wait.
 

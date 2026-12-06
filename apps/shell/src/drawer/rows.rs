@@ -120,7 +120,9 @@ pub(crate) fn row_title_or_untitled(title: &str) -> String {
 
 /// The folder a path ends in.
 fn last_folder(path: &str) -> &str {
-    path.trim_end_matches('/').rsplit('/').next().unwrap_or(path)
+    let folder = path.trim_end_matches('/').rsplit('/').next().unwrap_or(path);
+    // The root has no name but its own.
+    if folder.is_empty() { path } else { folder }
 }
 
 /// Whether `cwd` is the person's home, where a thread with no project works.
@@ -477,6 +479,10 @@ mod tests {
         let unknown = |cwd: &str| thread_row(&thread("x", cwd), &instances(), None, None, None, false, NOW);
         assert!(!unknown("/home/someone").has_project);
         assert_eq!(unknown("/home/someone/Projects/site").project, "site");
+        // A thread at the root of the machine is in a folder with no name
+        // but its own.
+        assert_eq!(unknown("/").project, "/");
+        assert_eq!(unknown("/srv/").project, "srv");
     }
 
     #[test]

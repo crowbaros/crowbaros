@@ -276,7 +276,8 @@ impl AcpHarness {
         dialect: Box<dyn AcpDialect>,
     ) -> Result<Self, HarnessSpawnError> {
         let cgroup_dir = options.cgroup_dir.clone();
-        let thread_id = options.thread_id.clone();
+        // A run of Lever's own, such as a title's, is not told it is a thread.
+        let thread_id = options.thread_id.clone().filter(|_| !options.unsaved);
         let wayland_display = options.wayland_display.clone();
         let (mut env_set, mut env_remove) = dialect.prepare_spawn_env(config, options);
         env_set.retain(|(k, _)| k != crate::actions::ENV_THREAD_ID);
