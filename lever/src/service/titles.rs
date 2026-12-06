@@ -383,6 +383,10 @@ impl Service {
         };
         let meta = match self.thread_meta_or_refuse(thread) {
             Ok(meta) => meta,
+            // A client says a thread was looked at on its own, as it shows
+            // the thread: that the thread has since gone is no refusal to
+            // put before the person.
+            Err(_) if !unread => return ok_with(Vec::new()),
             Err(outcome) => return outcome,
         };
         if unread && meta.latest_turn.is_none() {
@@ -527,6 +531,10 @@ impl Service {
     /// not asked for again.
     fn ask_for_title(&mut self, thread: &str, asked: bool, log: &mut Log) -> Result<Vec<Broadcast>, RequestOutcome> {
         let meta = self.thread_meta_or_refuse(thread)?;
+        // A thread on its way out, waiting on its harness, is titled no more.
+        if self.turns.deleting(thread) {
+            return Err(error_outcome("working", "This thread is being deleted."));
+        }
         if self.titles.is_writing(thread) {
             return Ok(Vec::new());
         }
@@ -675,7 +683,9 @@ impl Service {
             return Vec::new();
         };
         if !run.harness.on_writable() {
+            // The harness is gone, and its session with it.
             run.opening = false;
+            run.session = None;
             if run.outcome.is_none() {
                 run.outcome = Some(Err("The harness ended before it wrote a title.".to_string()));
             }
@@ -694,6 +704,16 @@ impl Service {
         let mut own_sessions = run.harness.take_new_probe_sessions();
         for event in events {
             let ended = "The harness ended before it wrote a title.";
+            // Once the run has its outcome, only how its session and its
+            // harness end still matters: nothing else it says is taken.
+            if run.outcome.is_some()
+                && !matches!(
+                    event,
+                    HarnessEvent::SessionReady { .. } | HarnessEvent::SessionDeleted { .. } | HarnessEvent::Exited
+                )
+            {
+                continue;
+            }
             match event {
                 HarnessEvent::Initialized if matches!(run.phase, Phase::Starting) && run.outcome.is_none() => {
                     Self::open_title_session(run)
@@ -754,9 +774,6 @@ impl Service {
                 }
                 _ => {}
             }
-            if run.outcome.is_some() && !matches!(run.phase, Phase::Deleting) {
-                break;
-            }
         }
         let instance_id = run.instance_id.clone();
         for session in own_sessions {
@@ -799,7 +816,9 @@ impl Service {
         let Some(run) = self.titles.runs.remove(&id) else {
             return Vec::new();
         };
-        let keep = self.pids_to_keep();
+        // Every harness still running, the other titles' among them, is
+        // left alone: this run is out of the list already.
+        let keep = self.active_harness_pids(None);
         run.harness.kill_tree(&keep);
         let mut broadcasts = match run.outcome {
             _ if run.unwanted => Vec::new(),
@@ -860,17 +879,16 @@ impl Service {
         broadcasts
     }
 
-    /// The processes a title run's end must leave alone: every harness of a
-    /// thread, and every other title's.
-    fn pids_to_keep(&self) -> Vec<u32> {
-        let mut keep = self.active_harness_pids(None);
-        keep.extend(self.titles.runs.values().filter_map(|run| run.harness.pid()));
-        keep
+    /// The harness process of each title's run. Lever's reaper of orphans
+    /// leaves them alone, so that a run's own check sees its harness exit.
+    pub(super) fn title_run_pids(&self) -> Vec<u32> {
+        self.titles.runs.values().filter_map(|run| run.harness.pid()).collect()
     }
 
     /// Ends the runs and the asks for `thread`'s title, which is no longer
     /// wanted: the person named the thread, archived it, or deleted it.
     pub(super) fn end_title_runs_for(&mut self, thread: &str, log: &mut Log) -> Vec<Broadcast> {
+        let waited = self.titles.waiting.len();
         self.titles.waiting.retain(|ask| ask.thread_id != thread);
         let ids: Vec<u64> = self
             .titles
@@ -880,6 +898,11 @@ impl Service {
             .map(|(id, _)| *id)
             .collect();
         let mut broadcasts = Vec::new();
+        // Whoever shows the thread is told its title is no longer being
+        // written, whatever becomes of the thread after.
+        if !ids.is_empty() || self.titles.waiting.len() < waited {
+            broadcasts.push(thread_updated(thread, json!({ "titling": false })));
+        }
         for id in ids {
             if let Some(run) = self.titles.runs.get_mut(&id) {
                 run.unwanted = true;
@@ -914,10 +937,14 @@ impl Service {
                 continue;
             }
             let now = Instant::now();
-            if run.outcome.is_none() && (run.harness.has_exited() || run.harness.fault().is_some()) {
+            if run.harness.has_exited() || run.harness.fault().is_some() {
+                // A harness that is gone opens and deletes no session,
+                // whatever became of the title: the run waits on neither.
                 run.session = None;
                 run.opening = false;
-                run.outcome = Some(Err("The harness ended before it wrote a title.".to_string()));
+                if run.outcome.is_none() {
+                    run.outcome = Some(Err("The harness ended before it wrote a title.".to_string()));
+                }
             } else if run.outcome.is_none() && now >= run.deadline {
                 run.outcome = Some(Err("The Model took too long to write a title.".to_string()));
             } else if matches!(run.phase, Phase::Deleting) && now >= run.deadline {
@@ -932,8 +959,9 @@ impl Service {
     /// Ends every run at once, as Lever stops.
     pub(super) fn stop_title_runs(&mut self) {
         self.titles.waiting.clear();
+        let runs = std::mem::take(&mut self.titles.runs);
         let keep = self.active_harness_pids(None);
-        for (_, run) in std::mem::take(&mut self.titles.runs) {
+        for (_, run) in runs {
             run.harness.kill_tree(&keep);
         }
     }

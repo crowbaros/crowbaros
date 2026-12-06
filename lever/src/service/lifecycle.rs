@@ -93,10 +93,6 @@ impl Service {
                 "Stop this thread and wait for it to finish before deleting it.",
             );
         }
-        // A title being written for the thread is no longer wanted, whether
-        // its record goes now or once its harness has deleted its session.
-        let ended_titles = self.end_title_runs_for(thread, log);
-        self.pending_peer_broadcasts.extend(ended_titles);
         // Delete retired (pre-move) sessions first, then the thread's current
         // session last, skipping any session ID currently owned by another live
         // thread in the harness. Each succeeded delete is persisted in
@@ -131,6 +127,11 @@ impl Service {
                 });
             }
         }
+        // The delete goes ahead from here. A title being written for the
+        // thread is no longer wanted, whether its record goes now or once
+        // its harness has deleted its session.
+        let ended_titles = self.end_title_runs_for(thread, log);
+        self.pending_peer_broadcasts.extend(ended_titles);
         if !sessions.is_empty() {
             let runnable = instance_id.as_deref().filter(|id| {
                 self.resolve_runnable_instance(id, true, meta.harness_name.as_deref())

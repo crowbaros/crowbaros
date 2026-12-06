@@ -7995,8 +7995,18 @@ impl Render for AgentSurface {
             .flex()
             .key_context("AgentSurface")
             .track_focus(&self.focus)
-            .on_action(cx.listener(|_, _: &Next, w, cx| w.focus_next(cx)))
-            .on_action(cx.listener(|_, _: &Previous, w, cx| w.focus_prev(cx)))
+            // While a row's menu is up the keyboard stays with it: Tab moves
+            // to nothing behind the menu.
+            .on_action(cx.listener(|this, _: &Next, w, cx| {
+                if this.thread_menu.is_none() {
+                    w.focus_next(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Previous, w, cx| {
+                if this.thread_menu.is_none() {
+                    w.focus_prev(cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &composer::Up, w, cx| {
                 if !this.step_share_menu(true, cx) {
                     this.dispatch_intent(AgentIntent::StepMenu(-1), w, cx);

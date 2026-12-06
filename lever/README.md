@@ -1491,7 +1491,8 @@ person wrote.
 - `{"op":"mark-unread","thread":"t-..."}` marks the thread unread, and
   `{"op":"seen","thread":"t-..."}` says the person looked at it. Each replies
   `{"reply":"ok"}`, and broadcasts `thread-updated` with `unread` when that
-  changed it.
+  changed it. A `seen` for a thread that has gone is answered `ok` too: a
+  client says it on its own, and there is nothing to refuse.
 - `{"op":"transcript","thread":"t-..."}` replies
   `{"reply":"transcript","thread":"t-...","markdown":"..."}`: the thread as
   Markdown, its title as a heading, then each message under **You** and each
@@ -1521,7 +1522,8 @@ what it lets a session do without asking, Lever cannot refuse. A run whose
 title is no longer wanted, because the person named, archived, or deleted the
 thread meanwhile, is ended the same way. A harness that can delete a session
 deletes the run's, and discovery never lists it as a thread. When the run
-ends, its process and every process under it are ended. Two titles are
+ends, its process and every process under it are ended. A thread that is
+being deleted is refused a title (`working`). Two titles are
 written at once, and the rest wait.
 
 **Which Model writes it.** `titles` in `lever.json` names a harness instance

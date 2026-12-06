@@ -631,11 +631,15 @@ impl Service {
             .any(|s| s.instance_id == instance_id && s.free_models_stale)
     }
 
+    /// The harness processes Lever has running, a title's run among them:
+    /// what ending another harness's processes, or reaping orphans, must
+    /// leave alone.
     pub(super) fn active_harness_pids(&self, exclude: Option<&HarnessKey>) -> Vec<u32> {
         self.harnesses
             .iter()
             .filter(|(k, _)| exclude != Some(*k))
             .filter_map(|(_, s)| s.harness.pid())
+            .chain(self.title_run_pids())
             .collect()
     }
 

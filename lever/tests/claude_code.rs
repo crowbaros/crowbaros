@@ -1650,7 +1650,9 @@ fn claude_threads_first_title_is_written_by_its_small_model_in_a_run_that_saves_
     // It has none of Claude Code's own tools, nor the person's tool servers.
     let tools = argv.iter().position(|a| *a == "--tools").expect("--tools is given");
     assert_eq!(argv.get(tools + 1), Some(&""), "{argv:?}");
-    // A machine whose tool servers are managed for it keeps those.
+    // A machine whose tool servers are managed for it keeps those: Lever
+    // gives the flag only where there is no managed file, as it does for
+    // its probes, so what this expects follows the machine it runs on.
     assert_eq!(
         argv.contains(&"--strict-mcp-config"),
         !Path::new("/etc/claude-code/managed-mcp.json").exists(),

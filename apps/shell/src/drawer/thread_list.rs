@@ -95,6 +95,13 @@ pub(crate) fn copy_menu_beside(menu_left: f32, width: f32, within: f32) -> Optio
     }
 }
 
+/// Whether the menu Copy opens is open after a press on Copy. Beside the
+/// menu it is open already, as the pointer came to Copy, and a press keeps
+/// it. Over the menu, a second press puts it away to show what it covers.
+pub(crate) fn copy_open_after_press(beside: bool, open: bool) -> bool {
+    beside || !open
+}
+
 /// Whether the person changed the title in the field it is named in.
 pub(crate) fn title_was_typed(opened_with: &str, now: &str) -> bool {
     let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -529,10 +536,7 @@ impl AgentSurface {
         let action = match item {
             MenuItem::Copy => {
                 if let Some(menu) = self.thread_menu.as_mut() {
-                    // Beside the menu it is open already, as the pointer
-                    // came to Copy, and a press keeps it. Over the menu, a
-                    // second press puts it away to show what it covers.
-                    menu.copy_open = menu.copy_beside || !menu.copy_open;
+                    menu.copy_open = copy_open_after_press(menu.copy_beside, menu.copy_open);
                     menu.copy_row = None;
                 }
                 cx.notify();
@@ -818,8 +822,8 @@ impl AgentSurface {
 mod tests {
     // Named one by one: GPUI's own `test` would stand in for Rust's.
     use super::{
-        COPY_WIDTH, Dimmed, HarnessMark, MENU_EDGE, MenuEntry, MenuItem, copy_menu_beside, harness_tip, ink_on,
-        place_copy_menu, place_menu, step_row, title_was_typed,
+        COPY_WIDTH, Dimmed, HarnessMark, MENU_EDGE, MenuEntry, MenuItem, copy_menu_beside, copy_open_after_press,
+        harness_tip, ink_on, place_copy_menu, place_menu, step_row, title_was_typed,
     };
 
     fn entries(enabled: &[bool]) -> Vec<MenuEntry> {
@@ -874,6 +878,12 @@ mod tests {
         assert_eq!(copy_menu_beside(100., COPY_WIDTH, 900.), Some(312.));
         assert_eq!(copy_menu_beside(676., COPY_WIDTH, 900.), Some(512.));
         assert_eq!(copy_menu_beside(100., COPY_WIDTH, 420.), None);
+        // A press on Copy never closes what the pointer's coming opened
+        // beside the menu, and opens and closes the one over it.
+        assert!(copy_open_after_press(true, true));
+        assert!(copy_open_after_press(true, false));
+        assert!(copy_open_after_press(false, false));
+        assert!(!copy_open_after_press(false, true));
     }
 
     #[test]
