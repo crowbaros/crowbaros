@@ -4,6 +4,7 @@ import json
 import time
 
 from desktop_session import AGENT_TERMINAL_SETUP, CANVAS, DRAWER_POINT, drawer_reached_lever_idle, like
+from guest import Unsupported
 
 
 def agent_surface(session):
@@ -134,7 +135,15 @@ def agent_surface(session):
     # A second display, to the right of the first: the drawer comes up
     # on whichever the pointer is on. QEMU's tablet covers both.
     connected = session.count('output connected name=Virtual-2')
-    session.guest.plug_monitor(1, 1024, 768)
+    try:
+        session.plug_display(1, 1024, 768)
+    except Unsupported as reason:
+        # The checks that follow, each recorded as skipped, and why.
+        for name in ['the second display is to the right of the first',
+                     *(f"with two displays, Super+Space brings the Agent's surface up on {output}, "
+                       'where the pointer is' for output in ('Virtual-2', 'Virtual-1'))]:
+            session.skip(name, f'no second display: {reason}')
+        return
     session.wait('the second display comes up',
                  lambda: session.count('output connected name=Virtual-2') > connected)
     session.displays({'op': 'configure_output', 'name': 'Virtual-2', 'x': 1280, 'y': 0})
@@ -146,7 +155,7 @@ def agent_surface(session):
     for output, (x, y), head, place, width, point in (
             ('Virtual-2', (1280 + 500, 300), 1, 'at=1963,0 size=341x768', 341, (1024 - 30, 600)),
             ('Virtual-1', (600, 400), 0, 'at=853,0 size=427x960', 427, DRAWER_POINT)):
-        session.qmp.pointer(x / (1280 + 1024), y / 960)
+        session.point_at(x, y)
         # The empty output and drawer may share the theme's canvas.
         # Compare the header's content against the pre-summon display.
         region = ((1280 if head == 0 else 1024) - width + 16, 12, 180, 130)

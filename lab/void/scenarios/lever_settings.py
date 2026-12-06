@@ -16,7 +16,10 @@ void_base = guest.void_base
 
 APP_ID = 'com.crowbaros.LeverSettings'
 # The lab display is 1280 by 960. Fulcrum centres Lever Settings' 980 by 720
-# window below the bar, so its top left corner lands here.
+# window below the bar, so its top left corner lands here. These points are on
+# the lab's canvas: another target places them on its own display, keeping
+# each one's distance from the middle (#619), so on a display of another size
+# they hold only while the window keeps its size there.
 ORIGIN = (150, 108)
 # Where controls sit in the window, from its top left corner.
 CLAUDE_CODE_ROW = (290, 208)

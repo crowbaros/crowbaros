@@ -290,10 +290,10 @@ def between_apps(session):
         session.key('meta_l', 'right')
         time.sleep(0.5)
         session.capture('09-drag-and-drop')
-        session.qmp.pointer(320 / 1280, 480 / 960)
+        session.point(320, 480)
         session.button(True)
         for x in range(400, 1000, 80):
-            session.qmp.pointer(x / 1280, 480 / 960)
+            session.point(x, 480)
         session.button(False)
         session.wait('the drop', lambda: f'dropped dragged-{token}' in output('drop'))
         session.check('what the person drags from one app drops on another',
@@ -328,7 +328,7 @@ def display_unplugged(session):
     app = session.run('pgrep -x foot').split()
     shell_from, compositor_from = len(session.shell_log()), len(session.compositor_log())
     session.run(f'echo off > {status}')
-    session.guest.plug_monitor(0, 1024, 768)
+    session.plug_display(0, 1024, 768)
     session.wait('the display goes away',
                  lambda: 'output disconnected name=Virtual-1' in session.compositor_log()[compositor_from:])
     session.wait('the shell waits for a display',
@@ -342,7 +342,7 @@ def display_unplugged(session):
                   f'started {starts} times')
     before = session.layer_commits()
     session.run(f'echo detect > {status}')
-    session.guest.plug_monitor(0, 1280, 960)
+    session.plug_display(0, 1280, 960)
     session.wait('the display comes back',
                  lambda: 'output connected name=Virtual-1' in session.compositor_log()[compositor_from:])
     session.wait('the shell sees the display', lambda: 'SHELL display connected' in session.shell_log()[shell_from:])

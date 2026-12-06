@@ -9,7 +9,6 @@ import time
 import zlib
 
 from desktop_session import encode_recording, like
-import guest
 from scenarios import shell as shell_scenarios
 
 
@@ -383,19 +382,18 @@ def _viewer_pan(session, theme):
     session.key('ctrl', 'equal')
     frames = session.work / f'viewer-image-{theme}-motion'
     frames.mkdir()
-    session.qmp.pointer(640 / 1280, 480 / 960)
+    session.point(640, 480)
     session.button(True)
     try:
         for frame in range(18):
             step = max(0, min(frame - 2, 12))
-            session.qmp.pointer((640 - step * 24) / 1280, (480 - step * 12) / 960)
-            session.qmp.screendump(frames / f'frame-{frame:03d}.png', 0)
+            session.point(640 - step * 24, 480 - step * 12)
+            session.capture(f'{frames.name}/frame-{frame:03d}')
     finally:
         session.button(False)
-    _, _, before = guest.png_pixels(frames / 'frame-000.png')
-    _, _, after = guest.png_pixels(frames / 'frame-017.png')
     session.check(f'Viewer pans the zoomed image in {theme}',
-                  before[480][640 * 3:641 * 3] != after[480][640 * 3:641 * 3])
+                  session.pixel_of(f'{frames.name}/frame-000', 640, 480)
+                  != session.pixel_of(f'{frames.name}/frame-017', 640, 480))
     encode_recording(frames, session.work / f'viewer-image-{theme}-motion.mp4')
     session.key('ctrl', '0')
     session.key('meta_l', 'f')
@@ -488,13 +486,12 @@ def viewer_check(session, theme):
 
                 def text_panel_drawn():
                     name = f'viewer-pdf-{theme}-selection'
-                    session.capture(name)
-                    width, height, rows = guest.png_pixels(session.work / f'{name}.png')
+                    # The right of the display, from 300 to 32 pixels short
+                    # of its edge, below the toolbar.
+                    pixels = session.region(name, 980, 220, 268, 180)
                     ink = (216, 229, 236) if theme == 'dark' else (8, 13, 18)
-                    count = sum(all(abs(pixel[c] - ink[c]) < 30 for c in range(3))
-                                for y in range(220, min(400, height))
-                                for x in range(width - 300, width - 32)
-                                for pixel in [rows[y][x * 3:x * 3 + 3]])
+                    count = sum(all(abs(pixels[at + c] - ink[c]) < 30 for c in range(3))
+                                for at in range(0, len(pixels), 3))
                     return count > 50
 
                 session.wait('Viewer draws selectable PDF text', text_panel_drawn)
@@ -823,11 +820,11 @@ subprocess.run(['wl-copy', '--type', 'x-special/gnome-copied-files'], input=payl
             session.key('home')
             session.key('shift', 'down')
             files(target, target, 'right')
-            session.qmp.pointer(290 / 1280, 94 / 960)
+            session.point(290, 94)
             session.button(True)
             try:
                 for x in range(300, 921, 40):
-                    session.qmp.pointer(x / 1280, 94 / 960)
+                    session.point(x, 94)
                     time.sleep(0.05)
             finally:
                 session.button(False)

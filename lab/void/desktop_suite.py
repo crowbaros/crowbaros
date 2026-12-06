@@ -16,6 +16,7 @@ from typing import Callable
 
 from scenarios import (agent_surface, agent_threads, apps, default_apps, fulcrum, launcher_entries, lever_settings,
                        notifications, portal, screenshot, shell, snapshots)
+from guest import Unsupported
 from scorecard import SCENARIO_SKIPPED
 
 SETTINGS_CLASS = 'com.crowbaros.StudioSettings'
@@ -83,9 +84,14 @@ def settings(session, state):
 
 def second_display(session, state):
     """A second display plugged in to the right of the first, as the Agent's
-    surface scenario leaves it."""
+    surface scenario leaves it. A target that cannot plug one in runs the
+    scenario on one display, and the log says why."""
     connected = session.count('output connected name=Virtual-2')
-    session.guest.plug_monitor(1, 1024, 768)
+    try:
+        session.plug_display(1, 1024, 768)
+    except Unsupported as reason:
+        session.log(f'SETUP: no second display: {reason}')
+        return
     session.wait('the second display comes up', lambda: session.count('output connected name=Virtual-2') > connected)
     session.displays({'op': 'configure_output', 'name': 'Virtual-2', 'x': 1280, 'y': 0})
     session.wait('the second display is to the right of the first', lambda: any(
@@ -118,6 +124,9 @@ class Scenario:
     needs: tuple = ('unlocked',)
     in_suite: bool = True
     leaves: tuple = ()
+    # Why only the VM can run it, for a scenario that needs what QEMU alone
+    # does; empty for one that runs on real hardware too.
+    vm_only: str = ''
 
 
 def _compositor_restart(session, state):
@@ -164,7 +173,9 @@ SCENARIOS = (
     Scenario('rendering-idle', 'Fulcrum records what it draws, and a still desktop draws nothing',
              lambda session, state: fulcrum.rendering_and_idle(session), needs=('unlocked', 'settings')),
     Scenario('display-unplugged', 'The only display is unplugged and plugged in again',
-             lambda session, state: fulcrum.display_unplugged(session), needs=('unlocked', 'terminal')),
+             lambda session, state: fulcrum.display_unplugged(session), needs=('unlocked', 'terminal'),
+             vm_only="it unplugs the display by forcing QEMU's connector off and raising QEMU's hotplug "
+                     'event, which a real display has no way to do from software'),
     Scenario('reboot-persistence', 'What the person saved survives a reboot; the popovers and OSD, in Light',
              lambda session, state: shell.reboot_persistence_and_light_popovers(session, state['saved']),
              needs=('unlocked', 'light')),
@@ -205,9 +216,15 @@ BY_NAME = {scenario.name: scenario for scenario in SCENARIOS}
 
 
 def start(session):
-    """QMP to the booted guest, and the shell ready."""
-    session.qmp = session.guest.qmp()
+    """The target's keyboard, pointer, and captures, and the shell ready."""
+    session.connect()
     session.ready()
+
+
+def vm_only():
+    """Each scenario only the VM can run, with the reason: what a target
+    that is not the VM skips."""
+    return {scenario.name: scenario.vm_only for scenario in SCENARIOS if scenario.vm_only}
 
 
 def skipped(session, name, reason):

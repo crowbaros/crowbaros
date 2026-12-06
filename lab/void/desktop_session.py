@@ -1,10 +1,20 @@
 """Deep guest driver for the CrowbarOS desktop check.
 
 `DesktopSession` sits at the seam between the scenario suite (`scenarios/`)
-and the underlying VM (`guest.Guest` + `guest.Qmp`, or fake test adapters).
-It owns evidence logging, guest command execution, QMP input and captures,
+and the target it drives: the VM (`guest.Guest`, whose devices are QEMU's,
+over `guest.Qmp`), real hardware (`hardware.Machine`, whose devices are a
+uinput keyboard and pointer and `grim`), or fake test adapters. It owns
+evidence logging, command execution over SSH, input and captures,
 pixel/region comparisons, shell/Fulcrum/Lever IPC queries, and `~/.config`
-backup/restore.
+backup/restore. The scenarios reach the target through it alone, and never
+ask which target it is.
+
+Points come in two kinds. A point on the lab's canvas, the VM's 1280 by 960
+display where the scenarios' fixed points were measured, goes to `click`,
+`point`, `scroll`, `pixel`, and `region`; the target places it on its own
+display (`placement`). A point found at run time on the desktop, from
+Fulcrum, the shell's control socket, or a window's tree, goes to `click_at`
+and `point_at`, in logical pixels.
 """
 import base64
 from contextlib import contextmanager
@@ -168,6 +178,15 @@ else:
 """
 
 
+def display_request(request):
+    """Guest Python that makes one request of the shell's display bridge and
+    prints the reply."""
+    return ("import json, socket; s=socket.socket(socket.AF_UNIX); s.settimeout(3); "
+            "s.connect('/run/crowbar-displays/socket'); "
+            f"s.sendall({json.dumps(json.dumps(request) + chr(10))}.encode()); "
+            "print(s.makefile('rb').readline().decode())")
+
+
 class ScenarioEvidence(evidence_mod.EvidenceLog):
     """The desktop check's evidence: each row names the scenario that
     recorded it, or holds `None` when no scenario had begun. `begun` lists
@@ -196,11 +215,18 @@ class ScenarioEvidence(evidence_mod.EvidenceLog):
 class DesktopSession:
     """Driver for one booted CrowbarOS desktop guest run."""
 
-    def __init__(self, vm, qmp=None, evidence=None):
+    def __init__(self, vm, devices=None, evidence=None):
+        # The target: SSH to it, and what it can do. A test's fake guest
+        # places points as the VM does, and hides nothing.
         self.guest = vm
         self.work = vm.work
+        self.placement = getattr(vm, 'placement', guest.LAB_DISPLAY)
+        self.redact = getattr(vm, 'redact', lambda text: text)
         self.evidence = evidence or ScenarioEvidence(self.work / 'desktop.log', separator=' — ')
-        self.qmp = qmp
+        # The keyboard, pointer, and captures, once `connect` has them.
+        self.devices = devices
+        # Each capture the run took, by name, and the scenario that took it.
+        self.shots = {}
         # The harness behind the Agent's scenarios, when a scenario installed
         # one in place of the OpenCode Base pins: name, version, and how the
         # version was read.
@@ -223,7 +249,11 @@ class DesktopSession:
     def skip(self, name, reason):
         """A check this target cannot run, and why. It neither passes nor
         fails, and the scorecard shows it skipped."""
-        self.evidence.skip(name, reason)
+        self.evidence.skip(name, self.redact(str(reason)))
+
+    def connect(self):
+        """The target's keyboard, pointer, and captures."""
+        self.devices = self.guest.devices(self.layout)
 
     def note_harness(self, name, version, how):
         """The harness the Agent's scenarios ran on, for the scorecard, when
@@ -236,22 +266,22 @@ class DesktopSession:
 
     def close(self):
         try:
-            if self.qmp is not None:
+            if self.devices is not None:
                 try:
-                    self.qmp.close()
+                    self.devices.close()
                 finally:
-                    self.qmp = None
+                    self.devices = None
         finally:
             self.evidence.close()
 
     def log(self, message):
-        self.evidence.log(message)
+        self.evidence.log(self.redact(message))
 
     def record(self, name, condition, detail=''):
-        return self.evidence.record(name, condition, detail)
+        return self.evidence.record(name, condition, self.redact(detail))
 
     def check(self, name, condition, detail=''):
-        return self.evidence.check(name, condition, detail, fatal=True)
+        return self.evidence.check(name, condition, self.redact(detail), fatal=True)
 
     def failed(self):
         return self.evidence.failed()
@@ -355,39 +385,88 @@ class DesktopSession:
     def ready(self):
         return self.wait('shell ready', lambda: self.snapshot().get('connected'))
 
+    def layout(self):
+        """The displays as the desktop lays them out, in logical pixels, from
+        the shell's display bridge. Read without a line in the log: a click
+        may read it."""
+        code = display_request({'op': 'outputs'})
+        person = self.person()[0]
+        result = self.guest.ssh(f'chpst -u {person}:{person} python3 -c ' + shlex.quote(code), check=False, timeout=10)
+        try:
+            outputs = json.loads(result.stdout)['outputs']
+        except (ValueError, KeyError, TypeError):
+            raise RuntimeError('the display bridge gave no layout: ' + (result.stdout + result.stderr).strip())
+        if not outputs:
+            raise RuntimeError('the desktop has no display')
+        return guest.logical(outputs)
+
+    def point(self, x, y):
+        """Move the pointer to a point on the lab's canvas, which the target
+        places on its first display."""
+        self.devices.pointer(*self.placement.lab(x, y, layout=self.layout))
+
+    def point_at(self, x, y):
+        """Move the pointer to a point found on the desktop, in logical pixels."""
+        self.devices.pointer(*self.placement.desktop(x, y, self.layout))
+
     def click(self, x, y):
-        self.qmp.pointer(x / 1280, y / 960)
-        self.qmp.click()
+        """Click a point on the lab's canvas, placed on the first display."""
+        self.point(x, y)
+        self.devices.click()
 
     def click_v1(self, x, y):
-        """Click coordinates on Virtual-1 when Virtual-2 (1024x768) is plugged to its right."""
-        self.qmp.pointer(x / (1280 + 1024), y / 960)
-        self.qmp.click()
+        """Click a point of the lab's canvas on the first display while a
+        second (1024x768) is plugged in to its right. A target with one
+        display places it as `click` does."""
+        self.devices.pointer(*self.placement.lab(x, y, beside=1024, layout=self.layout))
+        self.devices.click()
+
+    def click_at(self, x, y):
+        """Click a point found on the desktop, in logical pixels: from
+        Fulcrum, the shell's control socket, or a window's tree."""
+        self.point_at(x, y)
+        self.devices.click()
 
     def key(self, *keys):
         for key in keys:
-            self.qmp.key(key, True)
+            self.devices.key(key, True)
         for key in reversed(keys):
-            self.qmp.key(key, False)
+            self.devices.key(key, False)
 
     def type(self, text):
         for seq in qmp_keys_for_text(text):
             self.key(*seq)
 
     def button(self, down):
-        self.qmp.command('input-send-event', events=[{'type': 'btn', 'data': {'down': down, 'button': 'left'}}])
+        self.devices.button('left', down)
         time.sleep(0.15)
 
+    def double_click(self):
+        """Two quick clicks where the pointer is."""
+        for down in (True, False, True, False):
+            self.devices.button('left', down)
+            time.sleep(0.05)
+
     def scroll(self, x, y, direction='down', count=1, delay=0.0):
-        """Scroll the mouse wheel at `(x, y)` on a 1280x960 display."""
+        """Scroll the mouse wheel at a point on the lab's canvas."""
         btn = 'wheel-down' if direction == 'down' else 'wheel-up'
-        self.qmp.pointer(x / 1280, y / 960)
+        self.point(x, y)
         for _ in range(count):
             for down in (True, False):
-                self.qmp.command('input-send-event', events=[
-                    {'type': 'btn', 'data': {'down': down, 'button': btn}}])
+                self.devices.button(btn, down)
             if delay:
                 time.sleep(delay)
+
+    def plug_display(self, head, width, height):
+        """Plug a display into a connector. A target that cannot says why,
+        by raising `guest.Unsupported`."""
+        self.guest.plug_monitor(head, width, height)
+
+    def reboot(self, program='reboot'):
+        """Reboot with `program`, in the background so SSH can answer first,
+        once the target is ready to come back to the same disk."""
+        self.guest.prepare_reboot()
+        self.run(f"nohup sh -c 'sleep 1; {program}' >/dev/null 2>&1 &")
 
     def shell_log(self):
         return self.guest.ssh('cat /var/log/crowbar-shell.log', check=False).stdout
@@ -415,24 +494,56 @@ class DesktopSession:
         self.key('ret')
 
     def capture(self, name, head=0):
-        self.qmp.screendump(self.work / f'{name}.png', head)
+        """Capture a display as `name`.png in the run's directory; `name` may
+        hold a folder. A desktop that refuses a capture while it is locked,
+        as Fulcrum refuses a client, has the capture recorded as skipped."""
+        path = self.work / f'{name}.png'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            self.devices.screendump(path, head)
+        except guest.CaptureRefused as refused:
+            if not self.snapshot().get('locked'):
+                raise
+            self.skip(f'capture {name}', f'the locked desktop gives no pixels to a capture: {refused}')
+            return
+        if '/' not in name:
+            self.shots[name] = self.scenario
+
+    def box(self, name, x, y, width, height, head=0):
+        """A box on the lab's canvas, as the target places it in the pixels of
+        the capture `name`: its left, top, width, and height there."""
+        size = guest.png_pixels(self.work / f'{name}.png')[:2]
+        left, top, width, height = self.placement.image((x, y, width, height), head, size, self.layout)
+        if not (0 <= left < left + width <= size[0] and 0 <= top < top + height <= size[1]):
+            raise ValueError(f'{name}.png is {size[0]} by {size[1]}, and has no region at '
+                             f'{left},{top} {width}x{height}')
+        return left, top, width, height
+
+    def region_of(self, name, x, y, width, height, head=0):
+        """The pixels of a box on the lab's canvas in the capture `name`,
+        three bytes a pixel, row by row."""
+        left, top, width, height = self.box(name, x, y, width, height, head)
+        rows = guest.png_pixels(self.work / f'{name}.png')[2]
+        return b''.join(row[3 * left:3 * (left + width)] for row in rows[top:top + height])
+
+    def pixel_of(self, name, x, y, head=0):
+        """The colour of a point on the lab's canvas in the capture `name`:
+        red, green, and blue. On a display at a scale above 1, a logical
+        pixel is several, and this is the first."""
+        left, top, _, _ = self.box(name, x, y, 1, 1, head)
+        row = guest.png_pixels(self.work / f'{name}.png')[2][top]
+        return tuple(row[3 * left:3 * left + 3])
 
     def pixel(self, name, x, y, head=0):
         """Captures a display as `name`, and returns the colour of one of its
         pixels: red, green, and blue."""
         self.capture(name, head)
-        width, height, rows = guest.png_pixels(self.work / f'{name}.png')
-        if not (0 <= x < width and 0 <= y < height):
-            raise ValueError(f'{name}.png is {width} by {height}, and has no pixel at {x},{y}')
-        return tuple(rows[y][3 * x:3 * x + 3])
+        return self.pixel_of(name, x, y, head)
 
     def region(self, name, x, y, width, height, head=0):
         """Read a region, including content that separates equal backgrounds."""
         self.capture(name, head)
-        image_width, image_height, rows = guest.png_pixels(self.work / f'{name}.png')
-        if not (0 <= x < x + width <= image_width and 0 <= y < y + height <= image_height):
-            raise ValueError('screenshot region is outside the display')
-        return b''.join(row[3 * x:3 * (x + width)] for row in rows[y:y + height])
+        return self.region_of(name, x, y, width, height, head)
 
     def count(self, text, log='/var/log/crowbar-compositor.log'):
         """How many lines of a log in the guest hold `text`."""
@@ -462,11 +573,7 @@ class DesktopSession:
     def displays(self, request):
         """One request to the shell's display bridge, as Studio Settings
         makes it, and its reply."""
-        code = ("import json, socket; s=socket.socket(socket.AF_UNIX); s.settimeout(3); "
-                "s.connect('/run/crowbar-displays/socket'); "
-                f"s.sendall({json.dumps(json.dumps(request) + chr(10))}.encode()); "
-                "print(s.makefile('rb').readline().decode())")
-        return json.loads(self.python(code, self.person()[0]))
+        return json.loads(self.python(display_request(request), self.person()[0]))
 
     def clipboard(self, mime, app_class='com.crowbaros.Viewer'):
         """Read the compositor's actual selection as another ordinary client."""
@@ -565,12 +672,12 @@ print(base64.b64encode(result.stdout).decode('ascii'))
         for name, command in commands.items():
             try:
                 r = self.guest.ssh(command, check=False, timeout=6)
-                (self.work / name).write_text(r.stdout + r.stderr)
+                (self.work / name).write_text(self.redact(r.stdout + r.stderr))
             except (OSError, subprocess.TimeoutExpired) as error:
-                (self.work / name).write_text(str(error))
+                (self.work / name).write_text(self.redact(str(error)))
         try:
-            if self.qmp is None:
-                self.qmp = self.guest.qmp()
+            if self.devices is None:
+                self.connect()
             self.capture('final-or-failure')
-        except (OSError, RuntimeError, ValueError) as error:
+        except (OSError, RuntimeError, ValueError, guest.CaptureRefused) as error:
             self.log(f'Could not capture final display: {error}')

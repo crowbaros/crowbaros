@@ -50,7 +50,7 @@ def rollback(session):
                   json.loads(session.run(list_cmd))['pending'] == name
                   and session.run(f'cat {marker}').strip() == 'later')
     boot = session.run('cat /proc/sys/kernel/random/boot_id').strip()
-    session.run("nohup sh -c 'sleep 1; /usr/bin/reboot' >/dev/null 2>&1 &")
+    session.reboot('/usr/bin/reboot')
     session.wait('the selected system boots',
                  lambda: (r := session.guest.ssh('cat /proc/sys/kernel/random/boot_id', check=False,
                                                   timeout=6)).returncode == 0 and r.stdout.strip() != boot,

@@ -190,12 +190,9 @@ with conf.open('a') as stream:
             session.capture('files-' + kind)
             # Enter the new tiled window even when the last row was at the
             # same coordinates. Double-click the first row in List view.
-            session.qmp.pointer(0.75, 0.5)
-            session.qmp.pointer(290 / 1280, 94 / 960)
-            for down in (True, False, True, False):
-                session.qmp.command('input-send-event', events=[
-                    {'type': 'btn', 'data': {'down': down, 'button': 'left'}}])
-                time.sleep(0.05)
+            session.point(960, 480)
+            session.point(290, 94)
+            session.double_click()
             positions = session.wait('mpv plays ' + name, lambda: playback_sample(session, socket, path, kind))
             session.check(f'double-clicking {name} in Files plays the selected {kind} track in mpv',
                           True, f'{positions[0]:.2f}s to {positions[1]:.2f}s via {positions[2]}')

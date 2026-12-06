@@ -467,7 +467,7 @@ class StubModelSession:
             lambda: self.control(self.session.agent_view(), cid),
             timeout=timeout,
         )
-        self.session.click_v1(c['x'] + c['w'] / 2, c['y'] + c['h'] / 2)
+        self.session.click_at(c['x'] + c['w'] / 2, c['y'] + c['h'] / 2)
 
     @staticmethod
     def waiting_request(view):
@@ -1187,9 +1187,7 @@ def _background_mark_stop_and_errors(stub, thread_id):
             json.dumps(bg_bar['state']['mark']))
 
     def overlay_region(name):
-        s.capture(name)
-        _, _, rows = guest.png_pixels(s.work / f'{name}.png')
-        return b''.join(rows[y][1150 * 3:1276 * 3] for y in range(4, 40))
+        return s.region(name, 1150, 4, 126, 36)
 
     s.key('meta_l', 'f')
     fs_working = s.wait(
@@ -2418,7 +2416,7 @@ def _foot_use_step_in_and_stop(stub):
         lambda: (v := s.agent_view()) and v['state']['mark'] in ('working', 'using') and v.get('mark_stop'),
         timeout=30,
     )
-    s.click_v1(mark_stop['x'] + mark_stop['w'] / 2, mark_stop['y'] + mark_stop['h'] / 2)
+    s.click_at(mark_stop['x'] + mark_stop['w'] / 2, mark_stop['y'] + mark_stop['h'] / 2)
     stopped_view = s.wait(
         'clicking Stop on the bar mark interrupts the working turn',
         lambda: (v := s.agent_view()) and len(v['state'].get('turns', [])) >= turns_so_far

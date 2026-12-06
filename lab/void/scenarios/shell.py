@@ -6,7 +6,6 @@ import shlex
 import time
 
 import desktop_session
-import guest
 
 
 def boot_lock_and_base_checks(session, built):
@@ -125,11 +124,9 @@ def clipboard_picker_check(session, theme):
     opened('Characters', 'meta_l', 'dot')
     session.type('thinking')
     time.sleep(0.2)
-    session.capture(f'characters-{theme}-thinking')
-    _, _, pixels = guest.png_pixels(session.work / f'characters-{theme}-thinking.png')
-    colored = sum(1 for y in range(174, 214) for x in range(396, 434)
-                  if (lambda r, g, b: r > 160 and g > 75 and r > 1.3 * b and g > 1.3 * b)(
-                      *pixels[y][3 * x:3 * x + 3]))
+    pixels = session.region(f'characters-{theme}-thinking', 396, 174, 38, 40)
+    colored = sum(1 for at in range(0, len(pixels), 3)
+                  if (lambda r, g, b: r > 160 and g > 75 and r > 1.3 * b and g > 1.3 * b)(*pixels[at:at + 3]))
     session.check('the requested emoji family renders Thinking face in ' + theme,
                   colored > 10, f'{colored} colored glyph pixels')
     session.key('esc')
@@ -355,7 +352,7 @@ for name, settings in {dict(input=saved_input, power=saved_power)!r}.items():
 print(json.dumps(original))
 """, person))
     boot_id = session.run('cat /proc/sys/kernel/random/boot_id').strip()
-    session.run("nohup sh -c 'sleep 1; reboot' >/dev/null 2>&1 &")
+    session.reboot()
     session.wait(
         'new boot ID after clean reboot',
         lambda: (r := session.guest.ssh('cat /proc/sys/kernel/random/boot_id', check=False, timeout=6)).returncode == 0
