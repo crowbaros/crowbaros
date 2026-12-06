@@ -15,9 +15,11 @@ tag.
 | Path | Contents |
 | --- | --- |
 | `compositor_check.py` | The check of the [compositor](../../compositor/README.md) on a TTY in Base's image |
-| `desktop_check.py` | Thin CLI orchestrator for the desktop check and Base boot checks, on a fresh copy of Base's image, with retained diagnostics |
-| `desktop_suite.py` | The registry of the desktop check's scenarios, by name and in the suite's order, with the setup each needs to run alone |
-| `desktop_session.py` | Deep `DesktopSession` guest driver: QMP input/captures, pixel/region checks, IPC queries, `~/.config` backup/restore, and diagnostics |
+| `desktop_check.py` | Thin CLI orchestrator for the desktop check and Base boot checks, on a fresh copy of Base's image or on real hardware, with retained diagnostics |
+| `desktop_suite.py` | The registry of the desktop check's scenarios, by name and in the suite's order, with the setup each needs to run alone and why a scenario only the VM can run |
+| `desktop_session.py` | Deep `DesktopSession` driver of either target: input and captures through the target's devices, its fixed points placed on the target's display, pixel/region checks, IPC queries, `~/.config` backup/restore, and diagnostics |
+| `hardware.py` | The desktop check's real-hardware target: SSH to a machine named at run time, the refusal of a disk that is not a fresh lab build, placing the lab's fixed points on its display, captures with `grim`, and the uinput driver's connection |
+| `uinput_driver.py` | A uinput keyboard and absolute pointer run as root on real hardware, driven a line at a time, with QEMU's key names |
 | `scorecard.py` | The scorecard each desktop check run writes, and the tool that compares two and measures each timing's noise |
 | `timing_noise.json` | Each timing's noise threshold, by target, as `scorecard.py noise` measured it |
 | `scenarios/` | Domain-organized desktop check scenarios: `shell.py`, `apps.py`, `fulcrum.py`, `notifications.py`, `agent_surface.py`, `agent_threads.py` (with `StubModelSession`), and `portal.py` |
@@ -25,7 +27,7 @@ tag.
 | `evidence.py` | Shared timestamped evidence log and structured result recording used by the checks |
 | `stub_model.py` | Scripted OpenAI-compatible and Anthropic `/v1/messages` stub Model in Python, installed only in lab images |
 | `tree_apps.py` | A GTK 4 app and a Qt 6 app whose trees the compositor check reads from the accessibility bus, copied into the guest |
-| `guest.py` | What both checks share (building on `base/vm.py`): isolated UEFI VM runs on a copy of Base's disk, QMP input/screendumps and their pixels, VNC monitor hotplug, framed Unix-socket requests (`ask_framed`), and SSH |
+| `guest.py` | What both checks share (building on `base/vm.py`): isolated UEFI VM runs on a copy of Base's disk, QMP input/screendumps and their pixels, VNC monitor hotplug, framed Unix-socket requests (`ask_framed`), SSH, and where the VM puts a point |
 | `test_*.py` | Unit tests for the guest driver, session helpers, and checks |
 
 ```sh
@@ -240,10 +242,10 @@ runs (#620). The Claude Code check writes none.
 | --- | --- |
 | `scorecard` | The format's version, 1. The tool refuses a scorecard of another |
 | `evidence` | `false` for a `--no-build` run, which is no evidence |
-| `commit` | The commit the run's checkout was on |
-| `dirty` | Whether the checkout had changes that were not committed |
+| `commit` | The commit the run's checkout was on; on real hardware, the commit the disk's lab build was built from |
+| `dirty` | Whether that checkout had changes that were not committed |
 | `written` | When the run ended, in UTC |
-| `target` | `kind`: `vm`, or `hardware` once #619 adds it. `renderer` and `gpu`: what Fulcrum chose, from its last `crowbar_compositor: renderer=` line in the run's `compositor.log`, or `null` without one. `renderer_reason`: why Fulcrum drew on the CPU, when it did. `how`: where these came from |
+| `target` | `kind`: `vm`, or `hardware`. `renderer` and `gpu`: what Fulcrum chose, from its last `crowbar_compositor: renderer=` line in the run's `compositor.log`, or `null` without one. `renderer_reason`: why Fulcrum drew on the CPU, when it did. `how`: where these came from |
 | `only` | The scenario `--only` named, or `null` for the whole suite |
 | `model` | The Model the Agent's scenarios answered with: `stub` |
 | `harness` | `name`, `version`, and `how` the version was read. The suite's is OpenCode as Base pins it in `base/config.json`. `--only lever-settings-install` names the Claude Code it installed, from Lever's line for the instance |
@@ -266,7 +268,8 @@ An unknown name or an empty reason is refused before the guest is touched.
 Where the scenarios after it count on what a skipped scenario leaves, such
 as the Terminal the compositor's restart opens, the setup steps it names as
 `leaves` run in its place.
-Nothing on the VM skips today.
+Nothing on the VM skips. Real hardware skips what
+[the run on real hardware](#on-real-hardware) lists.
 
 The timings, and where each is read:
 
@@ -286,7 +289,8 @@ bar's does. Until Fulcrum or the shell writes one, the timing's `value` is
 
 The shots are the PNG captures the scenarios take, each at a fixed point and
 under the same name every run, so two runs' shots of one name show the same
-moment side by side.
+moment side by side. The run's `shots.json` names the scenario that took
+each.
 
 To compare two runs, give their scorecards or their run directories, the
 earlier first:
@@ -332,6 +336,84 @@ lab/void/scorecard.py noise RUN RUN RUN --write
 
 No threshold has been measured yet, so `timing_noise.json` holds none, and
 the comparison reports each timing as not judged until one is.
+
+### On real hardware
+
+`desktop_check.py --target hardware` runs the same scenarios, from the same
+source, on a real machine in place of the VM, and writes `desktop.log`,
+`results.json`, and `scorecard.json` as a VM run does, with the scorecard's
+`target` `kind` `hardware`. `--only <name>` works the same way. It builds
+nothing, and takes no `--no-build`.
+
+```sh
+CROWBAR_HARDWARE=<ssh destination> lab/void/desktop_check.py --target hardware
+```
+
+The machine is named at run time, never in this repository:
+`CROWBAR_HARDWARE` is its SSH destination, a host or a name in your own SSH
+config, and `CROWBAR_HARDWARE_KEY` the key that logs in as root there, by
+default Base's `.lab/base/id_ed25519`, which every image of Base authorizes.
+The run keeps the machine's names, its network addresses, and its network
+cards' addresses out of its log, its results, and the diagnostics it saves. Its captures are of the machine's
+real display, so look at one before you share it.
+
+**Each run wants a freshly written lab build.** Every VM run boots a new copy
+of Base's disk, and the scenarios count on that: they reboot and expect the
+desktop locked at boot, `snapshots` stages a restore and boots it, Base's
+boot checks change the person's password and keyring and restart the
+desktop, and `lever-settings-install` expects Claude Code not yet installed.
+So build Base with `base/void_base.py build --lab-account` and write
+`.lab/base/base.raw` to the machine's disk before each run. Writing the disk
+stays outside this repository. Before anything on the machine changes, the
+run stops, and says why, unless:
+
+- the disk is a lab build: it has the stub Model at
+  `/usr/local/lib/crowbar-lab/stub-model.py`, and its person is the lab
+  account;
+- it carries the mark of the build it is, `/usr/local/lib/crowbar-lab/build.json`,
+  which the run's log names: the commit, whether the checkout had changes,
+  when it was built, and each program's digest, which the `boot-lock`
+  scenario checks the programs on the disk against;
+- it has not run the scenarios before: a run writes
+  `/var/lib/crowbar-lab/scenarios-ran` as it begins.
+
+On the machine, the keyboard and pointer are `uinput_driver.py`, run as root
+over one SSH connection: Fulcrum takes it up as a new device, as it would a
+USB mouse. A capture is `grim` run as the person, at the display's own scale,
+so a capture of a 4K display at 3x is 3840 by 2160. Fulcrum's asks are left
+out of every capture by design, so a scenario confirms an ask by Fulcrum's
+log and by where the keyboard went, never by a pixel. A locked desktop gives
+a capture no pixels, so each capture of the lock screen is recorded as a
+skipped check, `capture <name>`, with the reason. Before a scenario reboots,
+the run sets the firmware's `BootNext` to the boot entry the machine booted
+from, so it comes back to the same disk.
+
+The scenarios' fixed points were measured on the VM's 1280 by 960 display.
+On another display the target places each one: a point in the first third
+of an axis keeps its distance from that edge, one in the last third its
+distance from the far edge, and one between its distance from the middle,
+so the dock's entries, the bar's controls, and the middle of a window
+centred on the display land where they do on the VM. Pixel and region reads
+are placed the same way, in the capture's own pixels. A scenario that finds
+a point at run time clicks it as it is (`click_at`): the drawer's controls
+and the mark's Stop, from the shell's control socket, and a window's middle,
+from Fulcrum. The rest are placed: the dock and the bar, the windows of
+Files, Viewer, and Lever Settings, the screenshot overlay's drag, the
+notification cards, and the launcher's first icon. Where a window has
+another size on a display of another size, a placed point can miss it.
+
+What real hardware skips, each with its reason in `results.json`:
+
+- `display-unplugged`, whole: it unplugs the display by forcing QEMU's
+  connector off and raising QEMU's hotplug event, which a real display has no
+  way to do from software.
+- In `agent-surface`, the checks with a second display: a program cannot
+  plug one in. The rest of the scenario runs.
+- Each capture taken while the desktop is locked, such as
+  `00-locked-at-boot`: the run records it as a skipped check.
+
+`agent-threads` runs on one display, as its `second-display` setup step
+cannot plug in a second.
 
 ### One scenario at a time
 
