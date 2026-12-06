@@ -235,10 +235,10 @@ def run_alone(session, built, name, skip=None):
     """Run one scenario alone: what it needs set up, then its checks. When
     `skip` names it, with the reason, it is recorded as skipped."""
     scenario = BY_NAME[name]
-    start(session)
     if name in (skip or {}):
         skipped(session, name, skip[name])
         return
+    start(session)
     state = {'built': built}
     session.begin_scenario(name)
     for step in scenario.needs:

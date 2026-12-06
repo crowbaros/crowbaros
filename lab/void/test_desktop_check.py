@@ -809,6 +809,18 @@ class Scorecards(unittest.TestCase):
         self.assertEqual(card['scenarios']['boot-lock']['result'], 'fail')
         self.assertEqual(code, 1)
 
+    def test_a_scorecard_that_cannot_be_made_does_not_cut_the_run_short(self):
+        def broken(*arguments, **keywords):
+            raise ValueError('a broken scorecard')
+
+        with patch.object(desktop_check, 'scorecard_of', broken):
+            vm, code = self.main()
+        log = (vm.work / 'desktop.log').read_text()
+        self.assertIn("Could not write the scorecard: ValueError('a broken scorecard')", log)
+        self.assertIn('RESULT: 1 passed, 0 failed', log)
+        self.assertTrue(vm.discarded)
+        self.assertEqual(code, 0)
+
     def test_lever_settings_names_the_claude_code_it_installed_from_levers_line(self):
         line = 'claude-code  Claude Code  claude-code  not-signed-in  (v2.1.300; run claude to sign in)'
         self.assertEqual(lever_settings.version_in(line), '2.1.300')
@@ -1066,6 +1078,7 @@ class OneScenarioAlone(unittest.TestCase):
         session = SuiteSession(self)
         desktop_suite.run_alone(session, 'BUILT', 'agent-threads', skip={'agent-threads': 'one display'})
         self.assertEqual(calls.calls, [])
+        self.assertEqual((session.guest.qmps, session.readied), (0, 0))
         self.assertEqual([(row['scenario'], row['name'], row['passed']) for row in session.results],
                          [('agent-threads', desktop_suite.SCENARIO_SKIPPED, None)])
 

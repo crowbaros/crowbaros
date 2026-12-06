@@ -105,8 +105,12 @@ def main():
         results_name = 'results.json' if args.build else 'results-not-evidence.json'
         session.write_results(vm.work / results_name)
         card_path = vm.work / ('scorecard.json' if args.build else 'scorecard-not-evidence.json')
-        scorecard.write(card_path, scorecard_of(session, vm, args.only, evidence=args.build))
-        session.log(f'Scorecard: {card_path}')
+        try:
+            scorecard.write(card_path, scorecard_of(session, vm, args.only, evidence=args.build))
+            session.log(f'Scorecard: {card_path}')
+        except Exception as error:
+            # The results stand without it, and the run still ends as it should.
+            session.log(f'Could not write the scorecard: {error!r}')
         failed = len(session.failed())
         if not args.build:
             session.log(guest.NOT_EVIDENCE)

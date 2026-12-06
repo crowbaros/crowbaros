@@ -183,12 +183,13 @@ def _keyed(scorecard):
     return keyed
 
 
-def _ordinal(n):
-    return f'{n}{"tsnrhtdd"[(n // 10 % 10 != 1) * (n % 10 < 4) * n % 10::4]}'
-
-
 def _check_name(name, turn):
-    return name if turn == 1 else f'{name} ({_ordinal(turn)})'
+    """A check's name, and its turn when the scenario recorded it more than
+    once: `opens (2nd)`."""
+    if turn == 1:
+        return name
+    ordinal = {2: '2nd', 3: '3rd'}.get(turn, f'{turn}th')
+    return f'{name} ({ordinal})'
 
 
 def _differences(a, b):
@@ -275,10 +276,6 @@ def _where(scenario, check):
     return f'{scenario} / {check}' if scenario else f'before any scenario / {check}'
 
 
-def _plural(n, word):
-    return f'{n} {word}' if n == 1 else f'{n} {word.replace("failure", "failures").replace("timing", "timings")}'
-
-
 def render(report):
     """The report as lines that each start with what they say."""
     lines = [f"A: {report['a']['commit']} ({report['a']['result']}, written {report['a']['written']})",
@@ -307,9 +304,10 @@ def render(report):
     lines += [f'SHOT ONLY IN A: {name}' for name in report['shots']['only_in_a']]
     lines += [f'SHOT ONLY IN B: {name}' for name in report['shots']['only_in_b']]
     if report['regressed']:
+        failures = len(report['newly_failing'])
         slower = sum(t['verdict'] == 'slower' for t in report['timings'])
-        parts = [_plural(len(report['newly_failing']), 'new failure')] if report['newly_failing'] else []
-        parts += [_plural(slower, 'slower timing')] if slower else []
+        parts = [f'{failures} new failure' + ('s' if failures > 1 else '')] if failures else []
+        parts += [f'{slower} slower timing' + ('s' if slower > 1 else '')] if slower else []
         lines.append('RESULT: regressed: ' + ', '.join(parts))
     else:
         lines.append('RESULT: nothing regressed')
