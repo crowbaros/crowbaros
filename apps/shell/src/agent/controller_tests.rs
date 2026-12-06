@@ -4008,6 +4008,8 @@ fn multi_instance_picker_fetches_each_enabled_instance_and_sends_chosen_instance
                 version: Some("1.0".into()),
                 signed_in_as: None,
                 state_detail: None,
+                sensitive_env_set: Vec::new(),
+                keyring_locked: false,
             },
             HarnessInstanceStatus {
                 config: HarnessInstanceConfig {
@@ -4031,6 +4033,8 @@ fn multi_instance_picker_fetches_each_enabled_instance_and_sends_chosen_instance
                 version: None,
                 signed_in_as: None,
                 state_detail: None,
+                sensitive_env_set: Vec::new(),
+                keyring_locked: false,
             },
             HarnessInstanceStatus {
                 config: HarnessInstanceConfig {
@@ -4054,6 +4058,8 @@ fn multi_instance_picker_fetches_each_enabled_instance_and_sends_chosen_instance
                 version: None,
                 signed_in_as: None,
                 state_detail: None,
+                sensitive_env_set: Vec::new(),
+                keyring_locked: false,
             },
         ],
         new_thread: Default::default(),
@@ -4139,6 +4145,8 @@ fn pending_instance_does_not_leak_to_later_threads_after_send_or_new_thread() {
         version: None,
         signed_in_as: None,
         state_detail: None,
+        sensitive_env_set: Vec::new(),
+        keyring_locked: false,
     };
 
     let mut ctrl = connected_controller();
@@ -4214,6 +4222,8 @@ fn instances_update_invalidates_cached_offers_when_models_config_changes() {
         version: None,
         signed_in_as: None,
         state_detail: None,
+        sensitive_env_set: Vec::new(),
+        keyring_locked: false,
     };
 
     let mut ctrl = connected_controller();
@@ -4356,6 +4366,8 @@ fn two_opencode_instances_keep_free_models_switch_display_and_target_aligned() {
         version: None,
         signed_in_as: None,
         state_detail: None,
+        sensitive_env_set: Vec::new(),
+        keyring_locked: false,
     };
 
     let mut ctrl = connected_controller();
@@ -4438,6 +4450,8 @@ fn empty_offer_on_unready_instance_does_not_block_when_another_instance_is_ready
                 version: None,
                 signed_in_as: None,
                 state_detail: None,
+                sensitive_env_set: Vec::new(),
+                keyring_locked: false,
             },
             HarnessInstanceStatus {
                 config: HarnessInstanceConfig {
@@ -4461,6 +4475,8 @@ fn empty_offer_on_unready_instance_does_not_block_when_another_instance_is_ready
                 version: None,
                 signed_in_as: None,
                 state_detail: None,
+                sensitive_env_set: Vec::new(),
+                keyring_locked: false,
             },
         ],
         new_thread: NewThreadStart {
@@ -4543,6 +4559,8 @@ fn live_instances_broadcast_dismisses_first_run_card_and_focuses_composer() {
             version: None,
             signed_in_as: None,
             state_detail: None,
+            sensitive_env_set: Vec::new(),
+            keyring_locked: false,
         }],
         new_thread: Default::default(),
         last_pick: Default::default(),
@@ -4583,6 +4601,8 @@ fn live_instances_broadcast_dismisses_first_run_card_and_focuses_composer() {
             version: None,
             signed_in_as: None,
             state_detail: None,
+            sensitive_env_set: Vec::new(),
+            keyring_locked: false,
         }],
         new_thread: Default::default(),
         last_pick: Default::default(),
@@ -4623,6 +4643,8 @@ fn disabling_pending_instance_and_pinning_another_harness_do_not_leak_model_or_e
         version: None,
         signed_in_as: None,
         state_detail: None,
+        sensitive_env_set: Vec::new(),
+        keyring_locked: false,
     };
 
     let mut ctrl = connected_controller();
@@ -4707,6 +4729,8 @@ fn switching_instances_with_same_model_id_refetches_efforts() {
         version: None,
         signed_in_as: None,
         state_detail: None,
+        sensitive_env_set: Vec::new(),
+        keyring_locked: false,
     };
 
     let mut ctrl = connected_controller();
@@ -4780,6 +4804,8 @@ fn disabling_pinned_harness_clears_its_pinned_model_and_launch_edits_evict_offer
         version: None,
         signed_in_as: None,
         state_detail: None,
+        sensitive_env_set: Vec::new(),
+        keyring_locked: false,
     };
 
     let mut ctrl = connected_controller();

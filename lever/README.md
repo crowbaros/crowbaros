@@ -111,6 +111,21 @@ Harness instances are never passed on Lever's command line.
   whether its program was found (`installed`), an instance that is `off`
   included, so Lever Settings can offer to install it. A program installed
   at a terminal shows at the next look and switches nothing on.
+- **Sensitive environment variables in the keyring.** An instance's
+  `sensitive_env` array in `lever.json` lists variable names alone; their
+  values live in the person's keyring through the Freedesktop Secret Service
+  (`org.freedesktop.secrets`, attributes `crowbaros=lever-env`,
+  `instance=<id>`, `variable=<name>`). Lever never logs, prints, persists in
+  SQLite, or returns a sensitive value once saved, and reads values from the
+  keyring only when starting a process for that instance. While the keyring
+  is locked, any enabled instance declaring `sensitive_env` reports state
+  `locked` (`keyring_locked: true` on the person socket), starts no thread,
+  and refuses `send`, `models`, `efforts`, `commands`, and secret mutations
+  with `locked`. Lever watches the session bus for `org.freedesktop.secrets`
+  ownership and collection lock changes (and Fulcrum desktop unlocks) so a
+  locked instance recovers automatically at unlock without restarting Lever.
+  Removing a sensitive variable, removing an instance, or resetting a built-in
+  instance removes its values from the keyring.
 - **Per-thread instance and refusals.** Each thread records its instance ID
   (`harness_instance`) and harness name in SQLite. Sending to a thread whose
   instance was switched off (`instance-off`) or removed (`instance-removed`) is
@@ -1225,14 +1240,16 @@ Reply:
 - `settings_error`: omitted when `lever.json` is valid or absent; explains why
   the last read of `lever.json` failed while Lever keeps its last good settings.
 
-#### `instances`, `check-instances`, `add-instance`, `update-instance`, `remove-instance`, `reset-instance`, `set-new-thread`, `set-last-pick`, `set-title-model`
+#### `instances`, `check-instances`, `add-instance`, `update-instance`, `remove-instance`, `reset-instance`, `set-instance-secret`, `remove-instance-secret`, `set-new-thread`, `set-last-pick`, `set-title-model`
 
-- `{"op":"instances"}` returns `{"reply":"instances","instances":[...],"new_thread":{...},"last_pick":{...},"titles":{...},"settings_path":"...","settings_error":...}`. `titles` is omitted while nothing is set.
+- `{"op":"instances"}` returns `{"reply":"instances","instances":[...],"new_thread":{...},"last_pick":{...},"titles":{...},"settings_path":"...","settings_error":...}`. `titles` is omitted while nothing is set. On the person socket each instance also reports `sensitive_env_set` (which declared `sensitive_env` names currently have values in the keyring, never the values) and `keyring_locked`; both are stripped on the surface socket.
 - `{"op":"check-instances","id":"..."}` re-probes one instance (or all when `id` is omitted) and replies with `instances`.
-- `{"op":"add-instance","instance":{...}}` validates and adds an instance to `lever.json`, replying `{"reply":"instance","instance":{...}}` and broadcasting an `instances` event.
-- `{"op":"update-instance","instance":{...}}` updates an instance by ID, replying `{"reply":"instance","instance":{...}}` and broadcasting `instances`.
-- `{"op":"remove-instance","id":"..."}` removes a custom instance (built-in `opencode` and `claude-code` are refused with `refused`), replying `{"reply":"ok"}` and broadcasting `instances`.
-- `{"op":"reset-instance","id":"..."}` resets a built-in instance back to its defaults, replying `{"reply":"instance","instance":{...}}` and broadcasting `instances`.
+- `{"op":"add-instance","instance":{...},"secrets":{...}}` validates and adds an instance to `lever.json` (and stores any optional `secrets` in the keyring before writing `lever.json`, keeping only variable names in `sensitive_env`), replying `{"reply":"instance","instance":{...}}` and broadcasting an `instances` event. Refused with `locked` if `secrets` is non-empty while the keyring is locked.
+- `{"op":"update-instance","instance":{...}}` updates an instance by ID while preserving its existing `sensitive_env` list (sensitive variables are added or removed only through `set-instance-secret`, `remove-instance-secret`, `remove-instance`, `reset-instance`, or hand-editing `lever.json`), replying `{"reply":"instance","instance":{...}}` and broadcasting `instances`.
+- `{"op":"remove-instance","id":"..."}` removes a custom instance (built-in `opencode` and `claude-code` are refused with `refused`) and deletes any keyring secrets belonging to it (refused `locked` if it has `sensitive_env` while locked), replying `{"reply":"ok"}` and broadcasting `instances`.
+- `{"op":"reset-instance","id":"..."}` resets a built-in instance back to its defaults and removes any keyring secrets belonging to it, replying `{"reply":"instance","instance":{...}}` and broadcasting `instances`.
+- `{"op":"set-instance-secret","instance":"...","name":"...","value":"..."}` (person socket only) stores or replaces a sensitive environment variable's value in the keyring, ensures `name` is listed in `sensitive_env` (removing any plain `env` entry of the same name), marks idle/active slots stale, replies `{"reply":"instance","instance":{...}}` (never echoing `value`), and broadcasts `instances`. Refused with `locked` while the keyring is locked.
+- `{"op":"remove-instance-secret","instance":"...","name":"..."}` (person socket only) deletes `name` from the keyring and removes it from `sensitive_env`, replying `{"reply":"instance","instance":{...}}` and broadcasting `instances`. Refused with `locked` while the keyring is locked.
 - `{"op":"set-new-thread","new_thread":{...}}` updates `new_thread` in `lever.json`, replying `{"reply":"new-thread","new_thread":{...}}` and broadcasting `instances`.
 - `{"op":"set-last-pick","last_pick":{...}}` persists the person's last picked `{instance, model, effort}` in SQLite, replying `{"reply":"last-pick","last_pick":{...}}`.
 - `{"op":"set-title-model","titles":{"instance":"...","model":"..."}}` sets which harness instance and Model write a thread's title, in `lever.json`, replying `{"reply":"title-model","titles":{...}}` and broadcasting `instances`. A Model is named only with its instance, and `{}` goes back to the thread's own harness. Only the person socket takes it.

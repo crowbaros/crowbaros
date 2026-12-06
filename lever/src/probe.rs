@@ -5,6 +5,7 @@
 //! version, and who is signed in where the harness exposes it, without ever
 //! blocking Lever's `poll(2)` loop or leaving a harness process running.
 
+use crate::keyring::{KEYRING_LOCKED_DETAIL, Keyring, KeyringStatus, LockedKeyring};
 use crate::opencode;
 use crate::settings;
 use crowbar_ipc::protocol::{HarnessInstanceConfig, HarnessKind, InstanceState};
@@ -55,6 +56,12 @@ pub struct ProbeResult {
     pub version: Option<String>,
     pub signed_in_as: Option<String>,
     pub state_detail: Option<String>,
+    pub sensitive_env_set: Vec<String>,
+    pub keyring_locked: bool,
+    /// True once the keyring has been queried (or is unneeded because
+    /// `sensitive_env` is empty); false only on `quick_probe` before the first
+    /// background keyring check finishes.
+    pub keyring_probed: bool,
 }
 
 /// Pluggable seam for probing harness instances (real OS binaries in
@@ -68,27 +75,152 @@ pub trait InstanceProber: Send + Sync {
     fn quick_probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
         self.probe(instance)
     }
+
+    /// Keyring-only probe (queries `Keyring::status` off the event loop,
+    /// without starting any harness program).
+    fn probe_keyring_only(&self, instance: &HarnessInstanceConfig) -> KeyringProbe {
+        let res = self.probe(instance);
+        let local_signin = (res.state == InstanceState::SignedIn).then(|| res.signed_in_as.clone());
+        KeyringProbe {
+            sensitive_env_set: res.sensitive_env_set,
+            keyring_locked: res.keyring_locked,
+            locked_detail: res.keyring_locked.then_some(res.state_detail).flatten(),
+            keyring_probed: res.keyring_probed,
+            local_signin,
+        }
+    }
 }
 
 /// Production prober that checks executable presence, version via
-/// `<program> --version`, and harness sign-in files/database.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct SystemInstanceProber;
+/// `<program> --version`, keyring status for `sensitive_env`, and harness
+/// sign-in files/database.
+#[derive(Clone)]
+pub struct SystemInstanceProber {
+    keyring: Arc<dyn Keyring>,
+}
 
-impl InstanceProber for SystemInstanceProber {
-    fn probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
-        probe_instance(instance, true)
-    }
-
-    fn quick_probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
-        probe_instance(instance, false)
+impl Default for SystemInstanceProber {
+    fn default() -> Self {
+        Self {
+            keyring: Arc::new(LockedKeyring),
+        }
     }
 }
 
-fn probe_instance(instance: &HarnessInstanceConfig, run_version: bool) -> ProbeResult {
+impl SystemInstanceProber {
+    pub fn new(keyring: Arc<dyn Keyring>) -> Self {
+        Self { keyring }
+    }
+}
+
+impl InstanceProber for SystemInstanceProber {
+    fn probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
+        probe_instance(instance, self.keyring.as_ref(), true)
+    }
+
+    fn quick_probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
+        probe_instance(instance, self.keyring.as_ref(), false)
+    }
+
+    fn probe_keyring_only(&self, instance: &HarnessInstanceConfig) -> KeyringProbe {
+        let mut kr = probe_keyring(instance, self.keyring.as_ref(), true);
+        if !kr.keyring_locked && instance.enabled {
+            kr.local_signin = detect_local_signin(instance, &kr.sensitive_env_set);
+        }
+        kr
+    }
+}
+
+/// Summary of an instance's keyring state during probing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyringProbe {
+    pub sensitive_env_set: Vec<String>,
+    pub keyring_locked: bool,
+    pub locked_detail: Option<String>,
+    pub keyring_probed: bool,
+    /// Zero-subprocess local sign-in detection (auth files / env / set
+    /// sensitive API keys) collected off the event loop when unlocked.
+    pub local_signin: Option<Option<String>>,
+}
+
+pub(crate) fn probe_keyring(
+    instance: &HarnessInstanceConfig,
+    keyring: &dyn Keyring,
+    query_keyring: bool,
+) -> KeyringProbe {
+    if instance.sensitive_env.is_empty() {
+        return KeyringProbe {
+            sensitive_env_set: Vec::new(),
+            keyring_locked: false,
+            locked_detail: None,
+            keyring_probed: true,
+            local_signin: None,
+        };
+    }
+    if !query_keyring {
+        return KeyringProbe {
+            sensitive_env_set: Vec::new(),
+            keyring_locked: true,
+            locked_detail: Some(KEYRING_LOCKED_DETAIL.to_string()),
+            keyring_probed: false,
+            local_signin: None,
+        };
+    }
+    match keyring.status(&instance.id, &instance.sensitive_env) {
+        KeyringStatus::Locked(reason) => KeyringProbe {
+            sensitive_env_set: Vec::new(),
+            keyring_locked: true,
+            locked_detail: Some(reason),
+            keyring_probed: true,
+            local_signin: None,
+        },
+        KeyringStatus::Unlocked { set } => KeyringProbe {
+            sensitive_env_set: set,
+            keyring_locked: false,
+            locked_detail: None,
+            keyring_probed: true,
+            local_signin: None,
+        },
+    }
+}
+
+/// Runs pure file/env sign-in detection without starting any harness subprocess.
+pub(crate) fn detect_local_signin(
+    instance: &HarnessInstanceConfig,
+    sensitive_env_set: &[String],
+) -> Option<Option<String>> {
+    let env = settings::effective_env(instance);
+    match instance.kind {
+        HarnessKind::OpenCode => detect_opencode_signin(&env, sensitive_env_set),
+        HarnessKind::ClaudeCode => detect_claude_code_signin(&env, sensitive_env_set),
+        HarnessKind::Acp => None,
+    }
+}
+
+/// Returns whether an instance's set sensitive environment variables satisfy
+/// its provider API key check without spawning any subprocesses.
+pub(crate) fn sensitive_env_implies_signin(kind: HarnessKind, sensitive_env_set: &[String]) -> bool {
+    match kind {
+        HarnessKind::OpenCode => sensitive_env_set
+            .iter()
+            .any(|k| OPENCODE_API_KEY_VARS.contains(&k.as_str())),
+        HarnessKind::ClaudeCode => sensitive_env_set.iter().any(|k| k == "ANTHROPIC_API_KEY"),
+        HarnessKind::Acp => false,
+    }
+}
+
+fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_version: bool) -> ProbeResult {
     let env = settings::effective_env(instance);
     let program_path = resolve_executable(&instance.program, &env);
     let should_probe_version = run_version && (instance.kind != HarnessKind::Acp || instance.args.is_empty());
+    let KeyringProbe {
+        sensitive_env_set,
+        keyring_locked,
+        locked_detail,
+        keyring_probed,
+        local_signin: _,
+    } = probe_keyring(instance, keyring, run_version);
+
     if !instance.enabled {
         let version = if should_probe_version {
             program_path
@@ -103,6 +235,9 @@ fn probe_instance(instance: &HarnessInstanceConfig, run_version: bool) -> ProbeR
             version,
             signed_in_as: None,
             state_detail: None,
+            sensitive_env_set,
+            keyring_locked,
+            keyring_probed,
         };
     }
 
@@ -113,6 +248,9 @@ fn probe_instance(instance: &HarnessInstanceConfig, run_version: bool) -> ProbeR
             version: None,
             signed_in_as: None,
             state_detail: Some(format!("{} was not found.", instance.program)),
+            sensitive_env_set,
+            keyring_locked,
+            keyring_probed,
         };
     };
 
@@ -136,19 +274,22 @@ fn probe_instance(instance: &HarnessInstanceConfig, run_version: bool) -> ProbeR
                 "Version {ver_str} is older than Lever supports (requires {}.{}.{} or newer).",
                 min.0, min.1, min.2
             )),
+            sensitive_env_set,
+            keyring_locked,
+            keyring_probed,
         };
     }
 
-    // Keyring secret resolution lands in #631; until keyring values are
-    // resolved for an instance declaring `sensitive_env`, report it as locked
-    // so Lever never launches it without its required credentials (ADR 0062).
-    if !instance.sensitive_env.is_empty() {
+    if !instance.sensitive_env.is_empty() && keyring_locked {
         return ProbeResult {
             installed: true,
             state: InstanceState::Locked,
             version,
             signed_in_as: None,
-            state_detail: Some("Keyring secrets are not unlocked for this harness.".to_string()),
+            state_detail: locked_detail.or_else(|| Some(KEYRING_LOCKED_DETAIL.to_string())),
+            sensitive_env_set: Vec::new(),
+            keyring_locked: true,
+            keyring_probed,
         };
     }
 
@@ -159,14 +300,20 @@ fn probe_instance(instance: &HarnessInstanceConfig, run_version: bool) -> ProbeR
             version,
             signed_in_as: None,
             state_detail: None,
+            sensitive_env_set,
+            keyring_locked: false,
+            keyring_probed,
         },
-        HarnessKind::OpenCode => match detect_opencode_signin(&env) {
+        HarnessKind::OpenCode => match detect_opencode_signin(&env, &sensitive_env_set) {
             Some(who) => ProbeResult {
                 installed: true,
                 state: InstanceState::SignedIn,
                 version,
                 signed_in_as: who,
                 state_detail: None,
+                sensitive_env_set,
+                keyring_locked: false,
+                keyring_probed,
             },
             None => ProbeResult {
                 installed: true,
@@ -174,6 +321,9 @@ fn probe_instance(instance: &HarnessInstanceConfig, run_version: bool) -> ProbeR
                 version,
                 signed_in_as: None,
                 state_detail: None,
+                sensitive_env_set,
+                keyring_locked: false,
+                keyring_probed,
             },
         },
         HarnessKind::ClaudeCode => {
@@ -199,6 +349,9 @@ fn probe_instance(instance: &HarnessInstanceConfig, run_version: bool) -> ProbeR
                             "Version {ver_str} is older than Lever supports (requires {}.{}.{} or newer).",
                             MIN_CLAUDE_CODE_VERSION.0, MIN_CLAUDE_CODE_VERSION.1, MIN_CLAUDE_CODE_VERSION.2
                         )),
+                        sensitive_env_set,
+                        keyring_locked: false,
+                        keyring_probed,
                     };
                 }
                 if probe.authenticated {
@@ -208,6 +361,21 @@ fn probe_instance(instance: &HarnessInstanceConfig, run_version: bool) -> ProbeR
                         version: effective_version,
                         signed_in_as: probe.signed_in_as,
                         state_detail: None,
+                        sensitive_env_set,
+                        keyring_locked: false,
+                        keyring_probed,
+                    };
+                }
+                if sensitive_env_set.iter().any(|k| k == "ANTHROPIC_API_KEY") {
+                    return ProbeResult {
+                        installed: true,
+                        state: InstanceState::SignedIn,
+                        version: effective_version,
+                        signed_in_as: None,
+                        state_detail: None,
+                        sensitive_env_set,
+                        keyring_locked: false,
+                        keyring_probed,
                     };
                 }
                 return ProbeResult {
@@ -216,15 +384,21 @@ fn probe_instance(instance: &HarnessInstanceConfig, run_version: bool) -> ProbeR
                     version: effective_version,
                     signed_in_as: None,
                     state_detail: None,
+                    sensitive_env_set,
+                    keyring_locked: false,
+                    keyring_probed,
                 };
             }
-            match detect_claude_code_signin(&env) {
+            match detect_claude_code_signin(&env, &sensitive_env_set) {
                 Some(who) => ProbeResult {
                     installed: true,
                     state: InstanceState::SignedIn,
                     version,
                     signed_in_as: who,
                     state_detail: None,
+                    sensitive_env_set,
+                    keyring_locked: false,
+                    keyring_probed,
                 },
                 None => ProbeResult {
                     installed: true,
@@ -232,6 +406,9 @@ fn probe_instance(instance: &HarnessInstanceConfig, run_version: bool) -> ProbeR
                     version,
                     signed_in_as: None,
                     state_detail: None,
+                    sensitive_env_set,
+                    keyring_locked: false,
+                    keyring_probed,
                 },
             }
         }
@@ -394,7 +571,7 @@ pub fn parse_semver(s: &str) -> Option<(u64, u64, u64)> {
 ///
 /// Returns `Some(signed_in_as)` when signed in / configured, or `None` when
 /// not signed in.
-fn detect_opencode_signin(env: &[(String, String)]) -> Option<Option<String>> {
+fn detect_opencode_signin(env: &[(String, String)], sensitive_env_set: &[String]) -> Option<Option<String>> {
     // 1. Check OpenCode's SQLite database read-only when it already exists.
     if let Some(db_path) = opencode::database_path(env)
         && db_path.is_file()
@@ -441,9 +618,13 @@ fn detect_opencode_signin(env: &[(String, String)]) -> Option<Option<String>> {
         }
     }
 
-    // 4. Check standard provider API key environment variables (explicit on
-    //    the instance, or inherited by Lever).
+    // 4. Check standard provider API key environment variables (sensitive
+    //    keys set in the unlocked keyring, explicit on the instance, or
+    //    inherited by Lever).
     for &key in OPENCODE_API_KEY_VARS {
+        if sensitive_env_set.iter().any(|k| k == key) {
+            return Some(None);
+        }
         let found = env
             .iter()
             .rev()
@@ -460,7 +641,7 @@ fn detect_opencode_signin(env: &[(String, String)]) -> Option<Option<String>> {
 
 /// Lightweight filesystem check for Claude Code sign-in used for quick startup
 /// probes or when `<program>` cannot run the `initialize` probe directly.
-fn detect_claude_code_signin(env: &[(String, String)]) -> Option<Option<String>> {
+fn detect_claude_code_signin(env: &[(String, String)], sensitive_env_set: &[String]) -> Option<Option<String>> {
     let explicit_config_dir = env
         .iter()
         .rev()
@@ -490,12 +671,13 @@ fn detect_claude_code_signin(env: &[(String, String)]) -> Option<Option<String>>
             })
     };
 
-    let has_api_key = env
-        .iter()
-        .rev()
-        .find(|(k, _)| k == "ANTHROPIC_API_KEY")
-        .map(|(_, v)| !v.trim().is_empty())
-        .unwrap_or_else(|| std::env::var("ANTHROPIC_API_KEY").is_ok_and(|v| !v.trim().is_empty()));
+    let has_api_key = sensitive_env_set.iter().any(|k| k == "ANTHROPIC_API_KEY")
+        || env
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "ANTHROPIC_API_KEY")
+            .map(|(_, v)| !v.trim().is_empty())
+            .unwrap_or_else(|| std::env::var("ANTHROPIC_API_KEY").is_ok_and(|v| !v.trim().is_empty()));
     if has_api_key {
         return Some(email);
     }
@@ -513,11 +695,26 @@ fn detect_claude_code_signin(env: &[(String, String)]) -> Option<Option<String>>
     None
 }
 
+/// Payload of a completed background probe batch.
+#[derive(Debug)]
+pub enum ProbeBatchResults {
+    /// Full probe results (including version and sign-in checks).
+    Full(HashMap<String, ProbeResult>),
+    /// Keyring-only refresh results (no harness programs were started).
+    KeyringOnly(HashMap<String, KeyringProbe>),
+}
+
 /// Result batch delivered from the background probe thread to Lever's `poll(2)` loop.
 #[derive(Debug)]
 pub struct ProbeBatch {
     pub generation: u64,
-    pub results: HashMap<String, ProbeResult>,
+    pub results: ProbeBatchResults,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProbeMode {
+    Full,
+    KeyringOnly,
 }
 
 /// Non-blocking runner for [`InstanceProber`] integrated with Lever's
@@ -529,7 +726,7 @@ pub struct ProbeRunner {
     pending: Arc<Mutex<Option<ProbeBatch>>>,
     next_gen: u64,
     in_flight_gen: Option<u64>,
-    queued: Option<Vec<HarnessInstanceConfig>>,
+    queued: Option<(ProbeMode, Vec<HarnessInstanceConfig>)>,
 }
 
 impl ProbeRunner {
@@ -569,11 +766,24 @@ impl ProbeRunner {
     /// probe is already running) and returns the generation ID of the probe
     /// that will cover them.
     pub fn request_probe(&mut self, instances: Vec<HarnessInstanceConfig>) -> u64 {
+        self.enqueue_probe(ProbeMode::Full, instances)
+    }
+
+    /// Starts a keyring-only refresh on the background thread (never running
+    /// harness programs) and returns its generation ID.
+    pub fn request_keyring_probe(&mut self, instances: Vec<HarnessInstanceConfig>) -> u64 {
+        self.enqueue_probe(ProbeMode::KeyringOnly, instances)
+    }
+
+    fn enqueue_probe(&mut self, mode: ProbeMode, instances: Vec<HarnessInstanceConfig>) -> u64 {
         self.next_gen = self.next_gen.wrapping_add(1).max(1);
         let generation = self.next_gen;
         if self.in_flight_gen.is_some() {
             match self.queued.as_mut() {
-                Some(existing) => {
+                Some((queued_mode, existing)) => {
+                    if mode == ProbeMode::Full {
+                        *queued_mode = ProbeMode::Full;
+                    }
                     for inst in instances {
                         if let Some(pos) = existing.iter().position(|e| e.id == inst.id) {
                             existing[pos] = inst;
@@ -582,15 +792,15 @@ impl ProbeRunner {
                         }
                     }
                 }
-                None => self.queued = Some(instances),
+                None => self.queued = Some((mode, instances)),
             }
             return generation;
         }
-        self.spawn_batch(generation, instances);
+        self.spawn_batch(generation, mode, instances);
         generation
     }
 
-    fn spawn_batch(&mut self, generation: u64, instances: Vec<HarnessInstanceConfig>) {
+    fn spawn_batch(&mut self, generation: u64, mode: ProbeMode, instances: Vec<HarnessInstanceConfig>) {
         self.in_flight_gen = Some(generation);
         let prober = Arc::clone(&self.prober);
         let pending = Arc::clone(&self.pending);
@@ -598,14 +808,26 @@ impl ProbeRunner {
         let spawned = std::thread::Builder::new()
             .name("lever-probe".to_string())
             .spawn(move || {
-                let results = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let mut out = HashMap::with_capacity(instances.len());
-                    for inst in &instances {
-                        out.insert(inst.id.clone(), prober.probe(inst));
+                let results = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match mode {
+                    ProbeMode::Full => {
+                        let mut out = HashMap::with_capacity(instances.len());
+                        for inst in &instances {
+                            out.insert(inst.id.clone(), prober.probe(inst));
+                        }
+                        ProbeBatchResults::Full(out)
                     }
-                    out
+                    ProbeMode::KeyringOnly => {
+                        let mut out = HashMap::with_capacity(instances.len());
+                        for inst in &instances {
+                            out.insert(inst.id.clone(), prober.probe_keyring_only(inst));
+                        }
+                        ProbeBatchResults::KeyringOnly(out)
+                    }
                 }))
-                .unwrap_or_default();
+                .unwrap_or_else(|_| match mode {
+                    ProbeMode::Full => ProbeBatchResults::Full(HashMap::new()),
+                    ProbeMode::KeyringOnly => ProbeBatchResults::KeyringOnly(HashMap::new()),
+                });
                 if let Ok(mut guard) = pending.lock() {
                     *guard = Some(ProbeBatch { generation, results });
                 }
@@ -621,7 +843,10 @@ impl ProbeRunner {
             if let Ok(mut guard) = self.pending.lock() {
                 *guard = Some(ProbeBatch {
                     generation,
-                    results: HashMap::new(),
+                    results: match mode {
+                        ProbeMode::Full => ProbeBatchResults::Full(HashMap::new()),
+                        ProbeMode::KeyringOnly => ProbeBatchResults::KeyringOnly(HashMap::new()),
+                    },
                 });
             }
             let byte = 1u8;
@@ -645,9 +870,9 @@ impl ProbeRunner {
         }
         let batch = self.pending.lock().ok().and_then(|mut g| g.take())?;
         self.in_flight_gen = None;
-        if let Some(next_instances) = self.queued.take() {
+        if let Some((next_mode, next_instances)) = self.queued.take() {
             let generation = self.next_gen;
-            self.spawn_batch(generation, next_instances);
+            self.spawn_batch(generation, next_mode, next_instances);
         }
         Some(batch)
     }
@@ -680,11 +905,12 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
 
+        let prober = SystemInstanceProber::default();
         let missing = HarnessInstanceConfig {
             program: dir.join("nope").to_string_lossy().into_owned(),
             ..settings::builtin_opencode()
         };
-        let res = SystemInstanceProber.probe(&missing);
+        let res = prober.probe(&missing);
         assert_eq!(res.state, InstanceState::NotInstalled);
         assert!(!res.installed);
 
@@ -696,7 +922,7 @@ mod tests {
             config_dir: Some(dir.join("old-cfg").to_string_lossy().into_owned()),
             ..settings::builtin_opencode()
         };
-        let res = SystemInstanceProber.probe(&old_inst);
+        let res = prober.probe(&old_inst);
         assert_eq!(res.state, InstanceState::UnsupportedVersion);
         assert_eq!(res.version.as_deref(), Some("1.5.0"));
 
@@ -718,9 +944,51 @@ mod tests {
             models: Default::default(),
             watch_paths: Vec::new(),
         };
-        let res = SystemInstanceProber.probe(&acp_inst);
+        let res = prober.probe(&acp_inst);
         assert_eq!(res.state, InstanceState::Ready);
         assert_eq!(res.version.as_deref(), Some("0.3.2"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn probes_sensitive_env_locked_and_unlocked_without_a_bus() {
+        let dir = std::env::temp_dir().join(format!(
+            "crowbar-lever-probe-sec-{}-{}",
+            std::process::id(),
+            crate::sys::random_hex(6)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("fake-oc");
+        std::fs::write(&script, "#!/bin/sh\necho 'opencode v2.4.1'\n").unwrap();
+        crate::sys::chmod(&script, 0o755).unwrap();
+
+        let kr = crate::keyring::MemoryKeyring::locked();
+        let prober = SystemInstanceProber::new(Arc::clone(&kr) as Arc<dyn Keyring>);
+        let inst = HarnessInstanceConfig {
+            id: "oc-secret".into(),
+            program: script.to_string_lossy().into_owned(),
+            config_dir: Some(dir.join("cfg").to_string_lossy().into_owned()),
+            sensitive_env: vec!["OPENAI_API_KEY".into()],
+            ..settings::builtin_opencode()
+        };
+
+        let locked = prober.probe(&inst);
+        assert_eq!(locked.state, InstanceState::Locked);
+        assert!(locked.keyring_locked);
+        assert!(locked.sensitive_env_set.is_empty());
+
+        kr.set_locked(false);
+        let unset = prober.probe(&inst);
+        assert_eq!(unset.state, InstanceState::NotSignedIn);
+        assert!(!unset.keyring_locked);
+        assert!(unset.sensitive_env_set.is_empty());
+
+        kr.seed("oc-secret", "OPENAI_API_KEY", "sk-never-logged");
+        let signed_in = prober.probe(&inst);
+        assert_eq!(signed_in.state, InstanceState::SignedIn);
+        assert!(!signed_in.keyring_locked);
+        assert_eq!(signed_in.sensitive_env_set, vec!["OPENAI_API_KEY".to_string()]);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -737,6 +1005,9 @@ mod tests {
                     version: None,
                     signed_in_as: None,
                     state_detail: None,
+                    sensitive_env_set: Vec::new(),
+                    keyring_locked: false,
+                    keyring_probed: true,
                 }
             }
         }
@@ -759,7 +1030,7 @@ mod tests {
         // While g1 is blocked in SlowProber, queue [a, b] and then [c]; all three must run.
         let _g2 = runner.request_probe(vec![a.clone(), b.clone()]);
         let g3 = runner.request_probe(vec![c.clone()]);
-        assert_eq!(runner.queued.as_ref().map(Vec::len), Some(3));
+        assert_eq!(runner.queued.as_ref().map(|(_, v)| v.len()), Some(3));
 
         // Release g1, take g1 (which starts the merged batch), then release the 3 probes in the merged batch.
         barrier.wait();
@@ -785,9 +1056,12 @@ mod tests {
         }
         let batch = got2.expect("merged queued batch finished");
         assert_eq!(batch.generation, g3);
-        assert!(batch.results.contains_key("a"));
-        assert!(batch.results.contains_key("b"));
-        assert!(batch.results.contains_key("c"));
+        let ProbeBatchResults::Full(results) = batch.results else {
+            panic!("expected Full probe batch");
+        };
+        assert!(results.contains_key("a"));
+        assert!(results.contains_key("b"));
+        assert!(results.contains_key("c"));
     }
 
     #[test]

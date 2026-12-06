@@ -1980,6 +1980,64 @@ class KeyringChecks(unittest.TestCase):
         script = (rootfs.HERE / 'host/image.sh').read_text()
         self.assertIn('test -f "$R/usr/lib/security/pam_gnome_keyring.so"', script)
         self.assertIn("printf 'password\\toptional\\tpam_gnome_keyring.so\\n' >> \"$R/etc/pam.d/passwd\"", script)
+
+
+class LeverSensitiveEnvBootCheck(unittest.TestCase):
+    """Lever's sensitive environment variables in the person's keyring (ADR 0062, #631)."""
+
+    NAME = 'Lever keeps sensitive harness env values in the keyring across restart and recovers at unlock'
+
+    def setUp(self):
+        self.checks = {name: (command, ok) for name, command, ok, *_ in boot_checks.CHECKS}
+
+    def test_the_check_runs_after_keyring_checks_and_before_the_bus_is_killed(self):
+        names = [name for name, *_ in boot_checks.CHECKS]
+        pos = names.index(self.NAME)
+        self.assertGreater(pos, names.index("the person's password is in no process's arguments and no log"))
+        self.assertLess(pos, names.index('the launcher starts the session bus again after a kill, and logs it'))
+
+    def test_every_output_line_is_required(self):
+        ok = self.checks[self.NAME][1]
+        good = (
+            'set-reply ok\n'
+            'daemon-locked true\n'
+            'locked-state locked\n'
+            'locked-send-code locked\n'
+            'recovered-state ready\n'
+            'recovered-set yes\n'
+            'send-reply sent\n'
+            'env-match yes\n'
+            'file-has-name 1\n'
+            'leaked 0\n'
+            'remove-reply ok\n'
+            'keyring-after-remove gone\n'
+            'prompts 0\n'
+        )
+        self.assertTrue(ok(good))
+        for before, after in [
+            ('set-reply ok', 'set-reply bad'),
+            ('daemon-locked true', 'daemon-locked false'),
+            ('locked-state locked', 'locked-state ready'),
+            ('locked-send-code locked', 'locked-send-code harness-error'),
+            ('recovered-state ready', 'recovered-state locked'),
+            ('recovered-set yes', 'recovered-set no'),
+            ('send-reply sent', 'send-reply error'),
+            ('env-match yes', 'env-match no'),
+            ('file-has-name 1', 'file-has-name 0'),
+            ('leaked 0', 'leaked 1'),
+            ('remove-reply ok', 'remove-reply error'),
+            ('keyring-after-remove gone', 'keyring-after-remove still-present'),
+            ('prompts 0', 'prompts 1'),
+        ]:
+            self.assertFalse(ok(good.replace(before, after)), before)
+        self.assertFalse(ok(''))
+
+    def test_the_guest_script_never_passes_the_secret_in_command_arguments(self):
+        script = boot_checks.LEVER_SENSITIVE_ENV_CHECK_PATH.read_text()
+        self.assertIn('set-instance-secret', script)
+        self.assertIn('sv restart /var/service/crowbar-lever', script)
+        self.assertIn('remove-instance', script)
+        self.assertNotIn('$(cat "$tmp/secret")', script)
 class NotificationChecks(unittest.TestCase):
     """The person's notification service and the shell (ADR 0041)."""
 

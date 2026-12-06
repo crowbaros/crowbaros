@@ -444,6 +444,8 @@ mod tests {
                     version: None,
                     signed_in_as: None,
                     state_detail: None,
+                    sensitive_env_set: vec![],
+                    keyring_locked: false,
                 },
                 HarnessInstanceStatus {
                     config: sample_instance("claude-work", HarnessKind::ClaudeCode, Some("/tmp/cw")),
@@ -453,6 +455,8 @@ mod tests {
                     version: None,
                     signed_in_as: None,
                     state_detail: None,
+                    sensitive_env_set: vec![],
+                    keyring_locked: false,
                 },
             ],
             new_thread: NewThreadStart::default(),

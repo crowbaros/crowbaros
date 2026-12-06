@@ -834,7 +834,7 @@ fn surface_socket_sanitizes_instances_reply_and_broadcast() {
                 "config_dir": "/tmp/private-config",
                 "args": ["--secret-flag"],
                 "env": { "API_TOKEN": "top-secret-token" },
-                "sensitive_env": ["API_TOKEN"],
+                "sensitive_env": ["SENSITIVE_KEY"],
                 "watch_paths": ["/tmp/private-watch"]
             }
         ]

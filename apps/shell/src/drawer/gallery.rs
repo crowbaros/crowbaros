@@ -978,6 +978,8 @@ fn instances() -> AgentEvent {
         version: None,
         signed_in_as: None,
         state_detail: None,
+        sensitive_env_set: Vec::new(),
+        keyring_locked: false,
     };
     AgentEvent::Instances(InstancesSnapshot {
         instances: vec![
@@ -1709,6 +1711,8 @@ fn scene(name: &str) -> Scene {
                             version: Some("1.4.2".into()),
                             signed_in_as: Some("Zen".into()),
                             state_detail: None,
+                            sensitive_env_set: Vec::new(),
+                            keyring_locked: false,
                         },
                         HarnessInstanceStatus {
                             config: HarnessInstanceConfig {
@@ -1732,6 +1736,8 @@ fn scene(name: &str) -> Scene {
                             version: Some("0.9.1".into()),
                             signed_in_as: None,
                             state_detail: None,
+                            sensitive_env_set: Vec::new(),
+                            keyring_locked: false,
                         },
                     ],
                     new_thread: Default::default(),
@@ -1816,6 +1822,8 @@ fn scene(name: &str) -> Scene {
                                 version: Some("1.4.2".into()),
                                 signed_in_as: Some("Zen".into()),
                                 state_detail: None,
+                                sensitive_env_set: Vec::new(),
+                                keyring_locked: false,
                             },
                             HarnessInstanceStatus {
                                 config: HarnessInstanceConfig {
@@ -1839,6 +1847,8 @@ fn scene(name: &str) -> Scene {
                                 version: Some("0.9.1".into()),
                                 signed_in_as: None,
                                 state_detail: None,
+                                sensitive_env_set: Vec::new(),
+                                keyring_locked: false,
                             },
                         ],
                         new_thread: Default::default(),
@@ -1923,6 +1933,8 @@ fn scene(name: &str) -> Scene {
                                 version: Some("2.1.337".into()),
                                 signed_in_as: Some("alex@example.com".into()),
                                 state_detail: None,
+                                sensitive_env_set: Vec::new(),
+                                keyring_locked: false,
                             },
                             HarnessInstanceStatus {
                                 config: HarnessInstanceConfig {
@@ -1946,6 +1958,8 @@ fn scene(name: &str) -> Scene {
                                 version: Some("0.9.1".into()),
                                 signed_in_as: None,
                                 state_detail: None,
+                                sensitive_env_set: Vec::new(),
+                                keyring_locked: false,
                             },
                         ],
                         new_thread: crowbar_ipc::protocol::NewThreadStart {

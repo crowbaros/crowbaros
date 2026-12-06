@@ -9,7 +9,7 @@ use crate::drawer_place::DrawerPlace;
 use crowbar_actions::vendor_apps::VendorAppDetails;
 use crowbar_ipc::protocol::{
     AddedModel, EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig,
-    InstanceState, InstancesSnapshot, LastPick, NewThreadStart, Offer, StatusInfo, TitleModel,
+    InstanceState, InstancesSnapshot, LastPick, NewThreadStart, Offer, SecretValue, StatusInfo, TitleModel,
 };
 use std::collections::BTreeMap;
 
@@ -67,6 +67,36 @@ pub enum AddStep {
     Settings,
 }
 
+/// Display state of one declared sensitive environment variable in Lever Settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SensitiveVarState {
+    Set,
+    NotSet,
+    Locked,
+}
+
+impl SensitiveVarState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Set => "Set in keyring",
+            Self::NotSet => "Not set",
+            Self::Locked => "Locked",
+        }
+    }
+}
+
+/// Returns whether a sensitive environment variable on `inst` is set in the
+/// keyring, not set, or locked.
+pub fn sensitive_var_state(inst: &HarnessInstanceStatus, key: &str) -> SensitiveVarState {
+    if inst.keyring_locked || inst.state == InstanceState::Locked {
+        SensitiveVarState::Locked
+    } else if inst.sensitive_env_set.iter().any(|k| k == key) {
+        SensitiveVarState::Set
+    } else {
+        SensitiveVarState::NotSet
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AddHarnessWizard {
     pub step: AddStep,
@@ -79,6 +109,7 @@ pub struct AddHarnessWizard {
     pub config_dir: String,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
+    pub sensitive_env: Vec<(String, SecretValue)>,
     pub error: Option<String>,
 }
 
@@ -95,6 +126,7 @@ impl AddHarnessWizard {
             config_dir: String::new(),
             args: Vec::new(),
             env: Vec::new(),
+            sensitive_env: Vec::new(),
             error: None,
         };
         wizard.apply_kind_defaults(HarnessKind::OpenCode);
@@ -202,7 +234,7 @@ impl AddHarnessWizard {
         };
     }
 
-    pub fn build_config(&self) -> Result<HarnessInstanceConfig, String> {
+    pub fn build_config(&self) -> Result<(HarnessInstanceConfig, BTreeMap<String, SecretValue>), String> {
         let program = self.program.trim();
         if program.is_empty() {
             return Err("Enter the program path.".into());
@@ -218,25 +250,47 @@ impl AddHarnessWizard {
             }
             env_map.insert(key.to_string(), v.clone());
         }
+        let mut sensitive_names = Vec::new();
+        let mut secrets = BTreeMap::new();
+        for (k, v) in &self.sensitive_env {
+            let key = k.trim();
+            if key.is_empty() {
+                continue;
+            }
+            if key.contains('=') || key.contains('\0') || key.chars().any(char::is_control) {
+                return Err(format!("Invalid sensitive environment variable name '{key}'."));
+            }
+            if v.as_str().is_empty() || v.as_str().contains('\0') {
+                return Err(format!("Enter a valid value for sensitive variable '{key}'."));
+            }
+            env_map.remove(key);
+            if !sensitive_names.iter().any(|existing| existing == key) {
+                sensitive_names.push(key.to_string());
+            }
+            secrets.insert(key.to_string(), v.clone());
+        }
         let config_dir = {
             let d = self.config_dir.trim();
             if d.is_empty() { None } else { Some(d.to_string()) }
         };
-        Ok(HarnessInstanceConfig {
-            id: self.id.trim().to_string(),
-            kind: self.kind,
-            name: self.name.trim().to_string(),
-            accent: self.accent.trim().to_string(),
-            enabled: true,
-            program: program.to_string(),
-            config_dir,
-            args: self.args.clone(),
-            env: env_map,
-            sensitive_env: Vec::new(),
-            free_hosted_models: false,
-            models: InstanceModelsConfig::default(),
-            watch_paths: Vec::new(),
-        })
+        Ok((
+            HarnessInstanceConfig {
+                id: self.id.trim().to_string(),
+                kind: self.kind,
+                name: self.name.trim().to_string(),
+                accent: self.accent.trim().to_string(),
+                enabled: true,
+                program: program.to_string(),
+                config_dir,
+                args: self.args.clone(),
+                env: env_map,
+                sensitive_env: sensitive_names,
+                free_hosted_models: false,
+                models: InstanceModelsConfig::default(),
+                watch_paths: Vec::new(),
+            },
+            secrets,
+        ))
     }
 }
 
@@ -799,7 +853,12 @@ impl LeverSettingsState {
             return None;
         }
         let inst = self.selected_instance()?;
-        if !inst.config.enabled || matches!(inst.state, InstanceState::NotInstalled | InstanceState::Off) {
+        if !inst.config.enabled
+            || matches!(
+                inst.state,
+                InstanceState::NotInstalled | InstanceState::Off | InstanceState::Locked
+            )
+        {
             return None;
         }
         Some(inst.config.id.clone())
@@ -835,7 +894,12 @@ impl LeverSettingsState {
         }
         let id = self.effective_titles().instance?;
         let inst = self.instance(&id)?;
-        if !inst.config.enabled || matches!(inst.state, InstanceState::NotInstalled | InstanceState::Off) {
+        if !inst.config.enabled
+            || matches!(
+                inst.state,
+                InstanceState::NotInstalled | InstanceState::Off | InstanceState::Locked
+            )
+        {
             return None;
         }
         Some(id)
@@ -1110,6 +1174,74 @@ impl LeverSettingsState {
                 }
                 self.upsert_status(updated, false);
                 self.notice = Some(format!("Removed environment variable {key}."));
+                true
+            }
+            Err(err) => {
+                self.handle_backend_error(err);
+                false
+            }
+        }
+    }
+
+    /// Saves or replaces a sensitive environment variable in the keyring for
+    /// the selected instance without committing unrelated unsaved text edits.
+    pub fn set_sensitive_env(&mut self, key: &str, value: SecretValue, backend: &dyn LeverBackend) -> bool {
+        if !self.require_connected() {
+            return false;
+        }
+        let key = key.trim();
+        if key.is_empty() {
+            self.refusal_error = Some("Enter a variable name.".into());
+            return false;
+        }
+        if value.as_str().is_empty() {
+            self.refusal_error = Some(format!("Enter a secret value for {key}."));
+            return false;
+        }
+        let Some(current) = self.selected_instance().cloned() else {
+            return false;
+        };
+        self.refusal_error = None;
+        match backend.set_instance_secret(&current.config.id, key, value) {
+            Ok(updated) => {
+                if let Some(d) = self.draft.as_mut() {
+                    d.env = updated.config.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                }
+                if let Some(b) = self.draft_base.as_mut() {
+                    b.env = updated.config.env.clone();
+                    b.sensitive_env = updated.config.sensitive_env.clone();
+                }
+                self.upsert_status(updated, false);
+                self.notice = Some(format!("Saved sensitive variable {key} to the keyring."));
+                true
+            }
+            Err(err) => {
+                self.handle_backend_error(err);
+                false
+            }
+        }
+    }
+
+    /// Removes a sensitive environment variable from the selected instance and
+    /// deletes its value from the keyring.
+    pub fn remove_sensitive_env(&mut self, key: &str, backend: &dyn LeverBackend) -> bool {
+        if !self.require_connected() {
+            return false;
+        }
+        let Some(current) = self.selected_instance().cloned() else {
+            return false;
+        };
+        if !current.config.sensitive_env.iter().any(|k| k == key) {
+            return false;
+        }
+        self.refusal_error = None;
+        match backend.remove_instance_secret(&current.config.id, key) {
+            Ok(updated) => {
+                if let Some(b) = self.draft_base.as_mut() {
+                    b.sensitive_env = updated.config.sensitive_env.clone();
+                }
+                self.upsert_status(updated, false);
+                self.notice = Some(format!("Removed sensitive variable {key} from the keyring."));
                 true
             }
             Err(err) => {
@@ -1569,8 +1701,8 @@ impl LeverSettingsState {
         let Some(wizard) = self.add_wizard.clone() else {
             return false;
         };
-        let cfg = match wizard.build_config() {
-            Ok(c) => c,
+        let (cfg, secrets) = match wizard.build_config() {
+            Ok(pair) => pair,
             Err(msg) => {
                 if let Some(w) = self.add_wizard.as_mut() {
                     w.error = Some(msg);
@@ -1579,7 +1711,7 @@ impl LeverSettingsState {
             }
         };
         self.refusal_error = None;
-        match backend.add_instance(cfg) {
+        match backend.add_instance(cfg, secrets) {
             Ok(created) => {
                 let id = created.config.id.clone();
                 let name = created.config.name.clone();
@@ -2043,6 +2175,8 @@ mod tests {
         details_asked: Vec<String>,
         installs: Vec<String>,
         install_output: Vec<String>,
+        keyring_locked: bool,
+        secrets: BTreeMap<(String, String), String>,
         install_failure: Option<String>,
     }
 
@@ -2120,6 +2254,8 @@ mod tests {
                                 version: Some("2.1.0".into()),
                                 signed_in_as: Some("person@example.org".into()),
                                 state_detail: None,
+                                sensitive_env_set: vec![],
+                                keyring_locked: false,
                             },
                             HarnessInstanceStatus {
                                 config: HarnessInstanceConfig {
@@ -2143,6 +2279,8 @@ mod tests {
                                 version: None,
                                 signed_in_as: None,
                                 state_detail: None,
+                                sensitive_env_set: vec![],
+                                keyring_locked: false,
                             },
                         ],
                         new_thread: NewThreadStart::default(),
@@ -2162,6 +2300,8 @@ mod tests {
                     details_asked: vec![],
                     installs: vec![],
                     install_output: vec![],
+                    keyring_locked: false,
+                    secrets: BTreeMap::new(),
                     install_failure: None,
                 }),
             }
@@ -2220,9 +2360,19 @@ mod tests {
             Ok(inner.snapshot.clone())
         }
 
-        fn add_instance(&self, instance: HarnessInstanceConfig) -> Result<HarnessInstanceStatus, BackendError> {
+        fn add_instance(
+            &self,
+            instance: HarnessInstanceConfig,
+            secrets: BTreeMap<String, SecretValue>,
+        ) -> Result<HarnessInstanceStatus, BackendError> {
             let mut inner = self.inner.lock().unwrap();
             Self::take_refusal(&mut inner)?;
+            if !secrets.is_empty() && inner.keyring_locked {
+                return Err(BackendError::Refused {
+                    code: "locked".into(),
+                    message: "Keyring is locked. Unlock the desktop to use this harness.".into(),
+                });
+            }
             if inner.snapshot.instances.iter().any(|i| i.config.id == instance.id) {
                 return Err(BackendError::Refused {
                     code: "already-exists".into(),
@@ -2230,6 +2380,13 @@ mod tests {
                 });
             }
             inner.writes += 1;
+            let mut sensitive_env_set = Vec::new();
+            for (k, v) in secrets {
+                inner
+                    .secrets
+                    .insert((instance.id.clone(), k.clone()), v.as_str().to_string());
+                sensitive_env_set.push(k);
+            }
             let status = HarnessInstanceStatus {
                 state: match instance.kind {
                     HarnessKind::Acp => InstanceState::Ready,
@@ -2241,6 +2398,8 @@ mod tests {
                 version: None,
                 signed_in_as: None,
                 state_detail: None,
+                sensitive_env_set,
+                keyring_locked: false,
             };
             inner.snapshot.instances.push(status.clone());
             Ok(status)
@@ -2276,7 +2435,14 @@ mod tests {
                     message: "Built-in harness instances cannot be removed. Switch it off or reset it instead.".into(),
                 });
             }
+            if !inner.snapshot.instances[pos].config.sensitive_env.is_empty() && inner.keyring_locked {
+                return Err(BackendError::Refused {
+                    code: "locked".into(),
+                    message: "Keyring is locked. Unlock the desktop to use this harness.".into(),
+                });
+            }
             inner.writes += 1;
+            inner.secrets.retain(|(inst, _), _| inst != id);
             inner.snapshot.instances.remove(pos);
             Ok(())
         }
@@ -2299,6 +2465,70 @@ mod tests {
             } else {
                 "Claude Code".into()
             };
+            slot.config.sensitive_env.clear();
+            slot.sensitive_env_set.clear();
+            slot.keyring_locked = false;
+            let out = slot.clone();
+            inner.secrets.retain(|(inst, _), _| inst != id);
+            Ok(out)
+        }
+
+        fn set_instance_secret(
+            &self,
+            instance: &str,
+            name: &str,
+            value: SecretValue,
+        ) -> Result<HarnessInstanceStatus, BackendError> {
+            let mut inner = self.inner.lock().unwrap();
+            Self::take_refusal(&mut inner)?;
+            if inner.keyring_locked {
+                return Err(BackendError::Refused {
+                    code: "locked".into(),
+                    message: "Keyring is locked. Unlock the desktop to use this harness.".into(),
+                });
+            }
+            let Some(pos) = inner.snapshot.instances.iter().position(|i| i.config.id == instance) else {
+                return Err(BackendError::Refused {
+                    code: "no-instance".into(),
+                    message: format!("There is no harness instance '{instance}'."),
+                });
+            };
+            inner.writes += 1;
+            inner
+                .secrets
+                .insert((instance.to_string(), name.to_string()), value.as_str().to_string());
+            let slot = &mut inner.snapshot.instances[pos];
+            slot.config.env.remove(name);
+            if !slot.config.sensitive_env.iter().any(|k| k == name) {
+                slot.config.sensitive_env.push(name.to_string());
+            }
+            if !slot.sensitive_env_set.iter().any(|k| k == name) {
+                slot.sensitive_env_set.push(name.to_string());
+            }
+            slot.keyring_locked = false;
+            Ok(slot.clone())
+        }
+
+        fn remove_instance_secret(&self, instance: &str, name: &str) -> Result<HarnessInstanceStatus, BackendError> {
+            let mut inner = self.inner.lock().unwrap();
+            Self::take_refusal(&mut inner)?;
+            if inner.keyring_locked {
+                return Err(BackendError::Refused {
+                    code: "locked".into(),
+                    message: "Keyring is locked. Unlock the desktop to use this harness.".into(),
+                });
+            }
+            let Some(pos) = inner.snapshot.instances.iter().position(|i| i.config.id == instance) else {
+                return Err(BackendError::Refused {
+                    code: "no-instance".into(),
+                    message: format!("There is no harness instance '{instance}'."),
+                });
+            };
+            inner.writes += 1;
+            inner.secrets.remove(&(instance.to_string(), name.to_string()));
+            let slot = &mut inner.snapshot.instances[pos];
+            slot.config.sensitive_env.retain(|k| k != name);
+            slot.sensitive_env_set.retain(|k| k != name);
             Ok(slot.clone())
         }
 
@@ -3603,5 +3833,83 @@ mod tests {
         state.request_reset_selected();
         assert!(state.execute_confirm(&backend));
         assert!(!state.offers.contains_key("opencode"));
+    }
+
+    #[test]
+    fn sensitive_env_vars_show_set_not_set_and_locked_and_never_echo_values() {
+        let backend = FakeBackend::with_defaults();
+        let mut state = LeverSettingsState::new(PageId::Harnesses);
+        state.load_initial(&backend);
+
+        let secret = "sk-never-shown-in-ui-999111";
+        assert!(state.set_sensitive_env("OPENAI_API_KEY", SecretValue::new(secret), &backend));
+        assert!(
+            state.notice.as_deref().is_some_and(|n| !n.contains(secret)),
+            "notice must never echo the secret value"
+        );
+        let oc = state.instance("opencode").unwrap();
+        assert_eq!(sensitive_var_state(oc, "OPENAI_API_KEY"), SensitiveVarState::Set);
+        assert_eq!(sensitive_var_state(oc, "UNSET_VAR"), SensitiveVarState::NotSet);
+
+        // Locked keyring reports Locked and refuses mutations cleanly.
+        backend.inner.lock().unwrap().keyring_locked = true;
+        let mut locked_snap = backend.instances().unwrap();
+        locked_snap.instances[0].keyring_locked = true;
+        locked_snap.instances[0].state = InstanceState::Locked;
+        locked_snap.instances[0].sensitive_env_set.clear();
+        state.apply_snapshot(locked_snap);
+        assert_eq!(
+            sensitive_var_state(state.instance("opencode").unwrap(), "OPENAI_API_KEY"),
+            SensitiveVarState::Locked
+        );
+        assert_eq!(state.selected_models_fetch_target(), None);
+        state.titles.instance = Some("opencode".into());
+        assert_eq!(state.titles_fetch_target(), None);
+        state.titles.instance = None;
+        assert!(!state.set_sensitive_env("OPENAI_API_KEY", SecretValue::new("new"), &backend));
+        assert!(
+            state
+                .refusal_error
+                .as_deref()
+                .is_some_and(|e| e.contains("locked") || e.contains("Locked"))
+        );
+        assert!(!state.remove_sensitive_env("OPENAI_API_KEY", &backend));
+
+        // Unlocking lets the variable be removed from both config and keyring.
+        backend.inner.lock().unwrap().keyring_locked = false;
+        assert!(state.remove_sensitive_env("OPENAI_API_KEY", &backend));
+        assert!(state.instance("opencode").unwrap().config.sensitive_env.is_empty());
+        assert!(
+            !backend
+                .inner
+                .lock()
+                .unwrap()
+                .secrets
+                .contains_key(&("opencode".into(), "OPENAI_API_KEY".into()))
+        );
+
+        // Wizard passes sensitive values through `add_instance` and clears them on finish.
+        assert!(state.request_start_add_wizard());
+        let w = state.add_wizard.as_mut().unwrap();
+        w.select_kind(HarnessKind::Acp);
+        w.set_name("Secret Tool".into());
+        w.next_step().unwrap();
+        w.next_step().unwrap();
+        w.program = "/usr/bin/env".into();
+        w.sensitive_env.push(("API_KEY".into(), SecretValue::new(secret)));
+        assert!(state.finish_add_wizard(&backend));
+        assert!(state.add_wizard.is_none());
+        let created = state.instance("secret-tool").unwrap();
+        assert_eq!(sensitive_var_state(created, "API_KEY"), SensitiveVarState::Set);
+        assert_eq!(
+            backend
+                .inner
+                .lock()
+                .unwrap()
+                .secrets
+                .get(&("secret-tool".into(), "API_KEY".into()))
+                .map(String::as_str),
+            Some(secret)
+        );
     }
 }

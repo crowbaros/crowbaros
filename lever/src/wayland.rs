@@ -936,6 +936,15 @@ impl FulcrumWaylandManager {
         }
     }
 
+    /// Returns whether Fulcrum's latest cached desktop context reports the
+    /// desktop as locked, if a snapshot has been received.
+    pub fn is_desktop_locked(&self) -> Option<bool> {
+        self.conn
+            .as_ref()
+            .filter(|c| c.context.received_done)
+            .map(|c| c.context.locked)
+    }
+
     fn sync_manager_conn(conn: &mut ManagerConn, deadline: Instant) -> Result<(), SocketCreateError> {
         let sync_id = conn.raw.alloc_id();
         conn.raw

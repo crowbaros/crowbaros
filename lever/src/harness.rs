@@ -35,7 +35,7 @@ pub enum HarnessDialect {
 }
 
 /// Configuration for a harness Lever can start on demand.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct HarnessConfig {
     pub id: String,
     pub name: String,
@@ -48,6 +48,23 @@ pub struct HarnessConfig {
     /// Explicit protocol dialect for this harness, or `None` to use the
     /// default ACP dialect (`OpenCodeAcp`) with name-based discoverer selection.
     pub dialect: Option<HarnessDialect>,
+}
+
+/// Redacts environment variable values so sensitive values from the keyring
+/// can never appear in debug output.
+impl std::fmt::Debug for HarnessConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let env_keys: Vec<&str> = self.env.iter().map(|(k, _)| k.as_str()).collect();
+        f.debug_struct("HarnessConfig")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("program", &self.program)
+            .field("args", &self.args)
+            .field("env_keys", &env_keys)
+            .field("watch_paths", &self.watch_paths)
+            .field("dialect", &self.dialect)
+            .finish()
+    }
 }
 
 /// Per-launch options passed when spawning a harness instance.

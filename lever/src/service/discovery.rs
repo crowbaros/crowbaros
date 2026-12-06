@@ -66,6 +66,7 @@ struct InstanceDiscovery {
     listing_retry: Duration,
     export_retry_pending: bool,
     write_retry_pending: bool,
+    deferred_until_unlock: bool,
 }
 
 impl InstanceDiscovery {
@@ -99,6 +100,7 @@ impl InstanceDiscovery {
             listing_retry: DISCOVERY_READ_RETRY,
             export_retry_pending: false,
             write_retry_pending: false,
+            deferred_until_unlock: false,
         }
     }
 
@@ -282,7 +284,11 @@ impl Service {
                 continue;
             }
             let hcfg = settings::to_harness_config(&inst);
-            let disc = acp::discoverer_for_harness(&hcfg);
+            let disc = acp::discoverer_for_harness_with_keyring(
+                &hcfg,
+                std::sync::Arc::clone(&self.instances.keyring),
+                inst.sensitive_env.clone(),
+            );
             if disc.is_some() {
                 self.discovery.by_instance.insert(
                     inst.id.clone(),
@@ -510,10 +516,33 @@ impl Service {
         }
     }
 
+    /// Resumes any discovery scan that was skipped while `instance_id`'s
+    /// keyring secrets were locked.
+    pub(super) fn resume_deferred_discovery_for(&mut self, instance_id: &str) {
+        if let Some(d) = self.discovery.by_instance.get_mut(instance_id)
+            && d.deferred_until_unlock
+        {
+            d.deferred_until_unlock = false;
+            d.schedule.request_followup(Instant::now());
+        }
+    }
+
     pub(super) fn trigger_discovery_for(&mut self, instance_id: &str, log: &mut Log) {
+        // Never start a discovery harness process for an instance whose keyring
+        // secrets are currently locked (ADR 0062).
+        if self
+            .instance_config(instance_id)
+            .is_some_and(|inst| !inst.sensitive_env.is_empty() && self.instance_status(inst).keyring_locked)
+        {
+            if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
+                d.deferred_until_unlock = true;
+            }
+            return;
+        }
         let Some(d) = self.discovery.by_instance.get_mut(instance_id) else {
             return;
         };
+        d.deferred_until_unlock = false;
         match d.runner.as_mut() {
             None => return,
             Some(runner) if runner.in_flight() => {

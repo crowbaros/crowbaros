@@ -8,12 +8,14 @@ use crate::state::{AddHarnessWizard, AddStep, LeverSettingsState, PageId};
 use crowbar_actions::vendor_apps::VendorAppDetails;
 use crowbar_ipc::protocol::{
     AddedModel, EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig,
-    InstanceState, InstancesSnapshot, LastPick, ModelInfo, NewThreadStart, Offer, StatusInfo, TitleModel,
+    InstanceState, InstancesSnapshot, LastPick, ModelInfo, NewThreadStart, Offer, SecretValue, StatusInfo, TitleModel,
 };
 use std::collections::BTreeMap;
 
 pub const SCENES: &[&str] = &[
     "harnesses",
+    "sensitive-set",
+    "sensitive-locked",
     "add-step-1",
     "add-step-2",
     "add-step-3",
@@ -53,7 +55,12 @@ impl LeverBackend for GalleryBackend {
         Ok(sample_snapshot())
     }
 
-    fn add_instance(&self, instance: HarnessInstanceConfig) -> Result<HarnessInstanceStatus, BackendError> {
+    fn add_instance(
+        &self,
+        instance: HarnessInstanceConfig,
+        secrets: BTreeMap<String, SecretValue>,
+    ) -> Result<HarnessInstanceStatus, BackendError> {
+        let sensitive_env_set = secrets.keys().cloned().collect();
         Ok(HarnessInstanceStatus {
             config: instance,
             builtin: false,
@@ -62,6 +69,8 @@ impl LeverBackend for GalleryBackend {
             version: None,
             signed_in_as: None,
             state_detail: None,
+            sensitive_env_set,
+            keyring_locked: false,
         })
     }
 
@@ -74,6 +83,8 @@ impl LeverBackend for GalleryBackend {
             version: Some("2.1.4".into()),
             signed_in_as: Some("person@example.org".into()),
             state_detail: None,
+            sensitive_env_set: vec![],
+            keyring_locked: false,
         })
     }
 
@@ -90,6 +101,31 @@ impl LeverBackend for GalleryBackend {
                 code: "no-instance".into(),
                 message: format!("There is no harness instance '{id}'."),
             })
+    }
+
+    fn set_instance_secret(
+        &self,
+        instance: &str,
+        name: &str,
+        _value: SecretValue,
+    ) -> Result<HarnessInstanceStatus, BackendError> {
+        let mut status = self.reset_instance(instance)?;
+        status.config.env.remove(name);
+        if !status.config.sensitive_env.iter().any(|k| k == name) {
+            status.config.sensitive_env.push(name.to_string());
+        }
+        if !status.sensitive_env_set.iter().any(|k| k == name) {
+            status.sensitive_env_set.push(name.to_string());
+        }
+        status.keyring_locked = false;
+        Ok(status)
+    }
+
+    fn remove_instance_secret(&self, instance: &str, name: &str) -> Result<HarnessInstanceStatus, BackendError> {
+        let mut status = self.reset_instance(instance)?;
+        status.config.sensitive_env.retain(|k| k != name);
+        status.sensitive_env_set.retain(|k| k != name);
+        Ok(status)
     }
 
     fn set_free_models(&self, _instance: &str, _enabled: bool) -> Result<(), BackendError> {
@@ -199,6 +235,8 @@ fn sample_snapshot() -> InstancesSnapshot {
                 version: Some("2.1.4".into()),
                 signed_in_as: Some("person@example.org".into()),
                 state_detail: None,
+                sensitive_env_set: vec![],
+                keyring_locked: false,
             },
             HarnessInstanceStatus {
                 config: HarnessInstanceConfig {
@@ -222,6 +260,8 @@ fn sample_snapshot() -> InstancesSnapshot {
                 version: None,
                 signed_in_as: None,
                 state_detail: None,
+                sensitive_env_set: vec![],
+                keyring_locked: false,
             },
             HarnessInstanceStatus {
                 config: HarnessInstanceConfig {
@@ -245,6 +285,8 @@ fn sample_snapshot() -> InstancesSnapshot {
                 version: Some("2.1.4".into()),
                 signed_in_as: None,
                 state_detail: None,
+                sensitive_env_set: vec![],
+                keyring_locked: false,
             },
         ],
         new_thread: NewThreadStart {
@@ -377,6 +419,35 @@ pub fn state_for_scene(scene: &str) -> Result<LeverSettingsState, String> {
         "harnesses" => {
             let mut s = LeverSettingsState::new(PageId::Harnesses);
             s.load_initial(&backend);
+            Ok(s)
+        }
+        "sensitive-set" => {
+            let mut s = LeverSettingsState::new(PageId::Harnesses);
+            s.load_initial(&backend);
+            let mut snap = sample_snapshot();
+            if let Some(work) = snap.instances.iter_mut().find(|i| i.config.id == "opencode-work") {
+                work.config.sensitive_env = vec!["OPENAI_API_KEY".into(), "ANTHROPIC_API_KEY".into()];
+                work.sensitive_env_set = vec!["OPENAI_API_KEY".into()];
+                work.keyring_locked = false;
+                work.state = InstanceState::SignedIn;
+            }
+            s.apply_snapshot(snap);
+            s.select_instance_local("opencode-work");
+            Ok(s)
+        }
+        "sensitive-locked" => {
+            let mut s = LeverSettingsState::new(PageId::Harnesses);
+            s.load_initial(&backend);
+            let mut snap = sample_snapshot();
+            if let Some(work) = snap.instances.iter_mut().find(|i| i.config.id == "opencode-work") {
+                work.config.sensitive_env = vec!["OPENAI_API_KEY".into()];
+                work.sensitive_env_set = vec![];
+                work.keyring_locked = true;
+                work.state = InstanceState::Locked;
+                work.state_detail = Some("Keyring is locked. Unlock the desktop to use this harness.".into());
+            }
+            s.apply_snapshot(snap);
+            s.select_instance_local("opencode-work");
             Ok(s)
         }
         "add-step-1" => {

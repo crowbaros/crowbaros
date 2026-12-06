@@ -10,7 +10,9 @@
 use crate::harness::{self, HarnessConfig, HarnessDialect};
 use crate::sys;
 use crate::watcher::{StoreWatcher, WatchSpec};
-use crowbar_ipc::protocol::{HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, NewThreadStart, TitleModel};
+use crowbar_ipc::protocol::{
+    HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, NewThreadStart, SecretValue, TitleModel,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fs::OpenOptions;
@@ -235,6 +237,25 @@ pub fn to_harness_config(instance: &HarnessInstanceConfig) -> HarnessConfig {
     }
 }
 
+/// Converts a `HarnessInstanceConfig` into the adapter-level `HarnessConfig`
+/// and overlays resolved sensitive environment values read from the keyring.
+pub fn to_harness_config_with_secrets(
+    instance: &HarnessInstanceConfig,
+    secrets: &[(String, SecretValue)],
+) -> HarnessConfig {
+    let mut cfg = to_harness_config(instance);
+    for (k, v) in secrets {
+        cfg.env.retain(|(ek, _)| ek != k);
+        cfg.env.push((k.clone(), v.as_str().to_string()));
+    }
+    cfg
+}
+
+/// Validates a single environment variable name.
+pub fn is_valid_env_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains('=') && !name.contains('\0') && !has_control(name)
+}
+
 /// Whether two configs produce identical harness launch settings (so running
 /// processes need not be restarted when idle).
 pub fn launch_settings_equal(a: &HarnessInstanceConfig, b: &HarnessInstanceConfig) -> bool {
@@ -255,6 +276,7 @@ pub fn discovery_settings_equal(a: &HarnessInstanceConfig, b: &HarnessInstanceCo
         && a.config_dir == b.config_dir
         && a.args == b.args
         && a.env == b.env
+        && a.sensitive_env == b.sensitive_env
         && a.watch_paths == b.watch_paths
 }
 
@@ -373,7 +395,7 @@ pub fn validate_instance(inst: &HarnessInstanceConfig) -> Result<(), String> {
         }
     }
     for (k, v) in &inst.env {
-        if k.is_empty() || k.contains('=') || k.contains('\0') || has_control(k) {
+        if !is_valid_env_name(k) {
             return Err(format!(
                 "Invalid environment variable name {:?} for harness instance '{}'.",
                 k, inst.id
@@ -388,7 +410,7 @@ pub fn validate_instance(inst: &HarnessInstanceConfig) -> Result<(), String> {
     }
     let mut seen_sensitive = HashSet::new();
     for k in &inst.sensitive_env {
-        if k.is_empty() || k.contains('=') || k.contains('\0') || has_control(k) {
+        if !is_valid_env_name(k) {
             return Err(format!(
                 "Invalid sensitive environment variable name {:?} for harness instance '{}'.",
                 k, inst.id
@@ -397,6 +419,12 @@ pub fn validate_instance(inst: &HarnessInstanceConfig) -> Result<(), String> {
         if !seen_sensitive.insert(k.as_str()) {
             return Err(format!(
                 "Duplicate sensitive environment variable '{}' on harness instance '{}'.",
+                k, inst.id
+            ));
+        }
+        if inst.env.contains_key(k) {
+            return Err(format!(
+                "Environment variable '{}' on harness instance '{}' cannot be both plain and sensitive.",
                 k, inst.id
             ));
         }
@@ -946,5 +974,14 @@ mod tests {
         assert_eq!(mgr.on_watcher_readable(), ReloadOutcome::Updated);
         assert_eq!(mgr.settings().new_thread.mode.as_deref(), Some("full-access"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discovery_settings_equal_tracks_sensitive_env_changes() {
+        let a = builtin_opencode();
+        let mut b = a.clone();
+        assert!(discovery_settings_equal(&a, &b));
+        b.sensitive_env.push("OPENAI_API_KEY".into());
+        assert!(!discovery_settings_equal(&a, &b));
     }
 }

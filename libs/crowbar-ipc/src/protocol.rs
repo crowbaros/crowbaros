@@ -405,6 +405,47 @@ pub struct HarnessInstanceConfig {
     pub watch_paths: Vec<String>,
 }
 
+/// A secret string on the person socket whose `Debug` output is always
+/// redacted and whose backing bytes are wiped on drop.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SecretValue(String);
+
+impl SecretValue {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for SecretValue {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl From<&str> for SecretValue {
+    fn from(value: &str) -> Self {
+        Self(value.to_string())
+    }
+}
+
+impl std::fmt::Debug for SecretValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("\"[redacted]\"")
+    }
+}
+
+impl Drop for SecretValue {
+    fn drop(&mut self) {
+        let mut bytes = std::mem::take(&mut self.0).into_bytes();
+        crate::secret::wipe(&mut bytes);
+    }
+}
+
 /// One harness instance together with its probed state, version, and sign-in.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HarnessInstanceStatus {
@@ -424,6 +465,14 @@ pub struct HarnessInstanceStatus {
     pub signed_in_as: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_detail: Option<String>,
+    /// Names of `sensitive_env` variables whose values are currently present
+    /// in the keyring (person socket only; never values). Empty while locked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sensitive_env_set: Vec<String>,
+    /// Whether the keyring is currently locked or unavailable for this
+    /// instance's sensitive environment variables (person socket only).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub keyring_locked: bool,
 }
 
 /// Configured starting harness instance, Model, effort, and mode for new threads.
@@ -1187,6 +1236,8 @@ pub enum ClientRequest {
     Instances,
     AddInstance {
         instance: HarnessInstanceConfig,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        secrets: BTreeMap<String, SecretValue>,
     },
     UpdateInstance {
         instance: HarnessInstanceConfig,
@@ -1196,6 +1247,15 @@ pub enum ClientRequest {
     },
     ResetInstance {
         id: String,
+    },
+    SetInstanceSecret {
+        instance: String,
+        name: String,
+        value: SecretValue,
+    },
+    RemoveInstanceSecret {
+        instance: String,
+        name: String,
     },
     CheckInstances {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2235,10 +2295,38 @@ mod tests {
             },
             watch_paths: Vec::new(),
         };
-        let add = ClientRequest::AddInstance { instance: cfg.clone() };
+        let add = ClientRequest::AddInstance {
+            instance: cfg.clone(),
+            secrets: BTreeMap::new(),
+        };
         let encoded_add = serde_json::to_value(&add).unwrap();
         assert_eq!(encoded_add["op"], "add-instance");
+        assert!(encoded_add.get("secrets").is_none());
         assert_eq!(serde_json::from_value::<ClientRequest>(encoded_add).unwrap(), add);
+
+        let set_secret = ClientRequest::SetInstanceSecret {
+            instance: "opencode-work".into(),
+            name: "OPENAI_API_KEY".into(),
+            value: SecretValue::new("sk-test-never-print"),
+        };
+        assert!(!format!("{set_secret:?}").contains("sk-test-never-print"));
+        let encoded_set = serde_json::to_value(&set_secret).unwrap();
+        assert_eq!(encoded_set["op"], "set-instance-secret");
+        assert_eq!(
+            serde_json::from_value::<ClientRequest>(encoded_set).unwrap(),
+            set_secret
+        );
+
+        let remove_secret = ClientRequest::RemoveInstanceSecret {
+            instance: "opencode-work".into(),
+            name: "OPENAI_API_KEY".into(),
+        };
+        let encoded_rm = serde_json::to_value(&remove_secret).unwrap();
+        assert_eq!(encoded_rm["op"], "remove-instance-secret");
+        assert_eq!(
+            serde_json::from_value::<ClientRequest>(encoded_rm).unwrap(),
+            remove_secret
+        );
 
         let snap = InstancesSnapshot {
             instances: vec![HarnessInstanceStatus {
@@ -2249,6 +2337,8 @@ mod tests {
                 version: Some("2.4.1".into()),
                 signed_in_as: Some("alice@example.org".into()),
                 state_detail: None,
+                sensitive_env_set: vec!["OPENAI_API_KEY".into()],
+                keyring_locked: false,
             }],
             new_thread: NewThreadStart {
                 instance: Some("opencode-work".into()),
