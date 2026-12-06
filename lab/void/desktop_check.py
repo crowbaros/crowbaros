@@ -85,7 +85,8 @@ def skips(target, only):
     the VM, and on real hardware those only the VM can run."""
     if target == 'vm':
         return {}
-    return {name: reason for name, reason in vm_only().items() if only == name or (not only and BY_NAME[name].in_suite)}
+    return {name: reason for name, reason in vm_only().items()
+            if only == name or (not only and BY_NAME[name].in_suite)}
 
 
 def main():
@@ -156,9 +157,11 @@ def main():
         failed = len(session.failed())
         if not args.build:
             session.log(guest.NOT_EVIDENCE)
-        if on_hardware:
+        if on_hardware and vm.verified:
             session.log('The machine keeps its disk, which this run changed: write a fresh lab build to it '
                         'before the next run.')
+        elif on_hardware:
+            session.log('The run changed nothing on the machine.')
         elif not failed and not vm.discard_disk():
             session.log('The guest did not stop, so its disk is kept.')
         session.log(session.summary(not_evidence=not args.build))

@@ -466,6 +466,8 @@ class HardwareRuns(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertEqual(code, 1)
         self.assertIn(reason, log)
+        self.assertIn('The run changed nothing on the machine.', log)
+        self.assertNotIn('which this run changed', log)
         [row] = json.loads((machine.work / 'results.json').read_text())
         self.assertEqual((row['scenario'], row['passed']), (None, False))
         self.assertIn(reason, row['detail'])
