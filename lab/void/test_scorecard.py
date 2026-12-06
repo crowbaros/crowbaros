@@ -27,7 +27,7 @@ def made_up(**changes):
         'only': None,
         'model': 'stub',
         'harness': {'name': 'opencode', 'version': '2.0.1', 'how': scorecard.PINNED_HOW},
-        'result': 'pass',
+        'result': 'fail',
         'scenarios': {
             'boot-lock': {'result': 'pass', 'checks': [check('the session starts locked'),
                                                        check('a wrong password does not unlock')]},
@@ -118,9 +118,12 @@ class Results(unittest.TestCase):
         self.assertEqual(card['result'], 'fail')
 
     def test_a_scenario_not_expected_is_still_scored(self):
-        card = self.card([self.row('portal', 'ok')], expected=['portal'])
-        self.assertEqual(list(card['scenarios']), ['portal'])
-        self.assertEqual(card['result'], 'pass')
+        card = self.card([self.row('boot-lock', 'ok'), self.row('portal', 'ok')], expected=['boot-lock'],
+                         begun=['boot-lock'])
+        self.assertEqual(list(card['scenarios']), ['boot-lock', 'portal'])
+        self.assertEqual(card['scenarios']['portal'], {'result': 'pass', 'checks': [check('ok')]})
+        card = self.card([], expected=['boot-lock'], begun=['boot-lock', 'portal'])
+        self.assertEqual(list(card['scenarios']), ['boot-lock', 'portal'])
 
 
 class WhereItRan(unittest.TestCase):
@@ -142,6 +145,13 @@ class WhereItRan(unittest.TestCase):
         log = ('INFO crowbar_compositor: renderer=cpu reason=FULCRUM_RENDERER\n'
                'INFO crowbar_compositor: renderer=gles gpu=virgl\n')
         self.assertEqual(scorecard.target(log, 'vm')['renderer'], 'gles')
+
+    def test_another_programs_line_that_mentions_a_renderer_is_not_fulcrums_choice(self):
+        log = ('INFO crowbar_compositor: renderer=gles gpu=virgl\n'
+               'MESA: debug: selected renderer=llvmpipe\n'
+               'libEGL warning: renderer=zink\n')
+        self.assertEqual((scorecard.target(log, 'vm')['renderer'], scorecard.target(log, 'vm')['gpu']),
+                         ('gles', 'virgl'))
 
     def test_a_log_without_the_line_leaves_both_unknown(self):
         self.assertEqual(scorecard.target('', 'hardware'),
@@ -231,6 +241,11 @@ class Compare(unittest.TestCase):
         [failure] = scorecard.compare(a, b, NOISE)['newly_failing']
         self.assertEqual((failure['check'], failure['a']), ('opens (2nd)', 'pass'))
 
+    def test_a_turn_is_named_as_an_ordinal(self):
+        self.assertEqual([scorecard._check_name('opens', n) for n in (1, 2, 3, 4, 11, 12, 13, 21, 22, 23)],
+                         ['opens', 'opens (2nd)', 'opens (3rd)', 'opens (4th)', 'opens (11th)', 'opens (12th)',
+                          'opens (13th)', 'opens (21st)', 'opens (22nd)', 'opens (23rd)'])
+
     def test_a_scenario_that_ran_in_one_run_and_not_the_other_is_reported_and_did_not_regress(self):
         b = made_up()
         b['scenarios']['snapshots'] = {'result': 'pass', 'checks': [check('boots the snapshot')]}
@@ -251,6 +266,12 @@ class Compare(unittest.TestCase):
             {'scenario': 'apps-dark', 'check': scorecard.SCENARIO_SKIPPED, 'a': 'absent', 'b': 'skipped',
              'detail': 'hardware has no second display'}])
         self.assertFalse(report['regressed'])
+
+    def test_a_check_skipped_in_a_and_passing_in_b_keeps_the_reason_it_was_skipped(self):
+        a = made_up()
+        a['scenarios']['boot-lock']['checks'][1] = check('a wrong password does not unlock', 'skipped', 'why')
+        [entry] = scorecard.compare(a, made_up(), NOISE)['skipped_differently']
+        self.assertEqual((entry['a'], entry['b'], entry['detail']), ('skipped', 'pass', 'why'))
 
     def test_a_failure_before_any_scenario_began_is_a_new_failure(self):
         b = made_up(outside_scenarios=[check('smoke run completed', 'fail', 'TimeoutError()')])
@@ -293,6 +314,13 @@ class Compare(unittest.TestCase):
         timing = scorecard.compare(first, second, NOISE)['timings'][0]
         self.assertEqual(timing['verdict'], 'no measured noise')
 
+    def test_a_timing_across_two_targets_is_not_judged_and_says_so(self):
+        noise = {**NOISE, 'hardware': NOISE['vm']}
+        second = made_up(target={**made_up()['target'], 'kind': 'hardware'})
+        second['timings']['bar-after-workspaces-change']['value'] = 90.0
+        timing = scorecard.compare(made_up(), second, noise)['timings'][0]
+        self.assertEqual((timing['verdict'], timing['threshold']), ('runs on different targets', None))
+
     def test_a_timing_measured_in_one_run_alone_is_not_judged(self):
         timing, report = self.timing(24.0, None)
         self.assertEqual(timing['verdict'], 'measured in one run alone')
@@ -316,6 +344,11 @@ class Compare(unittest.TestCase):
                     target={'kind': 'hardware', 'renderer': 'gles', 'gpu': 'GeForce', 'how': 'x'})
         notes = scorecard.compare(made_up(), b, NOISE)['differences']
         self.assertEqual([note['field'] for note in notes], ['target', 'only', 'model', 'harness'])
+
+    def test_a_run_with_changes_not_committed_is_noted(self):
+        report = scorecard.compare(made_up(), made_up(dirty=True), NOISE)
+        self.assertTrue(report['b']['dirty'])
+        self.assertIn('dirty', [note['field'] for note in report['differences']])
 
     def test_a_scorecard_of_another_format_is_refused(self):
         with self.assertRaises(scorecard.Unreadable):
@@ -398,6 +431,34 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn('missing.json', err)
 
+    def test_a_scorecard_missing_its_fields_exits_two_not_one(self):
+        a = self.write('a.json', made_up())
+        broken = made_up()
+        broken['scenarios'] = {'boot-lock': {'result': 'pass'}}
+        for name, card in (('truncated.json', {'scorecard': scorecard.FORMAT}), ('broken.json', broken),
+                           ('list.json', [1])):
+            with self.subTest(name):
+                code, _, err = self.run_main('compare', str(a), str(self.write(name, card)),
+                                             '--noise', str(self.noise))
+                self.assertEqual(code, 2)
+                self.assertIn(name, err)
+
+    def test_a_noise_file_that_is_not_thresholds_by_target_exits_two(self):
+        a, b = self.write('a.json', made_up()), self.write('b.json', made_up())
+        for name, noise in (('list.json', []), ('null.json', {'vm': None}),
+                            ('entry.json', {'vm': {'bar-after-workspaces-change': {'threshold': 'x'}}})):
+            with self.subTest(name):
+                code, _, err = self.run_main('compare', str(a), str(b), '--noise', str(self.write(name, noise)))
+                self.assertEqual(code, 2)
+                self.assertIn(name, err)
+
+    def test_a_detail_of_many_lines_stays_on_its_own_line(self):
+        b = made_up()
+        b['scenarios']['apps-dark']['checks'][1] = check('Viewer opens', 'fail', 'exit 1\nno window\n  at x')
+        a, b = self.write('a.json', made_up()), self.write('b.json', b)
+        _, out, _ = self.run_main('compare', str(a), str(b), '--noise', str(self.noise))
+        self.assertIn('NEWLY FAILS: apps-dark / Viewer opens — exit 1 no window at x\n', out)
+
     def test_the_lines_say_what_ran_differently_and_what_was_not_judged(self):
         b = made_up(shots=['final-or-failure'])
         b['scenarios']['snapshots'] = {'result': 'pass', 'checks': [check('boots')]}
@@ -421,8 +482,8 @@ class Noise(unittest.TestCase):
 
     def runs(self, values, **changes):
         cards = []
-        for value in values:
-            card = made_up(**changes)
+        for n, value in enumerate(values):
+            card = made_up(written=f'2026-12-06T10:0{n}:00Z', **changes)
             card['timings']['bar-after-workspaces-change']['value'] = value
             cards.append(card)
         return cards
@@ -445,6 +506,18 @@ class Noise(unittest.TestCase):
         cards[1] = {**cards[1], 'target': {**cards[1]['target'], 'kind': 'hardware'}}
         with self.assertRaises(scorecard.Unreadable):
             scorecard.noise(cards)
+
+    def test_one_run_given_more_than_once_is_refused(self):
+        card = self.runs([24.0])[0]
+        with self.assertRaises(scorecard.Unreadable):
+            scorecard.noise([card, card, card])
+
+    def test_runs_on_different_renderers_or_gpus_are_refused(self):
+        for field, value in (('renderer', 'cpu'), ('gpu', 'another')):
+            cards = self.runs([24.0, 25.0, 26.0])
+            cards[1] = {**cards[1], 'target': {**cards[1]['target'], field: value}}
+            with self.assertRaises(scorecard.Unreadable, msg=field):
+                scorecard.noise(cards)
 
     def test_runs_that_are_not_evidence_or_not_committed_are_refused(self):
         for changes in ({'evidence': False}, {'dirty': True}):

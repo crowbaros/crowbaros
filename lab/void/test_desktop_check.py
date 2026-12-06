@@ -826,7 +826,10 @@ class Scorecards(unittest.TestCase):
         self.assertEqual(lever_settings.version_in(line), '2.1.300')
         self.assertEqual(lever_settings.version_in('claude-code  Claude Code  claude-code  not-signed-in'), None)
         source = Path(lever_settings.__file__).read_text()
-        self.assertIn("s.note_harness('claude-code', version_in(after),", source)
+        body = source[source.index('def install_claude_code'):]
+        self.assertLess(body.index("s.note_harness('claude-code', None,"), body.index('s.check('),
+                        'the harness is named before anything can fail')
+        self.assertIn("s.note_harness('claude-code', version_in(after),", body)
 
     def test_a_run_whose_diagnostics_kept_no_log_scores_what_it_can(self):
         temporary = tempfile.TemporaryDirectory()
@@ -835,6 +838,10 @@ class Scorecards(unittest.TestCase):
                                           evidence=True)
         self.assertEqual((card['target']['renderer'], card['timings']['bar-after-workspaces-change']['value']),
                          (None, None))
+        self.assertEqual(card['target']['kind'], 'vm')
+        card = desktop_check.scorecard_of(SuiteSession(self), Runs.Guest(temporary.name), only=None,
+                                          evidence=True, kind='hardware')
+        self.assertEqual(card['target']['kind'], 'hardware')
 
 
 # What `run_suite` called on `main` at 4182700a, in order, with the arguments
@@ -1034,6 +1041,15 @@ class TheSuite(unittest.TestCase):
     def test_a_skip_of_a_name_not_in_the_suite_is_refused(self):
         with self.assertRaises(KeyError):
             desktop_suite.run_suite(SuiteSession(self), 'BUILT', skip={'no-such-scenario': 'why'})
+
+    def test_a_skip_with_no_reason_is_refused_before_the_guest_is_touched(self):
+        for run in (lambda session: desktop_suite.run_suite(session, 'BUILT', skip={'snapshots': ''}),
+                    lambda session: desktop_suite.run_alone(session, 'BUILT', 'portal', skip={'snapshots': ''}),
+                    lambda session: desktop_suite.run_alone(session, 'BUILT', 'portal', skip={'no-such': 'why'})):
+            session = SuiteSession(self)
+            with self.assertRaises((KeyError, ValueError)):
+                run(session)
+            self.assertEqual((session.guest.qmps, session.results), (0, []))
 
 
 class OneScenarioAlone(unittest.TestCase):

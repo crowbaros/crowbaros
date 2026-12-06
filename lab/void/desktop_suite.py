@@ -213,11 +213,23 @@ def skipped(session, name, reason):
     session.skip(SCENARIO_SKIPPED, reason)
 
 
+def checked(skip):
+    """The scenarios a target skips, each with its reason, refused before
+    the guest is touched if a name is unknown or a reason empty."""
+    skip = skip or {}
+    for name, reason in skip.items():
+        if name not in BY_NAME:
+            raise KeyError(name)
+        if not reason:
+            raise ValueError(f'a skip of {name!r} needs its reason')
+    return skip
+
+
 def run_suite(session, built, skip=None):
     """Run Base's boot checks and every desktop scenario in order, on one
     boot. A failed check ends the run. `skip` names the scenarios the target
     cannot run, each with the reason, and they are recorded as skipped."""
-    skip = skip or {}
+    skip = checked(skip)
     for name in skip:
         if not BY_NAME[name].in_suite:
             raise KeyError(name)
@@ -235,7 +247,8 @@ def run_alone(session, built, name, skip=None):
     """Run one scenario alone: what it needs set up, then its checks. When
     `skip` names it, with the reason, it is recorded as skipped."""
     scenario = BY_NAME[name]
-    if name in (skip or {}):
+    skip = checked(skip)
+    if name in skip:
         skipped(session, name, skip[name])
         return
     start(session)

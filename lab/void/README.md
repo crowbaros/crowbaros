@@ -243,7 +243,7 @@ runs (#620). The Claude Code check writes none.
 | `commit` | The commit the run's checkout was on |
 | `dirty` | Whether the checkout had changes that were not committed |
 | `written` | When the run ended, in UTC |
-| `target` | `kind`: `vm`, or `hardware` once #619 adds it. `renderer` and `gpu`: what Fulcrum chose, from its last `renderer=` line in the run's `compositor.log`, or `null` without one. `renderer_reason`: why Fulcrum drew on the CPU, when it did. `how`: where these came from |
+| `target` | `kind`: `vm`, or `hardware` once #619 adds it. `renderer` and `gpu`: what Fulcrum chose, from its last `crowbar_compositor: renderer=` line in the run's `compositor.log`, or `null` without one. `renderer_reason`: why Fulcrum drew on the CPU, when it did. `how`: where these came from |
 | `only` | The scenario `--only` named, or `null` for the whole suite |
 | `model` | The Model the Agent's scenarios answered with: `stub` |
 | `harness` | `name`, `version`, and `how` the version was read. The suite's is OpenCode as Base pins it in `base/config.json`. `--only lever-settings-install` names the Claude Code it installed, from Lever's line for the instance |
@@ -253,14 +253,16 @@ runs (#620). The Claude Code check writes none.
 | `timings` | Each timing: `unit`, its `value` (the median of its `samples`), and `how` it was measured; or, with no source yet, a `null` value and what it `needs` |
 | `shots` | The run's captures, by name |
 
-A scenario or a check is `pass`, `fail`, `skipped`, or `not run`. A failed
-check ends the run, so the scenarios after it are `not run`. A scenario whose
-checks are all skipped is `skipped`. A check is skipped when the target
-cannot run it, with the reason as its `detail`: a scenario calls
+A scenario is `pass`, `fail`, `skipped`, or `not run`, and a check is
+`pass`, `fail`, or `skipped`. A failed check ends the run, so the scenarios
+after it are `not run`, and hold no checks. A scenario whose checks are all
+skipped is `skipped`. A check is skipped when the target cannot run it, with
+the reason as its `detail`: a scenario calls
 `session.skip(name, reason)`, and its row in `results.json` has `passed`
 `null` and `skipped` true. A target skips a whole scenario with
 `run_suite(session, built, skip={name: reason})`, or the same `skip` to
 `run_alone`, and the scenario records one skipped check, `scenario skipped`.
+An unknown name or an empty reason is refused before the guest is touched.
 Nothing on the VM skips today.
 
 The timings, and where each is read:
@@ -294,21 +296,27 @@ lab/void/scorecard.py compare A B --json   # the same report, as JSON
 Each line starts with what it reports: `NEWLY FAILS`, `NEWLY PASSES`, `RAN
 DIFFERENTLY` (a scenario skipped or not run in one run and not the other),
 `SKIPPED DIFFERENTLY`, `SLOWER`, `FASTER`, `WITHIN NOISE`, `NOT JUDGED` (a
-timing with no measured noise, or measured in one run alone), `SHOT ONLY IN
-A` or `B`, and `DIFFERS` when the runs differ in target, `only`, Model, or
-harness. The last line is `RESULT: nothing regressed` or `RESULT: regressed:`
+timing with no measured noise, measured in one run alone, or from runs on
+different targets), `SHOT ONLY IN A` or `B`, and `DIFFERS` when the runs
+differ in uncommitted changes, target, `only`, Model, or harness. A detail
+of several lines is put on one. The last line is `RESULT: nothing regressed` or `RESULT: regressed:`
 with what did. Either run being no evidence adds `NOT EVIDENCE`. The JSON
 holds the same: `newly_failing`, `newly_passing`, `ran_differently`,
 `skipped_differently`, `timings` (each with its `verdict`), `shots`,
-`differences`, `evidence`, and `regressed`. The tool exits 0 when nothing
+`differences`, `evidence`, and `regressed`. In a check's `a` and `b`,
+`absent` means that run recorded no such check: its scenario did not run, or
+did not record it. For `SKIPPED DIFFERENTLY`, the detail is the skip's
+reason. The tool exits 0 when nothing
 regressed, 1 when a check fails that did not fail in A or a timing is slower
-by more than its noise, and 2 when it cannot read a scorecard.
+by more than its noise, and 2 when it cannot read a scorecard or the noise
+file, or one lacks a field the tool reads.
 
 Each timing's noise threshold is measured over repeated VM runs of one
 commit, and held by target in `timing_noise.json`. It is the spread of the
 runs' values, so only a move larger than any seen between runs of the same
 commit counts. To measure it, run the desktop check at least three times on
-one commit with no changes, then:
+one commit with no changes, on one target, renderer, and GPU, then give each
+run once:
 
 ```sh
 lab/void/scorecard.py noise RUN RUN RUN --write

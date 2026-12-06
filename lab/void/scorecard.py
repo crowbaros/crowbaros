@@ -70,7 +70,7 @@ def target(compositor_log, kind):
     Fulcrum chose, from its log."""
     found = {'kind': kind, 'renderer': None, 'gpu': None, 'how': TARGET_HOW}
     for line in compositor_log.splitlines():
-        match = re.search(r'renderer=(\w+)(?: gpu=(.*)| reason=(.*))?$', line)
+        match = re.search(r'crowbar_compositor: renderer=(\w+)(?: gpu=(.*)| reason=(.*))?$', line)
         if match:
             found = {'kind': kind, 'renderer': match[1], 'gpu': match[2], 'how': TARGET_HOW}
             if match[3]:
@@ -165,8 +165,32 @@ def read(path):
 
 
 def _usable(scorecard, where='a scorecard'):
+    """Refuse a scorecard of another format, or one missing what the tool
+    reads, so that it is reported as unreadable and never as a regression."""
     if not isinstance(scorecard, dict) or scorecard.get('scorecard') != FORMAT:
         raise Unreadable(f'{where} is not a scorecard of format {FORMAT}')
+
+    def is_check(c):
+        return isinstance(c, dict) and all(isinstance(c.get(k), str) for k in ('name', 'result', 'detail'))
+
+    def is_timing(t):
+        return isinstance(t, dict) and isinstance(t.get('unit'), str) and (
+            t.get('value') is None or isinstance(t.get('value'), (int, float)))
+
+    scenarios, target = scorecard.get('scenarios'), scorecard.get('target')
+    whole = (
+        isinstance(scorecard.get('evidence'), bool) and isinstance(scorecard.get('dirty'), bool)
+        and isinstance(scorecard.get('commit'), str) and isinstance(scorecard.get('written'), str)
+        and isinstance(target, dict) and isinstance(target.get('kind'), str)
+        and isinstance(scenarios, dict) and all(
+            isinstance(s, dict) and isinstance(s.get('result'), str) and isinstance(s.get('checks'), list)
+            and all(map(is_check, s['checks'])) for s in scenarios.values())
+        and isinstance(scorecard.get('outside_scenarios'), list)
+        and all(map(is_check, scorecard['outside_scenarios']))
+        and isinstance(scorecard.get('timings'), dict) and all(map(is_timing, scorecard['timings'].values()))
+        and isinstance(scorecard.get('shots'), list))
+    if not whole:
+        raise Unreadable(f'{where} lacks a field a scorecard of format {FORMAT} has, or holds it as another type')
 
 
 def _keyed(scorecard):
@@ -188,13 +212,13 @@ def _check_name(name, turn):
     once: `opens (2nd)`."""
     if turn == 1:
         return name
-    ordinal = {2: '2nd', 3: '3rd'}.get(turn, f'{turn}th')
-    return f'{name} ({ordinal})'
+    suffix = 'th' if 10 <= turn % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(turn % 10, 'th')
+    return f'{name} ({turn}{suffix})'
 
 
 def _differences(a, b):
     notes = []
-    for field in ('target', 'only', 'model', 'harness'):
+    for field in ('dirty', 'target', 'only', 'model', 'harness'):
         first, second = a.get(field), b.get(field)
         if isinstance(first, dict) and isinstance(second, dict):
             first = {k: v for k, v in first.items() if k != 'how'}
@@ -217,8 +241,11 @@ def compare(a, b, noise):
         if was == now:
             continue
         scenario, name, turn = key
+        # The detail of B's check, or, when only A's was skipped, the reason
+        # A's was.
+        shown = first[key] if was == 'skipped' and now != 'skipped' or key not in second else second[key]
         entry = {'scenario': scenario, 'check': _check_name(name, turn), 'a': was, 'b': now,
-                 'detail': (second.get(key) or first[key])['detail']}
+                 'detail': shown['detail']}
         if now == 'fail':
             newly_failing.append(entry)
         elif was == 'fail' and now == 'pass':
@@ -240,13 +267,16 @@ def compare(a, b, noise):
         if was is None and now is None:
             continue
         unit = (a['timings'].get(name) or b['timings'][name])['unit']
-        threshold = thresholds.get(name, {}).get('threshold') if a['target']['kind'] == kind else None
+        same_target = a['target']['kind'] == kind
+        threshold = thresholds.get(name, {}).get('threshold') if same_target else None
         timing = {'name': name, 'unit': unit, 'a': was, 'b': now, 'change': None, 'threshold': threshold}
         if was is None or now is None:
             timing['verdict'] = 'measured in one run alone'
         else:
             timing['change'] = round(now - was, 3)
-            if threshold is None:
+            if not same_target:
+                timing['verdict'] = 'runs on different targets'
+            elif threshold is None:
                 timing['verdict'] = 'no measured noise'
             elif timing['change'] > threshold:
                 timing['verdict'] = 'slower'
@@ -258,8 +288,8 @@ def compare(a, b, noise):
     shots_a, shots_b = set(a.get('shots', [])), set(b.get('shots', []))
     slower = [t for t in moved if t['verdict'] == 'slower']
     return {
-        'a': {k: a.get(k) for k in ('commit', 'written', 'result', 'evidence')},
-        'b': {k: b.get(k) for k in ('commit', 'written', 'result', 'evidence')},
+        'a': {k: a.get(k) for k in ('commit', 'dirty', 'written', 'result', 'evidence')},
+        'b': {k: b.get(k) for k in ('commit', 'dirty', 'written', 'result', 'evidence')},
         'evidence': bool(a['evidence'] and b['evidence']),
         'differences': _differences(a, b),
         'newly_failing': newly_failing,
@@ -272,27 +302,36 @@ def compare(a, b, noise):
     }
 
 
+def _one_line(detail):
+    """A detail on one line, so each line of the report starts with what it
+    reports. The JSON keeps the detail whole."""
+    return ' '.join(detail.split())
+
+
 def _where(scenario, check):
     return f'{scenario} / {check}' if scenario else f'before any scenario / {check}'
 
 
 def render(report):
     """The report as lines that each start with what they say."""
-    lines = [f"A: {report['a']['commit']} ({report['a']['result']}, written {report['a']['written']})",
-             f"B: {report['b']['commit']} ({report['b']['result']}, written {report['b']['written']})"]
+    lines = []
+    for run in ('a', 'b'):
+        summary = report[run]
+        changes = ', with changes not committed' if summary['dirty'] else ''
+        lines.append(f"{run.upper()}: {summary['commit']}{changes} ({summary['result']}, written {summary['written']})")
     if not report['evidence']:
         lines.append('NOT EVIDENCE: a run made with --no-build is compared')
     for note in report['differences']:
         lines.append(f"DIFFERS: {note['field']}: {json.dumps(note['a'])} -> {json.dumps(note['b'])}")
     for f in report['newly_failing']:
-        lines.append(f"NEWLY FAILS: {_where(f['scenario'], f['check'])}" + (f" — {f['detail']}" if f['detail'] else ''))
+        lines.append(f"NEWLY FAILS: {_where(f['scenario'], f['check'])}" + (f" — {_one_line(f['detail'])}" if f['detail'] else ''))
     for p in report['newly_passing']:
         lines.append(f"NEWLY PASSES: {_where(p['scenario'], p['check'])}")
     for r in report['ran_differently']:
         lines.append(f"RAN DIFFERENTLY: {r['scenario']}: {r['a']} -> {r['b']}")
     for s in report['skipped_differently']:
         lines.append(f"SKIPPED DIFFERENTLY: {_where(s['scenario'], s['check'])}: {s['a']} -> {s['b']}"
-                     + (f" — {s['detail']}" if s['detail'] else ''))
+                     + (f" — {_one_line(s['detail'])}" if s['detail'] else ''))
     for t in report['timings']:
         values = f"{t['name']} {t['a']} -> {t['b']} {t['unit']}"
         if t['verdict'] in ('slower', 'faster'):
@@ -326,8 +365,11 @@ def noise(scorecards):
         _usable(scorecard)
         if not scorecard['evidence'] or scorecard['dirty']:
             raise Unreadable('noise is measured over runs that are evidence, of a commit with no changes')
-    if len({s['commit'] for s in scorecards}) != 1 or len({s['target']['kind'] for s in scorecards}) != 1:
-        raise Unreadable('noise is measured over runs of one commit on one target')
+    if len({s['commit'] for s in scorecards}) != 1 or len(
+            {(s['target']['kind'], s['target'].get('renderer'), s['target'].get('gpu')) for s in scorecards}) != 1:
+        raise Unreadable('noise is measured over runs of one commit on one target, renderer, and GPU')
+    if len({s['written'] for s in scorecards}) != len(scorecards):
+        raise Unreadable('noise is measured over runs that are each different: one was given more than once')
     measured = {}
     for name in TIMINGS:
         values = [s['timings'].get(name, {}).get('value') for s in scorecards]
@@ -339,10 +381,18 @@ def noise(scorecards):
 
 
 def _read_noise(path):
+    """The noise file: for each target kind, each timing's threshold."""
     try:
-        return json.loads(Path(path).read_text())
+        held = json.loads(Path(path).read_text())
     except (OSError, ValueError) as error:
         raise Unreadable(f'{path}: {error}') from error
+    if not (isinstance(held, dict) and all(
+            isinstance(timings, dict) and all(
+                isinstance(entry, dict) and isinstance(entry.get('threshold'), (int, float))
+                for entry in timings.values())
+            for timings in held.values())):
+        raise Unreadable(f'{path} does not hold a threshold for each timing, by target')
+    return held
 
 
 def main(argv=None):

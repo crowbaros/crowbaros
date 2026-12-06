@@ -31,16 +31,17 @@ void_base = guest.void_base
 MODEL = 'stub'
 
 
-def scorecard_of(session, vm, only, evidence):
+def scorecard_of(session, vm, only, evidence, kind='vm'):
     """The run's scorecard, from its results and the files its diagnostics
-    kept: Fulcrum's log gives the renderer and the timings."""
+    kept: Fulcrum's log gives the renderer and the timings. `kind` is the
+    target: `vm`, or `hardware`."""
     log_path = vm.work / 'compositor.log'
     compositor_log = log_path.read_text(errors='replace') if log_path.exists() else ''
     harness = session.harness or {'name': 'opencode', 'version': void_base.CFG['opencode_version'],
                                   'how': scorecard.PINNED_HOW}
     return scorecard.card(
         session.results, expected=[only] if only else [s.name for s in SUITE], begun=session.evidence.begun,
-        commit=vm.revision, dirty=vm.dirty, evidence=evidence, target=scorecard.target(compositor_log, 'vm'),
+        commit=vm.revision, dirty=vm.dirty, evidence=evidence, target=scorecard.target(compositor_log, kind),
         only=only, model=MODEL, harness=harness, timings=scorecard.timings(compositor_log),
         shots=scorecard.shots(vm.work))
 

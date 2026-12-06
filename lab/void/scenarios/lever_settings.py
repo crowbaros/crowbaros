@@ -41,6 +41,9 @@ def version_in(line):
 def install_claude_code(session):
     """Press Install on Claude Code in Lever Settings and see it through."""
     s = session
+    # Claude Code is this run's harness even if the install never ends; its
+    # version is known once it does.
+    s.note_harness('claude-code', None, 'not installed: the run ended before the install did')
     _, home = s.person()
     program = f'{home}/.local/bin/claude'
     s.check('Claude Code starts not installed', s.guest.ssh(f'test ! -e {program}', check=False).returncode == 0)
