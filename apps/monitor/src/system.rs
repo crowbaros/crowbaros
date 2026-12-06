@@ -123,7 +123,7 @@ pub struct Snapshot {
 impl Snapshot {
     /// Each core's use by core number, cpu2 before cpu10, without the all-cores total.
     pub fn cores(&self) -> impl Iterator<Item = (&str, Option<f64>)> {
-        let mut cores: Vec<_> = self
+        let mut numbered: Vec<_> = self
             .cpu
             .iter()
             .filter_map(|(name, value)| {
@@ -131,8 +131,8 @@ impl Snapshot {
                 Some((number, name.as_str(), *value))
             })
             .collect();
-        cores.sort_unstable_by_key(|(number, ..)| *number);
-        cores.into_iter().map(|(_, name, value)| (name, value))
+        numbered.sort_unstable_by_key(|(number, ..)| *number);
+        numbered.into_iter().map(|(_, name, value)| (name, value))
     }
 }
 
