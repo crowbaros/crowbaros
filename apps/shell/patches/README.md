@@ -143,3 +143,14 @@ compositor has no decoration protocol. The component library then draws a
 20px shadow and rounded corners inside each window, and the window's content
 shrinks by 40px each way. With the patch a window keeps what it asked for, so
 our apps look and size as they did.
+
+### a11y-tree: Wayland root window bounds, disabled state, and test tree capture
+
+Upstream GPUI leaves `a11y_update_window_bounds` as a no-op on Wayland
+(zed#67304), so AccessKit's AT-SPI adapter reports invalid extents for the
+window frame and Lever's bridge cannot match the window by size. The patch sets
+AccessKit's root window bounds to `(0, 0, width * scale, height * scale)` on
+Wayland init, resize, and scale changes; adds `.aria_disabled(bool)` to
+`StatefulInteractiveElement`; and lets `TestWindow` / `VisualTestContext`
+activate accessibility and read the `accesskit::TreeUpdate` GPUI produces so
+our shared tree audit test can inspect any app's window in unit tests.

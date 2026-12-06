@@ -10,6 +10,7 @@ description = "CrowbarOS shared GPUI UI components, bundled typography, text inp
 [features]
 default = []
 gpui-component = ["dep:gpui-component"]
+test-support = ["gpui/test-support"]
 
 [dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.15", default-features = false, features = ["wayland"] }

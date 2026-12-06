@@ -10,7 +10,7 @@ use std::ops::Range;
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla, IntoElement, KeyBinding, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Render, ShapedLine,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Render, Role, ShapedLine,
     SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, point, prelude::*, px,
     relative, rgb, rgba, size,
 };
@@ -78,6 +78,7 @@ pub struct TextInput {
     inner_height_px: Option<f32>,
     inner_padding_px: Option<f32>,
     emit_submit_cancel: bool,
+    aria_label: Option<SharedString>,
 }
 
 impl EventEmitter<TextInputEvent> for TextInput {}
@@ -100,6 +101,7 @@ impl TextInput {
             inner_height_px: None,
             inner_padding_px: None,
             emit_submit_cancel: true,
+            aria_label: None,
         }
     }
 
@@ -120,6 +122,7 @@ impl TextInput {
             inner_height_px: None,
             inner_padding_px: None,
             emit_submit_cancel: true,
+            aria_label: None,
         }
     }
 
@@ -175,6 +178,12 @@ impl TextInput {
 
     pub fn set_monospace(&mut self, monospace: bool) {
         self.monospace = monospace;
+    }
+
+    /// Sets the accessible label reported to assistive technology (and Fulcrum's tree).
+    pub fn with_aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.aria_label = Some(label.into());
+        self
     }
 
     pub fn text(&self) -> &str {
@@ -707,7 +716,36 @@ impl Render for TextInput {
             "CrowbarTextInput"
         };
 
-        let mut root = div().flex().flex_1();
+        // Keep sensitive fields (created masked or ever masked) as PasswordInput
+        // with no exposed value even when visually revealed ("Show passphrase").
+        let secret = self.state.is_sensitive() || self.is_masked();
+        let placeholder = self.state.placeholder().to_string();
+        let accessible_name: Option<SharedString> =
+            self.aria_label.clone().filter(|s| !s.trim().is_empty()).or_else(|| {
+                let fallback = placeholder.trim().trim_end_matches(['…', '.']).trim();
+                (!fallback.is_empty()).then(|| fallback.to_string().into())
+            });
+        let exposed_text = (!secret).then(|| self.state.text().to_string());
+
+        let mut root = div()
+            .id(("crowbar-text-input", cx.entity_id()))
+            .role(if secret { Role::PasswordInput } else { Role::TextInput })
+            .when_some(accessible_name, |d, name| d.aria_label(name))
+            .aria_disabled(self.disabled)
+            .when(!placeholder.is_empty(), |d| d.aria_placeholder(placeholder))
+            .when_some(exposed_text, |d, text| {
+                let run_text = text.clone();
+                d.aria_value(text).a11y_synthetic_children(move |builder| {
+                    let run_id = builder.synthetic_node_id("text-run");
+                    let mut run = gpui::accesskit::Node::new(Role::TextRun);
+                    let char_lengths: Vec<u8> = run_text.chars().map(|c| c.len_utf8() as u8).collect();
+                    run.set_value(run_text);
+                    run.set_character_lengths(char_lengths);
+                    builder.push_child(run_id, run);
+                })
+            })
+            .flex()
+            .flex_1();
         match self.style {
             TextInputStyle::Field => {
                 root = root

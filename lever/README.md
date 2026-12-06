@@ -1059,8 +1059,10 @@ accessibility bus that Base keeps beside the session bus (#530).
   reading a node twice, and never asking for a password field's text; maps AT-SPI's roles, states, and acts into AccessKit's vocabulary
   ([`vocab.rs`](src/tree/vocab.rs)); maps each place into the window's own
   logical coordinates, taking away the shadow a toolkit such as Chromium
-  places its controls from, and adding the border and title bar a toolkit
-  that decorates its own window, as Qt 6 does, places its content inside;
+  places its controls from, adding the border and title bar a toolkit
+  that decorates its own window, as Qt 6 does, places its content inside, and
+  dividing by the window's display scale when a toolkit such as GPUI/AccessKit
+  reports AT-SPI extents in device pixels;
   and gives Fulcrum the whole tree, and then only what changed, after AT-SPI's
   object events settle for 150 ms, or every 5 s for a change no event told,
   however busy the bus is. When Fulcrum refuses a change, the bridge gives
@@ -1068,10 +1070,10 @@ accessibility bus that Base keeps beside the session bus (#530).
   or did not go whole, was already the whole tree, it gives it at the next
   read, so a refusal never loops. A change that did not go whole is
   withdrawn. A window whose name or place cannot be read is not ruled out,
-  so no other is chosen in its place. A window whose app is not on the bus, as `foot` and
-  CrowbarOS's own apps are not yet, is given as unavailable, with the reason.
-- **What each toolkit gives**, as found on Base with GTK 4.22, Qt 6.11, and
-  Chromium 158. GTK 4
+  so no other is chosen in its place. A window whose app is not on the bus, as
+  `foot` is not, is given as unavailable, with the reason.
+- **What each toolkit gives**, as found on Base with GTK 4.22, Qt 6.11,
+  Chromium 158, and GPUI (`gpui-pre` 0.3.15 / AccessKit). GTK 4
   offers its tree with nothing set, and places its controls in the window's own
   coordinates (its screen coordinates are always the window's corner). Qt 6
   offers its tree only with `QT_LINUX_ACCESSIBILITY_ALWAYS_ON`, which Base sets
@@ -1079,7 +1081,10 @@ accessibility bus that Base keeps beside the session bus (#530).
   Base sets too, and gives its window and nothing inside it unless it is
   started with `--force-renderer-accessibility`, which then gives its own
   controls and every page's. The person's own Chromium is not started with it
-  (ADR 0047), so the Agent uses captures there.
+  (ADR 0047), so the Agent uses captures there. GPUI wakes once Base's launcher
+  sets `org.a11y.Status.IsEnabled` on the session bus and publishes AccessKit
+  nodes in device pixels, which the bridge unscales back into logical window
+  coordinates.
 - **The tool** `read_tree(id)` reads the window's tree on the thread's
   Wayland socket (`crowbar_agent_ops_v1.read_tree`), as any program the thread
   runs may, serving the bridge between its reads since Fulcrum waits on it,

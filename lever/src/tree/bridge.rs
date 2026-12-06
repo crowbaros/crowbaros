@@ -107,6 +107,10 @@ pub struct Watch {
     /// The window's geometry within its surface: corner and size.
     pub geometry: (i32, i32, i32, i32),
     pub surface: (i32, i32),
+    /// The display scale this window draws at, in 120ths (120 = 1.0x,
+    /// 180 = 1.5x, 240 = 2.0x). Toolkits like GPUI/AccessKit report AT-SPI
+    /// extents in device pixels rather than logical pixels.
+    pub scale_120: u32,
 }
 
 /// One node as Fulcrum's tree carries it.
@@ -206,21 +210,88 @@ fn cap(text: &str, max: usize) -> String {
     text[..end].to_string()
 }
 
+/// Scale of 1.0 in Fulcrum's 120ths representation.
+pub const SCALE_ONE: u32 = 120;
+
+fn effective_scale(watch: &Watch) -> u32 {
+    if watch.scale_120 == 0 {
+        SCALE_ONE
+    } else {
+        watch.scale_120
+    }
+}
+
+fn scale_dim(v: i32, scale_120: u32) -> i32 {
+    let s = i64::from(scale_120.max(1));
+    let v = i64::from(v);
+    let scaled = if v >= 0 {
+        v.saturating_mul(s).saturating_add(60) / 120
+    } else {
+        v.saturating_mul(s).saturating_sub(60) / 120
+    };
+    scaled.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+}
+
+fn unscale_coord(v: i32, scale_120: u32) -> i32 {
+    let s = i64::from(scale_120.max(1));
+    if s == i64::from(SCALE_ONE) {
+        return v;
+    }
+    let v = i64::from(v);
+    let half = s / 2;
+    let unscaled = if v >= 0 {
+        v.saturating_mul(120).saturating_add(half) / s
+    } else {
+        v.saturating_mul(120).saturating_sub(half) / s
+    };
+    unscaled.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+}
+
 // What an app says of a place is its own: the arithmetic on it saturates,
 // so no number it gives can overflow.
+fn near_within(a: (i32, i32), b: (i32, i32), slack: i32) -> bool {
+    a.0.saturating_sub(b.0).saturating_abs() <= slack && a.1.saturating_sub(b.1).saturating_abs() <= slack
+}
+
 fn near(a: (i32, i32), b: (i32, i32)) -> bool {
-    a.0.saturating_sub(b.0).saturating_abs() <= SIZE_SLACK && a.1.saturating_sub(b.1).saturating_abs() <= SIZE_SLACK
+    near_within(a, b, SIZE_SLACK)
+}
+
+fn scaled_box(watch: &Watch, scale: u32) -> ((i32, i32), (i32, i32), i32) {
+    let slack = scale_dim(SIZE_SLACK, scale).max(SIZE_SLACK);
+    let window = (scale_dim(watch.geometry.2, scale), scale_dim(watch.geometry.3, scale));
+    let surface = (scale_dim(watch.surface.0, scale), scale_dim(watch.surface.1, scale));
+    (window, surface, slack)
+}
+
+/// The scale (in 120ths) at which a frame of this size matches `watch`:
+/// `120` for toolkits reporting logical coordinates (GTK 4, Qt 6, Chromium at
+/// 1x), or `watch.scale_120` for toolkits reporting device pixels (GPUI /
+/// AccessKit on a scaled display).
+fn frame_scale(frame: (i32, i32), watch: &Watch) -> Option<u32> {
+    let window = (watch.geometry.2, watch.geometry.3);
+    let (dw, dh) = (window.0.saturating_sub(frame.0), window.1.saturating_sub(frame.1));
+    if near(frame, window)
+        || near(frame, watch.surface)
+        || ((0..=DECORATION_SLACK).contains(&dw) && (dw / 2..=DECORATION_SLACK).contains(&dh))
+    {
+        return Some(SCALE_ONE);
+    }
+    let scale = effective_scale(watch);
+    if scale != SCALE_ONE {
+        let (scaled_window, scaled_surface, slack) = scaled_box(watch, scale);
+        if near_within(frame, scaled_window, slack) || near_within(frame, scaled_surface, slack) {
+            return Some(scale);
+        }
+    }
+    None
 }
 
 /// Whether a frame of this size can be this window: the window's size, its
-/// surface's (with a shadow), or its content's inside a decoration the
-/// toolkit draws itself.
+/// surface's (with a shadow), its content's inside a decoration the toolkit
+/// draws itself, or its device-pixel size at `watch.scale_120`.
 fn fits(frame: (i32, i32), watch: &Watch) -> bool {
-    let window = (watch.geometry.2, watch.geometry.3);
-    let (dw, dh) = (window.0.saturating_sub(frame.0), window.1.saturating_sub(frame.1));
-    near(frame, window)
-        || near(frame, watch.surface)
-        || ((0..=DECORATION_SLACK).contains(&dw) && (dw / 2..=DECORATION_SLACK).contains(&dh))
+    frame_scale(frame, watch).is_some()
 }
 
 /// Finds the frame on the bus that is this window: one of its process's,
@@ -315,6 +386,30 @@ pub fn frame_offset(frame: (i32, i32, i32, i32), watch: &Watch) -> (i32, i32) {
     }
 }
 
+/// Offset in the frame's own coordinate space and the scale (in 120ths) to
+/// divide by to obtain the window's logical coordinates, or `None` if the
+/// frame's size no longer matches `watch` (for example after a resize or scale
+/// transition between matching and walking the tree).
+pub fn frame_transform(frame: (i32, i32, i32, i32), watch: &Watch) -> Option<((i32, i32), u32)> {
+    let scale = frame_scale((frame.2, frame.3), watch)?;
+    if scale == SCALE_ONE {
+        return Some((frame_offset(frame, watch), SCALE_ONE));
+    }
+    let (fx, fy, fw, fh) = frame;
+    let (scaled_window, scaled_surface, slack) = scaled_box(watch, scale);
+    let (nx, ny) = (fx.saturating_neg(), fy.saturating_neg());
+    let offset = if near_within((fw, fh), scaled_window, slack) {
+        (nx, ny)
+    } else if near_within((fw, fh), scaled_surface, slack) && scaled_surface != scaled_window {
+        (
+            nx.saturating_sub(scale_dim(watch.geometry.0, scale)),
+            ny.saturating_sub(scale_dim(watch.geometry.1, scale)),
+        )
+    } else {
+        (nx, ny)
+    };
+    Some((offset, scale))
+}
 /// What a node's value is: the text of one that takes typing or has no name
 /// of its own, or its number.
 fn value_of(node: &RawNode) -> String {
@@ -427,7 +522,7 @@ impl<B: Bus> BridgeCore<B> {
         };
         let (nodes, focus) = match self.walk(window_id, &frame, &watch) {
             Ok(tree) => tree,
-            Err(_) => return self.unavailable(window_id, "The window's tree went from the bus.".into()),
+            Err(message) => return self.unavailable(window_id, message),
         };
         let window = self.windows.get_mut(window_id)?;
         window.frame = Some(frame);
@@ -483,8 +578,13 @@ impl<B: Bus> BridgeCore<B> {
         frame: &NodeKey,
         watch: &Watch,
     ) -> Result<(BTreeMap<u32, OutNode>, u32), String> {
-        let root = self.bus.node(frame)?;
-        let offset = frame_offset(root.extents.unwrap_or_default(), watch);
+        let root = self
+            .bus
+            .node(frame)
+            .map_err(|_| "The window's tree went from the bus.".to_string())?;
+        let Some((offset, scale)) = root.extents.and_then(|ext| frame_transform(ext, watch)) else {
+            return Err("The window's frame no longer matched its size while its tree was read.".into());
+        };
         let deadline = Instant::now() + WALK_TIME;
         let mut reads = 1usize;
         let mut seen: HashSet<NodeKey> = HashSet::from([frame.clone()]);
@@ -530,10 +630,10 @@ impl<B: Bus> BridgeCore<B> {
                 value: value_of(&node),
                 states: vocab::states(node.states),
                 actions: vocab::actions(&node.actions, focusable, takes_value),
-                x: x.saturating_add(offset.0),
-                y: y.saturating_add(offset.1),
-                width: w.max(0),
-                height: h.max(0),
+                x: unscale_coord(x.saturating_add(offset.0), scale),
+                y: unscale_coord(y.saturating_add(offset.1), scale),
+                width: unscale_coord(w.max(0), scale).max(0),
+                height: unscale_coord(h.max(0), scale).max(0),
             };
             let size = 64 + out_node.role.len() + out_node.name.len() + out_node.value.len();
             if bytes + size > MAX_BYTES {
@@ -681,6 +781,7 @@ pub(crate) mod tests {
             alike: 1,
             geometry: (0, 0, size.0, size.1),
             surface: size,
+            scale_120: SCALE_ONE,
         }
     }
 
@@ -736,6 +837,7 @@ pub(crate) mod tests {
             alike: 1,
             geometry: (10, 10, 1030, 920),
             surface: (1050, 940),
+            scale_120: SCALE_ONE,
         });
         let (nodes, _, _) = given(&outputs);
         let button = nodes.iter().find(|n| n.role == "button").unwrap();
@@ -1018,6 +1120,7 @@ pub(crate) mod tests {
             alike: 1,
             geometry: (i32::MAX, i32::MIN, i32::MAX, 300),
             surface: (i32::MIN, i32::MAX),
+            scale_120: SCALE_ONE,
         };
         for frame in [
             (i32::MIN, i32::MIN, i32::MIN, i32::MIN),
@@ -1077,6 +1180,117 @@ pub(crate) mod tests {
         assert!(
             matches!(&outputs[..], [Output::Unavailable { message, .. }] if message.contains("of this size")),
             "{outputs:?}"
+        );
+    }
+
+    #[test]
+    fn a_toolkit_reporting_device_pixels_on_a_scaled_display_is_matched_and_unscaled() {
+        // GPUI / AccessKit reports device pixels: a 980x720 window on a 1.5x
+        // (180/120) display reports 1470x1080, and a control at logical
+        // (20, 100, 144, 40) reports (30, 150, 216, 60).
+        let mut bus = FakeBus::default();
+        bus.gtk_window(":1.8", 850, "/w1", "Studio Settings", (1470, 1080));
+        bus.nodes.get_mut(&key(":1.8", "/w1/button")).unwrap().extents = Some((30, 150, 216, 60));
+        let mut bridge = BridgeCore::new(bus);
+        let mut w = watch("0x2", 850, "Studio Settings", (980, 720));
+        w.scale_120 = 180;
+        let outputs = bridge.watch(w);
+        let (nodes, _, _) = given(&outputs);
+        let root = &nodes[0];
+        assert_eq!((root.x, root.y, root.width, root.height), (0, 0, 980, 720));
+        let button = nodes.iter().find(|n| n.role == "button").unwrap();
+        assert_eq!((button.x, button.y, button.width, button.height), (20, 100, 144, 40));
+
+        // 2.0x display (240/120): logical 400x300 window reports 800x600.
+        let mut bus2 = FakeBus::default();
+        bus2.gtk_window(":1.9", 851, "/w1", "Studio Settings", (800, 600));
+        bus2.nodes.get_mut(&key(":1.9", "/w1/button")).unwrap().extents = Some((60, 158, 740, 68));
+        let mut bridge2 = BridgeCore::new(bus2);
+        let mut w2 = watch("0x3", 851, "Studio Settings", (400, 300));
+        w2.scale_120 = 240;
+        let outputs2 = bridge2.watch(w2);
+        let (nodes2, _, _) = given(&outputs2);
+        let button2 = nodes2.iter().find(|n| n.role == "button").unwrap();
+        assert_eq!((button2.x, button2.y, button2.width, button2.height), (30, 79, 370, 34));
+
+        // GTK 4 reporting logical pixels on a 2.0x display is left unscaled.
+        let mut bus_gtk = FakeBus::default();
+        bus_gtk.gtk_window(":1.10", 852, "/w1", "Notes", (400, 300));
+        let mut bridge_gtk = BridgeCore::new(bus_gtk);
+        let mut w_gtk = watch("0x4", 852, "Notes", (400, 300));
+        w_gtk.scale_120 = 240;
+        let outputs_gtk = bridge_gtk.watch(w_gtk);
+        let (nodes_gtk, _, _) = given(&outputs_gtk);
+        let button_gtk = nodes_gtk.iter().find(|n| n.role == "button").unwrap();
+        assert_eq!(
+            (button_gtk.x, button_gtk.y, button_gtk.width, button_gtk.height),
+            (30, 79, 370, 34)
+        );
+
+        // On a 1x display, an 800x600 window does NOT match a 400x300 watch.
+        let mut bus_1x = FakeBus::default();
+        bus_1x.gtk_window(":1.11", 853, "/w1", "Notes", (800, 600));
+        let mut bridge_1x = BridgeCore::new(bus_1x);
+        let outputs_1x = bridge_1x.watch(watch("0x5", 853, "Notes", (400, 300)));
+        assert!(matches!(&outputs_1x[..], [Output::Unavailable { .. }]));
+
+        // A scaled window with a client shadow (surface larger than window geometry)
+        // subtracts the scaled geometry offset before unscaling.
+        let shadow_watch = Watch {
+            window_id: "0x6".into(),
+            pid: 854,
+            title: "Shadowed".into(),
+            alike: 1,
+            geometry: (20, 20, 400, 300),
+            surface: (440, 340),
+            scale_120: 180,
+        };
+        assert_eq!(
+            frame_transform((0, 0, 660, 510), &shadow_watch),
+            Some(((-30, -30), 180))
+        );
+
+        // If the frame's size no longer matches the watch (e.g. mid-read resize),
+        // frame_transform returns None and BridgeCore::walk reports Unavailable
+        // instead of falling back to 1x and publishing unscaled device pixels.
+        assert_eq!(frame_transform((0, 0, 1200, 900), &shadow_watch), None);
+
+        struct ResizingBus {
+            inner: FakeBus,
+            frame: NodeKey,
+            walk_extents: Option<(i32, i32, i32, i32)>,
+        }
+        impl Bus for ResizingBus {
+            fn apps(&mut self) -> Result<Vec<(NodeKey, u32)>, String> {
+                self.inner.apps()
+            }
+            fn summary(&mut self, key: &NodeKey) -> Result<Summary, String> {
+                self.inner.summary(key)
+            }
+            fn node(&mut self, key: &NodeKey) -> Result<RawNode, String> {
+                let mut n = self.inner.node(key)?;
+                if *key == self.frame {
+                    n.extents = self.walk_extents;
+                }
+                Ok(n)
+            }
+        }
+        let mut inner = FakeBus::default();
+        inner.gtk_window(":1.12", 855, "/w1", "Studio Settings", (1470, 1080));
+        let mut bridge_resize = BridgeCore::new(ResizingBus {
+            inner,
+            frame: key(":1.12", "/w1"),
+            walk_extents: Some((0, 0, 1960, 1440)),
+        });
+        let mut w_resize = watch("0x7", 855, "Studio Settings", (980, 720));
+        w_resize.scale_120 = 180;
+        let out_resize = bridge_resize.watch(w_resize);
+        assert!(
+            matches!(
+                &out_resize[..],
+                [Output::Unavailable { message, .. }] if message.contains("no longer matched its size")
+            ),
+            "{out_resize:?}"
         );
     }
 }

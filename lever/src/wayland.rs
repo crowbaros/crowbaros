@@ -535,6 +535,63 @@ impl ContextCache {
         }
     }
 
+    /// The window's preferred scale in 120ths, matching Fulcrum's
+    /// `preferred_scale` / `outputs_for_surface` from desktop context:
+    /// - A visited Agent's workspace window (`workspace == 0` with
+    ///   `display: Some(...)`) enters only that visited display.
+    /// - An unvisited non-thread window in an Agent's workspace
+    ///   (`workspace == 0`, `display: None`, `thread: None`) is inactive
+    ///   offscreen and uses `SCALE_ONE` (120).
+    /// - Otherwise — including person's workspaces (and thread-opened windows
+    ///   moved to them) as well as unvisited Agent's workspaces whose
+    ///   thread-owned windows remain active offscreen (ADR 0046) — intersect
+    ///   the window's logical rectangle against each display's logical
+    ///   rectangle (`output.logical_size()` from physical mode pixels and
+    ///   `scale_120`), taking the largest scale, or falling back to its named
+    ///   display or `SCALE_ONE`.
+    fn window_scale_120(&self, window_id: &str) -> u32 {
+        let Some(window) = self.windows.get(window_id) else {
+            return crate::tree::bridge::SCALE_ONE;
+        };
+        let named_scale = window
+            .display
+            .as_deref()
+            .and_then(|name| self.displays.get(name))
+            .filter(|d| d.scale > 0)
+            .map_or(crate::tree::bridge::SCALE_ONE, |d| d.scale as u32);
+        if window.workspace == 0 {
+            if window.display.is_some() {
+                return named_scale;
+            }
+            if window.thread.is_none() {
+                return crate::tree::bridge::SCALE_ONE;
+            }
+        }
+        if let Some(rect) = &window.rect {
+            let mut best: Option<u32> = None;
+            for display in self.displays.values() {
+                if display.scale <= 0 {
+                    continue;
+                }
+                let scale = i64::from(display.scale);
+                let logical_w = (i64::from(display.width) * 120 + scale / 2) / scale;
+                let logical_h = (i64::from(display.height) * 120 + scale / 2) / scale;
+                let overlaps = i64::from(rect.x) < i64::from(display.x) + logical_w
+                    && i64::from(rect.x) + i64::from(rect.width) > i64::from(display.x)
+                    && i64::from(rect.y) < i64::from(display.y) + logical_h
+                    && i64::from(rect.y) + i64::from(rect.height) > i64::from(display.y);
+                if overlaps {
+                    let s = display.scale as u32;
+                    best = Some(best.map_or(s, |b| b.max(s)));
+                }
+            }
+            if let Some(scale) = best {
+                return scale;
+            }
+        }
+        named_scale
+    }
+
     fn to_desktop_context(&self) -> DesktopContext {
         let mut windows: Vec<DesktopWindow> = self.windows.values().cloned().collect();
         windows.sort_by(|a, b| {
@@ -570,6 +627,20 @@ struct LiveThreadSocket {
     path: PathBuf,
 }
 
+fn refresh_tree_watch_scales(
+    context: &ContextCache,
+    tree_watches: &mut HashMap<String, crate::tree::bridge::Watch>,
+    tree_events: &mut VecDeque<TreeBridgeEvent>,
+) {
+    for (window_id, watch) in tree_watches.iter_mut() {
+        let scale_120 = context.window_scale_120(window_id);
+        if watch.scale_120 != scale_120 {
+            watch.scale_120 = scale_120;
+            tree_events.push_back(TreeBridgeEvent::Watch(watch.clone()));
+        }
+    }
+}
+
 struct ManagerConn {
     raw: RawWayland,
     manager_id: u32,
@@ -579,6 +650,9 @@ struct ManagerConn {
     ephemeral: HashMap<u32, PathBuf>,
     /// The tree bridge's object, when Fulcrum offers it (#530).
     tree_bridge_id: Option<u32>,
+    /// Watched windows, kept so a display scale change on `context` refreshes
+    /// the watch's `scale_120` for the bridge.
+    tree_watches: HashMap<String, crate::tree::bridge::Watch>,
     /// What Fulcrum told the tree bridge, not yet taken.
     tree_events: VecDeque<TreeBridgeEvent>,
     /// The tree updates sent and not yet answered: the window, and whether the
@@ -746,6 +820,7 @@ impl FulcrumWaylandManager {
                 threads: HashMap::new(),
                 ephemeral: HashMap::new(),
                 tree_bridge_id,
+                tree_watches: HashMap::new(),
                 tree_events: VecDeque::new(),
                 tree_updates: HashMap::new(),
             });
@@ -771,7 +846,11 @@ impl FulcrumWaylandManager {
         let mut reader = ArgReader::new(&msg.body, conn.raw.fds());
         if conn.context_id == Some(obj) {
             if let Ok(ev) = crowbar_agent_context_v1::Event::decode(msg.header.opcode, &mut reader) {
+                let done = matches!(ev, crowbar_agent_context_v1::Event::Done);
                 conn.context.apply(ev);
+                if done {
+                    refresh_tree_watch_scales(&conn.context, &mut conn.tree_watches, &mut conn.tree_events);
+                }
             }
             return;
         }
@@ -788,18 +867,23 @@ impl FulcrumWaylandManager {
                     height,
                     surface_width,
                     surface_height,
-                }) => conn
-                    .tree_events
-                    .push_back(TreeBridgeEvent::Watch(crate::tree::bridge::Watch {
-                        window_id,
+                }) => {
+                    let scale_120 = conn.context.window_scale_120(&window_id);
+                    let watch = crate::tree::bridge::Watch {
+                        window_id: window_id.clone(),
                         pid,
                         title,
                         alike,
                         geometry: (x, y, width, height),
                         surface: (surface_width, surface_height),
-                    })),
+                        scale_120,
+                    };
+                    conn.tree_watches.insert(window_id, watch.clone());
+                    conn.tree_events.push_back(TreeBridgeEvent::Watch(watch));
+                }
                 Ok(crowbar_agent_tree_bridge_v1::Event::Unwatch { window_id }) => {
-                    conn.tree_events.push_back(TreeBridgeEvent::Unwatch(window_id))
+                    conn.tree_watches.remove(&window_id);
+                    conn.tree_events.push_back(TreeBridgeEvent::Unwatch(window_id));
                 }
                 Err(_) => {}
             }
@@ -3319,6 +3403,128 @@ mod tests {
     }
 
     #[test]
+    fn context_cache_computes_window_scale_from_overlapping_displays() {
+        let mut cache = ContextCache::default();
+        // 4K display at 2.0x (240/120) on the left: physical 3840x2160, logical 1920x1080 at x=0..1920.
+        cache.apply(crowbar_agent_context_v1::Event::Display {
+            name: "DP-1".into(),
+            width: 3840,
+            height: 2160,
+            x: 0,
+            y: 0,
+            scale: 240,
+        });
+        // 1.25x (150/120) display to its right: physical 2560x1440, logical 2048x1152 at x=1920..3968.
+        cache.apply(crowbar_agent_context_v1::Event::Display {
+            name: "DP-2".into(),
+            width: 2560,
+            height: 1440,
+            x: 1920,
+            y: 0,
+            scale: 150,
+        });
+        // Wholly on DP-2 at logical x=2000: must NOT falsely overlap DP-1's raw 3840 physical width.
+        cache.apply(crowbar_agent_context_v1::Event::Window {
+            id: "0x1".into(),
+            app_id: "com.crowbaros.StudioSettings".into(),
+            title: "Studio Settings".into(),
+            workspace: 1,
+            display: Some("DP-2".into()),
+            mode: crowbar_agent_context_v1::window_mode::FLOATING,
+            x: 2000,
+            y: 100,
+            width: 980,
+            height: 720,
+            attention: 0,
+            thread: None,
+        });
+        // Straddling DP-1 (240) and DP-2 (150) -> max 240.
+        cache.apply(crowbar_agent_context_v1::Event::Window {
+            id: "0x2".into(),
+            app_id: "com.crowbaros.StudioSettings".into(),
+            title: "Studio Settings".into(),
+            workspace: 1,
+            display: Some("DP-2".into()),
+            mode: crowbar_agent_context_v1::window_mode::FLOATING,
+            x: 1500,
+            y: 100,
+            width: 980,
+            height: 720,
+            attention: 0,
+            thread: None,
+        });
+        // Unshown Agent's workspace thread window: display is None, but Fulcrum's
+        // outputs_for_surface enters it on the outputs its offscreen rect overlaps
+        // (anchored on outputs[0] DP-1 at 240).
+        cache.apply(crowbar_agent_context_v1::Event::Window {
+            id: "0x3".into(),
+            app_id: "com.crowbaros.StudioSettings".into(),
+            title: "Studio Settings".into(),
+            workspace: 0,
+            display: None,
+            mode: crowbar_agent_context_v1::window_mode::FLOATING,
+            x: 0,
+            y: 0,
+            width: 980,
+            height: 720,
+            attention: 0,
+            thread: Some("t-1".into()),
+        });
+        // Visited Agent's workspace window on DP-2: stays at DP-2's scale even if its rect overlaps x=1920.
+        cache.apply(crowbar_agent_context_v1::Event::Window {
+            id: "0x4".into(),
+            app_id: "com.crowbaros.StudioSettings".into(),
+            title: "Studio Settings".into(),
+            workspace: 0,
+            display: Some("DP-2".into()),
+            mode: crowbar_agent_context_v1::window_mode::FLOATING,
+            x: 1500,
+            y: 100,
+            width: 980,
+            height: 720,
+            attention: 0,
+            thread: Some("t-2".into()),
+        });
+        // Thread-opened window moved by the person to workspace 1 straddling DP-1 and DP-2 -> max 240.
+        cache.apply(crowbar_agent_context_v1::Event::Window {
+            id: "0x5".into(),
+            app_id: "com.crowbaros.StudioSettings".into(),
+            title: "Studio Settings".into(),
+            workspace: 1,
+            display: Some("DP-2".into()),
+            mode: crowbar_agent_context_v1::window_mode::FLOATING,
+            x: 1500,
+            y: 100,
+            width: 980,
+            height: 720,
+            attention: 0,
+            thread: Some("t-3".into()),
+        });
+        // Far off-screen window overlapping no display -> 120.
+        cache.apply(crowbar_agent_context_v1::Event::Window {
+            id: "0x6".into(),
+            app_id: "com.crowbaros.StudioSettings".into(),
+            title: "Studio Settings".into(),
+            workspace: 0,
+            display: None,
+            mode: crowbar_agent_context_v1::window_mode::FLOATING,
+            x: 5000,
+            y: 5000,
+            width: 980,
+            height: 720,
+            attention: 0,
+            thread: Some("t-4".into()),
+        });
+        assert_eq!(cache.window_scale_120("0x1"), 150);
+        assert_eq!(cache.window_scale_120("0x2"), 240);
+        assert_eq!(cache.window_scale_120("0x3"), 240);
+        assert_eq!(cache.window_scale_120("0x4"), 150);
+        assert_eq!(cache.window_scale_120("0x5"), 240);
+        assert_eq!(cache.window_scale_120("0x6"), 120);
+        assert_eq!(cache.window_scale_120("0x99"), 120);
+    }
+
+    #[test]
     fn a_refusal_on_a_window_the_thread_opened_is_never_locked_or_not_shared() {
         let mut cache = ContextCache::default();
         cache.apply(context_window("0x7", 0, Some("t-1")));
@@ -4704,5 +4910,77 @@ mod tests {
         mgr.shutdown();
         server.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refresh_tree_watch_scales_emits_updated_watch_when_display_scale_changes() {
+        let mut context = ContextCache::default();
+        context.apply(crowbar_agent_context_v1::Event::Display {
+            name: "DP-1".into(),
+            width: 1920,
+            height: 1080,
+            x: 0,
+            y: 0,
+            scale: 120,
+        });
+        context.apply(crowbar_agent_context_v1::Event::Window {
+            id: "0x1".into(),
+            app_id: "studio-settings".into(),
+            title: "Studio Settings".into(),
+            workspace: 1,
+            display: Some("DP-1".into()),
+            mode: crowbar_agent_context_v1::window_mode::FLOATING,
+            x: 100,
+            y: 100,
+            width: 980,
+            height: 720,
+            attention: 0,
+            thread: None,
+        });
+        context.apply(crowbar_agent_context_v1::Event::Done);
+
+        let watch = crate::tree::bridge::Watch {
+            window_id: "0x1".into(),
+            pid: 42,
+            title: "Studio Settings".into(),
+            alike: 1,
+            geometry: (0, 0, 980, 720),
+            surface: (980, 720),
+            scale_120: context.window_scale_120("0x1"),
+        };
+        assert_eq!(watch.scale_120, 120);
+
+        let mut watches = HashMap::from([("0x1".to_string(), watch)]);
+        let mut events = VecDeque::new();
+
+        // Unchanged scale produces no event.
+        refresh_tree_watch_scales(&context, &mut watches, &mut events);
+        assert!(events.is_empty());
+
+        // Display switches to 150% (180/120): Done triggers an updated Watch event.
+        context.apply(crowbar_agent_context_v1::Event::Display {
+            name: "DP-1".into(),
+            width: 1920,
+            height: 1080,
+            x: 0,
+            y: 0,
+            scale: 180,
+        });
+        context.apply(crowbar_agent_context_v1::Event::Done);
+        refresh_tree_watch_scales(&context, &mut watches, &mut events);
+
+        assert_eq!(events.len(), 1);
+        match events.pop_front().unwrap() {
+            TreeBridgeEvent::Watch(updated) => {
+                assert_eq!(updated.window_id, "0x1");
+                assert_eq!(updated.scale_120, 180);
+            }
+            other => panic!("expected updated Watch event, got {other:?}"),
+        }
+        assert_eq!(watches["0x1"].scale_120, 180);
+
+        // Subsequent Done at the same scale does not re-emit.
+        refresh_tree_watch_scales(&context, &mut watches, &mut events);
+        assert!(events.is_empty());
     }
 }

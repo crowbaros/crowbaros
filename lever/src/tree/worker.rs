@@ -279,6 +279,7 @@ mod tests {
             alike: 1,
             geometry: (0, 0, 400, 300),
             surface: (400, 300),
+            scale_120: crate::tree::bridge::SCALE_ONE,
         }
     }
 

@@ -417,6 +417,8 @@ A11Y_ENVIRONMENT = ("QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1", "ACCESSIBILITY_ENABLED
 A11Y_IN_GUEST = (
     f"a11y() {{ pgrep -x -f '{A11Y_LAUNCHER}'; }}; "
     f"reach() {{ chpst -u \"$1\" dbus-send --bus=unix:path={A11Y_SOCKET} {LIST_NAMES} 2>&1 | {COUNT_BUS_NAME}; }}; "
+    f"a11y_enabled() {{ chpst -u \"$1\" gdbus call --address {BUS_ADDRESS} --dest org.a11y.Bus "
+    f"--object-path /org/a11y/bus --method org.freedesktop.DBus.Properties.Get org.a11y.Status IsEnabled 2>&1; }}; "
 )
 
 
@@ -424,7 +426,8 @@ def accessibility_bus_answers(out):
     """Whether the launcher, as the person, runs AT-SPI's bus launcher in
     the apps' environment, which tells Qt and Chromium to offer a tree;
     whether the session bus gives the person the accessibility bus's address
-    in their runtime directory; and whether that bus answers the person and
+    in their runtime directory and reports `org.a11y.Status.IsEnabled` true
+    so AccessKit apps wake; and whether that bus answers the person and
     refuses the shell's account and the compositor's. It answers root too:
     AT-SPI's own configuration lets root in, as root may go anywhere."""
     lines = labelled(out)
@@ -433,6 +436,7 @@ def accessibility_bus_answers(out):
     address = only(lines, "address") or ""
     ready = only(lines, "ready") or ""
     return (address.startswith(f"('unix:path={A11Y_SOCKET}")
+            and only(lines, "enabled") == "(<true>,)"
             and only(lines, "person") == "1"
             and only(lines, "root") == "1"
             and all(only(lines, label) == "0" for label in ("shell", "compositor"))
@@ -445,10 +449,12 @@ def accessibility_bus_answers(out):
 
 def accessibility_bus_restarted(out):
     """Whether, after the session bus was killed and started again, the
-    launcher's accessibility bus answers the person again, and the address
-    the new session bus gives is its."""
+    launcher's accessibility bus answers the person again, reports
+    `org.a11y.Status.IsEnabled` true, and the address the new session bus
+    gives is its."""
     lines = labelled(out)
     return ((only(lines, "address") or "").startswith(f"('unix:path={A11Y_SOCKET}")
+            and only(lines, "enabled") == "(<true>,)"
             and only(lines, "person") == "1" and bool(only(lines, "launcher")))
 
 
@@ -1794,9 +1800,11 @@ CHECKS = [
     # Waits for the launcher to have it answering, for at most 30s.
     ("the launcher's accessibility bus answers the person, and apps are told to offer their trees",
      PERSON_IN_GUEST + A11Y_IN_GUEST
-     + wait_in_guest(f"l=$(a11y); [ -n \"$l\" ] && [ \"$(reach \"$u\")\" = 1 ]")
+     + wait_in_guest("l=$(a11y); [ -n \"$l\" ] && [ \"$(reach \"$u\")\" = 1 ] && "
+                     "[ \"$(a11y_enabled \"$u\")\" = '(<true>,)' ]")
      + f"echo \"address $(chpst -u \"$u\" gdbus call --address {BUS_ADDRESS} --dest org.a11y.Bus "
      "--object-path /org/a11y/bus --method org.a11y.Bus.GetAddress 2>&1)\"; "
+     "echo \"enabled $(a11y_enabled \"$u\")\"; "
      "echo \"person $(reach \"$u\")\"; echo \"root $(reach root)\"; "
      "echo \"shell $(reach crowbar-shell)\"; echo \"compositor $(reach crowbar-compositor)\"; "
      "awk '/^Uid:/ {print \"process\", $2, $3, $4, $5}' \"/proc/$l/status\"; "
@@ -1928,10 +1936,12 @@ CHECKS = [
     ("the accessibility bus answers again once the bus under it is started again",
      PERSON_IN_GUEST + A11Y_IN_GUEST
      + wait_in_guest("l=$(a11y); [ -n \"$l\" ] && [ \"$(reach \"$u\")\" = 1 ] && "
+                     "[ \"$(a11y_enabled \"$u\")\" = '(<true>,)' ] && "
                      f"chpst -u \"$u\" gdbus call --address {BUS_ADDRESS} --dest org.a11y.Bus "
                      "--object-path /org/a11y/bus --method org.a11y.Bus.GetAddress >/dev/null 2>&1")
      + f"echo \"address $(chpst -u \"$u\" gdbus call --address {BUS_ADDRESS} --dest org.a11y.Bus "
      "--object-path /org/a11y/bus --method org.a11y.Bus.GetAddress 2>&1)\"; "
+     "echo \"enabled $(a11y_enabled \"$u\")\"; "
      "echo \"person $(reach \"$u\")\"; echo \"launcher $(a11y)\"",
      lambda out: accessibility_bus_restarted(out)),
     # ADR 0036 retired the Pi Durable Harness and Node.js: fail if the image

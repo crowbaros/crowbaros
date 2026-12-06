@@ -8,13 +8,13 @@ use crate::displays::{
     format_refresh, format_scale, logical_size, project_diagram,
 };
 use crate::fulcrum::FulcrumControl;
-use crate::pages::common::{message_card, page_header, tab_focus, unavailable_card};
+use crate::pages::common::{message_card, page_header, tab_focus, toggled, unavailable_card};
 use crate::pages::{FooterMode, SettingsPage};
 use crate::theme::Palette;
 use crowbar_ui::{
     FONT_MONO, TEXT_SECTION, TEXT_SELECTION_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, action_chip, badge, card,
 };
-use gpui::{Context, Div, FocusHandle, FontWeight, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -398,6 +398,9 @@ impl SettingsPage for DisplaysPage {
             stage = stage.child(
                 div()
                     .id(("display-node", i))
+                    .role(Role::RadioButton)
+                    .aria_label(format!("Display {}", output.name))
+                    .aria_toggled(toggled(is_selected))
                     .absolute()
                     .left(px(rect.x))
                     .top(px(rect.y))
@@ -510,8 +513,17 @@ impl SettingsPage for DisplaysPage {
                             .flex()
                             .gap_2()
                             .children(RelativeSide::ALL.into_iter().enumerate().map(|(si, side)| {
+                                let phrase = match side {
+                                    RelativeSide::Left => "left of",
+                                    RelativeSide::Right => "right of",
+                                    RelativeSide::Above => "above",
+                                    RelativeSide::Below => "below",
+                                };
                                 div()
                                     .id(("display-side", si))
+                                    .role(Role::Button)
+                                    .aria_label(format!("Place {selected_name} {phrase} {anchor_name}"))
+                                    .aria_disabled(in_flight)
                                     .h(px(30.))
                                     .px_3()
                                     .rounded(px(8.))
@@ -636,6 +648,10 @@ impl SettingsPage for DisplaysPage {
                         .children(SCALES.into_iter().enumerate().map(|(si, scale)| {
                             let is_active = current_scale == scale;
                             action_chip(("display-scale", si), format_scale(scale), p, is_active)
+                                .role(Role::RadioButton)
+                                .aria_label(format!("Scale {}", format_scale(scale)))
+                                .aria_toggled(toggled(is_active))
+                                .aria_disabled(in_flight)
                                 .when(in_flight, |d| d.opacity(0.45))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     if this.pages.displays.state.set_scale(selected, scale) {
@@ -672,6 +688,15 @@ impl SettingsPage for DisplaysPage {
             mode_list = mode_list.child(
                 div()
                     .id(("display-mode", mi))
+                    .role(Role::RadioButton)
+                    .aria_label(format!(
+                        "{} × {} @ {}",
+                        mode.width,
+                        mode.height,
+                        format_refresh(mode.refresh)
+                    ))
+                    .aria_toggled(toggled(is_selected))
+                    .aria_disabled(in_flight)
                     .px_4()
                     .py_3()
                     .when(mi > 0, |d| d.border_t_1().border_color(rgb(p.line)))

@@ -1,0 +1,163 @@
+diff --git a/gpui/src/app/test_context.rs b/gpui/src/app/test_context.rs
+--- a/gpui/src/app/test_context.rs
++++ b/gpui/src/app/test_context.rs
+@@ -1038,6 +1038,23 @@
+         self.simulate_window_scale_factor_change(self.window, scale_factor)
+     }
+ 
++    /// Activates accessibility on this test window, refreshes a frame, and
++    /// returns the latest [`accesskit::TreeUpdate`] produced by GPUI.
++    pub fn activate_a11y(&mut self) -> Option<accesskit::TreeUpdate> {
++        let initial = self.test_window(self.window).activate_a11y()?;
++        self.run_until_parked();
++        let _ = self.refresh();
++        self.run_until_parked();
++        self.test_window(self.window)
++            .last_a11y_tree_update()
++            .or(Some(initial))
++    }
++
++    /// Returns the most recent [`accesskit::TreeUpdate`] delivered to this test window.
++    pub fn last_a11y_tree_update(&self) -> Option<accesskit::TreeUpdate> {
++        self.test_window(self.window).last_a11y_tree_update()
++    }
++
+     /// Returns the bounds of the element with the given debug selector.
+     ///
+     /// Returns `None` in builds without `debug_assertions`, which don't record
+diff --git a/gpui/src/elements/div.rs b/gpui/src/elements/div.rs
+--- a/gpui/src/elements/div.rs
++++ b/gpui/src/elements/div.rs
+@@ -1449,6 +1449,12 @@
+         self
+     }
+ 
++    /// Set the disabled state for this element.
++    fn aria_disabled(mut self, disabled: bool) -> Self {
++        self.interactivity().aria.disabled = Some(disabled);
++        self
++    }
++
+     /// Set the toggled state for this element.
+     fn aria_toggled(mut self, toggled: accesskit::Toggled) -> Self {
+         self.interactivity().aria.toggled = Some(toggled);
+@@ -2198,6 +2204,7 @@
+     pub(crate) label: Option<SharedString>,
+     pub(crate) description: Option<SharedString>,
+     pub(crate) keyshortcuts: Option<SharedString>,
++    pub(crate) disabled: Option<bool>,
+     pub(crate) selected: Option<bool>,
+     pub(crate) expanded: Option<bool>,
+     pub(crate) toggled: Option<accesskit::Toggled>,
+@@ -3649,6 +3656,9 @@
+         if let Some(keyshortcuts) = &self.aria.keyshortcuts {
+             node.set_keyboard_shortcut(keyshortcuts.to_string());
+         }
++        if self.aria.disabled == Some(true) {
++            node.set_disabled();
++        }
+         if let Some(selected) = self.aria.selected {
+             node.set_selected(selected);
+         }
+diff --git a/gpui/src/platform/test/window.rs b/gpui/src/platform/test/window.rs
+--- a/gpui/src/platform/test/window.rs
++++ b/gpui/src/platform/test/window.rs
+@@ -65,6 +65,8 @@
+     decorations: Decorations,
+     external_drag_files: Vec<(PathBuf, bool)>,
+     start_external_drag_result: bool,
++    a11y_callbacks: Option<crate::A11yCallbacks>,
++    last_a11y_tree_update: Option<accesskit::TreeUpdate>,
+ }
+ 
+ #[derive(Clone)]
+@@ -147,6 +149,8 @@
+             decorations: Decorations::default(),
+             external_drag_files: Vec::new(),
+             start_external_drag_result: false,
++            a11y_callbacks: None,
++            last_a11y_tree_update: None,
+         })))
+     }
+     pub fn simulate_close(&self) {
+@@ -258,6 +262,20 @@
+         self.0.lock().resize_callback = Some(callback);
+     }
+ 
++    /// Simulates assistive technology activating accessibility on this test window.
++    /// Returns the initial [`accesskit::TreeUpdate`] when accessibility is enabled.
++    pub fn activate_a11y(&self) -> Option<accesskit::TreeUpdate> {
++        let callbacks = self.0.lock().a11y_callbacks.take()?;
++        let initial = (callbacks.activation)();
++        self.0.lock().a11y_callbacks = Some(callbacks);
++        initial
++    }
++
++    /// Returns the most recent [`accesskit::TreeUpdate`] sent to this test window.
++    pub fn last_a11y_tree_update(&self) -> Option<accesskit::TreeUpdate> {
++        self.0.lock().last_a11y_tree_update.clone()
++    }
++
+     /// Simulates a display scale change through the resize callback, preserving logical bounds.
+     pub fn simulate_scale_factor_change(&mut self, scale_factor: f32) {
+         let size = {
+@@ -739,4 +757,12 @@
+     fn window_decorations(&self) -> Decorations {
+         self.0.lock().decorations
+     }
++
++    fn a11y_init(&self, callbacks: crate::A11yCallbacks) {
++        self.0.lock().a11y_callbacks = Some(callbacks);
++    }
++
++    fn a11y_tree_update(&self, tree_update: accesskit::TreeUpdate) {
++        self.0.lock().last_a11y_tree_update = Some(tree_update);
++    }
+ }
+diff --git a/gpui_linux/src/linux/wayland/window.rs b/gpui_linux/src/linux/wayland/window.rs
+--- a/gpui_linux/src/linux/wayland/window.rs
++++ b/gpui_linux/src/linux/wayland/window.rs
+@@ -1563,6 +1563,7 @@
+             if let Some(renderer) = &mut state.renderer {
+                 renderer.update_drawable_size(device_bounds.size);
+             }
++            sync_a11y_window_bounds(&mut state);
+             (state.bounds.size, state.scale)
+         };
+ 
+@@ -2307,7 +2308,9 @@
+         let adapter =
+             accesskit_unix::Adapter::new(activation_handler, action_handler, deactivation_handler);
+ 
+-        self.borrow_mut().accesskit_adapter = Some(adapter);
++        let mut state = self.borrow_mut();
++        state.accesskit_adapter = Some(adapter);
++        sync_a11y_window_bounds(&mut state);
+     }
+ 
+     fn a11y_tree_update(&self, tree_update: accesskit::TreeUpdate) {
+@@ -2318,7 +2321,23 @@
+     }
+ 
+     fn a11y_update_window_bounds(&self) {
+-        // Wayland doesn't expose window position, so this is a no-op
++        let mut state = self.borrow_mut();
++        sync_a11y_window_bounds(&mut state);
++    }
++}
++
++fn sync_a11y_window_bounds(state: &mut WaylandWindowState) {
++    let scale = state.scale;
++    let width = f32::from(state.bounds.size.width);
++    let height = f32::from(state.bounds.size.height);
++    let rect = accesskit::Rect {
++        x0: 0.0,
++        y0: 0.0,
++        x1: (width * scale) as f64,
++        y1: (height * scale) as f64,
++    };
++    if let Some(adapter) = state.accesskit_adapter.as_mut() {
++        adapter.set_root_window_bounds(rect, rect);
+     }
+ }
+ 

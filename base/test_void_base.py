@@ -1536,6 +1536,7 @@ class SessionBusChecks(unittest.TestCase):
         uid = self.UID
         good = '\n'.join([
             f"address ('unix:path=/run/user/{uid}/at-spi/bus,guid=2754527bdda913bf',)",
+            'enabled (<true>,)',
             'person 1', 'root 1', 'shell 0', 'compositor 0',
             f'process {uid} {uid} {uid} {uid}',
             f'parent {boot_checks.LAUNCHER_PROGRAM}',
@@ -1546,6 +1547,7 @@ class SessionBusChecks(unittest.TestCase):
         ]) + '\n'
         self.assertTrue(ok(good))
         for before, after in (('person 1', 'person 0'), ('shell 0', 'shell 1'), ('compositor 0', 'compositor 1'),
+                              ('enabled (<true>,)', 'enabled (<false>,)'),
                               (f'address (\'unix:path=/run/user/{uid}/at-spi/bus', "address ('unix:path=/tmp/x"),
                               (f'process {uid} {uid} {uid} {uid}', 'process 0 0 0 0'),
                               (f'parent {boot_checks.LAUNCHER_PROGRAM}', 'parent /usr/bin/dbus-daemon'),
@@ -1562,9 +1564,10 @@ class SessionBusChecks(unittest.TestCase):
         self.assertEqual(names.index(again),
                          names.index('the launcher starts the session bus again after a kill, and logs it') + 2)
         _, ok, _ = self.check(again)
-        good = f"address ('unix:path=/run/user/{self.UID}/at-spi/bus,guid=ab',)\nperson 1\nlauncher 900\n"
+        good = f"address ('unix:path=/run/user/{self.UID}/at-spi/bus,guid=ab',)\nenabled (<true>,)\nperson 1\nlauncher 900\n"
         self.assertTrue(ok(good))
         for before, after in (('person 1', 'person 0'), ('launcher 900', 'launcher '),
+                              ('enabled (<true>,)', 'enabled (<false>,)'),
                               (f'/run/user/{self.UID}/at-spi/bus', '/tmp/other')):
             self.assertFalse(ok(good.replace(before, after)), before)
 

@@ -26,7 +26,7 @@ impl StoragePage {
             state: AsyncState::new(),
             collect,
             refresh_focus: tab_focus(cx),
-            name: cx.new(|cx| TextInput::new("Snapshot name", 48, cx)),
+            name: cx.new(|cx| TextInput::new("Snapshot name", 48, cx).with_aria_label("Snapshot name")),
             create_focus: tab_focus(cx),
             restore_focus: Vec::new(),
         }
@@ -247,17 +247,20 @@ impl SettingsPage for StoragePage {
                                         .child(format!("{} · {size}", snapshot.created)),
                                 ),
                             )
-                            .child(page_action_button(
-                                ("snapshot-restore", index),
-                                &self.restore_focus[index],
-                                "Restore…",
-                                p,
-                                window,
-                                false,
-                                enabled,
-                                move |this, _, cx| this.pages.storage.start(Action::Rollback, name.clone(), cx),
-                                cx,
-                            )),
+                            .child(
+                                page_action_button(
+                                    ("snapshot-restore", index),
+                                    &self.restore_focus[index],
+                                    "Restore…",
+                                    p,
+                                    window,
+                                    false,
+                                    enabled,
+                                    move |this, _, cx| this.pages.storage.start(Action::Rollback, name.clone(), cx),
+                                    cx,
+                                )
+                                .aria_label(format!("Restore snapshot {}", snapshot.label)),
+                            ),
                     );
                 }
             }

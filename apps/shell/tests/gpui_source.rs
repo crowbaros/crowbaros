@@ -255,3 +255,27 @@ fn a_runs_background_is_as_tall_as_its_letters() {
     assert_eq!(painter.matches("window.paint_quad(run_background(").count(), 3);
     assert_eq!(painter.matches("window.paint_quad(").count(), 3);
 }
+
+/// `patches/gpui-pre-0.3.15-a11y-tree.patch`: Wayland sets AccessKit's root
+/// window bounds (zed#67304) so AT-SPI `GetExtents` gives the window's size
+/// instead of an invalid box, `StatefulInteractiveElement` exposes
+/// `aria_disabled`, and `TestWindow` captures `TreeUpdate`s for our shared
+/// tree audit test.
+#[test]
+fn wayland_sets_a11y_root_bounds_and_test_window_captures_tree_updates() {
+    let wayland = source("gpui_linux/src/linux/wayland/window.rs");
+    assert!(wayland.contains("fn sync_a11y_window_bounds("));
+    assert!(wayland.contains("adapter.set_root_window_bounds(rect, rect)"));
+    let init = between(&wayland, "fn a11y_init(", "fn a11y_tree_update(");
+    assert!(init.contains("sync_a11y_window_bounds(&mut state)"));
+    let bounds = between(&wayland, "fn a11y_update_window_bounds(", "\n}\n");
+    assert!(bounds.contains("sync_a11y_window_bounds(&mut state)"));
+    let resize = between(&wayland, "pub fn set_size_and_scale(", "fn notify_resize(");
+    assert!(resize.contains("sync_a11y_window_bounds(&mut state)"));
+    let div = source("gpui/src/elements/div.rs");
+    assert!(div.contains("fn aria_disabled("));
+    assert!(div.contains("node.set_disabled()"));
+    let test_window = source("gpui/src/platform/test/window.rs");
+    assert!(test_window.contains("pub fn activate_a11y("));
+    assert!(test_window.contains("pub fn last_a11y_tree_update("));
+}

@@ -6,7 +6,7 @@ use crate::{
     TITLEBAR_HEIGHT, UiPalette,
 };
 use gpui::{
-    App, Div, ElementId, FocusHandle, FontWeight, IntoElement, KeyDownEvent, MouseButton, SharedString, Stateful,
+    App, Div, ElementId, FocusHandle, FontWeight, IntoElement, KeyDownEvent, MouseButton, Role, SharedString, Stateful,
     Window, div, prelude::*, px, rgb, rgba, transparent_black,
 };
 use std::rc::Rc;
@@ -73,9 +73,13 @@ pub fn button<'a>(
 ) -> Stateful<Div> {
     let focus_handle = focus_handle.into();
     let focused = focus_handle.is_some_and(|h| h.is_focused(window));
+    let label = label.into();
 
     let base = div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .aria_disabled(!enabled)
         .when_some(focus_handle, |d, handle| d.track_focus(handle))
         .flex()
         .items_center()
@@ -119,7 +123,7 @@ pub fn button<'a>(
         }
     };
 
-    styled.when(!enabled, |d| d.opacity(0.5)).child(label.into())
+    styled.when(!enabled, |d| d.opacity(0.5)).child(label)
 }
 
 /// Keyboard-activatable (`Enter`/`Space`) and clickable CrowbarOS [`button`].
@@ -152,8 +156,11 @@ pub fn action_chip(
     palette: UiPalette,
     active: bool,
 ) -> Stateful<Div> {
+    let label = label.into();
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
         .h(px(32.))
         .px_3()
         .rounded(px(RADIUS_CONTROL))
@@ -168,7 +175,7 @@ pub fn action_chip(
         .font_weight(FontWeight::SEMIBOLD)
         .cursor_pointer()
         .hover(|s| s.opacity(0.86))
-        .child(label.into())
+        .child(label)
 }
 
 /// Standard 48px native window titlebar with a left-draggable title region
