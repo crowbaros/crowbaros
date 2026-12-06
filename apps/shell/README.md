@@ -28,7 +28,7 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
   [--theme light] [--display-width 1280] [--width 900] [--place window] [--scroll top]
 ```
 
-Its scenes are `thread`, `request`, `request-question`, `request-question-multi`, `request-plan`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
+Its scenes are `thread`, `request`, `request-act`, `request-question`, `request-question-multi`, `request-plan`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
 `models`, `picker`, `picker-instances`, `picker-claude`, `trouble`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `delete`, `long`,
 `waits`, `waits-list`, and `waits-many`.
 
@@ -205,8 +205,10 @@ historical behavior evidence, not a current Fedora workflow.
   recovery reply cannot replace a later selection. A failed socket clone also
   keeps the first connection's thread discovery available for the retry.
 - All waiting Lever asks on the active thread — harness permission requests
-  (exact commands, wrapped `plan` text rather than a diff block, or edits with
-  removed `-` and added `+` lines in the mono face), Share/Use requests, and
+  (exact commands, wrapped `plan` text rather than a diff block, edits with
+  removed `-` and added `+` lines in the mono face, or what an OS action will
+  do — `Start Chromium` for `apps start` — over each field of its input, never
+  one its catalog marks `writeOnly`), Share/Use requests, and
   structured `question` prompts (`AskUserQuestion`) — dock in a unified
   collapsible ask panel directly above the composer instead of inline cards in
   the transcript (keeping the transcript uncluttered while one queued ask is

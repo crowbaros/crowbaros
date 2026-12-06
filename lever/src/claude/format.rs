@@ -467,6 +467,22 @@ pub(crate) fn format_tool_call(
     }
 }
 
+/// A tool call as the request that asks the person about it shows it: as
+/// [`format_tool_call`] has it, but with an OS action's whole input.
+pub(crate) fn format_permission_request(
+    raw_tool_name: &str,
+    input: &Value,
+    home: &Path,
+    display_name: Option<&str>,
+) -> FormattedTool {
+    let mut formatted = format_tool_call(raw_tool_name, input, home, display_name);
+    if let Some(detail) = crowbar_mcp_tool_name(raw_tool_name).and_then(|tool| mcp::os_action_input_detail(tool, input))
+    {
+        formatted.detail = Some(detail);
+    }
+    formatted
+}
+
 fn crowbar_tool_detail(input: &Value) -> Option<String> {
     if let Some(direct) = input_str(input, &["command", "path", "file_path", "url", "query", "code"]) {
         let cleaned = crate::fulcrum::strip_share_fences(direct);
