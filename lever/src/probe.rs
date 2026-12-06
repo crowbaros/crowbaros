@@ -91,7 +91,9 @@ fn probe_instance(instance: &HarnessInstanceConfig, run_version: bool) -> ProbeR
     let should_probe_version = run_version && (instance.kind != HarnessKind::Acp || instance.args.is_empty());
     if !instance.enabled {
         let version = if should_probe_version {
-            program_path.as_deref().and_then(|p| probe_program_version(p, &env))
+            program_path
+                .as_deref()
+                .and_then(|p| probe_program_version(instance.kind, p, &env))
         } else {
             None
         };
@@ -115,7 +117,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, run_version: bool) -> ProbeR
     };
 
     let version = if should_probe_version {
-        probe_program_version(&program_path, &env)
+        probe_program_version(instance.kind, &program_path, &env)
     } else {
         None
     };
@@ -273,9 +275,12 @@ fn is_executable_file(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Runs `<program> --version` with a short timeout and parses a clean version
-/// string from its output.
-fn probe_program_version(program: &Path, env: &[(String, String)]) -> Option<String> {
+/// Runs `<program> --version` with a short timeout, scrubbing internal MCP and
+/// parent harness environment variables, and parses a clean version string.
+fn probe_program_version(kind: HarnessKind, program: &Path, env: &[(String, String)]) -> Option<String> {
+    use crate::claude::transport::SCRUBBED_CLAUDE_ENV;
+    use crate::mcp;
+
     let mut worker = {
         let mut attempts = 0;
         loop {
@@ -284,7 +289,30 @@ fn probe_program_version(program: &Path, env: &[(String, String)]) -> Option<Str
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
+            for key in [
+                mcp::ENV_MCP_SOCKET,
+                mcp::ENV_MCP_AUTH,
+                mcp::ENV_MCP_SESSION,
+                mcp::ENV_MCP_META_SESSION_KEY,
+                crate::actions::ENV_THREAD_ID,
+            ] {
+                cmd.env_remove(key);
+            }
+            if kind == HarnessKind::ClaudeCode {
+                for key in SCRUBBED_CLAUDE_ENV {
+                    cmd.env_remove(key);
+                }
+            }
             for (k, v) in env {
+                if matches!(
+                    k.as_str(),
+                    mcp::ENV_MCP_SOCKET | mcp::ENV_MCP_AUTH | mcp::ENV_MCP_SESSION | mcp::ENV_MCP_META_SESSION_KEY
+                ) || (kind == HarnessKind::ClaudeCode
+                    && k != "CLAUDE_CONFIG_DIR"
+                    && SCRUBBED_CLAUDE_ENV.contains(&k.as_str()))
+                {
+                    continue;
+                }
                 cmd.env(k, v);
             }
             match crate::sys::WorkerChild::spawn(cmd) {
@@ -760,5 +788,29 @@ mod tests {
         assert!(batch.results.contains_key("a"));
         assert!(batch.results.contains_key("b"));
         assert!(batch.results.contains_key("c"));
+    }
+
+    #[test]
+    fn version_probe_scrubs_mcp_secrets_and_claude_parent_vars() {
+        let dir = std::env::temp_dir().join(format!("crowbar-ver-probe-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let script = dir.join("fake-claude");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nif [ -n \"${CROWBAR_MCP_AUTH:-}\" ] || [ -n \"${CLAUDECODE:-}\" ]; then exit 2; fi\necho \"2.1.337 (Claude Code)\"\n",
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o700);
+        std::fs::set_permissions(&script, perms).unwrap();
+
+        // Even if an instance's env carries CROWBAR_MCP_AUTH or CLAUDECODE, probe_program_version scrubs it.
+        let env = vec![
+            (crate::mcp::ENV_MCP_AUTH.to_string(), "leaked-secret".to_string()),
+            ("CLAUDECODE".to_string(), "1".to_string()),
+        ];
+        let ver = probe_program_version(HarnessKind::ClaudeCode, &script, &env);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(ver.as_deref(), Some("2.1.337"));
     }
 }

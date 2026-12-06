@@ -117,7 +117,23 @@ pub(crate) fn apply_flag_settings_request(request_id: &str, effort: &str) -> Val
 }
 
 pub(crate) fn interrupt_request(request_id: &str) -> Value {
-    control_request_line(request_id, json!({ "subtype": "interrupt" }))
+    control_request_line(
+        request_id,
+        json!({
+            "subtype": "interrupt",
+            "cancel_queued": true,
+        }),
+    )
+}
+
+pub(crate) fn cancel_async_message_request(request_id: &str, message_uuid: &str) -> Value {
+    control_request_line(
+        request_id,
+        json!({
+            "subtype": "cancel_async_message",
+            "message_uuid": message_uuid,
+        }),
+    )
 }
 
 pub(crate) fn stop_task_request(request_id: &str, task_id: &str) -> Value {
@@ -133,7 +149,9 @@ pub(crate) fn stop_task_request(request_id: &str, task_id: &str) -> Value {
 /// Filters Claude Code's `permission_suggestions` for "Always allow" so mode
 /// changes (`setMode`) are dropped and every kept rule stays scoped strictly
 /// to `"session"` (never writing `.claude/settings.local.json`).
-pub(crate) fn session_permission_updates(suggestions: &[Value], tool_name: &str) -> Vec<Value> {
+/// Returns an empty list if Claude Code supplied no usable permission rules so
+/// callers only offer "Always allow" when a concrete rule exists.
+pub(crate) fn session_permission_updates(suggestions: &[Value]) -> Vec<Value> {
     let mut updates = Vec::new();
     for entry in suggestions {
         let Some(obj) = entry.as_object() else {
@@ -145,14 +163,6 @@ pub(crate) fn session_permission_updates(suggestions: &[Value], tool_name: &str)
         let mut cloned = obj.clone();
         cloned.insert("destination".to_string(), Value::String("session".to_string()));
         updates.push(Value::Object(cloned));
-    }
-    if updates.is_empty() && !tool_name.trim().is_empty() {
-        updates.push(json!({
-            "type": "addRules",
-            "rules": [{ "toolName": tool_name }],
-            "behavior": "allow",
-            "destination": "session",
-        }));
     }
     updates
 }

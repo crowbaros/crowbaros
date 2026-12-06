@@ -1168,7 +1168,7 @@ fn requests_table_persists_structured_questions() {
                 id: "option-2".into(),
                 label: "Spacious".into(),
                 description: None,
-                preview: None,
+                preview: Some(format!("data:image/png;base64,iVBORw0KGgo{}", "A".repeat(48))),
             },
         ],
     }];
@@ -1194,13 +1194,19 @@ fn requests_table_persists_structured_questions() {
             2,
         )
         .unwrap();
-    assert_eq!(saved.questions, questions);
+    let stored_preview = saved.questions[0].options[1].preview.as_deref().unwrap_or("");
+    assert!(!stored_preview.contains("iVBORw0KGgo"), "{stored_preview}");
     drop(store);
 
     let reopened = Store::open(&db, 3).unwrap();
     let rec = reopened.get_thread("t-q").unwrap().unwrap();
     assert_eq!(rec.turns[0].requests.len(), 1);
-    assert_eq!(rec.turns[0].requests[0].questions, questions);
+    assert_eq!(rec.turns[0].requests[0].questions[0].options[0].label, "Compact");
+    let reloaded_preview = rec.turns[0].requests[0].questions[0].options[1]
+        .preview
+        .as_deref()
+        .unwrap_or("");
+    assert!(!reloaded_preview.contains("iVBORw0KGgo"), "{reloaded_preview}");
     assert_eq!(rec.turns[0].requests[0].state, "withdrawn");
     reopened.close().unwrap();
     let _ = std::fs::remove_dir_all(&dir);

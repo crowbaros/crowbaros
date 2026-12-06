@@ -139,19 +139,24 @@ fn always_allow_drops_set_mode_and_forces_session_destination() {
             "destination": "session"
         }),
     ];
-    let filtered = session_permission_updates(&suggestions, "Bash");
+    let filtered = session_permission_updates(&suggestions);
     assert_eq!(filtered.len(), 2);
     assert!(filtered.iter().all(|u| u["type"] != "setMode"));
     assert!(filtered.iter().all(|u| u["destination"] == "session"));
 
-    let fallback = session_permission_updates(
-        &[json!({"type": "setMode", "mode": "acceptEdits", "destination": "session"})],
-        "Write",
+    let set_mode_only = session_permission_updates(&[json!({
+        "type": "setMode",
+        "mode": "acceptEdits",
+        "destination": "session"
+    })]);
+    assert!(
+        set_mode_only.is_empty(),
+        "setMode-only must offer no Always allow rules"
     );
-    assert_eq!(fallback.len(), 1);
-    assert_eq!(fallback[0]["type"], "addRules");
-    assert_eq!(fallback[0]["destination"], "session");
-    assert_eq!(fallback[0]["rules"][0]["toolName"], "Write");
+    assert!(
+        session_permission_updates(&[]).is_empty(),
+        "empty suggestions must offer no Always allow rules"
+    );
 }
 
 #[test]
@@ -268,13 +273,58 @@ fn formats_edit_diff_ask_question_and_exit_plan_mode() {
         structured_question_answers_map(&parsed_q.questions, &parsed_q.raw_question_keys, &structured).unwrap();
     assert_eq!(custom_ans.get("Which color?").unwrap(), "Purple");
 
+    let tmp_plans = std::env::temp_dir().join(format!("crowbar-plan-fmt-{}", new_uuid_v4()));
+    std::fs::create_dir_all(tmp_plans.join(".claude/plans")).unwrap();
+    let plan_file = tmp_plans.join(".claude/plans/p.md");
+    std::fs::write(&plan_file, "1. Disk step\n2. Second disk step").unwrap();
+    let outside_file = tmp_plans.join("secret.key");
+    std::fs::write(&outside_file, "PRIVATE_KEY").unwrap();
+    let symlink_plan = tmp_plans.join(".claude/plans/link.md");
+    std::os::unix::fs::symlink(&outside_file, &symlink_plan).unwrap();
+
     let tracked = HashMap::from([(
-        "/home/person/.claude/plans/p.md".to_string(),
-        "1. Step one\n2. Step two".to_string(),
+        plan_file.to_string_lossy().into_owned(),
+        "stale cached text".to_string(),
     )]);
-    let (title, body) = format_exit_plan_mode(&json!({}), &tracked, Some("/home/person/.claude/plans/p.md"));
+    let plans_dir = tmp_plans.join(".claude/plans");
+    let (title, body) = format_exit_plan_mode(
+        &json!({}),
+        &plans_dir,
+        &tracked,
+        Some(plan_file.to_string_lossy().as_ref()),
+    );
     assert_eq!(title, "Approve this plan?");
-    assert_eq!(body.as_deref(), Some("1. Step one\n2. Step two"));
+    assert_eq!(body.as_deref(), Some("1. Disk step\n2. Second disk step"));
+
+    // Outside file and symlink escaping `plans_dir` must be rejected.
+    let (_, outside_body) = format_exit_plan_mode(
+        &json!({ "planFilePath": outside_file.to_string_lossy() }),
+        &plans_dir,
+        &tracked,
+        None,
+    );
+    assert_eq!(outside_body, None);
+    let (_, sym_body) = format_exit_plan_mode(
+        &json!({ "planFilePath": symlink_plan.to_string_lossy() }),
+        &plans_dir,
+        &tracked,
+        None,
+    );
+    assert_eq!(sym_body, None);
+
+    // Custom CLAUDE_CONFIG_DIR/plans works identically.
+    let custom_plans = tmp_plans.join("custom-cfg/plans");
+    std::fs::create_dir_all(&custom_plans).unwrap();
+    let custom_file = custom_plans.join("c.md");
+    std::fs::write(&custom_file, "Custom config plan").unwrap();
+    let (_, custom_body) = format_exit_plan_mode(
+        &json!({ "planFilePath": custom_file.to_string_lossy() }),
+        &custom_plans,
+        &HashMap::new(),
+        None,
+    );
+    assert_eq!(custom_body.as_deref(), Some("Custom config plan"));
+    let _ = std::fs::remove_dir_all(&tmp_plans);
 }
 
 #[test]
@@ -351,4 +401,374 @@ fn writes_and_cleans_private_0600_mcp_config_and_scrubs_env() {
     if !Path::new("/etc/claude-code/managed-mcp.json").exists() {
         assert!(args.contains(&"--strict-mcp-config".to_string()));
     }
+}
+
+#[test]
+fn initialize_error_and_version_floor_clear_pending_state_without_retry() {
+    use super::*;
+    use crate::harness::{Harness, HarnessConfig, HarnessDialect, HarnessEvent, HarnessLaunchOptions};
+
+    let make_harness = |is_thread: bool, resuming: bool| {
+        let cfg = HarnessConfig {
+            id: "claude-code".into(),
+            name: "Claude Code".into(),
+            program: "/bin/false".into(),
+            args: Vec::new(),
+            env: vec![("HOME".into(), "/home/person".into())],
+            watch_paths: Vec::new(),
+            dialect: Some(HarnessDialect::ClaudeCode),
+        };
+        let opts = HarnessLaunchOptions {
+            thread_id: is_thread.then(|| "t-init".into()),
+            cgroup_dir: None,
+            mcp_server: None,
+            wayland_display: None,
+            free_hosted_models: false,
+        };
+        let mut h = ClaudeHarness::spawn_with_options(&cfg, opts).unwrap();
+        if is_thread {
+            h.pending_session = Some(PendingSessionSpawn {
+                thread_id: "t-init".into(),
+                turn: 1,
+                cwd: "/tmp".into(),
+                mcp_servers: Vec::new(),
+            });
+            h.resuming_existing = resuming;
+            h.pending_controls.insert(
+                "req_init".into(),
+                PendingControl::InitializeThread {
+                    thread_id: "t-init".into(),
+                    turn: 1,
+                    session_id: new_uuid_v4(),
+                    afresh: false,
+                },
+            );
+        } else {
+            h.pending_controls
+                .insert("req_init".into(), PendingControl::InitializeProbe);
+        }
+        h
+    };
+
+    // 1. Non-missing-session InitializeThread error clears pending_session & resuming_existing.
+    for resuming in [true, false] {
+        let mut h = make_harness(true, resuming);
+        let mut events = Vec::new();
+        h.handle_message(
+            json!({
+                "type": "control_response",
+                "response": {
+                    "subtype": "error",
+                    "request_id": "req_init",
+                    "error": "Authentication expired"
+                }
+            }),
+            &mut events,
+        );
+        assert!(matches!(events.first(), Some(HarnessEvent::SessionFailed { .. })));
+        assert!(h.pending_session.is_none());
+        assert!(!h.resuming_existing);
+        assert!(!h.can_retry_missing_resume());
+        let eof_events = h.on_readable();
+        assert!(
+            !eof_events
+                .iter()
+                .any(|e| matches!(e, HarnessEvent::SessionFailed { .. }))
+        );
+    }
+
+    // 2. Old claude_code_version in initialize fails both probe and thread immediately.
+    let mut probe_h = make_harness(false, false);
+    let mut probe_events = Vec::new();
+    probe_h.handle_message(
+        json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": "req_init",
+                "response": { "claude_code_version": "2.1.200", "models": [], "commands": [] }
+            }
+        }),
+        &mut probe_events,
+    );
+    assert!(matches!(
+        probe_events.as_slice(),
+        [HarnessEvent::InitializeFailed { message }] if message.contains("2.1.200")
+    ));
+    assert!(!probe_h.is_initialized());
+
+    let mut thr_h = make_harness(true, true);
+    let mut thr_events = Vec::new();
+    thr_h.handle_message(
+        json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": "req_init",
+                "response": { "claude_code_version": "2.1.200", "models": [], "commands": [] }
+            }
+        }),
+        &mut thr_events,
+    );
+    assert!(matches!(
+        thr_events.as_slice(),
+        [HarnessEvent::SessionFailed { message, .. }] if message.contains("2.1.200")
+    ));
+    assert!(thr_h.pending_session.is_none());
+    assert!(!thr_h.resuming_existing);
+}
+
+#[test]
+fn stream_events_require_active_turn_and_dedup_multiple_assistant_text_blocks() {
+    use super::*;
+    use crate::harness::{HarnessConfig, HarnessDialect, HarnessEvent, HarnessLaunchOptions};
+
+    let cfg = HarnessConfig {
+        id: "claude-code".into(),
+        name: "Claude Code".into(),
+        program: "/bin/false".into(),
+        args: Vec::new(),
+        env: vec![("HOME".into(), "/home/person".into())],
+        watch_paths: Vec::new(),
+        dialect: Some(HarnessDialect::ClaudeCode),
+    };
+    let mut h = ClaudeHarness::spawn_with_options(
+        &cfg,
+        HarnessLaunchOptions {
+            thread_id: Some("t-stream".into()),
+            cgroup_dir: None,
+            mcp_server: None,
+            wayland_display: None,
+            free_hosted_models: false,
+        },
+    )
+    .unwrap();
+
+    // Stray main-thread stream_event with no active turn emits nothing.
+    let mut stray_events = Vec::new();
+    h.handle_message(
+        json!({
+            "type": "stream_event",
+            "event": {
+                "type": "content_block_delta",
+                "delta": { "type": "text_delta", "text": "stray" }
+            }
+        }),
+        &mut stray_events,
+    );
+    assert!(stray_events.is_empty());
+
+    // Active turn with streamed delta followed by two text blocks in `assistant` emits zero duplicates.
+    h.active_turn = Some((1, "t-stream".into()));
+    let mut events = Vec::new();
+    h.handle_message(
+        json!({
+            "type": "stream_event",
+            "event": { "type": "content_block_delta", "delta": { "type": "text_delta", "text": "Part 1 Part 2" } }
+        }),
+        &mut events,
+    );
+    h.handle_message(
+        json!({
+            "type": "assistant",
+            "message": {
+                "content": [
+                    { "type": "text", "text": "Part 1" },
+                    { "type": "text", "text": "Part 2" }
+                ]
+            }
+        }),
+        &mut events,
+    );
+    let chunks: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            HarnessEvent::TextChunk { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(chunks, ["Part 1 Part 2"]);
+}
+
+#[test]
+fn can_use_tool_omits_and_rejects_always_without_usable_rules_and_edit_invalidates_plan_cache() {
+    use super::*;
+    use crate::harness::{Harness, HarnessConfig, HarnessDialect, HarnessEvent, HarnessLaunchOptions};
+
+    let tmp = std::env::temp_dir().join(format!("crowbar-plan-edit-{}", new_uuid_v4()));
+    let custom_cfg = tmp.join("cfg");
+    let plans = custom_cfg.join("plans");
+    std::fs::create_dir_all(&plans).unwrap();
+    let plan_path = plans.join("mine.md");
+
+    let cfg = HarnessConfig {
+        id: "claude-code".into(),
+        name: "Claude Code".into(),
+        program: "/bin/false".into(),
+        args: Vec::new(),
+        env: vec![
+            ("HOME".into(), tmp.to_string_lossy().into_owned()),
+            ("CLAUDE_CONFIG_DIR".into(), custom_cfg.to_string_lossy().into_owned()),
+        ],
+        watch_paths: Vec::new(),
+        dialect: Some(HarnessDialect::ClaudeCode),
+    };
+    let mut h = ClaudeHarness::spawn_with_options(
+        &cfg,
+        HarnessLaunchOptions {
+            thread_id: Some("t-perm".into()),
+            cgroup_dir: None,
+            mcp_server: None,
+            wayland_display: None,
+            free_hosted_models: false,
+        },
+    )
+    .unwrap();
+    h.active_turn = Some((1, "t-perm".into()));
+
+    // Empty and setMode-only suggestions must not offer or accept "always".
+    let mut events = Vec::new();
+    h.handle_message(
+        json!({
+            "type": "control_request",
+            "request_id": "cr_1",
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": "Bash",
+                "input": { "command": "rm -rf /tmp/x" },
+                "permission_suggestions": [{ "type": "setMode", "mode": "acceptEdits", "destination": "session" }],
+                "tool_use_id": "tu_1"
+            }
+        }),
+        &mut events,
+    );
+    let Some(HarnessEvent::PermissionRequested { handle, answers, .. }) = events.first() else {
+        panic!("expected PermissionRequested");
+    };
+    let answer_keys: Vec<&str> = answers.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(answer_keys, ["once", "no"]);
+    assert!(!h.answer_permission(*handle, Some("always")));
+    assert!(h.answer_permission(*handle, Some("once")));
+
+    // Write staged then completed caches plan; Edit clears cached plan rather than storing fragment.
+    let mut ev2 = Vec::new();
+    h.handle_message(
+        json!({
+            "type": "assistant",
+            "message": {
+                "content": [{
+                    "type": "tool_use",
+                    "id": "tu_w",
+                    "name": "Write",
+                    "input": { "file_path": plan_path.to_string_lossy(), "content": "Full plan" }
+                }]
+            }
+        }),
+        &mut ev2,
+    );
+    assert!(!h.tracked_plan_files.contains_key(plan_path.to_string_lossy().as_ref()));
+    h.handle_message(
+        json!({
+            "type": "user",
+            "message": { "content": [{ "type": "tool_result", "tool_use_id": "tu_w", "is_error": false }] }
+        }),
+        &mut ev2,
+    );
+    assert_eq!(
+        h.tracked_plan_files
+            .get(plan_path.to_string_lossy().as_ref())
+            .map(String::as_str),
+        Some("Full plan")
+    );
+    h.handle_message(
+        json!({
+            "type": "assistant",
+            "message": {
+                "content": [{
+                    "type": "tool_use",
+                    "id": "tu_e",
+                    "name": "Edit",
+                    "input": { "file_path": plan_path.to_string_lossy(), "old_string": "Full", "new_string": "Only fragment" }
+                }]
+            }
+        }),
+        &mut ev2,
+    );
+    assert!(!h.tracked_plan_files.contains_key(plan_path.to_string_lossy().as_ref()));
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn private_mcp_config_refuses_symlinks_and_sweeps_dead_pid_orphans() {
+    use super::transport::{sweep_stale_mcp_configs_in, write_private_mcp_config_in};
+
+    let tmp = std::env::temp_dir().join(format!("crowbar-mcp-sec-{}", new_uuid_v4()));
+    let rt = tmp.join("runtime");
+    std::fs::create_dir_all(&rt).unwrap();
+
+    // 1. Valid runtime dir produces 0600 file inside 0700 dir and unlinks on drop.
+    let spec = McpServerSpec::crowbar(
+        PathBuf::from("/usr/bin/crowbar-lever"),
+        Path::new("/tmp/tools.sock"),
+        "tok",
+        "ses",
+    );
+    let dropped_path = {
+        let cfg = write_private_mcp_config_in(Some(rt.as_os_str()), std::slice::from_ref(&spec)).unwrap();
+        let meta = std::fs::symlink_metadata(cfg.path()).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        let dir_meta = std::fs::symlink_metadata(rt.join("crowbar-lever/claude-mcp")).unwrap();
+        assert_eq!(dir_meta.permissions().mode() & 0o777, 0o700);
+        cfg.path().to_path_buf()
+    };
+    assert!(!dropped_path.exists());
+
+    // 2. Orphan sweep deletes dead-PID files and preserves live-PID files.
+    let mcp_dir = rt.join("crowbar-lever/claude-mcp");
+    let dead_orphan = mcp_dir.join("mcp-9999999-deadbeef.json");
+    let live_file = mcp_dir.join(format!("mcp-{}-feedface.json", std::process::id()));
+    std::fs::write(&dead_orphan, b"{}").unwrap();
+    std::fs::write(&live_file, b"{}").unwrap();
+    sweep_stale_mcp_configs_in(Some(rt.as_os_str()));
+    assert!(!dead_orphan.exists(), "dead-PID orphan must be swept");
+    assert!(live_file.exists(), "live-PID config file must not be removed");
+
+    // 3. Symlinked XDG_RUNTIME_DIR or claude-mcp subdir is refused.
+    let sym_rt = tmp.join("sym-runtime");
+    std::os::unix::fs::symlink(&rt, &sym_rt).unwrap();
+    assert!(write_private_mcp_config_in(Some(sym_rt.as_os_str()), std::slice::from_ref(&spec)).is_err());
+
+    let rt2 = tmp.join("runtime2");
+    std::fs::create_dir_all(rt2.join("crowbar-lever")).unwrap();
+    std::os::unix::fs::symlink(&mcp_dir, rt2.join("crowbar-lever/claude-mcp")).unwrap();
+    assert!(write_private_mcp_config_in(Some(rt2.as_os_str()), &[spec]).is_err());
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn probe_claude_account_parses_response_delivered_with_immediate_eof() {
+    use super::probe::probe_claude_account;
+    use std::time::Duration;
+
+    let tmp = std::env::temp_dir().join(format!("crowbar-probe-eof-{}", new_uuid_v4()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let script = tmp.join("fast-claude");
+    std::fs::write(
+        &script,
+        r#"#!/bin/sh
+printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"probe_init","response":{"claude_code_version":"2.1.337","account":{"tokenSource":"oauth","email":"fast@example.org"}}}}'
+"#,
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&script).unwrap().permissions();
+    perms.set_mode(0o700);
+    std::fs::set_permissions(&script, perms).unwrap();
+
+    let got = probe_claude_account(&script, &[], &[], Duration::from_secs(3))
+        .expect("should parse response even on immediate EOF");
+    assert!(got.authenticated);
+    assert_eq!(got.signed_in_as.as_deref(), Some("fast@example.org"));
+    assert_eq!(got.version.as_deref(), Some("2.1.337"));
+    let _ = std::fs::remove_dir_all(&tmp);
 }

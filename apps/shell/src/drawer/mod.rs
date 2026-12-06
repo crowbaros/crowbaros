@@ -969,6 +969,7 @@ impl AgentSurface {
         let focus = cx.focus_handle();
 
         let input_sub = cx.observe(&input, |this, input, cx| {
+            this.question_advance_task = None;
             let text = input.read(cx).text();
             let effects = this
                 .model
@@ -1076,15 +1077,13 @@ impl AgentSurface {
         self.question_advance_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(180)).await;
             let _ = this.update(cx, |this, cx| {
-                let matches = this
-                    .model
-                    .read(cx)
-                    .agent
-                    .render_snapshot()
-                    .pending_question
-                    .is_some_and(|pq| {
-                        pq.request_id == request_id && pq.active_question.id == question_id && !pq.sending
-                    });
+                let matches = this.model.read(cx).agent.pending_question().is_some_and(|pq| {
+                    pq.request_id == request_id
+                        && pq.active_question.id == question_id
+                        && !pq.sending
+                        && !pq.collapsed
+                        && pq.custom_answer.trim().is_empty()
+                });
                 if matches {
                     let effects = this.model.update(cx, |m, _| {
                         m.agent
@@ -1222,6 +1221,7 @@ impl AgentSurface {
     /// Sends a failed turn's message again, as the person would: the same
     /// words, sent as the thread's next message.
     pub(crate) fn send_again(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.question_advance_task = None;
         self.dispatch_intent(AgentIntent::DraftChanged(message), window, cx);
         self.dispatch_intent(AgentIntent::Enter, window, cx);
         window.focus(&self.input.focus_handle(cx), cx);

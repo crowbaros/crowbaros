@@ -78,14 +78,18 @@ impl Service {
                 .is_some_and(|h| h.answer_question(handle, map));
             (ok, summary)
         } else {
-            let offered = waiting.record.answers.iter().any(|(a, _)| a == answer);
-            if !offered {
+            let Some((_, answer_label)) = waiting.record.answers.iter().find(|(a, _)| a == answer) else {
                 return error_outcome("invalid-answer", &format!("This request does not offer {answer}."));
-            }
+            };
+            let stored = if waiting.record.kind == "question" && answer != "no" && !answer_label.trim().is_empty() {
+                answer_label.trim().to_string()
+            } else {
+                answer.to_string()
+            };
             let ok = self
                 .thread_harness_mut(thread_id)
                 .is_some_and(|h| h.answer_permission(handle, Some(answer)));
-            (ok, answer.to_string())
+            (ok, stored)
         };
         if !answered {
             // The harness has it no longer: it is withdrawn, in the record too.
@@ -360,21 +364,61 @@ impl Service {
     }
 }
 
+fn resolve_question_display_value(q: &RequestQuestion, raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(opt) = q.options.iter().find(|o| o.id == trimmed) {
+        return opt.label.clone();
+    }
+    if q.multi_select && trimmed.contains(',') {
+        let parts: Vec<&str> = trimmed.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+        if !parts.is_empty()
+            && parts
+                .iter()
+                .all(|p| q.options.iter().any(|o| o.id == *p || o.label == *p))
+        {
+            return parts
+                .iter()
+                .filter_map(|p| {
+                    q.options
+                        .iter()
+                        .find(|o| o.id == *p || o.label == *p)
+                        .map(|o| o.label.clone())
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+        }
+    }
+    trimmed.to_string()
+}
+
+fn question_summary_label(q: &RequestQuestion) -> String {
+    if let Some(header) = q.header.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return header.to_string();
+    }
+    let first_line = q.prompt.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    if first_line.is_empty() {
+        return q.id.clone();
+    }
+    let mut out = String::new();
+    for (i, ch) in first_line.chars().enumerate() {
+        if i >= 48 {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 fn summarize_question_responses(questions: &[RequestQuestion], map: &BTreeMap<String, String>) -> String {
     let mut parts = Vec::new();
     for q in questions {
         if let Some(ans) = map.get(&q.id) {
-            let trimmed = ans.trim();
+            let display = resolve_question_display_value(q, ans);
             if questions.len() == 1 {
-                parts.push(trimmed.to_string());
+                parts.push(display);
             } else {
-                let label = q
-                    .header
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(&q.id);
-                parts.push(format!("{label}: {trimmed}"));
+                parts.push(format!("{}: {display}", question_summary_label(q)));
             }
         }
     }
@@ -393,4 +437,63 @@ fn summarize_question_responses(questions: &[RequestQuestion], map: &BTreeMap<St
         out.push(ch);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crowbar_ipc::protocol::RequestQuestionOption;
+
+    #[test]
+    fn summarize_question_responses_resolves_option_ids_and_avoids_raw_question_ids() {
+        let questions = vec![
+            RequestQuestion {
+                id: "q-1".into(),
+                header: None,
+                prompt: "Pick a primary color".into(),
+                multi_select: false,
+                options: vec![
+                    RequestQuestionOption {
+                        id: "option-1".into(),
+                        label: "Blue".into(),
+                        description: None,
+                        preview: None,
+                    },
+                    RequestQuestionOption {
+                        id: "option-2".into(),
+                        label: "Green".into(),
+                        description: None,
+                        preview: None,
+                    },
+                ],
+            },
+            RequestQuestion {
+                id: "q-2".into(),
+                header: Some("Checks".into()),
+                prompt: "Select checks".into(),
+                multi_select: true,
+                options: vec![
+                    RequestQuestionOption {
+                        id: "option-1".into(),
+                        label: "Clippy".into(),
+                        description: None,
+                        preview: None,
+                    },
+                    RequestQuestionOption {
+                        id: "option-2".into(),
+                        label: "Tests".into(),
+                        description: None,
+                        preview: None,
+                    },
+                ],
+            },
+        ];
+        let map = BTreeMap::from([
+            ("q-1".into(), "option-1".into()),
+            ("q-2".into(), "option-1, option-2".into()),
+        ]);
+        let summary = summarize_question_responses(&questions, &map);
+        assert_eq!(summary, "Pick a primary color: Blue; Checks: Clippy, Tests");
+        assert!(!summary.contains("q-1") && !summary.contains("option-1"));
+    }
 }

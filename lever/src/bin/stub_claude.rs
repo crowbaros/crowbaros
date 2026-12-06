@@ -146,6 +146,10 @@ struct Script {
     #[serde(default)]
     version: Option<String>,
     #[serde(default)]
+    init_error: Option<String>,
+    #[serde(default)]
+    init_exit_after_error: bool,
+    #[serde(default)]
     account: Option<Value>,
     #[serde(default)]
     models: Vec<StubModel>,
@@ -1059,6 +1063,28 @@ fn main() -> ExitCode {
                 let mut guard = lock.lock().unwrap();
                 match subtype {
                     "initialize" => {
+                        let init_err = std::env::var("STUB_CLAUDE_INIT_ERROR")
+                            .ok()
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| guard.script.init_error.clone());
+                        if !cli.no_session_persistence
+                            && let Some(err) = init_err
+                        {
+                            let resp = json!({
+                                "type": "control_response",
+                                "response": {
+                                    "subtype": "error",
+                                    "request_id": req_id,
+                                    "error": err,
+                                }
+                            });
+                            emit(&out, &resp);
+                            if guard.script.init_exit_after_error {
+                                drop(guard);
+                                std::process::exit(1);
+                            }
+                            continue;
+                        }
                         let acct = resolve_account(&guard.script);
                         let models_json = if guard.script.models.is_empty() {
                             default_models()
@@ -1166,12 +1192,85 @@ fn main() -> ExitCode {
                     }
                     "interrupt" => {
                         guard.interrupted = true;
+                        let cancel_queued = req.get("cancel_queued").and_then(Value::as_bool).unwrap_or(false);
+                        append_log(
+                            guard.log_path.as_deref(),
+                            &json!({ "event": "interrupt", "cancel_queued": cancel_queued }),
+                        );
+                        let mut cancelled = Vec::new();
+                        let mut still_queued = Vec::new();
+                        if cancel_queued {
+                            for steer in guard.steers.drain(..) {
+                                emit(
+                                    &out,
+                                    &json!({
+                                        "type": "command_lifecycle",
+                                        "command_uuid": steer.uuid,
+                                        "state": "cancelled",
+                                    }),
+                                );
+                                cancelled.push(steer.uuid);
+                            }
+                        } else {
+                            still_queued = guard.steers.iter().map(|s| s.uuid.clone()).collect();
+                        }
                         cv.notify_all();
                         emit(
                             &out,
                             &json!({
                                 "type": "control_response",
-                                "response": { "subtype": "success", "request_id": req_id, "response": {} }
+                                "response": {
+                                    "subtype": "success",
+                                    "request_id": req_id,
+                                    "response": {
+                                        "cancelled": cancelled,
+                                        "still_queued": still_queued,
+                                    }
+                                }
+                            }),
+                        );
+                    }
+                    "cancel_async_message" => {
+                        let target_uuid = req.get("message_uuid").and_then(Value::as_str).unwrap_or("");
+                        let pos = guard.steers.iter().position(|s| s.uuid == target_uuid);
+                        let cancelled = if let Some(idx) = pos {
+                            if let Some(steer) = guard.steers.remove(idx) {
+                                emit(
+                                    &out,
+                                    &json!({
+                                        "type": "command_lifecycle",
+                                        "command_uuid": steer.uuid,
+                                        "state": "cancelled",
+                                    }),
+                                );
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        append_log(
+                            guard.log_path.as_deref(),
+                            &json!({
+                                "event": "cancel_async_message",
+                                "message_uuid": target_uuid,
+                                "cancelled": cancelled,
+                            }),
+                        );
+                        cv.notify_all();
+                        emit(
+                            &out,
+                            &json!({
+                                "type": "control_response",
+                                "response": {
+                                    "subtype": "success",
+                                    "request_id": req_id,
+                                    "response": {
+                                        "cancelled": cancelled,
+                                        "message_uuid": target_uuid,
+                                    }
+                                }
                             }),
                         );
                     }
@@ -1216,6 +1315,10 @@ fn main() -> ExitCode {
                 let (lock, cv) = &*shared;
                 let mut guard = lock.lock().unwrap();
                 if guard.turn_running {
+                    append_log(
+                        guard.log_path.as_deref(),
+                        &json!({ "event": "steer_queued", "uuid": uuid }),
+                    );
                     guard.steers.push_back(SteerMsg { uuid, text: prompt });
                     cv.notify_all();
                     continue;

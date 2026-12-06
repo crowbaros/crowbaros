@@ -587,10 +587,39 @@ impl Store {
         let safe_title = super::strip_base64_png_payloads(request.title).into_owned();
         let safe_detail = super::sanitize_act_detail_for_storage(request.detail);
         let answers = serde_json::to_string(request.answers).map_err(|e| format!("could not encode answers: {e}"))?;
-        let questions_json = if request.questions.is_empty() {
+        let sanitized_questions: Vec<crowbar_ipc::protocol::RequestQuestion> = request
+            .questions
+            .iter()
+            .map(|q| crowbar_ipc::protocol::RequestQuestion {
+                id: q.id.clone(),
+                header: q
+                    .header
+                    .as_deref()
+                    .map(|s| super::strip_base64_png_payloads(s).into_owned()),
+                prompt: super::strip_base64_png_payloads(&q.prompt).into_owned(),
+                multi_select: q.multi_select,
+                options: q
+                    .options
+                    .iter()
+                    .map(|opt| crowbar_ipc::protocol::RequestQuestionOption {
+                        id: opt.id.clone(),
+                        label: super::strip_base64_png_payloads(&opt.label).into_owned(),
+                        description: opt
+                            .description
+                            .as_deref()
+                            .map(|s| super::strip_base64_png_payloads(s).into_owned()),
+                        preview: opt
+                            .preview
+                            .as_deref()
+                            .map(|s| super::strip_base64_png_payloads(s).into_owned()),
+                    })
+                    .collect(),
+            })
+            .collect();
+        let questions_json = if sanitized_questions.is_empty() {
             None
         } else {
-            Some(serde_json::to_string(request.questions).map_err(|e| format!("could not encode questions: {e}"))?)
+            Some(serde_json::to_string(&sanitized_questions).map_err(|e| format!("could not encode questions: {e}"))?)
         };
         self.conn
             .execute(
@@ -623,7 +652,7 @@ impl Store {
             detail: safe_detail,
             path: request.path.map(str::to_string),
             answers: request.answers.to_vec(),
-            questions: request.questions.to_vec(),
+            questions: sanitized_questions,
             state: "waiting".to_string(),
             answer: None,
         })

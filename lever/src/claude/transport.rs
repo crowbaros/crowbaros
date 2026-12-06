@@ -5,9 +5,11 @@ use crate::harness::HarnessSpawnError;
 use crate::mcp::{self, McpServerSpec};
 use crate::sys::{self, SpawnHarnessError};
 use serde_json::{Map, Value, json};
+use std::ffi::{CStr, CString, OsStr};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, RawFd};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout};
 use std::time::{Duration, Instant};
@@ -36,9 +38,12 @@ pub(crate) const SCRUBBED_CLAUDE_ENV: &[&str] = &[
 ];
 
 /// Owns the temporary private `0600` JSON file passed to `--mcp-config`.
-/// Removed deterministically on [`Drop`], `stop`, and `kill_tree`.
+/// Removed deterministically on [`Drop`], `stop`, and `kill_tree` via the
+/// verified directory descriptor so unlinking never follows symlinks.
 pub(crate) struct TempMcpConfigFile {
     path: PathBuf,
+    dir_fd: OwnedFd,
+    filename: CString,
 }
 
 impl TempMcpConfigFile {
@@ -49,33 +54,148 @@ impl TempMcpConfigFile {
 
 impl Drop for TempMcpConfigFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        // SAFETY: `dir_fd` is an open directory fd and `filename` is a NUL-terminated component.
+        unsafe {
+            libc::unlinkat(self.dir_fd.as_raw_fd(), self.filename.as_ptr(), 0);
+        }
     }
 }
 
-fn mcp_config_dir() -> PathBuf {
-    if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").filter(|s| !s.is_empty()) {
-        return PathBuf::from(runtime).join("crowbar-lever").join("claude-mcp");
+fn normalize_abs_dir(path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() {
+        return None;
     }
-    // SAFETY: `geteuid` has no preconditions and never fails.
-    let uid = unsafe { libc::geteuid() };
-    std::env::temp_dir()
-        .join(format!("crowbar-lever-{uid}"))
-        .join("claude-mcp")
+    let mut normalized = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            std::path::Component::RootDir => normalized.push(comp.as_os_str()),
+            std::path::Component::Normal(part) => normalized.push(part),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir | std::path::Component::Prefix(_) => return None,
+        }
+    }
+    let bytes = normalized.as_os_str().as_bytes();
+    let mut end = bytes.len();
+    while end > 1 && bytes[end - 1] == b'/' {
+        end -= 1;
+    }
+    Some(PathBuf::from(OsStr::from_bytes(&bytes[..end])))
+}
+
+fn cstring_from_os(s: &OsStr) -> Option<CString> {
+    CString::new(s.as_bytes()).ok()
+}
+
+fn verify_dir_fd(fd: RawFd, expected_uid: Option<u32>) -> bool {
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd, &mut stat) } != 0 {
+        return false;
+    }
+    if (stat.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+        return false;
+    }
+    expected_uid.is_none_or(|uid| stat.st_uid == uid)
+}
+
+fn open_verified_root_dir(root: &Path, expected_uid: Option<u32>) -> Option<OwnedFd> {
+    let clean = normalize_abs_dir(root)?;
+    let meta = std::fs::symlink_metadata(&clean).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return None;
+    }
+    let c_root = cstring_from_os(clean.as_os_str())?;
+    let fd = unsafe {
+        libc::open(
+            c_root.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return None;
+    }
+    let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+    verify_dir_fd(owned.as_raw_fd(), expected_uid).then_some(owned)
+}
+
+fn open_verified_subdir(parent: RawFd, name: &CStr, uid: u32, create_mode: Option<libc::mode_t>) -> Option<OwnedFd> {
+    if let Some(mode) = create_mode {
+        let rc = unsafe { libc::mkdirat(parent, name.as_ptr(), mode) };
+        if rc != 0 && io::Error::last_os_error().raw_os_error() != Some(libc::EEXIST) {
+            return None;
+        }
+    }
+    let fd = unsafe {
+        libc::openat(
+            parent,
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return None;
+    }
+    let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+    if !verify_dir_fd(owned.as_raw_fd(), Some(uid)) {
+        return None;
+    }
+    if let Some(mode) = create_mode
+        && unsafe { libc::fchmod(owned.as_raw_fd(), mode) } != 0
+    {
+        return None;
+    }
+    Some(owned)
+}
+
+fn open_mcp_dir_fd(
+    xdg_runtime: Option<&OsStr>,
+    uid: u32,
+    create: bool,
+) -> Result<(OwnedFd, PathBuf), HarnessSpawnError> {
+    let mode = create.then_some(0o700);
+    if let Some(rt) = xdg_runtime.filter(|s| !s.is_empty()) {
+        let root_path = normalize_abs_dir(Path::new(rt)).ok_or_else(|| {
+            HarnessSpawnError::Harness("XDG_RUNTIME_DIR is not a clean absolute directory".to_string())
+        })?;
+        let root_fd = open_verified_root_dir(&root_path, Some(uid)).ok_or_else(|| {
+            HarnessSpawnError::Harness("XDG_RUNTIME_DIR failed UID/symlink directory verification".to_string())
+        })?;
+        let lever_fd = open_verified_subdir(root_fd.as_raw_fd(), c"crowbar-lever", uid, mode)
+            .ok_or_else(|| HarnessSpawnError::Harness("could not open verified crowbar-lever runtime dir".into()))?;
+        let mcp_fd = open_verified_subdir(lever_fd.as_raw_fd(), c"claude-mcp", uid, mode)
+            .ok_or_else(|| HarnessSpawnError::Harness("could not open verified claude-mcp runtime dir".into()))?;
+        return Ok((mcp_fd, root_path.join("crowbar-lever").join("claude-mcp")));
+    }
+
+    let tmp_raw = std::env::temp_dir();
+    let tmp_path = normalize_abs_dir(&tmp_raw)
+        .ok_or_else(|| HarnessSpawnError::Harness("temp dir is not a valid absolute directory".to_string()))?;
+    let tmp_fd = open_verified_root_dir(&tmp_path, None)
+        .ok_or_else(|| HarnessSpawnError::Harness("temp dir failed directory/symlink verification".to_string()))?;
+    let user_dir_name = format!("crowbar-lever-{uid}");
+    let c_user_dir = CString::new(user_dir_name.as_bytes())
+        .map_err(|_| HarnessSpawnError::Harness("invalid runtime dir name".to_string()))?;
+    let parent_fd = open_verified_subdir(tmp_fd.as_raw_fd(), &c_user_dir, uid, mode).ok_or_else(|| {
+        HarnessSpawnError::Harness("private runtime fallback directory failed ownership/symlink verification".into())
+    })?;
+    let mcp_fd = open_verified_subdir(parent_fd.as_raw_fd(), c"claude-mcp", uid, mode)
+        .ok_or_else(|| HarnessSpawnError::Harness("could not open verified claude-mcp fallback dir".into()))?;
+    Ok((mcp_fd, tmp_path.join(user_dir_name).join("claude-mcp")))
 }
 
 /// Writes `mcp_servers` into a freshly created `0600` regular file inside a
 /// `0700` runtime directory so `CROWBAR_MCP_AUTH` never appears on argv or in
 /// `claude`'s own process environment.
 pub(crate) fn write_private_mcp_config(mcp_servers: &[McpServerSpec]) -> Result<TempMcpConfigFile, HarnessSpawnError> {
-    let dir = mcp_config_dir();
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)
-        .map_err(|e| HarnessSpawnError::Harness(format!("could not create private MCP config dir: {e}")))?;
-    sys::chmod(&dir, 0o700)
-        .map_err(|e| HarnessSpawnError::Harness(format!("could not secure private MCP config dir: {e}")))?;
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR");
+    write_private_mcp_config_in(runtime.as_deref(), mcp_servers)
+}
+
+pub(crate) fn write_private_mcp_config_in(
+    xdg_runtime: Option<&OsStr>,
+    mcp_servers: &[McpServerSpec],
+) -> Result<TempMcpConfigFile, HarnessSpawnError> {
+    let uid = sys::current_uid();
+    let (dir_fd, dir_path) = open_mcp_dir_fd(xdg_runtime, uid, true)?;
 
     let mut servers_map = Map::new();
     for spec in mcp_servers {
@@ -97,39 +217,117 @@ pub(crate) fn write_private_mcp_config(mcp_servers: &[McpServerSpec]) -> Result<
 
     for _ in 0..16 {
         let name = format!("mcp-{}-{}.json", std::process::id(), sys::random_hex(6));
-        let path = dir.join(name);
-        let open_res = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&path);
-        match open_res {
-            Ok(mut file) => {
-                let perms = std::fs::Permissions::from_mode(0o600);
-                if let Err(err) = file
-                    .set_permissions(perms)
-                    .and_then(|()| file.write_all(&body))
-                    .and_then(|()| file.flush())
-                {
-                    let _ = std::fs::remove_file(&path);
-                    return Err(HarnessSpawnError::Harness(format!(
-                        "could not write private MCP config file: {err}"
-                    )));
-                }
-                return Ok(TempMcpConfigFile { path });
+        let Ok(c_name) = CString::new(name.as_bytes()) else {
+            continue;
+        };
+        let fd = unsafe {
+            libc::openat(
+                dir_fd.as_raw_fd(),
+                c_name.as_ptr(),
+                libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o600 as libc::c_uint,
+            )
+        };
+        if fd < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::AlreadyExists {
+                continue;
             }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => {
-                return Err(HarnessSpawnError::Harness(format!(
-                    "could not create private MCP config file: {e}"
-                )));
-            }
+            return Err(HarnessSpawnError::Harness(format!(
+                "could not create private MCP config file: {err}"
+            )));
         }
+        let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+        if let Err(err) = sys::fchmod(&file, 0o600)
+            .and_then(|()| file.write_all(&body))
+            .and_then(|()| file.flush())
+        {
+            unsafe {
+                libc::unlinkat(dir_fd.as_raw_fd(), c_name.as_ptr(), 0);
+            }
+            return Err(HarnessSpawnError::Harness(format!(
+                "could not write private MCP config file: {err}"
+            )));
+        }
+        return Ok(TempMcpConfigFile {
+            path: dir_path.join(name),
+            dir_fd,
+            filename: c_name,
+        });
     }
     Err(HarnessSpawnError::Harness(
         "could not allocate unique private MCP config file".to_string(),
     ))
+}
+
+fn parse_mcp_config_pid(name: &[u8]) -> Option<u32> {
+    let s = std::str::from_utf8(name).ok()?;
+    let rest = s.strip_prefix("mcp-")?.strip_suffix(".json")?;
+    let (pid_str, hex_part) = rest.split_once('-')?;
+    if hex_part.is_empty() || !hex_part.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    pid_str.parse::<u32>().ok().filter(|&p| p > 0)
+}
+
+fn pid_is_dead(pid: u32) -> bool {
+    let Ok(raw_pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: `kill(pid, 0)` probes existence without delivering a signal.
+    unsafe { libc::kill(raw_pid, 0) != 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) }
+}
+
+/// Startup orphan sweep: removes leftover `mcp-<pid>-<hex>.json` files from
+/// crashed prior `crowbar-lever` processes while leaving any owned by live PIDs.
+pub fn sweep_stale_mcp_configs() {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR");
+    sweep_stale_mcp_configs_in(runtime.as_deref());
+}
+
+pub(crate) fn sweep_stale_mcp_configs_in(xdg_runtime: Option<&OsStr>) {
+    let uid = sys::current_uid();
+    let Ok((dir_fd, _)) = open_mcp_dir_fd(xdg_runtime, uid, false) else {
+        return;
+    };
+    let dup_fd = unsafe { libc::fcntl(dir_fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+    if dup_fd < 0 {
+        return;
+    }
+    let dir = unsafe { libc::fdopendir(dup_fd) };
+    if dir.is_null() {
+        unsafe {
+            libc::close(dup_fd);
+        }
+        return;
+    }
+    let mut names = Vec::new();
+    loop {
+        let entry = unsafe { libc::readdir(dir) };
+        if entry.is_null() {
+            break;
+        }
+        let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+        if let Some(pid) = parse_mcp_config_pid(name.to_bytes())
+            && pid_is_dead(pid)
+        {
+            names.push(name.to_owned());
+        }
+    }
+    unsafe {
+        libc::closedir(dir);
+    }
+    for name in names {
+        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstatat(dir_fd.as_raw_fd(), name.as_ptr(), &mut stat, libc::AT_SYMLINK_NOFOLLOW) } == 0
+            && (stat.st_mode & libc::S_IFMT) == libc::S_IFREG
+            && stat.st_uid == uid
+        {
+            unsafe {
+                libc::unlinkat(dir_fd.as_raw_fd(), name.as_ptr(), 0);
+            }
+        }
+    }
 }
 
 /// Builds `(env_set, env_remove)` for spawning Claude Code cleanly.

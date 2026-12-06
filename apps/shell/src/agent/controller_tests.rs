@@ -5170,3 +5170,307 @@ fn waiting_permission_and_share_requests_dock_in_pending_ask_queue_without_hijac
     assert_eq!(ask_sh.pending_count, 1);
     assert!(matches!(ask_sh.kind, PendingAskKind::Share { .. }));
 }
+
+#[test]
+fn custom_question_answer_clears_composer_and_does_not_leak_when_no_prior_draft() {
+    use super::types::{Request, RequestAnswer, RequestQuestion, RequestQuestionOption, RequestState, ResumedThread};
+
+    let make_question = |id: &str, prompt: &str| Request {
+        id: id.into(),
+        act: None,
+        subagent: None,
+        kind: "question".into(),
+        title: prompt.into(),
+        detail: prompt.into(),
+        path: None,
+        answers: vec![RequestAnswer {
+            answer: "no".into(),
+            name: "Skip".into(),
+        }],
+        questions: vec![RequestQuestion {
+            id: "q-1".into(),
+            header: Some("Q".into()),
+            prompt: prompt.into(),
+            multi_select: false,
+            options: vec![RequestQuestionOption {
+                id: "option-1".into(),
+                label: "Alpha".into(),
+                description: None,
+                preview: None,
+            }],
+        }],
+        state: RequestState::Waiting,
+        answer: None,
+        sending: None,
+    };
+
+    let open_thread = |ctrl: &mut AgentController, tid: &str| {
+        let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open(tid.into())));
+        let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+            thread: tid.into(),
+            title: "Q&A empty draft".into(),
+            cwd: "/home/person".into(),
+            instance: None,
+            harness_name: None,
+            model: None,
+            effort: None,
+            mode: None,
+            working: true,
+            turns: vec![Turn {
+                turn: 1,
+                message: "ask".into(),
+                context: None,
+                shares: Vec::new(),
+                answer: String::new(),
+                acts: Vec::new(),
+                notes: Vec::new(),
+                requests: Vec::new(),
+                share_requests: Vec::new(),
+                mode: None,
+                steered: Vec::new(),
+                queued: Vec::new(),
+                subagents: Vec::new(),
+                state: TurnState::Working,
+                started: Some(1),
+                ended: None,
+                from_harness: false,
+                from_wait: false,
+            }],
+        }));
+        let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    };
+
+    // 1. Submit custom answer starting from an empty composer.
+    let mut ctrl = connected_controller();
+    open_thread(&mut ctrl, "t-empty-sub");
+    assert_eq!(ctrl.current_draft(), "");
+    let _ = ctrl.handle_event(AgentEvent::Request {
+        thread: "t-empty-sub".into(),
+        turn: 1,
+        request: make_question("r-1", "First?"),
+    });
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("custom submit".into()));
+    let _ = ctrl.handle_intent(AgentIntent::QuestionAdvance { request: "r-1".into() });
+    let mut resolved = make_question("r-1", "First?");
+    resolved.state = RequestState::Answered;
+    resolved.answer = Some("custom submit".into());
+    let effects = ctrl.handle_event(AgentEvent::Request {
+        thread: "t-empty-sub".into(),
+        turn: 1,
+        request: resolved,
+    });
+    assert!(effects.contains(&AgentEffect::SetComposerText(String::new())));
+    assert_eq!(ctrl.current_draft(), "");
+    assert_eq!(ctrl.draft_for("t-empty-sub"), None);
+
+    // 2. Dismiss AND withdraw starting from an empty composer with custom text typed.
+    let mut ctrl_dismiss = connected_controller();
+    open_thread(&mut ctrl_dismiss, "t-empty-dis");
+    let _ = ctrl_dismiss.handle_event(AgentEvent::Request {
+        thread: "t-empty-dis".into(),
+        turn: 1,
+        request: make_question("r-d", "Dismiss?"),
+    });
+    let _ = ctrl_dismiss.handle_intent(AgentIntent::DraftChanged("partial custom".into()));
+    let _ = ctrl_dismiss.handle_intent(AgentIntent::QuestionDismiss { request: "r-d".into() });
+    let mut dismissed_req = make_question("r-d", "Dismiss?");
+    dismissed_req.state = RequestState::Answered;
+    dismissed_req.answer = Some("no".into());
+    let effects = ctrl_dismiss.handle_event(AgentEvent::Request {
+        thread: "t-empty-dis".into(),
+        turn: 1,
+        request: dismissed_req,
+    });
+    assert!(effects.contains(&AgentEffect::SetComposerText(String::new())));
+    assert_eq!(ctrl_dismiss.current_draft(), "");
+
+    let mut ctrl_withdraw = connected_controller();
+    open_thread(&mut ctrl_withdraw, "t-empty-wd");
+    let _ = ctrl_withdraw.handle_event(AgentEvent::Request {
+        thread: "t-empty-wd".into(),
+        turn: 1,
+        request: make_question("r-w", "Withdraw?"),
+    });
+    let _ = ctrl_withdraw.handle_intent(AgentIntent::DraftChanged("abandoned text".into()));
+    let mut withdrawn_req = make_question("r-w", "Withdraw?");
+    withdrawn_req.state = RequestState::Withdrawn;
+    let effects = ctrl_withdraw.handle_event(AgentEvent::Request {
+        thread: "t-empty-wd".into(),
+        turn: 1,
+        request: withdrawn_req,
+    });
+    assert!(effects.contains(&AgentEffect::SetComposerText(String::new())));
+    assert_eq!(ctrl_withdraw.current_draft(), "");
+
+    // 3. Back-to-back questions (Q1 -> Q2) must never stash Q1's custom answer into draft.
+    let mut ctrl_seq = connected_controller();
+    open_thread(&mut ctrl_seq, "t-seq");
+    let _ = ctrl_seq.handle_event(AgentEvent::Request {
+        thread: "t-seq".into(),
+        turn: 1,
+        request: make_question("r-q1", "Question one?"),
+    });
+    let _ = ctrl_seq.handle_event(AgentEvent::Request {
+        thread: "t-seq".into(),
+        turn: 1,
+        request: make_question("r-q2", "Question two?"),
+    });
+    let _ = ctrl_seq.handle_intent(AgentIntent::DraftChanged("answer one".into()));
+    let _ = ctrl_seq.handle_intent(AgentIntent::QuestionAdvance { request: "r-q1".into() });
+    let mut q1_done = make_question("r-q1", "Question one?");
+    q1_done.state = RequestState::Answered;
+    q1_done.answer = Some("answer one".into());
+    let promo_effects = ctrl_seq.handle_event(AgentEvent::Request {
+        thread: "t-seq".into(),
+        turn: 1,
+        request: q1_done,
+    });
+    assert!(promo_effects.contains(&AgentEffect::SetComposerText(String::new())));
+    assert_eq!(ctrl_seq.current_draft(), "");
+    assert_eq!(ctrl_seq.draft_for("t-seq"), None);
+    assert_eq!(ctrl_seq.pending_question().unwrap().request_id, "r-q2");
+
+    let mut q2_done = make_question("r-q2", "Question two?");
+    q2_done.state = RequestState::Answered;
+    q2_done.answer = Some("Alpha".into());
+    let _ = ctrl_seq.handle_event(AgentEvent::Request {
+        thread: "t-seq".into(),
+        turn: 1,
+        request: q2_done,
+    });
+    assert_eq!(ctrl_seq.current_draft(), "");
+    assert_eq!(ctrl_seq.draft_for("t-seq"), None);
+}
+
+#[test]
+fn multi_question_progress_persists_across_drawer_close_and_thread_list() {
+    use super::types::{Request, RequestAnswer, RequestQuestion, RequestQuestionOption, RequestState, ResumedThread};
+
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-prog".into())));
+    let q_req = Request {
+        id: "r-prog".into(),
+        act: None,
+        subagent: None,
+        kind: "question".into(),
+        title: "Config".into(),
+        detail: "Pick config".into(),
+        path: None,
+        answers: vec![RequestAnswer {
+            answer: "no".into(),
+            name: "Skip".into(),
+        }],
+        questions: vec![
+            RequestQuestion {
+                id: "q-1".into(),
+                header: Some("One".into()),
+                prompt: "First".into(),
+                multi_select: false,
+                options: vec![RequestQuestionOption {
+                    id: "option-1".into(),
+                    label: "Opt A".into(),
+                    description: None,
+                    preview: None,
+                }],
+            },
+            RequestQuestion {
+                id: "q-2".into(),
+                header: Some("Two".into()),
+                prompt: "Second".into(),
+                multi_select: false,
+                options: vec![RequestQuestionOption {
+                    id: "option-1".into(),
+                    label: "Opt B".into(),
+                    description: None,
+                    preview: None,
+                }],
+            },
+        ],
+        state: RequestState::Waiting,
+        answer: None,
+        sending: None,
+    };
+    let resumed_thread = ResumedThread {
+        thread: "t-prog".into(),
+        title: "Progress".into(),
+        cwd: "/home/person".into(),
+        instance: None,
+        harness_name: None,
+        model: None,
+        effort: None,
+        mode: None,
+        working: true,
+        turns: vec![Turn {
+            turn: 1,
+            message: "go".into(),
+            context: None,
+            shares: Vec::new(),
+            answer: String::new(),
+            acts: Vec::new(),
+            notes: Vec::new(),
+            requests: vec![q_req.clone()],
+            share_requests: Vec::new(),
+            mode: None,
+            steered: Vec::new(),
+            queued: Vec::new(),
+            subagents: Vec::new(),
+            state: TurnState::Working,
+            started: Some(1),
+            ended: None,
+            from_harness: false,
+            from_wait: false,
+        }],
+    };
+    let _ = ctrl.handle_event(AgentEvent::Resumed(resumed_thread.clone()));
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+
+    let _ = ctrl.handle_intent(AgentIntent::QuestionToggleOption {
+        request: "r-prog".into(),
+        question_id: "q-1".into(),
+        option_label: "Opt A".into(),
+    });
+    let _ = ctrl.handle_intent(AgentIntent::QuestionAdvance {
+        request: "r-prog".into(),
+    });
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("halfway".into()));
+    assert_eq!(ctrl.pending_question().unwrap().question_index, 1);
+
+    // Closing and reopening drawer restores question 2 and partial custom text `"halfway"`.
+    let _ = ctrl.handle_intent(AgentIntent::DrawerClosed);
+    let reopen_effects = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let pq = ctrl.pending_question().expect("restored after reopen");
+    assert_eq!(pq.question_index, 1);
+    assert_eq!(pq.custom_answer, "halfway");
+    assert!(reopen_effects.contains(&AgentEffect::SetComposerText("halfway".into())));
+
+    // Stepping back confirms Q1's option was preserved too.
+    let _ = ctrl.handle_intent(AgentIntent::QuestionPrevious {
+        request: "r-prog".into(),
+    });
+    let pq0 = ctrl.pending_question().unwrap();
+    assert_eq!(pq0.question_index, 0);
+    assert_eq!(pq0.selected_options, vec!["Opt A"]);
+
+    // Returning to list view and re-opening thread preserves progress too.
+    let _ = ctrl.handle_intent(AgentIntent::QuestionAdvance {
+        request: "r-prog".into(),
+    });
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::List));
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-prog".into())));
+    let open_effects = ctrl.handle_event(AgentEvent::Resumed(resumed_thread));
+    let pq_reopen = ctrl.pending_question().expect("restored after list/open");
+    assert_eq!(pq_reopen.question_index, 1);
+    assert_eq!(pq_reopen.custom_answer, "halfway");
+    assert!(open_effects.contains(&AgentEffect::SetComposerText("halfway".into())));
+
+    // Once resolved, progress is cleaned up.
+    let mut done = q_req;
+    done.state = RequestState::Answered;
+    done.answer = Some("done".into());
+    let _ = ctrl.handle_event(AgentEvent::Request {
+        thread: "t-prog".into(),
+        turn: 1,
+        request: done,
+    });
+    assert!(ctrl.pending_question().is_none());
+}

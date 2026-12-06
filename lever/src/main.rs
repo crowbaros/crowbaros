@@ -576,6 +576,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
     };
 
     crowbar_lever::service::sweep_stale_captures_dir();
+    crowbar_lever::claude::sweep_stale_mcp_configs();
     let cgroups = CgroupManager::init(options.cgroup_dir, log);
     let settings_path = options.settings.unwrap_or_else(settings::default_settings_path);
     let settings_mgr = SettingsManager::from_file(settings_path);

@@ -268,12 +268,18 @@ pub fn show_request(
                         } else {
                             eprintln!("  {}", plain(&q.prompt));
                         }
-                        for opt in &q.options {
+                        for (idx, opt) in q.options.iter().enumerate() {
                             match &opt.description {
                                 Some(desc) => {
-                                    eprintln!("    {} — {} ({})", plain(&opt.id), plain(&opt.label), plain(desc))
+                                    eprintln!(
+                                        "    {}. {} — {} ({})",
+                                        idx + 1,
+                                        plain(&opt.id),
+                                        plain(&opt.label),
+                                        plain(desc)
+                                    )
                                 }
-                                None => eprintln!("    {} — {}", plain(&opt.id), plain(&opt.label)),
+                                None => eprintln!("    {}. {} — {}", idx + 1, plain(&opt.id), plain(&opt.label)),
                             }
                         }
                     }
@@ -296,8 +302,21 @@ pub fn show_request(
             }
             let answers = answers_of(request);
             if asking {
-                eprint!("Answer [{}]: ", answers.join("/"));
-                let _ = stderr().flush();
+                if request.kind == "question" && !request.questions.is_empty() {
+                    let q = &request.questions[0];
+                    let hint = if q.multi_select {
+                        "comma-separated 1..N / custom / no to skip"
+                    } else if q.options.is_empty() {
+                        "custom / no to skip"
+                    } else {
+                        "1..N / custom / no to skip"
+                    };
+                    eprint!("Answer Q1/{} [{hint}]: ", request.questions.len());
+                    let _ = stderr().flush();
+                } else {
+                    eprint!("Answer [{}]: ", answers.join("/"));
+                    let _ = stderr().flush();
+                }
             } else {
                 eprintln!(
                     "  Answer with: crowbar-agent --resume {} --answer {} <{}>",

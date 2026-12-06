@@ -231,8 +231,8 @@ historical behavior evidence, not a current Fedora workflow.
     `"Type your own answer, or leave this blank to use the selected option"` /
     `"Type your answer"`); footer pill controls (`Previous`, `Next question` /
     `Submit answer(s)`, `Submitting…`, with `Enter` advancing/submitting and
-    `Alt+digit` disabled); and once answered, a compact read-only summary card
-    in the turn.
+    `Alt+1`..`9` or bare `1`..`9` when unfocused picking options); and once
+    answered, a compact read-only summary card in the turn.
   A request that waits is kept with no time limit, as long as
   Lever says it does, after its turn ended too: the drawer redraws it when
   summoned again and after the shell restarts, from `resume`. Stop shows

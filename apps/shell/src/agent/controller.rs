@@ -287,6 +287,12 @@ impl QueuedAsk<'_> {
 }
 
 #[derive(Clone, Debug)]
+struct SavedQuestionProgress {
+    question_index: usize,
+    drafts: HashMap<String, PendingQuestionDraft>,
+}
+
+#[derive(Clone, Debug)]
 struct PendingQuestionState {
     request_id: String,
     question_index: usize,
@@ -765,6 +771,7 @@ pub struct AgentController {
     asked_home: bool,
     was_choosing: bool,
     pending_question: Option<PendingQuestionState>,
+    saved_question_progress: HashMap<String, SavedQuestionProgress>,
     collapsed_ask_id: Option<String>,
     last_composer_placeholder: String,
 }
@@ -832,6 +839,7 @@ impl AgentController {
             asked_home: false,
             was_choosing,
             pending_question: None,
+            saved_question_progress: HashMap::new(),
             collapsed_ask_id: None,
             last_composer_placeholder: DEFAULT_COMPOSER_PLACEHOLDER.to_string(),
         }
@@ -857,6 +865,22 @@ impl AgentController {
 
     pub fn confirm_delete(&self) -> bool {
         self.confirm_delete
+    }
+
+    /// Whether a composer Share popover is currently open.
+    pub fn share_menu_open(&self) -> bool {
+        self.share_menu.is_some()
+    }
+
+    /// Current structured Q&A ask snapshot without cloning full `AgentState`.
+    pub fn pending_question(&self) -> Option<PendingQuestionSnapshot> {
+        self.pending_question_snapshot()
+    }
+
+    /// Current head of the unified docked-ask queue without cloning full `AgentState`.
+    pub fn pending_ask(&self) -> Option<PendingAskSnapshot> {
+        let pq = self.pending_question_snapshot();
+        self.pending_ask_snapshot(pq.as_ref())
     }
 
     #[cfg(test)]
@@ -1174,7 +1198,7 @@ impl AgentController {
     /// Resets transient per-drawer-session UI state while preserving `state`,
     /// `drafts`, and `submitted`.
     fn reset_ephemeral_drawer_ui(&mut self) {
-        self.restore_stashed_draft_only();
+        self.take_pending_question(true);
         self.collapsed_ask_id = None;
         self.last_composer_placeholder = DEFAULT_COMPOSER_PLACEHOLDER.to_string();
         self.current_draft.clear();
@@ -1333,7 +1357,7 @@ impl AgentController {
         }
 
         if is_disconnected {
-            self.restore_stashed_draft_only();
+            self.take_pending_question(true);
             self.submitted = None;
             self.unsent_attach = None;
             self.pending_clipboard_allowance.clear();
@@ -2574,7 +2598,7 @@ impl AgentController {
         }
         match action {
             ThreadAction::List => {
-                self.restore_stashed_draft_only();
+                self.take_pending_question(true);
                 self.collapsed_ask_id = None;
                 self.sync_composer_placeholder(effects);
                 self.state.list_view = true;
@@ -2589,7 +2613,7 @@ impl AgentController {
                 if !self.state.connected {
                     return false;
                 }
-                self.restore_stashed_draft_only();
+                self.take_pending_question(true);
                 self.collapsed_ask_id = None;
                 self.confirm_delete = false;
                 self.share_menu = None;
@@ -4081,18 +4105,57 @@ impl AgentController {
         })
     }
 
-    fn restore_stashed_draft_only(&mut self) -> Option<(String, String)> {
+    /// Takes active `pending_question`, optionally saving its multi-question
+    /// progress for later drawer/thread re-entry, and restores any stashed
+    /// thread draft back into `self.drafts`.
+    ///
+    /// Returns `None` if no question was active, `Some(None)` if a question
+    /// was active with no prior composer draft, or `Some(Some((key, draft)))`
+    /// if a prior draft was stashed.
+    fn take_pending_question(&mut self, preserve_progress: bool) -> Option<Option<(String, String)>> {
         let prev = self.pending_question.take()?;
-        let (stash_key, stashed) = prev.stashed_composer_draft?;
-        if stashed.trim().is_empty() || slash::is_drawer_command(&stashed) {
-            self.drafts.remove(&stash_key);
-        } else {
-            self.drafts.insert(stash_key.clone(), stashed.clone());
+        if preserve_progress {
+            if self.saved_question_progress.len() >= 16
+                && let Some(oldest_key) = self.saved_question_progress.keys().next().cloned()
+            {
+                self.saved_question_progress.remove(&oldest_key);
+            }
+            self.saved_question_progress.insert(
+                prev.request_id,
+                SavedQuestionProgress {
+                    question_index: prev.question_index,
+                    drafts: prev.drafts,
+                },
+            );
         }
-        Some((stash_key, stashed))
+        let restored = if let Some((stash_key, stashed)) = prev.stashed_composer_draft {
+            if stashed.trim().is_empty() || slash::is_drawer_command(&stashed) {
+                self.drafts.remove(&stash_key);
+            } else {
+                self.drafts.insert(stash_key.clone(), stashed.clone());
+            }
+            Some((stash_key, stashed))
+        } else {
+            None
+        };
+        Some(restored)
     }
 
     fn sync_pending_question(&mut self, effects: &mut Vec<AgentEffect>) {
+        // Drop saved progress for any request known in the current thread that is
+        // no longer waiting or sending.
+        self.saved_question_progress.retain(|req_id, _| {
+            !self.state.turns.iter().any(|turn| {
+                turn.requests.iter().any(|r| {
+                    &r.id == req_id
+                        && !matches!(
+                            request_view(&turn.state, r),
+                            RequestView::Waiting | RequestView::Sending(_)
+                        )
+                })
+            })
+        });
+
         let head_matches_collapsed = self
             .active_ask_queue()
             .into_iter()
@@ -4101,10 +4164,10 @@ impl AgentController {
         if !head_matches_collapsed {
             self.collapsed_ask_id = None;
         }
-        if let Some((req_id, q_count)) = self
-            .active_structured_question()
-            .map(|(req, _)| (req.id.clone(), req.questions.len()))
-        {
+        if let Some((req_id, q_count, q_ids)) = self.active_structured_question().map(|(req, _)| {
+            let ids: Vec<String> = req.questions.iter().map(|q| q.id.clone()).collect();
+            (req.id.clone(), req.questions.len(), ids)
+        }) {
             if self.pending_question.as_ref().is_some_and(|p| p.request_id == req_id) {
                 if let Some(pq) = &mut self.pending_question {
                     pq.question_index = pq.question_index.min(q_count.saturating_sub(1));
@@ -4112,39 +4175,50 @@ impl AgentController {
                 self.sync_composer_placeholder(effects);
                 return;
             }
-            let restored = self.restore_stashed_draft_only();
+            let prev = self.take_pending_question(false);
+            let had_pending = prev.is_some();
+            let restored = prev.flatten();
             let key = draft_key(&self.state);
             let to_stash = restored
                 .filter(|(k, _)| k == &key)
                 .map(|(_, s)| s)
                 .or_else(|| {
-                    (!self.current_draft.is_empty() && !slash::is_drawer_command(&self.current_draft))
+                    (!had_pending && !self.current_draft.is_empty() && !slash::is_drawer_command(&self.current_draft))
                         .then(|| self.current_draft.clone())
                 })
                 .or_else(|| self.drafts.get(&key).cloned());
+            let saved = self.saved_question_progress.remove(&req_id);
+            let question_index = saved
+                .as_ref()
+                .map(|s| s.question_index.min(q_count.saturating_sub(1)))
+                .unwrap_or(0);
+            let drafts = saved.map(|s| s.drafts).unwrap_or_default();
+            let initial_custom = q_ids
+                .get(question_index)
+                .and_then(|qid| drafts.get(qid))
+                .map(|d| d.custom.clone())
+                .unwrap_or_default();
             self.pending_question = Some(PendingQuestionState {
                 request_id: req_id,
-                question_index: 0,
+                question_index,
                 collapsed: false,
-                drafts: HashMap::new(),
+                drafts,
                 stashed_composer_draft: to_stash.map(|s| (key, s)),
             });
             self.dismissed = None;
-            self.set_composer_text_only(String::new(), effects);
+            self.set_composer_text_only(initial_custom, effects);
             self.sync_composer_placeholder(effects);
             return;
         }
 
-        if let Some((stash_key, stashed)) = self.restore_stashed_draft_only() {
-            if !self.state.list_view && draft_key(&self.state) == stash_key {
-                self.set_composer_text_only(stashed, effects);
-            }
-            self.sync_composer_placeholder(effects);
-        } else if self.pending_question.is_some() {
-            self.pending_question = None;
+        if let Some(stashed_opt) = self.take_pending_question(false) {
             if !self.state.list_view {
-                let draft = self.drafts.get(&draft_key(&self.state)).cloned().unwrap_or_default();
-                self.set_composer_text_only(draft, effects);
+                let key = draft_key(&self.state);
+                let restored = match stashed_opt {
+                    Some((stash_key, stashed)) if stash_key == key => stashed,
+                    _ => self.drafts.get(&key).cloned().unwrap_or_default(),
+                };
+                self.set_composer_text_only(restored, effects);
             }
             self.sync_composer_placeholder(effects);
         } else {

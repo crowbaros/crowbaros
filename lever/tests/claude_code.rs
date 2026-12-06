@@ -363,11 +363,27 @@ fn claude_requests_support_once_always_with_session_scope_and_no_settings_writes
     assert!(!ev3.iter().any(|e| e["event"] == "request"));
     assert_eq!(text_of(&ev3), "bash3 auto ok");
 
-    // 4. Refuse ("no"): Write request is refused, act ends failed, turn completes cleanly.
+    // 4. Refuse ("no"): Write request with no suggestions offers only ["once", "no"] (no "always"),
+    // is refused, act ends failed, and turn completes cleanly.
     let (_, turn4) = send_to(&mut person, Some(&thread), None, "bash_refuse", &workdir);
     let req4 = read_until(&mut person, |f| f["event"] == "request" && f["state"] == "waiting");
     assert_eq!(req4["kind"], "edit");
+    let answers4: Vec<&str> = req4["answers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["answer"].as_str().unwrap())
+        .collect();
+    assert_eq!(answers4, ["once", "no"]);
     assert!(req4["detail"].as_str().unwrap().contains("+x"), "{req4}");
+    write_frame(
+        &mut person,
+        &json!({ "op": "answer", "thread": thread, "request": req4["request"], "answer": "always" }),
+    )
+    .unwrap();
+    let refused_always = read_until(&mut person, |f| f.get("reply").is_some());
+    assert_eq!(refused_always["reply"], "error");
+    assert_eq!(refused_always["code"], "invalid-answer");
     write_frame(
         &mut person,
         &json!({ "op": "answer", "thread": thread, "request": req4["request"], "answer": "no" }),
@@ -474,6 +490,11 @@ fn claude_ask_user_question_supports_single_select_multi_question_and_decline() 
     .unwrap();
     assert_eq!(read_until(&mut person, |f| f.get("reply").is_some())["reply"], "ok");
     let ev1 = turn_events(&mut person, &thread, turn1);
+    assert!(
+        ev1.iter()
+            .any(|e| e["event"] == "request" && e["request"] == req1["request"] && e["answer"] == "Blue"),
+        "expected single-choice question answer to persist human label: {ev1:?}"
+    );
     assert!(text_of(&ev1).contains("\"Pick a color?\":\"Blue\""), "{ev1:?}");
 
     // 2. Multi-question structured responses map.
@@ -737,6 +758,149 @@ fn claude_mid_turn_steer_is_accepted_and_recorded() {
     assert!(text_of(&ev).contains("Took steer: change course"), "{ev:?}");
     let resumed = resume(&mut person, &thread);
     assert_eq!(resumed["turns"][0]["steered"][0]["text"], "change course");
+}
+
+#[test]
+fn claude_stop_cancels_queued_steer_and_normal_completion_cancels_before_drain() {
+    let dir = TempDir::new();
+    let workdir = dir.0.join("work");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let cfg_dir = dir.0.join("claude-cfg");
+    write_stub_account(&cfg_dir, "person@example.org");
+    let log_path = dir.0.join("stub.log");
+    let script_path = common::write_script(
+        &dir.0,
+        &json!({
+            "rules": [
+                {
+                    "contains": "stop_before_steer",
+                    "steps": [
+                        { "step": "text", "text": "Holding..." },
+                        { "step": "sleep_ms", "ms": 30000 }
+                    ]
+                },
+                {
+                    "contains": "hold_ask",
+                    "steps": [
+                        { "step": "text", "text": "Asking..." },
+                        { "step": "tool_call", "id": "tu_hold", "tool": "Bash", "input": { "command": "echo hold" } },
+                        { "step": "text", "text": "Finished first." }
+                    ]
+                },
+                {
+                    "contains": "follow_up_turn",
+                    "steps": [{ "step": "text", "text": "Ran after cancel!" }]
+                }
+            ]
+        }),
+    );
+
+    let settings = write_claude_settings(
+        &dir.0,
+        json!([claude_instance_json(
+            "claude-code",
+            "Claude Code",
+            &script_path,
+            Some(&log_path),
+            Some(&cfg_dir)
+        )]),
+    );
+    let _lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), settings.to_str().unwrap().into()],
+        &[],
+    );
+    let mut person = handshake(&_lever.person);
+    wait_for_instance_state(&mut person, "claude-code", "signed-in");
+
+    let wait_log_event = |target_event: &str, min_count: usize| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            let count = read_log_entries(&log_path)
+                .into_iter()
+                .filter(|e| e["event"].as_str() == Some(target_event))
+                .count();
+            if count >= min_count {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        panic!("timed out waiting for {min_count} {target_event} log entries");
+    };
+
+    // 1. Stop arrives while a steer is sitting in Claude Code's queue before starting.
+    // A steer holds its own connection waiting for the harness reply, so use a second
+    // client connection (`steerer`) while `person` watches and sends Stop.
+    let mut steerer = handshake(&_lever.person);
+    let (thread, turn1) = send_to(&mut person, None, Some("claude-code"), "stop_before_steer", &workdir);
+    let _ = read_until(&mut person, |f| f["event"] == "text");
+    write_frame(
+        &mut steerer,
+        &json!({ "op": "send", "thread": thread, "text": "never_should_run" }),
+    )
+    .unwrap();
+    wait_log_event("steer_queued", 1);
+
+    write_frame(&mut person, &json!({ "op": "stop", "thread": thread })).unwrap();
+    assert_eq!(read_until(&mut person, |f| f.get("reply").is_some())["reply"], "ok");
+    let steer_reply1 = read_until(&mut steerer, |f| f.get("reply").is_some());
+    assert_eq!(steer_reply1["reply"], "queued", "{steer_reply1}");
+    let ev1 = turn_events(&mut person, &thread, turn1);
+    assert!(
+        ev1.iter().any(|e| e["event"] == "queued" && e["state"] == "dropped"),
+        "expected dropped steer event on Stop: {ev1:?}"
+    );
+    assert_eq!(ev1.last().unwrap()["event"], "stopped", "{ev1:?}");
+
+    let logs1 = read_log_entries(&log_path);
+    assert!(
+        logs1
+            .iter()
+            .any(|e| e["event"] == "interrupt" && e["cancel_queued"] == true),
+        "expected interrupt with cancel_queued: true: {logs1:?}"
+    );
+    let resumed1 = resume(&mut person, &thread);
+    assert_eq!(resumed1["turns"].as_array().unwrap().len(), 1);
+    assert!(
+        resumed1["turns"][0]["steered"].as_array().is_none_or(Vec::is_empty),
+        "{resumed1}"
+    );
+
+    // 2. Normal turn finishes without consuming a queued steer: Lever must cancel it cleanly
+    // before draining & running it as the next turn.
+    let (_, turn2) = send_to(&mut person, Some(&thread), None, "hold_ask", &workdir);
+    let req = read_until(&mut person, |f| f["event"] == "request" && f["state"] == "waiting");
+    write_frame(
+        &mut steerer,
+        &json!({ "op": "send", "thread": thread, "text": "follow_up_turn" }),
+    )
+    .unwrap();
+    wait_log_event("steer_queued", 2);
+
+    write_frame(
+        &mut person,
+        &json!({ "op": "answer", "thread": thread, "request": req["request"], "answer": "once" }),
+    )
+    .unwrap();
+    assert_eq!(read_until(&mut person, |f| f.get("reply").is_some())["reply"], "ok");
+    let steer_queued = read_until(&mut steerer, |f| f.get("reply").is_some());
+    assert_eq!(steer_queued["reply"], "queued", "{steer_queued}");
+    let ev2 = turn_events(&mut person, &thread, turn2);
+    assert!(text_of(&ev2).contains("Finished first."), "{ev2:?}");
+
+    // The cancelled steer is drained by Lever as turn 3.
+    let ev3 = turn_events(&mut person, &thread, 3);
+    assert!(text_of(&ev3).contains("Ran after cancel!"), "{ev3:?}");
+
+    let logs2 = read_log_entries(&log_path);
+    assert!(
+        logs2
+            .iter()
+            .any(|e| e["event"] == "cancel_async_message" && e["cancelled"] == true),
+        "expected cancel_async_message confirmation in logs: {logs2:?}"
+    );
 }
 
 #[test]

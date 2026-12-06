@@ -696,9 +696,11 @@ pub(crate) fn structured_question_answers_map(
     Some(out)
 }
 
-/// Extracts a clean plan title + body from `ExitPlanMode` input or tracked files.
+/// Extracts a clean plan title + body from `ExitPlanMode` input, confined
+/// disk reads inside `plans_dir`, or successfully written tracked plan files.
 pub(crate) fn format_exit_plan_mode(
     input: &Value,
+    plans_dir: &Path,
     tracked_plan_files: &HashMap<String, String>,
     blocked_path: Option<&str>,
 ) -> (String, Option<String>) {
@@ -709,21 +711,29 @@ pub(crate) fn format_exit_plan_mode(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
     let plan_path = input_str(input, &["planFilePath", "plan_file_path", "filePath", "file_path"]).or(blocked_path);
-    let from_tracked = plan_path.and_then(|p| tracked_plan_files.get(p).cloned());
     let from_disk = || {
         let path = plan_path?;
         let p = Path::new(path);
-        let meta = std::fs::symlink_metadata(p).ok()?;
-        if !meta.is_file() || meta.len() > 256 * 1024 {
+        if !p.is_absolute() {
             return None;
         }
-        let text = std::fs::read_to_string(p).ok()?;
+        let meta = std::fs::symlink_metadata(p).ok()?;
+        if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 256 * 1024 {
+            return None;
+        }
+        let canon_plans = std::fs::canonicalize(plans_dir).ok()?;
+        let canon_file = std::fs::canonicalize(p).ok()?;
+        if !canon_file.starts_with(&canon_plans) || canon_file == canon_plans {
+            return None;
+        }
+        let text = std::fs::read_to_string(&canon_file).ok()?;
         let trimmed = text.trim();
         (!trimmed.is_empty()).then(|| trimmed.to_string())
     };
+    let from_tracked = || plan_path.and_then(|p| tracked_plan_files.get(p).cloned());
     let body = direct
-        .or(from_tracked)
         .or_else(from_disk)
+        .or_else(from_tracked)
         .map(|text| crate::acp::format::truncate_detail_lines(&text));
     ("Approve this plan?".to_string(), body)
 }

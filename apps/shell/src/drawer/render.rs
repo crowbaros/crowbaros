@@ -26,6 +26,12 @@ use crate::{
 /// The most rows of a list shown at once. A longer list moves with the keys.
 const LIST_ROWS: usize = 10;
 
+/// Single source of truth for whether the docked ask panel is currently visible
+/// (used by both rendering and `Alt+digit` / bare-digit shortcut dispatch).
+pub(crate) fn docked_ask_visible(picker_open: bool, share_menu_open: bool) -> bool {
+    !picker_open && !share_menu_open
+}
+
 /// Background, border, and text colors for a drawer button across its default,
 /// keyboard-focused, and hovered states. Primary buttons keep their accent fill
 /// under focus and hover so `on_accent` text never loses contrast against a
@@ -901,6 +907,7 @@ impl AgentSurface {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let has_summary = collapsed && collapsed_summary.as_ref().is_some_and(|s| !s.trim().is_empty());
         let mut left = div()
             .flex_1()
             .min_w_0()
@@ -910,7 +917,11 @@ impl AgentSurface {
             .when_some(lead, |row, el| row.child(el))
             .child(
                 div()
-                    .flex_none()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .when(has_summary, |d| d.flex_shrink(1.0))
+                    .when(!has_summary, |d| d.flex_1())
                     .text_size(px(style::SMALL))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.muted))
@@ -996,6 +1007,7 @@ impl AgentSurface {
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(style::mix(style::block_fill(p), p.text, 0.04))))
             .on_click(cx.listener(|this, _, w, cx| {
+                this.question_advance_task = None;
                 this.dispatch_intent(AgentIntent::AskToggleCollapsed, w, cx);
             }))
             .child(left)
@@ -1192,14 +1204,15 @@ impl AgentSurface {
                 let mut body = div()
                     .id("pending-ask-scroll")
                     .w_full()
-                    .max_h(px(280.))
+                    .max_h(px(220.))
                     .overflow_y_scroll()
                     .px(px(12.))
-                    .pb(px(10.))
+                    .pb(px(8.))
                     .flex()
                     .flex_col()
                     .gap(px(8.));
                 body = self.append_request_meta_and_body(body, request, p);
+                panel = panel.child(body);
 
                 if !request.answers.is_empty() {
                     let mut choices_col = div().w_full().flex().flex_col().gap(px(2.));
@@ -1220,10 +1233,17 @@ impl AgentSurface {
                             cx,
                         ));
                     }
-                    body = body.child(choices_col);
+                    panel = panel.child(
+                        div()
+                            .w_full()
+                            .px(px(12.))
+                            .pt(px(6.))
+                            .pb(px(10.))
+                            .border_t_1()
+                            .border_color(rgb(style::hairline(p)))
+                            .child(choices_col),
+                    );
                 }
-
-                panel = panel.child(body);
                 panel
             }
             agent::PendingAskKind::Share { request, sending } => {
@@ -1279,10 +1299,10 @@ impl AgentSurface {
                 let mut body = div()
                     .id("pending-ask-scroll")
                     .w_full()
-                    .max_h(px(280.))
+                    .max_h(px(220.))
                     .overflow_y_scroll()
                     .px(px(12.))
-                    .pb(px(10.))
+                    .pb(px(8.))
                     .flex()
                     .flex_col()
                     .gap(px(8.))
@@ -1298,6 +1318,7 @@ impl AgentSurface {
                             .child(err.to_string()),
                     );
                 }
+                panel = panel.child(body);
 
                 let mut choices_col = div().w_full().flex().flex_col().gap(px(2.));
                 for (i, (answer_key, label)) in choices.iter().enumerate() {
@@ -1317,8 +1338,16 @@ impl AgentSurface {
                         cx,
                     ));
                 }
-                body = body.child(choices_col);
-                panel = panel.child(body);
+                panel = panel.child(
+                    div()
+                        .w_full()
+                        .px(px(12.))
+                        .pt(px(6.))
+                        .pb(px(10.))
+                        .border_t_1()
+                        .border_color(rgb(style::hairline(p)))
+                        .child(choices_col),
+                );
                 panel
             }
         }
@@ -7349,7 +7378,7 @@ impl AgentSurface {
                     controller
                         .pending_ask
                         .as_ref()
-                        .filter(|_| !self.picker_open && controller.share_menu.is_none()),
+                        .filter(|_| docked_ask_visible(self.picker_open, controller.share_menu.is_some())),
                     |d, ask| d.child(self.pending_ask_panel(controller, ask, p, cx)),
                 )
                 .child(
@@ -8311,10 +8340,13 @@ impl Render for AgentSurface {
                     && !list_view
                     && !confirm_delete
                     && !form_open
-                    && !this.picker_open
                     && this.reachable
                     && let Some(digit) = key.chars().next().and_then(|c| c.to_digit(10)).filter(|d| *d >= 1)
-                    && let Some(ask) = this.model.read(cx).agent.render_snapshot().pending_ask
+                    && let (share_open, Some(ask)) = {
+                        let agent = &this.model.read(cx).agent;
+                        (agent.share_menu_open(), agent.pending_ask())
+                    }
+                    && docked_ask_visible(this.picker_open, share_open)
                 {
                     let alt_shortcut = modifiers.alt && !modifiers.control && !modifiers.platform;
                     let bare_unfocused_digit = !modifiers.alt
@@ -9180,5 +9212,14 @@ mod tests {
         assert_eq!(visual_share_scroll_child_index(2, 1), 2);
         assert_eq!(visual_share_scroll_child_index(2, 2), 4);
         assert_eq!(visual_share_scroll_child_index(0, 0), 1);
+    }
+
+    #[test]
+    fn docked_ask_hidden_when_picker_or_share_menu_open() {
+        use super::docked_ask_visible;
+        assert!(docked_ask_visible(false, false));
+        assert!(!docked_ask_visible(true, false));
+        assert!(!docked_ask_visible(false, true));
+        assert!(!docked_ask_visible(true, true));
     }
 }

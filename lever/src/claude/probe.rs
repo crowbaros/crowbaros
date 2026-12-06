@@ -80,6 +80,34 @@ pub(crate) fn probe_claude_account(
     let mut scanned = 0usize;
     let mut chunk = [0u8; 8192];
     let mut result = None;
+    let mut eof = false;
+
+    let parse_line = |line: &[u8]| -> Option<Option<ClaudeAccountProbe>> {
+        let text = std::str::from_utf8(line).ok()?;
+        let val = serde_json::from_str::<Value>(text.trim()).ok()?;
+        if val.get("type").and_then(Value::as_str) != Some("control_response") {
+            return None;
+        }
+        let resp = val.get("response")?;
+        if resp.get("request_id").and_then(Value::as_str) != Some(PROBE_REQ_ID) {
+            return None;
+        }
+        if resp.get("subtype").and_then(Value::as_str) == Some("success") {
+            let body = resp.get("response").unwrap_or(&Value::Null);
+            let (authenticated, signed_in_as) = body.get("account").map(parse_account_auth).unwrap_or((false, None));
+            let version = body
+                .get("claude_code_version")
+                .and_then(Value::as_str)
+                .and_then(sanitize_account_label);
+            Some(Some(ClaudeAccountProbe {
+                authenticated,
+                signed_in_as,
+                version,
+            }))
+        } else {
+            Some(None)
+        }
+    };
 
     'outer: loop {
         while let Some(pos) = buf[scanned..].iter().position(|&b| b == b'\n') {
@@ -87,28 +115,18 @@ pub(crate) fn probe_claude_account(
             let line = buf[..end].to_vec();
             buf.drain(..=end);
             scanned = 0;
-            if let Ok(text) = std::str::from_utf8(&line)
-                && let Ok(val) = serde_json::from_str::<Value>(text.trim())
-                && val.get("type").and_then(Value::as_str) == Some("control_response")
-                && let Some(resp) = val.get("response")
-                && resp.get("request_id").and_then(Value::as_str) == Some(PROBE_REQ_ID)
-            {
-                if resp.get("subtype").and_then(Value::as_str) == Some("success") {
-                    let body = resp.get("response").unwrap_or(&Value::Null);
-                    let (authenticated, signed_in_as) =
-                        body.get("account").map(parse_account_auth).unwrap_or((false, None));
-                    let version = body
-                        .get("claude_code_version")
-                        .and_then(Value::as_str)
-                        .and_then(sanitize_account_label);
-                    result = Some(ClaudeAccountProbe {
-                        authenticated,
-                        signed_in_as,
-                        version,
-                    });
-                }
+            if let Some(parsed) = parse_line(&line) {
+                result = parsed;
                 break 'outer;
             }
+        }
+        if eof {
+            if !buf.is_empty()
+                && let Some(parsed) = parse_line(&buf)
+            {
+                result = parsed;
+            }
+            break 'outer;
         }
         scanned = buf.len();
         if buf.len() >= MAX_PROBE_BYTES {
@@ -136,7 +154,10 @@ pub(crate) fn probe_claude_account(
         }
         loop {
             match stdout.read(&mut chunk) {
-                Ok(0) => break 'outer,
+                Ok(0) => {
+                    eof = true;
+                    break;
+                }
                 Ok(n) => {
                     buf.extend_from_slice(&chunk[..n]);
                     if buf.len() >= MAX_PROBE_BYTES {
@@ -145,7 +166,10 @@ pub(crate) fn probe_claude_account(
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => break 'outer,
+                Err(_) => {
+                    eof = true;
+                    break;
+                }
             }
         }
     }
