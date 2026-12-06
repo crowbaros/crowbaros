@@ -48,6 +48,18 @@ const OPENCODE_API_KEY_VARS: &[&str] = &[
     "AWS_BEARER_TOKEN_BEDROCK",
 ];
 
+/// Environment variables that sign Claude Code in on their own: an API key,
+/// a bearer token for a gateway, or a long-lived token from `claude
+/// setup-token`. Lever's account probe runs without the instance's sensitive
+/// values, so one of these set in the keyring counts as a sign-in.
+const CLAUDE_CODE_SIGNIN_VARS: &[&str] = &["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"];
+
+fn claude_code_signin_var_set(sensitive_env_set: &[String]) -> bool {
+    sensitive_env_set
+        .iter()
+        .any(|k| CLAUDE_CODE_SIGNIN_VARS.contains(&k.as_str()))
+}
+
 /// Outcome of probing one harness instance.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProbeResult {
@@ -204,7 +216,7 @@ pub(crate) fn sensitive_env_implies_signin(kind: HarnessKind, sensitive_env_set:
         HarnessKind::OpenCode => sensitive_env_set
             .iter()
             .any(|k| OPENCODE_API_KEY_VARS.contains(&k.as_str())),
-        HarnessKind::ClaudeCode => sensitive_env_set.iter().any(|k| k == "ANTHROPIC_API_KEY"),
+        HarnessKind::ClaudeCode => claude_code_signin_var_set(sensitive_env_set),
         HarnessKind::Acp => false,
     }
 }
@@ -366,7 +378,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
                         keyring_probed,
                     };
                 }
-                if sensitive_env_set.iter().any(|k| k == "ANTHROPIC_API_KEY") {
+                if claude_code_signin_var_set(&sensitive_env_set) {
                     return ProbeResult {
                         installed: true,
                         state: InstanceState::SignedIn,
@@ -671,14 +683,15 @@ fn detect_claude_code_signin(env: &[(String, String)], sensitive_env_set: &[Stri
             })
     };
 
-    let has_api_key = sensitive_env_set.iter().any(|k| k == "ANTHROPIC_API_KEY")
-        || env
-            .iter()
-            .rev()
-            .find(|(k, _)| k == "ANTHROPIC_API_KEY")
-            .map(|(_, v)| !v.trim().is_empty())
-            .unwrap_or_else(|| std::env::var("ANTHROPIC_API_KEY").is_ok_and(|v| !v.trim().is_empty()));
-    if has_api_key {
+    let has_signin_var = claude_code_signin_var_set(sensitive_env_set)
+        || CLAUDE_CODE_SIGNIN_VARS.iter().any(|key| {
+            env.iter()
+                .rev()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| !v.trim().is_empty())
+                .unwrap_or_else(|| std::env::var(key).is_ok_and(|v| !v.trim().is_empty()))
+        });
+    if has_signin_var {
         return Some(email);
     }
 
@@ -990,6 +1003,28 @@ mod tests {
         assert!(!signed_in.keyring_locked);
         assert_eq!(signed_in.sensitive_env_set, vec!["OPENAI_API_KEY".to_string()]);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_claude_code_token_in_the_keyring_counts_as_a_sign_in() {
+        let dir = std::env::temp_dir().join(format!(
+            "crowbar-lever-probe-token-{}-{}",
+            std::process::id(),
+            crate::sys::random_hex(6)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let inst = HarnessInstanceConfig {
+            config_dir: Some(dir.to_string_lossy().into_owned()),
+            ..settings::builtin_claude_code()
+        };
+        for var in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"] {
+            let set = vec![var.to_string()];
+            assert!(sensitive_env_implies_signin(HarnessKind::ClaudeCode, &set), "{var}");
+            assert_eq!(detect_local_signin(&inst, &set), Some(None), "{var}");
+        }
+        let other = vec!["SOME_OTHER_VALUE".to_string()];
+        assert!(!sensitive_env_implies_signin(HarnessKind::ClaudeCode, &other));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

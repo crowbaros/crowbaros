@@ -1758,3 +1758,45 @@ fn claude_regenerate_title_is_answered_at_once_and_holds_nothing_the_peer_sends_
     assert_eq!(refused["thread"], "t-none");
     assert_eq!(refused["code"], "no-thread");
 }
+
+#[test]
+fn claude_signed_in_by_a_token_in_the_keyring_is_reported_signed_in() {
+    use crowbar_ipc::protocol::{HarnessInstanceConfig, InstanceState};
+    use crowbar_lever::keyring::{Keyring, MemoryKeyring};
+    use crowbar_lever::probe::{InstanceProber, SystemInstanceProber};
+    use crowbar_lever::settings::builtin_claude_code;
+    use std::sync::Arc;
+
+    let dir = TempDir::new();
+    let script = common::write_script(&dir.0, &json!({ "default_steps": [] }));
+    for (n, var) in ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN"]
+        .into_iter()
+        .enumerate()
+    {
+        let id = format!("claude-token-{n}");
+        // An empty configuration directory: the stub answers the account
+        // probe as not authenticated, as Claude Code does when its token
+        // lives only in the keyring and the probe runs without it.
+        let config_dir = dir.0.join(&id);
+        std::fs::create_dir_all(&config_dir).unwrap();
+        let instance = HarnessInstanceConfig {
+            id: id.clone(),
+            enabled: true,
+            program: STUB_CLAUDE_BIN.to_string(),
+            args: vec!["--script".into(), script.to_str().unwrap().into()],
+            config_dir: Some(config_dir.to_str().unwrap().into()),
+            sensitive_env: vec![var.to_string()],
+            ..builtin_claude_code()
+        };
+        let keyring = MemoryKeyring::unlocked();
+        let prober = SystemInstanceProber::new(Arc::clone(&keyring) as Arc<dyn Keyring>);
+
+        let unset = prober.probe(&instance);
+        assert_eq!(unset.state, InstanceState::NotSignedIn, "{var} not yet in the keyring");
+
+        keyring.seed(&id, var, "token-never-logged");
+        let full = prober.probe(&instance);
+        assert_eq!(full.state, InstanceState::SignedIn, "{var} in the keyring: {full:?}");
+        assert_eq!(full.sensitive_env_set, vec![var.to_string()]);
+    }
+}
