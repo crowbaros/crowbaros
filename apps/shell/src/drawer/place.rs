@@ -343,11 +343,14 @@ mod tests {
         });
 
         // The first save is slow. Three more widths are left while it runs.
+        assert_eq!(saver.generation(), 0);
         saver.save(wide(0.3));
+        assert_eq!(saver.generation(), 1);
         assert_eq!(saved.recv_timeout(Duration::from_secs(5)), Ok(wide(0.3)));
         saver.save(wide(0.4));
         saver.save(wide(0.5));
         saver.save(wide(0.6));
+        assert_eq!(saver.generation(), 4);
         go.send(()).unwrap();
 
         // The next save is the last width left, and no older one follows it.

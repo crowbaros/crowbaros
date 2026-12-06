@@ -19,7 +19,7 @@ use gpui::{
 };
 use std::cell::RefCell;
 use std::sync::Arc;
-use widgets::{attach_activation, ghost_action, ghost_icon_action, subtle_button};
+use widgets::{attach_activation_custom_border, ghost_action, ghost_icon_action, subtle_button};
 
 actions!(lever_settings, [Next, Previous, Escape, Quit]);
 
@@ -695,13 +695,11 @@ impl LeverSettingsView {
                 .text_color(rgb(if active { palette.text } else { palette.muted }))
                 .cursor_pointer()
                 .child(label);
-            nav = nav.child(attach_activation(
+            nav = nav.child(attach_activation_custom_border(
                 item,
                 &focus,
-                focused,
                 true,
                 false,
-                palette,
                 self.action_cb(cx, move |this, _, cx| {
                     this.open_dropdown = None;
                     this.color_picker_open = false;
@@ -866,6 +864,7 @@ impl LeverSettingsView {
                                         this.adding_env = false;
                                         this.adding_model = false;
                                         if is_unsaved_add {
+                                            this.sync_detail_inputs(cx);
                                             this.sync_wizard_inputs(cx);
                                         } else {
                                             this.sync_detail_inputs(cx);

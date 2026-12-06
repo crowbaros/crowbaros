@@ -573,6 +573,10 @@ impl LeverSettingsState {
                     || old.config.enabled != new.config.enabled
                     || old.config.models != new.config.models
                     || old.config.free_hosted_models != new.config.free_hosted_models
+                    || old.config.program != new.config.program
+                    || old.config.config_dir != new.config.config_dir
+                    || old.config.args != new.config.args
+                    || old.config.env != new.config.env
                     || old.state != new.state
             }
         };
@@ -1115,6 +1119,14 @@ impl LeverSettingsState {
                 }
                 true
             }
+            Err(BackendError::Disconnected(msg)) => {
+                // Watch stream owns `connected` liveness; a slow Models refresh
+                // timeout must not falsely disable editing while Lever is up.
+                if notify_on_ok {
+                    self.refusal_error = Some(msg);
+                }
+                false
+            }
             Err(err) => {
                 if notify_on_ok {
                     self.handle_backend_error(err);
@@ -1396,6 +1408,7 @@ impl LeverSettingsState {
                 self.refusal_error = None;
                 match backend.reset_instance(&id) {
                     Ok(reset) => {
+                        self.offers.remove(&id);
                         self.upsert_status(reset, true);
                         self.notice = Some(format!("Reset '{name}' to its default settings."));
                         true
@@ -1456,6 +1469,7 @@ impl LeverSettingsState {
         self.refusal_error = None;
         match backend.set_new_thread(next) {
             Ok(saved) => {
+                self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
                 self.new_thread = saved;
                 self.notice = Some("Saved new-thread defaults.".into());
                 true
@@ -2471,5 +2485,28 @@ mod tests {
         let snap = backend.instances().unwrap();
         assert!(state.apply_check_result(seq, Ok(snap), false).is_none());
         assert!(!state.connected);
+    }
+
+    #[test]
+    fn model_refresh_timeout_keeps_connected_and_launch_edits_mark_offer_stale() {
+        let backend = FakeBackend::with_defaults();
+        let mut state = LeverSettingsState::new(PageId::Harnesses);
+        state.load_initial(&backend);
+
+        // Slow Models refresh timeout surfaces the error without marking Lever offline.
+        assert!(!state.apply_models_result("opencode", Err(BackendError::Disconnected("timed out".into())), true));
+        assert!(state.connected);
+        assert_eq!(state.refusal_error.as_deref(), Some("timed out"));
+
+        // Editing launch args on the selected instance marks its cached offer stale.
+        let mut edited = backend.instances().unwrap();
+        edited.instances[0].config.args = vec!["acp".into(), "--profile".into(), "work".into()];
+        let diff = state.apply_snapshot(edited);
+        assert!(diff.selected_offer_stale);
+
+        // Resetting a built-in instance clears its cached offer so Models reload cleanly.
+        state.request_reset_selected();
+        assert!(state.execute_confirm(&backend));
+        assert!(!state.offers.contains_key("opencode"));
     }
 }

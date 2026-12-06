@@ -4571,3 +4571,100 @@ fn switching_instances_with_same_model_id_refetches_efforts() {
         "{effects:?}"
     );
 }
+
+#[test]
+fn disabling_pinned_harness_clears_its_pinned_model_and_launch_edits_evict_offers() {
+    use crowbar_ipc::protocol::{
+        HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
+        InstancesSnapshot, NewThreadStart,
+    };
+
+    let make_inst = |id: &str, enabled: bool, args: Vec<&str>| HarnessInstanceStatus {
+        config: HarnessInstanceConfig {
+            id: id.into(),
+            kind: HarnessKind::Acp,
+            name: id.into(),
+            accent: "#6e9cd8".into(),
+            enabled,
+            program: "/usr/local/bin/acp".into(),
+            config_dir: None,
+            args: args.into_iter().map(String::from).collect(),
+            env: Default::default(),
+            sensitive_env: Vec::new(),
+            free_hosted_models: false,
+            models: InstanceModelsConfig::default(),
+            watch_paths: Vec::new(),
+        },
+        builtin: false,
+        state: InstanceState::Ready,
+        version: None,
+        signed_in_as: None,
+        state_detail: None,
+    };
+
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+    let _ = ctrl.handle_intent(AgentIntent::PickerOpened);
+
+    // Pin harness "a" and its Model "a/pinned", then disable "a" while "b" stays on.
+    let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
+        instances: vec![make_inst("a", true, vec![]), make_inst("b", true, vec![])],
+        new_thread: NewThreadStart {
+            instance: Some("a".into()),
+            model: Some("a/pinned".into()),
+            effort: Some("high".into()),
+            mode: None,
+        },
+        last_pick: Default::default(),
+        settings_path: None,
+        settings_error: None,
+    }));
+    assert_eq!(ctrl.state().last_model.as_deref(), Some("a/pinned"));
+
+    let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
+        instances: vec![make_inst("a", false, vec![]), make_inst("b", true, vec![])],
+        new_thread: NewThreadStart {
+            instance: Some("a".into()),
+            model: Some("a/pinned".into()),
+            effort: Some("high".into()),
+            mode: None,
+        },
+        last_pick: Default::default(),
+        settings_path: None,
+        settings_error: None,
+    }));
+    assert_eq!(ctrl.state().active_instance(), Some("b"));
+    assert_eq!(ctrl.state().last_model, None);
+    assert_eq!(ctrl.state().last_effort, None);
+
+    // Cache an offer for "b", then change "b"'s launch args: cached offer must
+    // be evicted so the picker fetches fresh Models from the updated process.
+    let _ = ctrl.handle_event(AgentEvent::Offer(Offer {
+        instance: Some("b".into()),
+        models: vec![ModelInfo {
+            id: "b/old".into(),
+            name: "Old".into(),
+            provider: Some("b".into()),
+            provider_name: None,
+            starred: false,
+            added: false,
+        }],
+        modes: vec![],
+        default_model: None,
+        free_hosted_models: false,
+        supported: true,
+        steering: false,
+    }));
+    assert!(ctrl.state().instance_offers.contains_key("b"));
+
+    let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
+        instances: vec![make_inst("a", false, vec![]), make_inst("b", true, vec!["--new"])],
+        new_thread: Default::default(),
+        last_pick: Default::default(),
+        settings_path: None,
+        settings_error: None,
+    }));
+    assert!(!ctrl.state().instance_offers.contains_key("b"));
+    assert!(!ctrl.state().offer_known);
+}

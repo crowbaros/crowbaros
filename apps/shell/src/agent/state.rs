@@ -938,11 +938,11 @@ impl AgentState {
         changed
     }
 
-    /// Mirrors Lever's `models_chosen()` readiness rule so live
+    /// Provisionally mirrors Lever's `models_chosen()` readiness rule so live
     /// `Event::Instances` broadcasts (when Lever Settings switches on a
     /// harness, adds an ACP command, adds a custom Model, or toggles free
     /// hosted Models) update the first-run card without waiting for a separate
-    /// `Status` reply.
+    /// `Status` reply. Authoritative updates still arrive on `Status`/`Offer`.
     fn compute_models_chosen_from_instances(&self) -> bool {
         for inst in self.instances.iter().filter(|i| i.config.enabled) {
             if let Some(offer) = self.instance_offers.get(&inst.config.id) {
@@ -954,7 +954,15 @@ impl AgentState {
             if inst.config.kind == HarnessKind::OpenCode && inst.config.free_hosted_models {
                 return true;
             }
-            if !inst.config.models.added.is_empty() {
+            if !inst.config.models.added.is_empty()
+                && !matches!(
+                    inst.state,
+                    InstanceState::NotInstalled
+                        | InstanceState::Locked
+                        | InstanceState::UnsupportedVersion
+                        | InstanceState::Off
+                )
+            {
                 return true;
             }
             if matches!(inst.state, InstanceState::Ready | InstanceState::SignedIn) {
@@ -1926,6 +1934,10 @@ impl AgentState {
                         Some(old) => {
                             old.config.models != next.config.models
                                 || old.config.free_hosted_models != next.config.free_hosted_models
+                                || old.config.program != next.config.program
+                                || old.config.config_dir != next.config.config_dir
+                                || old.config.args != next.config.args
+                                || old.config.env != next.config.env
                                 || old.state != next.state
                                 || (!old.config.enabled && next.config.enabled)
                         }
@@ -1967,9 +1979,13 @@ impl AgentState {
                 self.settings_error = snapshot.settings_error;
                 changed |= self.apply_new_thread_defaults(&snapshot.new_thread, &snapshot.last_pick);
                 self.recompute_default_instance();
-                if prev_default != self.default_instance
-                    && self.new_thread.model.is_none()
-                    && self.server_last_pick.instance != self.default_instance
+                let pinned_fell_back = self.new_thread.instance.is_some()
+                    && self.default_instance.is_some()
+                    && self.new_thread.instance != self.default_instance;
+                if (pinned_fell_back
+                    || (prev_default != self.default_instance
+                        && self.new_thread.model.is_none()
+                        && self.server_last_pick.instance != self.default_instance))
                     && (self.last_model.is_some() || self.last_effort.is_some())
                 {
                     self.last_model = None;
