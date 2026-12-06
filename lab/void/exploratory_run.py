@@ -32,9 +32,11 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import signal
+import subprocess
 import sys
 import time
 
@@ -100,6 +102,10 @@ def read_token(environ):
             f'`claude setup-token`, and set it in the environment of the run.')
     if any(c.isspace() for c in value):
         raise MissingToken(f'{TOKEN_ENV} holds more than one word; it should hold the token alone.')
+    # A token is letters, digits, and `-_.`, which JSON and a log write as
+    # they are, so a search for it finds it wherever it was written.
+    if not re.fullmatch(r'[A-Za-z0-9._-]+', value):
+        raise MissingToken(f'{TOKEN_ENV} holds characters no Claude Code token has.')
     return value
 
 
@@ -183,8 +189,11 @@ def load_tasks(path):
         for step in task.get('setup', []) + task.get('teardown', []):
             if step.get('as') not in STEP_USERS or not step.get('run'):
                 raise TaskError(f'{name}: a step must run as one of {STEP_USERS}: {step!r}')
-        if not isinstance(task.get('minutes', 10), (int, float)) or task.get('minutes', 10) <= 0:
-            raise TaskError(f'{name}: minutes must be more than none')
+            if 'window' in step and (step['as'] != 'app' or not isinstance(step['window'], str)):
+                raise TaskError(f'{name}: only an app step names a window to wait for: {step!r}')
+        minutes = task.get('minutes', 10)
+        if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or minutes <= 0:
+            raise TaskError(f'{name}: minutes must be a number more than none')
     return tasks
 
 
@@ -299,8 +308,14 @@ def _look(leave, looker, thread):
             return False, f"no {leave['app_id']} window is open"
         if not leave.get('in_agent_workspace'):
             return True, json.dumps(windows)[:500]
-        if any(w.get('thread') == thread and thread for w in windows):
+        # A thread's window keeps its thread when it is moved to one of the
+        # person's workspaces; the Agent's workspace is workspace 0.
+        mine = [w for w in windows if thread and w.get('thread') == thread]
+        if any((w.get('workspace') or {}).get('id') == 0 for w in mine):
             return True, f"open in thread {thread}'s Agent's workspace"
+        if mine:
+            where = ', '.join(str((w.get('workspace') or {}).get('id')) for w in mine)
+            return False, f"the thread's {leave['app_id']} is on the person's workspace {where}, not the Agent's"
         if all(not w.get('thread') for w in windows):
             return False, f"{leave['app_id']} is open on the person's workspace, not the Agent's"
         return False, f"{leave['app_id']} is open in another thread's workspace: {json.dumps(windows)[:400]}"
@@ -354,7 +369,8 @@ class GuestLooker:
 
 
 def run_steps(session, task, steps):
-    """Runs a task's setup or teardown steps in the guest."""
+    """Runs a task's setup or teardown steps in the guest. An app step starts
+    its command as the launcher starts an app, and waits for its window."""
     person, home = session.person()
     for step in steps:
         if step['as'] == 'root':
@@ -363,7 +379,13 @@ def run_steps(session, task, steps):
             session.run(f'chpst -u {person}:{person} env HOME={home} sh -c {shlex.quote(step["run"])}',
                         timeout=300)
         else:
-            session.as_app(step['run'], f'/tmp/exploratory-{task["id"]}.log')
+            session.run(f'cd {home} && setsid -f chpst -u "{person}:$(id -Gn {person} | tr " " :)" '
+                        f'/usr/local/bin/crowbar-launcher as-app sh -c {shlex.quote(step["run"])} '
+                        f'>/tmp/exploratory-{task["id"]}.log 2>&1 </dev/null')
+            if step.get('window'):
+                window = step['window']
+                session.wait(f'the {window} window opens', lambda: any(
+                    c.get('class') == window for c in session.snapshot().get('clients', [])), timeout=60)
 
 
 def _control(view, cid):
@@ -372,6 +394,19 @@ def _control(view, cid):
 
 def _waiting(turn, key):
     return [r for r in (turn or {}).get(key, []) if r.get('state') == 'waiting']
+
+
+def _question_option(view, request_id, asked):
+    """The first option of the first question of `request_id` not yet
+    answered, as the drawer draws it, or None."""
+    prefix = f'pending-question-opt:{request_id}:'
+    options = []
+    for c in view.get('controls', []):
+        if c['id'].startswith(prefix):
+            question, option = c['id'][len(prefix):].split(':')
+            if f'{request_id}:{question}' not in asked:
+                options.append((int(question), int(option), c['id']))
+    return min(options)[2] if options else None
 
 
 def drive_task(session, task, redactor, poll=2.0, clock=time.monotonic, sleep=time.sleep):
@@ -393,22 +428,72 @@ def drive_task(session, task, redactor, poll=2.0, clock=time.monotonic, sleep=ti
         session.capture(name)
         record['shots'].append(name + '.png')
 
-    def click(view, cid):
-        if not view.get('drawer_up'):
+    def drawer_showing(what, find):
+        """A view of the drawer, up, once `find(view)` finds something in it:
+        the shell records a control only after it paints it."""
+        if not session.agent_view()['drawer_up']:
             session.key('meta_l', 'spc')
-            view = session.wait('the drawer opens for an answer', lambda: (v := session.agent_view())
-                                and v['drawer_up'] and _control(v, cid) and v)
+        return session.wait(f'the drawer shows {what}', lambda: (v := session.agent_view())
+                            and v['drawer_up'] and find(v) and v)
+
+    def click(view, cid):
         c = _control(view, cid)
-        session.click_v1(c['x'] + c['w'] / 2, c['y'] + c['h'] / 2)
+        session.click(c['x'] + c['w'] / 2, c['y'] + c['h'] / 2)
+
+    def answer_one(last, answered):
+        """Answers the first waiting request, question, or share not yet
+        answered, as the person who asked would. The drawer draws one at a
+        time. Returns whether it answered one."""
+        for share in _waiting(last, 'share_requests'):
+            if share['request'] in answered:
+                continue
+            cid = f"share-answer:{share['request']}:once"
+            click(drawer_showing(cid, lambda v: _control(v, cid)), cid)
+            answered.add(share['request'])
+            record['requests'].append({'kind': share.get('kind'), 'answered': 'once',
+                                       'detail': redactor.redact(share.get('label') or share.get('target') or '')})
+            return True
+        for request in _waiting(last, 'requests'):
+            rid = request['request']
+            entry = {'kind': request.get('kind'), 'detail': redactor.redact(request.get('detail', '')),
+                     'answered': None}
+            if request.get('kind') == 'question':
+                view = drawer_showing(f'a question of {rid}', lambda v: _question_option(v, rid, answered))
+                cid = _question_option(view, rid, answered)
+                if cid is None:
+                    continue
+                click(view, cid)
+                answered.add(rid + ':' + cid.split(':')[2])
+                record['requests'].append(dict(entry, answered='the first option'))
+                return True
+            if rid in answered:
+                continue
+            answered.add(rid)
+            answers = [a['answer'] for a in request.get('answers', [])]
+            if not answers:
+                record['requests'].append(entry)
+                session.log(f'Request {rid} offers no answer')
+                return False
+            answer = 'once' if 'once' in answers else answers[0]
+            cid = f'answer:{rid}:{answer}'
+            click(drawer_showing(cid, lambda v: _control(v, cid)), cid)
+            record['requests'].append(dict(entry, answered=answer))
+            return True
+        return False
 
     try:
         run_steps(session, task, task.get('setup', []))
-        if not session.agent_view()['drawer_up']:
+        # Summoned afresh, the drawer has the keyboard, whatever window the
+        # setup opened.
+        if session.agent_view()['drawer_up']:
             session.key('meta_l', 'spc')
-            session.wait('the drawer opens', lambda: session.agent_view()['drawer_up'])
+            session.wait('the drawer goes away', lambda: not session.agent_view()['drawer_up'])
+        session.key('meta_l', 'spc')
+        session.wait('the drawer opens', lambda: session.agent_view()['drawer_up'])
         session.key('ctrl', 'n')
-        session.wait('a new thread opens', lambda: (v := session.agent_view())
-                     and not v['state']['list_view'] and v['state']['thread'] is None)
+        session.wait('a new thread is ready for its ask', lambda: (v := session.agent_view())
+                     and not v['state']['list_view'] and v['state']['thread'] is None
+                     and v['state'].get('connected') and _control(v, 'send'))
         asks_before = session.count(ASK_WAITS)
         session.type(task['ask'])
         session.key('ret')
@@ -425,34 +510,11 @@ def drive_task(session, task, redactor, poll=2.0, clock=time.monotonic, sleep=ti
                 first = False
             turns = state.get('turns') or []
             last = turns[-1] if turns else None
-            acted = False
-            for request in _waiting(last, 'requests'):
-                if request['request'] in answered:
-                    continue
-                answers = [a['answer'] for a in request.get('answers', [])]
-                answer = 'once' if 'once' in answers else answers[0]
-                click(view, f"answer:{request['request']}:{answer}")
-                answered.add(request['request'])
-                record['requests'].append({'kind': request.get('kind'),
-                                           'detail': redactor.redact(request.get('detail', '')),
-                                           'answered': answer})
-                acted = True
-            for share in _waiting(last, 'share_requests'):
-                if share['request'] in answered:
-                    continue
-                click(view, f"share-answer:{share['request']}:once")
-                answered.add(share['request'])
-                record['requests'].append({'kind': share.get('kind'),
-                                           'detail': redactor.redact(share.get('detail', '')),
-                                           'answered': 'once'})
-                acted = True
+            acted = answer_one(last, answered)
             if session.count(ASK_WAITS) > asks_before + record['asks']:
                 # A thread's ask never brings the drawer up: the yes is given
                 # over it, and counts only after half a second shown, unchanged.
-                if not view.get('drawer_up'):
-                    session.key('meta_l', 'spc')
-                    view = session.wait('the drawer opens on the ask', lambda: (v := session.agent_view())
-                                        and v['drawer_up'] and v)
+                view = drawer_showing('the ask', lambda v: True)
                 sleep(1.5)
                 shot('ask', view)
                 session.key('ctrl', 'alt', 'ret')
@@ -468,10 +530,17 @@ def drive_task(session, task, redactor, poll=2.0, clock=time.monotonic, sleep=ti
         record['answer'] = redactor.redact((last or {}).get('answer', ''))
         shot('ended', view)
         record['found'] = check_leaves(task['leaves'], GuestLooker(session, record['answer']), record['thread'])
+        for found in record['found']:
+            found['found'] = redactor.redact(found['found'])
     except Exception as error:
         record['error'] = redactor.redact(repr(error))
         session.log(f'{task["id"]} broke: {record["error"]}')
     finally:
+        try:
+            if session.agent_view()['drawer_up']:
+                session.key('meta_l', 'spc')
+        except Exception:
+            pass
         try:
             run_steps(session, task, task.get('teardown', []))
         except Exception as error:
@@ -485,19 +554,21 @@ class Findings:
     """What the run found, for a person or a skill to read: findings.json,
     and the same in findings.md. Nothing in it is a score."""
 
-    def __init__(self, work, run):
+    def __init__(self, work, run, redactor=None):
         self.work = Path(work)
         self.run = {'kind': 'exploratory', 'harness': 'Claude Code', 'model': MODEL, **run, 'scored': False}
         self.tasks = []
+        self.redactor = redactor
 
     def add(self, record):
         self.tasks.append(record)
 
     def write(self):
+        redact = self.redactor.redact if self.redactor else str
         path = self.work / 'findings.json'
-        path.write_text(json.dumps({'format': FINDINGS_FORMAT, 'run': self.run, 'tasks': self.tasks},
-                                   indent=2) + '\n')
-        (self.work / 'findings.md').write_text(self.markdown())
+        path.write_text(redact(json.dumps({'format': FINDINGS_FORMAT, 'run': self.run, 'tasks': self.tasks},
+                                          indent=2)) + '\n')
+        (self.work / 'findings.md').write_text(redact(self.markdown()))
         return path
 
     def markdown(self):
@@ -597,6 +668,74 @@ def restart_lever(session):
                  timeout=60)
 
 
+def wait_keyring_unlocked(session):
+    """Waits for the unlock helper's word that the person's keyring is
+    unlocked, which comes after the desktop unlocks. NotSignedIn if it
+    stayed locked."""
+    def word():
+        log = session.guest.ssh('cat /var/log/crowbar-unlock.log', check=False).stdout
+        words = [line for line in log.splitlines() if line.startswith('KEYRING ')]
+        return words[-1] if words else None
+    said = session.wait("the unlock helper's word on the keyring", word, timeout=60)
+    if said != 'KEYRING unlocked':
+        raise NotSignedIn(f"The person's keyring is not unlocked, so it cannot hold the token: {said}")
+
+
+def bring_up(session, vm, build):
+    """Builds Base, boots this run's copy of it, and unlocks the desktop and
+    the person's keyring."""
+    if not build:
+        session.log(guest.NOT_EVIDENCE)
+    guest.build_base(vm.work / 'build.log', build=build)
+    vm.start()
+    vm.wait_ssh()
+    session.qmp = vm.qmp()
+    session.ready()
+    session.wait('the session starts locked', lambda: session.snapshot().get('locked'))
+    session.unlock()
+    session.wait('the session unlocks', lambda: not session.snapshot().get('locked'))
+    wait_keyring_unlocked(session)
+
+
+# What the run keeps of the guest when it ends, as the desktop check does.
+DIAGNOSTICS = {
+    'processes.txt': 'ps -eo pid,ppid,uid,gid,args; sv status /var/service/*',
+    'compositor.log': 'cat /var/log/crowbar-compositor.log',
+    'shell.log': 'cat /var/log/crowbar-shell.log',
+    'launcher.log': 'cat /var/log/crowbar-launcher.log',
+    'unlock.log': 'cat /var/log/crowbar-unlock.log',
+    'lever.log': 'cat /var/log/crowbar-lever.log',
+    'lever-state.log': f'cat "$(getent passwd {PERSON_UID} | cut -d: -f6)/.local/state/crowbaros/lever/lever.log"',
+    'apps.log': 'cat /var/log/crowbar-apps.log',
+    'kernel.log': 'dmesg | tail -200',
+}
+
+
+def diagnose(session, redactor):
+    """Keeps the guest's logs, and a last capture only if the drawer can be
+    read and does not show the token. The logs are searched for it later."""
+    for name, command in DIAGNOSTICS.items():
+        try:
+            result = session.guest.ssh(command, check=False, timeout=6)
+            (Path(session.work) / name).write_text(result.stdout + result.stderr)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            (Path(session.work) / name).write_text(str(error))
+    try:
+        view = session.agent_view()
+    except Exception as error:
+        session.log(f'No last capture: the drawer could not be read ({error})')
+        return
+    if redactor.holds(view):
+        session.log('No last capture: the drawer shows the token')
+        return
+    try:
+        if session.qmp is None:
+            session.qmp = session.guest.qmp()
+        session.capture('final-or-failure')
+    except (OSError, RuntimeError, ValueError) as error:
+        session.log(f'Could not capture the last display: {error}')
+
+
 def main(argv=None, environ=None, preflight=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     guest.add_arguments(parser)
@@ -621,28 +760,19 @@ def main(argv=None, environ=None, preflight=None):
     vm = SignedInGuest.create(RUNS_DIR, 'crowbaros-exploratory-run')
     log = RedactingLog(vm.work / 'run.log', redactor)
     session = desktop_session.DesktopSession(vm, evidence=log)
-    findings = Findings(vm.work, {'revision': vm.revision, 'dirty': vm.dirty, 'built': args.build})
+    findings = Findings(vm.work, {'revision': vm.revision, 'dirty': vm.dirty, 'built': args.build}, redactor)
     session.log(f'Findings, shots, and a new guest disk: {vm.work}')
     gave = False
     try:
-        if not args.build:
-            session.log(guest.NOT_EVIDENCE)
-        guest.build_base(vm.work / 'build.log', build=args.build)
-        vm.start()
-        vm.wait_ssh()
-        session.qmp = vm.qmp()
-        session.ready()
-        session.wait('the session starts locked', lambda: session.snapshot().get('locked'))
-        session.unlock()
-        session.wait('the session unlocks', lambda: not session.snapshot().get('locked'))
+        bring_up(session, vm, args.build)
         findings.run['harness_version'] = install_claude_code(session)
         session.log(f"Claude Code installed: {findings.run['harness_version']}")
         set_up_lever(session)
-        give_token(session, token)
+        # Set first: a store that breaks partway may still have written it.
         gave = True
+        give_token(session, token)
         restart_lever(session)
-        status = instance_ready(session)
-        findings.run['sign_in'] = sign_in_note(status)
+        findings.run['sign_in'] = sign_in_note(instance_ready(session))
         for task in tasks:
             session.log(f"Task {task['id']}: {task['ask']}")
             record = drive_task(session, task, redactor)
@@ -651,7 +781,7 @@ def main(argv=None, environ=None, preflight=None):
             session.log(f"Task {task['id']}: the turn ended {record['turn_end']}; "
                         f"{seen} of {len(record['found'])} things it should leave were seen")
     except NotSignedIn as error:
-        findings.run['stopped'] = str(error)
+        findings.run['stopped'] = redactor.redact(str(error))
         session.log(f'STOPPED: {error}')
     except BaseException as error:
         findings.run['stopped'] = redactor.redact(repr(error))
@@ -659,30 +789,39 @@ def main(argv=None, environ=None, preflight=None):
         if not isinstance(error, Exception):
             raise
     finally:
-        if gave:
-            try:
-                take_token(session)
-            except Exception as error:
-                session.log(f'Clearing the keyring item failed: {error}')
-        if vm.running():
-            try:
-                session.diagnostics()
-            except Exception as error:
-                session.log(f'Diagnostics failed: {error}')
-        if session.qmp is not None:
-            try:
-                session.qmp.close()
-            except Exception:
-                pass
-            session.qmp = None
-        leaked = finish(vm, log, redactor)
-        findings.run['token_found_in'] = leaked
-        if leaked:
-            session.log('The token was found, and taken out, in: ' + ', '.join(leaked))
-        path = findings.write()
-        session.log(f'Findings: {path}')
-        log.close()
-        redactor.scrub_tree(vm.work)
+        try:
+            if gave:
+                try:
+                    take_token(session)
+                except Exception as error:
+                    session.log(f'Clearing the keyring item failed: {error}')
+            if vm.running():
+                try:
+                    diagnose(session, redactor)
+                except Exception as error:
+                    session.log(f'Diagnostics failed: {error}')
+            if session.qmp is not None:
+                try:
+                    session.qmp.close()
+                except Exception:
+                    pass
+                session.qmp = None
+        finally:
+            # Whatever stopped the run, a second Ctrl-C included, the disk goes.
+            leaked = finish(vm, log, redactor)
+            if vm.disk.exists():
+                findings.run['stopped'] = '; '.join(filter(None, [
+                    findings.run.get('stopped'), f"the guest's disk could not be deleted: {vm.disk}"]))
+            findings.run['token_found_in'] = leaked
+            if leaked:
+                session.log('The token was found, and taken out, in: ' + ', '.join(leaked))
+            path = findings.write()
+            session.log(f'Findings: {path}')
+            log.close()
+            late = redactor.scrub_tree(vm.work)
+            if late:
+                findings.run['token_found_in'] = sorted(set(leaked) | set(late))
+                findings.write()
     return 1 if findings.run.get('stopped') else 0
 
 

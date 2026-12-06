@@ -13,6 +13,7 @@ import re
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import desktop_session
 import evidence
@@ -48,6 +49,11 @@ class TheTokenComesFromTheRunnersEnvironment(unittest.TestCase):
         # A person's own Claude Code token on the runner is theirs, not the lab's.
         with self.assertRaises(er.MissingToken):
             er.read_token({er.HARNESS_TOKEN_VAR: TOKEN})
+
+    def test_a_value_with_characters_no_token_has_is_refused(self):
+        # A token is letters, digits, and `-_.`: what JSON and a log write as is.
+        with self.assertRaises(er.MissingToken):
+            er.read_token({er.TOKEN_ENV: 'abc"def'})
 
     def test_a_value_of_more_than_one_line_is_refused(self):
         with self.assertRaises(er.MissingToken):
@@ -161,6 +167,31 @@ class TheTasks(unittest.TestCase):
             er.load_tasks(self.write([{'id': 'a', 'ask': 'tab\there',
                                        'leaves': [{'kind': 'answer', 'contains': 'x'}]}]))
 
+    def test_no_step_kills_the_shell_that_runs_it(self):
+        # `pkill -f PATTERN` matches the `sh -c` its step runs in unless the
+        # pattern does not match the step's own text.
+        for t in self.tasks:
+            for step in t.get('setup', []) + t.get('teardown', []):
+                for pattern in re.findall(r"pkill -f '([^']+)'", step['run']):
+                    self.assertIsNone(re.search(pattern, step['run']), (t['id'], step['run']))
+
+    def test_every_app_a_task_starts_names_the_window_to_wait_for(self):
+        for t in self.tasks:
+            for step in t.get('setup', []):
+                if step['as'] == 'app':
+                    self.assertTrue(step.get('window'), (t['id'], step))
+
+    def test_minutes_that_are_not_a_number_are_refused(self):
+        with self.assertRaises(er.TaskError):
+            er.load_tasks(self.write([{'id': 'a', 'ask': 'hello', 'minutes': True,
+                                       'leaves': [{'kind': 'answer', 'contains': 'x'}]}]))
+
+    def test_a_window_to_wait_for_belongs_to_an_app_step(self):
+        with self.assertRaises(er.TaskError):
+            er.load_tasks(self.write([{'id': 'a', 'ask': 'hello',
+                                       'setup': [{'as': 'root', 'run': 'true', 'window': 'x'}],
+                                       'leaves': [{'kind': 'answer', 'contains': 'x'}]}]))
+
     def test_two_tasks_of_one_id_are_refused(self):
         task = {'id': 'a', 'ask': 'hello', 'leaves': [{'kind': 'answer', 'contains': 'x'}]}
         with self.assertRaises(er.TaskError):
@@ -200,7 +231,7 @@ class WhatATaskLeftBehind(unittest.TestCase):
         looker = FakeLooker(
             answer='The word is Heron.',
             files={'~/.config/x.json': '{"theme":"dark"}'},
-            windows=[{'class': 'com.crowbaros.Files', 'thread': 't1', 'title': 'Files'}],
+            windows=[{'class': 'com.crowbaros.Files', 'thread': 't1', 'title': 'Files', 'workspace': {'id': 0}}],
             snapshots=[{'label': 'lab-before'}],
             commands={'xbps-query tree': 0},
         )
@@ -215,6 +246,13 @@ class WhatATaskLeftBehind(unittest.TestCase):
                                 looker, thread='t1')
         self.assertFalse(found[0]['seen'])
         self.assertIn("person's", found[0]['found'])
+
+    def test_a_threads_window_moved_to_the_persons_workspace_is_not_in_the_agents(self):
+        looker = FakeLooker(windows=[{'class': 'com.crowbaros.Files', 'thread': 't1', 'title': 'Files',
+                                      'workspace': {'id': 3}}])
+        found = er.check_leaves([{'kind': 'window', 'app_id': 'com.crowbaros.Files', 'in_agent_workspace': True}],
+                                looker, thread='t1')
+        self.assertFalse(found[0]['seen'])
 
     def test_a_look_that_fails_is_a_finding_and_not_a_crash(self):
         class Broken(FakeLooker):
@@ -253,14 +291,19 @@ class FakeVm:
 
 
 class FakeDrawer:
-    """A guest whose drawer, Fulcrum, and person answer as a scripted turn says.
+    """A guest whose drawer, Fulcrum, and person behave as the shell's do.
 
-    `turn` is a list of states the last turn goes through, one each poll."""
+    `turn` is the states the last turn goes through. A state with something
+    waiting stays until the person clicks its control; any other moves on at
+    the next look. As in the shell, only the first waiting request, share,
+    or question has controls ("Ask 1/N")."""
 
-    def __init__(self, work, turn, token_on_screen=False, clients=()):
+    def __init__(self, work, turn, token_on_screen=False, clients=(), connected_after=0):
         self.work = Path(work)
         self.turn = list(turn)
+        self.step = 0
         self.polls = 0
+        self.looks = 0
         self.keys = []
         self.typed = []
         self.clicked = []
@@ -268,10 +311,12 @@ class FakeDrawer:
         self.ran = []
         self.token_on_screen = token_on_screen
         self.clients = list(clients)
-        self.logged = []
+        self.connected_after = connected_after
         self.drawer_up = False
         self.asks = 0
         self.results = []
+        self.logged = []
+        self.apps = {}
 
     # What the runner asks of a DesktopSession.
     def log(self, message):
@@ -282,7 +327,7 @@ class FakeDrawer:
         return bool(condition)
 
     def wait(self, name, probe, timeout=40):
-        for _ in range(50):
+        for _ in range(60):
             value = probe()
             if value:
                 return value
@@ -296,8 +341,15 @@ class FakeDrawer:
     def type(self, text):
         self.typed.append(text)
 
-    def click_v1(self, x, y):
+    def click(self, x, y):
         self.clicked.append((x, y))
+        hit = next((c for c in self.controls() if c['x'] <= x <= c['x'] + c['w'] and c['y'] <= y <= c['y'] + c['h']),
+                   None)
+        if hit is not None:
+            self.step = min(self.step + 1, len(self.turn) - 1)
+
+    def click_v1(self, x, y):
+        raise AssertionError('click_v1 is for a desktop with a second display plugged in')
 
     def capture(self, name, head=0):
         self.captured.append(name)
@@ -305,10 +357,10 @@ class FakeDrawer:
 
     def run(self, command, timeout=20):
         self.ran.append(command)
+        for app_id, needle in self.apps.items():
+            if needle in command:
+                self.clients.append({'class': app_id, 'thread': None, 'title': app_id})
         return ''
-
-    def as_app(self, command, out):
-        self.ran.append(('app', command))
 
     def person(self):
         return 'crowbar', '/home/crowbar'
@@ -317,31 +369,50 @@ class FakeDrawer:
         return self.asks
 
     def snapshot(self):
-        return {'clients': self.clients}
+        return {'clients': list(self.clients), 'active': {}}
+
+    def current(self):
+        return self.turn[self.step] if self.typed and self.turn else None
+
+    def controls(self):
+        state = self.current()
+        if not state:
+            return []
+        for r in state.get('requests', []):
+            if r['state'] != 'waiting':
+                continue
+            if r.get('kind') == 'question':
+                return [{'id': f"pending-question-opt:{r['request']}:0:{n}", 'x': 30, 'y': 30 + 20 * n,
+                         'w': 10, 'h': 10} for n in range(2)] + [
+                    {'id': f"pending-question-dismiss:{r['request']}", 'x': 30, 'y': 90, 'w': 10, 'h': 10}]
+            return [{'id': f"answer:{r['request']}:{a['answer']}", 'x': 10, 'y': 10 + 20 * n, 'w': 10, 'h': 10}
+                    for n, a in enumerate(r['answers'])]
+        for r in state.get('share_requests', []):
+            if r['state'] == 'waiting':
+                return [{'id': f"share-answer:{r['request']}:{a}", 'x': 50, 'y': 10 + 20 * n, 'w': 10, 'h': 10}
+                        for n, a in enumerate(('once', 'allowance', 'no'))]
+        return []
 
     def agent_view(self):
-        # The turn goes on only once the ask is typed, one state a look.
+        self.looks += 1
         if self.typed:
             self.polls += 1
-        state = self.turn[min(self.polls - 1, len(self.turn) - 1)] if self.turn and self.polls else None
+        state = self.current()
+        waiting = state and (any(r['state'] == 'waiting' for r in state.get('requests', []))
+                             or any(r['state'] == 'waiting' for r in state.get('share_requests', [])))
         turns = [state] if state else []
-        controls = []
-        for t in turns:
-            for r in t.get('requests', []):
-                if r['state'] == 'waiting':
-                    controls += [{'id': f"answer:{r['request']}:{a['answer']}", 'x': 10, 'y': 10, 'w': 10, 'h': 10}
-                                 for a in r['answers']]
-            for r in t.get('share_requests', []):
-                if r['state'] == 'waiting':
-                    controls += [{'id': f"share-answer:{r['request']}:{a}", 'x': 20, 'y': 20, 'w': 10, 'h': 10}
-                                 for a in ('once', 'allowance', 'no')]
-        answer = turns[-1].get('answer', '') if turns else ''
-        if self.token_on_screen:
-            answer += f' {TOKEN}'
-            turns = [dict(turns[-1], answer=answer)] if turns else turns
-        return {'drawer_up': self.drawer_up, 'controls': controls,
-                'state': {'list_view': False, 'thread': 't1' if self.typed else None,
-                          'model': er.MODEL, 'turns': turns}}
+        controls = list(self.controls()) if self.drawer_up else []
+        connected = self.looks > self.connected_after
+        if connected and self.drawer_up and not self.typed:
+            controls.append({'id': 'send', 'x': 0, 'y': 0, 'w': 1, 'h': 1})
+        if self.token_on_screen and turns:
+            turns = [dict(turns[-1], answer=turns[-1].get('answer', '') + f' {TOKEN}')]
+        view = {'drawer_up': self.drawer_up, 'controls': controls,
+                'state': {'list_view': False, 'connected': connected,
+                          'thread': 't1' if self.typed else None, 'model': er.MODEL, 'turns': turns}}
+        if state and not waiting:
+            self.step = min(self.step + 1, len(self.turn) - 1)
+        return view
 
 
 def done(answer='The word is heron.'):
@@ -350,6 +421,16 @@ def done(answer='The word is heron.'):
 
 def working():
     return {'state': {'kind': 'working'}, 'answer': ''}
+
+
+def request(rid, answers=('once', 'always', 'no'), kind='command', detail='ls'):
+    return {'request': rid, 'state': 'waiting', 'kind': kind, 'detail': detail,
+            'answers': [{'answer': a} for a in answers]}
+
+
+def asking(*requests, shares=()):
+    return {'state': {'kind': 'working'}, 'answer': '', 'requests': list(requests),
+            'share_requests': list(shares)}
 
 
 class DrivingATask(unittest.TestCase):
@@ -376,19 +457,85 @@ class DrivingATask(unittest.TestCase):
             for shot in record['shots']:
                 self.assertTrue((Path(tmp) / shot).exists(), shot)
 
+    def test_a_record_holds_exactly_the_keys_the_findings_document(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            record = self.drive(FakeDrawer(tmp, [done()]))
+            self.assertEqual(set(record), set(er.TASK_RECORD_KEYS))
+
+    def test_the_ask_waits_for_the_drawer_to_be_connected_and_ready(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            drawer = FakeDrawer(tmp, [done()], connected_after=5)
+            self.drive(drawer)
+            self.assertEqual(drawer.typed, ['what word does the window show'])
+            self.assertGreater(drawer.looks, 5)
+
+    def test_the_drawer_is_summoned_afresh_so_it_has_the_keyboard_and_put_away_after(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            drawer = FakeDrawer(tmp, [done()])
+            drawer.drawer_up = True
+            self.drive(drawer)
+            first_new = drawer.keys.index(('ctrl', 'n'))
+            self.assertEqual(drawer.keys[:2], [('meta_l', 'spc'), ('meta_l', 'spc')])
+            self.assertLess(1, first_new)
+            self.assertFalse(drawer.drawer_up)
+
+    def test_an_app_a_task_starts_is_started_by_the_launcher_and_waited_for(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            drawer = FakeDrawer(tmp, [done()])
+            drawer.apps = {'lab-word': 'foot --app-id lab-word'}
+            task = self.task(setup=[{'as': 'app', 'run': 'foot --app-id lab-word', 'window': 'lab-word'}])
+            self.drive(drawer, task=task)
+            started = next(c for c in drawer.ran if 'foot --app-id lab-word' in c)
+            self.assertIn('/usr/local/bin/crowbar-launcher as-app', started)
+            self.assertIn('setsid -f', started)
+
+    def test_a_window_that_never_opens_breaks_the_task_before_its_ask(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            drawer = FakeDrawer(tmp, [done()])
+            task = self.task(setup=[{'as': 'app', 'run': 'foot', 'window': 'never'}])
+            record = self.drive(drawer, task=task)
+            self.assertEqual(drawer.typed, [])
+            self.assertIn('never', record['error'])
+
     def test_the_person_says_yes_to_a_request_and_a_share(self):
         with tempfile.TemporaryDirectory() as tmp:
-            asking = {'state': {'kind': 'working'}, 'answer': '',
-                      'requests': [{'request': 'r1', 'state': 'waiting', 'kind': 'command',
-                                    'detail': 'ls', 'answers': [{'answer': 'once'}, {'answer': 'always'},
-                                                                {'answer': 'no'}]}]}
-            sharing = {'state': {'kind': 'working'}, 'answer': '',
-                       'share_requests': [{'request': 's1', 'state': 'waiting', 'kind': 'see_window'}]}
-            drawer = FakeDrawer(tmp, [asking, sharing, done()])
+            share = {'request': 's1', 'state': 'waiting', 'kind': 'see_window', 'label': 'Word of the day',
+                     'target': 'window:abc'}
+            drawer = FakeDrawer(tmp, [asking(request('r1')), asking(shares=[share]), done()])
             record = self.drive(drawer)
-            self.assertEqual(drawer.clicked, [(15, 15), (25, 25)])
+            self.assertEqual(drawer.clicked, [(15, 15), (55, 15)])
             self.assertEqual([(r['kind'], r['answered']) for r in record['requests']],
                              [('command', 'once'), ('see_window', 'once')])
+            self.assertEqual(record['requests'][1]['detail'], 'Word of the day')
+
+    def test_two_requests_at_once_are_answered_one_after_the_other(self):
+        # The drawer draws one waiting request at a time ("Ask 1/N").
+        with tempfile.TemporaryDirectory() as tmp:
+            r2 = request('r2')
+            answered_r1 = dict(request('r1'), state='answered')
+            drawer = FakeDrawer(tmp, [asking(request('r1'), r2), asking(answered_r1, r2), done()])
+            record = self.drive(drawer)
+            self.assertIsNone(record['error'])
+            self.assertEqual(len(record['requests']), 2)
+            self.assertEqual(record['turn_end'], 'done')
+
+    def test_a_question_is_answered_with_its_first_option(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            question = request('q1', answers=('reply', 'no'), kind='question', detail='Which one?')
+            drawer = FakeDrawer(tmp, [asking(question), done()])
+            record = self.drive(drawer)
+            self.assertIsNone(record['error'])
+            self.assertEqual(drawer.clicked, [(35, 35)])
+            self.assertEqual(record['requests'][0]['kind'], 'question')
+            self.assertEqual(record['turn_end'], 'done')
+
+    def test_a_request_with_no_answers_is_a_finding_and_not_a_crash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            drawer = FakeDrawer(tmp, [asking(request('r1', answers=()))])
+            record = self.drive(drawer, clock=iter(range(0, 10 ** 6, 30)).__next__)
+            self.assertIsNone(record['error'])
+            self.assertEqual(record['turn_end'], 'timed out')
+            self.assertEqual(record['requests'][0]['answered'], None)
 
     def test_the_person_says_yes_to_a_thread_ask_with_the_confirm_chord(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -454,6 +601,19 @@ class DrivingATask(unittest.TestCase):
             self.assertTrue(record['shots_withheld'])
             self.assertNotIn(TOKEN, json.dumps(record))
 
+    def test_what_a_look_found_never_holds_the_token(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            drawer = FakeDrawer(tmp, [done()])
+
+            class Guest:
+                def ssh(self, command, check=True, timeout=120, user='root', input=None):
+                    return subprocess.CompletedProcess([], 0, f'{{"token": "{TOKEN}"}}', '')
+            drawer.guest = Guest()
+            task = self.task(leaves=[{'kind': 'file', 'path': '~/x.json', 'contains': 'light'}])
+            record = self.drive(drawer, task=task)
+            self.assertNotIn(TOKEN, json.dumps(record))
+            self.assertIn(er.Redactor.MARK, record['found'][0]['found'])
+
 
 class TheFindings(unittest.TestCase):
     def record(self):
@@ -480,9 +640,17 @@ class TheFindings(unittest.TestCase):
             self.assertIn('shots/read-word-1-asked.png', markdown)
             self.assertNotRegex(markdown.lower(), r'\bscore\b|\bpassed\b')
 
-    def test_every_task_record_has_what_was_asked_should_be_left_found_and_shots(self):
-        for key in ('id', 'asked', 'should_leave', 'found', 'shots'):
-            self.assertIn(key, er.TASK_RECORD_KEYS)
+    def test_nothing_written_holds_the_token_whatever_a_record_holds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            findings = er.Findings(Path(tmp), {'stopped': f'Lever said {TOKEN}'}, er.Redactor(TOKEN))
+            record = self.record()
+            record['found'][0]['found'] = f'a file holding {TOKEN}'
+            findings.add(record)
+            findings.write()
+            for name in ('findings.json', 'findings.md'):
+                text = (Path(tmp) / name).read_text()
+                self.assertNotIn(TOKEN, text)
+                self.assertIn(er.Redactor.MARK, text)
 
 
 class TheRunEnds(unittest.TestCase):
@@ -513,11 +681,159 @@ class TheRunEnds(unittest.TestCase):
             self.assertEqual(leaked, ['lever.log'])
             self.assertNotIn(TOKEN, (Path(tmp) / 'lever.log').read_text())
 
+    def test_the_last_capture_is_not_kept_while_the_drawer_shows_the_token(self):
+        for view, kept in ((lambda: {'state': {'turns': [{'answer': TOKEN}]}}, False),
+                           (lambda: (_ for _ in ()).throw(RuntimeError('shell gone')), False),
+                           (lambda: {'state': {'turns': [{'answer': 'fine'}]}}, True)):
+            with tempfile.TemporaryDirectory() as tmp:
+                captured = []
+
+                class Guest:
+                    def ssh(self, command, check=True, timeout=120, user='root', input=None):
+                        return subprocess.CompletedProcess([], 0, 'log text', '')
+
+                class Session:
+                    work = Path(tmp)
+                    guest = Guest()
+                    qmp = object()
+                    agent_view = staticmethod(view)
+
+                    def capture(self, name, head=0):
+                        captured.append(name)
+
+                    def log(self, message):
+                        pass
+                er.diagnose(Session(), er.Redactor(TOKEN))
+                self.assertEqual(bool(captured), kept)
+                self.assertTrue((Path(tmp) / 'lever.log').exists())
+
+    def test_the_token_goes_in_only_once_the_keyring_is_unlocked(self):
+        for log, unlocked in (('KEYRING unlocked\n', True), ('KEYRING stayed locked: no\n', False)):
+            class Guest:
+                def ssh(self, command, check=True, timeout=120, user='root', input=None):
+                    return subprocess.CompletedProcess([], 0, log, '')
+
+            class Session:
+                guest = Guest()
+
+                def wait(self, name, probe, timeout=40):
+                    value = probe()
+                    if not value:
+                        raise TimeoutError(name)
+                    return value
+            if unlocked:
+                er.wait_keyring_unlocked(Session())
+            else:
+                with self.assertRaises(er.NotSignedIn):
+                    er.wait_keyring_unlocked(Session())
+
     def test_the_run_stops_before_building_when_there_is_no_token(self):
         calls = []
         code = er.main([], environ={}, preflight=lambda: calls.append('preflight'))
         self.assertEqual(code, 2)
         self.assertEqual(calls, [])
+
+
+class MainVm(FakeVm):
+    revision = 'abc'
+    dirty = False
+    deletes = True
+
+    def qmp(self):
+        return None
+
+    def discard_disk(self):
+        return super().discard_disk() if self.deletes else False
+
+
+class TheWholeRun(unittest.TestCase):
+    """main(), with the guest and every step in it faked."""
+
+    def run_main(self, deletes=True, **steps):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        work = Path(tmp.name)
+        calls = []
+        vm = MainVm(work)
+        vm.deletes = deletes
+
+        class Guest:
+            @staticmethod
+            def create(runs_dir, name):
+                return vm
+
+        def step(name, result=None):
+            def run(*args, **kwargs):
+                calls.append(name)
+                behaviour = steps.get(name)
+                if isinstance(behaviour, BaseException):
+                    raise behaviour
+                if callable(behaviour):
+                    return behaviour(*args, **kwargs)
+                return result
+            return run
+        defaults = {'bring_up': None, 'install_claude_code': '2.1.400', 'set_up_lever': None,
+                    'give_token': None, 'restart_lever': None,
+                    'instance_ready': {'state': 'signed-in', 'version': '2.1.400'},
+                    'take_token': True, 'diagnose': None}
+        patches = [patch.object(er, 'SignedInGuest', Guest)]
+        patches += [patch.object(er, name, step(name, result)) for name, result in defaults.items()]
+        patches.append(patch.object(er, 'drive_task', step('drive_task', None)))
+        steps.setdefault('drive_task', lambda session, task, redactor: dict(
+            {k: None for k in er.TASK_RECORD_KEYS}, id=task['id'], asked=task['ask'],
+            should_leave=task['leaves'], found=[], requests=[], asks=0, shots=[], shots_withheld=[], seconds=0))
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        error = None
+        try:
+            code = er.main(['--only', 'take-a-snapshot'], environ={er.TOKEN_ENV: TOKEN}, preflight=lambda: None)
+        except BaseException as raised:  # noqa: B902 - a test of what main lets through
+            code, error = None, raised
+        findings = json.loads((work / 'findings.json').read_text()) if (work / 'findings.json').exists() else None
+        return code, error, calls, vm, findings, work
+
+    def assert_nothing_holds_the_token(self, work):
+        for path in work.rglob('*'):
+            if path.is_file():
+                self.assertNotIn(TOKEN.encode(), path.read_bytes(), path.name)
+
+    def test_a_run_that_goes_well_gives_the_token_back_and_keeps_no_disk(self):
+        code, error, calls, vm, findings, work = self.run_main()
+        self.assertEqual((code, error), (0, None))
+        self.assertEqual(calls.count('drive_task'), 1)
+        self.assertLess(calls.index('give_token'), calls.index('take_token'))
+        self.assertFalse(vm.disk.exists())
+        self.assertIs(findings['run']['scored'], False)
+        self.assertEqual(findings['run']['harness_version'], '2.1.400')
+        self.assert_nothing_holds_the_token(work)
+
+    def test_a_run_lever_will_not_sign_in_stops_before_its_tasks_and_says_why(self):
+        code, error, calls, vm, findings, work = self.run_main(
+            instance_ready=er.NotSignedIn(f'locked until #631; Lever said {TOKEN}'))
+        self.assertEqual(code, 1)
+        self.assertNotIn('drive_task', calls)
+        self.assertIn('take_token', calls)
+        self.assertIn('#631', findings['run']['stopped'])
+        self.assertFalse(vm.disk.exists())
+        self.assert_nothing_holds_the_token(work)
+
+    def test_a_token_store_that_breaks_partway_is_still_cleared(self):
+        code, error, calls, vm, findings, work = self.run_main(give_token=RuntimeError('ssh timed out'))
+        self.assertEqual(code, 1)
+        self.assertIn('take_token', calls)
+        self.assertFalse(vm.disk.exists())
+
+    def test_a_second_interrupt_while_collecting_diagnostics_still_deletes_the_disk(self):
+        code, error, calls, vm, findings, work = self.run_main(diagnose=KeyboardInterrupt())
+        self.assertIsInstance(error, KeyboardInterrupt)
+        self.assertFalse(vm.disk.exists())
+        self.assert_nothing_holds_the_token(work)
+
+    def test_a_disk_that_cannot_be_deleted_fails_the_run(self):
+        code, error, calls, vm, findings, work = self.run_main(deletes=False)
+        self.assertEqual(code, 1)
+        self.assertIn('disk', findings['run']['stopped'])
 
 
 class GivingTheTokenToLever(unittest.TestCase):
@@ -630,8 +946,11 @@ class ScoredRunsNeverCallARealModel(unittest.TestCase):
         text = (LAB / 'claude_check.py').read_text()
         self.assertIn('"ANTHROPIC_BASE_URL": f"http://127.0.0.1:{port}"', text)
 
+    def test_every_lab_module_but_the_exploratory_run_is_searched(self):
+        modules = {p.name for p in LAB.glob('*.py') if not p.name.startswith('test_')}
+        self.assertEqual(modules - set(self.SCORED), {'exploratory_run.py'})
+
     def test_the_exploratory_run_is_never_scored(self):
-        self.assertNotIn('exploratory', ' '.join(self.SCORED))
         with tempfile.TemporaryDirectory() as tmp:
             path = er.Findings(Path(tmp), {}).write()
             self.assertIs(json.loads(path.read_text())['run']['scored'], False)

@@ -339,11 +339,15 @@ lab/void/exploratory_run.py --only take-a-snapshot   # one task; may be given ag
 
 It builds Base with the lab account and boots a new copy of its disk, as the
 desktop check does. It unlocks, installs Claude Code by its recipe, so the
-guest needs the network, and writes Lever's settings: Claude Code on, OpenCode
-off, and new threads on Claude Fable 5.2 in Ask first. Then it types each task
-into a new thread from the Agent's surface. It says yes to every request,
-share, and ask, as the person who asked would, follows the turn to its end,
-and looks for what the task should have left behind.
+guest needs the network, waits for the person's keyring to unlock, and writes
+Lever's settings: Claude Code on, OpenCode off, and new threads on Claude
+Fable 5.2 in Ask first. Then it types each task into a new thread from the
+Agent's surface, summoned afresh so it has the keyboard whatever window the
+task's setup opened. It says yes to every
+request, share, and ask, as the person who asked would, one at a time as the
+drawer shows them, and picks the first option of each question. It follows
+the turn to its end, puts the drawer away, and looks for what the task should
+have left behind.
 
 **The sign-in comes from the runner's environment.** A person makes a token
 once, outside the repo, with `claude setup-token`, and sets it in
@@ -364,7 +368,8 @@ guest first if it will not stop. The lab account's password is published, so
 a disk that held the token is never kept. The run's log redacts the token. At
 the end, every file in the run's directory is searched for it, and any file
 it was in is named in the findings, with the token taken out. No shot is kept
-while the drawer's text holds it.
+while the drawer's text holds it, the last capture of a run included, nor
+while the drawer cannot be read.
 
 **Lever does not yet read a sensitive value from the keyring.** That is #631.
 Until it lands, Lever holds the instance locked. The run then says so and
@@ -385,13 +390,19 @@ looks a sensitive value up by others, change them to match.
   - `{"kind": "file", "path": PATH, "contains": TEXT}`: a file, `~` for the
     person's home, holds the text, if one is given.
   - `{"kind": "window", "app_id": ID, "in_agent_workspace": true}`: a window
-    of that app is open, in this thread's Agent's workspace if asked.
+    of that app is open, and, if asked, it is this thread's and on the
+    Agent's workspace, workspace 0. A thread's window moved to one of the
+    person's workspaces is not.
   - `{"kind": "snapshot", "label": LABEL}`: `crowbar snapshots list` lists
     a snapshot of that label.
   - `{"kind": "command", "run": COMMAND}`: the command exits 0, as root.
 - `setup` and `teardown`: steps run before and after, each
   `{"as": "root" | "person" | "app", "run": COMMAND}`. An `app` step starts
-  the command as the launcher starts an app.
+  the command through `crowbar-launcher as-app`, as an app the person starts,
+  and names the app ID of the window it opens in `"window"`. The run waits for
+  that window before it summons the drawer. A `pkill -f` pattern must not
+  match the step's own text, or it kills the shell running it: write
+  `'[a]pp-id x'`, not `'app-id x'`.
 - `person`: what the person gives, for whoever reads the task.
 - `minutes`: how long the turn is followed, 10 by default.
 
@@ -422,7 +433,7 @@ person. `findings.json` is:
       "thread": "<thread ID>", "model": "<the Model the thread reported>",
       "answer": "<the thread's last answer>",
       "turn_end": "done | failed | stopped | interrupted | timed out",
-      "requests": [{"kind": "...", "detail": "...", "answered": "once"}],
+      "requests": [{"kind": "...", "detail": "...", "answered": "once | the first option | null"}],
       "asks": 0,
       "shots": ["shots/<id>-01-asked.png"], "shots_withheld": [],
       "error": null, "seconds": 0
@@ -431,7 +442,10 @@ person. `findings.json` is:
 }
 ```
 
-`seen` says whether one thing a task should leave was there. It is a finding
+`requests` holds each request, question, and share the person answered.
+A share's `detail` is its label, and a request that offered no answer has
+`answered` null. `seen` says whether one thing a task should leave was there. It is a finding
 for whoever files from it, and the run adds none of them up. A task that
-broke has its `error`, and the run goes on to the next. `--no-build` makes
-`built` false: the run then booted the image the last build left.
+broke has its `error`, and the run goes on to the next. A run whose guest
+disk could not be deleted says so in `stopped`, and exits 1. `--no-build`
+makes `built` false: the run then booted the image the last build left.
