@@ -351,13 +351,17 @@ impl LeverSettingsView {
         }
     }
 
+    pub fn clear_edit_secret_input(&mut self, cx: &mut Context<Self>) {
+        self.edit_secret_input.update(cx, |i, cx| {
+            let _ = i.take_text(cx);
+        });
+    }
+
     pub fn clear_secret_inputs(&mut self, cx: &mut Context<Self>) {
         self.new_env_secret_input.update(cx, |i, cx| {
             let _ = i.take_text(cx);
         });
-        self.edit_secret_input.update(cx, |i, cx| {
-            let _ = i.take_text(cx);
-        });
+        self.clear_edit_secret_input(cx);
         self.wiz_new_env_secret_input.update(cx, |i, cx| {
             let _ = i.take_text(cx);
         });

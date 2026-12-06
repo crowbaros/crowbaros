@@ -175,10 +175,6 @@ impl MemoryKeyring {
         self.inner.lock().unwrap().locked = locked;
     }
 
-    pub fn is_locked(&self) -> bool {
-        self.inner.lock().unwrap().locked
-    }
-
     pub fn fail_next(&self, err: KeyringError) {
         self.inner.lock().unwrap().fail_next = Some(err);
     }
@@ -381,6 +377,35 @@ impl SecretServiceKeyring {
             .map_err(|e| KeyringError::Locked(format!("{KEYRING_LOCKED_DETAIL} ({e})")))
     }
 
+    fn get_property<T>(
+        &self,
+        conn: &Connection,
+        path: &str,
+        iface: &str,
+        prop: &str,
+        context: &str,
+    ) -> Result<T, KeyringError>
+    where
+        T: TryFrom<OwnedValue>,
+        T::Error: std::fmt::Display,
+    {
+        let reply = conn
+            .call_method(
+                Some(SECRETS_DEST),
+                path,
+                Some("org.freedesktop.DBus.Properties"),
+                "Get",
+                &(iface, prop),
+            )
+            .map_err(|e| classify_dbus_error(context, &e.to_string()))?;
+        let val: OwnedValue = reply
+            .body()
+            .deserialize()
+            .map_err(|e| KeyringError::Failed(format!("Keyring {context} reply was invalid: {e}")))?;
+        T::try_from(val)
+            .map_err(|e| KeyringError::Failed(format!("Keyring {context} property had unexpected type: {e}")))
+    }
+
     /// Resolves the unlocked default (or `login`) collection path, failing
     /// closed with [`KeyringError::Locked`] if no collection exists or it is
     /// locked. Never invokes `Unlock` (which would open a prompter).
@@ -402,21 +427,7 @@ impl SecretServiceKeyring {
             collection = OwnedObjectPath::try_from(LOGIN_COLLECTION_PATH)
                 .map_err(|e| KeyringError::Failed(format!("Invalid collection path: {e}")))?;
         }
-        let locked_reply = conn
-            .call_method(
-                Some(SECRETS_DEST),
-                collection.as_str(),
-                Some("org.freedesktop.DBus.Properties"),
-                "Get",
-                &(COLLECTION_IFACE, "Locked"),
-            )
-            .map_err(|e| classify_dbus_error("lock check", &e.to_string()))?;
-        let locked_val: OwnedValue = locked_reply
-            .body()
-            .deserialize()
-            .map_err(|e| KeyringError::Failed(format!("Keyring lock reply was invalid: {e}")))?;
-        let locked = bool::try_from(locked_val)
-            .map_err(|e| KeyringError::Failed(format!("Keyring lock property was not a boolean: {e}")))?;
+        let locked: bool = self.get_property(conn, collection.as_str(), COLLECTION_IFACE, "Locked", "lock check")?;
         if locked {
             return Err(KeyringError::Locked(KEYRING_LOCKED_DETAIL.to_string()));
         }
@@ -466,38 +477,11 @@ impl SecretServiceKeyring {
         conn: &Connection,
         item: &OwnedObjectPath,
     ) -> Result<HashMap<String, String>, KeyringError> {
-        let reply = conn
-            .call_method(
-                Some(SECRETS_DEST),
-                item.as_str(),
-                Some("org.freedesktop.DBus.Properties"),
-                "Get",
-                &(ITEM_IFACE, "Attributes"),
-            )
-            .map_err(|e| classify_dbus_error("attribute read", &e.to_string()))?;
-        let val: OwnedValue = reply
-            .body()
-            .deserialize()
-            .map_err(|e| KeyringError::Failed(format!("Keyring attributes reply was invalid: {e}")))?;
-        HashMap::<String, String>::try_from(val)
-            .map_err(|e| KeyringError::Failed(format!("Keyring attributes were not a string map: {e}")))
+        self.get_property(conn, item.as_str(), ITEM_IFACE, "Attributes", "attribute read")
     }
 
     fn item_is_locked(&self, conn: &Connection, item: &OwnedObjectPath) -> Result<bool, KeyringError> {
-        let reply = conn
-            .call_method(
-                Some(SECRETS_DEST),
-                item.as_str(),
-                Some("org.freedesktop.DBus.Properties"),
-                "Get",
-                &(ITEM_IFACE, "Locked"),
-            )
-            .map_err(|e| classify_dbus_error("item lock check", &e.to_string()))?;
-        let val: OwnedValue = reply
-            .body()
-            .deserialize()
-            .map_err(|e| KeyringError::Failed(format!("Keyring item lock reply was invalid: {e}")))?;
-        bool::try_from(val).map_err(|e| KeyringError::Failed(format!("Keyring item lock was not a boolean: {e}")))
+        self.get_property(conn, item.as_str(), ITEM_IFACE, "Locked", "item lock check")
     }
 
     fn delete_items(&self, conn: &Connection, items: &[OwnedObjectPath]) -> Result<(), KeyringError> {
@@ -817,13 +801,13 @@ fn subscribe_keyring_signals(conn: &Connection) -> Result<MessageIterator, zbus:
             .build(),
     ];
     for rule in &rules {
-        let _ = conn.call_method(
+        conn.call_method(
             Some("org.freedesktop.DBus"),
             "/org/freedesktop/DBus",
             Some("org.freedesktop.DBus"),
             "AddMatch",
             &(rule.to_string(),),
-        );
+        )?;
     }
     Ok(MessageIterator::from(conn))
 }

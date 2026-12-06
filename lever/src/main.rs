@@ -585,7 +585,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         let _ = log.write(Event::Error, &format!("harness settings: {err}"));
     }
     let keyring: std::sync::Arc<dyn Keyring> = std::sync::Arc::new(SecretServiceKeyring);
-    let mut service = Service::with_settings_and_keyring(
+    let mut service = Service::with_settings(
         store,
         settings_mgr,
         Box::new(ProductionHarnessFactory),

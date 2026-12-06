@@ -35,14 +35,11 @@ impl StaticReadyProber {
 
 impl InstanceProber for StaticReadyProber {
     fn probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
-        let (sensitive_env_set, keyring_locked, locked_detail) = if instance.sensitive_env.is_empty() {
-            (Vec::new(), false, None)
-        } else {
-            match self.keyring.status(&instance.id, &instance.sensitive_env) {
-                KeyringStatus::Locked(reason) => (Vec::new(), true, Some(reason)),
-                KeyringStatus::Unlocked { set } => (set, false, None),
-            }
-        };
+        let crate::probe::KeyringProbe {
+            sensitive_env_set,
+            keyring_locked,
+            locked_detail,
+        } = crate::probe::probe_keyring(instance, self.keyring.as_ref(), true);
         if !instance.enabled {
             return ProbeResult {
                 installed: true,
@@ -229,10 +226,34 @@ impl Service {
         self.refresh_keyring_instances(log)
     }
 
+    /// Queues a background probe for every instance that declares
+    /// `sensitive_env`.
+    pub(super) fn request_keyring_probe(&mut self) {
+        let affected: Vec<HarnessInstanceConfig> = self
+            .instances
+            .settings
+            .settings()
+            .instances
+            .iter()
+            .filter(|inst| !inst.sensitive_env.is_empty())
+            .cloned()
+            .collect();
+        if !affected.is_empty()
+            && let Some(runner) = self.instances.probe_runner.as_mut()
+        {
+            let generation = runner.request_probe(affected);
+            self.instances.requested_gen = generation;
+        }
+    }
+
     /// Triggers a keyring status refresh for all instances declaring
     /// `sensitive_env`. Used on Secret Service signals and when Fulcrum
     /// reports the desktop unlocked.
     pub(super) fn refresh_keyring_instances(&mut self, log: &mut Log) -> Effects {
+        if self.instances.dynamic_discovery {
+            self.request_keyring_probe();
+            return Effects::default();
+        }
         let affected: Vec<HarnessInstanceConfig> = self
             .instances
             .settings
@@ -243,13 +264,6 @@ impl Service {
             .cloned()
             .collect();
         if affected.is_empty() {
-            return Effects::default();
-        }
-        if self.instances.dynamic_discovery {
-            if let Some(runner) = self.instances.probe_runner.as_mut() {
-                let generation = runner.request_probe(affected);
-                self.instances.requested_gen = generation;
-            }
             return Effects::default();
         }
         // In-process tests without a background D-Bus daemon update
@@ -410,13 +424,47 @@ impl Service {
         // full background probe.
         let mut new_probed = HashMap::new();
         for inst in &next.instances {
-            let prev_same = prev
-                .instance(&inst.id)
-                .is_some_and(|old| old.enabled == inst.enabled && settings::launch_settings_equal(old, inst));
+            let old = prev.instance(&inst.id);
+            let prev_same =
+                old.is_some_and(|old| old.enabled == inst.enabled && settings::launch_settings_equal(old, inst));
             if prev_same && let Some(existing) = self.instances.probed.get(&inst.id) {
                 new_probed.insert(inst.id.clone(), existing.clone());
             } else if let Some(runner) = self.instances.probe_runner.as_ref() {
-                new_probed.insert(inst.id.clone(), runner.quick_probe(inst));
+                let mut quick = runner.quick_probe(inst);
+                // `SystemInstanceProber::quick_probe` skips D-Bus on the event
+                // loop and defaults to `keyring_locked = true` whenever
+                // `sensitive_env` is non-empty. If this instance already had a
+                // probed unlocked keyring, keep that unlocked state and the
+                // surviving `sensitive_env_set` entries until the background
+                // probe finishes instead of transiently flashing `Locked`.
+                if quick.keyring_locked
+                    && !inst.sensitive_env.is_empty()
+                    && old.is_some_and(|o| !o.sensitive_env.is_empty())
+                    && let Some(existing) = self.instances.probed.get(&inst.id)
+                    && !existing.keyring_locked
+                {
+                    quick.keyring_locked = false;
+                    quick.sensitive_env_set = existing
+                        .sensitive_env_set
+                        .iter()
+                        .filter(|k| inst.sensitive_env.contains(k))
+                        .cloned()
+                        .collect();
+                    if quick.state == InstanceState::Locked {
+                        quick.state = if !inst.enabled {
+                            InstanceState::Off
+                        } else if !matches!(existing.state, InstanceState::Off | InstanceState::Locked) {
+                            existing.state
+                        } else {
+                            match inst.kind {
+                                HarnessKind::Acp => InstanceState::Ready,
+                                HarnessKind::OpenCode | HarnessKind::ClaudeCode => InstanceState::NotSignedIn,
+                            }
+                        };
+                        quick.state_detail = None;
+                    }
+                }
+                new_probed.insert(inst.id.clone(), quick);
             }
         }
         self.instances.probed = new_probed;
@@ -1015,6 +1063,34 @@ impl Service {
         }
     }
 
+    /// Immediately reflects a successful keyring write or deletion in cached
+    /// probe state so callers and broadcasts stay accurate while the
+    /// background probe catches up.
+    fn apply_unlocked_secret_probe(&mut self, id: &str, added: &[String], removed: Option<&str>) {
+        let Some(inst) = self.instance_config(id).cloned() else {
+            return;
+        };
+        let Some(probe) = self.instances.probed.get_mut(id) else {
+            return;
+        };
+        probe.keyring_locked = false;
+        if let Some(removed_key) = removed {
+            probe.sensitive_env_set.retain(|k| k != removed_key);
+        }
+        for k in added {
+            if !probe.sensitive_env_set.contains(k) {
+                probe.sensitive_env_set.push(k.clone());
+            }
+        }
+        if probe.state == InstanceState::Locked && inst.enabled {
+            probe.state = match inst.kind {
+                HarnessKind::Acp => InstanceState::Ready,
+                HarnessKind::OpenCode | HarnessKind::ClaudeCode => InstanceState::NotSignedIn,
+            };
+            probe.state_detail = None;
+        }
+    }
+
     pub(super) fn handle_add_instance(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
         if let Some(outcome) = self.refuse_if_settings_error() {
             return outcome;
@@ -1083,24 +1159,7 @@ impl Service {
         let _ = log.write(Event::Harness, &format!("added harness instance '{id}'"));
         let effects = self.apply_settings_diff(&prev, log);
         if !stored_keys.is_empty() {
-            let kind = self.instance_config(&id).map(|c| c.kind);
-            if let Some(probe) = self.instances.probed.get_mut(&id) {
-                probe.keyring_locked = false;
-                for k in &stored_keys {
-                    if !probe.sensitive_env_set.contains(k) {
-                        probe.sensitive_env_set.push(k.clone());
-                    }
-                }
-                if probe.state == InstanceState::Locked
-                    && let Some(kind) = kind
-                {
-                    probe.state = match kind {
-                        HarnessKind::Acp => InstanceState::Ready,
-                        HarnessKind::OpenCode | HarnessKind::ClaudeCode => InstanceState::NotSignedIn,
-                    };
-                    probe.state_detail = None;
-                }
-            }
+            self.apply_unlocked_secret_probe(&id, &stored_keys, None);
         }
         self.pending_peer_replies.extend(effects.replies);
         let status = self
@@ -1314,32 +1373,7 @@ impl Service {
         // the new secret.
         self.mark_instance_slots_stale(instance_id, log);
         self.catalog.clear_instance_catalog(instance_id);
-        if let Some(inst) = self.instance_config(instance_id).cloned() {
-            if self.instances.dynamic_discovery {
-                if let Some(probe) = self.instances.probed.get_mut(instance_id) {
-                    probe.keyring_locked = false;
-                    if !probe.sensitive_env_set.iter().any(|k| k == name) {
-                        probe.sensitive_env_set.push(name.to_string());
-                    }
-                    if probe.state == InstanceState::Locked {
-                        probe.state = match inst.kind {
-                            HarnessKind::Acp => InstanceState::Ready,
-                            HarnessKind::OpenCode | HarnessKind::ClaudeCode => InstanceState::NotSignedIn,
-                        };
-                        probe.state_detail = None;
-                    }
-                }
-                if let Some(runner) = self.instances.probe_runner.as_mut() {
-                    let generation = runner.request_probe(vec![inst]);
-                    self.instances.requested_gen = generation;
-                    self.instances.settings_probe_gen = generation;
-                }
-            } else if let Some(runner) = self.instances.probe_runner.as_ref() {
-                self.instances
-                    .probed
-                    .insert(instance_id.to_string(), runner.quick_probe(&inst));
-            }
-        }
+        self.apply_unlocked_secret_probe(instance_id, &[name.to_string()], None);
         self.pending_peer_replies.extend(effects.replies);
         effects.broadcasts = vec![self.instances_broadcast()];
         let status = self
@@ -1383,14 +1417,7 @@ impl Service {
         let effects = self.apply_settings_diff(&prev, log);
         self.mark_instance_slots_stale(instance_id, log);
         self.catalog.clear_instance_catalog(instance_id);
-        if let Some(inst) = self.instance_config(instance_id).cloned()
-            && let Some(probe) = self.instances.probed.get_mut(instance_id)
-        {
-            probe.sensitive_env_set.retain(|k| k != name);
-            if inst.sensitive_env.is_empty() {
-                probe.keyring_locked = false;
-            }
-        }
+        self.apply_unlocked_secret_probe(instance_id, &[], Some(name));
         self.pending_peer_replies.extend(effects.replies);
         let status = self
             .instance_config(instance_id)

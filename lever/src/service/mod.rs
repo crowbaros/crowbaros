@@ -416,35 +416,6 @@ impl Service {
     #[allow(clippy::too_many_arguments)]
     pub fn with_settings(
         store: Store,
-        settings_mgr: SettingsManager,
-        harness_factory: Box<dyn HarnessFactory>,
-        prober: Box<dyn InstanceProber>,
-        fulcrum_wayland_socket: Option<PathBuf>,
-        tool_socket: PathBuf,
-        idle_timeout: Duration,
-        stop_timeout: Duration,
-        wake_quiet: Duration,
-        discovery_debounce: Duration,
-    ) -> Self {
-        Self::with_settings_and_keyring(
-            store,
-            settings_mgr,
-            harness_factory,
-            prober,
-            std::sync::Arc::new(LockedKeyring),
-            fulcrum_wayland_socket,
-            tool_socket,
-            idle_timeout,
-            stop_timeout,
-            wake_quiet,
-            discovery_debounce,
-        )
-    }
-
-    /// Constructs Lever's service with an explicit [`Keyring`] seam.
-    #[allow(clippy::too_many_arguments)]
-    pub fn with_settings_and_keyring(
-        store: Store,
         mut settings_mgr: SettingsManager,
         harness_factory: Box<dyn HarnessFactory>,
         prober: Box<dyn InstanceProber>,
@@ -631,19 +602,6 @@ impl Service {
         self.cgroups = cgroups;
     }
 
-    /// Replaces the keyring seam (and updates the in-process static prober for
-    /// unit tests without a session bus).
-    pub fn set_keyring_for_tests(&mut self, keyring: std::sync::Arc<dyn Keyring>) {
-        self.instances.keyring = std::sync::Arc::clone(&keyring);
-        let prober = Box::new(instances::StaticReadyProber::new(keyring));
-        let mut probed = HashMap::new();
-        for inst in &self.instances.settings.settings().instances {
-            probed.insert(inst.id.clone(), prober.quick_probe(inst));
-        }
-        self.instances.probed = probed;
-        self.instances.probe_runner = crate::probe::ProbeRunner::new(prober).ok();
-    }
-
     /// Drains queued `crowbar_agent_context_v1` and `crowbar_thread_socket_v1`
     /// events on Lever's persistent Fulcrum Wayland connection and resolves
     /// any in-turn waits woken by desktop window events.
@@ -662,21 +620,7 @@ impl Service {
         self.instances.last_desktop_locked = desktop_locked;
         let mut effects = self.process_waits();
         if desktop_unlocked && self.instances.probed.values().any(|p| p.keyring_locked) {
-            let affected: Vec<HarnessInstanceConfig> = self
-                .instances
-                .settings
-                .settings()
-                .instances
-                .iter()
-                .filter(|inst| !inst.sensitive_env.is_empty())
-                .cloned()
-                .collect();
-            if !affected.is_empty()
-                && let Some(runner) = self.instances.probe_runner.as_mut()
-            {
-                let generation = runner.request_probe(affected);
-                self.instances.requested_gen = generation;
-            }
+            self.request_keyring_probe();
         }
         self.refresh_idle_timers();
         effects.broadcasts.extend(self.turns.activity_changed());

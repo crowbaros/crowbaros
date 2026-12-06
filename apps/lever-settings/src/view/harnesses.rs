@@ -897,15 +897,10 @@ fn render_instance_detail(
                                 view.action_cb(cx, move |this, _, cx| {
                                     if this.editing_secret_var.as_deref() == Some(key_for_edit.as_str()) {
                                         this.editing_secret_var = None;
-                                        this.edit_secret_input.update(cx, |i, cx| {
-                                            let _ = i.take_text(cx);
-                                        });
                                     } else {
                                         this.editing_secret_var = Some(key_for_edit.clone());
-                                        this.edit_secret_input.update(cx, |i, cx| {
-                                            let _ = i.take_text(cx);
-                                        });
                                     }
+                                    this.clear_edit_secret_input(cx);
                                     cx.notify();
                                 }),
                             ))
@@ -922,9 +917,7 @@ fn render_instance_detail(
                             view.action_cb(cx, move |this, _, cx| {
                                 if this.editing_secret_var.as_deref() == Some(key_for_remove.as_str()) {
                                     this.editing_secret_var = None;
-                                    this.edit_secret_input.update(cx, |i, cx| {
-                                        let _ = i.take_text(cx);
-                                    });
+                                    this.clear_edit_secret_input(cx);
                                 }
                                 this.state.remove_sensitive_env(&key_for_remove, this.backend.as_ref());
                                 cx.notify();
@@ -959,9 +952,7 @@ fn render_instance_detail(
                         view.action_cb(cx, move |this, _, cx| {
                             let val = SecretValue::new(this.edit_secret_input.read(cx).text().to_string());
                             if this.state.set_sensitive_env(&key_for_save, val, this.backend.as_ref()) {
-                                this.edit_secret_input.update(cx, |i, cx| {
-                                    let _ = i.take_text(cx);
-                                });
+                                this.clear_edit_secret_input(cx);
                                 this.editing_secret_var = None;
                             }
                             cx.notify();
@@ -1836,24 +1827,34 @@ fn render_add_wizard(
                                         wiz_add_env_focused,
                                         palette,
                                         view.action_cb(cx, |this, _, cx| {
-                                            let k = this.wiz_new_env_key_input.update(cx, |i, cx| i.take_text(cx));
+                                            let k = this.wiz_new_env_key_input.read(cx).text().to_string();
                                             let key = k.trim();
                                             if key.is_empty() {
                                                 return;
                                             }
                                             if this.wiz_new_env_sensitive {
-                                                let v =
+                                                let v = this.wiz_new_env_secret_input.read(cx).text().to_string();
+                                                if v.is_empty() {
+                                                    if let Some(w) = this.state.add_wizard.as_mut() {
+                                                        w.error = Some(format!("Enter a secret value for {key}."));
+                                                    }
+                                                    cx.notify();
+                                                    return;
+                                                }
+                                                let _ = this.wiz_new_env_key_input.update(cx, |i, cx| i.take_text(cx));
+                                                let _ =
                                                     this.wiz_new_env_secret_input.update(cx, |i, cx| i.take_text(cx));
-                                                if !v.is_empty()
-                                                    && let Some(w) = this.state.add_wizard.as_mut()
-                                                {
+                                                if let Some(w) = this.state.add_wizard.as_mut() {
+                                                    w.error = None;
                                                     w.env.retain(|(ek, _)| ek != key);
                                                     w.sensitive_env.retain(|(ek, _)| ek != key);
                                                     w.sensitive_env.push((key.to_string(), SecretValue::new(v)));
                                                 }
                                             } else {
+                                                let _ = this.wiz_new_env_key_input.update(cx, |i, cx| i.take_text(cx));
                                                 let v = this.wiz_new_env_val_input.update(cx, |i, cx| i.take_text(cx));
                                                 if let Some(w) = this.state.add_wizard.as_mut() {
+                                                    w.error = None;
                                                     w.sensitive_env.retain(|(ek, _)| ek != key);
                                                     w.env.retain(|(ek, _)| ek != key);
                                                     w.env.push((key.to_string(), v));

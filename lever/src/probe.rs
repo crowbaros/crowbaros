@@ -105,20 +105,43 @@ impl InstanceProber for SystemInstanceProber {
     }
 }
 
-fn probe_keyring(
+/// Summary of an instance's keyring state during probing.
+pub(crate) struct KeyringProbe {
+    pub sensitive_env_set: Vec<String>,
+    pub keyring_locked: bool,
+    pub locked_detail: Option<String>,
+}
+
+pub(crate) fn probe_keyring(
     instance: &HarnessInstanceConfig,
     keyring: &dyn Keyring,
     query_keyring: bool,
-) -> (Vec<String>, bool, Option<String>) {
+) -> KeyringProbe {
     if instance.sensitive_env.is_empty() {
-        return (Vec::new(), false, None);
+        return KeyringProbe {
+            sensitive_env_set: Vec::new(),
+            keyring_locked: false,
+            locked_detail: None,
+        };
     }
     if !query_keyring {
-        return (Vec::new(), true, Some(KEYRING_LOCKED_DETAIL.to_string()));
+        return KeyringProbe {
+            sensitive_env_set: Vec::new(),
+            keyring_locked: true,
+            locked_detail: Some(KEYRING_LOCKED_DETAIL.to_string()),
+        };
     }
     match keyring.status(&instance.id, &instance.sensitive_env) {
-        KeyringStatus::Locked(reason) => (Vec::new(), true, Some(reason)),
-        KeyringStatus::Unlocked { set } => (set, false, None),
+        KeyringStatus::Locked(reason) => KeyringProbe {
+            sensitive_env_set: Vec::new(),
+            keyring_locked: true,
+            locked_detail: Some(reason),
+        },
+        KeyringStatus::Unlocked { set } => KeyringProbe {
+            sensitive_env_set: set,
+            keyring_locked: false,
+            locked_detail: None,
+        },
     }
 }
 
@@ -126,7 +149,11 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
     let env = settings::effective_env(instance);
     let program_path = resolve_executable(&instance.program, &env);
     let should_probe_version = run_version && (instance.kind != HarnessKind::Acp || instance.args.is_empty());
-    let (sensitive_env_set, keyring_locked, locked_detail) = probe_keyring(instance, keyring, run_version);
+    let KeyringProbe {
+        sensitive_env_set,
+        keyring_locked,
+        locked_detail,
+    } = probe_keyring(instance, keyring, run_version);
 
     if !instance.enabled {
         let version = if should_probe_version {

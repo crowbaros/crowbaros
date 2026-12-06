@@ -394,7 +394,7 @@ pub fn validate_instance(inst: &HarnessInstanceConfig) -> Result<(), String> {
         }
     }
     for (k, v) in &inst.env {
-        if k.is_empty() || k.contains('=') || k.contains('\0') || has_control(k) {
+        if !is_valid_env_name(k) {
             return Err(format!(
                 "Invalid environment variable name {:?} for harness instance '{}'.",
                 k, inst.id

@@ -115,10 +115,11 @@ fn wait_for_probe(svc: &mut Service, log: &mut Log) {
     }
 }
 
-fn make_service(
+fn make_service_with_prober(
     dir: &TempDir,
     initial_settings: Option<LeverSettings>,
     keyring: Arc<MemoryKeyring>,
+    prober: Box<dyn InstanceProber>,
 ) -> (
     Service,
     Log,
@@ -138,13 +139,11 @@ fn make_service(
     let settings_mgr = SettingsManager::from_file(settings_path.clone());
     let (factory, spawned) = RecordingFactory::new();
     let kr_dyn: Arc<dyn Keyring> = keyring;
-    let svc = Service::with_settings_and_keyring(
+    let svc = Service::with_settings(
         store,
         settings_mgr,
         Box::new(factory),
-        Box::new(FakeProber {
-            keyring: Arc::clone(&kr_dyn),
-        }),
+        prober,
         kr_dyn,
         None,
         dir.0.join("tools.sock"),
@@ -156,6 +155,36 @@ fn make_service(
     (svc, log, spawned, settings_path, db_path, log_path)
 }
 
+fn make_service(
+    dir: &TempDir,
+    initial_settings: Option<LeverSettings>,
+    keyring: Arc<MemoryKeyring>,
+) -> (
+    Service,
+    Log,
+    Arc<Mutex<Vec<HarnessConfig>>>,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
+    let kr_dyn: Arc<dyn Keyring> = keyring.clone();
+    make_service_with_prober(dir, initial_settings, keyring, Box::new(FakeProber { keyring: kr_dyn }))
+}
+
+fn instances_reply(svc: &mut Service, log: &mut Log, peer_id: u64, is_person: bool) -> Value {
+    let out = svc.handle_request(peer_id, is_person, false, &json!({ "op": "instances" }), log);
+    if let Some(reply) = out.reply {
+        return reply;
+    }
+    for _ in 0..200 {
+        let effects = svc.on_probe_ready(log);
+        if let Some(reply) = effects.replies.into_iter().find(|r| r.peer_id == peer_id) {
+            return reply.message;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("timed out waiting for deferred instances reply");
+}
 fn find_instance<'a>(reply: &'a Value, id: &str) -> &'a Value {
     reply["instances"]
         .as_array()
@@ -226,8 +255,7 @@ fn sensitive_value_never_reaches_file_record_log_or_any_reply() {
 
     // Every person-socket and surface-socket inspection reply must omit the secret.
     for is_person in [true, false] {
-        let insts = svc.handle_request(1, is_person, false, &json!({ "op": "instances" }), &mut log);
-        let reply = insts.reply.expect("instances reply");
+        let reply = instances_reply(&mut svc, &mut log, 1, is_person);
         assert!(!reply.to_string().contains(sentinel));
         let work = find_instance(&reply, "work-acp");
         if is_person {
@@ -347,8 +375,8 @@ fn locked_state_refusals_and_automatic_recovery_at_unlock_without_a_bus() {
     wait_for_probe(&mut svc, &mut log);
 
     // Locked status reported on person socket.
-    let insts = svc.handle_request(1, true, false, &json!({ "op": "instances" }), &mut log);
-    let sec = find_instance(insts.reply.as_ref().unwrap(), "secret-acp");
+    let insts = instances_reply(&mut svc, &mut log, 1, true);
+    let sec = find_instance(&insts, "secret-acp");
     assert_eq!(sec["state"], "locked", "{sec}");
     assert_eq!(sec["keyring_locked"], true, "{sec}");
     assert!(sec.get("sensitive_env_set").is_none());
@@ -443,15 +471,12 @@ fn locked_state_refusals_and_automatic_recovery_at_unlock_without_a_bus() {
     assert_eq!(rm_plain["reply"], "ok", "{rm_plain}");
 
     // Unlock the keyring and fire the watcher signal: Lever recovers by itself.
+    wait_for_probe(&mut svc, &mut log);
     keyring.set_locked(false);
     notifier.notify();
     let _ = svc.on_keyring_changed(&mut log);
-    wait_for_probe(&mut svc, &mut log);
 
-    let insts_after = svc
-        .handle_request(1, true, false, &json!({ "op": "instances" }), &mut log)
-        .reply
-        .unwrap();
+    let insts_after = instances_reply(&mut svc, &mut log, 1, true);
     let sec_after = find_instance(&insts_after, "secret-acp");
     assert_eq!(sec_after["state"], "ready", "{sec_after}");
     assert!(sec_after.get("keyring_locked").is_none());
@@ -588,10 +613,7 @@ fn removing_variable_instance_or_resetting_builtin_removes_keyring_entries() {
         .reply
         .unwrap();
     assert_eq!(fail["code"], "keyring-error", "{fail}");
-    let insts = svc
-        .handle_request(1, true, false, &json!({ "op": "instances" }), &mut log)
-        .reply
-        .unwrap();
+    let insts = instances_reply(&mut svc, &mut log, 1, true);
     let oc = find_instance(&insts, "opencode");
     assert!(oc.get("sensitive_env").is_none());
 }
@@ -678,4 +700,236 @@ fn rotating_a_sensitive_value_passes_the_new_secret_to_the_next_harness_start() 
             .iter()
             .any(|(k, v)| k == "API_KEY" && v == "secret-v2")
     );
+}
+
+#[test]
+fn reset_and_existing_thread_follow_ups_are_refused_when_locked() {
+    let dir = TempDir::new();
+    let keyring = MemoryKeyring::unlocked();
+    let (mut svc, mut log, factory, _settings_path, _db_path, _log_path) =
+        make_service(&dir, None, Arc::clone(&keyring));
+    let (signal, notifier) = KeyringSignal::new().unwrap();
+    svc.set_keyring_signal(signal);
+    wait_for_probe(&mut svc, &mut log);
+
+    // Give built-in `opencode` a sensitive variable and start a thread while unlocked.
+    let set_oc = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "set-instance-secret", "instance": "opencode", "name": "OPENAI_API_KEY", "value": "sk-reset-test" }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(set_oc["reply"], "instance", "{set_oc}");
+    wait_for_probe(&mut svc, &mut log);
+
+    let sent = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "thread": null, "instance": "opencode", "text": "hello" }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let thread_id = sent["thread"].as_str().unwrap().to_string();
+    assert_eq!(factory.lock().unwrap().len(), 1);
+
+    // Lock the keyring and notify Lever.
+    keyring.set_locked(true);
+    notifier.notify();
+    let _ = svc.on_keyring_changed(&mut log);
+    wait_for_probe(&mut svc, &mut log);
+
+    // `reset-instance` on built-in `opencode` must be refused `locked`.
+    let reset_err = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "reset-instance", "id": "opencode" }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(reset_err["reply"], "error", "{reset_err}");
+    assert_eq!(reset_err["code"], "locked", "{reset_err}");
+    assert!(keyring.contains("opencode", "OPENAI_API_KEY"));
+
+    // Sending a follow-up turn on the existing thread is refused `locked`.
+    let send_err = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "thread": thread_id, "text": "follow up" }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(send_err["reply"], "error", "{send_err}");
+    assert_eq!(send_err["code"], "locked", "{send_err}");
+    assert_eq!(factory.lock().unwrap().len(), 1);
+
+    // Resuming the thread still returns its stored record without leaking secrets.
+    let resume_ok = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "resume", "thread": thread_id }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(resume_ok["reply"], "resumed", "{resume_ok}");
+    assert!(!resume_ok.to_string().contains("sk-reset-test"));
+}
+
+/// Prober whose `quick_probe` skips keyring queries (returning `Locked`
+/// whenever `sensitive_env` is non-empty), matching `SystemInstanceProber`.
+struct QuickLockedProber {
+    inner: FakeProber,
+}
+
+impl InstanceProber for QuickLockedProber {
+    fn probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
+        self.inner.probe(instance)
+    }
+
+    fn quick_probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
+        if !instance.enabled {
+            return ProbeResult {
+                installed: true,
+                state: InstanceState::Off,
+                version: None,
+                signed_in_as: None,
+                state_detail: None,
+                sensitive_env_set: Vec::new(),
+                keyring_locked: !instance.sensitive_env.is_empty(),
+            };
+        }
+        if !instance.sensitive_env.is_empty() {
+            return ProbeResult {
+                installed: true,
+                state: InstanceState::Locked,
+                version: None,
+                signed_in_as: None,
+                state_detail: Some(crowbar_lever::keyring::KEYRING_LOCKED_DETAIL.into()),
+                sensitive_env_set: Vec::new(),
+                keyring_locked: true,
+            };
+        }
+        self.inner.probe(instance)
+    }
+}
+
+#[test]
+fn secret_and_settings_edits_on_unlocked_instance_never_flash_locked_or_wipe_set_names() {
+    let dir = TempDir::new();
+    let keyring = MemoryKeyring::unlocked();
+    let kr_dyn: Arc<dyn Keyring> = keyring.clone();
+    let prober = Box::new(QuickLockedProber {
+        inner: FakeProber { keyring: kr_dyn },
+    });
+    let (mut svc, mut log, _factory, _settings_path, _db_path, _log_path) =
+        make_service_with_prober(&dir, None, Arc::clone(&keyring), prober);
+    wait_for_probe(&mut svc, &mut log);
+
+    // Add a custom instance with KEY_A.
+    let added = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({
+                "op": "add-instance",
+                "instance": {
+                    "id": "quick-acp",
+                    "kind": "acp",
+                    "name": "Quick ACP",
+                    "accent": "#49D7E8",
+                    "enabled": true,
+                    "program": "/bin/true"
+                },
+                "secrets": { "KEY_A": "val-a" }
+            }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(added["instance"]["state"], "ready", "{added}");
+    assert_eq!(added["instance"]["sensitive_env_set"], json!(["KEY_A"]), "{added}");
+    wait_for_probe(&mut svc, &mut log);
+
+    // Adding a second secret KEY_B must preserve KEY_A in the immediate reply
+    // and stay unlocked before the background probe completes.
+    let set_b = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "set-instance-secret", "instance": "quick-acp", "name": "KEY_B", "value": "val-b" }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(set_b["instance"]["state"], "ready", "{set_b}");
+    assert!(set_b["instance"].get("keyring_locked").is_none(), "{set_b}");
+    assert_eq!(
+        set_b["instance"]["sensitive_env_set"],
+        json!(["KEY_A", "KEY_B"]),
+        "{set_b}"
+    );
+    wait_for_probe(&mut svc, &mut log);
+
+    // Removing KEY_A while KEY_B remains must keep KEY_B set and stay unlocked
+    // in the immediate reply (not flash `locked`).
+    let rm_a = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "remove-instance-secret", "instance": "quick-acp", "name": "KEY_A" }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(rm_a["instance"]["state"], "ready", "{rm_a}");
+    assert!(rm_a["instance"].get("keyring_locked").is_none(), "{rm_a}");
+    assert_eq!(rm_a["instance"]["sensitive_env_set"], json!(["KEY_B"]), "{rm_a}");
+    wait_for_probe(&mut svc, &mut log);
+
+    // Updating launch args on an unlocked instance with sensitive_env must not
+    // transiently flip it to `locked` or drop KEY_B from `sensitive_env_set`.
+    let upd = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({
+                "op": "update-instance",
+                "instance": {
+                    "id": "quick-acp",
+                    "kind": "acp",
+                    "name": "Quick ACP",
+                    "accent": "#49D7E8",
+                    "enabled": true,
+                    "program": "/bin/true",
+                    "args": ["--verbose"],
+                    "sensitive_env": ["KEY_B"]
+                }
+            }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(upd["instance"]["state"], "ready", "{upd}");
+    assert!(upd["instance"].get("keyring_locked").is_none(), "{upd}");
+    assert_eq!(upd["instance"]["sensitive_env_set"], json!(["KEY_B"]), "{upd}");
 }
