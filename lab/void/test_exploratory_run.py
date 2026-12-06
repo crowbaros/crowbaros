@@ -657,13 +657,38 @@ class DrivingATask(unittest.TestCase):
             self.assertIn('"thread": "t1"', drawer.ran[stop])
             self.assertLess(stop, drawer.ran.index('xbps-remove -y tree'))
 
-    def test_a_turn_that_will_not_stop_is_said_in_its_record(self):
+    def test_a_task_that_breaks_while_its_turn_runs_stops_the_turn_before_its_teardown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            drawer = FakeDrawer(tmp, [working()])
+            original = drawer.capture
+
+            def capture(name, head=0):
+                if drawer.typed:
+                    raise RuntimeError('no capture')
+                original(name, head)
+            drawer.capture = capture
+            task = self.task(teardown=[{'as': 'root', 'run': 'xbps-remove -y tree'}])
+            record = self.drive(drawer, task)
+            self.assertIn('no capture', record['error'])
+            stop = next(n for n, c in enumerate(drawer.ran) if '"op": "stop"' in c)
+            self.assertLess(stop, drawer.ran.index('xbps-remove -y tree'))
+
+    def test_a_task_whose_turn_ended_asks_lever_to_stop_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            drawer = FakeDrawer(tmp, [working(), done()])
+            self.drive(drawer)
+            self.assertFalse([c for c in drawer.ran if '"op": "stop' in c])
+
+    def test_a_turn_that_will_not_stop_ends_the_run(self):
         with tempfile.TemporaryDirectory() as tmp:
             drawer = FakeDrawer(tmp, [working()])
             drawer.stops = False
-            record = self.drive(drawer, clock=iter(range(0, 10 ** 6, 30)).__next__)
-            self.assertEqual(record['turn_end'], 'timed out')
-            self.assertIn('did not stop', record['error'])
+            with self.assertRaises(er.TurnWouldNotStop) as raised:
+                er.drive_task(drawer, self.task(), er.Redactor(TOKEN), poll=0, sleep=lambda seconds: None,
+                              clock=iter(range(0, 10 ** 6, 30)).__next__)
+            self.assertEqual(raised.exception.record['turn_end'], 'timed out')
+            self.assertIn('did not stop', raised.exception.record['error'])
+
 
     def test_a_request_with_no_answers_is_a_finding_and_not_a_crash(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -992,6 +1017,18 @@ class TheWholeRun(unittest.TestCase):
         self.assertEqual(findings['run']['harness_version'], '2.1.400')
         self.assert_nothing_holds_the_token(work)
 
+    def test_a_run_whose_turn_would_not_stop_keeps_the_tasks_record_and_ends_there(self):
+        record = dict({k: None for k in er.TASK_RECORD_KEYS}, id='take-a-snapshot', asked='x', should_leave=[],
+                      found=[], requests=[], asks=0, shots=[], shots_withheld=[], seconds=0,
+                      turn_end='timed out', error='the turn did not stop when asked')
+        code, error, calls, vm, findings, work = self.run_main(drive_task=er.TurnWouldNotStop(record))
+        self.assertEqual(code, 1)
+        self.assertIsNone(error)
+        self.assertEqual([t['id'] for t in findings['tasks']], ['take-a-snapshot'])
+        self.assertIn('take-a-snapshot', findings['run']['stopped'])
+        self.assertIn('did not stop', findings['run']['stopped'])
+        self.assertFalse(vm.disk.exists())
+
     def test_a_run_lever_will_not_sign_in_stops_before_its_tasks_and_says_why(self):
         code, error, calls, vm, findings, work = self.run_main(
             instance_ready=er.NotSignedIn(f'Lever holds the Claude Code instance locked; Lever said {TOKEN}'))
@@ -1024,7 +1061,7 @@ class GivingTheTokenToLever(unittest.TestCase):
     """Lever reads the token from the keyring as it starts Claude Code. While
     it holds the instance locked it cannot, and the run says so and stops."""
 
-    def session(self, state):
+    def session(self, state, in_keyring=(er.HARNESS_TOKEN_VAR,)):
         sent = []
 
         class Guest:
@@ -1034,6 +1071,7 @@ class GivingTheTokenToLever(unittest.TestCase):
                     reply = {'reply': 'instances', 'instances': [
                         {'id': er.INSTANCE_ID, 'kind': 'claude-code', 'state': state,
                          'state_detail': 'Keyring is locked.' if state == 'locked' else None,
+                         'sensitive_env_set': list(in_keyring),
                          'version': '2.1.400', 'signed_in_as': 'lab@example.org' if state == 'signed-in' else None}]}
                     return subprocess.CompletedProcess([], 0, json.dumps(reply), '')
                 return subprocess.CompletedProcess([], 0, '', '')
@@ -1062,6 +1100,29 @@ class GivingTheTokenToLever(unittest.TestCase):
             er.instance_ready(session)
         self.assertIn('locked', str(raised.exception))
         self.assertIn('Keyring is locked.', str(raised.exception))
+
+    def test_an_instance_lever_calls_not_signed_in_goes_on_when_the_keyring_holds_its_token(self):
+        # Lever's probe does not see a token held in the keyring (#663), and
+        # still gives it to Claude Code as a turn starts.
+        session, _ = self.session('not-signed-in')
+        status = er.instance_ready(session)
+        self.assertEqual(status['state'], 'not-signed-in')
+        note = er.sign_in_note(status)
+        self.assertIn('not-signed-in', note)
+        self.assertIn('#663', note)
+
+    def test_an_instance_whose_token_lever_does_not_find_in_the_keyring_stops_the_run(self):
+        for state in ('not-signed-in', 'signed-in'):
+            session, _ = self.session(state, in_keyring=())
+            with self.assertRaises(er.NotSignedIn) as raised:
+                er.instance_ready(session)
+            self.assertIn('keyring', str(raised.exception), state)
+
+    def test_an_instance_that_is_not_installed_or_too_old_stops_the_run(self):
+        for state in ('not-installed', 'unsupported-version', 'off'):
+            session, _ = self.session(state)
+            with self.assertRaises(er.NotSignedIn):
+                er.instance_ready(session)
 
     def test_a_signed_in_instance_says_who_and_which_version(self):
         session, _ = self.session('signed-in')

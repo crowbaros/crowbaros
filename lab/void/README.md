@@ -375,9 +375,13 @@ while the drawer cannot be read.
 Lever reads the token from the keyring as it starts Claude Code (#631). The
 keyring item's attributes are `KEYRING_ATTRIBUTES` in `exploratory_run.py`,
 and a test holds them to the ones Lever looks a sensitive value up by, in
-`lever/src/keyring.rs`. While Lever holds the instance locked it cannot read
-the token. The run then says so and stops before the first task, with its
-findings saying why. No run has yet stored the token this way in a guest.
+`lever/src/keyring.rs`. The run goes on to its tasks once Lever lists the
+token as set in the keyring for the instance. Lever's probe does not see a
+token held there, so it may still report the instance `not-signed-in`
+(#663), and the findings say what it reported. While Lever holds the
+instance locked, or does not find the token, the run says so and stops
+before the first task, with its findings saying why. No run has yet stored
+the token this way in a guest.
 
 ### Tasks
 
@@ -451,6 +455,8 @@ for whoever files from it, and the run adds none of them up. A task that
 broke has its `error`, and the run goes on to the next. A turn that runs
 out of its task's minutes is stopped through Lever before the task's
 teardown, so it cannot go on changing the guest under the next task; one
-that does not stop says so in the task's `error`. A run whose guest
+that does not stop says so in the task's `error` and ends the run there,
+with `stopped` naming the task. A task that breaks while its turn runs has
+the turn stopped the same way. A run whose guest
 disk could not be deleted says so in `stopped`, and exits 1. `--no-build`
 makes `built` false: the run then booted the image the last build left.

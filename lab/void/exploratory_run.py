@@ -99,6 +99,15 @@ class NotSignedIn(RuntimeError):
     """Claude Code is not signed in, so no task can run."""
 
 
+class TurnWouldNotStop(RuntimeError):
+    """A task's turn went on after Lever was asked to stop it, so what it does
+    next would show in every later task. `record` is the task's."""
+
+    def __init__(self, record):
+        super().__init__(record['error'])
+        self.record = record
+
+
 def read_token(environ):
     """The token in the runner's environment, or MissingToken saying how to
     make one. Never Claude Code's own variable: that may be a person's."""
@@ -252,7 +261,9 @@ def take_token(session):
 
 def instance_ready(session):
     """Asks Lever to look at the Claude Code instance, and returns its status
-    when it is signed in. Otherwise NotSignedIn says why."""
+    when Lever finds the token in the keyring for it. Lever's probe does not
+    see a token held there (#663), so it may still call the instance not
+    signed in. Otherwise NotSignedIn says why."""
     person, _ = session.person()
     ask = guest.ask_framed(LEVER_PERSON_SOCKET, {'op': 'check-instances', 'id': INSTANCE_ID},
                            timeout=60, strict=True)
@@ -269,17 +280,25 @@ def instance_ready(session):
         raise NotSignedIn(
             f'Lever holds the Claude Code instance locked: {status.get("state_detail") or "no detail"} '
             'It cannot read the token from the keyring, so the run stops before its first task.')
-    if state != 'signed-in':
+    if state not in ('signed-in', 'not-signed-in'):
         raise NotSignedIn(f'The Claude Code instance is {state}: {status.get("state_detail") or "no detail"}')
+    if HARNESS_TOKEN_VAR not in (status.get('sensitive_env_set') or []):
+        raise NotSignedIn(
+            f"Lever does not find {HARNESS_TOKEN_VAR} in the person's keyring for the Claude Code instance, "
+            'so Claude Code would start without it. The run stops before its first task.')
     return status
 
 
 def sign_in_note(status):
     """What the sign-in took, for the findings. Never whose account it is:
     findings are filed as public issues."""
-    return (f"{TOKEN_ENV} from the runner, given to Claude Code as {HARNESS_TOKEN_VAR}, the "
+    note = (f"{TOKEN_ENV} from the runner, given to Claude Code as {HARNESS_TOKEN_VAR}, the "
             f"instance's sensitive value in the person's keyring; Lever reports the instance "
             f"{status.get('state')}")
+    if status.get('state') != 'signed-in':
+        note += ('. Its probe does not see a token held in the keyring (#663); it gives the token to '
+                 'Claude Code as a turn starts')
+    return note
 
 
 def describe(leave):
@@ -408,11 +427,22 @@ def _question_waits(view, request_id):
     return any(r['request'] == request_id for r in _waiting(turns[-1] if turns else None, 'requests'))
 
 
-def stop_turn(session, thread):
-    """Asks Lever to stop the thread's turn, as the drawer's Stop does."""
+def stop_and_wait(session, thread, poll, sleep):
+    """Asks Lever to stop the thread's turn, as the drawer's Stop does, or
+    every turn when the thread is not known yet, and waits for the drawer's
+    thread to show its turn ended. Returns the view that showed it, or None
+    when the turn went on."""
     person, _ = session.person()
-    ask = guest.ask_framed(LEVER_PERSON_SOCKET, {'op': 'stop', 'thread': thread}, timeout=10, strict=True)
+    request = {'op': 'stop', 'thread': thread} if thread else {'op': 'stop-all'}
+    ask = guest.ask_framed(LEVER_PERSON_SOCKET, request, timeout=10, strict=True)
     session.run(f'chpst -u {shlex.quote(person)} {ask}', timeout=30)
+    for _ in range(STOP_LOOKS):
+        view = session.agent_view()
+        turns = view['state'].get('turns') or []
+        if not turns or turns[-1]['state']['kind'] in TURN_ENDS:
+            return view
+        sleep(poll)
+    return None
 
 
 def drive_task(session, task, redactor, poll=2.0, clock=time.monotonic, sleep=time.sleep):
@@ -424,6 +454,10 @@ def drive_task(session, task, redactor, poll=2.0, clock=time.monotonic, sleep=ti
               'shots': [], 'shots_withheld': [], 'error': None, 'seconds': 0}
     started = clock()
     (Path(session.work) / 'shots').mkdir(exist_ok=True)
+    # Whether a turn of this task may still be going, and whether one went on
+    # after Lever was asked to stop it.
+    live, runaway = False, False
+    still_going = 'the turn did not stop when asked: what it does next may show in a later task'
 
     def shot(what, view):
         name = f'shots/{task["id"]}-{len(record["shots"]) + len(record["shots_withheld"]) + 1:02d}-{what}'
@@ -519,6 +553,7 @@ def drive_task(session, task, redactor, poll=2.0, clock=time.monotonic, sleep=ti
                      and v['state'].get('connected') and _control(v, 'send'))
         asks_before = session.count(ASK_WAITS)
         session.type(task['ask'])
+        live = True
         session.key('ret')
         deadline = started + 60 * task.get('minutes', 10)
         answered = set()
@@ -557,23 +592,20 @@ def drive_task(session, task, redactor, poll=2.0, clock=time.monotonic, sleep=ti
                 acted = True
             if last and not acted and last['state']['kind'] in TURN_ENDS:
                 record['turn_end'] = last['state']['kind']
+                live = False
                 break
             if clock() >= deadline:
                 record['turn_end'] = 'timed out'
                 # Left running, the turn would go on changing the guest under
                 # the teardown and the next task.
                 session.log(f'{task["id"]} ran out of time: stopping its turn')
-                stop_turn(session, record['thread'])
-                for _ in range(STOP_LOOKS):
-                    view = session.agent_view()
-                    turns = view['state'].get('turns') or []
-                    last = turns[-1] if turns else None
-                    if last and last['state']['kind'] in TURN_ENDS:
-                        break
-                    sleep(poll)
-                else:
-                    raise RuntimeError('the turn ran out of time and did not stop when asked: '
-                                       'what it does next may show in a later task')
+                stopped = stop_and_wait(session, record['thread'], poll, sleep)
+                live = False
+                if stopped is None:
+                    runaway = True
+                    raise RuntimeError(still_going)
+                view = stopped
+                last = (view['state'].get('turns') or [None])[-1]
                 break
             sleep(poll)
         record['answer'] = redactor.redact((last or {}).get('answer', ''))
@@ -585,6 +617,16 @@ def drive_task(session, task, redactor, poll=2.0, clock=time.monotonic, sleep=ti
         record['error'] = redactor.redact(repr(error))
         session.log(f'{task["id"]} broke: {record["error"]}')
     finally:
+        if live:
+            # The task broke while its turn ran: the turn stops before the
+            # teardown, as one that ran out of time does.
+            try:
+                runaway = stop_and_wait(session, record['thread'], poll, sleep) is None
+            except Exception as error:
+                runaway = True
+                session.log(f'{task["id"]}: could not stop its turn: {redactor.redact(repr(error))}')
+            if runaway:
+                record['error'] = '; '.join(filter(None, [record['error'], still_going]))
         try:
             if session.agent_view()['drawer_up']:
                 session.key('meta_l', 'spc')
@@ -596,6 +638,8 @@ def drive_task(session, task, redactor, poll=2.0, clock=time.monotonic, sleep=ti
             record['error'] = '; '.join(filter(None, [record['error'], f'teardown: {redactor.redact(repr(error))}']))
     record['model'] = redactor.redact(record['model']) if isinstance(record['model'], str) else record['model']
     record['seconds'] = round(clock() - started)
+    if runaway:
+        raise TurnWouldNotStop(record)
     return record
 
 
@@ -842,7 +886,11 @@ def main(argv=None, environ=None, preflight=None):
         findings.run['sign_in'] = sign_in_note(instance_ready(session))
         for task in tasks:
             session.log(f"Task {task['id']}: {task['ask']}")
-            record = drive_task(session, task, redactor)
+            try:
+                record = drive_task(session, task, redactor)
+            except TurnWouldNotStop as error:
+                findings.add(error.record)
+                raise
             findings.add(record)
             seen = sum(f['seen'] for f in record['found'])
             session.log(f"Task {task['id']}: the turn ended {record['turn_end']}; "
@@ -850,6 +898,9 @@ def main(argv=None, environ=None, preflight=None):
     except NotSignedIn as error:
         findings.run['stopped'] = redactor.redact(str(error))
         session.log(f'STOPPED: {error}')
+    except TurnWouldNotStop as error:
+        findings.run['stopped'] = redactor.redact(f"task {error.record['id']}: {error}")
+        session.log(f'STOPPED: {findings.run["stopped"]}')
     except BaseException as error:
         findings.run['stopped'] = redactor.redact(repr(error))
         session.log(f'STOPPED: {findings.run["stopped"]}')
