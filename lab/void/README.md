@@ -321,3 +321,117 @@ row before, at the confirm, during, and after are in the run's directory, as
 `lever-settings-install-*.png`.
 
 The focused `lab/void/desktop_check.py --only snapshots` check creates a named system snapshot, changes system and personal files, stages a restore and boots it. It checks that edits, additions and deletions in the person’s home all survive.
+
+## The exploratory run
+
+`exploratory_run.py` gives the Agent a real Model, Claude Fable 5.2, through
+a signed-in Claude Code harness instance, and asks it for things a person
+might. Nobody scores this run. It finds what the stub Model can't, and writes
+findings and shots for the hill-climb skill to file. Scored runs, such as the
+desktop check and the Claude Code check, use `stub_model.py`, so their result
+moves only when CrowbarOS does. They are given no sign-in and no provider but
+the stub, and `test_exploratory_run.py` shows it.
+
+```sh
+CROWBAROS_LAB_CLAUDE_CODE_OAUTH_TOKEN=... lab/void/exploratory_run.py
+lab/void/exploratory_run.py --only take-a-snapshot   # one task; may be given again
+```
+
+It builds Base with the lab account and boots a new copy of its disk, as the
+desktop check does. It unlocks, installs Claude Code by its recipe, so the
+guest needs the network, and writes Lever's settings: Claude Code on, OpenCode
+off, and new threads on Claude Fable 5.2 in Ask first. Then it types each task
+into a new thread from the Agent's surface. It says yes to every request,
+share, and ask, as the person who asked would, follows the turn to its end,
+and looks for what the task should have left behind.
+
+**The sign-in comes from the runner's environment.** A person makes a token
+once, outside the repo, with `claude setup-token`, and sets it in
+`CROWBAROS_LAB_CLAUDE_CODE_OAUTH_TOKEN`. Claude Code reads such a token from
+`CLAUDE_CODE_OAUTH_TOKEN`, though not under `--bare`. Version 2.1.337 kept
+that variable out of the commands and tool servers it started, but it is
+still in Claude Code's own process environment, which any process of the
+person's can read. That is why the run searches all it keeps for it. Claude
+Code's `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` is not used: it puts every session
+back in its default mode. The lab has a variable of its
+own, so a person's own token on the runner is never taken by mistake. The run
+sends the token to the guest on standard input alone. There it is stored in
+the person's keyring as the instance's sensitive value
+([ADR 0062](../../docs/adr/0062-the-person-sets-up-their-harnesses-in-lever-settings-and-may-have-several-of-one.md)),
+and Lever's settings name the variable and never its value. When the run
+ends, it clears the keyring item and deletes the guest's disk, killing the
+guest first if it will not stop. The lab account's password is published, so
+a disk that held the token is never kept. The run's log redacts the token. At
+the end, every file in the run's directory is searched for it, and any file
+it was in is named in the findings, with the token taken out. No shot is kept
+while the drawer's text holds it.
+
+**Lever does not yet read a sensitive value from the keyring.** That is #631.
+Until it lands, Lever holds the instance locked. The run then says so and
+stops before the first task, with its findings saying why. The keyring
+item's attributes are `KEYRING_ATTRIBUTES` in `exploratory_run.py`. If #631
+looks a sensitive value up by others, change them to match.
+
+### Tasks
+
+`exploratory_tasks.json` holds the tasks. Each has:
+
+- `id`: the task's name, for `--only` and the findings.
+- `ask`: what the person types. QEMU types it, so it holds letters, digits,
+  spaces, and the punctuation `desktop_session.qmp_keys_for_text` knows.
+- `leaves`: what the task should leave behind, each one of
+  - `{"kind": "answer", "contains": TEXT}`: the thread's answer says it,
+    whatever its case.
+  - `{"kind": "file", "path": PATH, "contains": TEXT}`: a file, `~` for the
+    person's home, holds the text, if one is given.
+  - `{"kind": "window", "app_id": ID, "in_agent_workspace": true}`: a window
+    of that app is open, in this thread's Agent's workspace if asked.
+  - `{"kind": "snapshot", "label": LABEL}`: `crowbar snapshots list` lists
+    a snapshot of that label.
+  - `{"kind": "command", "run": COMMAND}`: the command exits 0, as root.
+- `setup` and `teardown`: steps run before and after, each
+  `{"as": "root" | "person" | "app", "run": COMMAND}`. An `app` step starts
+  the command as the launcher starts an app.
+- `person`: what the person gives, for whoever reads the task.
+- `minutes`: how long the turn is followed, 10 by default.
+
+### Findings
+
+A run writes into its own directory under `.lab/void-exploratory-runs/`:
+`run.log`, the shots under `shots/`, the guest's logs as the desktop check
+keeps them, and the findings, as `findings.json` and as `findings.md` for a
+person. `findings.json` is:
+
+```json
+{
+  "format": "crowbaros-exploratory-findings/1",
+  "run": {
+    "kind": "exploratory", "scored": false,
+    "revision": "<commit>", "dirty": false, "built": true,
+    "harness": "Claude Code", "harness_version": "<claude --version>",
+    "model": "claude-fable-5-2",
+    "sign_in": "<how Claude Code was signed in, and as whom Lever says>",
+    "stopped": "<why the run stopped early, when it did>",
+    "token_found_in": ["<files the token was taken out of>"]
+  },
+  "tasks": [
+    {
+      "id": "...", "asked": "...",
+      "should_leave": [{"kind": "..."}],
+      "found": [{"expected": {"kind": "..."}, "seen": true, "found": "<what was there>"}],
+      "thread": "<thread ID>", "model": "<the Model the thread reported>",
+      "answer": "<the thread's last answer>",
+      "turn_end": "done | failed | stopped | interrupted | timed out",
+      "requests": [{"kind": "...", "detail": "...", "answered": "once"}],
+      "asks": 0,
+      "shots": ["shots/<id>-01-asked.png"], "shots_withheld": [],
+      "error": null, "seconds": 0
+    }
+  ]
+}
+```
+
+`seen` says whether one thing a task should leave was there. It is a finding
+for whoever files from it, and the run adds none of them up. A task that
+broke has its `error`, and the run goes on to the next. `--no-build` makes
+`built` false: the run then booted the image the last build left.
