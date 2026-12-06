@@ -472,8 +472,10 @@ historical behavior evidence, not a current Fedora workflow.
   room, and over it on a press where there is not: **Path** copies the thread's folder, **Thread** the thread as
   Markdown, which Lever gives, and **Thread ID** its ID. **Archive thread**
   hides the thread, and **Delete** asks first, naming the thread, as
-  `/delete` does. An item that cannot be taken now stays in its place,
-  dimmed. Up, Down, Enter, Right, Left, and Escape work the menu, a press off
+  `/delete` does. A thread keeps its draft and its Shares until Lever says
+  it is archived or deleted, and when Lever refuses, the surface says why and
+  the thread in front stays in front. An item that cannot be taken now stays
+  in its place, dimmed. Up, Down, Enter, Right, Left, and Escape work the menu, a press off
   it puts it away, and it opens inside the surface at any width.
   **New thread**, `/new`, or `Ctrl+N` starts in the person's home; terminal
   threads keep their

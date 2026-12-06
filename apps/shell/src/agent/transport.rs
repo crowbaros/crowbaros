@@ -473,6 +473,14 @@ pub(super) fn start_with_stream_clone(
                                             }
                                             save_active_thread(state_path.as_deref(), None);
                                         }
+                                        AgentEvent::EndRefused { thread, code, .. } => {
+                                            if let Ok(mut active) = active_thread.lock()
+                                                && refusal_ends_open_thread(thread, code, active.as_deref())
+                                            {
+                                                *active = None;
+                                                save_active_thread(state_path.as_deref(), None);
+                                            }
+                                        }
                                         _ => {}
                                     }
                                     if events.send(Event::Agent(Box::new(event))).is_err() {
@@ -748,4 +756,27 @@ fn connect_and_bootstrap(
         preserved_thread,
         resume_error,
     })
+}
+
+/// Whether a refused archive or delete says the thread this shell has open
+/// is gone. A refusal about any other thread, a row's, leaves the open one
+/// as it is.
+fn refusal_ends_open_thread(thread: &str, code: &str, open: Option<&str>) -> bool {
+    code == "no-thread" && open == Some(thread)
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::refusal_ends_open_thread;
+
+    #[test]
+    fn a_refusal_about_a_row_leaves_the_open_thread_open() {
+        // The open thread is gone: nothing is left to keep open.
+        assert!(refusal_ends_open_thread("t-1", "no-thread", Some("t-1")));
+        // Another client deleted a row's thread: the open one stays.
+        assert!(!refusal_ends_open_thread("t-2", "no-thread", Some("t-1")));
+        assert!(!refusal_ends_open_thread("t-2", "no-thread", None));
+        // The open thread is working: it is still there.
+        assert!(!refusal_ends_open_thread("t-1", "working", Some("t-1")));
+    }
 }

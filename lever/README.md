@@ -1464,7 +1464,10 @@ that the harness's copy may remain. No history is loaded or prompt sent during
 deletion. Threads without a harness session are deleted without starting one.
 Both operations emit matching lifecycle events to record subscribers and
 refresh list watches. Unknown IDs return `no-thread`; malformed fields return
-`invalid-request`; failed database writes return `storage-error`.
+`invalid-request`; failed database writes return `storage-error`. The `error`
+reply that refuses either operation carries the request's `thread`, so a
+client that asked from a row in its list, with another thread open, does not
+take the refusal to be about the open one.
 
 #### `rename`, `regenerate-title`, `mark-unread`, `seen`, and `transcript`
 

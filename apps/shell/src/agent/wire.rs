@@ -169,7 +169,17 @@ pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
             WireReply::ProjectMade { thread, cwd, created } => Some(LeverMessage::ProjectMade { thread, cwd, created }),
             WireReply::Dirs(listing) => Some(LeverMessage::Dirs(listing)),
             WireReply::Ok => Some(LeverMessage::Ok),
-            WireReply::Error { code, message, request } => Some(LeverMessage::Error { code, message, request }),
+            // A refused `archive` or `delete` names its thread, which may be
+            // a row's and not the one in front.
+            WireReply::Error {
+                code,
+                message,
+                thread: Some(thread),
+                ..
+            } => Some(LeverMessage::EndRefused { thread, code, message }),
+            WireReply::Error {
+                code, message, request, ..
+            } => Some(LeverMessage::Error { code, message, request }),
             WireReply::Waits { waits } => Some(LeverMessage::Waits(waits)),
             WireReply::Transcript { thread, markdown } => Some(LeverMessage::Transcript { thread, markdown }),
             WireReply::ThreadRefused { thread, message, .. } => Some(LeverMessage::RowRefused { thread, message }),
@@ -500,5 +510,21 @@ mod tests {
         // Invalid UTF-8 inside a JSON string must fail framing rather than being silently ignored.
         let bad = b"{\"event\":\"future-thing\",\"text\":\"\xff\"}";
         assert!(decode_lever_message(bad).is_err());
+    }
+
+    #[test]
+    fn a_refused_archive_or_delete_keeps_the_thread_it_was_asked_about() {
+        let refused =
+            br#"{"reply":"error","code":"no-thread","message":"This thread no longer exists.","thread":"t-2"}"#;
+        assert!(matches!(
+            decode_lever_message(refused).unwrap(),
+            Some(LeverMessage::EndRefused { thread, code, .. }) if thread == "t-2" && code == "no-thread"
+        ));
+        // Any other refusal names no thread, and is of what the shell has open.
+        let other = br#"{"reply":"error","code":"no-thread","message":"This thread no longer exists."}"#;
+        assert!(matches!(
+            decode_lever_message(other).unwrap(),
+            Some(LeverMessage::Error { code, .. }) if code == "no-thread"
+        ));
     }
 }

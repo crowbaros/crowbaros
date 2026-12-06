@@ -1295,6 +1295,16 @@ impl AgentController {
     /// Handles an event arriving from Lever's surface socket.
     pub fn handle_event(&mut self, event: AgentEvent) -> Vec<AgentEffect> {
         let mut effects = Vec::new();
+        // A refused archive or delete is the thread in front's error, or a
+        // row's, from here on.
+        let event = self.state.placed(event);
+        // A thread Lever archived or deleted keeps nothing here: not its
+        // draft, not what was picked to share with its next message, and no
+        // Share. Until Lever says so the thread may yet stay, so all of it
+        // is kept while the answer is awaited.
+        if let AgentEvent::Lifecycle { thread, .. } = &event {
+            self.forget_ended_thread(thread, &mut effects);
+        }
         let is_sent = matches!(
             event,
             AgentEvent::Sent { .. } | AgentEvent::SteerTaken { .. } | AgentEvent::QueueTaken { .. }
@@ -2231,33 +2241,38 @@ impl AgentController {
         if !self.state.configured || (delete && in_front && self.state.can_stop()) {
             return;
         }
-        self.drafts.remove(&thread);
-        self.pending_once_clipboard.remove(&thread);
-        self.pending_once_visual.remove(&thread);
-        self.pending_once_use.remove(&thread);
-        self.pending_clipboard_allowance.remove(&thread);
-        self.pending_visual_allowance.remove(&thread);
-        self.pending_use_allowance.remove(&thread);
-        self.clipboard_attach_on_next_send.remove(&thread);
-        self.visual_attach_on_next_send.remove(&thread);
-        self.use_attach_on_next_send.remove(&thread);
-        self.allowance_holders.retain(|key, _| key.thread != thread);
-        self.orphaned_allowances.retain(|key| key.thread != thread);
         // Only the thread in front waits on Lever's answer to be shown.
         if in_front {
             self.state.loading = true;
         }
         self.state.error = None;
-        effects.push(AgentEffect::RevokeShare {
-            thread: thread.clone(),
-            kind: None,
-            target: None,
-            token: None,
-        });
         effects.push(AgentEffect::SendLeverCommand(AgentCommand::Lifecycle {
             thread,
             delete,
         }));
+    }
+
+    /// Drops what the shell kept for a thread that Lever archived or
+    /// deleted, and ends its Shares.
+    fn forget_ended_thread(&mut self, thread: &str, effects: &mut Vec<AgentEffect>) {
+        self.drafts.remove(thread);
+        self.pending_once_clipboard.remove(thread);
+        self.pending_once_visual.remove(thread);
+        self.pending_once_use.remove(thread);
+        self.pending_clipboard_allowance.remove(thread);
+        self.pending_visual_allowance.remove(thread);
+        self.pending_use_allowance.remove(thread);
+        self.clipboard_attach_on_next_send.remove(thread);
+        self.visual_attach_on_next_send.remove(thread);
+        self.use_attach_on_next_send.remove(thread);
+        self.allowance_holders.retain(|key, _| key.thread != thread);
+        self.orphaned_allowances.retain(|key| key.thread != thread);
+        effects.push(AgentEffect::RevokeShare {
+            thread: thread.to_string(),
+            kind: None,
+            target: None,
+            token: None,
+        });
     }
 
     /// Tells Lever the person has looked at the thread in front, once, when

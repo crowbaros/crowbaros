@@ -553,6 +553,7 @@ mod tests {
                         code: "invalid-request".into(),
                         message: "A Model for titles needs a harness instance.".into(),
                         request: None,
+                        thread: None,
                     },
                     other => panic!("expected set-title-model, got {other:?}"),
                 };

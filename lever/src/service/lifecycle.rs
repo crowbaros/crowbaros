@@ -1,7 +1,9 @@
 //! Thread archive and delete lifecycle handlers.
 
 use super::turns::{DeleteTarget, PendingDelete};
-use super::wire::{Broadcast, Effects, PeerReply, RequestOutcome, error_outcome, store_failed, unix_now};
+use super::wire::{
+    Broadcast, Effects, PeerReply, RequestOutcome, error_outcome, refusal_about, store_failed, unix_now,
+};
 use super::{HarnessKey, Service, session_owned_by_other_in};
 use crate::log::{Event, Log};
 use serde_json::{Value, json};
@@ -280,7 +282,7 @@ impl Service {
                     broadcasts: outcome.broadcasts,
                     replies: vec![PeerReply {
                         peer_id: pending.peer_id,
-                        message: outcome.reply.unwrap(),
+                        message: refusal_about(outcome.reply.unwrap(), thread),
                         subscribe: None,
                     }],
                 };
@@ -313,7 +315,7 @@ impl Service {
                 broadcasts: outcome.broadcasts,
                 replies: vec![PeerReply {
                     peer_id: pending.peer_id,
-                    message: outcome.reply.unwrap(),
+                    message: refusal_about(outcome.reply.unwrap(), thread),
                     subscribe: None,
                 }],
             };
@@ -329,7 +331,7 @@ impl Service {
             broadcasts: outcome.broadcasts,
             replies: vec![PeerReply {
                 peer_id: pending.peer_id,
-                message: outcome.reply.unwrap(),
+                message: refusal_about(outcome.reply.unwrap(), thread),
                 subscribe: None,
             }],
         }

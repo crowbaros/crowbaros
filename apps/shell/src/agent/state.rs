@@ -1154,6 +1154,28 @@ impl AgentState {
     }
 
     /// Applies an event from Lever. Returns true if visible state changed.
+    /// Says whose a refused archive or delete is. Asked of the thread in
+    /// front, it is that thread's error, as it would be from the thread's
+    /// own Archive or Delete. Asked of any other thread from its row, it
+    /// is the row's, and ends nothing in the thread in front. Any other
+    /// event is given back as it is.
+    pub fn placed(&self, event: AgentEvent) -> AgentEvent {
+        match event {
+            AgentEvent::EndRefused { thread, code, message } => {
+                if self.thread.as_deref() == Some(thread.as_str()) {
+                    AgentEvent::Error {
+                        code,
+                        message,
+                        request: None,
+                    }
+                } else {
+                    AgentEvent::RowRefused { thread, message }
+                }
+            }
+            other => other,
+        }
+    }
+
     pub fn apply(&mut self, event: AgentEvent, drawer_up: bool) -> bool {
         let before = self.mark;
         let changed = self.apply_event(event, drawer_up);
@@ -2062,6 +2084,10 @@ impl AgentState {
             AgentEvent::RowRefused { message, .. } => {
                 self.error = Some(message);
                 true
+            }
+            AgentEvent::EndRefused { .. } => {
+                let placed = self.placed(event);
+                self.apply(placed, drawer_up)
             }
             AgentEvent::Error { code, message, request } => {
                 // Request-correlated `answer-share` errors intentionally return

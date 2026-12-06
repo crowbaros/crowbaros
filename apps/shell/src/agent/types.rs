@@ -1150,6 +1150,13 @@ pub enum LeverMessage {
         thread: String,
         message: String,
     },
+    /// Lever refused to archive or delete a thread, and why. The thread
+    /// may be a row's and not the one in front.
+    EndRefused {
+        thread: String,
+        code: String,
+        message: String,
+    },
 }
 
 /// Events sent from the surface-socket client to the shell's UI loop
@@ -1343,6 +1350,13 @@ pub enum AgentEvent {
         thread: String,
         message: String,
     },
+    /// Lever refused to archive or delete a thread, and why. The thread
+    /// may be a row's and not the one in front.
+    EndRefused {
+        thread: String,
+        code: String,
+        message: String,
+    },
     Error {
         code: String,
         message: String,
@@ -1488,6 +1502,9 @@ impl LeverMessage {
             LeverMessage::Ok => None,
             LeverMessage::Transcript { thread, markdown } => Some(AgentEvent::Transcript { thread, markdown }),
             LeverMessage::RowRefused { thread, message } => Some(AgentEvent::RowRefused { thread, message }),
+            LeverMessage::EndRefused { thread, code, message } => {
+                Some(AgentEvent::EndRefused { thread, code, message })
+            }
         }
     }
 }

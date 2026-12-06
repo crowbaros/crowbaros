@@ -802,6 +802,32 @@ fn a_title_that_waited_its_turn_is_written_when_a_run_ahead_of_it_is_no_longer_w
 }
 
 #[test]
+fn a_refused_archive_or_delete_names_the_thread_it_was_asked_about() {
+    let mut rig = rig(HarnessDialect::OpenCodeAcp);
+    // A row in a client's list can be of a thread another client deleted.
+    for op in ["archive", "delete"] {
+        let (gone, _) = rig.ask(json!({ "op": op, "thread": "t-none" }));
+        assert_eq!(gone["reply"], "error", "{op}: {gone}");
+        assert_eq!(gone["code"], "no-thread", "{op}: {gone}");
+        assert_eq!(gone["thread"], "t-none", "{op}: {gone}");
+    }
+    // A delete that waits on the thread's harness refuses another of it.
+    let thread = rig.thread("tidy my notes", "s-1");
+    let delete = json!({ "op": "delete", "thread": thread });
+    let waits = rig.svc.handle_request(1, true, false, &delete, &mut rig.log);
+    assert!(waits.reply.is_none(), "{:?}", waits.reply);
+    let (again, _) = rig.ask(delete);
+    assert_eq!(again["reply"], "error", "{again}");
+    assert_eq!(again["code"], "working", "{again}");
+    assert_eq!(again["thread"], thread.as_str(), "{again}");
+    // A refusal of anything else names no thread: it is of what the client
+    // has open.
+    let (other, _) = rig.ask(json!({ "op": "resume", "thread": "t-none" }));
+    assert_eq!(other["reply"], "error", "{other}");
+    assert!(other.get("thread").is_none(), "{other}");
+}
+
+#[test]
 fn archiving_or_deleting_a_thread_ends_the_run_writing_its_title() {
     for op in ["archive", "delete"] {
         let mut rig = rig(HarnessDialect::OpenCodeAcp);

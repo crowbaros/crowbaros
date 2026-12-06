@@ -1340,12 +1340,20 @@ fn clipboard_share_controls_bind_new_threads_attach_once_and_revoke_in_one_click
     );
 
     // Archiving a thread clears any in-flight `pending_clipboard_allowance` so
-    // it does not leak if the thread is later unarchived/reopened.
+    // it does not leak if the thread is later unarchived/reopened. It is
+    // cleared once Lever says the thread is archived: until then the thread
+    // may yet stay.
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickClipboardShare(
         ClipboardShareMode::Allowance,
     )));
     assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Allowance);
-    let archive_effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Archive));
+    let asked = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Archive));
+    assert!(!asked.iter().any(|e| matches!(e, AgentEffect::RevokeShare { .. })));
+    let archive_effects = ctrl.handle_event(AgentEvent::Lifecycle {
+        thread: "t-real".into(),
+        deleted: false,
+        warning: None,
+    });
     assert!(archive_effects.iter().any(|e| matches!(
         e,
         AgentEffect::RevokeShare { thread, kind, target, .. }
@@ -5692,6 +5700,148 @@ fn a_rows_menu_archives_and_deletes_its_own_thread_and_leaves_the_one_in_front()
         AgentCommand::Lifecycle { thread, delete: true } if thread == "t-1"
     )));
     assert!(ctrl.state().loading);
+}
+
+/// Two threads, with a draft left in `t-1` and `t-2` in front.
+fn controller_with_a_draft_behind() -> AgentController {
+    use super::types::ResumedThread;
+
+    let mut ctrl = controller_with_two_threads();
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("keep me".into()));
+    let _ = act(&mut ctrl, ThreadAction::Open("t-2".into()));
+    let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        thread: "t-2".into(),
+        title: "Second".into(),
+        cwd: String::new(),
+        instance: None,
+        harness_name: None,
+        model: None,
+        effort: None,
+        mode: None,
+        working: false,
+        turns: Vec::new(),
+    }));
+    assert_eq!(ctrl.draft_for("t-1"), Some("keep me"));
+    assert_eq!(ctrl.state().thread.as_deref(), Some("t-2"));
+    ctrl
+}
+
+fn revokes_all_of(effects: &[AgentEffect], id: &str) -> bool {
+    effects.iter().any(|e| {
+        matches!(
+            e,
+            AgentEffect::RevokeShare { thread, kind: None, target: None, token: None } if thread == id
+        )
+    })
+}
+
+#[test]
+fn a_row_delete_or_archive_lever_refuses_keeps_the_threads_draft_and_shares() {
+    for (delete, code, message) in [
+        (
+            true,
+            "working",
+            "Stop this thread and wait for it to finish before deleting it.",
+        ),
+        (false, "storage-error", "The record could not be written."),
+    ] {
+        let mut ctrl = controller_with_a_draft_behind();
+        let effects = if delete {
+            let _ = act(&mut ctrl, ThreadAction::AskDeleteThread("t-1".into()));
+            act(&mut ctrl, ThreadAction::Delete)
+        } else {
+            act(&mut ctrl, ThreadAction::ArchiveThread("t-1".into()))
+        };
+        assert!(has_command(&effects, |cmd| matches!(
+            cmd,
+            AgentCommand::Lifecycle { thread, .. } if thread == "t-1"
+        )));
+        // Lever has not answered: the thread may yet stay.
+        assert_eq!(ctrl.draft_for("t-1"), Some("keep me"), "delete={delete}");
+        assert!(!revokes_all_of(&effects, "t-1"), "delete={delete}: {effects:?}");
+
+        let effects = ctrl.handle_event(AgentEvent::EndRefused {
+            thread: "t-1".into(),
+            code: code.into(),
+            message: message.into(),
+        });
+        assert_eq!(ctrl.draft_for("t-1"), Some("keep me"), "delete={delete}");
+        assert!(!revokes_all_of(&effects, "t-1"), "delete={delete}: {effects:?}");
+        assert_eq!(ctrl.state().error.as_deref(), Some(message));
+        assert_eq!(ctrl.state().thread.as_deref(), Some("t-2"));
+    }
+}
+
+#[test]
+fn a_thread_lever_ends_keeps_no_draft_and_no_share() {
+    // Asked from its row here.
+    let mut ctrl = controller_with_a_draft_behind();
+    let _ = act(&mut ctrl, ThreadAction::ArchiveThread("t-1".into()));
+    let effects = ctrl.handle_event(AgentEvent::Lifecycle {
+        thread: "t-1".into(),
+        deleted: false,
+        warning: None,
+    });
+    assert_eq!(ctrl.draft_for("t-1"), None);
+    assert!(revokes_all_of(&effects, "t-1"), "{effects:?}");
+    assert_eq!(ctrl.state().thread.as_deref(), Some("t-2"));
+
+    // Deleted by another client: nothing was asked here.
+    let mut ctrl = controller_with_a_draft_behind();
+    let effects = ctrl.handle_event(AgentEvent::Lifecycle {
+        thread: "t-1".into(),
+        deleted: true,
+        warning: None,
+    });
+    assert_eq!(ctrl.draft_for("t-1"), None);
+    assert!(revokes_all_of(&effects, "t-1"), "{effects:?}");
+}
+
+#[test]
+fn a_refusal_about_a_row_whose_thread_is_gone_leaves_the_thread_in_front() {
+    let mut ctrl = controller_with_a_draft_behind();
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("half a message".into()));
+    let _ = act(&mut ctrl, ThreadAction::AskDeleteThread("t-1".into()));
+    let _ = act(&mut ctrl, ThreadAction::Delete);
+    // Another client deleted it first.
+    let _ = ctrl.handle_event(AgentEvent::EndRefused {
+        thread: "t-1".into(),
+        code: "no-thread".into(),
+        message: "This thread no longer exists.".into(),
+    });
+    assert_eq!(
+        ctrl.state().thread.as_deref(),
+        Some("t-2"),
+        "the thread being read stays in front"
+    );
+    assert!(!ctrl.state().list_view);
+    assert_eq!(ctrl.state().error.as_deref(), Some("This thread no longer exists."));
+}
+
+#[test]
+fn a_refused_archive_or_delete_of_the_thread_in_front_is_that_threads_error() {
+    // Refused: the thread stays, and waits on nothing.
+    let mut ctrl = controller_with_two_threads();
+    let _ = act(&mut ctrl, ThreadAction::ArchiveThread("t-1".into()));
+    assert!(ctrl.state().loading);
+    let _ = ctrl.handle_event(AgentEvent::EndRefused {
+        thread: "t-1".into(),
+        code: "storage-error".into(),
+        message: "The record could not be written.".into(),
+    });
+    assert!(!ctrl.state().loading);
+    assert_eq!(ctrl.state().thread.as_deref(), Some("t-1"));
+
+    // Gone already: nothing is left to show.
+    let mut ctrl = controller_with_two_threads();
+    let _ = act(&mut ctrl, ThreadAction::ArchiveThread("t-1".into()));
+    let _ = ctrl.handle_event(AgentEvent::EndRefused {
+        thread: "t-1".into(),
+        code: "no-thread".into(),
+        message: "This thread no longer exists.".into(),
+    });
+    assert!(!ctrl.state().loading);
+    assert_eq!(ctrl.state().thread, None);
 }
 
 #[test]

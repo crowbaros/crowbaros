@@ -1247,6 +1247,11 @@ pub enum Reply {
         /// answer (`answer-share`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request: Option<String>,
+        /// The thread an `archive` or `delete` that was refused asked
+        /// about, so a client with another thread open does not take the
+        /// refusal to be about that one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<String>,
     },
     Status(StatusInfo),
     Activity {
@@ -2266,6 +2271,37 @@ mod tests {
         let ev_json = serde_json::to_value(&ev).unwrap();
         assert_eq!(ev_json["event"], "instances");
         assert_eq!(serde_json::from_value::<ServerMessage>(ev_json).unwrap(), ev);
+    }
+
+    #[test]
+    fn a_refused_archive_or_delete_names_its_thread_and_other_errors_name_none() {
+        let refused = Reply::Error {
+            code: "no-thread".into(),
+            message: "This thread no longer exists.".into(),
+            request: None,
+            thread: Some("t-2".into()),
+        };
+        let wire = serde_json::to_value(&refused).unwrap();
+        assert_eq!(
+            wire,
+            json!({
+                "reply": "error",
+                "code": "no-thread",
+                "message": "This thread no longer exists.",
+                "thread": "t-2",
+            })
+        );
+        assert_eq!(serde_json::from_value::<Reply>(wire).unwrap(), refused);
+
+        let other = Reply::Error {
+            code: "no-thread".into(),
+            message: "This thread no longer exists.".into(),
+            request: None,
+            thread: None,
+        };
+        let wire = serde_json::to_value(&other).unwrap();
+        assert!(wire.get("thread").is_none(), "{wire}");
+        assert_eq!(serde_json::from_value::<Reply>(wire).unwrap(), other);
     }
 
     #[test]

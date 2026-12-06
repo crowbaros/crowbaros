@@ -4,7 +4,7 @@ use super::catalog::PendingSetModel;
 use super::shares::{AttachedShareImage, AttachedSharePayload, WaitingShare};
 use super::wire::{
     ACTIVITY, Broadcast, Effects, NOT_SENT_MESSAGE, PeerReply, RequestOutcome, UNSAVED_MESSAGE, error_json,
-    error_outcome, store_failed, turn_shares_event_json, unix_now,
+    error_outcome, refusal_about, store_failed, turn_shares_event_json, unix_now,
 };
 use super::{HarnessKey, Service};
 use crate::fulcrum::DesktopContext;
@@ -914,7 +914,7 @@ impl TurnTracker {
             if pending.harness_key == *key {
                 replies.push(PeerReply {
                     peer_id: pending.peer_id,
-                    message: error_json("harness-error", message),
+                    message: refusal_about(error_json("harness-error", message), &pending.thread),
                     subscribe: None,
                 });
             } else {

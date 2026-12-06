@@ -7,7 +7,7 @@ use super::titles::refused_for_thread;
 use super::turns::{TurnDispatch, Wanted, WorkingTurn};
 use super::wire::{
     ACTIVITY, Broadcast, NO_MODEL_MESSAGE, RequestOutcome, THREAD_LIST_SUBSCRIPTION, default_cwd, error_outcome,
-    initial_title, store_failed, thread_record_json, thread_summary_json, unix_now,
+    initial_title, refusal_about, store_failed, thread_record_json, thread_summary_json, unix_now,
 };
 use super::{HarnessKey, Service};
 use crate::channel::{Channel, DispatchResult, PeerProcess, RequestDispatcher};
@@ -155,7 +155,13 @@ impl Service {
             }
             "status" => self.handle_status(is_person),
             "list" => self.handle_list(value),
-            "archive" | "delete" => self.handle_lifecycle(peer_id, op, value, log),
+            "archive" | "delete" => {
+                let mut outcome = self.handle_lifecycle(peer_id, op, value, log);
+                if let Some(thread) = value.get("thread").and_then(Value::as_str) {
+                    outcome.reply = outcome.reply.map(|reply| refusal_about(reply, thread));
+                }
+                outcome
+            }
             "rename" => refused_for_thread(self.handle_rename(value, log), value),
             "regenerate-title" => refused_for_thread(self.handle_regenerate_title(value, log), value),
             "mark-unread" => refused_for_thread(self.handle_set_unread(value, true), value),

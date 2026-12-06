@@ -103,7 +103,19 @@ pub(super) fn error_json(code: &str, message: &str) -> Value {
         code: code.to_string(),
         message: message.to_string(),
         request: None,
+        thread: None,
     })
+}
+
+/// Names the thread in the refusal of an `archive` or `delete`: a client
+/// that asked from a row in its list, with another thread open, does not
+/// take the refusal to be about the open one. Any other reply is left as
+/// it is.
+pub(super) fn refusal_about(mut reply: Value, thread: &str) -> Value {
+    if reply["reply"] == "error" {
+        reply["thread"] = Value::String(thread.to_string());
+    }
+    reply
 }
 
 pub(super) fn error_outcome(code: &str, message: &str) -> RequestOutcome {
@@ -120,6 +132,7 @@ pub(super) fn error_outcome_for_request(code: &str, message: &str, request: &str
             code: code.to_string(),
             message: message.to_string(),
             request: Some(request.to_string()),
+            thread: None,
         })),
         subscribe: None,
         broadcasts: Vec::new(),
