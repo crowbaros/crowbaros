@@ -68,8 +68,8 @@ const MAX_SCAN_ENTRIES: usize = 10_000;
 const MAX_PERSONAL_SCANNED: usize = 65_536;
 const MAX_PERSONAL_LISTED: usize = 4096;
 const MAX_LAUNCH_REPLY_BYTES: usize = 65_537;
-/// Where an app's output goes, as Base's launcher service sends the person's
-/// apps' output. The person owns it on Base.
+/// Where an app's output goes: Base's launcher service sends the person's
+/// apps' there, and `apps start` a thread's. The person owns it on Base.
 pub const APPS_LOG: &str = "/var/log/crowbar-apps.log";
 /// How long `gio launch` may take to start a thread's app, as Base's launcher
 /// service allows for the person's.
@@ -151,15 +151,6 @@ pub enum StartFor {
     /// The person's app, on the person's workspace, through Base's launcher
     /// service. The person's own start is always this.
     Person,
-}
-
-impl StartFor {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Agent => "agent",
-            Self::Person => "person",
-        }
-    }
 }
 
 /// Typed arguments accepted by `apps start`.
@@ -1050,7 +1041,7 @@ pub fn start_as(
     }
     match (caller, started_for) {
         (Caller::Thread { id, socket }, StartFor::Agent) => {
-            launch_for_thread(launch.gio, &entry.path, &launch_args, id, socket, launch.apps_log)?;
+            launch_for_thread(launch, &entry.path, &launch_args, id, socket)?;
         }
         _ => launch_desktop_at(launch.launcher_socket, &entry.path, &launch_args)?,
     }
@@ -1143,13 +1134,13 @@ fn resolve_start(
 /// output goes to the apps' log, or nowhere where that cannot be opened.
 /// Waits for `gio` to finish, as it does once the app has started.
 fn launch_for_thread(
-    gio: &Path,
+    launch: &Launch<'_>,
     desktop: &Path,
     args: &[String],
     thread: &str,
     socket: &Path,
-    apps_log: &Path,
 ) -> Result<(), ActionError> {
+    let Launch { gio, apps_log, .. } = *launch;
     let mut command = Command::new(gio);
     command.arg("launch");
     if !args.is_empty() {
@@ -1209,8 +1200,8 @@ fn launch_for_thread(
 
 /// The bounded line `gio` itself wrote to the apps' log at or after
 /// `start_offset`. Running apps write to the same log, so no other line
-/// counts.
-fn read_launch_diagnostic(log_path: &Path, start_offset: u64) -> Option<String> {
+/// counts. Base's launcher service reads it the same way.
+pub fn read_launch_diagnostic(log_path: &Path, start_offset: u64) -> Option<String> {
     use std::io::{Seek, SeekFrom};
     let mut file = File::open(log_path).ok()?;
     file.seek(SeekFrom::Start(start_offset)).ok()?;

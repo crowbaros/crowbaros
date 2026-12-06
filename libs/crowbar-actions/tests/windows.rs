@@ -575,7 +575,8 @@ impl AppsDesktop {
         }
     }
 
-    fn start(&self, args: &[&str], thread_socket: Option<&Path>) -> Output {
+    /// `crowbar apps start` with these arguments, as the person.
+    fn command(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_crowbar"));
         cmd.arg("apps")
             .arg("start")
@@ -588,6 +589,11 @@ impl AppsDesktop {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        cmd
+    }
+
+    fn start(&self, args: &[&str], thread_socket: Option<&Path>) -> Output {
+        let mut cmd = self.command(args);
         if let Some(socket) = thread_socket {
             cmd.env("CROWBAR_THREAD_ID", "t-1").env("WAYLAND_DISPLAY", socket);
         }
@@ -682,24 +688,13 @@ fn a_thread_starts_no_app_when_fulcrum_cannot_hold_the_persons_keyboard() {
         &["com.example.Calc.desktop", "--json"][..],
         &["com.example.Calc.desktop", "--for", "person", "--json"],
     ] {
-        // Fulcrum does not answer on the thread's socket.
+        // Fulcrum is not on the thread's socket.
         let socket = desktop.dir.0.join("silent");
         let _ = fs::remove_file(&socket);
         let out = desktop.start(args, Some(&socket));
         assert_eq!(json_error(&out).0, "unavailable", "{args:?}");
         // A thread with no socket of its own.
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_crowbar"));
-        let out = cmd
-            .args(["apps", "start"])
-            .args(args)
-            .env_clear()
-            .env("HOME", &desktop.dir.0)
-            .env("XDG_DATA_DIRS", desktop.dir.0.join("data"))
-            .env("PATH", format!("{}:/usr/bin:/bin", desktop.dir.0.join("bin").display()))
-            .env("CROWBAR_LAUNCH_SOCKET", &desktop.launcher)
-            .env("CROWBAR_THREAD_ID", "t-1")
-            .output()
-            .unwrap();
+        let out = desktop.command(args).env("CROWBAR_THREAD_ID", "t-1").output().unwrap();
         assert_eq!(json_error(&out).0, "unavailable", "{args:?}");
     }
     assert!(!desktop.gio_out.exists());

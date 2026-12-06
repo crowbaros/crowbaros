@@ -369,7 +369,9 @@ whoever calls it, and its `for` input says whose app it is:
   where Lever ran `crowbar`. The app's windows open in the thread's Agent's
   workspace, where the thread uses them with no share, and never take the
   person's keyboard ([ADR 0053](../../docs/adr/0053-an-agents-workspace-needs-no-display.md)).
-  Ending the thread ends the app. Its output goes to `/var/log/crowbar-apps.log`,
+  The app outlives the thread's harness going idle. Deleting the thread, or a
+  stop Lever has to force, ends it, as it ends anything else the thread runs
+  ([ADR 0050](../../docs/adr/0050-a-thread-has-a-harness-process-and-a-process-group-of-its-own.md)). Its output goes to `/var/log/crowbar-apps.log`,
   as the person's apps' does, and `gio`'s own line there is the error's message
   when the launch fails. A thread with no socket of its own starts nothing
   (`unavailable`). The answer has `"for": "agent"`.
