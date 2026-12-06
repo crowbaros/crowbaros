@@ -479,8 +479,9 @@ def drive_task(session, task, redactor, poll=2.0, clock=time.monotonic, sleep=ti
                             and v['drawer_up'] and find(v) and v)
 
     def click(view, cid):
+        # Where the shell says the control is, on the desktop.
         c = _control(view, cid)
-        session.click(c['x'] + c['w'] / 2, c['y'] + c['h'] / 2)
+        session.click_at(c['x'] + c['w'] / 2, c['y'] + c['h'] / 2)
 
     def answer_one(last, answered):
         """Answers the first waiting request, question, or share not yet
@@ -802,7 +803,7 @@ def bring_up(session, vm, build):
     guest.build_base(vm.work / 'build.log', build=build)
     vm.start()
     vm.wait_ssh()
-    session.qmp = vm.qmp()
+    session.connect()
     session.ready()
     session.wait('the session starts locked', lambda: session.snapshot().get('locked'))
     session.unlock()
@@ -842,8 +843,8 @@ def diagnose(session, redactor):
         session.log('No last capture: the drawer shows the token')
         return
     try:
-        if session.qmp is None:
-            session.qmp = session.guest.qmp()
+        if session.devices is None:
+            session.connect()
         session.capture('final-or-failure')
     except (OSError, RuntimeError, ValueError) as error:
         session.log(f'Could not capture the last display: {error}')
@@ -920,12 +921,12 @@ def main(argv=None, environ=None, preflight=None):
                     diagnose(session, redactor)
                 except Exception as error:
                     session.log(f'Diagnostics failed: {error}')
-            if session.qmp is not None:
+            if session.devices is not None:
                 try:
-                    session.qmp.close()
+                    session.devices.close()
                 except Exception:
                     pass
-                session.qmp = None
+                session.devices = None
         finally:
             # Whatever stopped the run, a second Ctrl-C included, the disk goes:
             # `finish` holds Ctrl-C off while it stops the guest and deletes it.

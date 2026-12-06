@@ -411,6 +411,9 @@ class FakeDrawer:
         self.typed.append(text)
 
     def click(self, x, y):
+        raise AssertionError('a control the shell places on the desktop is clicked with click_at')
+
+    def click_at(self, x, y):
         self.clicked.append((x, y))
         hit = next((c for c in self.controls() if c['x'] <= x <= c['x'] + c['w'] and c['y'] <= y <= c['y'] + c['h']),
                    None)
@@ -904,7 +907,7 @@ class TheRunEnds(unittest.TestCase):
                 class Session:
                     work = Path(tmp)
                     guest = Guest()
-                    qmp = object()
+                    devices = object()
                     agent_view = staticmethod(view)
 
                     def capture(self, name, head=0):
@@ -948,7 +951,7 @@ class MainVm(FakeVm):
     dirty = False
     deletes = True
 
-    def qmp(self):
+    def devices(self, layout=None):
         return None
 
     def discard_disk(self):
