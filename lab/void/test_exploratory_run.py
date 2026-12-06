@@ -1084,11 +1084,11 @@ class ScoredRunsNeverCallARealModel(unittest.TestCase):
     free hosted Models. These show it is given neither a sign-in nor any
     provider but the stub, and that only the exploratory run touches a token."""
 
-    SCORED = ['desktop_check.py', 'claude_check.py', 'compositor_check.py', 'desktop_session.py',
-              'guest.py', 'evidence.py', 'stub_model.py', 'tree_apps.py']
-
     def scored_sources(self):
-        paths = [LAB / name for name in self.SCORED if (LAB / name).exists()]
+        """Every lab module but the exploratory run and the tests, and every
+        scenario: a module added later is searched without being listed."""
+        paths = sorted(p for p in LAB.glob('*.py')
+                       if not p.name.startswith('test_') and p.name != 'exploratory_run.py')
         paths += sorted((LAB / 'scenarios').glob('*.py'))
         return paths
 
@@ -1133,8 +1133,12 @@ class ScoredRunsNeverCallARealModel(unittest.TestCase):
         self.assertIn('"ANTHROPIC_BASE_URL": f"http://127.0.0.1:{port}"', text)
 
     def test_every_lab_module_but_the_exploratory_run_is_searched(self):
+        searched = {p.name for p in self.scored_sources()}
         modules = {p.name for p in LAB.glob('*.py') if not p.name.startswith('test_')}
-        self.assertEqual(modules - set(self.SCORED), {'exploratory_run.py'})
+        self.assertEqual(modules - searched, {'exploratory_run.py'})
+        for name in ('desktop_check.py', 'desktop_suite.py', 'desktop_session.py', 'claude_check.py',
+                     'compositor_check.py', 'guest.py', 'agent_threads.py'):
+            self.assertIn(name, searched)
 
     def test_the_exploratory_run_is_never_scored(self):
         with tempfile.TemporaryDirectory() as tmp:
