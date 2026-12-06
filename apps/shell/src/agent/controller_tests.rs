@@ -2100,6 +2100,148 @@ fn inline_visual_share_card_grants_exact_window_or_display_target() {
     )));
 }
 
+/// What a window card's answer leaves in Fulcrum once Lever has settled the
+/// card (issue #613): an allowance the person made on a card Lever answered
+/// holds into the thread's next turn, a one-time grant is dropped whether or
+/// not its act used it, and an answer that crosses the card's withdrawal
+/// grants nothing.
+#[test]
+fn a_window_cards_grant_holds_once_answered_and_is_revoked_when_its_answer_crosses_the_withdrawal() {
+    use super::types::{RequestView, ResumedThread, ShareRequest, share_request_view};
+
+    let card = |id: &str, target: &str| ShareRequest {
+        id: id.into(),
+        kind: "window".into(),
+        target: Some(target.into()),
+        label: Some("Calc".into()),
+        state: RequestState::Waiting,
+        answer: None,
+        sending: None,
+        error: None,
+    };
+    let settled = |id: &str, target: &str, state: RequestState, answer: Option<&str>| AgentEvent::ShareRequest {
+        thread: "t-calc".into(),
+        turn: 1,
+        request: ShareRequest {
+            state,
+            answer: answer.map(str::to_string),
+            ..card(id, target)
+        },
+    };
+    let view = |ctrl: &AgentController, id: &str| {
+        let turn = &ctrl.state().turns[0];
+        share_request_view(&turn.state, turn.share_requests.iter().find(|r| r.id == id).unwrap())
+    };
+    let revokes = |effects: &[AgentEffect]| -> Vec<(Option<String>, Option<String>)> {
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                AgentEffect::RevokeShare { target, token, .. } => Some((target.clone(), token.clone())),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-calc".into())));
+    let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        thread: "t-calc".into(),
+        title: "Calc".into(),
+        cwd: "/home/person".into(),
+        instance: None,
+        harness_name: None,
+        model: None,
+        effort: None,
+        mode: Some("ask-first".into()),
+        working: true,
+        turns: vec![Turn {
+            turn: 1,
+            message: "look at Calc".into(),
+            context: None,
+            shares: Vec::new(),
+            acts: Vec::new(),
+            notes: Vec::new(),
+            requests: Vec::new(),
+            share_requests: vec![
+                card("sh-allow", "0x11d"),
+                card("sh-once", "0x12"),
+                card("sh-late", "0x13"),
+            ],
+            subagents: Vec::new(),
+            mode: Some("ask-first".into()),
+            answer: String::new(),
+            state: TurnState::Working,
+            started: None,
+            ended: None,
+            from_harness: false,
+            from_wait: false,
+            steered: Vec::new(),
+            queued: Vec::new(),
+        }],
+    }));
+
+    // 1. "Allow in thread": Fulcrum holds the allowance, and Lever answers
+    //    the card though the read it let through failed. The card shows the
+    //    choice, nothing is revoked, and the allowance outlives the turn.
+    let _ = ctrl.handle_intent(AgentIntent::AnswerShare {
+        request: "sh-allow".into(),
+        answer: "allowance".into(),
+    });
+    let calc_allowed = vec![crate::compositor::ShareAllowance {
+        thread: "t-calc".into(),
+        kind: "window".into(),
+        target: Some("0x11d".into()),
+        turn_only: false,
+    }];
+    let granted = ctrl.handle_intent(AgentIntent::SharesChanged(calc_allowed.clone()));
+    let answered = ctrl.handle_event(settled("sh-allow", "0x11d", RequestState::Answered, Some("allowance")));
+    assert_eq!(
+        view(&ctrl, "sh-allow"),
+        RequestView::Answered("Allowed for this thread".into())
+    );
+    let ended = ctrl.handle_event(AgentEvent::Done {
+        thread: "t-calc".into(),
+        turn: 1,
+    });
+    let next = ctrl.handle_intent(AgentIntent::SharesChanged(calc_allowed));
+    for effects in [&granted, &answered, &ended, &next] {
+        assert!(revokes(effects).is_empty(), "the allowance is kept: {effects:?}");
+    }
+    assert!(ctrl.state().has_allowance("t-calc", "window", Some("0x11d")));
+
+    // 2. "Share once" on a card Lever answered: the one-time grant serves
+    //    that card alone, so any of it its act left unused is dropped.
+    let _ = ctrl.handle_intent(AgentIntent::AnswerShare {
+        request: "sh-once".into(),
+        answer: "once".into(),
+    });
+    let once = ctrl.handle_event(settled("sh-once", "0x12", RequestState::Answered, Some("once")));
+    assert_eq!(
+        revokes(&once),
+        vec![(Some("0x12".to_string()), Some("sh-once".to_string()))],
+        "only the card's own one-time grant goes"
+    );
+
+    // 3. The card is withdrawn as the person answers it: the grant the shell
+    //    made is revoked, the card reads Withdrawn, and Lever's `no-request`
+    //    for the late answer revokes nothing more.
+    let _ = ctrl.handle_intent(AgentIntent::AnswerShare {
+        request: "sh-late".into(),
+        answer: "allowance".into(),
+    });
+    let withdrawn = ctrl.handle_event(settled("sh-late", "0x13", RequestState::Withdrawn, None));
+    assert_eq!(revokes(&withdrawn), vec![(Some("0x13".to_string()), None)]);
+    assert_eq!(view(&ctrl, "sh-late"), RequestView::Withdrawn);
+    let late = ctrl.handle_event(AgentEvent::Error {
+        code: "no-request".into(),
+        message: "That share request no longer waits.".into(),
+        request: Some("sh-late".into()),
+    });
+    assert!(revokes(&late).is_empty(), "{late:?}");
+    assert_eq!(view(&ctrl, "sh-late"), RequestView::Withdrawn);
+}
+
 #[test]
 fn multiple_visual_allowances_individual_revoke_workspace_default_and_sent_bind_gap() {
     use super::controller::{ClipboardShareMode, ShareScope, VisualShareMode, VisualShareTarget};

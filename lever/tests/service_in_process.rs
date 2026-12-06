@@ -9685,20 +9685,27 @@ fn zoom_validates_against_live_resized_bounds_and_stop_or_archive_cancels_in_fli
     all_replies.extend(eff_after_arch.replies);
 
     let mcp_replies_to_63 = all_replies.iter().filter(|r| r.peer_id == 63).count();
-    let withdrawn_events = all_broadcasts
+    let card_events: Vec<_> = all_broadcasts
         .iter()
-        .filter(|b| {
-            b.message["event"] == "share-request" && b.message["request"] == req_id && b.message["state"] == "withdrawn"
-        })
-        .count();
+        .filter(|b| b.message["event"] == "share-request" && b.message["request"] == req_id)
+        .collect();
     assert_eq!(
         mcp_replies_to_63, 1,
         "must send exactly one MCP failure reply on archive during resolving answer-share"
     );
+    // The person answered while the card waited: it ends answered with what
+    // they chose, once, though the archive cancelled the capture (#613).
     assert_eq!(
-        withdrawn_events, 1,
-        "must emit exactly one withdrawn broadcast on archive during resolving answer-share"
+        card_events.len(),
+        1,
+        "must emit exactly one card broadcast on archive during resolving answer-share"
     );
+    assert_eq!(
+        card_events[0].message["state"], "answered",
+        "{}",
+        card_events[0].message
+    );
+    assert_eq!(card_events[0].message["answer"], "once", "{}", card_events[0].message);
 
     svc.shutdown(&mut log).unwrap();
 }
@@ -11927,7 +11934,7 @@ fn approved_draw_wait_peer_disconnect_replies_to_surviving_peer_in_both_orders()
     let (auth, session_tok) = mcp_credentials(&handle, &tid);
 
     // Order 1: MCP bridge peer disconnects while approved draw wait is parked ->
-    // surviving shell peer receives a `cancelled` reply, dead MCP peer gets none.
+    // surviving shell peer hears its answer was taken, dead MCP peer gets none.
     let mcp_peer_1 = 21;
     let shell_peer_1 = 31;
     let wait1 = svc.handle_request(
@@ -11969,12 +11976,13 @@ fn approved_draw_wait_peer_disconnect_replies_to_surviving_peer_in_both_orders()
         !replies1.iter().any(|r| r.peer_id == mcp_peer_1),
         "disconnected MCP peer must not receive a reply"
     );
+    // The person's answer was taken before the wait was cancelled: the
+    // surviving shell hears so, and keeps the grant it made (#613).
     let shell_reply = replies1
         .iter()
         .find(|r| r.peer_id == shell_peer_1)
-        .expect("surviving shell peer must receive cancellation reply");
-    assert_eq!(shell_reply.message["reply"], "error");
-    assert_eq!(shell_reply.message["code"], "cancelled");
+        .expect("surviving shell peer must receive a reply");
+    assert_eq!(shell_reply.message["reply"], "ok", "{}", shell_reply.message);
 
     // Revoke use grant so wait 2 pauses on a fresh share card.
     fulcrum.state.lock().unwrap().use_grants.clear();
@@ -12918,6 +12926,199 @@ fn read_tree_pauses_on_a_share_card_gives_controls_in_capture_pixels_takes_no_ac
     assert_eq!(audit["app_id"], "org.example.Notes");
     assert_eq!(audit["mime"], "text/plain;tree;controls=3");
 
+    svc.shutdown(&mut log).unwrap();
+}
+
+/// The card the person answered while it waited shows what they chose, and
+/// the shell is told the answer was taken, though the read it let through
+/// failed: the shell then keeps the allowance the person made (issue #613).
+#[test]
+fn an_allowance_answered_on_a_waiting_card_holds_when_the_read_it_let_through_fails() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.state.lock().unwrap().snapshot = tree_snapshot();
+    let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    let bus = tree_bus();
+    svc.set_tree_bus(Box::new(move |_events| {
+        Ok(Box::new(bus.clone()) as Box<dyn crowbar_lever::tree::bridge::Bus + Send>)
+    }));
+    let send = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "read foot" }), &mut log);
+    let tid = send.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-tree-613", "ask-first");
+    let (auth, tok) = mcp_credentials(&handle, &tid);
+
+    // The window's app is not on the accessibility bus, so the read the
+    // answer lets through fails.
+    let call = svc.handle_request(
+        93,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call", "auth": auth, "session": tok,
+            "tool": "read_tree", "arguments": { "id": "0x4" }
+        }),
+        &mut log,
+    );
+    assert!(call.reply.is_none(), "read_tree waits on the share card");
+    let req_id = call
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "share-request")
+        .expect("inline share card")
+        .message["request"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    fulcrum.grant_visual(&tid, "window", "0x4", "allowance");
+    let answered = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "answer-share", "thread": tid, "request": req_id, "answer": "allowance" }),
+        &mut log,
+    );
+    let reply = answered.reply.clone().unwrap();
+    assert_eq!(reply["reply"], "ok", "the person's answer was taken: {reply}");
+    let card = answered
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "share-request")
+        .expect("the card's new state");
+    assert_eq!(card.message["state"], "answered", "{}", card.message);
+    assert_eq!(card.message["answer"], "allowance", "{}", card.message);
+    // The harness hears why the read failed.
+    let replies = svc.take_peer_replies();
+    let tool = replies
+        .iter()
+        .find(|r| r.peer_id == 93)
+        .expect("the tool call's result");
+    assert_eq!(tool.message["ok"], false, "{}", tool.message);
+    assert!(
+        tool.message["text"]
+            .as_str()
+            .unwrap()
+            .contains("not on the accessibility bus"),
+        "{}",
+        tool.message
+    );
+
+    // The allowance holds into the thread's next turn: a capture of the
+    // window there asks nothing and is taken.
+    fulcrum.set_window_capture(
+        "0x4",
+        json!({
+            "reply": "capture", "kind": "window", "id": "0x4", "app_id": "foot", "title": "shell",
+            "width": 400, "height": 300, "scale": 240, "mime": "image/png"
+        }),
+    );
+    finish_turn(&mut svc, &handle, &mut log, &tid, 1);
+    let next = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "capture foot" }),
+        &mut log,
+    );
+    assert!(next.reply.is_some(), "the next turn starts");
+    let (capture, broadcasts, _) = request_with_capture(
+        &mut svc,
+        94,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call", "auth": auth, "session": tok,
+            "tool": "capture_window", "arguments": { "id": "0x4" }
+        }),
+        &mut log,
+    );
+    assert!(
+        !broadcasts.iter().any(|b| b.message["event"] == "share-request"),
+        "no second card for the allowed window"
+    );
+    let capture = capture.expect("the capture's result");
+    assert_eq!(capture["ok"], true, "{capture}");
+    svc.shutdown(&mut log).unwrap();
+}
+
+/// A card withdrawn before the person's answer reaches Lever takes no
+/// answer: Lever reads nothing with it, says the card no longer waits, and
+/// leaves the card withdrawn, so the shell revokes what it granted.
+#[test]
+fn an_answer_that_crosses_its_cards_withdrawal_reads_nothing_and_leaves_it_withdrawn() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.state.lock().unwrap().snapshot = tree_snapshot();
+    let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    let bus = tree_bus();
+    svc.set_tree_bus(Box::new(move |_events| {
+        Ok(Box::new(bus.clone()) as Box<dyn crowbar_lever::tree::bridge::Bus + Send>)
+    }));
+    let send = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "find Save" }), &mut log);
+    let tid = send.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-tree-cross", "ask-first");
+    let (auth, tok) = mcp_credentials(&handle, &tid);
+
+    let call = svc.handle_request(
+        96,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call", "auth": auth, "session": tok,
+            "tool": "read_tree", "arguments": { "id": "0x3" }
+        }),
+        &mut log,
+    );
+    let req_id = call
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "share-request")
+        .expect("inline share card")
+        .message["request"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // The turn ends and withdraws the card while the person's answer is on
+    // its way: the shell granted first, as it does.
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: tid.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    let ended = svc.on_harness_readable(&mut log);
+    assert!(
+        ended
+            .broadcasts
+            .iter()
+            .any(|b| b.message["event"] == "share-request" && b.message["state"] == "withdrawn"),
+        "the turn's end withdraws the card"
+    );
+    fulcrum.grant_visual(&tid, "window", "0x3", "allowance");
+    let reads_before = fulcrum.state.lock().unwrap().tree_reads;
+
+    let late = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "answer-share", "thread": tid, "request": req_id, "answer": "allowance" }),
+        &mut log,
+    );
+    let reply = late.reply.unwrap();
+    assert_eq!(reply["code"], "no-request", "{reply}");
+    assert_eq!(reply["request"], req_id.as_str(), "{reply}");
+    assert!(
+        !late
+            .broadcasts
+            .iter()
+            .any(|b| b.message["event"] == "share-request" && b.message["state"] == "answered"),
+        "a withdrawn card stays withdrawn"
+    );
+    assert_eq!(
+        fulcrum.state.lock().unwrap().tree_reads,
+        reads_before,
+        "the late answer reads nothing"
+    );
     svc.shutdown(&mut log).unwrap();
 }
 

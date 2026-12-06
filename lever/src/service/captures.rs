@@ -9,9 +9,9 @@
 
 use super::Service;
 use super::shares::{
-    AttachedShareImage, AttachedSharePayload, PendingInputOp, WaitingShare, describe_input_done, format_input_refusal,
-    format_mcp_capture, format_mcp_unchanged, mcp_result_json, normalize_window_id, share_kind_noun,
-    share_locked_message, share_unavailable_message,
+    AttachedShareImage, AttachedSharePayload, PendingInputOp, WaitingShare, act_failed_text, describe_input_done,
+    format_input_refusal, format_mcp_capture, format_mcp_unchanged, mcp_result_json, normalize_window_id,
+    share_kind_noun, share_locked_message, share_unavailable_message,
 };
 use super::turns::map_capture_rect;
 use super::wire::{
@@ -425,31 +425,13 @@ impl Service {
         answer_share: Option<AnswerShareCtx>,
     ) -> RequestOutcome {
         if let Some(ctx) = answer_share {
-            if let Some(waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
-                let msg = match &err {
-                    FulcrumError::Locked => share_locked_message(kind).to_string(),
-                    FulcrumError::Unavailable(m) => share_unavailable_message(kind, m),
-                    FulcrumError::NotFound(m)
-                    | FulcrumError::NotVisible(m)
-                    | FulcrumError::InUse(m)
-                    | FulcrumError::SteppedIn(m)
-                    | FulcrumError::Stopped(m)
-                    | FulcrumError::InvalidRequest(m) => m.clone(),
-                    FulcrumError::NotShared => "Not shared.".to_string(),
-                };
-                self.pending_peer_replies.push(PeerReply {
-                    peer_id: waiting.peer_id,
-                    message: mcp_result_json(false, msg.clone(), None),
+            let msg = act_failed_text(kind, false, err);
+            if let Some(answered) = self.answer_card_after_failed_act(&ctx.request_id, &ctx.answer, msg) {
+                return RequestOutcome {
+                    reply: Some(json!({ "reply": "ok" })),
                     subscribe: None,
-                });
-                let mut record = waiting.record;
-                record.state = "withdrawn".to_string();
-                let mut outcome = error_outcome_for_request("unavailable", &msg, &ctx.request_id);
-                outcome.broadcasts.push(Broadcast {
-                    thread_id: waiting.thread_id.clone(),
-                    message: share_request_event_json(&waiting.thread_id, waiting.turn, &record),
-                });
-                return outcome;
+                    broadcasts: vec![answered],
+                };
             }
             return error_outcome_for_request("no-request", "That share request no longer waits.", &ctx.request_id);
         }
@@ -1186,21 +1168,24 @@ impl Service {
                 peer_id, answer_share, ..
             } => {
                 if let Some(ctx) = answer_share {
-                    let had_waiting = if let Some(mut waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
-                        waiting.record.state = "withdrawn".to_string();
-                        effects.broadcasts.push(Broadcast {
-                            thread_id: waiting.thread_id.clone(),
-                            message: share_request_event_json(&waiting.thread_id, waiting.turn, &waiting.record),
-                        });
+                    let had_waiting = if let Some(waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
+                        // Answered while it waited: the act's cancelling
+                        // does not undo the person's answer or share.
+                        let answered = self.answered_card_event(waiting, &ctx.answer);
+                        effects.broadcasts.push(answered);
                         true
                     } else {
                         false
                     };
                     effects.replies.push(PeerReply {
                         peer_id: ctx.shell_peer_id,
-                        message: error_outcome_for_request("cancelled", reason, &ctx.request_id)
-                            .reply
-                            .unwrap(),
+                        message: if had_waiting {
+                            json!({ "reply": "ok" })
+                        } else {
+                            error_outcome_for_request("cancelled", reason, &ctx.request_id)
+                                .reply
+                                .unwrap()
+                        },
                         subscribe: None,
                     });
                     if had_waiting {
@@ -1228,7 +1213,7 @@ impl Service {
                 ..
             } => {
                 if let Some(ctx) = answer_share {
-                    let had_waiting = if let Some(mut waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
+                    let had_waiting = if let Some(waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
                         effects.broadcasts.extend(self.record_input_act(
                             &thread_id,
                             turn,
@@ -1237,20 +1222,23 @@ impl Service {
                             false,
                             Some(reason),
                         ));
-                        waiting.record.state = "withdrawn".to_string();
-                        effects.broadcasts.push(Broadcast {
-                            thread_id: waiting.thread_id.clone(),
-                            message: share_request_event_json(&waiting.thread_id, waiting.turn, &waiting.record),
-                        });
+                        // Answered while it waited: the act's cancelling
+                        // does not undo the person's answer or share.
+                        let answered = self.answered_card_event(waiting, &ctx.answer);
+                        effects.broadcasts.push(answered);
                         true
                     } else {
                         false
                     };
                     effects.replies.push(PeerReply {
                         peer_id: ctx.shell_peer_id,
-                        message: error_outcome_for_request("cancelled", reason, &ctx.request_id)
-                            .reply
-                            .unwrap(),
+                        message: if had_waiting {
+                            json!({ "reply": "ok" })
+                        } else {
+                            error_outcome_for_request("cancelled", reason, &ctx.request_id)
+                                .reply
+                                .unwrap()
+                        },
                         subscribe: None,
                     });
                     if had_waiting {
@@ -1352,73 +1340,26 @@ impl Service {
                         subscribe: None,
                     });
                 }
-                Err(FulcrumError::NotFound(msg)) | Err(FulcrumError::NotVisible(msg)) => {
-                    if let Some(waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
-                        effects.replies.push(PeerReply {
-                            peer_id: waiting.peer_id,
-                            message: mcp_result_json(false, msg.clone(), None),
-                            subscribe: None,
-                        });
-                        let mut record = waiting.record;
-                        record.state = "withdrawn".to_string();
-                        effects.broadcasts.push(Broadcast {
-                            thread_id: thread_id.to_string(),
-                            message: share_request_event_json(thread_id, turn, &record),
-                        });
-                    }
+                // The person answered a card that still waited: the capture
+                // failing after it does not undo their answer or their grant.
+                Err(err) => {
+                    let text = act_failed_text(kind, false, err);
+                    let message = match self.answer_card_after_failed_act(&ctx.request_id, &ctx.answer, text) {
+                        Some(answered) => {
+                            effects.broadcasts.push(answered);
+                            json!({ "reply": "ok" })
+                        }
+                        None => error_outcome_for_request(
+                            "no-request",
+                            "That share request no longer waits.",
+                            &ctx.request_id,
+                        )
+                        .reply
+                        .unwrap(),
+                    };
                     effects.replies.push(PeerReply {
                         peer_id: ctx.shell_peer_id,
-                        message: error_outcome_for_request("not-found", &msg, &ctx.request_id)
-                            .reply
-                            .unwrap(),
-                        subscribe: None,
-                    });
-                }
-                Err(FulcrumError::Locked) => {
-                    if let Some(waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
-                        effects.replies.push(PeerReply {
-                            peer_id: waiting.peer_id,
-                            message: mcp_result_json(false, share_locked_message(kind).to_string(), None),
-                            subscribe: None,
-                        });
-                        let mut record = waiting.record;
-                        record.state = "withdrawn".to_string();
-                        effects.broadcasts.push(Broadcast {
-                            thread_id: thread_id.to_string(),
-                            message: share_request_event_json(thread_id, turn, &record),
-                        });
-                    }
-                    effects.replies.push(PeerReply {
-                        peer_id: ctx.shell_peer_id,
-                        message: error_outcome_for_request("locked", "The desktop is locked.", &ctx.request_id)
-                            .reply
-                            .unwrap(),
-                        subscribe: None,
-                    });
-                }
-                Err(FulcrumError::InUse(msg))
-                | Err(FulcrumError::SteppedIn(msg))
-                | Err(FulcrumError::Stopped(msg))
-                | Err(FulcrumError::InvalidRequest(msg))
-                | Err(FulcrumError::Unavailable(msg)) => {
-                    if let Some(waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
-                        effects.replies.push(PeerReply {
-                            peer_id: waiting.peer_id,
-                            message: mcp_result_json(false, share_unavailable_message(kind, &msg), None),
-                            subscribe: None,
-                        });
-                        let mut record = waiting.record;
-                        record.state = "withdrawn".to_string();
-                        effects.broadcasts.push(Broadcast {
-                            thread_id: thread_id.to_string(),
-                            message: share_request_event_json(thread_id, turn, &record),
-                        });
-                    }
-                    effects.replies.push(PeerReply {
-                        peer_id: ctx.shell_peer_id,
-                        message: error_outcome_for_request("unavailable", &msg, &ctx.request_id)
-                            .reply
-                            .unwrap(),
+                        message,
                         subscribe: None,
                     });
                 }

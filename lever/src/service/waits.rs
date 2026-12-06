@@ -2507,7 +2507,7 @@ impl Service {
                 draw.pending.cancel();
                 self.release_draw_ephemeral_socket(draw.ephemeral_socket.take());
                 if let Some(ctx) = draw.answer_share {
-                    let had_waiting = if let Some(mut waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
+                    let had_waiting = if let Some(waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
                         broadcasts.extend(self.record_input_act(
                             &draw.thread_id,
                             draw.turn,
@@ -2516,11 +2516,10 @@ impl Service {
                             false,
                             Some(reason),
                         ));
-                        waiting.record.state = "withdrawn".to_string();
-                        broadcasts.push(Broadcast {
-                            thread_id: waiting.thread_id.clone(),
-                            message: share_request_event_json(&waiting.thread_id, waiting.turn, &waiting.record),
-                        });
+                        // Answered while it waited: the wait's cancelling
+                        // does not undo the person's answer or share.
+                        let answered = self.answered_card_event(waiting, &ctx.answer);
+                        broadcasts.push(answered);
                         true
                     } else {
                         false
@@ -2528,9 +2527,13 @@ impl Service {
                     if reply_to_peer(ctx.shell_peer_id) {
                         self.pending_peer_replies.push(PeerReply {
                             peer_id: ctx.shell_peer_id,
-                            message: error_outcome_for_request("cancelled", reason, &ctx.request_id)
-                                .reply
-                                .unwrap(),
+                            message: if had_waiting {
+                                json!({ "reply": "ok" })
+                            } else {
+                                error_outcome_for_request("cancelled", reason, &ctx.request_id)
+                                    .reply
+                                    .unwrap()
+                            },
                             subscribe: None,
                         });
                     }

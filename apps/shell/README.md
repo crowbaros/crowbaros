@@ -266,7 +266,10 @@ historical behavior evidence, not a current Fedora workflow.
   keyboard-accessible with Tab/Enter and `Alt+1/2/3`, plus bare `1/2/3` when
   unfocused); the shell grants to Fulcrum
   over its trusted control channel before answering Lever (using atomic `grant_shares`
-  when multiple shares are granted together on one press). Turn-attached
+  when multiple shares are granted together on one press). An allowance given
+  on a card Lever answers holds, even when the act it let through failed; a
+  **Share once** share is revoked once Lever answers its card, used or not; and
+  a share whose card Lever withdrew before the answer arrived is revoked. Turn-attached
   Shares fold into the turn's work header (`Shared: Clipboard`, `Shared: Window
   (Editor)`, `Shared: Use window (Editor)`, `Shared: Display (Virtual-1)`) with
   metadata only (never raw clipboard text or image payloads), capture pulls

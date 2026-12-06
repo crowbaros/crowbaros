@@ -689,7 +689,12 @@ ACP today:
   already have reached the window, and to look again before going on —
   `stopped` — telling the Agent the person stopped its hands across every window
   and to wait for the next message — or when no
-  surface is attached). Main-thread `desktop_context()`
+  surface is attached). A card the person answers while it waits ends
+  `answered` with their choice, and `answer-share` replies `ok`, even when the
+  act it lets through then fails or is cancelled: the share they gave stands,
+  and the tool call returns why the act failed. An answer that reaches Lever
+  after the card was withdrawn gets `no-request`, and the shell revokes the
+  share it gave Fulcrum for that answer. Main-thread `desktop_context()`
   calls update Lever's per-session last-seen desktop context so the next turn
   does not repeat what the harness just read (ADR 0044); live subagent calls
   succeed without altering the parent session's ambient baseline. In Ask first, the harness asks the person before calling
