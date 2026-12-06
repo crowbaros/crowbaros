@@ -2560,7 +2560,7 @@ mod tests {
             (Theme::WarmPaper, "warm-paper"),
         ] {
             let catalog = bar_theme_catalog(theme);
-            assert_eq!(catalog.themes.len(), 7);
+            assert_eq!(catalog.themes.len(), crowbar_theme::BUILTIN_THEME_IDS.len());
             assert_eq!(catalog.active.theme_id, id);
             assert_eq!(catalog.active.background.as_deref(), Some("signal-feather.png"));
         }

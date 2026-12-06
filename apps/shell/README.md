@@ -45,7 +45,7 @@ window; `agent-workspaces`, the same with two threads' chips, the second with
 the Agent's pointer at work; `visiting`, with the person looking at the first
 thread's Agent's workspace; `menu`, with the first chip's menu of windows
 open, one in the Agent's workspace and one on workspace 2; and `themes`, the
-same desktop as `agent-workspaces` with the theme popover open over the
+same desktop as `agent-workspaces` with the Quick Theme Switcher open over the
 built-in themes, the one `--theme` names active.
 
 The shell builds on our copy of GPUI, `gpui-pre` 0.3.15 with our patches,
