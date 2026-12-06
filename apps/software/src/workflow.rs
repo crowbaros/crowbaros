@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crowbaros_software::transactions::{self, Operation, Preview, SearchHit, SoftwarePackage};
+use crowbaros_software::transactions::{
+    self, Operation, Preview, SearchHit, SoftwarePackage, VendorAppDetails, VendorAppSummary, VendorOperation,
+};
 use std::collections::VecDeque;
 
 #[derive(Clone)]
@@ -11,12 +13,18 @@ pub(super) enum Page {
     Preview(Operation),
     Executing,
     Finished(Operation),
+    VendorApps,
+    VendorDetails(String),
+    VendorExecuting(VendorOperation),
+    VendorFinished(VendorOperation),
 }
 
 pub(super) struct Workflow {
     pub page: Page,
     input: Entity<InputState>,
     _submit: Subscription,
+    vendor_input: Entity<InputState>,
+    _vendor_filter: Subscription,
     pub buttons: FocusPool<String>,
     results: Vec<SearchHit>,
     query: String,
@@ -26,6 +34,12 @@ pub(super) struct Workflow {
     error: Option<String>,
     details: Option<SoftwarePackage>,
     preview: Option<Preview>,
+    vendor_apps: Vec<VendorAppSummary>,
+    vendor_visible: Vec<usize>,
+    vendor_warnings: Vec<String>,
+    vendor_loaded: bool,
+    vendor_details: Option<VendorAppDetails>,
+    vendor_scroll: UniformListScrollHandle,
     output: VecDeque<char>,
     output_scroll: gpui::ScrollHandle,
     repository_scroll: UniformListScrollHandle,
@@ -39,10 +53,18 @@ impl Workflow {
                 app.search_repository(cx);
             }
         });
+        let vendor_input = cx.new(|cx| InputState::new(w, cx).placeholder("Filter vendor apps by name or description"));
+        let vendor_filter = cx.subscribe(&vendor_input, |app, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                app.refilter_vendor_apps(cx);
+            }
+        });
         Self {
             page: Page::Installed,
             input,
             _submit: submit,
+            vendor_input,
+            _vendor_filter: vendor_filter,
             buttons: FocusPool::new(),
             results: vec![],
             query: String::new(),
@@ -52,6 +74,12 @@ impl Workflow {
             error: None,
             details: None,
             preview: None,
+            vendor_apps: vec![],
+            vendor_visible: vec![],
+            vendor_warnings: vec![],
+            vendor_loaded: false,
+            vendor_details: None,
+            vendor_scroll: UniformListScrollHandle::default(),
             output: VecDeque::new(),
             output_scroll: gpui::ScrollHandle::new(),
             repository_scroll: UniformListScrollHandle::default(),
@@ -64,6 +92,7 @@ impl Workflow {
         self.error = None;
         self.details = None;
         self.preview = None;
+        self.vendor_details = None;
         self.generation += 1;
         self.generation
     }
@@ -193,10 +222,123 @@ impl Packages {
         .detach();
     }
 
+    pub fn vendor_apps(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.workflow.start(Page::VendorApps);
+        self.workflow.pending = false;
+        self.workflow.vendor_input.read(cx).focus_handle(cx).focus(w, cx);
+        self.load_vendor_apps(cx);
+        cx.notify();
+    }
+
+    fn load_vendor_apps(&mut self, cx: &mut Context<Self>) {
+        let generation = self.workflow.start(Page::VendorApps);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async { transactions::vendor_list() })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.workflow.generation != generation {
+                    return;
+                }
+                app.workflow.pending = false;
+                match result {
+                    Ok(list) => {
+                        app.workflow.vendor_apps = list.apps;
+                        app.workflow.vendor_warnings = list.warnings;
+                        app.workflow.vendor_loaded = true;
+                        app.refilter_vendor_apps(cx);
+                    }
+                    Err(error) => {
+                        app.workflow.error = Some(error);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn refilter_vendor_apps(&mut self, cx: &mut Context<Self>) {
+        let query = self.workflow.vendor_input.read(cx).value().trim().to_lowercase();
+        self.workflow.vendor_visible = self
+            .workflow
+            .vendor_apps
+            .iter()
+            .enumerate()
+            .filter(|(_, app)| {
+                query.is_empty()
+                    || app.name.to_lowercase().contains(&query)
+                    || app.description.to_lowercase().contains(&query)
+                    || app.origin.as_deref().is_some_and(|o| o.to_lowercase().contains(&query))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if !self.workflow.vendor_visible.is_empty() {
+            self.workflow.vendor_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        }
+        cx.notify();
+    }
+
+    fn vendor_details(&mut self, name: String, w: &mut Window, cx: &mut Context<Self>) {
+        self.workflow.buttons.handle("back-vendor-apps".into(), cx).focus(w, cx);
+        let query = name.clone();
+        self.request(
+            Page::VendorDetails(name),
+            cx,
+            move || transactions::vendor_show(&query),
+            |flow, details| flow.vendor_details = Some(details),
+        );
+    }
+
+    fn run_vendor_op(&mut self, op: VendorOperation, w: &mut Window, cx: &mut Context<Self>) {
+        self.workflow.start(Page::VendorExecuting(op.clone()));
+        self.workflow.output.clear();
+        cx.notify();
+        cx.spawn_in(w, async move |this, cx| {
+            let (tx, rx) = async_channel::bounded(32);
+            let operation = op.clone();
+            let task = cx.background_executor().spawn(async move {
+                transactions::vendor_execute(&operation, |s| {
+                    let _ = tx.send_blocking(s.to_owned());
+                })
+            });
+            while let Ok(chunk) = rx.recv().await {
+                let _ = this.update(cx, |app, cx| {
+                    let log = &mut app.workflow.output;
+                    log.extend(
+                        chunk
+                            .chars()
+                            .filter(|c| !c.is_control() || matches!(c, '\n' | '\t' | '\r'))
+                            .map(|c| if c == '\r' { '\n' } else { c }),
+                    );
+                    log.drain(..log.len().saturating_sub(16_384));
+                    app.workflow.output_scroll.scroll_to_bottom();
+                    cx.notify();
+                });
+            }
+            let result = task.await;
+            let _ = this.update_in(cx, |app, w, cx| {
+                app.workflow.page = Page::VendorFinished(op);
+                app.workflow.pending = false;
+                app.workflow.error = result.err();
+                app.workflow.vendor_loaded = false;
+                app.workflow
+                    .buttons
+                    .handle("back-vendor-apps-done".into(), cx)
+                    .focus(w, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn focus_search(&self, w: &mut Window, cx: &mut Context<Self>) {
         match self.workflow.page {
             Page::Installed => self.input.read(cx).focus_handle(cx).focus(w, cx),
             Page::Repository => self.workflow.input.read(cx).focus_handle(cx).focus(w, cx),
+            Page::VendorApps => self.workflow.vendor_input.read(cx).focus_handle(cx).focus(w, cx),
             _ => (),
         }
     }
@@ -242,6 +384,10 @@ impl Packages {
             Page::Preview(op) => op.title(),
             Page::Executing => "Transaction in progress".into(),
             Page::Finished(_) => "Transaction output".into(),
+            Page::VendorApps => "Vendor apps".into(),
+            Page::VendorDetails(name) => name.clone(),
+            Page::VendorExecuting(op) => op.title(),
+            Page::VendorFinished(op) => format!("{} — output", op.title()),
             Page::Installed => unreachable!(),
         };
         let mut header = div()
@@ -250,7 +396,7 @@ impl Packages {
             .justify_between()
             .gap_2()
             .child(div().text_xl().child(title));
-        if !matches!(page, Page::Executing) {
+        if !matches!(page, Page::Executing | Page::VendorExecuting(_)) {
             header = header.child(
                 self.workflow_button("installed".into(), "Installed", true, w, cx, |app, w, cx| {
                     app.return_installed(w, cx)
@@ -495,6 +641,302 @@ impl Packages {
                 body.child(
                     div()
                         .id("transaction-output")
+                        .track_scroll(&self.workflow.output_scroll)
+                        .overflow_y_scroll()
+                        .p_2()
+                        .flex_1()
+                        .min_h_0()
+                        .bg(rgb(p.surface))
+                        .font_family(FONT_MONO)
+                        .text_sm()
+                        .child(log),
+                )
+            }
+            Page::VendorApps => {
+                let any_updatable = self
+                    .workflow
+                    .vendor_apps
+                    .iter()
+                    .any(|a| a.installed && a.updates_itself == Some(false));
+                body = body.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(crowbar_ui::component_input(&self.workflow.vendor_input, w, cx)),
+                        )
+                        .child(self.workflow_button(
+                            "vendor-refresh".into(),
+                            if self.workflow.error.is_some() {
+                                "Retry"
+                            } else {
+                                "Refresh"
+                            },
+                            !self.workflow.pending,
+                            w,
+                            cx,
+                            |app, _, cx| app.load_vendor_apps(cx),
+                        ))
+                        .child(self.workflow_button(
+                            "vendor-update-all".into(),
+                            "Update all",
+                            !self.workflow.pending && any_updatable,
+                            w,
+                            cx,
+                            |app, w, cx| app.run_vendor_op(VendorOperation::UpdateAll, w, cx),
+                        )),
+                );
+                let installed_count = self.workflow.vendor_apps.iter().filter(|a| a.installed).count();
+                let summary = if self.workflow.pending {
+                    "Reading vendor apps…".into()
+                } else if self.workflow.vendor_apps.is_empty() {
+                    "No vendor-app recipes found.".into()
+                } else if self.workflow.vendor_visible.is_empty() {
+                    "No matching vendor apps.".into()
+                } else {
+                    format!(
+                        "Showing {} of {} vendor apps ({} installed)",
+                        self.workflow.vendor_visible.len(),
+                        self.workflow.vendor_apps.len(),
+                        installed_count
+                    )
+                };
+                body = body.child(div().text_sm().text_color(rgb(p.muted)).child(summary));
+                if !self.workflow.vendor_warnings.is_empty() {
+                    body = body.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(p.danger))
+                            .child(self.workflow.vendor_warnings.join(" · ")),
+                    );
+                }
+                let entity = cx.entity();
+                body.child(
+                    uniform_list(
+                        "vendor-app-rows",
+                        self.workflow.vendor_visible.len(),
+                        move |range, w, cx| {
+                            entity.update(cx, |app, cx| {
+                                range
+                                    .map(|i| {
+                                        let row = app.workflow.vendor_apps[app.workflow.vendor_visible[i]].clone();
+                                        let name = row.name.clone();
+                                        let detail_name = name.clone();
+                                        let op_name = name.clone();
+                                        let badge = match row.source.as_str() {
+                                            "person" => "Custom",
+                                            "missing" => "No recipe",
+                                            _ => "Shipped",
+                                        };
+                                        let meta = if row.needs_root {
+                                            format!("{badge} · Root ask")
+                                        } else {
+                                            badge.to_string()
+                                        };
+                                        let state = if row.installed {
+                                            match &row.version {
+                                                Some(v) => format!("Installed {v}"),
+                                                None => "Installed".into(),
+                                            }
+                                        } else {
+                                            "Available".into()
+                                        };
+                                        let action_label = if row.installed { "Remove" } else { "Install" };
+                                        let op = if row.installed {
+                                            VendorOperation::Remove(op_name)
+                                        } else {
+                                            VendorOperation::Install(op_name)
+                                        };
+                                        let can_act = row.installed || row.source != "missing";
+                                        div()
+                                            .h(px(68.))
+                                            .w_full()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .border_b_1()
+                                            .border_color(rgb(p.line))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap_2()
+                                                            .child(div().truncate().child(name.clone()))
+                                                            .child(
+                                                                div().text_xs().text_color(rgb(p.muted)).child(meta),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .truncate()
+                                                            .text_sm()
+                                                            .text_color(rgb(p.muted))
+                                                            .child(row.description.clone()),
+                                                    ),
+                                            )
+                                            .child(div().font_family(FONT_MONO).text_xs().child(state))
+                                            .child(app.workflow_button(
+                                                format!("vendor-details-{name}-{i}"),
+                                                "Details",
+                                                true,
+                                                w,
+                                                cx,
+                                                move |app, w, cx| app.vendor_details(detail_name.clone(), w, cx),
+                                            ))
+                                            .child(app.workflow_button(
+                                                format!("vendor-act-{name}-{i}"),
+                                                action_label,
+                                                can_act,
+                                                w,
+                                                cx,
+                                                move |app, w, cx| app.run_vendor_op(op.clone(), w, cx),
+                                            ))
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                        },
+                    )
+                    .track_scroll(&self.workflow.vendor_scroll)
+                    .w_full()
+                    .flex_1()
+                    .min_h_0(),
+                )
+            }
+            Page::VendorDetails(name) => {
+                let mut actions = div().flex().gap_2().child(self.workflow_button(
+                    "back-vendor-apps".into(),
+                    "Vendor apps",
+                    true,
+                    w,
+                    cx,
+                    |app, w, cx| app.vendor_apps(w, cx),
+                ));
+                if self.workflow.pending {
+                    body = body.child("Reading vendor app details…");
+                } else if self.workflow.error.is_some() {
+                    let retry_name = name.clone();
+                    actions = actions.child(self.workflow_button(
+                        "retry-vendor-details".into(),
+                        "Retry",
+                        true,
+                        w,
+                        cx,
+                        move |app, w, cx| app.vendor_details(retry_name.clone(), w, cx),
+                    ));
+                } else if let Some(details) = self.workflow.vendor_details.clone() {
+                    if !details.description.is_empty() {
+                        body = body.child(details.description.clone());
+                    }
+                    let origin = details.origin.as_deref().unwrap_or("Unknown");
+                    let format = details.format.as_deref().unwrap_or("Unknown");
+                    let source = match details.source.as_str() {
+                        "person" if details.replaces_shipped => "Your recipe (replaces CrowbarOS's)",
+                        "person" => "Your recipe",
+                        "missing" => "Recipe missing",
+                        _ => "CrowbarOS recipe",
+                    };
+                    body = body
+                        .child(format!("Format {format}   ·   Source {source}"))
+                        .child(format!("Origin {origin}"))
+                        .child(if details.installed {
+                            match &details.version {
+                                Some(v) => format!("Installed {v}"),
+                                None => "Installed".into(),
+                            }
+                        } else {
+                            "Available to install".into()
+                        });
+                    if let Some(updates_itself) = details.updates_itself {
+                        body = body.child(if updates_itself {
+                            "Updates itself once installed."
+                        } else {
+                            "Updated through Vendor apps."
+                        });
+                    }
+                    if details.needs_root {
+                        let mut root_lines =
+                            vec!["Requires root via Base's root helper behind one Fulcrum ask:".to_string()];
+                        if !details.root_packages.is_empty() {
+                            root_lines.push(format!("  Void packages: {}", details.root_packages.join(", ")));
+                        }
+                        for cmd in &details.root_install {
+                            root_lines.push(format!("  Install: {} (in {})", cmd.argv.join(" "), cmd.cwd));
+                        }
+                        for cmd in &details.root_remove {
+                            root_lines.push(format!("  Remove: {} (in {})", cmd.argv.join(" "), cmd.cwd));
+                        }
+                        body = body.child(
+                            div()
+                                .p_2()
+                                .bg(rgb(p.surface))
+                                .font_family(FONT_MONO)
+                                .text_xs()
+                                .child(root_lines.join("\n")),
+                        );
+                    }
+                    if details.source != "missing" {
+                        let install_name = name.clone();
+                        let label = if details.installed { "Reinstall" } else { "Install" };
+                        actions = actions.child(self.workflow_button(
+                            "vendor-detail-install".into(),
+                            label,
+                            true,
+                            w,
+                            cx,
+                            move |app, w, cx| app.run_vendor_op(VendorOperation::Install(install_name.clone()), w, cx),
+                        ));
+                    }
+                    if details.installed && details.updates_itself == Some(false) && details.source != "missing" {
+                        let update_name = name.clone();
+                        actions = actions.child(self.workflow_button(
+                            "vendor-detail-update".into(),
+                            "Update",
+                            true,
+                            w,
+                            cx,
+                            move |app, w, cx| app.run_vendor_op(VendorOperation::Update(update_name.clone()), w, cx),
+                        ));
+                    }
+                    if details.installed {
+                        let remove_name = name.clone();
+                        actions = actions.child(self.workflow_button(
+                            "vendor-detail-remove".into(),
+                            "Remove",
+                            true,
+                            w,
+                            cx,
+                            move |app, w, cx| app.run_vendor_op(VendorOperation::Remove(remove_name.clone()), w, cx),
+                        ));
+                    }
+                }
+                body.child(actions)
+            }
+            Page::VendorExecuting(_) | Page::VendorFinished(_) => {
+                if matches!(page, Page::VendorExecuting(_)) {
+                    body = body.child(
+                        "Running vendor app action. If this recipe declares root acts, confirm in Fulcrum's ask. Output streams below.",
+                    );
+                } else {
+                    body = body.child(div().flex().gap_2().child(self.workflow_button(
+                        "back-vendor-apps-done".into(),
+                        "Vendor apps",
+                        true,
+                        w,
+                        cx,
+                        |app, w, cx| app.vendor_apps(w, cx),
+                    )));
+                }
+                let log = self.workflow.output.iter().collect::<String>();
+                body.child(
+                    div()
+                        .id("vendor-output")
                         .track_scroll(&self.workflow.output_scroll)
                         .overflow_y_scroll()
                         .p_2()

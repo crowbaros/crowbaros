@@ -1404,6 +1404,8 @@ impl Service {
         fds.extend(self.later.poll_fds());
         // An act as root's answer wakes Lever too (#566).
         fds.extend(self.root_ask_wake_fd());
+        // Background non-root OS actions wake Lever when finished.
+        fds.extend(self.pending_actions.wake_fd());
         fds
     }
 

@@ -102,7 +102,7 @@ install -D -m 755 "$OPENCODE" "$R/usr/local/bin/opencode"
 # The recipes crowbar-install ships (ADR 0040), owned by root. A person's own
 # in ~/.config/crowbaros/recipes take the place of one of the same name.
 install -d "$R/usr/share/crowbaros/recipes"
-install -m 644 "$REPO_ROOT"/crowbar-install/recipes/*.toml "$R/usr/share/crowbaros/recipes/"
+install -m 644 "$REPO_ROOT"/libs/crowbar-actions/recipes/*.toml "$R/usr/share/crowbaros/recipes/"
 # The desktop helpers are one program, which takes the name it runs by.
 for helper in unlock launcher shell-connect ctrl-alt-del snapshots root-helper; do
   ln -sfn crowbar-helpers "$R/usr/local/bin/crowbar-$helper"

@@ -1006,6 +1006,12 @@ def crowbar_describes_its_actions(out):
         (("services", "start"), True, True),
         (("services", "stop"), True, True),
         (("services", "restart"), True, True),
+        (("vendor-apps", "list"), False, False),
+        (("vendor-apps", "show"), False, False),
+        (("vendor-apps", "save"), True, False),
+        (("vendor-apps", "install"), True, False),
+        (("vendor-apps", "remove"), True, False),
+        (("vendor-apps", "update"), True, False),
     ]
     for key, mutates, needs_root in expected:
         entry = by_name.get(key)

@@ -1240,6 +1240,10 @@ impl Service {
         // A Stop refuses the thread's acts as root that wait on the person,
         // from this turn or one before it (ADR 0054).
         self.withdraw_root_asks(thread_id, "The person stopped the thread.", log);
+        let cancelled_actions = self
+            .pending_actions
+            .cancel_thread(thread_id, "The person stopped the thread.");
+        self.pending_peer_replies.extend(cancelled_actions);
 
         // Stop drops what waits on the thread, behind the turn it stops or
         // the ones before it, and what the harness has yet to say it took:

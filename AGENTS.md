@@ -63,15 +63,15 @@ sides hold.
 - On every code change, CI runs `cargo fmt --check`,
   `cargo clippy --locked --all-targets --all-features -- -D warnings`, and
   `cargo test --locked --all-features` for each Rust project: the `Rust`
-  matrix for Lever, crowbar-install, Base's services, and the libraries
-  without GPUI, and the `Interface` matrix for the GPUI apps and their
-  libraries. A project added to either must pass all three. The compositor
-  has its own `Compositor` job.
+  matrix for Lever, Base's services, and the libraries without GPUI (including
+  `crowbar-actions` and its thin `crowbar-install` face), and the `Interface`
+  matrix for the GPUI apps and their libraries. A project added to either must
+  pass all three. The compositor has its own `Compositor` job.
 - CI boots Base on `main` alone, never on a pull request
   ([ADR 0056](docs/adr/0056-base-boots-in-ci-on-main-alone.md)). Its
   `Base boots` job runs `base/void_base.py check` on GitHub's runner, with
   KVM, after a merge that changes `base/`, `compositor/`, `lever/`,
-  `crowbar-install/`, `libs/`, or an app Base ships, and as each week starts.
+  `libs/`, or an app Base ships, and as each week starts.
   Its logs are the run's `base-boot-logs` artifact. A boot that fails on
   `main` is fixed first, as above. An agent runs the check itself only when
   the person it works for asks, and need not report it. GitHub does not

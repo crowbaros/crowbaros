@@ -1253,3 +1253,103 @@ fn subagent_os_action_mcp_call_passes_owning_threads_id() {
     assert_eq!(out["thread"], tid);
     assert_eq!(out["leak"], "NONE");
 }
+
+#[test]
+fn slow_non_root_os_action_does_not_block_lever_event_loop() {
+    let dir = TempDir::new();
+    let crowbar_bin = dir.0.join("crowbar");
+    let script_body = r#"#!/bin/sh
+set -eu
+if [ "$1" = "describe" ]; then
+  cat <<'EOF'
+{
+  "schema_version": 1,
+  "actions": [
+    {
+      "thing": "sample",
+      "act": "slow",
+      "summary": "Slow action.",
+      "description": "Slow non-root action.",
+      "mutates": false,
+      "needs_root": false,
+      "input_schema": { "type": "object", "properties": {}, "additionalProperties": false },
+      "output_schema": { "type": "object", "properties": {} }
+    }
+  ]
+}
+EOF
+  exit 0
+fi
+sleep 0.6
+printf '{"done":true}\n'
+"#;
+    fs::write(&crowbar_bin, script_body).unwrap();
+    fs::set_permissions(&crowbar_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "turns": [{
+                "match": "go slow",
+                "steps": [{
+                    "kind": "mcp_call",
+                    "id": "call_slow",
+                    "tool": "sample_slow",
+                    "arguments": {},
+                    "reply": "SLOW={mcp_result}"
+                }]
+            }]
+        }),
+    );
+
+    let uid = unsafe { libc::geteuid() };
+    let extra = vec![
+        "--harness".into(),
+        STUB_BIN.into(),
+        "--harness-name".into(),
+        "Stub".into(),
+        "--harness-arg".into(),
+        "--script".into(),
+        "--harness-arg".into(),
+        script.to_str().unwrap().into(),
+    ];
+    let lever = RunningLever::start_with_env(
+        &dir.0,
+        uid,
+        uid,
+        &extra,
+        &[("CROWBAR_BIN", crowbar_bin.to_str().unwrap())],
+    );
+    let mut client = handshake(&lever.person);
+    client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    write_frame(&mut client, &json!({ "op": "send", "text": "go slow" })).unwrap();
+    let sent = read_frame(&mut client).unwrap();
+    assert_eq!(sent["reply"], "sent");
+
+    // While the 600ms OS action is in flight, a separate person client gets a
+    // fast reply on `list` instead of being blocked by the worker child.
+    std::thread::sleep(Duration::from_millis(120));
+    let mut probe = handshake(&lever.person);
+    probe.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let started = Instant::now();
+    write_frame(&mut probe, &json!({ "op": "list" })).unwrap();
+    let list_reply = read_frame(&mut probe).unwrap();
+    assert_eq!(list_reply["reply"], "list");
+    assert!(
+        started.elapsed() < Duration::from_millis(300),
+        "Lever event loop was blocked by slow OS action: {:?}",
+        started.elapsed()
+    );
+
+    let mut text = String::new();
+    loop {
+        let frame = read_frame(&mut client).unwrap();
+        if frame["event"] == "text" {
+            text.push_str(frame["text"].as_str().unwrap_or(""));
+        }
+        if frame["event"] == "done" {
+            break;
+        }
+    }
+    assert!(text.contains(r#""done":true"#), "unexpected reply: {text}");
+}

@@ -215,8 +215,149 @@ pub struct Service {
     request_peer: Option<crate::channel::PeerProcess>,
     /// A thread's acts as root waiting on the person's ask (ADR 0054, #566).
     root_asks: root_asks::RootAskCoordinator,
+    /// Non-blocking worker invocations for non-root OS actions (`crowbar`), so
+    /// long-running actions (downloads or recipes waiting on a Fulcrum ask)
+    /// never stall Lever's event loop.
+    pending_actions: PendingActions,
     /// Lever's bridge from the accessibility bus to Fulcrum's trees (#530).
     trees: trees::TreeBridgeState,
+}
+
+/// Coordinates background worker threads running non-root `crowbar` OS actions.
+struct PendingActions {
+    wake_rx: Option<std::os::unix::net::UnixStream>,
+    wake_tx: Option<std::os::unix::net::UnixStream>,
+    tx: std::sync::mpsc::Sender<(u64, bool, String)>,
+    rx: std::sync::mpsc::Receiver<(u64, bool, String)>,
+    active: HashMap<u64, (String, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
+}
+
+impl Default for PendingActions {
+    fn default() -> Self {
+        let (wake_rx, wake_tx) = match std::os::unix::net::UnixStream::pair() {
+            Ok((rx, tx)) => {
+                let _ = rx.set_nonblocking(true);
+                let _ = tx.set_nonblocking(true);
+                (Some(rx), Some(tx))
+            }
+            Err(_) => (None, None),
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        Self {
+            wake_rx,
+            wake_tx,
+            tx,
+            rx,
+            active: HashMap::new(),
+        }
+    }
+}
+
+impl Drop for PendingActions {
+    fn drop(&mut self) {
+        for (_, cancel) in self.active.values() {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+impl PendingActions {
+    fn wake_fd(&self) -> Option<RawFd> {
+        use std::os::fd::AsRawFd;
+        self.wake_rx.as_ref().map(AsRawFd::as_raw_fd)
+    }
+
+    fn drain_wake(&mut self) {
+        use std::io::Read;
+        if let Some(rx) = self.wake_rx.as_mut() {
+            let mut buf = [0u8; 64];
+            while rx.read(&mut buf).is_ok_and(|n| n > 0) {}
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn(
+        &mut self,
+        peer_id: u64,
+        thread_id: String,
+        bin: PathBuf,
+        action: crate::actions::ActionTool,
+        arguments: serde_json::Value,
+        cgroup_dir: Option<PathBuf>,
+        wayland_display: Option<PathBuf>,
+    ) {
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.active.insert(peer_id, (thread_id.clone(), cancel.clone()));
+        let tx = self.tx.clone();
+        let wake = self.wake_tx.as_ref().and_then(|s| s.try_clone().ok());
+        std::thread::spawn(move || {
+            let (ok, text) = crate::actions::invoke_binary(
+                &bin,
+                &action,
+                &arguments,
+                &thread_id,
+                cgroup_dir.as_deref(),
+                wayland_display.as_deref(),
+                None,
+                Some(&cancel),
+            );
+            let _ = tx.send((peer_id, ok, text));
+            if let Some(mut w) = wake {
+                use std::io::Write;
+                let _ = w.write_all(&[1]);
+            }
+        });
+    }
+
+    fn drain_replies(&mut self) -> Vec<PeerReply> {
+        self.drain_wake();
+        let mut replies = Vec::new();
+        while let Ok((peer_id, ok, text)) = self.rx.try_recv() {
+            if self.active.remove(&peer_id).is_some() {
+                replies.push(PeerReply {
+                    peer_id,
+                    message: json!({
+                        "reply": "mcp-result",
+                        "ok": ok,
+                        "text": text,
+                    }),
+                    subscribe: None,
+                });
+            }
+        }
+        replies
+    }
+
+    fn cancel_peer(&mut self, peer_id: u64) {
+        if let Some((_, cancel)) = self.active.remove(&peer_id) {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    fn cancel_thread(&mut self, thread_id: &str, why: &str) -> Vec<PeerReply> {
+        let matching: Vec<u64> = self
+            .active
+            .iter()
+            .filter(|(_, (tid, _))| tid == thread_id)
+            .map(|(peer, _)| *peer)
+            .collect();
+        let mut replies = Vec::new();
+        for peer_id in matching {
+            if let Some((_, cancel)) = self.active.remove(&peer_id) {
+                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                replies.push(PeerReply {
+                    peer_id,
+                    message: json!({
+                        "reply": "mcp-result",
+                        "ok": false,
+                        "text": why,
+                    }),
+                    subscribe: None,
+                });
+            }
+        }
+        replies
+    }
 }
 
 impl Service {
@@ -395,6 +536,7 @@ impl Service {
             later: later::LaterWaits::default(),
             request_peer: None,
             root_asks: root_asks::RootAskCoordinator::default(),
+            pending_actions: PendingActions::default(),
             trees: trees::TreeBridgeState::default(),
         }
     }
@@ -910,6 +1052,7 @@ impl Service {
         let wait_effects = self.process_waits();
         let root_effects = self.process_root_asks(log);
         effects.extend(root_effects);
+        effects.replies.extend(self.pending_actions.drain_replies());
         effects
             .broadcasts
             .extend(std::mem::take(&mut self.pending_peer_broadcasts));
@@ -1067,6 +1210,7 @@ impl Service {
         let cancelled_waits = self.cancel_waits_for_peer(peer_id, "The connection closed.");
         self.pending_peer_broadcasts.extend(cancelled_waits);
         self.captures.cancel_for_peer(peer_id, "The connection closed.");
+        self.pending_actions.cancel_peer(peer_id);
         if was_surface && self.surface_peers.is_empty() && !self.turns.waiting_shares.is_empty() {
             let no_surface = self.withdraw_waiting_shares(
                 |_| true,

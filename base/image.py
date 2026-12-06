@@ -28,7 +28,6 @@ PROJECTS = [
     ("apps/studio-settings", ""), ("apps/lever-settings", ""), ("base/helpers", "helpers"), ("lever", "lever"),
     ("base/portal", "portal"),
     ("base/notify", "notify"),
-    ("crowbar-install", "install"),
     ("libs/crowbar-actions", "actions"),
 ]
 # The programs the image holds, and the project each comes from. The probe is
@@ -47,7 +46,7 @@ PROGRAMS = {
     "crowbar-agent": "lever",
     "crowbar-portal": "base/portal",
     "crowbar-notify": "base/notify",
-    "crowbar-install": "crowbar-install",
+    "crowbar-install": "libs/crowbar-actions",
     "crowbar": "libs/crowbar-actions",
 }
 

@@ -271,6 +271,37 @@ const COVERED_SURFACES: &[ParityRule] = &[
         forbidden_files: &[],
     },
     ParityRule {
+        surface: "Software — Vendor apps",
+        actions: &[
+            ActionId::VendorAppsList,
+            ActionId::VendorAppsShow,
+            ActionId::VendorAppsSave,
+            ActionId::VendorAppsInstall,
+            ActionId::VendorAppsRemove,
+            ActionId::VendorAppsUpdate,
+        ],
+        required_calls: &[(
+            "apps/software/src/transactions.rs",
+            &[
+                "vendor_apps::list(",
+                "vendor_apps::show(",
+                "vendor_apps::install_at(",
+                "vendor_apps::update_at(",
+                "vendor_apps::remove_at(",
+            ],
+        )],
+        forbidden_writes: &[(
+            ALL_DESKTOP_SURFACES,
+            &[
+                "/usr/local/bin/crowbar-install",
+                "\"crowbar-install\"",
+                ".crowbar-install.json",
+                "/usr/share/crowbaros/recipes",
+            ],
+        )],
+        forbidden_files: &[],
+    },
+    ParityRule {
         surface: "Monitor — Services & Storage",
         actions: &[
             ActionId::ServicesList,

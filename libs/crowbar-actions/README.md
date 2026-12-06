@@ -91,6 +91,31 @@ conventions:
      - `software update` (`mutates: true`, `needs_root: true`) — syncs
        repositories and applies all pending system package updates
        (`xbps-install -Suy`) through Base's root helper behind Fulcrum's ask.
+   - Vendor app actions (see [Vendor apps](#vendor-apps) below):
+     - `vendor-apps list` (`mutates: false`, `needs_root: false`) — lists
+       every known vendor-app recipe (shipped in `/usr/share/crowbaros/recipes`
+       and the person's own in `~/.config/crowbaros/recipes`, plus any
+       installed app whose recipe is missing), with installed status and
+       reported version (`crowbar vendor-apps list`).
+     - `vendor-apps show` (`mutates: false`, `needs_root: false`) — shows one
+       vendor app's recipe details, TOML source, installed version, and any
+       `[root]` acts (`crowbar vendor-apps show <name>`).
+     - `vendor-apps save` (`mutates: true`, `needs_root: false`) — validates
+       and atomically writes a person's recipe to
+       `~/.config/crowbaros/recipes/<name>.toml` from a typed `recipe` object
+       or raw `toml`, with optional `check_release = true` to verify the live
+       upstream release, asset, and SHA-256 before saving.
+     - `vendor-apps install` (`mutates: true`, `needs_root: false`) — carries
+       out a recipe as the person; if the recipe declares `[root]` acts, sends
+       the whole ordered list to Base's root helper behind one Fulcrum ask
+       before downloading or modifying anything in home, and runs nothing on a
+       `no`.
+     - `vendor-apps remove` (`mutates: true`, `needs_root: false`) — removes
+       an installed vendor app's files, links, install-step paths, and launcher
+       entries while keeping its own settings/data; runs recorded `root_remove`
+       commands behind one Fulcrum ask first, and removes nothing on a `no`.
+     - `vendor-apps update` (`mutates: true`, `needs_root: false`) — updates
+       installed vendor apps that do not update themselves (all, or named ones).
    - Service actions (see [Services](#services) below):
      - `services list` (`mutates: false`, `needs_root: false`) — every runit
        service enabled in `/var/service`, with its state, process, how long
@@ -136,9 +161,11 @@ conventions:
      `software_install`, `software_remove`,
      `software_update`, `windows_list`, `workspaces_show`, `windows_move`,
      `windows_focus`, `windows_close`, `services_list`, `services_show`,
-     `services_start`, `services_stop`, `services_restart`; OpenCode prefixes
+     `services_start`, `services_stop`, `services_restart`, `vendor_apps_list`,
+     `vendor_apps_show`, `vendor_apps_save`, `vendor_apps_install`,
+     `vendor_apps_remove`, `vendor_apps_update`; OpenCode prefixes
      the server name as `crowbar_appearance_get`, `crowbar_apps_start`,
-     `crowbar_software_install`, and so on).
+     `crowbar_software_install`, `crowbar_vendor_apps_install`, and so on).
 3. **Description format (`crowbar describe`).** `crowbar describe` prints a
    versioned JSON catalog (`schema_version: 1`) to stdout:
 
@@ -393,6 +420,39 @@ The shell keeps its control channel for its bar and the person's keys
 (ADR 0057), so no surface moves onto these actions. The parity rule for them
 holds that no desktop surface speaks `crowbar_windows_v1` or the person's
 actions socket with code of its own.
+
+## Vendor apps
+
+Vendor app recipes ([ADR 0040](../../docs/adr/0040-a-recipe-installs-a-vendor-app-from-its-vendors-own-release.md),
+[ADR 0042](../../docs/adr/0042-crowbar-install-takes-a-deb-from-its-vendors-apt-repository.md),
+[ADR 0065](../../docs/adr/0065-vendor-app-recipes-become-actions-and-may-declare-root-acts-behind-the-ask.md))
+live in `src/vendor_apps/`, with CrowbarOS's four shipped recipes in
+[`recipes/`](recipes/) (`claude-code.toml`, `codex.toml`, `google-chrome.toml`,
+and `t3-code.toml`, installed to `/usr/share/crowbaros/recipes/`).
+
+- **The `crowbar-install` command stays as a thin CLI face** on
+  `crowbar_actions::vendor_apps` (`src/bin/crowbar_install.rs`, installed by
+  Base at `/usr/local/bin/crowbar-install`), keeping existing terminal/SSH
+  workflows and lab checks (`crowbar-install <name>`, `--list`, `--update`,
+  `--remove`) working without duplicating any logic.
+- **Creating recipes from Lever or the CLI.** `vendor-apps save` publishes the
+  complete recipe schema through `crowbar describe` so Lever and any Model can
+  author and validate a new recipe (`recipe` object or raw `toml`, with
+  optional `check_release: true` to verify the live release, asset, and SHA-256
+  before saving) into `~/.config/crowbaros/recipes/<name>.toml` without
+  guessing paths or TOML keys.
+- **Root acts behind one ask.** What a recipe does as the person runs as the
+  person with no root and no ask (all four shipped recipes need no root). A
+  recipe may declare an optional `[root]` table (`packages = [...]` for Void
+  XBPS prerequisites and `[[root.install]]` / `[[root.remove]]` explicit
+  `argv` + `cwd` commands, never shell strings). Before downloading or changing
+  anything in home, `vendor-apps install` and `vendor-apps update` send the
+  entire ordered list of root acts to Base's root helper behind one Fulcrum ask
+  (`RootRequest::Act` for one act, `RootRequest::Batch` for several). On a `no`
+  nothing downloads and nothing runs. Expanded `root.remove` commands are
+  recorded in `.crowbar-install.json` and run behind one ask before removal.
+- **Software parity.** Packages (`apps/software`) lists, inspects, installs,
+  updates, and removes vendor apps directly through `crowbar_actions::vendor_apps`.
 
 ## Parity test (extending for new pages and apps)
 

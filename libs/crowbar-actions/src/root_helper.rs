@@ -400,6 +400,51 @@ pub fn run_action_streaming_with_thread(
     }
 }
 
+/// Carries out one or more privileged acts through the root helper at `socket`
+/// behind one ask (sending [`RootRequest::Act`] for a single act and
+/// [`RootRequest::Batch`] for an ordered list of several), forwarding
+/// `CROWBAR_THREAD_ID` when set and streaming live output to `on_output`.
+pub fn run_acts_streaming(
+    socket: &Path,
+    acts: &[RootAct],
+    on_output: impl FnMut(OutputStream, &str),
+) -> Result<Value, ActionError> {
+    run_acts_streaming_with_thread(socket, acts, thread_id_from_env(), on_output)
+}
+
+/// Same as [`run_acts_streaming`] with an explicit optional `thread_id` tag.
+pub fn run_acts_streaming_with_thread(
+    socket: &Path,
+    acts: &[RootAct],
+    thread_id: Option<String>,
+    on_output: impl FnMut(OutputStream, &str),
+) -> Result<Value, ActionError> {
+    if acts.is_empty() {
+        return Err(ActionError::invalid_input(
+            "At least one root act is required for the root helper.",
+        ));
+    }
+    let thread_id = thread_id.filter(|s| !s.is_empty());
+    let req = if acts.len() == 1 {
+        RootRequest::Act {
+            act: acts[0].clone(),
+            thread_id,
+        }
+    } else {
+        RootRequest::Batch {
+            acts: acts.to_vec(),
+            thread_id,
+        }
+    };
+    match call_streaming(socket, &req, on_output)? {
+        RootReply::Ok { result } => Ok(result),
+        RootReply::Error { code, message } => Err(ActionError::new(map_error_code(code), message)),
+        RootReply::Status { .. } | RootReply::Output { .. } | RootReply::Running | RootReply::Password { .. } => {
+            Err(ActionError::internal("Unexpected reply from the root helper."))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -702,5 +747,65 @@ mod tests {
                 result: json!({ "done": true })
             }
         );
+    }
+
+    #[test]
+    fn run_acts_streaming_sends_single_act_or_one_batch_and_maps_refusal() {
+        let missing = temp_socket("empty-acts");
+        let err = run_acts_streaming_with_thread(&missing, &[], None, |_, _| {}).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidInput);
+
+        let sock = temp_socket("batch");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for reply in [
+                RootReply::Ok {
+                    result: json!({ "results": [{ "exit_code": 0 }, { "exit_code": 0 }] }),
+                },
+                RootReply::Error {
+                    code: RootErrorCode::PermissionDenied,
+                    message: "Refused by person.".into(),
+                },
+            ] {
+                let (stream, _) = listener.accept().unwrap();
+                let deadline = Instant::now() + Duration::from_secs(3);
+                let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
+                let hello = framed.read_frame_bytes_before(deadline).unwrap();
+                assert!(frames::states_version(&hello, PROTOCOL_VERSION));
+                framed
+                    .write_frame_before(&json!({ "version": PROTOCOL_VERSION }), deadline)
+                    .unwrap();
+                let req: RootRequest = framed.read_frame_before(deadline).unwrap();
+                seen.push(req);
+                framed.write_frame_before(&reply, deadline).unwrap();
+            }
+            seen
+        });
+
+        let acts = vec![
+            RootAct::Action {
+                thing: "software".into(),
+                act: "install".into(),
+                args: json!({ "packages": ["libfoo"] }),
+            },
+            RootAct::Command {
+                argv: vec!["/usr/bin/true".into()],
+                cwd: "/".into(),
+            },
+        ];
+        let val = run_acts_streaming_with_thread(&sock, &acts, Some("t-123".into()), |_, _| {}).unwrap();
+        assert_eq!(val["results"].as_array().unwrap().len(), 2);
+
+        let err = run_acts_streaming_with_thread(&sock, &acts[..1], None, |_, _| {}).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::PermissionDenied);
+
+        let seen = server.join().unwrap();
+        let _ = std::fs::remove_file(&sock);
+        assert!(matches!(
+            &seen[0],
+            RootRequest::Batch { acts: a, thread_id: Some(t) } if a.len() == 2 && t == "t-123"
+        ));
+        assert!(matches!(&seen[1], RootRequest::Act { thread_id: None, .. }));
     }
 }

@@ -1,6 +1,6 @@
 # A recipe installs a vendor app from its vendor's own release
 
-**Status:** accepted on November 29, 2026, by Jim Martin. Proposed on November 29 by Jim Martin. [ADR 0042](0042-crowbar-install-takes-a-deb-from-its-vendors-apt-repository.md) amends this record: `crowbar-install` takes a `.deb` from its vendor's apt repository.
+**Status:** accepted on November 29, 2026, by Jim Martin. Proposed on November 29 by Jim Martin. [ADR 0042](0042-crowbar-install-takes-a-deb-from-its-vendors-apt-repository.md) amends this record: `crowbar-install` takes a `.deb` from its vendor's apt repository. [ADR 0065](0065-vendor-app-recipes-become-actions-and-may-declare-root-acts-behind-the-ask.md) amends this record: vendor apps become OS actions in `libs/crowbar-actions` (with `crowbar-install` as a thin CLI face), `vendor-apps save` validates and writes recipes, and a recipe may declare `[root]` acts run behind one Fulcrum ask through Base's root helper.
 
 Void's repositories do not carry everything a person wants. They lack the harnesses Lever is built to drive, such as Codex and Claude Code, and desktop apps that vendors ship only from their own sites. The [vision](../VISION.md) says the Agent can install software, and that each person grows CrowbarOS with the Agent's help or by hand. Until now CrowbarOS had one channel for software, xbps, and no way to install the rest that worked the same twice.
 

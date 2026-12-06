@@ -169,6 +169,11 @@ pub enum Waited {
 /// terminal is quiet. With keyboard signals off, these come from elsewhere.
 const CAUGHT_SIGNALS: [libc::c_int; 4] = [libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT, libc::SIGINT];
 
+/// Process-wide lock serializing temporary POSIX signal-handler swaps across
+/// `terminal` (password prompt) and `vendor_apps::step` (vendor install step)
+/// so two concurrent installs or tests never overwrite each other's handlers.
+pub(crate) static SIGNAL_HANDLER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// The last signal caught while a [`PasswordTerminal`] held the terminal,
 /// or 0.
 static CAUGHT: AtomicI32 = AtomicI32::new(0);
@@ -440,13 +445,15 @@ impl Drop for PasswordTerminal {
 mod tests {
     use super::*;
     use std::os::unix::net::UnixStream;
-    use std::sync::Mutex;
     use std::time::Duration;
 
     /// Tests that hold a terminal quiet catch process-wide signals: one at a
-    /// time. Every test that makes a `PasswordTerminal` must hold it, since
-    /// two alive at once take each other's handlers.
-    static ONE_TERMINAL: Mutex<()> = Mutex::new(());
+    /// time, serialized with `vendor_apps::step`'s signal-handler swaps.
+    fn lock_signal_handlers() -> std::sync::MutexGuard<'static, ()> {
+        crate::terminal::SIGNAL_HANDLER_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
 
     fn typed(keys: &[u8]) -> PasswordAnswer {
         read_password(&mut &keys[..]).unwrap()
@@ -569,7 +576,7 @@ mod tests {
 
     #[test]
     fn echo_is_off_through_the_exchange_and_the_terminal_comes_back_as_it_was() {
-        let _one = ONE_TERMINAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = lock_signal_handlers();
         let (master, tty) = pty();
         let before = modes(&tty);
         assert!(before.1.contains(LocalModes::ECHO), "a pty starts with echo on");
@@ -614,7 +621,7 @@ mod tests {
 
     #[test]
     fn a_cancel_or_a_word_from_the_root_helper_ends_the_prompt_and_the_terminal_comes_back() {
-        let _one = ONE_TERMINAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = lock_signal_handlers();
         let (master, tty) = pty();
         let before = modes(&tty);
 
@@ -650,7 +657,7 @@ mod tests {
 
     #[test]
     fn what_was_typed_and_not_read_never_reaches_the_shell() {
-        let _one = ONE_TERMINAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = lock_signal_handlers();
         let (master, tty) = pty();
         let terminal = PasswordTerminal::on(tty.try_clone().unwrap()).unwrap();
         // Half a password, typed as the root helper gave up waiting.
@@ -667,7 +674,7 @@ mod tests {
 
     #[test]
     fn a_signal_just_before_a_wait_still_ends_it() {
-        let _one = ONE_TERMINAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = lock_signal_handlers();
         let (_master, tty) = pty();
         let before = modes(&tty);
         let (_helper, helper_end) = UnixStream::pair().unwrap();
@@ -690,7 +697,7 @@ mod tests {
 
     #[test]
     fn the_wait_for_the_root_helpers_answer_ends_on_its_word_ctrl_c_or_a_signal() {
-        let _one = ONE_TERMINAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = lock_signal_handlers();
         let (master, tty) = pty();
         let (helper, helper_end) = UnixStream::pair().unwrap();
         let mut terminal = PasswordTerminal::on(tty.try_clone().unwrap()).unwrap();
@@ -748,7 +755,7 @@ mod tests {
 
     #[test]
     fn a_terminal_that_hangs_up_while_the_helper_checks_cancels_the_wait() {
-        let _one = ONE_TERMINAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = lock_signal_handlers();
         let (master, tty) = pty();
         let (_helper, helper_end) = UnixStream::pair().unwrap();
         let mut terminal = PasswordTerminal::on(tty.try_clone().unwrap()).unwrap();
@@ -769,7 +776,7 @@ mod tests {
 
     #[test]
     fn a_signal_from_elsewhere_ends_the_prompt_and_the_terminal_comes_back_first() {
-        let _one = ONE_TERMINAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = lock_signal_handlers();
         let (_master, tty) = pty();
         let before = modes(&tty);
         let (_helper, helper_end) = UnixStream::pair().unwrap();

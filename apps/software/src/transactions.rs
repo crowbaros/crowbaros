@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pub use crowbar_actions::software::{SoftwarePackage, SoftwareSearchHit as SearchHit};
-use crowbar_actions::{ErrorKind, root_helper, software};
+pub use crowbar_actions::vendor_apps::{VendorAppDetails, VendorAppList, VendorAppSummary};
+use crowbar_actions::{ErrorKind, root_helper, software, vendor_apps};
 use std::{
     collections::HashMap,
     fs,
@@ -214,6 +215,57 @@ pub fn preview(op: &Operation) -> Result<Preview, String> {
     let db =
         fs::read_to_string("/var/db/xbps/pkgdb-0.38.plist").map_err(|e| format!("Reading installed sizes: {e}"))?;
     summarize(&text, &installed_sizes(&db)?)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VendorOperation {
+    Install(String),
+    Update(String),
+    UpdateAll,
+    Remove(String),
+}
+
+impl VendorOperation {
+    pub fn title(&self) -> String {
+        match self {
+            Self::Install(name) => format!("Install {name}"),
+            Self::Update(name) => format!("Update {name}"),
+            Self::UpdateAll => "Update vendor apps".into(),
+            Self::Remove(name) => format!("Remove {name}"),
+        }
+    }
+}
+
+pub fn vendor_list() -> Result<VendorAppList, String> {
+    vendor_apps::list().map_err(|e| e.message)
+}
+
+pub fn vendor_show(name: &str) -> Result<VendorAppDetails, String> {
+    vendor_apps::show(name).map_err(|e| e.message)
+}
+
+/// Carries out a vendor-app install, update, or remove through `crowbar-actions`,
+/// streaming live progress (and any root-helper output for `[root]` recipes)
+/// into `progress`.
+pub fn vendor_execute(op: &VendorOperation, progress: impl FnMut(&str)) -> Result<(), String> {
+    vendor_execute_at(&root_helper::default_socket_path(), op, progress)
+}
+
+/// Same as [`vendor_execute`] targeting an explicit root helper socket path (for tests).
+pub fn vendor_execute_at(socket: &Path, op: &VendorOperation, mut progress: impl FnMut(&str)) -> Result<(), String> {
+    let err = match op {
+        VendorOperation::Install(name) => vendor_apps::install_at(socket, name, |_, chunk| progress(chunk)).map(|_| ()),
+        VendorOperation::Update(name) => {
+            vendor_apps::update_at(socket, std::slice::from_ref(name), |_, chunk| progress(chunk)).map(|_| ())
+        }
+        VendorOperation::UpdateAll => vendor_apps::update_at(socket, &[], |_, chunk| progress(chunk)).map(|_| ()),
+        VendorOperation::Remove(name) => vendor_apps::remove_at(socket, name, |_, chunk| progress(chunk)).map(|_| ()),
+    };
+    err.map_err(|e| match e.kind {
+        ErrorKind::PermissionDenied => e.message,
+        ErrorKind::Unavailable => format!("Vendor app action unavailable: {}", e.message),
+        _ => e.message,
+    })
 }
 
 /// Executes a package transaction through `crowbar-actions` and Base's root
@@ -524,5 +576,21 @@ esac
         server.join().unwrap();
         let _ = fs::remove_file(&sock);
         assert_eq!(log, "Unpacking tree...\n");
+    }
+
+    #[test]
+    fn vendor_operation_titles_and_delegation_work() {
+        assert_eq!(
+            VendorOperation::Install("claude-code".into()).title(),
+            "Install claude-code"
+        );
+        assert_eq!(VendorOperation::Update("codex".into()).title(), "Update codex");
+        assert_eq!(VendorOperation::UpdateAll.title(), "Update vendor apps");
+        assert_eq!(VendorOperation::Remove("t3-code".into()).title(), "Remove t3-code");
+
+        // Invalid recipe name is rejected locally through crowbar_actions::vendor_apps.
+        let sock = PathBuf::from("/tmp/cb-sw-va-unused.sock");
+        let err = vendor_execute_at(&sock, &VendorOperation::Install("../bad".into()), |_| {}).unwrap_err();
+        assert!(err.contains("is not an app's name"), "{err}");
     }
 }

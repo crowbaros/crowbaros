@@ -50,11 +50,17 @@ pub enum ActionId {
     ServicesStart,
     ServicesStop,
     ServicesRestart,
+    VendorAppsList,
+    VendorAppsShow,
+    VendorAppsSave,
+    VendorAppsInstall,
+    VendorAppsRemove,
+    VendorAppsUpdate,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 29;
+    pub const COUNT: usize = 35;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -87,6 +93,12 @@ impl ActionId {
         Self::ServicesStart,
         Self::ServicesStop,
         Self::ServicesRestart,
+        Self::VendorAppsList,
+        Self::VendorAppsShow,
+        Self::VendorAppsSave,
+        Self::VendorAppsInstall,
+        Self::VendorAppsRemove,
+        Self::VendorAppsUpdate,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -121,6 +133,12 @@ impl ActionId {
             Self::ServicesStart => 26,
             Self::ServicesStop => 27,
             Self::ServicesRestart => 28,
+            Self::VendorAppsList => 29,
+            Self::VendorAppsShow => 30,
+            Self::VendorAppsSave => 31,
+            Self::VendorAppsInstall => 32,
+            Self::VendorAppsRemove => 33,
+            Self::VendorAppsUpdate => 34,
         }
     }
 
@@ -143,6 +161,12 @@ impl ActionId {
             | Self::ServicesStart
             | Self::ServicesStop
             | Self::ServicesRestart => "services",
+            Self::VendorAppsList
+            | Self::VendorAppsShow
+            | Self::VendorAppsSave
+            | Self::VendorAppsInstall
+            | Self::VendorAppsRemove
+            | Self::VendorAppsUpdate => "vendor-apps",
         }
     }
 
@@ -150,7 +174,9 @@ impl ActionId {
         match self {
             Self::AppearanceGet | Self::InputGet | Self::PowerGet => "get",
             Self::AppearanceSet | Self::InputSet | Self::PowerSet => "set",
-            Self::AppsList | Self::SnapshotsList | Self::WindowsList | Self::ServicesList => "list",
+            Self::AppsList | Self::SnapshotsList | Self::WindowsList | Self::ServicesList | Self::VendorAppsList => {
+                "list"
+            }
             Self::AppsStart | Self::ServicesStart => "start",
             Self::ServicesStop => "stop",
             Self::PowerRestart | Self::ServicesRestart => "restart",
@@ -159,11 +185,11 @@ impl ActionId {
             Self::SnapshotsCreate => "create",
             Self::SnapshotsRestore => "restore",
             Self::SoftwareSearch => "search",
-            Self::SoftwareShow => "show",
-            Self::SoftwareInstall => "install",
-            Self::SoftwareRemove => "remove",
-            Self::SoftwareUpdate => "update",
-            Self::WorkspacesShow | Self::ServicesShow => "show",
+            Self::SoftwareShow | Self::WorkspacesShow | Self::ServicesShow | Self::VendorAppsShow => "show",
+            Self::VendorAppsSave => "save",
+            Self::SoftwareInstall | Self::VendorAppsInstall => "install",
+            Self::SoftwareRemove | Self::VendorAppsRemove => "remove",
+            Self::SoftwareUpdate | Self::VendorAppsUpdate => "update",
             Self::WindowsMove => "move",
             Self::WindowsFocus => "focus",
             Self::WindowsClose => "close",
@@ -707,7 +733,7 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Search Void packages by name or description.".to_string(),
-            description: "Search Void Linux repositories for packages matching a name or description, returning each match's version, summary, and installed version if installed. Runs as the person with no root and no ask.".to_string(),
+            description: "Search Void Linux repositories for packages matching a name or description, returning each match's version, summary, and installed version if installed. Runs as the person with no root and no ask. For programs Void does not carry (such as claude-code, codex, google-chrome, or t3-code), check vendor-apps list or create a recipe with vendor-apps save.".to_string(),
             mutates: false,
             needs_root: false,
             input_schema: json!({
@@ -1109,7 +1135,443 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
                 "additionalProperties": false
             }),
         },
+        ActionId::VendorAppsList => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "List known vendor-app recipes and which are installed.".to_string(),
+            description: "List every vendor-app recipe CrowbarOS ships (/usr/share/crowbaros/recipes) or the person created (~/.config/crowbaros/recipes) — such as claude-code, codex, google-chrome, and t3-code — along with whether each is installed and its reported version. Runs as the person with no root and no ask. Check this before installing a vendor app; if no recipe exists yet, create one with vendor-apps save.".to_string(),
+            mutates: false,
+            needs_root: false,
+            input_schema: empty_input_schema(),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "apps": {
+                        "type": "array",
+                        "items": vendor_app_summary_schema()
+                    },
+                    "warnings": {
+                        "type": "array",
+                        "items": { "type": "string" }
+                    }
+                },
+                "required": ["apps"],
+                "additionalProperties": false
+            }),
+        },
+        ActionId::VendorAppsShow => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Show one vendor app's recipe, version, and root acts.".to_string(),
+            description: "Show full details for one vendor app or recipe by name, including its recipe TOML, origin, format, installed version, links, install-step paths, and any root acts. Useful before installing or when inspecting an existing shipped recipe (such as claude-code or codex) as a template for vendor-apps save. Runs as the person with no root and no ask.".to_string(),
+            mutates: false,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": vendor_app_name_schema()
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            }),
+            output_schema: vendor_app_details_schema(),
+        },
+        ActionId::VendorAppsSave => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Create or update a person's vendor-app recipe.".to_string(),
+            description: "Validate and save a vendor-app recipe in ~/.config/crowbaros/recipes/<name>.toml so vendor-apps install, update, remove, and Packages can manage the app. Pass either a structured 'recipe' object (matching the schema below) or raw 'toml' text, never both. Set check_release=true to verify the upstream release, asset for this machine, and SHA-256 checksum against the vendor's origin before saving. A person's recipe takes precedence over a shipped recipe of the same name. Runs as the person with no root and no ask.".to_string(),
+            mutates: true,
+            needs_root: false,
+            input_schema: vendor_app_save_input_schema(),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "path": { "type": "string" },
+                    "replaces_shipped": { "type": "boolean" },
+                    "needs_root": { "type": "boolean" },
+                    "toml": { "type": "string" },
+                    "checked_release": {
+                        "type": ["object", "null"],
+                        "properties": {
+                            "origin": { "type": "string" },
+                            "release": { "type": "string" },
+                            "asset": { "type": "string" },
+                            "sha256": { "type": "string" },
+                            "checksum_source": { "type": "string" }
+                        },
+                        "required": ["origin", "release", "asset", "sha256", "checksum_source"],
+                        "additionalProperties": false
+                    }
+                },
+                "required": ["name", "path", "replaces_shipped", "needs_root", "toml"],
+                "additionalProperties": false
+            }),
+        },
+        ActionId::VendorAppsInstall => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Install a vendor app from its recipe.".to_string(),
+            description: "Install a vendor app by its recipe name (for example claude-code, codex, google-chrome, t3-code, or a recipe created with vendor-apps save). Downloads the vendor's release, verifies its SHA-256, and places the app in ~/.local/share/crowbaros/apps/<name>/ as the person. If the recipe declares [root] acts, all root acts go to Base's root helper behind one Fulcrum ask before anything in home changes, and a refusal runs nothing. Recipes without [root] raise no ask.".to_string(),
+            mutates: true,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": vendor_app_name_schema()
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "origin": { "type": "string" },
+                    "release": { "type": "string" },
+                    "asset": { "type": "string" },
+                    "sha256": { "type": "string" },
+                    "installed_path": { "type": "string" },
+                    "version": { "type": ["string", "null"] },
+                    "links": { "type": "array", "items": { "type": "string" } },
+                    "desktop_entries": { "type": "array", "items": { "type": "string" } },
+                    "root_acts_ran": { "type": "integer", "minimum": 0 }
+                },
+                "required": [
+                    "name",
+                    "origin",
+                    "release",
+                    "asset",
+                    "sha256",
+                    "installed_path",
+                    "version",
+                    "links",
+                    "desktop_entries",
+                    "root_acts_ran"
+                ],
+                "additionalProperties": false
+            }),
+        },
+        ActionId::VendorAppsRemove => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Remove an installed vendor app.".to_string(),
+            description: "Remove an installed vendor app's files, ~/.local/bin links, vendor install-step paths, and launcher entries while keeping the app's own settings and sign-in data in home. If the app recorded root removal commands, they run through Base's root helper behind one Fulcrum ask first, and nothing is removed on a refusal.".to_string(),
+            mutates: true,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": vendor_app_name_schema()
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "removed_path": { "type": "string" },
+                    "removed_links": { "type": "array", "items": { "type": "string" } },
+                    "removed_creates": { "type": "array", "items": { "type": "string" } },
+                    "removed_desktop_files": { "type": "integer", "minimum": 0 },
+                    "root_acts_ran": { "type": "integer", "minimum": 0 }
+                },
+                "required": [
+                    "name",
+                    "removed_path",
+                    "removed_links",
+                    "removed_creates",
+                    "removed_desktop_files",
+                    "root_acts_ran"
+                ],
+                "additionalProperties": false
+            }),
+        },
+        ActionId::VendorAppsUpdate => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Update installed vendor apps that do not update themselves.".to_string(),
+            description: "Check installed vendor apps (or only the recipes listed in 'names') against their upstream releases and install newer versions for apps that do not update themselves. Apps with updates_itself=true are skipped. If an app's recipe declares [root] acts and needs an update, those root acts run behind one Fulcrum ask first.".to_string(),
+            mutates: true,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "names": {
+                        "type": "array",
+                        "items": vendor_app_name_schema(),
+                        "description": "Optional list of installed vendor-app recipe names to update. Omit or pass [] to check all installed vendor apps."
+                    }
+                },
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "results": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string" },
+                                "status": {
+                                    "type": "string",
+                                    "enum": ["updated", "up_to_date", "updates_itself", "skipped", "failed"]
+                                },
+                                "release": { "type": ["string", "null"] },
+                                "version": { "type": ["string", "null"] },
+                                "message": { "type": ["string", "null"] },
+                                "root_acts_ran": { "type": "integer", "minimum": 0 }
+                            },
+                            "required": ["name", "status", "root_acts_ran"],
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "required": ["results"],
+                "additionalProperties": false
+            }),
+        },
     }
+}
+
+fn vendor_app_name_schema() -> Value {
+    json!({
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "pattern": "^[a-z0-9][a-z0-9._-]*$",
+        "description": "Vendor-app recipe name (lowercase letters, digits, '.', '_', '-', starting with a letter or digit; for example 'claude-code', 'codex', 'google-chrome', or 't3-code')."
+    })
+}
+
+fn root_command_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "argv": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": crate::vendor_apps::recipe::MAX_ROOT_COMMAND_ARGS,
+                "items": { "type": "string" },
+                "description": "Explicit executable path (or plain program name on root PATH) and arguments. Never a shell string. Supports {version} in install commands."
+            },
+            "cwd": {
+                "type": "string",
+                "description": "Absolute working directory (defaults to '/')."
+            }
+        },
+        "required": ["argv"],
+        "additionalProperties": false
+    })
+}
+
+fn vendor_app_summary_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "name": { "type": "string" },
+            "description": { "type": "string" },
+            "format": { "type": ["string", "null"], "enum": ["tarball", "appimage", "binary", "deb", null] },
+            "updates_itself": { "type": ["boolean", "null"] },
+            "needs_root": { "type": "boolean" },
+            "source": { "type": "string", "enum": ["shipped", "person", "missing"] },
+            "replaces_shipped": { "type": "boolean" },
+            "recipe_path": { "type": ["string", "null"] },
+            "origin": { "type": ["string", "null"] },
+            "installed": { "type": "boolean" },
+            "version": { "type": ["string", "null"] },
+            "version_error": { "type": ["string", "null"] }
+        },
+        "required": [
+            "name",
+            "description",
+            "format",
+            "updates_itself",
+            "needs_root",
+            "source",
+            "replaces_shipped",
+            "recipe_path",
+            "origin",
+            "installed",
+            "version",
+            "version_error"
+        ],
+        "additionalProperties": false
+    })
+}
+
+fn vendor_app_details_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "name": { "type": "string" },
+            "description": { "type": "string" },
+            "format": { "type": ["string", "null"], "enum": ["tarball", "appimage", "binary", "deb", null] },
+            "updates_itself": { "type": ["boolean", "null"] },
+            "needs_root": { "type": "boolean" },
+            "source": { "type": "string", "enum": ["shipped", "person", "missing"] },
+            "replaces_shipped": { "type": "boolean" },
+            "recipe_path": { "type": ["string", "null"] },
+            "toml": { "type": ["string", "null"] },
+            "origin": { "type": ["string", "null"] },
+            "installed": { "type": "boolean" },
+            "version": { "type": ["string", "null"] },
+            "version_error": { "type": ["string", "null"] },
+            "installed_path": { "type": ["string", "null"] },
+            "links": { "type": "object", "additionalProperties": { "type": "string" } },
+            "creates": { "type": "array", "items": { "type": "string" } },
+            "root_packages": { "type": "array", "items": { "type": "string" } },
+            "root_install": { "type": "array", "items": root_command_schema() },
+            "root_remove": { "type": "array", "items": root_command_schema() }
+        },
+        "required": [
+            "name",
+            "description",
+            "format",
+            "updates_itself",
+            "needs_root",
+            "source",
+            "replaces_shipped",
+            "recipe_path",
+            "toml",
+            "origin",
+            "installed",
+            "version",
+            "version_error",
+            "installed_path",
+            "links",
+            "creates",
+            "root_packages",
+            "root_install",
+            "root_remove"
+        ],
+        "additionalProperties": false
+    })
+}
+
+fn vendor_app_save_input_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "name": vendor_app_name_schema(),
+            "recipe": {
+                "type": "object",
+                "description": "Structured recipe definition (mutually exclusive with 'toml').",
+                "properties": {
+                    "description": { "type": "string", "description": "One-line description of the app." },
+                    "format": {
+                        "type": "string",
+                        "enum": ["tarball", "appimage", "binary", "deb"],
+                        "description": "Release archive/file format: tarball (.tar.gz), appimage (kept whole, FUSE mounted), binary (single file or .zst), or deb (unpacked from an apt repo, no scripts run)."
+                    },
+                    "updates_itself": {
+                        "type": "boolean",
+                        "description": "True if the app updates itself (must be false for deb)."
+                    },
+                    "version": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Command that prints the installed version (e.g. ['codex', '--version']). Omit for appimage."
+                    },
+                    "origin": {
+                        "type": "object",
+                        "description": "Exactly one of github ('owner/repo'), url (+ latest or tag), or apt (+ suite, component, package).",
+                        "properties": {
+                            "github": { "type": "string", "description": "GitHub repository 'owner/name'." },
+                            "url": { "type": "string", "description": "HTTPS base URL on the vendor's site." },
+                            "latest": { "type": "string", "description": "Path under url holding the latest version string." },
+                            "apt": { "type": "string", "description": "HTTPS base URL of an apt repository (format='deb' only)." },
+                            "suite": { "type": "string", "description": "Apt suite (e.g. 'stable')." },
+                            "component": { "type": "string", "description": "Apt component (e.g. 'main')." },
+                            "package": { "type": "string", "description": "Debian package name in the apt index." },
+                            "tag": { "type": "string", "description": "Optional pinned release tag or version." },
+                            "api": { "type": "string", "description": "Optional GitHub API override (tests only)." }
+                        },
+                        "additionalProperties": false
+                    },
+                    "assets": {
+                        "type": "object",
+                        "description": "Map of machine ('x86_64', 'aarch64', 'x86_64-musl', 'aarch64-musl') to release asset filename/path (or Debian arch like 'amd64' for apt). Supports {version}.",
+                        "additionalProperties": { "type": "string" }
+                    },
+                    "checksum": {
+                        "type": "object",
+                        "description": "How SHA-256 is verified: source='github-digest', 'apt', 'sums' (with file), or 'manifest' (with file and dot-separated field string or per-machine map).",
+                        "properties": {
+                            "source": { "type": "string", "enum": ["github-digest", "sums", "manifest", "apt"] },
+                            "file": { "type": "string" },
+                            "field": {
+                                "oneOf": [
+                                    { "type": "string" },
+                                    { "type": "object", "additionalProperties": { "type": "string" } }
+                                ]
+                            }
+                        },
+                        "required": ["source"],
+                        "additionalProperties": false
+                    },
+                    "links": {
+                        "type": "object",
+                        "description": "Programs to symlink into ~/.local/bin (command name -> relative path in app folder; supports {arch}). Omit for appimage.",
+                        "additionalProperties": { "type": "string" }
+                    },
+                    "install": {
+                        "type": "object",
+                        "description": "Optional vendor install step run as the person after SHA-256 verification (not allowed for appimage or deb).",
+                        "properties": {
+                            "run": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+                            "creates": { "type": "array", "minItems": 1, "items": { "type": "string" } }
+                        },
+                        "required": ["run", "creates"],
+                        "additionalProperties": false
+                    },
+                    "desktop": {
+                        "type": "object",
+                        "description": "Launcher entry and icon extraction settings for appimage or deb.",
+                        "properties": {
+                            "entry": { "type": "string", "description": "Desktop entry filename (e.g. 't3code.desktop')." },
+                            "icons": { "type": "string", "description": "For deb only: relative icon path pattern containing {size}." }
+                        },
+                        "additionalProperties": false
+                    },
+                    "root": {
+                        "type": "object",
+                        "description": "Optional privileged acts executed via Base's root helper behind one Fulcrum ask.",
+                        "properties": {
+                            "packages": {
+                                "type": "array",
+                                "maxItems": crate::vendor_apps::recipe::MAX_ROOT_PACKAGES,
+                                "items": { "type": "string" },
+                                "description": "Void XBPS packages installed via software install before installing the vendor app."
+                            },
+                            "install": { "type": "array", "items": root_command_schema() },
+                            "remove": { "type": "array", "items": root_command_schema() }
+                        },
+                        "additionalProperties": false
+                    },
+                    "signature": {
+                        "type": "object",
+                        "description": "Optional release signature metadata."
+                    }
+                },
+                "required": ["description", "format", "updates_itself", "origin", "assets", "checksum"],
+                "additionalProperties": false
+            },
+            "toml": {
+                "type": "string",
+                "description": "Complete recipe TOML text (mutually exclusive with 'recipe')."
+            },
+            "check_release": {
+                "type": "boolean",
+                "description": "When true, resolves the live upstream release, asset, and SHA-256 checksum before saving."
+            }
+        },
+        "required": ["name"],
+        "additionalProperties": false
+    })
 }
 
 /// What every action on windows says about where it is refused.
