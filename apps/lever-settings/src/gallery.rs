@@ -5,6 +5,7 @@
 use crate::backend::{BackendError, LeverBackend};
 use crate::drawer_place::DrawerPlace;
 use crate::state::{AddHarnessWizard, AddStep, LeverSettingsState, PageId};
+use crowbar_actions::vendor_apps::VendorAppDetails;
 use crowbar_ipc::protocol::{
     AddedModel, EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig,
     InstanceState, InstancesSnapshot, LastPick, ModelInfo, NewThreadStart, Offer, StatusInfo, TitleModel,
@@ -20,6 +21,10 @@ pub const SCENES: &[&str] = &[
     "threads-titles",
     "general",
     "stopped",
+    "install-confirm",
+    "installing",
+    "install-failed",
+    "installed",
 ];
 
 pub struct GalleryBackend;
@@ -52,6 +57,7 @@ impl LeverBackend for GalleryBackend {
         Ok(HarnessInstanceStatus {
             config: instance,
             builtin: false,
+            installed: true,
             state: InstanceState::NotSignedIn,
             version: None,
             signed_in_as: None,
@@ -63,6 +69,7 @@ impl LeverBackend for GalleryBackend {
         Ok(HarnessInstanceStatus {
             config: instance,
             builtin: false,
+            installed: true,
             state: InstanceState::SignedIn,
             version: Some("2.1.4".into()),
             signed_in_as: Some("person@example.org".into()),
@@ -109,6 +116,15 @@ impl LeverBackend for GalleryBackend {
         Ok(())
     }
 
+    fn vendor_app(&self, recipe: &str) -> Result<VendorAppDetails, BackendError> {
+        Ok(sample_vendor_app(recipe))
+    }
+
+    fn install_vendor_app(&self, _recipe: &str, on_output: &mut dyn FnMut(&str)) -> Result<(), BackendError> {
+        on_output("Downloading Claude Code 2.1.340\n");
+        Ok(())
+    }
+
     fn read_drawer_place(&self) -> DrawerPlace {
         DrawerPlace {
             fraction: Some(0.38),
@@ -118,6 +134,31 @@ impl LeverBackend for GalleryBackend {
 
     fn write_drawer_place(&self, _place: DrawerPlace) -> Result<(), BackendError> {
         Ok(())
+    }
+}
+
+/// What `vendor-apps show` says of the Claude Code recipe CrowbarOS ships.
+pub fn sample_vendor_app(recipe: &str) -> VendorAppDetails {
+    VendorAppDetails {
+        name: recipe.to_string(),
+        description: "Claude Code, Anthropic's coding agent for the terminal".into(),
+        format: Some("binary".into()),
+        updates_itself: Some(true),
+        needs_root: false,
+        source: "shipped".into(),
+        replaces_shipped: false,
+        recipe_path: Some(format!("/usr/share/crowbaros/recipes/{recipe}.toml")),
+        toml: None,
+        origin: Some("https://downloads.claude.ai/claude-code-releases".into()),
+        installed: false,
+        version: None,
+        version_error: None,
+        installed_path: None,
+        links: BTreeMap::new(),
+        creates: vec![],
+        root_packages: vec![],
+        root_install: vec![],
+        root_remove: vec![],
     }
 }
 
@@ -153,6 +194,7 @@ fn sample_snapshot() -> InstancesSnapshot {
                     watch_paths: vec![],
                 },
                 builtin: true,
+                installed: true,
                 state: InstanceState::SignedIn,
                 version: Some("2.1.4".into()),
                 signed_in_as: Some("person@example.org".into()),
@@ -175,7 +217,8 @@ fn sample_snapshot() -> InstancesSnapshot {
                     watch_paths: vec![],
                 },
                 builtin: true,
-                state: InstanceState::NotInstalled,
+                installed: false,
+                state: InstanceState::Off,
                 version: None,
                 signed_in_as: None,
                 state_detail: None,
@@ -197,6 +240,7 @@ fn sample_snapshot() -> InstancesSnapshot {
                     watch_paths: vec![],
                 },
                 builtin: false,
+                installed: true,
                 state: InstanceState::NotSignedIn,
                 version: Some("2.1.4".into()),
                 signed_in_as: None,
@@ -226,6 +270,7 @@ fn titles_snapshot() -> InstancesSnapshot {
     let mut snapshot = sample_snapshot();
     if let Some(claude) = snapshot.instances.iter_mut().find(|i| i.config.id == "claude-code") {
         claude.config.enabled = true;
+        claude.installed = true;
         claude.state = InstanceState::SignedIn;
         claude.version = Some("2.1.4".into());
         claude.signed_in_as = Some("person@example.org".into());
@@ -386,6 +431,45 @@ pub fn state_for_scene(scene: &str) -> Result<LeverSettingsState, String> {
         "stopped" => {
             let mut s = LeverSettingsState::new(PageId::Harnesses);
             s.apply_disconnected("Lever is not running. Changes are disabled until Lever starts.".into());
+            Ok(s)
+        }
+        "install-confirm" | "installing" | "install-failed" | "installed" => {
+            let mut s = LeverSettingsState::new(PageId::Harnesses);
+            s.load_initial(&backend);
+            s.select_instance_local("claude-code");
+            let recipe = s
+                .request_install("claude-code")
+                .ok_or("Claude Code has nothing to install")?;
+            s.apply_install_details("claude-code", backend.vendor_app(&recipe));
+            if scene == "install-confirm" {
+                return Ok(s);
+            }
+            s.execute_confirm(&backend);
+            s.apply_install_output("Fetching Claude Code 2.1.340 for linux-x64\n");
+            match scene {
+                "installing" => {}
+                "install-failed" => {
+                    let failed = Err(BackendError::Refused {
+                        code: "unavailable".into(),
+                        message: "https://downloads.claude.ai/claude-code-releases/2.1.340/linux-x64/claude.zst \
+                                  answered with HTTP status 503"
+                            .into(),
+                    });
+                    s.apply_install_result(failed, &backend);
+                }
+                _ => {
+                    s.apply_install_result(Ok(()), &backend);
+                    // Lever's look after the install: on, and not signed in.
+                    let mut looked = sample_snapshot();
+                    if let Some(claude) = looked.instances.iter_mut().find(|i| i.config.id == "claude-code") {
+                        claude.config.enabled = true;
+                        claude.installed = true;
+                        claude.state = InstanceState::NotSignedIn;
+                        claude.version = Some("2.1.340".into());
+                    }
+                    s.apply_snapshot(looked);
+                }
+            }
             Ok(s)
         }
         other => Err(format!(

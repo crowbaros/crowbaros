@@ -1416,3 +1416,54 @@ fn live_subagent_child_session_on_one_instance_does_not_hide_discovery_on_anothe
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 }
+
+#[test]
+fn off_instance_says_whether_its_program_is_installed_and_a_terminal_install_switches_nothing_on() {
+    let dir = TempDir::new();
+    let program = dir.0.join("bin/claude");
+    let settings_path = dir.0.join("lever.json");
+    let cfg = json!({
+        "version": 1,
+        "instances": [
+            {
+                "id": "claude-code",
+                "kind": "claude-code",
+                "name": "Claude Code",
+                "accent": "#D97757",
+                "enabled": false,
+                "program": program.to_str().unwrap(),
+            }
+        ]
+    });
+    write_atomic(&settings_path, &serde_json::to_vec_pretty(&cfg).unwrap());
+    let extra = vec!["--settings".into(), settings_path.to_str().unwrap().into()];
+    let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
+    let mut person = handshake(&lever.person);
+
+    write_frame(&mut person, &json!({ "op": "instances" })).unwrap();
+    let before = read_reply(&mut person);
+    let cc = find_instance(&before, "claude-code");
+    assert_eq!(cc["state"], "off", "{before}");
+    assert_eq!(
+        cc["installed"], false,
+        "an off instance with no program is not installed: {before}"
+    );
+
+    // The person installs it at a terminal: the program appears at its path.
+    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(STUB_BIN, &program).unwrap();
+
+    write_frame(&mut person, &json!({ "op": "check-instances", "id": "claude-code" })).unwrap();
+    let after = read_reply(&mut person);
+    assert_eq!(after["reply"], "instances", "{after}");
+    let cc = find_instance(&after, "claude-code");
+    assert_eq!(cc["installed"], true, "the next look sees the install: {after}");
+    assert_eq!(
+        cc["state"], "off",
+        "an install at a terminal switches nothing on: {after}"
+    );
+    assert_eq!(cc["enabled"], false, "{after}");
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}

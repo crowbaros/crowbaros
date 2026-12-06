@@ -21,7 +21,7 @@ if str(HERE) not in sys.path:
 
 import desktop_session  # noqa: E402
 import guest  # noqa: E402
-from scenarios import agent_surface, agent_threads, apps, default_apps, fulcrum, launcher_entries, notifications, portal, screenshot, shell, snapshots  # noqa: E402
+from scenarios import agent_surface, agent_threads, apps, default_apps, fulcrum, launcher_entries, lever_settings, notifications, portal, screenshot, shell, snapshots  # noqa: E402
 
 void_base = guest.void_base
 
@@ -91,13 +91,24 @@ def run_default_apps(session, built):
     default_apps.playback(session)
 
 
+def run_lever_settings_install(session, built):
+    """Unlock and install Claude Code from Lever Settings (`--only lever-settings-install`)."""
+    session.qmp = session.guest.qmp()
+    session.ready()
+    session.wait('the session starts locked', lambda: session.snapshot().get('locked'))
+    session.unlock()
+    session.wait('the session unlocks', lambda: not session.snapshot().get('locked'))
+    lever_settings.install_claude_code(session)
+
+
 def run_snapshots(session, built):
     """Verify snapshot confirmation and the next boot on a disposable disk."""
     snapshots.rollback(session)
 
 
 # What `--only` may run in place of the whole suite.
-ONLY = {'default-apps': run_default_apps, 'portal': run_portal, 'launcher': run_launcher_entries, 'snapshots': run_snapshots}
+ONLY = {'default-apps': run_default_apps, 'portal': run_portal, 'launcher': run_launcher_entries,
+        'lever-settings-install': run_lever_settings_install, 'snapshots': run_snapshots}
 
 
 def main():

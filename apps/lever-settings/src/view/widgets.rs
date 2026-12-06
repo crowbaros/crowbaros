@@ -4,7 +4,7 @@
 //! is keyboard-focusable (Tab + Enter/Space) and sets AccessKit roles and
 //! labels for Fulcrum.
 
-use crate::state::{default_accent_for, parse_hex_color, state_label};
+use crate::state::{default_accent_for, parse_hex_color};
 use crowbar_ipc::protocol::{HarnessInstanceStatus, HarnessKind, InstanceState};
 use crowbar_ui::{
     FONT_MONO, RADIUS_CARD, RADIUS_CONTROL, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette,
@@ -115,7 +115,8 @@ pub fn state_tone(state: InstanceState, palette: UiPalette) -> u32 {
     }
 }
 
-pub fn status_line(status: &HarnessInstanceStatus, palette: UiPalette) -> Div {
+/// An instance's state, with a dot where it has one, read as `label`.
+pub fn status_line(status: &HarnessInstanceStatus, label: String, palette: UiPalette) -> Div {
     let show_dot = matches!(
         status.state,
         InstanceState::SignedIn
@@ -141,7 +142,7 @@ pub fn status_line(status: &HarnessInstanceStatus, palette: UiPalette) -> Div {
                 .truncate()
                 .text_size(px(TEXT_SUPPORTING))
                 .text_color(rgb(palette.muted))
-                .child(state_label(status)),
+                .child(label),
         )
 }
 

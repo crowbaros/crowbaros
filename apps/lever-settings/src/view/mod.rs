@@ -7,7 +7,7 @@ pub mod harnesses;
 pub mod threads;
 pub mod widgets;
 
-use crate::backend::{LeverBackend, LiveEvent};
+use crate::backend::{BackendError, LeverBackend, LiveEvent};
 use crate::state::{LeverSettingsState, PageId, PendingConfirm, format_shell_args, parse_shell_args};
 use crowbar_ui::{
     FONT_UI, FocusPool, SIDEBAR_WIDTH, TEXT_BODY, TEXT_SUPPORTING, TextInput, TextInputEvent, UiPalette,
@@ -500,8 +500,9 @@ impl LeverSettingsView {
         .detach();
     }
 
+    /// Asks Lever to look again at every instance.
     pub fn spawn_check_again(&mut self, silent: bool, cx: &mut Context<Self>) {
-        let Some(start_seq) = self.state.begin_check_again() else {
+        let Some(start_seq) = self.state.begin_look(silent) else {
             return;
         };
         cx.notify();
@@ -519,6 +520,9 @@ impl LeverSettingsView {
                     if diff.draft_changed {
                         this.sync_detail_inputs(cx);
                     }
+                }
+                if this.state.take_queued_look() {
+                    this.spawn_check_again(true, cx);
                 }
                 this.sync_input_disabled(cx);
                 cx.notify();
@@ -540,6 +544,91 @@ impl LeverSettingsView {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.state.apply_sign_in_result(&name, res);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Install: asks `vendor-apps show` where the recipe downloads from, so
+    /// that the confirm can say.
+    pub fn spawn_request_install(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(recipe) = self.state.request_install(&id) else {
+            cx.notify();
+            return;
+        };
+        cx.notify();
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.vendor_app(&recipe) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.state.apply_install_details(&id, res);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Runs the confirmed install on a thread of its own, since a download
+    /// takes minutes, and shows its output as it comes. A finished install
+    /// switches the instance on and asks Lever to look at it again.
+    pub fn spawn_install(&mut self, cx: &mut Context<Self>) {
+        let Some(run) = self.state.install.clone() else {
+            return;
+        };
+        enum Progress {
+            Output(String),
+            Done(Result<(), BackendError>),
+        }
+        let (tx, rx) = async_channel::unbounded();
+        let backend = Arc::clone(&self.backend);
+        let recipe = run.recipe.clone();
+        let spawned = std::thread::Builder::new()
+            .name("lever-settings-install".into())
+            .spawn(move || {
+                let res = backend.install_vendor_app(&recipe, &mut |chunk| {
+                    let _ = tx.send_blocking(Progress::Output(chunk.to_string()));
+                });
+                let _ = tx.send_blocking(Progress::Done(res));
+            });
+        if let Err(err) = spawned {
+            let res = Err(BackendError::Transport(format!("Could not start the install: {err}")));
+            self.state.apply_install_result(res, self.backend.as_ref());
+            cx.notify();
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let mut ended = None;
+            while let Ok(progress) = rx.recv().await {
+                match progress {
+                    Progress::Output(chunk) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.state.apply_install_output(&chunk);
+                            cx.notify();
+                        });
+                    }
+                    Progress::Done(res) => {
+                        ended = Some(res);
+                        break;
+                    }
+                }
+            }
+            // A thread that ended without saying how still ends the install.
+            let res = ended.unwrap_or_else(|| {
+                Err(BackendError::Transport(
+                    "The install stopped without saying how it ended.".into(),
+                ))
+            });
+            let _ = this.update(cx, |this, cx| {
+                // Look at every instance: another may run the program the
+                // recipe just put in place.
+                if this.state.apply_install_result(res, this.backend.as_ref()) {
+                    this.spawn_check_again(true, cx);
+                }
+                this.sync_input_disabled(cx);
                 cx.notify();
             });
         })
@@ -800,9 +889,13 @@ impl LeverSettingsView {
 
     fn render_bottom_bar(&self, palette: UiPalette, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
         if let Some(confirm) = self.state.confirm.as_ref() {
-            let is_unsaved_close = matches!(confirm, PendingConfirm::DiscardUnsavedClose);
+            let is_unsaved_close = matches!(
+                confirm,
+                PendingConfirm::DiscardUnsavedClose | PendingConfirm::StopInstallClose { .. }
+            );
             let is_unsaved_switch = matches!(confirm, PendingConfirm::DiscardUnsavedSwitch { .. });
             let is_unsaved_add = matches!(confirm, PendingConfirm::DiscardUnsavedAdd);
+            let is_install = matches!(confirm, PendingConfirm::Install { .. });
             let is_local_discard = is_unsaved_close || is_unsaved_switch || is_unsaved_add;
             let (message, cancel_label, action_label, danger) = match confirm {
                 PendingConfirm::RemoveInstance { name, .. } => (
@@ -835,6 +928,31 @@ impl LeverSettingsView {
                     "Discard & add",
                     true,
                 ),
+                PendingConfirm::Install {
+                    name,
+                    origin,
+                    needs_root,
+                    ..
+                } => (
+                    if *needs_root {
+                        format!("Install {name}? It downloads from {origin}, and asks before it acts as root.")
+                    } else {
+                        format!("Install {name}? It downloads from {origin}.")
+                    },
+                    "Cancel",
+                    "Install",
+                    false,
+                ),
+                PendingConfirm::StopInstallClose { name } => (
+                    if self.state.close_discards_edits() {
+                        format!("{name} is still installing. Closing stops it and discards your unsaved edits.")
+                    } else {
+                        format!("{name} is still installing. Closing stops it.")
+                    },
+                    "Keep installing",
+                    "Stop & close",
+                    true,
+                ),
             };
             let cancel_focus = self.focus_for("confirm-cancel", cx);
             let cancel_focused = cancel_focus.is_focused(window);
@@ -854,6 +972,8 @@ impl LeverSettingsView {
                     .gap(px(12.0))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .text_size(px(TEXT_SUPPORTING))
                             .text_color(rgb(palette.text))
                             .child(message),
@@ -896,7 +1016,9 @@ impl LeverSettingsView {
                                         this.color_picker_open = false;
                                         this.adding_env = false;
                                         this.adding_model = false;
-                                        if is_unsaved_add {
+                                        if is_install {
+                                            this.spawn_install(cx);
+                                        } else if is_unsaved_add {
                                             this.sync_detail_inputs(cx);
                                             this.sync_wizard_inputs(cx);
                                         } else {
