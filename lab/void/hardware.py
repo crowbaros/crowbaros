@@ -24,6 +24,7 @@ from pathlib import Path
 import re
 import select
 import shlex
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -173,6 +174,7 @@ class Devices:
         self.errors = []
 
     def _start(self):
+        self.machine.check_disk()
         # Base loads uinput only when something asks for it.
         command = 'modprobe uinput 2>/dev/null; python3 -c ' + shlex.quote(DRIVER.read_text())
         self.process = subprocess.Popen(self.machine.ssh_args() + [command], stdin=subprocess.PIPE,
@@ -254,6 +256,7 @@ class Devices:
         if head >= len(outputs):
             raise guest.Unsupported(f'the machine has {len(outputs)} display(s), and none at {head}')
         output = outputs[head]
+        self.machine.check_disk()
         person = void_base.LAB_ACCOUNT['name']
         command = (f'chpst -u {person}:{person} env XDG_RUNTIME_DIR=/run/user/{void_base.PERSON_UID} '
                    f'WAYLAND_DISPLAY=wayland-0 grim -t ppm -s {output["scale"] / 120:g} '
@@ -278,7 +281,9 @@ class Machine:
         self.work = Path(work)
         self.destination = destination
         self.key = Path(key)
-        self.known_hosts = self.work / 'known_hosts'
+        # SSH's record of the machine's host key, kept outside the run's
+        # directory and removed when the run ends.
+        self.known_hosts = Path(tempfile.gettempdir()) / f'crowbaros-hardware-{uuid.uuid4().hex[:12]}' / 'known_hosts'
         self.checkout = checkout
         self.checkout_dirty = checkout_dirty
         # What the disk holds, once `start` has read its mark.
@@ -294,6 +299,9 @@ class Machine:
         self.wrong_disk = ''
         # Whether the run may have changed the disk: set as it claims it.
         self.touched = False
+        # What else the run keeps out of what it writes: each display's
+        # maker, model, and serial, once the session has read them.
+        self.hidden = set()
         self._names = self._machine_names()
 
     @classmethod
@@ -332,23 +340,31 @@ class Machine:
                 names |= {name.split('.', 1)[0]} | ({name.split('.', 1)[1]} if '.' in name else set())
         return sorted((n for n in names if n and n.lower() not in LAB_WORDS), key=len, reverse=True)
 
+    def hide(self, identity):
+        """Keep a display's identity, its maker, model, and serial, out of
+        what the run writes."""
+        if identity and identity.strip():
+            self.hidden.add(identity.strip())
+
     def redact(self, text):
         """`text` with the machine's names and every network address in it
         replaced, for what the run logs and saves."""
         for name in self._names:
             text = re.sub(r'(?<![\w-])' + re.escape(name) + r'(?![\w-])', 'the-machine', text, flags=re.I)
         text = text.replace(str(self.key), 'the-ssh-key')
+        for identity in sorted(self.hidden, key=len, reverse=True):
+            text = text.replace(identity, 'the-display')
         text = DMI.sub("DMI: the machine's model", text)
         text = MAC.sub('xx:xx:xx:xx:xx:xx', text)
         text = IPV6.sub('an-ipv6-address', text)
         return IPV4.sub('an-ipv4-address', text)
 
     def ssh_args(self, user='root'):
+        self.known_hosts.parent.mkdir(mode=0o700, exist_ok=True)
         return ['ssh', '-i', str(self.key), '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes',
                 '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=3',
                 # A freshly written disk has new host keys, so each run keeps its own.
                 '-o', 'StrictHostKeyChecking=accept-new', '-o', f'UserKnownHostsFile={self.known_hosts}',
-                # The file is in the run's directory: it names no host.
                 '-o', 'HashKnownHosts=yes',
                 '-o', 'GlobalKnownHostsFile=/dev/null', '-o', 'LogLevel=ERROR', f'{user}@{self.destination}']
 
@@ -430,8 +446,10 @@ class Machine:
             raise RuntimeError(self.redact('the machine did not answer whether it was claimed: '
                                            + claimed.stderr.strip()))
         if claimed.returncode:
-            # Another run's claim: this one made nothing.
+            # The mkdir made nothing.
             self.touched = False
+            if self.ssh(f'test -d {RAN}', check=False).returncode:
+                raise RuntimeError(self.redact(f'could not claim the disk at {RAN}: {claimed.stderr.strip()}'))
             raise NotFresh("the machine's disk has run the scenarios before, and they count on a new disk. "
                            'Write a fresh lab build to it')
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
@@ -449,7 +467,20 @@ class Machine:
         """Whether the run may read the machine's logs: only once it has
         passed as a lab build, never once it came up on another disk, and
         while it answers."""
-        return self.verified and not self.wrong_disk and self.reachable(timeout=10)
+        if not self.verified or self.wrong_disk:
+            return False
+        try:
+            # After a reboot, this settles whether the machine is on this
+            # run's disk before anything reads it.
+            return self.ssh('true', check=False, timeout=10).returncode == 0
+        except (WrongDisk, subprocess.TimeoutExpired):
+            return False
+
+    def check_disk(self):
+        """Raise `WrongDisk` if the machine came up on another disk after a
+        reboot, before anything connects to it other than by `ssh`."""
+        if self.wrong_disk or self.boot_before is not None:
+            self.ssh('true', check=False, timeout=15)
 
     def devices(self, layout):
         return Devices(self, layout)
@@ -467,7 +498,8 @@ class Machine:
         self.boot_before = self.ssh('cat /proc/sys/kernel/random/boot_id').stdout.strip()
 
     def stop(self):
-        """Nothing: the machine stays up, to be looked at."""
+        """The machine stays up, to be looked at; only SSH's record of it goes."""
+        shutil.rmtree(self.known_hosts.parent, ignore_errors=True)
 
     def discard_disk(self):
         """The disk is the machine's own, and the next run needs it written

@@ -249,8 +249,9 @@ class Refusals(unittest.TestCase):
     """A run stops before any check, and changes nothing, unless the disk is
     a lab build that has not run the scenarios yet."""
 
-    def machine(self, stub=True, account='crowbar', mark=MARK, ran=False, claim=None):
+    def machine(self, stub=True, account='crowbar', mark=MARK, ran=False, claim=None, claimed=None):
         claim = (1 if ran else 0) if claim is None else claim
+        claimed = ran if claimed is None else claimed
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
 
@@ -263,6 +264,8 @@ class Refusals(unittest.TestCase):
                 return (0, json.dumps(mark)) if mark is not None else (1, '')
             if command == f'mkdir {hardware.RAN}':
                 return claim, ''
+            if command == f'test -d {hardware.RAN}':
+                return (0 if claimed else 1), ''
             return 0, ''
         return LocalMachine(temporary.name, responder=responder)
 
@@ -287,6 +290,13 @@ class Refusals(unittest.TestCase):
 
     def test_a_disk_that_has_run_the_scenarios_is_refused(self):
         self.refused(self.machine(ran=True), hardware.NotFresh, 'run the scenarios before')
+
+    def test_a_claim_that_fails_for_another_reason_is_no_sign_of_an_earlier_run(self):
+        machine = self.machine(claim=1, claimed=False)
+        with self.assertRaisesRegex(RuntimeError, 'could not claim the disk') as raised:
+            machine.start()
+        self.assertNotIsInstance(raised.exception, hardware.NotFresh)
+        self.assertFalse(machine.touched)
 
     def test_an_unanswered_claim_is_an_error_and_may_have_changed_the_disk(self):
         machine = self.machine(claim=255)
@@ -370,6 +380,55 @@ class Refusals(unittest.TestCase):
             machine.ssh('sv restart crowbar-compositor')
         self.assertEqual(ran, [])
         self.assertFalse(machine.running())
+        # Nor does the input driver or a capture connect to it.
+        with patch.object(hardware.subprocess, 'Popen') as popen, self.assertRaises(hardware.WrongDisk):
+            hardware.Devices(machine, lambda: FOUR_K).key('a', True)
+        popen.assert_not_called()
+        with self.assertRaises(hardware.WrongDisk):
+            hardware.Devices(machine, lambda: FOUR_K).screendump(Path(temporary.name) / 'x.png', 0)
+
+    def test_a_run_whose_reboot_wait_ended_early_reads_nothing_of_another_disk(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+
+        class Elsewhere(LocalMachine):
+            def _run(self, command, timeout, user='root', input=None):
+                if command == 'cat /proc/sys/kernel/random/boot_id':
+                    return subprocess.CompletedProcess([], 0, 'another boot\n', '')
+                if command == 'true':
+                    return subprocess.CompletedProcess([], 0, '', '')
+                return subprocess.CompletedProcess([], 1, '', '')
+
+        machine = Elsewhere(temporary.name)
+        machine.ssh = hardware.Machine.ssh.__get__(machine)
+        machine.verified, machine.token, machine.boot_before = True, 'RUN TOKEN', 'the boot before'
+        self.assertFalse(hardware.Machine.running(machine))
+        self.assertTrue(machine.wrong_disk)
+
+    def test_a_wrong_disk_ends_a_wait_at_once(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        session = desktop_session.DesktopSession(LocalMachine(temporary.name, responder=lambda c: (1, '')))
+        self.addCleanup(session.close)
+        tries = []
+
+        def probe():
+            tries.append(1)
+            raise hardware.WrongDisk('after a reboot')
+        with self.assertRaises(hardware.WrongDisk):
+            session.wait('the selected system boots', probe, timeout=30)
+        self.assertEqual(len(tries), 1)
+
+    def test_ssh_keeps_its_record_of_the_machine_outside_the_run(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        machine = LocalMachine(temporary.name)
+        args = hardware.Machine.ssh_args(machine)
+        self.assertIn(f'UserKnownHostsFile={machine.known_hosts}', args)
+        self.assertNotIn(str(machine.work), str(machine.known_hosts))
+        self.assertTrue(machine.known_hosts.parent.is_dir())
+        machine.stop()
+        self.assertFalse(machine.known_hosts.parent.exists())
 
     def test_nothing_plugs_a_display_into_real_hardware(self):
         with self.assertRaises(guest.Unsupported):
@@ -408,7 +467,8 @@ class HardwareSession(unittest.TestCase):
 
     def responder(self, command):
         if '/run/crowbar-displays/socket' in command:
-            return 0, json.dumps({'reply': 'outputs', 'outputs': [dict(FOUR_K[0], width=3840, height=2160)]})
+            return 0, json.dumps({'reply': 'outputs', 'outputs': [dict(FOUR_K[0], width=3840, height=2160,
+                                                                       identity='ACM Monitor 27 SN0042')]})
         if 'control.sock' in command:
             return 0, json.dumps({'locked': self.locked})
         if command.startswith('getent passwd'):
@@ -416,7 +476,7 @@ class HardwareSession(unittest.TestCase):
         return 1, ''
 
     def test_the_layout_is_in_logical_pixels(self):
-        self.assertEqual(self.session.layout(), FOUR_K)
+        self.assertEqual(self.session.layout(), [dict(FOUR_K[0], identity='ACM Monitor 27 SN0042')])
 
     def test_a_fixed_point_and_a_found_one(self):
         self.session.click(680, 935)
@@ -427,6 +487,21 @@ class HardwareSession(unittest.TestCase):
     def test_a_pixel_of_the_lab_canvas_is_read_where_it_lands(self):
         self.devices.picture = (3840, 2160)
         self.assertEqual(self.session.pixel('drawer', 1250, 700), (3750 % 256, 1380 % 256, 7))
+
+    def test_each_displays_maker_model_and_serial_are_kept_out(self):
+        self.session.layout()
+        self.session.log('layout: {"ACM Monitor 27 SN0042": {"scale": 360}}')
+        self.assertNotIn('SN0042', (self.machine.work / 'desktop.log').read_text())
+
+    def test_the_failure_capture_is_skipped_while_the_display_may_show_the_machine(self):
+        self.session.skip_captures = {'quick-settings': "Quick Settings may show the machine's network"}
+        self.session.capture('01a-quick-settings-dark')
+        self.session.diagnostics()
+        self.assertFalse((self.machine.work / 'final-or-failure.png').exists())
+        self.assertEqual(self.session.results[-1]['name'], 'capture final-or-failure')
+        self.session.capture('01b-calendar-dark')
+        self.session.diagnostics()
+        self.assertTrue((self.machine.work / 'final-or-failure.png').exists())
 
     def test_a_capture_that_may_show_the_machine_is_skipped_and_never_taken(self):
         self.session.skip_captures = {'settings-network': "the Network page may show the machine's addresses"}
@@ -525,7 +600,7 @@ class HardwareRuns(unittest.TestCase):
         def redact(self, text):
             return text.replace('machine.example.org', 'the-machine')
 
-    def main(self, *arguments, refuse=None, checkout=MARK['commit']):
+    def main(self, *arguments, refuse=None, checkout=MARK['commit'], diagnostics=True):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         machine = self.Machine(temporary.name, refuse)
@@ -542,7 +617,8 @@ class HardwareRuns(unittest.TestCase):
         with patch.object(hardware.Machine, 'create', return_value=machine), \
                 patch.object(base, 'preflight', side_effect=AssertionError('nothing is built')), \
                 patch.object(guest, 'build_base', side_effect=AssertionError('nothing is built')), \
-                patch.object(desktop_session.DesktopSession, 'diagnostics'), \
+                (patch.object(desktop_session.DesktopSession, 'diagnostics') if diagnostics
+                 else contextlib.nullcontext()), \
                 patch.object(desktop_check, 'run_suite', run), patch.object(desktop_check, 'run_alone', run), \
                 patch('sys.argv', ['desktop_check.py', '--target', 'hardware', *arguments]), \
                 contextlib.redirect_stdout(io.StringIO()):
@@ -577,6 +653,13 @@ class HardwareRuns(unittest.TestCase):
     def sessions_for_card(self):
         import test_desktop_check
         return test_desktop_check.SuiteSession(self)
+
+    def test_results_are_written_whatever_the_diagnostics_meet(self):
+        with patch.object(desktop_session.DesktopSession, 'diagnostics', side_effect=hardware.WrongDisk('rebooted')):
+            machine, code, _, log = self.main(diagnostics=False)
+        self.assertIn("Could not keep the diagnostics: WrongDisk('rebooted')", log)
+        self.assertTrue((machine.work / 'results.json').exists())
+        self.assertTrue((machine.work / 'scorecard.json').exists())
 
     def test_a_disk_built_from_another_commit_is_no_evidence(self):
         machine, code, _, log = self.main(checkout='f' * 40)

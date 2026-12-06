@@ -354,9 +354,10 @@ The machine is named at run time, never in this repository:
 config, and `CROWBAR_HARDWARE_KEY` the key that logs in as root there, by
 default Base's `.lab/base/id_ed25519`, which every image of Base authorizes.
 The run keeps the machine's names, its network addresses, its network
-cards' addresses, and the model the kernel names out of its log, its results,
-and the files it saves, and SSH keeps the machine's host key under a hashed
-name. Its captures are of the machine's
+cards' addresses, the model the kernel names, and each monitor's maker,
+model, and serial out of its log, its results, and the files it saves. SSH
+keeps its record of the machine's host key outside the run's directory, and
+the run removes it as it ends. Its captures are of the machine's
 real display, so look at one before you share it.
 
 **Each run wants a freshly written lab build.** Every VM run boots a new copy
@@ -405,7 +406,9 @@ its distance from the right, and one between its distance from the middle.
 Down the display, a point in the last third keeps its distance from the
 bottom, and any other its distance from the top, so a list down a window
 stays in order. The dock's entries, the bar's controls, and the rows of a
-window below the bar land where they do on the VM. Pixel and region reads
+window below the bar land where they do on the VM; a point centred down the
+display, such as the launcher's, lands higher on a taller display than on
+the VM's. Pixel and region reads
 are placed the same way, in the capture's own pixels: a box keeps its size,
 goes where its middle is placed, and stays within the capture. A scenario that finds
 a point at run time clicks it as it is (`click_at`): the drawer's controls
@@ -430,10 +433,12 @@ What real hardware skips, each with its reason in `results.json`:
 - In `settings-pages`, the checks that the Network page shows the VM's one
   Ethernet card and no Wi-Fi, and that the Bluetooth page shows no adapter:
   a real machine's devices are its own (`VM_DEVICES` in `desktop_suite.py`).
-- The captures of Quick Settings and of Studio Settings' Network, Bluetooth,
-  and About pages, which may show the machine's addresses, its network's
-  name, or what it is (`SHOWS_THE_MACHINE`), each recorded as a skipped
-  check. The checks of those pages still run.
+- The captures of Quick Settings, of the OSD shown over it, and of Studio
+  Settings' Displays, Network, Bluetooth, and About pages, which may show
+  the machine's addresses, its network's name, its monitor's serial, or
+  what it is (`SHOWS_THE_MACHINE`), each recorded as a skipped check. The
+  checks of those pages still run. While the display may still show one of
+  them, a failed run's `final-or-failure` capture is skipped too.
 
 `agent-threads` runs on one display, as its `second-display` setup step
 cannot plug in a second.

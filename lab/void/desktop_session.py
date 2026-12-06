@@ -235,6 +235,9 @@ class DesktopSession:
         self.skip_captures = {}
         # The displays, as last read, and when.
         self._layout = (None, 0.0)
+        # Whether the display may show the machine: a capture was skipped for
+        # it, and none taken since.
+        self.showing_the_machine = False
         # The harness behind the Agent's scenarios, when a scenario installed
         # one in place of the OpenCode Base pins: name, version, and how the
         # version was read.
@@ -402,7 +405,15 @@ class DesktopSession:
         return self._shell_control(b'agent', 1048577)
 
     def ready(self):
-        return self.wait('shell ready', lambda: self.snapshot().get('connected'))
+        connected = self.wait('shell ready', lambda: self.snapshot().get('connected'))
+        if hasattr(self.guest, 'hide'):
+            # A target that hides each display's identity learns them before
+            # anything can write one.
+            try:
+                self.layout()
+            except (OSError, RuntimeError, subprocess.TimeoutExpired):
+                pass
+        return connected
 
     def layout(self):
         """The displays as the desktop lays them out, in logical pixels, from
@@ -422,6 +433,9 @@ class DesktopSession:
         if not outputs:
             raise RuntimeError('the desktop has no display')
         outputs = guest.logical(outputs)
+        hide = getattr(self.guest, 'hide', None)
+        for output in outputs if hide else ():
+            hide(output.get('identity'))
         self._layout = (outputs, time.monotonic())
         return outputs
 
@@ -527,6 +541,7 @@ class DesktopSession:
         skipped = next((why for word, why in self.skip_captures.items() if word in name), None)
         if skipped:
             self.skip(f'capture {name}', skipped)
+            self.showing_the_machine = True
             return
         path = self.work / f'{name}.png'
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -537,6 +552,7 @@ class DesktopSession:
                 raise
             self.skip(f'capture {name}', f'the locked desktop gives no pixels to a capture: {refused}')
             return
+        self.showing_the_machine = False
         if '/' not in name:
             self.shots[name] = self.scenario
 
@@ -710,7 +726,10 @@ print(base64.b64encode(result.stdout).decode('ascii'))
         try:
             if self.devices is None:
                 self.connect()
-            self.capture('final-or-failure')
+            if self.showing_the_machine:
+                self.skip('capture final-or-failure', 'the display may still show what a skipped capture hid')
+            else:
+                self.capture('final-or-failure')
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, guest.CaptureRefused,
                 guest.Unsupported) as error:
             self.log(f'Could not capture final display: {error}')

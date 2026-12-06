@@ -153,7 +153,14 @@ def main():
             raise
     finally:
         if vm.running():
-            session.diagnostics()
+            try:
+                session.diagnostics()
+            except Exception as error:
+                # The results are written whatever the diagnostics met.
+                session.log(f'Could not keep the diagnostics: {session.redact(repr(error))}')
+            vm.stop()
+        elif on_hardware:
+            # The machine stays up either way; this drops SSH's record of it.
             vm.stop()
         results_name = 'results.json' if evidence else 'results-not-evidence.json'
         session.write_results(vm.work / results_name)

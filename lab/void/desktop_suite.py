@@ -233,6 +233,8 @@ SHOWS_THE_MACHINE = {
     'settings-network': "the Network page may show the machine's addresses and network names",
     'settings-bluetooth': "the Bluetooth page may show the machine's adapter and devices",
     'settings-about': 'the About page shows what the machine is',
+    'settings-displays': "the Displays page shows each monitor's maker, model, and serial",
+    'osd-light': 'Quick Settings is still open behind the OSD',
 }
 
 
