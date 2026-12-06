@@ -2516,7 +2516,10 @@ impl Service {
                             false,
                             Some(reason),
                         ));
-                        waiting.record.state = "withdrawn".to_string();
+                        // Answered while it waited: the wait's cancelling
+                        // does not undo the person's answer or grant.
+                        waiting.record.state = "answered".to_string();
+                        waiting.record.answer = Some(ctx.answer.clone());
                         broadcasts.push(Broadcast {
                             thread_id: waiting.thread_id.clone(),
                             message: share_request_event_json(&waiting.thread_id, waiting.turn, &waiting.record),
@@ -2528,9 +2531,13 @@ impl Service {
                     if reply_to_peer(ctx.shell_peer_id) {
                         self.pending_peer_replies.push(PeerReply {
                             peer_id: ctx.shell_peer_id,
-                            message: error_outcome_for_request("cancelled", reason, &ctx.request_id)
-                                .reply
-                                .unwrap(),
+                            message: if had_waiting {
+                                json!({ "reply": "ok" })
+                            } else {
+                                error_outcome_for_request("cancelled", reason, &ctx.request_id)
+                                    .reply
+                                    .unwrap()
+                            },
                             subscribe: None,
                         });
                     }

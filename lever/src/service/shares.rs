@@ -1664,64 +1664,62 @@ impl Service {
                 "Fulcrum has no active share for this thread; approve it in the Agent's surface first.",
                 request_id,
             ),
-            Err(FulcrumError::NotFound(msg)) | Err(FulcrumError::NotVisible(msg)) => {
-                let waiting = self.turns.waiting_shares.remove(request_id).unwrap();
-                self.pending_peer_replies.push(PeerReply {
-                    peer_id: waiting.peer_id,
-                    message: mcp_result_json(false, msg.clone(), None),
-                    subscribe: None,
-                });
-                let mut record = waiting.record;
-                record.state = "withdrawn".to_string();
-                let mut outcome = error_outcome_for_request("not-found", &msg, request_id);
-                outcome.broadcasts.push(Broadcast {
-                    thread_id: thread_id.to_string(),
-                    message: share_request_event_json(thread_id, turn, &record),
-                });
-                outcome
-            }
-            Err(FulcrumError::Locked) => {
-                let waiting = self.turns.waiting_shares.remove(request_id).unwrap();
-                self.pending_peer_replies.push(PeerReply {
-                    peer_id: waiting.peer_id,
-                    message: mcp_result_json(false, share_locked_message(&kind).to_string(), None),
-                    subscribe: None,
-                });
-                let mut record = waiting.record;
-                record.state = "withdrawn".to_string();
-                let mut outcome = error_outcome_for_request("locked", "The desktop is locked.", request_id);
-                outcome.broadcasts.push(Broadcast {
-                    thread_id: thread_id.to_string(),
-                    message: share_request_event_json(thread_id, turn, &record),
-                });
-                outcome
-            }
-            Err(FulcrumError::InUse(msg))
-            | Err(FulcrumError::SteppedIn(msg))
-            | Err(FulcrumError::Stopped(msg))
-            | Err(FulcrumError::InvalidRequest(msg))
-            | Err(FulcrumError::Unavailable(msg)) => {
-                let waiting = self.turns.waiting_shares.remove(request_id).unwrap();
-                let text = if tool == mcp::TOOL_READ_TREE {
-                    msg.clone()
-                } else {
-                    share_unavailable_message(&kind, &msg)
+            // The person answered a card that still waited, and Fulcrum holds
+            // their grant: the read failing after it does not undo their
+            // answer. The card shows what they chose, the shell keeps the
+            // grant, and the harness hears why the read failed.
+            Err(err) => {
+                let text = match err {
+                    FulcrumError::Locked => share_locked_message(&kind).to_string(),
+                    FulcrumError::NotFound(msg) | FulcrumError::NotVisible(msg) => msg,
+                    // A tree that cannot be read says why in its own words.
+                    FulcrumError::InUse(msg)
+                    | FulcrumError::SteppedIn(msg)
+                    | FulcrumError::Stopped(msg)
+                    | FulcrumError::InvalidRequest(msg)
+                    | FulcrumError::Unavailable(msg)
+                        if tool == mcp::TOOL_READ_TREE =>
+                    {
+                        msg
+                    }
+                    FulcrumError::InUse(msg)
+                    | FulcrumError::SteppedIn(msg)
+                    | FulcrumError::Stopped(msg)
+                    | FulcrumError::InvalidRequest(msg)
+                    | FulcrumError::Unavailable(msg) => share_unavailable_message(&kind, &msg),
+                    FulcrumError::NotShared => share_unavailable_message(&kind, "not shared"),
                 };
-                self.pending_peer_replies.push(PeerReply {
-                    peer_id: waiting.peer_id,
-                    message: mcp_result_json(false, text, None),
+                RequestOutcome {
+                    reply: Some(json!({ "reply": "ok" })),
                     subscribe: None,
-                });
-                let mut record = waiting.record;
-                record.state = "withdrawn".to_string();
-                let mut outcome = error_outcome_for_request("unavailable", &msg, request_id);
-                outcome.broadcasts.push(Broadcast {
-                    thread_id: thread_id.to_string(),
-                    message: share_request_event_json(thread_id, turn, &record),
-                });
-                outcome
+                    broadcasts: self
+                        .take_answer_act_failed(request_id, answer, text)
+                        .into_iter()
+                        .collect(),
+                }
             }
         }
+    }
+
+    /// Takes the person's answer to a card that still waited when the act it
+    /// let through then failed: the card ends answered with what they chose,
+    /// so the shell keeps the grant they made, and the paused tool call hears
+    /// why the act failed. None when the card no longer waits.
+    pub(super) fn take_answer_act_failed(&mut self, request_id: &str, answer: &str, text: String) -> Option<Broadcast> {
+        let waiting = self.turns.waiting_shares.remove(request_id)?;
+        self.pending_peer_replies.push(PeerReply {
+            peer_id: waiting.peer_id,
+            message: mcp_result_json(false, text, None),
+            subscribe: None,
+        });
+        let mut record = waiting.record;
+        record.state = "answered".to_string();
+        record.answer = Some(answer.to_string());
+        self.turns.heard_from(&waiting.thread_id);
+        Some(Broadcast {
+            thread_id: waiting.thread_id.clone(),
+            message: share_request_event_json(&waiting.thread_id, waiting.turn, &record),
+        })
     }
 
     /// Withdraws all paused MCP share requests matching `which`, replying
