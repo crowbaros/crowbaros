@@ -530,9 +530,16 @@ fn unavailable_cgroup_logs_reason_and_still_runs_each_thread_on_its_own_harness(
     let extra = stub_args(&script, &stub_log, &["--cgroup-dir", missing_cg.to_str().unwrap()]);
     let mut lever = RunningLever::start_with_extra(&dir.0, my_uid(), my_uid(), &extra);
 
+    // Lever writes this line after it starts listening, so wait for it.
+    let missing = missing_cg.display().to_string();
+    let explains = |log: &str| log.contains("control group") && log.contains(&missing);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !explains(&lever.log_text()) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let log = lever.log_text();
     assert!(
-        log.contains("control group") && log.contains(&missing_cg.display().to_string()),
+        explains(&log),
         "log must explain why the control group could not be used: {log}"
     );
 
