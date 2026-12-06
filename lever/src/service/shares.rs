@@ -1669,31 +1669,12 @@ impl Service {
             // answer. The card shows what they chose, the shell keeps the
             // grant, and the harness hears why the read failed.
             Err(err) => {
-                let text = match err {
-                    FulcrumError::Locked => share_locked_message(&kind).to_string(),
-                    FulcrumError::NotFound(msg) | FulcrumError::NotVisible(msg) => msg,
-                    // A tree that cannot be read says why in its own words.
-                    FulcrumError::InUse(msg)
-                    | FulcrumError::SteppedIn(msg)
-                    | FulcrumError::Stopped(msg)
-                    | FulcrumError::InvalidRequest(msg)
-                    | FulcrumError::Unavailable(msg)
-                        if tool == mcp::TOOL_READ_TREE =>
-                    {
-                        msg
-                    }
-                    FulcrumError::InUse(msg)
-                    | FulcrumError::SteppedIn(msg)
-                    | FulcrumError::Stopped(msg)
-                    | FulcrumError::InvalidRequest(msg)
-                    | FulcrumError::Unavailable(msg) => share_unavailable_message(&kind, &msg),
-                    FulcrumError::NotShared => share_unavailable_message(&kind, "not shared"),
-                };
+                let text = act_failed_text(&kind, tool == mcp::TOOL_READ_TREE, err);
                 RequestOutcome {
                     reply: Some(json!({ "reply": "ok" })),
                     subscribe: None,
                     broadcasts: self
-                        .take_answer_act_failed(request_id, answer, text)
+                        .answer_card_after_failed_act(request_id, answer, text)
                         .into_iter()
                         .collect(),
                 }
@@ -1703,23 +1684,34 @@ impl Service {
 
     /// Takes the person's answer to a card that still waited when the act it
     /// let through then failed: the card ends answered with what they chose,
-    /// so the shell keeps the grant they made, and the paused tool call hears
+    /// so the shell keeps the share they gave, and the paused tool call hears
     /// why the act failed. None when the card no longer waits.
-    pub(super) fn take_answer_act_failed(&mut self, request_id: &str, answer: &str, text: String) -> Option<Broadcast> {
+    pub(super) fn answer_card_after_failed_act(
+        &mut self,
+        request_id: &str,
+        answer: &str,
+        text: String,
+    ) -> Option<Broadcast> {
         let waiting = self.turns.waiting_shares.remove(request_id)?;
         self.pending_peer_replies.push(PeerReply {
             peer_id: waiting.peer_id,
             message: mcp_result_json(false, text, None),
             subscribe: None,
         });
+        Some(self.answered_card_event(waiting, answer))
+    }
+
+    /// The event for a card the person answered while it waited, whatever
+    /// became of the act it let through: it shows what they chose.
+    pub(super) fn answered_card_event(&mut self, waiting: WaitingShare, answer: &str) -> Broadcast {
         let mut record = waiting.record;
         record.state = "answered".to_string();
         record.answer = Some(answer.to_string());
         self.turns.heard_from(&waiting.thread_id);
-        Some(Broadcast {
+        Broadcast {
             thread_id: waiting.thread_id.clone(),
             message: share_request_event_json(&waiting.thread_id, waiting.turn, &record),
-        })
+        }
     }
 
     /// Withdraws all paused MCP share requests matching `which`, replying
@@ -2200,6 +2192,27 @@ pub(super) fn format_input_refusal(err: &FulcrumError, kind: &str, surface_attac
         FulcrumError::Unavailable(msg) => {
             format!("Window input is not available right now: {msg}")
         }
+    }
+}
+
+/// What the paused tool call hears when the act an answered share card let
+/// through fails. A tree that cannot be read says why in its own words.
+pub(super) fn act_failed_text(kind: &str, tree: bool, err: FulcrumError) -> String {
+    match err {
+        FulcrumError::Locked => share_locked_message(kind).to_string(),
+        FulcrumError::NotFound(msg) | FulcrumError::NotVisible(msg) => msg,
+        FulcrumError::InUse(msg)
+        | FulcrumError::SteppedIn(msg)
+        | FulcrumError::Stopped(msg)
+        | FulcrumError::InvalidRequest(msg)
+        | FulcrumError::Unavailable(msg) => {
+            if tree {
+                msg
+            } else {
+                share_unavailable_message(kind, &msg)
+            }
+        }
+        FulcrumError::NotShared => share_unavailable_message(kind, "not shared"),
     }
 }
 

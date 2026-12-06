@@ -2507,7 +2507,7 @@ impl Service {
                 draw.pending.cancel();
                 self.release_draw_ephemeral_socket(draw.ephemeral_socket.take());
                 if let Some(ctx) = draw.answer_share {
-                    let had_waiting = if let Some(mut waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
+                    let had_waiting = if let Some(waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
                         broadcasts.extend(self.record_input_act(
                             &draw.thread_id,
                             draw.turn,
@@ -2517,13 +2517,9 @@ impl Service {
                             Some(reason),
                         ));
                         // Answered while it waited: the wait's cancelling
-                        // does not undo the person's answer or grant.
-                        waiting.record.state = "answered".to_string();
-                        waiting.record.answer = Some(ctx.answer.clone());
-                        broadcasts.push(Broadcast {
-                            thread_id: waiting.thread_id.clone(),
-                            message: share_request_event_json(&waiting.thread_id, waiting.turn, &waiting.record),
-                        });
+                        // does not undo the person's answer or share.
+                        let answered = self.answered_card_event(waiting, &ctx.answer);
+                        broadcasts.push(answered);
                         true
                     } else {
                         false

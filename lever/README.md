@@ -691,10 +691,10 @@ ACP today:
   and to wait for the next message — or when no
   surface is attached). A card the person answers while it waits ends
   `answered` with their choice, and `answer-share` replies `ok`, even when the
-  act it lets through then fails or is cancelled: the grant they made stands,
+  act it lets through then fails or is cancelled: the share they gave stands,
   and the tool call returns why the act failed. An answer that reaches Lever
-  after the card was withdrawn gets `no-request`, and the shell revokes what it
-  granted for it. Main-thread `desktop_context()`
+  after the card was withdrawn gets `no-request`, and the shell revokes the
+  share it gave Fulcrum for that answer. Main-thread `desktop_context()`
   calls update Lever's per-session last-seen desktop context so the next turn
   does not repeat what the harness just read (ADR 0044); live subagent calls
   succeed without altering the parent session's ambient baseline. In Ask first, the harness asks the person before calling

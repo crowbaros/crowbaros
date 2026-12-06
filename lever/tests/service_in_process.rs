@@ -13003,22 +13003,41 @@ fn an_allowance_answered_on_a_waiting_card_holds_when_the_read_it_let_through_fa
         tool.message
     );
 
-    // The allowance holds: the next read of the window asks nothing.
-    let again = svc.handle_request(
+    // The allowance holds into the thread's next turn: a capture of the
+    // window there asks nothing and is taken.
+    fulcrum.set_window_capture(
+        "0x4",
+        json!({
+            "reply": "capture", "kind": "window", "id": "0x4", "app_id": "foot", "title": "shell",
+            "width": 400, "height": 300, "scale": 240, "mime": "image/png"
+        }),
+    );
+    finish_turn(&mut svc, &handle, &mut log, &tid, 1);
+    let next = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "capture foot" }),
+        &mut log,
+    );
+    assert!(next.reply.is_some(), "the next turn starts");
+    let (capture, broadcasts, _) = request_with_capture(
+        &mut svc,
         94,
         false,
         true,
         &json!({
             "op": "mcp-call", "auth": auth, "session": tok,
-            "tool": "read_tree", "arguments": { "id": "0x4" }
+            "tool": "capture_window", "arguments": { "id": "0x4" }
         }),
         &mut log,
     );
     assert!(
-        !again.broadcasts.iter().any(|b| b.message["event"] == "share-request"),
+        !broadcasts.iter().any(|b| b.message["event"] == "share-request"),
         "no second card for the allowed window"
     );
-    assert!(again.reply.is_some(), "answered at once");
+    let capture = capture.expect("the capture's result");
+    assert_eq!(capture["ok"], true, "{capture}");
     svc.shutdown(&mut log).unwrap();
 }
 

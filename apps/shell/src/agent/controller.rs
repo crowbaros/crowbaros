@@ -1450,9 +1450,10 @@ impl AgentController {
                 // Card succeeded with an Allowance: any prior deferred orphan is now owned by this card.
                 self.orphaned_allowances.remove(&key);
             } else if !matches!(key.kind.as_str(), "use_window" | "use_display") {
-                // Lever answers a card though the act it let through failed,
-                // so the card's one-time grant may be left unused: it served
-                // that card alone. A use grant lasts the turn instead.
+                // A one-time share serves its card alone, so it goes once Lever
+                // answers the card, used or not: Lever answers a card though
+                // the act it let through failed and left the share unused.
+                // A use share lasts the turn instead.
                 effects.push(AgentEffect::RevokeShare {
                     thread: key.thread,
                     kind: Some(key.kind),

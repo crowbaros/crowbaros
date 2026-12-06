@@ -9,9 +9,9 @@
 
 use super::Service;
 use super::shares::{
-    AttachedShareImage, AttachedSharePayload, PendingInputOp, WaitingShare, describe_input_done, format_input_refusal,
-    format_mcp_capture, format_mcp_unchanged, mcp_result_json, normalize_window_id, share_kind_noun,
-    share_locked_message, share_unavailable_message,
+    AttachedShareImage, AttachedSharePayload, PendingInputOp, WaitingShare, act_failed_text, describe_input_done,
+    format_input_refusal, format_mcp_capture, format_mcp_unchanged, mcp_result_json, normalize_window_id,
+    share_kind_noun, share_locked_message, share_unavailable_message,
 };
 use super::turns::map_capture_rect;
 use super::wire::{
@@ -425,18 +425,8 @@ impl Service {
         answer_share: Option<AnswerShareCtx>,
     ) -> RequestOutcome {
         if let Some(ctx) = answer_share {
-            let msg = match &err {
-                FulcrumError::Locked => share_locked_message(kind).to_string(),
-                FulcrumError::Unavailable(m) => share_unavailable_message(kind, m),
-                FulcrumError::NotFound(m)
-                | FulcrumError::NotVisible(m)
-                | FulcrumError::InUse(m)
-                | FulcrumError::SteppedIn(m)
-                | FulcrumError::Stopped(m)
-                | FulcrumError::InvalidRequest(m) => m.clone(),
-                FulcrumError::NotShared => "Not shared.".to_string(),
-            };
-            if let Some(answered) = self.take_answer_act_failed(&ctx.request_id, &ctx.answer, msg) {
+            let msg = act_failed_text(kind, false, err);
+            if let Some(answered) = self.answer_card_after_failed_act(&ctx.request_id, &ctx.answer, msg) {
                 return RequestOutcome {
                     reply: Some(json!({ "reply": "ok" })),
                     subscribe: None,
@@ -1178,15 +1168,11 @@ impl Service {
                 peer_id, answer_share, ..
             } => {
                 if let Some(ctx) = answer_share {
-                    let had_waiting = if let Some(mut waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
+                    let had_waiting = if let Some(waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
                         // Answered while it waited: the act's cancelling
-                        // does not undo the person's answer or grant.
-                        waiting.record.state = "answered".to_string();
-                        waiting.record.answer = Some(ctx.answer.clone());
-                        effects.broadcasts.push(Broadcast {
-                            thread_id: waiting.thread_id.clone(),
-                            message: share_request_event_json(&waiting.thread_id, waiting.turn, &waiting.record),
-                        });
+                        // does not undo the person's answer or share.
+                        let answered = self.answered_card_event(waiting, &ctx.answer);
+                        effects.broadcasts.push(answered);
                         true
                     } else {
                         false
@@ -1227,7 +1213,7 @@ impl Service {
                 ..
             } => {
                 if let Some(ctx) = answer_share {
-                    let had_waiting = if let Some(mut waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
+                    let had_waiting = if let Some(waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
                         effects.broadcasts.extend(self.record_input_act(
                             &thread_id,
                             turn,
@@ -1237,13 +1223,9 @@ impl Service {
                             Some(reason),
                         ));
                         // Answered while it waited: the act's cancelling
-                        // does not undo the person's answer or grant.
-                        waiting.record.state = "answered".to_string();
-                        waiting.record.answer = Some(ctx.answer.clone());
-                        effects.broadcasts.push(Broadcast {
-                            thread_id: waiting.thread_id.clone(),
-                            message: share_request_event_json(&waiting.thread_id, waiting.turn, &waiting.record),
-                        });
+                        // does not undo the person's answer or share.
+                        let answered = self.answered_card_event(waiting, &ctx.answer);
+                        effects.broadcasts.push(answered);
                         true
                     } else {
                         false
@@ -1361,17 +1343,8 @@ impl Service {
                 // The person answered a card that still waited: the capture
                 // failing after it does not undo their answer or their grant.
                 Err(err) => {
-                    let text = match err {
-                        FulcrumError::Locked => share_locked_message(kind).to_string(),
-                        FulcrumError::NotFound(msg) | FulcrumError::NotVisible(msg) => msg,
-                        FulcrumError::InUse(msg)
-                        | FulcrumError::SteppedIn(msg)
-                        | FulcrumError::Stopped(msg)
-                        | FulcrumError::InvalidRequest(msg)
-                        | FulcrumError::Unavailable(msg) => share_unavailable_message(kind, &msg),
-                        FulcrumError::NotShared => share_unavailable_message(kind, "not shared"),
-                    };
-                    let message = match self.take_answer_act_failed(&ctx.request_id, &ctx.answer, text) {
+                    let text = act_failed_text(kind, false, err);
+                    let message = match self.answer_card_after_failed_act(&ctx.request_id, &ctx.answer, text) {
                         Some(answered) => {
                             effects.broadcasts.push(answered);
                             json!({ "reply": "ok" })
