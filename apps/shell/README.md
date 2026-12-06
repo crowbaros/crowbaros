@@ -28,7 +28,7 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
   [--theme light] [--display-width 1280] [--width 900] [--place window] [--scroll top]
 ```
 
-Its scenes are `thread`, `request`, `request-question`, `request-question-multi`, `request-plan`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
+Its scenes are `thread`, `request`, `request-question`, `request-question-multi`, `request-plan`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
 `models`, `picker`, `picker-instances`, `picker-claude`, `trouble`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `delete`, `long`,
 `waits`, `waits-list`, and `waits-many`.
 
@@ -428,7 +428,12 @@ historical behavior evidence, not a current Fedora workflow.
   strip while it is on, and a thread adds `root-allowance`. Model-source controls add `choose-free-models`,
   `disable-free-models`, `toggle-free-models`, `sign-in`, and `refresh-models`.
   Thread navigation adds `new-thread`, `threads`,
-  `thread:<id>`, `cancel-delete`, and `confirm-delete`. The project popup adds
+  `thread:<id>`, `cancel-delete`, and `confirm-delete`. A row's menu adds
+  `thread-menu:rename`, `thread-menu:regenerate-title`,
+  `thread-menu:mark-unread`, `thread-menu:copy`, `thread-menu:copy-path`,
+  `thread-menu:copy-thread`, `thread-menu:copy-id`, `thread-menu:archive`,
+  and `thread-menu:delete` while it is up, and `thread-rename` is the field a
+  title is named in. The project popup adds
   `project-source:new`, `project-source:folder`, `project-back`,
   `project-close`, `project-search`, `project-name`, `confirm-make-project`,
   `project-dir:<path>`, and `project-use-folder`. A control scrolled
@@ -436,13 +441,39 @@ historical behavior evidence, not a current Fedora workflow.
   While the surface is a window, `popped_out` is true, `drawer_output` is
   null, and the bounds are from the window's corner.
 - The drawer has a thread list and a thread view. **Threads**, `/threads`, or
-  `Ctrl+L` returns to the list, grouped by folder with newest activity first.
-  Each thread shows its title, how long ago it changed, and how it stands,
-  with a dot: working, waiting for the person, failed, or done. Once the
-  surface is 760 pixels wide the list stays beside the thread, with the
+  `Ctrl+L` returns to the list: one list of every thread, newest activity
+  first. Each row has three lines. The first names the thread's project, the
+  folder it works in, or says it has none when it works in the person's home,
+  and at its right says how the thread stands: working, waiting for the
+  person, failed, done when a turn ended that the person has not looked at,
+  and otherwise how long ago it changed. The second is the title, cut where
+  the row ends, with the whole of it shown to a resting pointer. The third is
+  the thread's Model, then how many subagents and waits it has, and at its
+  right the icon of its harness: the letters Lever Settings shows for the
+  instance, on the instance's accent colour. The icon is dimmed for an
+  instance that is off or removed, and a resting pointer is told which. The
+  row's name in the tree says all of it in words, the harness by name. Once
+  the surface is 760 pixels wide the list stays beside the thread, with the
   thread in front marked. A filter field over the list narrows it to the
   threads whose title or folder has every word typed, and the list's title
   says how many threads wait for the person.
+- A right click on a row, or the Menu key or `Shift+F10` on a row that has
+  the keyboard, brings up the row's menu. **Rename thread**, or `F2` on the
+  row, turns the title into a field with all of it selected: Enter, or
+  leaving the field, takes what was typed, and Escape leaves the title as it
+  was. An empty title is refused. **Regenerate title** has Lever ask a Model
+  for the title again
+  ([ADR 0065](../../docs/adr/0065-a-model-writes-a-threads-title-in-a-run-of-levers-own.md)):
+  the title dims while it is written, and the surface says why when none is.
+  **Mark unread** shows the thread as not looked at since its last turn. The
+  thread the drawer is showing is looked at, and Lever is told so, but for
+  one the person marked unread while it was in front. **Copy** opens a
+  second menu: **Path** copies the thread's folder, **Thread** the thread as
+  Markdown, which Lever gives, and **Thread ID** its ID. **Archive thread**
+  hides the thread, and **Delete** asks first, naming the thread, as
+  `/delete` does. An item that cannot be taken now stays in its place,
+  dimmed. Up, Down, Enter, Right, Left, and Escape work the menu, a press off
+  it puts it away, and it opens inside the surface at any width.
   **New thread**, `/new`, or `Ctrl+N` starts in the person's home; terminal
   threads keep their
   terminal's working directory. Summoning returns to the view left behind.
@@ -460,7 +491,7 @@ historical behavior evidence, not a current Fedora workflow.
   it will not come. **End** ends it at once. Past three waits the rows
   scroll, and the heading says how many there are, so the message box stays
   in reach in the smallest window. The thread list says, on each
-  thread's status line, how many waits it has and how many are held. The
+  thread's third line, how many waits it has and how many are held. The
   shell asks Lever for every wait when it connects, and follows each change.
   A turn a wait started shows what came, with a clock, where the person's
   message would be, and offers no **Send again**.

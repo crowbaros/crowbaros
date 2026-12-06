@@ -2439,6 +2439,15 @@ mod tests {
                     }
                     Then::ProjectSource(_) => AgentIntent::Action(ThreadAction::ToggleProjectBrowse),
                     Then::ProjectName(text) => AgentIntent::ProjectNameChanged(text.into()),
+                    // A row's menu and the field its title is named in are
+                    // the view's: the controller hears of neither.
+                    Then::ThreadMenu { thread, .. } | Then::Rename(thread) => {
+                        assert!(
+                            controller.state().threads.iter().any(|t| t.thread == thread),
+                            "{name}: {thread} is listed"
+                        );
+                        continue;
+                    }
                 };
                 let _ = controller.handle_intent(intent);
             }

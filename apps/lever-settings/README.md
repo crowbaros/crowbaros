@@ -33,7 +33,7 @@ cargo run --locked --features gallery -- --gallery harnesses
 ```
 
 Its scenes are `harnesses`, `add-step-1`, `add-step-2`, `add-step-3`, `threads`,
-`general`, and `stopped`.
+`threads-titles`, `general`, and `stopped`.
 
 ## Pages and live sync
 
@@ -51,7 +51,9 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   through Base's launcher service (`com.crowbaros.AgentSignIn.desktop` ->
   `crowbar-agent login`).
 - **Threads**: sets the default harness instance, Model, effort, and mode that a
-  new thread starts on.
+  new thread starts on. Under **Titles**, it sets which harness instance and
+  Model write a thread's title: the thread's own harness, or one instance for
+  every thread.
 - **General**: switches the Agent's surface between docked drawer and popped-out
   window, adjusts drawer width (`~/.config/crowbaros/drawer.json`, live-synced
   with the shell without restarting either), and shows Lever's version and

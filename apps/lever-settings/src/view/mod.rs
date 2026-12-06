@@ -29,6 +29,8 @@ pub enum Dropdown {
     ThreadsModel,
     ThreadsEffort,
     ThreadsMode,
+    TitlesHarness,
+    TitlesModel,
     GeneralSurface,
     GeneralWidth,
 }
@@ -226,7 +228,7 @@ impl LeverSettingsView {
                                     this.spawn_preload_selected_models(cx);
                                 }
                                 if this.state.page == PageId::Threads {
-                                    this.spawn_preload_threads_data(cx);
+                                    this.spawn_preload_threads_page(cx);
                                 }
                                 if !this.did_initial_probe {
                                     this.did_initial_probe = true;
@@ -248,7 +250,7 @@ impl LeverSettingsView {
                                     this.spawn_preload_selected_models(cx);
                                 }
                                 if this.state.page == PageId::Threads {
-                                    this.spawn_preload_threads_data(cx);
+                                    this.spawn_preload_threads_page(cx);
                                 }
                                 if diff.draft_changed {
                                     this.sync_detail_inputs(cx);
@@ -428,6 +430,37 @@ impl LeverSettingsView {
             });
         })
         .detach();
+    }
+
+    /// Loads the Models the Titles group lists for its chosen instance.
+    pub fn spawn_preload_title_models(&self, cx: &mut Context<Self>) {
+        let Some(id) = self.state.titles_fetch_target() else {
+            return;
+        };
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let id_bg = id.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.models(&id_bg, false, true) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.state.apply_models_result(&id, res, false);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Loads everything the Threads page lists: the new-thread instance's
+    /// Models and efforts, and the title instance's Models when it is another
+    /// instance.
+    pub fn spawn_preload_threads_page(&self, cx: &mut Context<Self>) {
+        self.spawn_preload_threads_data(cx);
+        let threads_target = self.state.threads_fetch_target().map(|(id, _)| id);
+        if self.state.titles_fetch_target() != threads_target {
+            self.spawn_preload_title_models(cx);
+        }
     }
 
     pub fn spawn_fetch_efforts(&self, inst: String, model: String, cx: &mut Context<Self>) {
@@ -705,7 +738,7 @@ impl LeverSettingsView {
                     this.color_picker_open = false;
                     this.state.set_page_local(page, this.backend.as_ref());
                     if page == PageId::Threads {
-                        this.spawn_preload_threads_data(cx);
+                        this.spawn_preload_threads_page(cx);
                     } else if page == PageId::Harnesses {
                         this.spawn_preload_selected_models(cx);
                     }

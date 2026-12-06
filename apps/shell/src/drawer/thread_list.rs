@@ -120,6 +120,18 @@ fn harness_tip(mark: &HarnessMark) -> String {
     }
 }
 
+/// Where a row is drawn, and whether it can be picked.
+struct RowPlace {
+    /// The row is of the thread the drawer shows.
+    current: bool,
+    /// Lever can be asked to open the thread now.
+    enabled: bool,
+    /// The row scrolls with the drawer's main part.
+    in_thread_area: bool,
+    /// The thread's folder, as the person reads it, for the pointer.
+    folder: String,
+}
+
 impl AgentSurface {
     /// One thread in the list, in three lines: its project and how it
     /// stands, its title, and its Model with its harness.
@@ -127,13 +139,16 @@ impl AgentSurface {
         &self,
         thread: &agent::types::ThreadSummary,
         row: ThreadRow,
-        current: bool,
-        enabled: bool,
-        in_thread_area: bool,
-        folder: String,
+        place: RowPlace,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let RowPlace {
+            current,
+            enabled,
+            in_thread_area,
+            folder,
+        } = place;
         let id = thread.thread.clone();
         let renaming = self.renaming.as_deref() == Some(id.as_str());
         let menu_open = self
@@ -408,7 +423,13 @@ impl AgentSurface {
                 current,
                 now,
             );
-            list = list.child(self.thread_row(thread, row, current, free, in_thread_area, folder, p, cx));
+            let place = RowPlace {
+                current,
+                enabled: free,
+                in_thread_area,
+                folder,
+            };
+            list = list.child(self.thread_row(thread, row, place, p, cx));
         }
         list.into_any_element()
     }
@@ -557,7 +578,6 @@ impl AgentSurface {
     }
 
     /// One item of a menu.
-    #[allow(clippy::too_many_arguments)]
     fn menu_item(&self, entry: &MenuEntry, on: bool, opens: bool, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let item = entry.item;
         let enabled = entry.enabled;
