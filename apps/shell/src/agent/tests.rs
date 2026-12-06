@@ -5313,3 +5313,82 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
     responses.insert("q-1".into(), "PostgreSQL".into());
     assert_eq!(state.begin_answer_question("r-q", &responses).as_deref(), Some("t-q"));
 }
+
+fn field(label: &str, lines: &[&str]) -> ActionField {
+    ActionField {
+        label: label.into(),
+        lines: lines.iter().map(|l| (*l).into()).collect(),
+    }
+}
+
+#[test]
+fn an_apps_start_card_names_the_app_and_what_it_opens() {
+    let names = |id: &str| (id == "chromium.desktop").then(|| "Chromium".to_string());
+    let card = action_request(
+        "crowbar_apps_start",
+        r#"{"id":"chromium.desktop","link":"https://example.org"}"#,
+        names,
+    )
+    .expect("apps start is an action");
+    assert_eq!(card.heading, "Start Chromium");
+    assert_eq!(card.fields, vec![field("Link", &["https://example.org"])]);
+    assert!(!card.shows_detail);
+
+    // Files, one to a line, and a field the card has never heard of.
+    let card = action_request(
+        "mcp__crowbar__apps_start",
+        r#"{"id":"org.example.Viewer.desktop","files":["/home/crowbar/a.pdf","/home/crowbar/b.pdf"],"for":"person"}"#,
+        names,
+    )
+    .unwrap();
+    assert_eq!(card.heading, "Start org.example.Viewer");
+    assert_eq!(
+        card.fields,
+        vec![
+            field("Files", &["/home/crowbar/a.pdf", "/home/crowbar/b.pdf"]),
+            field("For", &["person"]),
+        ]
+    );
+}
+
+#[test]
+fn an_action_card_shows_its_fields_and_never_a_secret_one() {
+    let mut network = crowbar_actions::describe::descriptor_for(crowbar_actions::describe::ActionId::AppearanceSet);
+    network.summary = "Join a Wi-Fi network.".into();
+    network.input_schema = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "name": { "type": "string" },
+            "passphrase": { "type": "string", "writeOnly": true },
+            "remember": { "type": "boolean" }
+        }
+    });
+    let card = action_request_for(
+        &network,
+        r#"{"passphrase":"hunter22","remember":true,"name":"Home"}"#,
+        |_| None,
+    );
+    assert_eq!(card.heading, "Join a Wi-Fi network.");
+    assert_eq!(card.fields, vec![field("Name", &["Home"]), field("Remember", &["Yes"])]);
+    assert!(!card.shows_detail);
+
+    // What is not an input Lever wrote is drawn as it came, unless the
+    // action has a secret field, when it is not drawn at all.
+    let card = action_request_for(&network, "Home hunter22", |_| None);
+    assert!(card.fields.is_empty() && !card.shows_detail);
+    let card = action_request("crowbar_appearance_set", "theme light", |_| None).unwrap();
+    assert!(card.fields.is_empty() && card.shows_detail);
+
+    let card = action_request("crowbar_appearance_set", r#"{"reduced_motion":false,"theme":"light"}"#, |_| None).unwrap();
+    assert_eq!(
+        card.fields,
+        vec![field("Theme", &["light"]), field("Reduced motion", &["No"])]
+    );
+}
+
+#[test]
+fn a_request_for_no_action_is_no_action_card() {
+    assert_eq!(action_request("crowbar_desktop_context", "{}", |_| None), None);
+    assert_eq!(action_request("grep -n PS1 /etc/bash/bashrc", "", |_| None), None);
+    assert_eq!(action_request("apps_start", "{}", |_| None), None);
+}

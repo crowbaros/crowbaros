@@ -739,7 +739,31 @@ impl AgentSurface {
         card
     }
 
+    /// The card for a request for one of the OS actions, or none.
+    fn action_request(&self, req: &agent::Request) -> Option<agent::ActionRequest> {
+        agent::action_request(&req.title, &req.detail, |id| self.app_names.get(id).cloned())
+    }
+
     fn append_request_meta_and_body<E: ParentElement>(&self, mut container: E, req: &agent::Request, p: Palette) -> E {
+        if let Some(action) = self.action_request(req) {
+            container = container.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .text_size(px(style::UI))
+                    .line_height(px(19.))
+                    .text_color(rgb(p.text))
+                    .child(action.heading),
+            );
+            if !action.fields.is_empty() {
+                container = container.child(Self::render_action_fields_box(&action.fields, p));
+            } else if action.shows_detail
+                && let Some(detail) = Self::render_request_detail_box(&req.kind, &req.detail, p)
+            {
+                container = container.child(detail);
+            }
+            return container;
+        }
         let title = req.title.trim();
         let redundant_question_title = req.kind == "question"
             && !req.questions.is_empty()
@@ -785,6 +809,46 @@ impl AgentSurface {
             container = container.child(detail);
         }
         container
+    }
+
+    /// The fields of an action's input, each named, in the box a command
+    /// is shown in.
+    fn render_action_fields_box(fields: &[agent::ActionField], p: Palette) -> Div {
+        let mut box_div = div()
+            .w_full()
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(style::RADIUS_S))
+            .bg(rgb(p.canvas))
+            .border_1()
+            .border_color(rgb(style::hairline(p)))
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .text_size(px(style::SMALL))
+            .line_height(px(18.));
+        for field in fields {
+            let mut value = div().flex_1().min_w_0().flex().flex_col().text_color(rgb(p.text));
+            for line in &field.lines {
+                value = value.child(div().w_full().min_w_0().font_family("IBM Plex Mono").child(line.clone()));
+            }
+            box_div = box_div.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(88.))
+                            .text_color(rgb(p.muted))
+                            .child(field.label.clone()),
+                    )
+                    .child(value),
+            );
+        }
+        box_div
     }
 
     fn render_request_detail_box(kind: &str, detail: &str, p: Palette) -> Option<Div> {
@@ -1160,6 +1224,7 @@ impl AgentSurface {
                     .path
                     .as_deref()
                     .map(|path| display_folder_path(path, self.home.as_deref()))
+                    .or_else(|| self.action_request(request).map(|action| action.heading))
                     .or_else(|| (!request.title.trim().is_empty()).then(|| request.title.trim().to_string()))
                     .or_else(|| {
                         request
@@ -7419,6 +7484,21 @@ impl Render for AgentSurface {
         self.reachable = state.configured && state.connected;
         self.home = controller.project.browse_home.clone();
         self.act_outcomes = act_outcomes(&state.turns);
+        self.app_names = {
+            let apps = &self.model.read(cx).apps;
+            state
+                .turns
+                .iter()
+                .flat_map(|t| &t.requests)
+                .filter_map(|r| {
+                    let id = serde_json::from_str::<serde_json::Value>(&r.detail).ok()?["id"]
+                        .as_str()?
+                        .to_string();
+                    let app = apps.iter().find(|a| a.id == id)?;
+                    Some((id, app.name.clone()))
+                })
+                .collect()
+        };
         // How the person left a thread's blocks of code is that thread's.
         if self.code_thread != state.thread {
             self.code_thread = state.thread.clone();

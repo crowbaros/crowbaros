@@ -702,6 +702,118 @@ pub fn request_detail_lines(kind: &str, detail: &str) -> Vec<(DetailLine, String
     out
 }
 
+/// What a request for one of the OS actions shows the person: what the act
+/// will do, and each field of its input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionRequest {
+    /// What the act will do: `Start Chromium`, or the action's summary.
+    pub heading: String,
+    pub fields: Vec<ActionField>,
+    /// The request's detail is not an input Lever wrote, and the action has
+    /// no secret field, so the detail is drawn as it came.
+    pub shows_detail: bool,
+}
+
+/// One field of an action's input, named, with its value a line at a time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionField {
+    pub label: String,
+    pub lines: Vec<String>,
+}
+
+/// The card for a request whose title names one of the OS actions, as
+/// `crowbar_apps_start` or `mcp__crowbar__apps_start`, with its input in
+/// `detail` as Lever sends it. `app_name` names an app by its entry's ID.
+pub fn action_request(title: &str, detail: &str, app_name: impl Fn(&str) -> Option<String>) -> Option<ActionRequest> {
+    use crowbar_actions::describe::{ActionId, descriptor_for};
+    let lower = title.trim().to_ascii_lowercase();
+    let tool = lower
+        .strip_prefix("mcp__crowbar__")
+        .or_else(|| lower.strip_prefix("crowbar_"))?;
+    let id = ActionId::ALL
+        .iter()
+        .copied()
+        .find(|id| format!("{}_{}", id.thing(), id.act()).replace('-', "_") == tool)?;
+    Some(action_request_for(&descriptor_for(id), detail, app_name))
+}
+
+/// The card for a request for the action `action` describes.
+pub fn action_request_for(
+    action: &crowbar_actions::describe::ActionDescriptor,
+    detail: &str,
+    app_name: impl Fn(&str) -> Option<String>,
+) -> ActionRequest {
+    let secrets = action.secret_inputs();
+    let Ok(serde_json::Value::Object(mut input)) = serde_json::from_str::<serde_json::Value>(detail) else {
+        return ActionRequest {
+            heading: action.summary.clone(),
+            fields: Vec::new(),
+            shows_detail: secrets.is_empty() && !detail.trim().is_empty(),
+        };
+    };
+    input.retain(|name, _| !secrets.contains(&name.as_str()));
+    let mut heading = action.summary.clone();
+    if (action.thing.as_str(), action.act.as_str()) == ("apps", "start")
+        && let Some(serde_json::Value::String(id)) = input.remove("id")
+    {
+        let name = app_name(&id).unwrap_or_else(|| id.trim_end_matches(".desktop").to_string());
+        heading = format!("Start {name}");
+    }
+    // In the order the catalog lists them, then any it does not.
+    let mut names: Vec<String> = action
+        .input_schema
+        .get("properties")
+        .and_then(serde_json::Value::as_object)
+        .into_iter()
+        .flat_map(|props| props.keys())
+        .filter(|name| input.contains_key(name.as_str()))
+        .cloned()
+        .collect();
+    names.extend(input.keys().filter(|name| !names.contains(name)).cloned().collect::<Vec<_>>());
+    let fields = names
+        .into_iter()
+        .filter_map(|name| {
+            let lines = field_lines(&input[&name]);
+            (!lines.is_empty()).then(|| ActionField {
+                label: field_label(&name),
+                lines,
+            })
+        })
+        .collect();
+    ActionRequest {
+        heading,
+        fields,
+        shows_detail: false,
+    }
+}
+
+/// `reduced_motion` as `Reduced motion`.
+fn field_label(name: &str) -> String {
+    let words = name.replace(['_', '-'], " ");
+    let mut chars = words.trim().chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+fn field_lines(value: &serde_json::Value) -> Vec<String> {
+    use serde_json::Value;
+    match value {
+        Value::Null => Vec::new(),
+        Value::Bool(true) => vec!["Yes".into()],
+        Value::Bool(false) => vec!["No".into()],
+        Value::Number(n) => vec![n.to_string()],
+        Value::String(s) => s
+            .lines()
+            .map(str::to_string)
+            .filter(|_| !s.trim().is_empty())
+            .collect(),
+        Value::Array(items) => items.iter().flat_map(field_lines).collect(),
+        Value::Object(_) => vec![value.to_string()],
+    }
+}
+
 /// The modes new threads may start in.
 pub const DEFAULT_MODES: [&str; 2] = ["ask-first", "full-access"];
 

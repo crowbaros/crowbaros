@@ -37,6 +37,7 @@ use crate::{
         },
     },
     appearance::{Preferences, Theme},
+    catalog::AppEntry,
     chrome, composer,
     compositor::{ActiveWindowUse, Client, CompositorClient, ShareAllowance, Snapshot, Summon, Workspace},
     events,
@@ -217,6 +218,16 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
             )
         });
         model.update(cx, |m, _| {
+            // The apps Base ships, not the ones on the machine drawing.
+            m.apps = vec![AppEntry {
+                id: "chromium.desktop".into(),
+                name: "Chromium".into(),
+                description: "Access the Internet".into(),
+                path: "/usr/share/applications/chromium.desktop".into(),
+                wm_class: "chromium-browser".into(),
+                keywords: String::new(),
+                icon_name: "chromium".into(),
+            }];
             m.drawer_place = DrawerPlace {
                 fraction: options
                     .width
@@ -719,7 +730,7 @@ fn request_act_thread() -> ResumedThread {
         subagent: None,
         kind: "other".into(),
         title: "crowbar_apps_start".into(),
-        detail: String::new(),
+        detail: r#"{"id":"chromium.desktop","link":"https://example.org"}"#.into(),
         path: None,
         answers: answers(),
         questions: Vec::new(),
@@ -2534,6 +2545,11 @@ mod tests {
                 "request-plan" => {
                     let req = &state.turns[0].requests[0];
                     assert_eq!(req.kind, "plan", "{name}");
+                }
+                "request-act" => {
+                    let req = &state.turns[0].requests[0];
+                    let card = crate::agent::action_request(&req.title, &req.detail, |_| None).expect("an action");
+                    assert_eq!(card.fields.len(), 1, "{name}");
                 }
                 "project" | "project-name" | "project-folder" => {
                     assert!(controller.project_form_open(), "{name}")
