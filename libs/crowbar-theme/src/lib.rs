@@ -415,6 +415,27 @@ mod tests {
     }
 
     #[test]
+    fn builtin_backgrounds_keep_one_order_across_themes() {
+        // The order Studio Settings shows its wallpapers in.
+        let order = ["signal-feather.png", "nightwatch.png", "quiet-signal.png"];
+        for theme in builtin_themes() {
+            let expected: Vec<&str> = order
+                .into_iter()
+                .filter(|bg| theme.backgrounds.iter().any(|b| b == bg))
+                .collect();
+            assert_eq!(
+                theme.backgrounds, expected,
+                "{} lists its backgrounds out of order",
+                theme.id
+            );
+        }
+        // Switching Dark to Light leaves the theme popover's chips where they were.
+        let dark = builtin_theme("nullkeel-dark").unwrap();
+        let light = builtin_theme("nullkeel-light").unwrap();
+        assert_eq!(dark.backgrounds, light.backgrounds);
+    }
+
+    #[test]
     fn custom_theme_save_list_and_delete() {
         let fx = TestFixture::new("custom-crud");
         let bg1 = fx.write_stub_png("Ocean Wave.png", b"ocean");
