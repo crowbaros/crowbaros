@@ -341,6 +341,15 @@ class Compare(unittest.TestCase):
         self.assertEqual((timing['verdict'], timing['threshold']), ('runs of different scenarios', None))
         self.assertFalse(report['regressed'])
 
+    def test_timings_of_two_runs_of_one_scenario_are_not_judged_as_noise_is_the_suites(self):
+        first, second = made_up(only='apps-dark'), made_up(only='apps-dark')
+        second['timings']['bar-after-workspaces-change']['value'] = 90.0
+        report = scorecard.compare(first, second, NOISE)
+        timing = report['timings'][0]
+        self.assertEqual((timing['verdict'], timing['threshold']),
+                         ('runs of one scenario, and noise is measured over the whole suite', None))
+        self.assertFalse(report['regressed'])
+
     def test_a_timing_measured_in_one_run_alone_is_not_judged(self):
         timing, report = self.timing(24.0, None)
         self.assertEqual(timing['verdict'], 'measured in one run alone')
@@ -526,6 +535,17 @@ class Noise(unittest.TestCase):
         cards[1] = {**cards[1], 'target': {**cards[1]['target'], 'kind': 'hardware'}}
         with self.assertRaises(scorecard.Unreadable):
             scorecard.noise(cards)
+
+    def test_a_run_of_one_scenario_is_refused(self):
+        # A timing is over all a run did: one scenario's run among whole
+        # suites would put its different work into the noise.
+        cards = self.runs([24.0, 25.0, 900.0])
+        cards[2] = {**cards[2], 'only': 'apps-dark'}
+        with self.assertRaises(scorecard.Unreadable) as refused:
+            scorecard.noise(cards)
+        self.assertIn('whole suite', str(refused.exception))
+        with self.assertRaises(scorecard.Unreadable):
+            scorecard.noise(self.runs([24.0, 25.0, 26.0], only='apps-dark'))
 
     def test_one_run_given_more_than_once_is_refused(self):
         card = self.runs([24.0])[0]

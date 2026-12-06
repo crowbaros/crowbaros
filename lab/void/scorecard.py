@@ -238,6 +238,8 @@ def _timings_apart(a, b):
         return 'runs on different renderers or GPUs'
     if a.get('only') != b.get('only'):
         return 'runs of different scenarios'
+    if a.get('only') is not None:
+        return 'runs of one scenario, and noise is measured over the whole suite'
     return None
 
 
@@ -380,6 +382,8 @@ def noise(scorecards):
     if len({s['commit'] for s in scorecards}) != 1 or len(
             {(s['target']['kind'], s['target'].get('renderer'), s['target'].get('gpu')) for s in scorecards}) != 1:
         raise Unreadable('noise is measured over runs of one commit on one target, renderer, and GPU')
+    if any(s.get('only') is not None for s in scorecards):
+        raise Unreadable('noise is measured over runs of the whole suite, not of one scenario')
     if len({s['written'] for s in scorecards}) != len(scorecards):
         raise Unreadable('noise is measured over runs that are each different: one was given more than once')
     measured = {}
