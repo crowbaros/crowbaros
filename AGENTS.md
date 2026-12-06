@@ -90,7 +90,8 @@ sides hold.
 
 - The desktop check, `lab/void/desktop_check.py`, boots Base's desktop in the
   graphical guest and drives the shell, Lever, and the apps. No change
-  requires it. An agent runs it only when the person it works for asks. If
+  requires it. An agent runs it only when the person it works for asks, now
+  or ahead of time on a schedule they set. If
   you run it, show the run's `desktop.log` and `results.json` in the pull
   request, and say which `main` commit it ran on.
 - While you iterate, run the quickest thing that can fail: the component's
@@ -163,3 +164,8 @@ The five default roles, each label named after its role: `needs-triage`,
 
 Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See
 `docs/agents/domain.md`.
+
+### Hill climb
+
+Running the desktop check to score `main`, and filing or updating an issue
+for each failure. See `docs/agents/hill-climb.md`.
