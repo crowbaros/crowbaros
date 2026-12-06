@@ -15,6 +15,8 @@
 #      never enters logs or Lever's SQLite record).
 #   4. Removing the instance deletes its secret from the keyring, with no
 #      prompter ever shown.
+#
+# It leaves the desktop locked, as the keyring checks before it leave it.
 
 PERSON_UID="${PERSON_UID:-1003}"
 LAB_PASSWORD="${LAB_PASSWORD:-crowbar}"
@@ -119,6 +121,9 @@ cleanup() {
     rmdir "$h/.config/crowbaros" 2>/dev/null || true
     rm -rf "$h/.local/state/crowbaros/lever" "$tmp"
     sv start /var/service/crowbar-lever >/dev/null 2>&1 || true
+    # The unlock above also unlocked the desktop, which the keyring checks
+    # left locked; lock it again so the checks after this one find it so.
+    /usr/local/bin/crowbar-unlock lock >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 

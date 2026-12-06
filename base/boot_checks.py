@@ -1128,9 +1128,9 @@ APPS_START_URI_HELPER = (
 def crowbar_apps_start_works(out):
     """Whether Base's launcher person socket has private 0700/0600 permissions
     and refuses root and `crowbar-shell`, `crowbar apps list` includes both
-    system and personal entries, `crowbar apps start` called from inside a
-    Lever thread control group starts the app as the person outside that
-    thread's control group with `WAYLAND_DISPLAY=wayland-0`, no
+    system and personal entries, `crowbar apps start` called by the person from
+    inside a Lever thread control group starts the app as the person outside
+    that control group with `WAYLAND_DISPLAY=wayland-0`, no
     `CROWBAR_THREAD_ID`, and its file argument delivered, a `%u` entry receives
     an HTTPS link unchanged, a `%f` entry refuses an HTTPS link with exit 2,
     and an unknown ID is refused with exit 2."""
@@ -1162,7 +1162,8 @@ def crowbar_apps_start_works(out):
         or personal.get("mime_types") != ["text/plain"]
     ):
         return False
-    if started != {"id": APPS_START_ENTRY, "name": "Crowbar Apps Check", "started": True}:
+    if started != {"id": APPS_START_ENTRY, "name": "Crowbar Apps Check", "started": True,
+                   "for": "person"}:
         return False
     caller_cg = only(lines, "caller-cgroup") or ""
     app_cg = only(lines, "app-cgroup") or ""
@@ -1667,8 +1668,10 @@ CHECKS = [
      lambda out: crowbar_describes_its_actions(out), "person"),
     # `crowbar apps list` and `crowbar apps start` (ADR 0049, ADR 0050):
     # starts an app through Base's launcher service person socket so an app
-    # started from a Lever thread control group runs as the person's app
-    # outside that thread's control group, with its file argument delivered.
+    # started from inside a Lever thread control group runs as the person's
+    # app outside that control group, with its file argument delivered. The
+    # call carries no CROWBAR_THREAD_ID: a thread's own call goes to Fulcrum
+    # on the thread's Wayland socket, which the compositor check covers.
     ("crowbar apps list and start run an app through the launcher outside a thread's control group",
      PERSON_IN_GUEST + LAUNCHER_PERSON_IN_GUEST
      + wait_in_guest(f"[ -S {LAUNCHER_PERSON_SOCKET} ]")
@@ -1694,7 +1697,7 @@ CHECKS = [
      "start_out=$(sh -c "
      "'printf \"%s\\n\" \"$$\" > \"$1/cgroup.procs\" && "
      "exec chpst -u \"$2\" env HOME=\"$3\" XDG_RUNTIME_DIR=\"/run/user/"
-     f"{image.PERSON_UID}\" CROWBAR_THREAD_ID=t-appscheck000 sh -c "
+     f"{image.PERSON_UID}\" sh -c "
      "\"echo caller-cgroup \\$(cat /proc/self/cgroup) >&3; "
      f"exec /usr/local/bin/crowbar apps start {APPS_START_ENTRY} /tmp/crowbar-apps-check-file --json\"' "
      "_ \"$cg\" \"$u\" \"$h\" 3>&1 2>&1); rc=$?; "
