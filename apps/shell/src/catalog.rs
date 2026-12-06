@@ -51,7 +51,7 @@ impl AppEntry {
         // By the exact IDs of Base's own entries, so no other app's entry
         // takes one of these by its name.
         Some(match self.id.as_str() {
-            "com.crowbaros.StudioSettings.desktop" => "settings",
+            "com.crowbaros.StudioSettings.desktop" | "com.crowbaros.LeverSettings.desktop" => "settings",
             "com.crowbaros.Files.desktop" => "files",
             "chromium.desktop" => "browser",
             "foot.desktop" | "footclient.desktop" | "foot-server.desktop" => "terminal",

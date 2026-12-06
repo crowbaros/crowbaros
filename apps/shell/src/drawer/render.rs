@@ -134,7 +134,7 @@ fn control_id(action: &ThreadAction) -> String {
         ThreadAction::ChooseFreeModels(true) => "choose-free-models".into(),
         ThreadAction::ChooseFreeModels(false) => "disable-free-models".into(),
         ThreadAction::SignIn => "sign-in".into(),
-        ThreadAction::RefreshModels => "refresh-models".into(),
+        ThreadAction::OpenSettings { .. } => "open-lever-settings".into(),
         ThreadAction::Act(id) => format!("act:{id}"),
         ThreadAction::ActWhole(id) => format!("act-whole:{id}"),
         ThreadAction::Context(turn) => format!("context:{turn}"),
@@ -1473,6 +1473,7 @@ impl AgentSurface {
             .child(body)
             .when(menu.kind == MenuKind::Models, |d| {
                 let next_free = !free_on;
+                let show_free = controller.state.show_free_models_switch();
                 d.child(
                     div()
                         .w_full()
@@ -1483,19 +1484,21 @@ impl AgentSurface {
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .child(
-                            free_models_switch("model-picker-free-models", free_on, p)
-                                .child(tracked(&self.frame, "toggle-free-models".into(), false))
-                                .on_click(cx.listener(move |this, _, w, cx| {
-                                    this.dispatch_intent(AgentIntent::ModelPickerFreeModels(next_free), w, cx);
-                                })),
-                        )
+                        .when(show_free, |row| {
+                            row.child(
+                                free_models_switch("model-picker-free-models", free_on, p)
+                                    .child(tracked(&self.frame, "toggle-free-models".into(), false))
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        this.dispatch_intent(AgentIntent::ModelPickerFreeModels(next_free), w, cx);
+                                    })),
+                            )
+                        })
                         .child(div().flex_1())
                         .child(
-                            sign_in_control("model-picker-sign-in", p)
-                                .child(tracked(&self.frame, "sign-in".into(), false))
+                            settings_control("model-picker-settings", p)
+                                .child(tracked(&self.frame, "picker-settings".into(), false))
                                 .on_click(cx.listener(|this, _, w, cx| {
-                                    this.dispatch_intent(AgentIntent::ModelPickerSignIn, w, cx);
+                                    this.dispatch_intent(AgentIntent::Pick(Run::Settings), w, cx);
                                 })),
                         ),
                 )
@@ -3426,46 +3429,145 @@ impl AgentSurface {
                 .child(div().flex_none().child(icon("search", p.muted, 14.)))
                 .child(div().flex_1().min_w_0().child(self.picker_search.clone())),
         );
-        let listed: Vec<_> = state
-            .models
-            .iter()
-            .filter(|m| {
-                if query.is_empty() {
-                    m.provider.clone().unwrap_or_default() == provider
-                } else {
-                    m.label().to_lowercase().contains(&query) || m.id.to_lowercase().contains(&query)
+        let enabled_instances = state.enabled_instances();
+        let multi_instance = state.thread.is_none() && enabled_instances.len() > 1;
+        if multi_instance {
+            let active_inst = state.active_instance();
+            let mut any_row = false;
+            for inst in &enabled_instances {
+                let inst_id = inst.config.id.as_str();
+                let accent = parse_hex_accent(&inst.config.accent).unwrap_or(p.focus);
+                let offer_known_for_inst =
+                    state.instance_offers.contains_key(inst_id) || (active_inst == Some(inst_id) && state.offer_known);
+                let offer_models: &[agent::types::ModelInfo] = state
+                    .instance_offers
+                    .get(inst_id)
+                    .map(|o| o.models.as_slice())
+                    .or_else(|| (active_inst == Some(inst_id)).then_some(state.models.as_slice()))
+                    .unwrap_or(&[]);
+                let filtered: Vec<_> = offer_models
+                    .iter()
+                    .filter(|m| {
+                        query.is_empty()
+                            || m.label().to_lowercase().contains(&query)
+                            || m.id.to_lowercase().contains(&query)
+                            || inst.config.name.to_lowercase().contains(&query)
+                    })
+                    .collect();
+                if !query.is_empty() && filtered.is_empty() {
+                    continue;
                 }
-            })
-            .take(12)
-            .collect();
-        for model in &listed {
-            models = models.child(row(
-                format!("picker-model-{}", model.id),
-                format!("picker-model:{}", model.id),
-                model.label().to_string(),
-                current.as_deref() == Some(model.id.as_str()),
-                Run::PickModel(model.id.clone()),
-                cx,
-            ));
-        }
-        if listed.is_empty() {
-            models = models.child(
-                div()
-                    .px(px(8.))
-                    .py(px(4.))
-                    .text_size(px(style::SMALL))
-                    .line_height(px(18.))
-                    .text_color(rgb(p.muted))
-                    .child(if let Some(error) = state.modes_error.clone() {
-                        error
-                    } else if state.modes_loading || !state.offer_known {
-                        "Asking the harness for its Models…".to_string()
-                    } else if query.is_empty() {
-                        "No Models here. Sign in, or turn on free hosted Models.".to_string()
+                any_row = true;
+                models = models.child(
+                    div()
+                        .px(px(8.))
+                        .pt(px(6.))
+                        .pb(px(2.))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(div().w(px(7.)).h(px(7.)).rounded_full().bg(rgb(accent)))
+                        .child(
+                            div()
+                                .text_size(px(style::META))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.muted))
+                                .child(inst.config.name.clone()),
+                        ),
+                );
+                if filtered.is_empty() {
+                    let empty_note = match inst.state {
+                        crowbar_ipc::protocol::InstanceState::NotInstalled => "Not installed",
+                        crowbar_ipc::protocol::InstanceState::NotSignedIn
+                            if !(inst.config.kind == crowbar_ipc::protocol::HarnessKind::OpenCode
+                                && inst.config.free_hosted_models)
+                                && !offer_known_for_inst =>
+                        {
+                            "Not signed in"
+                        }
+                        crowbar_ipc::protocol::InstanceState::Locked => "Locked",
+                        crowbar_ipc::protocol::InstanceState::UnsupportedVersion => "Unsupported version",
+                        _ if !offer_known_for_inst => "Asking the harness for its Models…",
+                        _ => "No Models available",
+                    };
+                    models = models.child(
+                        div()
+                            .px(px(8.))
+                            .py(px(3.))
+                            .text_size(px(style::SMALL))
+                            .text_color(rgb(p.muted))
+                            .child(empty_note),
+                    );
+                } else {
+                    for model in filtered {
+                        let is_current = active_inst == Some(inst_id) && current.as_deref() == Some(model.id.as_str());
+                        models = models.child(row(
+                            format!("picker-model-{inst_id}-{}", model.id),
+                            format!("picker-model:{inst_id}:{}", model.id),
+                            model.label().to_string(),
+                            is_current,
+                            Run::PickInstanceModel {
+                                instance: inst_id.to_string(),
+                                model: model.id.clone(),
+                            },
+                            cx,
+                        ));
+                    }
+                }
+            }
+            if !any_row {
+                models = models.child(
+                    div()
+                        .px(px(8.))
+                        .py(px(4.))
+                        .text_size(px(style::SMALL))
+                        .line_height(px(18.))
+                        .text_color(rgb(p.muted))
+                        .child("No Model has that in its name."),
+                );
+            }
+        } else {
+            let listed: Vec<_> = state
+                .models
+                .iter()
+                .filter(|m| {
+                    if query.is_empty() {
+                        m.provider.clone().unwrap_or_default() == provider
                     } else {
-                        "No Model has that in its name.".to_string()
-                    }),
-            );
+                        m.label().to_lowercase().contains(&query) || m.id.to_lowercase().contains(&query)
+                    }
+                })
+                .take(12)
+                .collect();
+            for model in &listed {
+                models = models.child(row(
+                    format!("picker-model-{}", model.id),
+                    format!("picker-model:{}", model.id),
+                    model.label().to_string(),
+                    current.as_deref() == Some(model.id.as_str()),
+                    Run::PickModel(model.id.clone()),
+                    cx,
+                ));
+            }
+            if listed.is_empty() {
+                models = models.child(
+                    div()
+                        .px(px(8.))
+                        .py(px(4.))
+                        .text_size(px(style::SMALL))
+                        .line_height(px(18.))
+                        .text_color(rgb(p.muted))
+                        .child(if let Some(error) = state.modes_error.clone() {
+                            error
+                        } else if state.modes_loading || !state.offer_known {
+                            "Asking the harness for its Models…".to_string()
+                        } else if query.is_empty() {
+                            "No Models here. Set up a harness in Lever Settings.".to_string()
+                        } else {
+                            "No Model has that in its name.".to_string()
+                        }),
+                );
+            }
         }
 
         // One of a few choices in a row: effort levels, and modes. The one in
@@ -3595,25 +3697,29 @@ impl AgentSurface {
             ));
         }
 
-        let free = state.free_hosted_models;
+        let free = state.opencode_free_hosted_models();
+        let show_free = state.show_free_models_switch();
         let sources = div()
             .w_full()
             .flex()
             .items_center()
             .gap(px(8.))
-            .child(
-                free_models_switch("picker-free-models", free, p)
-                    .child(tracked(&self.frame, "toggle-free-models".into(), false))
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        this.dispatch_intent(AgentIntent::Pick(Run::SetFreeModels(!free)), w, cx);
-                    })),
-            )
+            .when(show_free, |row| {
+                row.child(
+                    free_models_switch("picker-free-models", free, p)
+                        .child(tracked(&self.frame, "toggle-free-models".into(), false))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.dispatch_intent(AgentIntent::Pick(Run::SetFreeModels(!free)), w, cx);
+                        })),
+                )
+            })
             .child(div().flex_1())
             .child(
-                sign_in_control("picker-sign-in", p)
-                    .child(tracked(&self.frame, "sign-in".into(), false))
+                settings_control("picker-settings", p)
+                    .child(tracked(&self.frame, "picker-settings".into(), false))
                     .on_click(cx.listener(|this, _, w, cx| {
-                        this.dispatch_intent(AgentIntent::Pick(Run::SignIn), w, cx);
+                        this.close_picker(false, w, cx);
+                        this.dispatch_intent(AgentIntent::Pick(Run::Settings), w, cx);
                     })),
             );
         let rule = style::hairline(p);
@@ -3644,7 +3750,7 @@ impl AgentSurface {
                     .p(px(8.))
                     .flex()
                     .when(locked, |d| d.opacity(0.55))
-                    .child(rail.border_r_1().border_color(rgb(rule)))
+                    .when(!multi_instance, |d| d.child(rail.border_r_1().border_color(rgb(rule))))
                     .child(models.px(px(6.)))
                     .when_some(beside, |d, efforts| {
                         d.child(efforts.border_l_1().border_color(rgb(rule)))
@@ -4176,25 +4282,35 @@ fn free_models_switch(id: &'static str, on: bool, p: Palette) -> Stateful<Div> {
         )
 }
 
-/// The control that starts a sign-in to a provider, beside that switch.
-fn sign_in_control(id: &'static str, p: Palette) -> Stateful<Div> {
+fn parse_hex_accent(raw: &str) -> Option<u32> {
+    let hex = raw.trim().strip_prefix('#')?;
+    if hex.len() != 6 {
+        return None;
+    }
+    u32::from_str_radix(hex, 16).ok()
+}
+
+/// Quiet link at the foot of the Model picker that opens Lever Settings.
+fn settings_control(id: &'static str, p: Palette) -> Stateful<Div> {
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label("Lever Settings")
         .relative()
         .flex_none()
         .h(px(26.))
-        .px(px(10.))
+        .px(px(8.))
         .rounded(px(style::RADIUS_S))
-        .border_1()
-        .border_color(rgb(p.line))
         .flex()
         .items_center()
+        .gap(px(5.))
         .cursor_pointer()
         .text_size(px(style::UI))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(p.text))
-        .hover(move |s| s.bg(rgb(p.surface)))
-        .child("Sign in")
+        .text_color(rgb(p.muted))
+        .hover(move |s| s.bg(rgb(p.surface)).text_color(rgb(p.text)))
+        .child(icon("gear", p.muted, 13.))
+        .child("Lever Settings")
 }
 
 /// What a folded desktop context says of itself in the turn's work header:
@@ -5403,7 +5519,7 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Div {
         let state = &controller.state;
-        let free = state.connected && !state.loading && !state.sending && !state.needs_model_choice();
+        let free = state.connected && !state.loading && !state.sending && !state.needs_first_run_card();
         let fill = if p.is_dark() {
             style::mix(p.canvas, p.surface, 0.3)
         } else {
@@ -5453,6 +5569,45 @@ impl AgentSurface {
                     .child(self.filter_field(p, window, cx)),
             )
             .child(list)
+            .child(self.thread_list_footer("sidebar-settings", p, cx))
+    }
+
+    /// Quiet footer at the foot of the thread list with a gear at its left to
+    /// open Lever Settings.
+    fn thread_list_footer(&self, id: &'static str, p: Palette, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex_none()
+            .w_full()
+            .h(px(40.))
+            .px(px(8.))
+            .border_t_1()
+            .border_color(rgb(style::hairline(p)))
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .id(id)
+                    .role(Role::Button)
+                    .aria_label("Lever Settings")
+                    .relative()
+                    .h(px(30.))
+                    .px(px(8.))
+                    .rounded(px(style::RADIUS_S))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .cursor_pointer()
+                    .text_size(px(style::UI))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(p.muted))
+                    .hover(move |s| s.bg(rgb(style::hover_fill(p))).text_color(rgb(p.text)))
+                    .child(icon("gear", p.muted, 14.))
+                    .child("Lever Settings")
+                    .child(tracked(&self.frame, id.to_string(), false))
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.action(ThreadAction::OpenSettings { page: None }, w, cx);
+                    })),
+            )
     }
 
     /// The popup that makes the thread a project: the ways to do it, then
@@ -6728,7 +6883,7 @@ impl Render for AgentSurface {
             };
         }
         let show_stop = state.can_stop();
-        let needs_choice = state.needs_model_choice();
+        let needs_choice = state.needs_first_run_card();
         let draft = controller.draft.clone();
         let now = agent::unix_now();
         let layout = style::layout_for(window.viewport_size().width.into());
@@ -6809,119 +6964,62 @@ impl Render for AgentSurface {
                         )),
                 );
         } else if needs_choice {
-            let ready = state.connected && !state.no_harness;
-            let choice = |title: SharedString, says: SharedString, button: Stateful<Div>| {
-                div()
-                    .w_full()
-                    .p(px(16.))
-                    .rounded(px(style::RADIUS_L))
-                    .bg(rgb(style::block_fill(p)))
-                    .border_1()
-                    .border_color(rgb(style::hairline(p)))
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .child(
-                        div()
-                            .text_size(px(style::BODY))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.text))
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(style::UI))
-                            .line_height(px(20.))
-                            .text_color(rgb(p.muted))
-                            .child(says),
-                    )
-                    .child(div().pt(px(6.)).flex().child(button))
+            let (title, says) = if state.no_harness {
+                (
+                    "No harness is on",
+                    "Switch a harness on in Lever Settings to start a thread.",
+                )
+            } else {
+                (
+                    "No harness is ready",
+                    "Set up a harness in Lever Settings to start a thread.",
+                )
             };
-            body = body
-                .child(
+            body = body.child(
+                div().pt(px(16.)).w_full().child(
                     div()
-                        .pt(px(8.))
+                        .w_full()
+                        .p(px(18.))
+                        .rounded(px(style::RADIUS_L))
+                        .bg(rgb(style::block_fill(p)))
+                        .border_1()
+                        .border_color(rgb(style::hairline(p)))
                         .flex()
                         .flex_col()
-                        .gap(px(6.))
+                        .gap(px(8.))
                         .child(
                             div()
                                 .text_size(px(style::HEADING))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(p.text))
-                                .child("Choose where Models come from"),
+                                .child(title),
                         )
                         .child(
                             div()
                                 .text_size(px(style::UI))
                                 .line_height(px(20.))
                                 .text_color(rgb(p.muted))
-                                .child("Nothing leaves your machine until you choose. You can change this later from the drawer."),
-                        ),
-                )
-                .child({
-                    let harness = state.active_harness_name();
-                    choice(
-                        format!("{harness} free hosted Models").into(),
-                        format!("Start right away with no account. Requests go to {harness}'s makers.").into(),
-                        self.primary_button(
-                            "agent-choose-free-models",
-                            "Use free hosted Models",
-                            ThreadAction::ChooseFreeModels(true),
-                            ready,
-                            p,
-                            cx,
-                        ),
-                    )
-                })
-                .child({
-                    let harness = state.active_harness_name();
-                    choice(
-                        "Sign in to a provider".into(),
-                        format!("Opens {harness}'s sign-in in a terminal. CrowbarOS keeps no credentials.").into(),
-                        self.button("agent-sign-in", "Sign in", ThreadAction::SignIn, ready, p, cx),
-                    )
-                })
-                .when(state.sign_in_launched, |b| {
-                    b.child(
-                        div()
-                            .text_size(px(style::UI))
-                            .line_height(px(20.))
-                            .text_color(rgb(p.focus))
-                            .child("Sign-in opened in a terminal. New Models will appear here as soon as it ends."),
-                    )
-                })
-                .when_some(state.modes_error.clone(), |b, err| {
-                    b.child(
-                        div()
-                            .text_size(px(style::UI))
-                            .line_height(px(20.))
-                            .text_color(rgb(p.muted))
-                            .child(err),
-                    )
-                })
-                .child(if state.modes_loading {
-                    turn_status("Checking for Models…".into(), p.muted)
-                } else {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
+                                .child(says),
+                        )
                         .child(
                             div()
-                                .text_size(px(style::UI))
-                                .text_color(rgb(p.muted))
-                                .child("Already signed in?"),
-                        )
-                        .child(self.button(
-                            "agent-refresh-models",
-                            "Check Models",
-                            ThreadAction::RefreshModels,
-                            ready,
-                            p,
-                            cx,
-                        ))
-                });
+                                .pt(px(6.))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(self.primary_button(
+                                    "agent-open-settings",
+                                    "Open Lever Settings",
+                                    ThreadAction::OpenSettings {
+                                        page: Some("harnesses".into()),
+                                    },
+                                    true,
+                                    p,
+                                    cx,
+                                )),
+                        ),
+                ),
+            );
         } else if state.list_view {
             if split {
                 let free = state.connected && !state.loading && !state.sending;
@@ -7006,8 +7104,8 @@ impl Render for AgentSurface {
                 )
             } else if state.no_harness {
                 (
-                    "No harness available",
-                    "No harness is configured to answer right now.".into(),
+                    "No harness is on",
+                    "Switch a harness on in Lever Settings to start a thread.".into(),
                 )
             } else if let Some(reason) = state.missing_model.clone() {
                 ("No Model available", reason)
@@ -7127,6 +7225,18 @@ impl Render for AgentSurface {
                                 )),
                         )
                     })
+                    .when(state.connected && state.no_harness, |d| {
+                        d.child(div().pt(px(6.)).flex().child(self.primary_button(
+                            "empty-open-settings",
+                            "Open Lever Settings",
+                            ThreadAction::OpenSettings {
+                                page: Some("harnesses".into()),
+                            },
+                            true,
+                            p,
+                            cx,
+                        )))
+                    })
                     .when(show_model_actions, |d| {
                         d.child(
                             div()
@@ -7134,15 +7244,16 @@ impl Render for AgentSurface {
                                 .flex()
                                 .flex_wrap()
                                 .gap(px(8.))
-                                .child(self.button(
-                                    "empty-choose-free-models",
-                                    "Use free hosted Models",
-                                    ThreadAction::ChooseFreeModels(true),
-                                    !state.free_hosted_models,
+                                .child(self.primary_button(
+                                    "empty-open-settings-models",
+                                    "Open Lever Settings",
+                                    ThreadAction::OpenSettings {
+                                        page: Some("harnesses".into()),
+                                    },
+                                    true,
                                     p,
                                     cx,
-                                ))
-                                .child(self.button("empty-sign-in", "Sign in", ThreadAction::SignIn, true, p, cx)),
+                                )),
                         )
                     }),
             );
@@ -7308,6 +7419,9 @@ impl Render for AgentSurface {
                     ),
                 )
             })
+            .when(!split && view == View::List, |main| {
+                main.child(self.thread_list_footer("list-settings", p, cx))
+            })
             .when(in_thread, |main| {
                 main.child(self.composer_area(&controller, column, composer_focused, p, window, cx))
             })
@@ -7366,7 +7480,7 @@ impl Render for AgentSurface {
                 let (needs_choice, form_open, list_view, confirm_delete) = {
                     let a = &this.model.read(cx).agent;
                     (
-                        a.state().needs_model_choice(),
+                        a.state().needs_first_run_card(),
                         a.project_form_open(),
                         a.state().list_view,
                         a.confirm_delete(),

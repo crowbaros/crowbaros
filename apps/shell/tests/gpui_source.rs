@@ -38,6 +38,7 @@ fn no_app_builds_proc_macro_error2() {
         "Cargo.lock",
         "../files/Cargo.lock",
         "../studio-settings/Cargo.lock",
+        "../lever-settings/Cargo.lock",
         "../editor/Cargo.lock",
         "../monitor/Cargo.lock",
         "../viewer/Cargo.lock",

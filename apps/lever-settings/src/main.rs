@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: MIT
+//! Lever Settings: the CrowbarOS app for setting up harness instances,
+//! new-thread defaults, and the Agent's surface.
+
+mod backend;
+mod drawer_place;
+#[cfg(feature = "gallery")]
+mod gallery;
+mod state;
+mod view;
+
+use backend::{LeverBackend, LiveLeverBackend};
+use crowbar_ui::{bind_text_input_keys, bootstrap_app};
+use gpui::{App, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
+use state::{LeverSettingsState, PageId};
+use std::path::PathBuf;
+use std::sync::Arc;
+use view::{Escape, LeverSettingsView, Next, Previous, Quit};
+
+pub const APP_ID: &str = "com.crowbaros.LeverSettings";
+
+#[derive(Debug, PartialEq, Eq)]
+enum CliAction {
+    Run {
+        page: PageId,
+        socket: Option<PathBuf>,
+        #[cfg(feature = "gallery")]
+        gallery: Option<String>,
+    },
+    ExitOk,
+}
+
+fn parse_cli(args: &[String]) -> Result<CliAction, String> {
+    let mut page = PageId::Harnesses;
+    let mut socket: Option<PathBuf> = None;
+    #[cfg(feature = "gallery")]
+    let mut gallery: Option<String> = None;
+
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--version" | "-V" => {
+                println!("crowbaros-lever-settings {}", env!("CARGO_PKG_VERSION"));
+                return Ok(CliAction::ExitOk);
+            }
+            "--help" | "-h" => {
+                println!(
+                    "crowbaros-lever-settings [--page harnesses|threads|general] [--socket PATH] [crowbar-lever-settings://PAGE]"
+                );
+                return Ok(CliAction::ExitOk);
+            }
+            "--page" => {
+                let val = iter.next().ok_or("--page requires harnesses, threads, or general")?;
+                page = PageId::from_arg(val)
+                    .ok_or_else(|| format!("unknown page '{val}' (expected harnesses, threads, or general)"))?;
+            }
+            "--socket" => {
+                let val = iter.next().ok_or("--socket requires a path")?;
+                socket = Some(PathBuf::from(val));
+            }
+            #[cfg(feature = "gallery")]
+            "--gallery" => {
+                let val = iter.next().ok_or("--gallery requires a scene name")?;
+                gallery = Some(val.clone());
+            }
+            other => {
+                if let Some(parsed) = PageId::from_arg(other) {
+                    page = parsed;
+                } else {
+                    return Err(format!("unknown argument '{other}'"));
+                }
+            }
+        }
+    }
+
+    Ok(CliAction::Run {
+        page,
+        socket,
+        #[cfg(feature = "gallery")]
+        gallery,
+    })
+}
+
+fn main() {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let action = match parse_cli(&args) {
+        Ok(CliAction::ExitOk) => return,
+        Ok(action) => action,
+        Err(err) => {
+            eprintln!("Lever Settings: {err}");
+            std::process::exit(2);
+        }
+    };
+
+    let CliAction::Run {
+        page,
+        socket,
+        #[cfg(feature = "gallery")]
+        gallery,
+    } = action
+    else {
+        return;
+    };
+
+    #[cfg(feature = "gallery")]
+    let (initial_state, backend, live_rx): (
+        LeverSettingsState,
+        Arc<dyn LeverBackend>,
+        Option<async_channel::Receiver<backend::LiveEvent>>,
+    ) = if let Some(scene) = gallery {
+        let state = match gallery::state_for_scene(&scene) {
+            Ok(s) => s,
+            Err(err) => {
+                eprintln!("Lever Settings: {err}");
+                std::process::exit(2);
+            }
+        };
+        (state, Arc::new(gallery::GalleryBackend), None)
+    } else {
+        live_setup(page, socket)
+    };
+
+    #[cfg(not(feature = "gallery"))]
+    let (initial_state, backend, live_rx) = live_setup(page, socket);
+
+    gpui_platform::application().run(move |cx: &mut App| {
+        bootstrap_app(cx);
+        bind_text_input_keys(cx);
+        cx.bind_keys([
+            KeyBinding::new("tab", Next, Some("LeverSettings")),
+            KeyBinding::new("shift-tab", Previous, Some("LeverSettings")),
+            KeyBinding::new("escape", Escape, Some("LeverSettings")),
+            KeyBinding::new("ctrl-q", Quit, Some("LeverSettings")),
+        ]);
+        let bounds = Bounds::centered(None, size(px(980.), px(720.)), cx);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(800.), px(640.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Lever Settings".into()),
+                    ..Default::default()
+                }),
+                app_id: Some(APP_ID.into()),
+                ..Default::default()
+            },
+            |window, cx| {
+                let entity = cx.new(|cx| LeverSettingsView::new(initial_state, backend, live_rx, window, cx));
+                let weak = entity.downgrade();
+                window.on_window_should_close(cx, move |_window, cx| {
+                    weak.update(cx, |this, cx| {
+                        let ok = this.state.request_close();
+                        if !ok {
+                            cx.notify();
+                        }
+                        ok
+                    })
+                    .unwrap_or(true)
+                });
+                entity
+            },
+        )
+        .expect("Wayland window must open");
+        cx.activate(true);
+    });
+}
+
+fn live_setup(
+    page: PageId,
+    socket: Option<PathBuf>,
+) -> (
+    LeverSettingsState,
+    Arc<dyn LeverBackend>,
+    Option<async_channel::Receiver<backend::LiveEvent>>,
+) {
+    let live = Arc::new(LiveLeverBackend::system(socket));
+    let mut state = LeverSettingsState::new(page);
+    state.drawer_place = live.read_drawer_place();
+    let (tx, rx) = async_channel::unbounded();
+    live.spawn_watcher(tx);
+    (state, live, Some(rx))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_parses_page_flag_and_uri() {
+        let a = parse_cli(&["--page".into(), "threads".into()]).unwrap();
+        assert!(matches!(
+            a,
+            CliAction::Run {
+                page: PageId::Threads,
+                ..
+            }
+        ));
+
+        let b = parse_cli(&["crowbar-lever-settings://harnesses".into()]).unwrap();
+        assert!(matches!(
+            b,
+            CliAction::Run {
+                page: PageId::Harnesses,
+                ..
+            }
+        ));
+
+        let c = parse_cli(&["--page".into(), "bogus".into()]);
+        assert!(c.is_err());
+    }
+}

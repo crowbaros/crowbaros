@@ -81,6 +81,15 @@ class Changes(unittest.TestCase):
         self.assertEqual(needs['code'], 'true')
         self.assertEqual(needs['boot'], 'true')
 
+    def test_lever_settings_needs_interface_and_boot_checks(self):
+        head = self.commit({'apps/lever-settings/src/main.rs': 'fn main() {}\n'})
+        needs = self.needs(base=self.first, head=head)
+        self.assertEqual(needs, {'code': 'true', 'compositor': 'false', 'boot': 'true'})
+        text = WORKFLOW.read_text()
+        matrix = next(line for line in text.splitlines() if 'project: [apps/shell' in line)
+        self.assertIn('apps/lever-settings', matrix)
+        self.assertEqual(text.count("'apps/lever-settings/Cargo.lock'"), 2)
+
     def test_docs_alone_need_no_job(self):
         head = self.commit({'docs/VISION.md': 'The vision, amended\n', 'README.md': 'CrowbarOS, again\n',
                             'lever/README.md': 'Lever docs\n'})

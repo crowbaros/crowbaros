@@ -882,3 +882,64 @@ fn an_oversized_new_window_respects_min_and_max_size_hints_and_handles_refusal()
         crowbar_compositor::geometry::Rect::new(usable.x + frame, usable.y + frame, 1400, 900)
     );
 }
+
+#[test]
+fn lever_settings_opens_centred_on_the_display_the_pointer_is_on() {
+    let compositor = Compositor::start();
+    let mut shell = compositor.shell();
+    open_top_bar(&mut shell, 44);
+    let (first_usable, second_usable) = compositor.with(|state| {
+        state.add_output("TEST-2", (1024, 768), 60_000);
+        let first = state.usable_area(state.outputs()[0].number);
+        let second = state.usable_area(state.outputs()[1].number);
+        (first, second)
+    });
+
+    // Pointer on the first display: opens centred in its usable area.
+    compositor.pointer(200, 200);
+    let mut app = client(&compositor);
+    app.open_toplevel(
+        "Lever Settings",
+        crowbar_compositor::LEVER_SETTINGS_APP_ID,
+        (640, 480),
+        BLUE,
+    )
+    .unwrap();
+    let first_rect = compositor.with(|state| *state.window_rects().last().unwrap());
+    assert_inside_usable(first_rect, first_usable);
+    assert_eq!(
+        first_rect,
+        crowbar_compositor::geometry::Rect::new(
+            first_usable.x + (first_usable.width - 640) / 2,
+            first_usable.y + (first_usable.height - 480) / 2,
+            640,
+            480,
+        )
+    );
+
+    // Pointer on the second display: opens centred on that display instead.
+    compositor.pointer(1280 + 300, 200);
+    app.open_toplevel(
+        "Lever Settings",
+        crowbar_compositor::LEVER_SETTINGS_APP_ID,
+        (500, 400),
+        GREEN,
+    )
+    .unwrap();
+    let second_rect = compositor.with(|state| *state.window_rects().last().unwrap());
+    assert_inside_usable(second_rect, second_usable);
+    assert_eq!(
+        second_rect,
+        crowbar_compositor::geometry::Rect::new(
+            second_usable.x + (second_usable.width - 500) / 2,
+            second_usable.y + (second_usable.height - 400) / 2,
+            500,
+            400,
+        )
+    );
+
+    // Other windows still cascade normally on the pointer's display.
+    app.open_toplevel("Other", "test.other", (200, 120), RED).unwrap();
+    let other_rect = compositor.with(|state| *state.window_rects().last().unwrap());
+    assert_ne!(other_rect.x, second_usable.x + (second_usable.width - 200) / 2);
+}

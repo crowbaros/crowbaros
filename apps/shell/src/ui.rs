@@ -36,6 +36,7 @@ impl AssetSource for Assets {
             "terminal" => include_bytes!("../assets/terminal.svg"),
             "palette" => include_bytes!("../assets/palette.svg"),
             "settings" => include_bytes!("../assets/settings.svg"),
+            "gear" => include_bytes!("../assets/gear.svg"),
             "lock" => include_bytes!("../assets/lock.svg"),
             "application" => include_bytes!("../assets/application.svg"),
             "display" => include_bytes!("../assets/display.svg"),
@@ -338,6 +339,8 @@ pub struct Model {
     pub drawer_place: drawer::DrawerPlace,
     /// Where the place is kept between one summon and the next.
     pub drawer_place_keeper: drawer::PlaceKeeper,
+    /// True while a background poll of `drawer.json` is already running.
+    pub drawer_place_polling: Arc<std::sync::atomic::AtomicBool>,
     /// The floating Agent mark shown over a fullscreen window.
     pub mark_overlay: Option<(WindowHandle<chrome::MarkOverlay>, String)>,
     /// Monotonic sequence number for clearing transient `share_take` highlights on the bar mark.
@@ -395,6 +398,7 @@ impl Model {
             agent_window: None,
             drawer_place: drawer::DrawerPlace::default(),
             drawer_place_keeper: drawer::PlaceKeeper::Nowhere,
+            drawer_place_polling: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             mark_overlay: None,
             share_take_seq: 0,
             agent,

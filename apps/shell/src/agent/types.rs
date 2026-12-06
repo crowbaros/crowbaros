@@ -1485,6 +1485,7 @@ pub enum AgentCommand {
     },
     Send {
         thread: Option<String>,
+        instance: Option<String>,
         text: String,
         mode: Option<String>,
         model: Option<String>,
@@ -1539,8 +1540,10 @@ pub enum AgentCommand {
         effort: Option<String>,
     },
     SetFreeModels {
+        instance: Option<String>,
         enabled: bool,
     },
+    FetchInstances,
     FetchModes {
         instance: Option<String>,
         refresh: bool,

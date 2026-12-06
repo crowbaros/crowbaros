@@ -44,6 +44,7 @@ impl CommandSender {
     pub fn send_message(&self, thread: Option<String>, text: String, mode: Option<String>) {
         self.dispatch(AgentCommand::Send {
             thread,
+            instance: None,
             text,
             mode,
             model: None,
@@ -168,6 +169,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::SetDefaultMode { .. } => "set-default-mode",
                 AgentCommand::SetLastPick { .. } => "set-last-pick",
                 AgentCommand::SetFreeModels { .. } => "set-free-models",
+                AgentCommand::FetchInstances => "instances",
                 AgentCommand::FetchModes { .. } => "models",
                 AgentCommand::RefreshStatus => "status",
                 AgentCommand::EndWait { .. } => "end-wait",
@@ -197,6 +199,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::ListDirs { path } => ClientRequest::ListDirs { path },
                 AgentCommand::Send {
                     thread,
+                    instance,
                     text,
                     mode,
                     model,
@@ -206,7 +209,7 @@ pub(super) fn start_with_stream_clone(
                     thread,
                     text,
                     cwd: None,
-                    instance: None,
+                    instance,
                     mode,
                     model,
                     effort,
@@ -248,10 +251,8 @@ pub(super) fn start_with_stream_clone(
                         effort,
                     },
                 },
-                AgentCommand::SetFreeModels { enabled } => ClientRequest::SetFreeModels {
-                    instance: None,
-                    enabled,
-                },
+                AgentCommand::SetFreeModels { instance, enabled } => ClientRequest::SetFreeModels { instance, enabled },
+                AgentCommand::FetchInstances => ClientRequest::Instances,
                 AgentCommand::FetchModes { instance, refresh } => ClientRequest::Models {
                     instance,
                     refresh,

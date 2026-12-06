@@ -44,6 +44,8 @@ pub enum Event {
     Apps(crate::catalog::Catalog),
     /// Launching the Agent's sign-in desktop entry through Base's launcher service.
     AgentLaunch(Result<(), String>),
+    /// Launching Lever Settings through Base's launcher service.
+    SettingsLaunch(Result<(), String>),
     /// The unlock helper's answer to the person's password: `Ok` once the
     /// compositor unlocked, or why not.
     Unlock(Result<(), String>),

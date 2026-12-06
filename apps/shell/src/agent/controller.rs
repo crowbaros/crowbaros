@@ -172,7 +172,9 @@ pub enum ThreadAction {
     CancelDelete,
     ChooseFreeModels(bool),
     SignIn,
-    RefreshModels,
+    OpenSettings {
+        page: Option<String>,
+    },
     Act(String),
     /// Show all of what an act gave, or its first lines again.
     ActWhole(String),
@@ -259,7 +261,6 @@ pub enum AgentIntent {
     },
     AnswerWaiting(usize),
     Action(ThreadAction),
-    ModelPickerSignIn,
     ModelPickerFreeModels(bool),
     /// The picker of Model, effort, and mode came up from the message box:
     /// what it lists is asked of Lever.
@@ -382,6 +383,9 @@ pub enum AgentEffect {
         answer: String,
     },
     LaunchSignIn,
+    LaunchSettings {
+        page: Option<String>,
+    },
     AgentKeyboard(bool),
     SyncMarkOverlay,
     SyncAgentView,
@@ -586,6 +590,8 @@ pub struct AgentController {
     seen_catalog_epoch: u64,
     last_menu_kind: Option<MenuKind>,
     asked_offer: bool,
+    asked_instances: bool,
+    asked_instance_offers: HashSet<String>,
     /// The picker of Model, effort, and mode is up.
     picker_open: bool,
     /// Which composer Share popover is up, if any.
@@ -670,7 +676,7 @@ impl AgentController {
     pub fn new(configured: bool) -> Self {
         let state = AgentState::new(configured);
         let seen_catalog_epoch = state.catalog_epoch;
-        let was_choosing = state.needs_model_choice();
+        let was_choosing = state.needs_first_run_card();
         Self {
             state,
             drawer_up: false,
@@ -693,6 +699,8 @@ impl AgentController {
             seen_catalog_epoch,
             last_menu_kind: None,
             asked_offer: false,
+            asked_instances: false,
+            asked_instance_offers: HashSet::new(),
             picker_open: false,
             share_menu: None,
             visual_picker_target: None,
@@ -1018,7 +1026,8 @@ impl AgentController {
 
     /// Pure read-only calculation of the open slash menu, if any.
     pub fn menu(&self) -> Option<Menu> {
-        if self.state.needs_model_choice() || self.state.list_view || self.confirm_delete || self.project_form_open() {
+        if self.state.needs_first_run_card() || self.state.list_view || self.confirm_delete || self.project_form_open()
+        {
             return None;
         }
         if self.dismissed.as_deref() == Some(self.current_draft.as_str()) {
@@ -1065,12 +1074,14 @@ impl AgentController {
         self.seen_catalog_epoch = self.state.catalog_epoch;
         self.last_menu_kind = None;
         self.asked_offer = false;
+        self.asked_instances = false;
+        self.asked_instance_offers.clear();
         self.asked_efforts.clear();
         self.asked_commands = None;
         self.picker_open = false;
         self.share_menu = None;
         self.visual_picker_target = None;
-        self.was_choosing = self.state.needs_model_choice();
+        self.was_choosing = self.state.needs_first_run_card();
     }
 
     /// Handles an event arriving from Lever's surface socket.
@@ -1349,7 +1360,7 @@ impl AgentController {
                 if !self.state.turns.is_empty() {
                     effects.push(AgentEffect::ScrollToBottom);
                 }
-                let target = if self.state.list_view || self.state.needs_model_choice() {
+                let target = if self.state.list_view || self.state.needs_first_run_card() {
                     FocusTarget::Surface
                 } else {
                     FocusTarget::Composer
@@ -1378,7 +1389,7 @@ impl AgentController {
                 effects.push(AgentEffect::RefreshWindows);
             }
             AgentIntent::TakeKeyboard => {
-                let target = if self.state.list_view || self.state.needs_model_choice() {
+                let target = if self.state.list_view || self.state.needs_first_run_card() {
                     FocusTarget::Surface
                 } else {
                     FocusTarget::Composer
@@ -1740,14 +1751,6 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }
-            AgentIntent::ModelPickerSignIn => {
-                self.set_composer_text("", &mut effects);
-                if !self.apply_action(ThreadAction::SignIn, &mut effects) {
-                    self.reconcile_ui(&mut effects);
-                    effects.push(AgentEffect::SyncAgentView);
-                    effects.push(AgentEffect::NotifyDrawer);
-                }
-            }
             AgentIntent::ModelPickerFreeModels(enabled) => {
                 self.set_composer_text("", &mut effects);
                 if !self.apply_action(ThreadAction::ChooseFreeModels(enabled), &mut effects) {
@@ -1770,6 +1773,11 @@ impl AgentController {
                 if self.state.modes_error.is_some() || self.state.models.is_empty() || self.state.modes.is_empty() {
                     self.asked_offer = false;
                 }
+                if self.state.instances.is_empty() {
+                    self.asked_instances = false;
+                }
+                self.asked_instance_offers
+                    .retain(|id| self.state.instance_offers.contains_key(id));
                 self.asked_efforts.retain(|m| self.state.efforts.contains_key(m));
                 effects.push(AgentEffect::NotifyDrawer);
             }
@@ -1985,6 +1993,10 @@ impl AgentController {
         if !(self.state.configured && self.state.connected && !self.state.no_harness) {
             return;
         }
+        if !self.asked_instances && self.state.instances.is_empty() {
+            self.asked_instances = true;
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchInstances));
+        }
         if !self.asked_offer && !self.state.offer_known {
             self.asked_offer = true;
             if self.state.ask_offer() {
@@ -1993,6 +2005,27 @@ impl AgentController {
                     refresh: false,
                 }));
             }
+        }
+        // Ask Lever for each enabled instance's Models so the picker lists
+        // every enabled instance with its Models.
+        let active = self.state.active_instance().map(str::to_string);
+        let extra_instances: Vec<String> = self
+            .state
+            .enabled_instances()
+            .into_iter()
+            .map(|i| i.config.id.clone())
+            .filter(|id| {
+                Some(id.as_str()) != active.as_deref()
+                    && !self.state.instance_offers.contains_key(id)
+                    && !self.asked_instance_offers.contains(id)
+            })
+            .collect();
+        for inst_id in extra_instances {
+            self.asked_instance_offers.insert(inst_id.clone());
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
+                instance: Some(inst_id),
+                refresh: false,
+            }));
         }
         if let Some(model) = self.state.shown_model()
             && !self.state.efforts.contains_key(&model)
@@ -2006,7 +2039,7 @@ impl AgentController {
     }
 
     fn reconcile_ui(&mut self, effects: &mut Vec<AgentEffect>) {
-        let needs_choice = self.state.needs_model_choice();
+        let needs_choice = self.state.needs_first_run_card();
         if self.was_choosing && !needs_choice {
             self.was_choosing = false;
             if !self.state.list_view {
@@ -2039,6 +2072,10 @@ impl AgentController {
         if self.seen_catalog_epoch != self.state.catalog_epoch {
             self.seen_catalog_epoch = self.state.catalog_epoch;
             self.asked_offer = false;
+            self.asked_instance_offers.clear();
+            if self.state.instances.is_empty() {
+                self.asked_instances = false;
+            }
             self.asked_efforts.clear();
             self.asked_commands = None;
             self.asked_home = false;
@@ -2334,8 +2371,8 @@ impl AgentController {
                 | ThreadAction::Acts(_)
                 | ThreadAction::Subagent(_)
                 | ThreadAction::SignIn
+                | ThreadAction::OpenSettings { .. }
                 | ThreadAction::ChooseFreeModels(_)
-                | ThreadAction::RefreshModels
                 | ThreadAction::Unqueue(_)
                 | ThreadAction::EndWait(_)
                 | ThreadAction::CancelMakeProject
@@ -2585,7 +2622,11 @@ impl AgentController {
                     if enabled {
                         self.state.sign_in_launched = false;
                     }
-                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetFreeModels { enabled }));
+                    let instance = self.state.opencode_instance_id().map(str::to_string);
+                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetFreeModels {
+                        instance,
+                        enabled,
+                    }));
                 }
             }
             ThreadAction::SignIn => {
@@ -2596,16 +2637,10 @@ impl AgentController {
                     effects.push(AgentEffect::LaunchSignIn);
                 }
             }
-            ThreadAction::RefreshModels => {
-                if self.state.connected && !self.state.no_harness && self.state.configured {
-                    self.state.error = None;
-                    self.state.modes_loading = true;
-                    self.state.modes_error = None;
-                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
-                        instance: self.state.active_instance().map(str::to_string),
-                        refresh: true,
-                    }));
-                }
+            ThreadAction::OpenSettings { page } => {
+                self.state.error = None;
+                effects.push(AgentEffect::AgentKeyboard(false));
+                effects.push(AgentEffect::LaunchSettings { page });
             }
             ThreadAction::ToggleShareMenu => {
                 if self.state.connected && !self.state.no_harness && !self.state.needs_model_choice() {
@@ -3013,6 +3048,44 @@ impl AgentController {
     /// effort levels next; from the picker it leaves the box as it is.
     fn run_with(&mut self, run: Run, typed: bool, effects: &mut Vec<AgentEffect>) {
         match run {
+            Run::PickInstanceModel { instance, model } => {
+                let pick = self.state.pick_instance_model(&instance, &model);
+                if pick == SettingPick::Refused {
+                    return self.refuse(
+                        "The Agent is working on this thread. /stop ends the turn.".into(),
+                        effects,
+                    );
+                }
+                let known = self.state.efforts.contains_key(&model);
+                if typed {
+                    self.set_composer_text("", effects);
+                }
+                self.state.error = None;
+                self.provider = None;
+                if self.state.configured {
+                    if let SettingPick::SetThread { thread, value } = pick {
+                        effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetModel {
+                            thread,
+                            model: value,
+                        }));
+                    } else {
+                        effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetLastPick {
+                            instance: Some(instance.clone()),
+                            model: self.state.last_model.clone(),
+                            effort: self.state.last_effort.clone(),
+                        }));
+                    }
+                    if !known && self.asked_efforts.insert(model.clone()) {
+                        effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchEfforts {
+                            instance: Some(instance),
+                            model: model.clone(),
+                        }));
+                    }
+                }
+                if typed {
+                    self.effort_after = Some(model);
+                }
+            }
             Run::PickModel(model) => {
                 let pick = self.state.pick_model(&model);
                 if pick == SettingPick::Refused {
@@ -3129,6 +3202,15 @@ impl AgentController {
                     return;
                 }
             }
+            Run::Settings => {
+                self.picker_open = false;
+                if typed || self.current_draft.starts_with('/') {
+                    self.set_composer_text("", effects);
+                }
+                if self.apply_action(ThreadAction::OpenSettings { page: None }, effects) {
+                    return;
+                }
+            }
             Run::New => {
                 if typed {
                     self.set_composer_text("", effects);
@@ -3188,7 +3270,8 @@ impl AgentController {
     }
 
     fn enter(&mut self, effects: &mut Vec<AgentEffect>) {
-        if self.state.needs_model_choice() || self.state.list_view || self.confirm_delete || self.project_form_open() {
+        if self.state.needs_first_run_card() || self.state.list_view || self.confirm_delete || self.project_form_open()
+        {
             return;
         }
         if let Some(menu) = self.menu()
@@ -3215,7 +3298,7 @@ impl AgentController {
         if trimmed.is_empty() {
             return;
         }
-        if self.state.needs_model_choice() {
+        if self.state.needs_first_run_card() {
             return;
         }
         if self.state.no_models_available() {
@@ -3559,8 +3642,14 @@ impl AgentController {
         self.submitted = Some((key, query));
         self.reconcile_ui(effects);
         effects.push(AgentEffect::SyncAgentView);
+        let instance = if thread.is_none() {
+            self.state.active_instance().map(str::to_string)
+        } else {
+            None
+        };
         let cmd = AgentCommand::Send {
             thread,
+            instance,
             text,
             mode,
             model,

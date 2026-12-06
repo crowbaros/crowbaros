@@ -607,13 +607,13 @@ print(json.dumps({name: sorted(ids) for name, ids in found.items()}))
 
 
 def _first_summon_and_sign_in(stub):
-    """0. First summon choice (#379), free-models toggle, sign-in in foot, and live catalog refresh."""
+    """0. First summon card (#629), Lever Settings launch, free-models toggle, sign-in in foot, and live catalog refresh."""
     s = stub.session
     s.key('meta_l', 'spc')
     first = s.wait(
-        'first summon shows the Model source choice',
+        'first summon shows the single Lever Settings card',
         lambda: (v := s.agent_view()) and v['drawer_up']
-        and stub.control(v, 'choose-free-models') and stub.control(v, 'sign-in') and v,
+        and stub.control(v, 'open-lever-settings') and v,
     )
     time.sleep(0.4)
     s.capture('18a-drawer-first-summon')
@@ -622,7 +622,7 @@ def _first_summon_and_sign_in(stub):
     time.sleep(0.5)
     after_type = s.agent_view()
     s.check(
-        'with no Model chosen, the drawer shows the choice, sends nothing, and no request reaches the stub Model',
+        'with no harness ready, the drawer shows one card for Lever Settings, sends nothing, and no request reaches the stub Model',
         first['state'].get('models_chosen') is False
         and not stub.control(first, 'send')
         and after_type['state'].get('turns') == []
@@ -632,10 +632,33 @@ def _first_summon_and_sign_in(stub):
         json.dumps({'state': after_type['state'], 'stub_requests': len(stub.stub_requests())}),
     )
 
-    # Choosing free hosted Models persists in Lever's settings and can be changed back.
-    stub.click_control('choose-free-models')
+    # Clicking Open Lever Settings opens Lever Settings centred, and Escape closes it.
+    stub.click_control('open-lever-settings')
+    settings_win = s.wait(
+        'Open Lever Settings launches com.crowbaros.LeverSettings',
+        lambda: next((c for c in s.snapshot()['clients']
+                      if c.get('class') == 'com.crowbaros.LeverSettings'), None),
+        timeout=20,
+    )
+    time.sleep(0.4)
+    s.capture('18a-lever-settings')
+    s.key('esc')
+    s.wait(
+        'Escape closes Lever Settings',
+        lambda: not any(c.get('class') == 'com.crowbaros.LeverSettings'
+                        for c in s.snapshot()['clients']),
+        timeout=15,
+    )
+    s.check(
+        'the first-run card opens Lever Settings and Escape closes it',
+        bool(settings_win) and stub.stub_requests() == [],
+        f'win={settings_win!r}',
+    )
+
+    # Choosing free hosted Models persists in Lever's settings and can be changed back from the drawer.
+    stub.crowbar_agent('free-models on')
     free_on = s.wait(
-        'choosing free hosted Models enables the setting and opens the composer',
+        'enabling free hosted Models opens the composer live',
         lambda: (v := s.agent_view()) and v['state'].get('free_hosted_models') is True
         and v['state'].get('models_chosen') is True and stub.control(v, 'send') and v,
     )
@@ -643,9 +666,9 @@ def _first_summon_and_sign_in(stub):
     s.type('/free-models off')
     s.key('ret')
     free_off = s.wait(
-        'changing free hosted Models off from the drawer updates Lever and returns to the choice',
+        'changing free hosted Models off from the drawer updates Lever and returns to the first-run card',
         lambda: (v := s.agent_view()) and v['state'].get('free_hosted_models') is False
-        and v['state'].get('models_chosen') is False and stub.control(v, 'sign-in') and v,
+        and v['state'].get('models_chosen') is False and stub.control(v, 'open-lever-settings') and v,
     )
     cli_free_off = stub.crowbar_agent('free-models').strip()
     s.check(
@@ -658,10 +681,16 @@ def _first_summon_and_sign_in(stub):
         f'on={cli_free_on!r} off={cli_free_off!r}',
     )
 
-    # Sign in opens Base's desktop entry in foot via crowbar-launcher.
+    # /sign-in opens Base's desktop entry in foot via crowbar-launcher.
     lever_pid_before = s.run('pgrep -x crowbar-lever').strip()
     shell_pid_before = s.run('pgrep -x crowbaros-shell').strip()
-    stub.click_control('sign-in')
+    stub.crowbar_agent('free-models on')
+    s.wait(
+        'composer is ready for /sign-in',
+        lambda: (v := s.agent_view()) and stub.control(v, 'send') and v,
+    )
+    s.type('/sign-in')
+    s.key('ret')
     sign_in_win = s.wait(
         "Sign in opens Base's sign-in desktop entry in foot",
         lambda: next((c for c in s.snapshot()['clients']
@@ -676,10 +705,11 @@ def _first_summon_and_sign_in(stub):
     time.sleep(0.5)
     s.capture('18b-drawer-sign-in-terminal')
     s.check(
-        "the drawer's Sign in control opens Base's desktop entry in foot on OpenCode's sign-in",
+        "/sign-in opens Base's desktop entry in foot on OpenCode's sign-in",
         bool(sign_in_win) and bool(sign_in_proc) and stub.stub_requests() == [],
         f'win={sign_in_win!r} proc={sign_in_proc[:120]!r}',
     )
+    stub.crowbar_agent('free-models off')
     stub.write_opencode_cfg(include_spare=False)
     s.guest.ssh("pkill -f 'opencode auth login'; pkill -f 'crowbar-agent login'; true", check=False)
     s.wait(
@@ -961,7 +991,7 @@ def _slash_commands_model_and_effort(stub):
     s.capture('20a-drawer-commands')
     items = stub.listed(commands)['items']
     own = ['command:model', 'command:effort', 'command:mode', 'command:default-mode',
-           'command:free-models', 'command:sign-in', 'command:new',
+           'command:free-models', 'command:sign-in', 'command:settings', 'command:new',
            'command:threads', 'command:project', 'command:archive', 'command:delete']
     s.check(
         "a slash lists the drawer's commands, then the commands the harness offers, and the keys start "
@@ -1024,6 +1054,34 @@ def _slash_commands_model_and_effort(stub):
             refused['state']['error'])
     stub.empty_the_box()
 
+    # /settings opens Lever Settings, empties the message box, and Escape closes it.
+    s.type('/settings')
+    s.key('ret')
+    slash_settings_win = s.wait(
+        '/settings launches com.crowbaros.LeverSettings',
+        lambda: next((c for c in s.snapshot()['clients']
+                      if c.get('class') == 'com.crowbaros.LeverSettings'), None),
+        timeout=20,
+    )
+    time.sleep(0.4)
+    s.key('esc')
+    s.wait(
+        'Escape closes Lever Settings opened by /settings',
+        lambda: not any(c.get('class') == 'com.crowbaros.LeverSettings'
+                        for c in s.snapshot()['clients']),
+        timeout=15,
+    )
+    s.key('meta_l', 'spc')
+    after_settings = s.wait(
+        '/settings cleared the message box',
+        lambda: (v := s.agent_view()) and v['drawer_up'] and v.get('draft') == '' and v,
+    )
+    s.check(
+        '/settings opens Lever Settings, empties the message box, and Escape closes it',
+        bool(slash_settings_win) and after_settings.get('draft') == '',
+        f'win={slash_settings_win!r} draft={after_settings.get("draft")!r}',
+    )
+
     # 1d. /model rail, search, and /effort list.
     s.type('/model ')
     picker = s.wait(
@@ -1035,10 +1093,11 @@ def _slash_commands_model_and_effort(stub):
     time.sleep(0.4)
     s.capture('20c-drawer-model-picker')
     s.check(
-        "the Model picker opens on the thread's Model, with each provider on the rail",
+        "the Model picker opens on the thread's Model, with each provider on the rail and a Lever Settings link",
         stub.listed(picker).get('provider') == 'stub'
         and stub.listed(picker).get('highlighted') == 'choice:stub/stub-1'
         and bool(stub.control(picker, 'provider:stub'))
+        and bool(stub.control(picker, 'picker-settings'))
         and {(m['id'], m['name'], m.get('provider')) for m in picker['state']['models']}
         == {('stub/stub-1', 'Stub One', 'stub'), ('spare/spare-1', 'Spare One', 'spare')},
         json.dumps({'list': stub.listed(picker), 'models': picker['state']['models']}),

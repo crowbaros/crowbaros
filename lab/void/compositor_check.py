@@ -779,12 +779,54 @@ def run_checks(ev, built):
         qmp.screendump(vm.work / f"compositor-{ev.stamp}-4-foot.png", 0)
         ev.run("pkill -x foot; true")
 
+        check_lever_settings_centred(ev, qmp)
         check_apps_start(ev)
         check_window_actions(ev, qmp)
         run_agent_input_checks(ev, qmp)
         run_tree_checks(ev, qmp)
     finally:
         qmp.close()
+
+
+def check_lever_settings_centred(ev, qmp):
+    """Lever Settings opens centred on the display the pointer is on (ADR 0062)."""
+    ev.log()
+    ev.log("== Lever Settings opens centred on the display the pointer is on")
+    app_id = "com.crowbaros.LeverSettings"
+    pattern = re.compile(rf"window mapped client=\S+ app_id={re.escape(app_id)} at=(-?\d+),(-?\d+)")
+
+    def mapped_coords():
+        return [(int(m.group(1)), int(m.group(2))) for m in pattern.finditer(ev.compositor_log())]
+
+    def open_and_measure(label, pointer_x, pointer_y, expected_x, expected_y):
+        before = len(mapped_coords())
+        # Tablet spans Virtual-1 (1280x960 at 0,0) + Virtual-2 (1024x768 at 1280,0).
+        qmp.pointer(pointer_x / (1280 + 1024), pointer_y / 960)
+        time.sleep(0.2)
+        ev.run(
+            f"rm -f /tmp/lever-centred.out; "
+            f"({AS_CLIENT} crowbar-probe keylog 'Lever Settings' --app-id {app_id} >/tmp/lever-centred.out 2>&1 &); true"
+        )
+        try:
+            wait_for(ev, f"Lever Settings window on {label}", lambda: len(mapped_coords()) > before)
+            coords = mapped_coords()
+            actual = coords[-1] if len(coords) > before else None
+            ev.check(
+                f"Lever Settings opens centred on {label} when the pointer is there",
+                actual == (expected_x, expected_y),
+                f"expected ({expected_x}, {expected_y}), got {actual}",
+            )
+        finally:
+            ev.run("pkill -f '[c]rowbar-probe keylog Lever Settings'; true", check=False)
+
+    # crowbar-probe keylog opens a 480x320 toplevel.
+    try:
+        open_and_measure("Virtual-1", 400, 300, (1280 - 480) // 2, (960 - 320) // 2)
+        open_and_measure("Virtual-2", 1280 + 500, 300, 1280 + (1024 - 480) // 2, (768 - 320) // 2)
+    finally:
+        # Leave the pointer back on Virtual-1 for subsequent checks.
+        qmp.pointer(400 / (1280 + 1024), 300 / 960)
+        time.sleep(0.2)
 
 
 # Lever's tree bridge alone (`crowbar-lever tree-driver`), and how an app the

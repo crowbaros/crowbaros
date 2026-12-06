@@ -25,6 +25,7 @@ use crate::quick_settings::{
 
 /// Base's desktop entry that opens OpenCode's sign-in in foot.
 pub const AGENT_SIGN_IN_DESKTOP: &str = "/usr/share/applications/com.crowbaros.AgentSignIn.desktop";
+pub const LEVER_SETTINGS_DESKTOP: &str = "/usr/share/applications/com.crowbaros.LeverSettings.desktop";
 /// Base's desktop entry for Theme Studio.
 pub const THEME_STUDIO_DESKTOP: &str = "/usr/share/applications/com.crowbaros.ThemeStudio.desktop";
 
@@ -360,6 +361,7 @@ impl LauncherClient {
     fn launch_desktop_async(
         &self,
         path: PathBuf,
+        args: Vec<String>,
         compositor: CompositorClient,
         tx: Sender,
         wrap: fn(Result<(), String>) -> Event,
@@ -372,11 +374,11 @@ impl LauncherClient {
             }
             let result = (|| -> Result<()> {
                 if let Some(socket) = client.socket.as_deref() {
-                    crowbar_actions::apps::launch_desktop_at(socket, &path, &[])
+                    crowbar_actions::apps::launch_desktop_at(socket, &path, &args)
                         .map_err(|e| anyhow::anyhow!("Launcher service: {}", e.message))?;
                     return Ok(());
                 }
-                let mut child = launcher_command(&path)
+                let mut child = launcher_command(&path, &args)
                     .current_dir(std::env::var_os("HOME").context("HOME is required to launch applications")?)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
@@ -404,12 +406,32 @@ impl LauncherClient {
     }
 
     pub fn launch(&self, path: PathBuf, compositor: CompositorClient, tx: Sender) {
-        self.launch_desktop_async(path, compositor, tx, Event::Launch);
+        self.launch_desktop_async(path, Vec::new(), compositor, tx, Event::Launch);
     }
 
     /// Opens Base's sign-in desktop entry through the launcher service, as any app.
     pub fn launch_agent_sign_in(&self, compositor: CompositorClient, tx: Sender) {
-        self.launch_desktop_async(PathBuf::from(AGENT_SIGN_IN_DESKTOP), compositor, tx, Event::AgentLaunch);
+        self.launch_desktop_async(
+            PathBuf::from(AGENT_SIGN_IN_DESKTOP),
+            Vec::new(),
+            compositor,
+            tx,
+            Event::AgentLaunch,
+        );
+    }
+
+    /// Opens Lever Settings through the launcher service, optionally targeting a page.
+    pub fn launch_lever_settings(&self, page: Option<&str>, compositor: CompositorClient, tx: Sender) {
+        let args = page
+            .map(|p| vec![format!("crowbar-lever-settings://{p}")])
+            .unwrap_or_default();
+        self.launch_desktop_async(
+            PathBuf::from(LEVER_SETTINGS_DESKTOP),
+            args,
+            compositor,
+            tx,
+            Event::SettingsLaunch,
+        );
     }
 }
 
@@ -420,7 +442,7 @@ impl LauncherClient {
 /// close-on-exec, so the program cannot use them. The variables that name
 /// them are removed as well, so it does not mistake some other descriptor
 /// for one.
-fn launcher_command(path: &Path) -> Command {
+fn launcher_command(path: &Path, args: &[String]) -> Command {
     let mut command = Command::new("/usr/bin/systemd-run");
     command
         .args([
@@ -433,6 +455,7 @@ fn launcher_command(path: &Path) -> Command {
             "launch",
         ])
         .arg(path)
+        .args(args)
         .env_remove("CROWBAR_SHELL_CONTROL_FD")
         .env_remove("WAYLAND_SOCKET");
     command
@@ -448,7 +471,7 @@ mod tests {
     /// channels to the compositor are.
     #[test]
     fn a_launched_program_is_not_given_the_shells_channels() {
-        let command = launcher_command(Path::new("/usr/share/applications/x.desktop"));
+        let command = launcher_command(Path::new("/usr/share/applications/x.desktop"), &[]);
 
         let removed: Vec<_> = command
             .get_envs()

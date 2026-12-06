@@ -29,6 +29,10 @@ use crate::{
 /// How far inside the usable area of an output a new window is put.
 pub const NEW_WINDOW_OFFSET: (i32, i32) = (48, 48);
 
+/// The app ID of Lever Settings, which Fulcrum opens centred on the display
+/// the pointer is on (ADR 0062).
+pub const LEVER_SETTINGS_APP_ID: &str = "com.crowbaros.LeverSettings";
+
 /// The colour behind everything, until the shell's wallpaper covers it:
 /// CrowbarOS Nullkeel Void (`#080D12`).
 pub const BACKGROUND: u32 = 0xff08_0d12;
@@ -206,8 +210,19 @@ impl State {
                 }
             };
             let size = self.window_geometry(surface);
+            let client = self.surfaces[&surface].client;
+            let centred = agent.is_none()
+                && self.clients.get(&client).is_some_and(|c| c.identity == Identity::App)
+                && self.xdg[&surface].toplevel.app_id == LEVER_SETTINGS_APP_ID;
             let location = match over {
                 Some((_, location, _)) => location,
+                None if centred => {
+                    let desired = (
+                        area.x + (area.width - size.width) / 2,
+                        area.y + (area.height - size.height) / 2,
+                    );
+                    clamp_location(desired, (size.width, size.height), bounds)
+                }
                 None => {
                     let showing = self
                         .windows
