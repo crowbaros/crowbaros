@@ -52,6 +52,97 @@ class FakeQmp:
         pass
 
 
+class RecordingQmp(guest.Qmp):
+    """QEMU's own QMP client, on no socket: every command it would send is
+    kept, in order, as `(name, arguments)`."""
+
+    def __init__(self):
+        self.sent = []
+
+    def command(self, name, **arguments):
+        self.sent.append((name, arguments))
+        if name == 'screendump':
+            Path(arguments['filename']).write_bytes(test_guest.Screendumps.RGB)
+
+    def close(self):
+        pass
+
+
+def abs_events(x, y):
+    """What QEMU's tablet is sent for a move to `x`, `y`: fractions of the desktop."""
+    return ('input-send-event', {'events': [{'type': 'abs', 'data': {'axis': 'x', 'value': int(x * 0x7fff)}},
+                                            {'type': 'abs', 'data': {'axis': 'y', 'value': int(y * 0x7fff)}}]})
+
+
+def btn_event(down, button='left'):
+    return ('input-send-event', {'events': [{'type': 'btn', 'data': {'down': down, 'button': button}}]})
+
+
+def key_event(qcode, down):
+    return ('input-send-event', {'events': [{'type': 'key', 'data': {'down': down,
+                                                                     'key': {'type': 'qcode', 'data': qcode}}}]})
+
+
+class TheVmsInput(unittest.TestCase):
+    """What the session sends QEMU on the VM: the same input, and the same
+    captures, as the desktop check sent before real hardware was a target."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.qmp = RecordingQmp()
+        self.session = desktop_session.DesktopSession(FakeGuest(temporary.name, self.responder), qmp=self.qmp)
+        self.addCleanup(self.session.close)
+        for module in (desktop_session, guest):
+            sleep = patch.object(module.time, 'sleep')
+            sleep.start()
+            self.addCleanup(sleep.stop)
+        self.outputs = [{'name': 'Virtual-1', 'x': 0, 'y': 0, 'width': 1280, 'height': 960, 'scale': 120}]
+
+    def responder(self, user, command):
+        if '/run/crowbar-displays/socket' in command:
+            return 0, json.dumps({'reply': 'outputs', 'outputs': self.outputs}), ''
+        if command.startswith('getent passwd'):
+            return 0, 'crowbar:x:1003:1003::/home/crowbar:/bin/bash\n', ''
+        return 1, '', ''
+
+    def test_a_click_on_the_lab_display(self):
+        self.session.click(680, 935)
+        self.assertEqual(self.qmp.sent, [abs_events(680 / 1280, 935 / 960), btn_event(True), btn_event(False)])
+
+    def test_a_click_on_the_first_display_with_the_second_to_its_right(self):
+        self.session.click_v1(1015.5, 40)
+        self.assertEqual(self.qmp.sent, [abs_events(1015.5 / (1280 + 1024), 40 / 960),
+                                         btn_event(True), btn_event(False)])
+
+    def test_keys_and_typing(self):
+        self.session.key('ctrl', 'alt', 'ret')
+        self.session.type('A.')
+        self.assertEqual(self.qmp.sent, [
+            key_event('ctrl', True), key_event('alt', True), key_event('ret', True),
+            key_event('ret', False), key_event('alt', False), key_event('ctrl', False),
+            key_event('shift', True), key_event('a', True), key_event('a', False), key_event('shift', False),
+            key_event('dot', True), key_event('dot', False)])
+
+    def test_a_button_held_and_the_wheel(self):
+        self.session.button(True)
+        self.session.button(False)
+        self.session.scroll(300, 200, 'up', count=2)
+        self.assertEqual(self.qmp.sent, [
+            btn_event(True), btn_event(False), abs_events(300 / 1280, 200 / 960),
+            btn_event(True, 'wheel-up'), btn_event(False, 'wheel-up'),
+            btn_event(True, 'wheel-up'), btn_event(False, 'wheel-up')])
+
+    def test_captures_and_pixels_are_qemus_screendumps(self):
+        self.session.capture('first')
+        self.assertEqual(self.session.pixel('second', 3, 2, head=1), (32, 157, 77))
+        self.assertEqual(self.qmp.sent, [
+            ('screendump', {'filename': str(self.session.work / 'first.png'), 'device': 'gpu0', 'head': 0,
+                            'format': 'png'}),
+            ('screendump', {'filename': str(self.session.work / 'second.png'), 'device': 'gpu0', 'head': 1,
+                            'format': 'png'})])
+
+
 class NotificationCardsReadTheirOwnLog(unittest.TestCase):
     """The cards scenario runs in Dark, and after a reboot in Light. The
     shell's log is kept across it, and the service's IDs start again, so a
