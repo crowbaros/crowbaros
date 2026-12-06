@@ -20,8 +20,14 @@ const TOOLTIP_DELAY: Duration = Duration::from_secs(1);
 
 /// On the hover control, on the tooltip control, and on neither.
 const ON_HOVER: Point<Pixels> = Point { x: px(10.), y: px(10.) };
-const ON_TOOLTIP: Point<Pixels> = Point { x: px(110.), y: px(10.) };
-const ON_NEITHER: Point<Pixels> = Point { x: px(60.), y: px(150.) };
+const ON_TOOLTIP: Point<Pixels> = Point {
+    x: px(110.),
+    y: px(10.),
+};
+const ON_NEITHER: Point<Pixels> = Point {
+    x: px(60.),
+    y: px(150.),
+};
 
 struct Controls {
     hovered: Rc<Cell<bool>>,
@@ -135,7 +141,10 @@ fn hover_goes_when_the_pointer_leaves_the_window_from_the_control(cx: &mut TestA
     leave(cx, ON_HOVER);
     assert!(!setup.hovered.get(), "the hover came back after the pointer left");
     frame(cx);
-    assert!(!setup.hovered.get(), "the hover came back a frame after the pointer left");
+    assert!(
+        !setup.hovered.get(),
+        "the hover came back a frame after the pointer left"
+    );
 }
 
 #[gpui::test]
