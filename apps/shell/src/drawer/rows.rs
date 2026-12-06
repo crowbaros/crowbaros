@@ -422,6 +422,8 @@ mod tests {
             version: None,
             signed_in_as: None,
             state_detail: None,
+            sensitive_env_set: Vec::new(),
+            keyring_locked: false,
         }
     }
 

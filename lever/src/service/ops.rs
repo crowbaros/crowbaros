@@ -198,6 +198,8 @@ impl Service {
             "update-instance" if is_person => self.handle_update_instance(value, log),
             "remove-instance" if is_person => self.handle_remove_instance(value, log),
             "reset-instance" if is_person => self.handle_reset_instance(value, log),
+            "set-instance-secret" if is_person => self.handle_set_instance_secret(value, log),
+            "remove-instance-secret" if is_person => self.handle_remove_instance_secret(value, log),
             "set-new-thread" if is_person => self.handle_set_new_thread(value, log),
             "set-last-pick" => self.handle_set_last_pick(value, log),
             "terminal-text" if is_person => self.handle_terminal_text(value),

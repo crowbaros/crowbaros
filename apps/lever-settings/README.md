@@ -32,9 +32,10 @@ For design work without a live Lever service, build with `--features gallery`:
 cargo run --locked --features gallery -- --gallery harnesses
 ```
 
-Its scenes are `harnesses`, `add-step-1`, `add-step-2`, `add-step-3`, `threads`,
-`threads-titles`, `general`, `stopped`, and, for installing Claude Code,
-`install-confirm`, `installing`, `install-failed`, and `installed`.
+Its scenes are `harnesses`, `sensitive-set`, `sensitive-locked`, `add-step-1`,
+`add-step-2`, `add-step-3`, `threads`, `threads-titles`, `general`, `stopped`,
+and, for installing Claude Code, `install-confirm`, `installing`,
+`install-failed`, and `installed`.
 
 ## Pages and live sync
 
@@ -44,13 +45,17 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
 
 - **Harnesses**: lists each harness instance (icon, name, version, state,
   switch), inspects the chosen instance (state, name and accent colour, program
-  path, config folder, launch arguments, plain-text environment variables, and
-  Models: hide, star, order, add; OpenCode also has the free hosted Models
-  switch), adds a harness in three steps (kind, identity, settings), removes
-  added instances after confirmation, resets built-in instances after
-  confirmation, runs **Check again**, and launches per-instance **Sign in**
-  through Base's launcher service (`com.crowbaros.AgentSignIn.desktop` ->
-  `crowbar-agent login`).
+  path, config folder, launch arguments, plain and sensitive environment
+  variables, and Models: hide, star, order, add; OpenCode also has the free
+  hosted Models switch), adds a harness in three steps (kind, identity,
+  settings), removes added instances after confirmation, resets built-in
+  instances after confirmation, runs **Check again**, and launches per-instance
+  **Sign in** through Base's launcher service (`com.crowbaros.AgentSignIn.desktop` ->
+  `crowbar-agent login`). Environment variables marked **Sensitive** use a
+  masked password field (`Role::PasswordInput`), save their values to the
+  keyring through Lever (never `lever.json`), display only **Set in keyring**,
+  **Not set**, or **Locked** (never the value), and delete their keyring entry
+  when removed or when their instance is removed or reset.
 - **Install**: a Claude Code instance whose program is not installed, at the
   `~/.local/bin/claude` the `claude-code` recipe puts it, has **Install** in
   place of Sign in. It asks the `vendor-apps show` action where the recipe

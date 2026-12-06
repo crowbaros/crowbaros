@@ -13,6 +13,7 @@ pub(crate) mod fulcrum;
 pub(crate) mod handoff;
 pub mod harness;
 pub(crate) mod inotify;
+pub mod keyring;
 pub mod log;
 pub mod mcp;
 pub(crate) mod opencode;

@@ -9,8 +9,9 @@ use crowbar_actions::vendor_apps::{self, VendorAppDetails};
 use crowbar_ipc::frames::{FramedStream, LARGE_MAX_FRAME, VERSION_1};
 use crowbar_ipc::protocol::{
     ClientRequest, EffortInfo, Event, HarnessInstanceConfig, HarnessInstanceStatus, InstancesSnapshot, NewThreadStart,
-    Offer, Reply, ServerMessage, StatusInfo, TitleModel,
+    Offer, Reply, SecretValue, ServerMessage, StatusInfo, TitleModel,
 };
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -62,10 +63,21 @@ pub trait LeverBackend: Send + Sync {
     fn status(&self) -> Result<StatusInfo, BackendError>;
     fn instances(&self) -> Result<InstancesSnapshot, BackendError>;
     fn check_instances(&self, id: Option<&str>) -> Result<InstancesSnapshot, BackendError>;
-    fn add_instance(&self, instance: HarnessInstanceConfig) -> Result<HarnessInstanceStatus, BackendError>;
+    fn add_instance(
+        &self,
+        instance: HarnessInstanceConfig,
+        secrets: BTreeMap<String, SecretValue>,
+    ) -> Result<HarnessInstanceStatus, BackendError>;
     fn update_instance(&self, instance: HarnessInstanceConfig) -> Result<HarnessInstanceStatus, BackendError>;
     fn remove_instance(&self, id: &str) -> Result<(), BackendError>;
     fn reset_instance(&self, id: &str) -> Result<HarnessInstanceStatus, BackendError>;
+    fn set_instance_secret(
+        &self,
+        instance: &str,
+        name: &str,
+        value: SecretValue,
+    ) -> Result<HarnessInstanceStatus, BackendError>;
+    fn remove_instance_secret(&self, instance: &str, name: &str) -> Result<HarnessInstanceStatus, BackendError>;
     fn set_free_models(&self, instance: &str, enabled: bool) -> Result<(), BackendError>;
     fn models(&self, instance: &str, refresh: bool, include_hidden: bool) -> Result<Offer, BackendError>;
     fn efforts(&self, instance: &str, model: &str) -> Result<Vec<EffortInfo>, BackendError>;
@@ -366,8 +378,12 @@ impl LeverBackend for LiveLeverBackend {
         }
     }
 
-    fn add_instance(&self, instance: HarnessInstanceConfig) -> Result<HarnessInstanceStatus, BackendError> {
-        match self.request(&ClientRequest::AddInstance { instance })? {
+    fn add_instance(
+        &self,
+        instance: HarnessInstanceConfig,
+        secrets: BTreeMap<String, SecretValue>,
+    ) -> Result<HarnessInstanceStatus, BackendError> {
+        match self.request(&ClientRequest::AddInstance { instance, secrets })? {
             Reply::Instance { instance } => Ok(instance),
             other => Err(BackendError::Transport(format!(
                 "Unexpected reply to add-instance: {other:?}"
@@ -398,6 +414,36 @@ impl LeverBackend for LiveLeverBackend {
             Reply::Instance { instance } => Ok(instance),
             other => Err(BackendError::Transport(format!(
                 "Unexpected reply to reset-instance: {other:?}"
+            ))),
+        }
+    }
+
+    fn set_instance_secret(
+        &self,
+        instance: &str,
+        name: &str,
+        value: SecretValue,
+    ) -> Result<HarnessInstanceStatus, BackendError> {
+        match self.request(&ClientRequest::SetInstanceSecret {
+            instance: instance.to_string(),
+            name: name.to_string(),
+            value,
+        })? {
+            Reply::Instance { instance } => Ok(instance),
+            other => Err(BackendError::Transport(format!(
+                "Unexpected reply to set-instance-secret: {other:?}"
+            ))),
+        }
+    }
+
+    fn remove_instance_secret(&self, instance: &str, name: &str) -> Result<HarnessInstanceStatus, BackendError> {
+        match self.request(&ClientRequest::RemoveInstanceSecret {
+            instance: instance.to_string(),
+            name: name.to_string(),
+        })? {
+            Reply::Instance { instance } => Ok(instance),
+            other => Err(BackendError::Transport(format!(
+                "Unexpected reply to remove-instance-secret: {other:?}"
             ))),
         }
     }
@@ -532,6 +578,8 @@ mod tests {
                 version: Some("2.1.0".into()),
                 signed_in_as: Some("person@example.org".into()),
                 state_detail: None,
+                sensitive_env_set: vec![],
+                keyring_locked: false,
             }],
             new_thread: NewThreadStart::default(),
             last_pick: LastPick::default(),
@@ -733,6 +781,54 @@ mod tests {
 
         drop(rx);
         server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn live_backend_sends_set_and_remove_instance_secret() {
+        let dir = std::env::temp_dir().join(format!("crowbar-ls-secret-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("person.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+
+        let server = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap();
+                stream
+                    .write_all(&encode_frame(&serde_json::json!({"version": VERSION_1})))
+                    .unwrap();
+                let raw: serde_json::Value =
+                    serde_json::from_slice(&read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap()).unwrap();
+                let mut status = sample_snapshot().instances.remove(0);
+                let reply = match serde_json::from_value::<ClientRequest>(raw.clone()).unwrap() {
+                    ClientRequest::SetInstanceSecret { name, .. } => {
+                        status.config.sensitive_env.push(name.clone());
+                        status.sensitive_env_set.push(name);
+                        Reply::Instance { instance: status }
+                    }
+                    ClientRequest::RemoveInstanceSecret { .. } => Reply::Instance { instance: status },
+                    other => panic!("unexpected request: {other:?}"),
+                };
+                seen.push(raw);
+                stream.write_all(&encode_frame(&ServerMessage::Reply(reply))).unwrap();
+            }
+            seen
+        });
+
+        let backend = LiveLeverBackend::new(sock, None, dir.join("launcher.sock"));
+        let saved = backend
+            .set_instance_secret("opencode", "API_KEY", SecretValue::new("sk-test"))
+            .unwrap();
+        assert_eq!(saved.sensitive_env_set, vec!["API_KEY".to_string()]);
+        let removed = backend.remove_instance_secret("opencode", "API_KEY").unwrap();
+        assert!(removed.config.sensitive_env.is_empty());
+
+        let seen = server.join().unwrap();
+        assert_eq!(seen[0]["op"], "set-instance-secret");
+        assert_eq!(seen[1]["op"], "remove-instance-secret");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

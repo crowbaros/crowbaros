@@ -678,7 +678,10 @@ pub fn harnesses_add(lever: &mut Connection, opts: &AddHarnessArgs) -> Result<En
         models: InstanceModelsConfig::default(),
         watch_paths: Vec::new(),
     };
-    let reply = lever.request(&ClientRequest::AddInstance { instance: config })?;
+    let reply = lever.request(&ClientRequest::AddInstance {
+        instance: config,
+        secrets: BTreeMap::new(),
+    })?;
     if refused(&reply).is_some() {
         return Ok(Ended::Failed);
     }

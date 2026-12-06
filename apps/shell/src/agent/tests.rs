@@ -5159,6 +5159,8 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
                     version: None,
                     signed_in_as: None,
                     state_detail: None,
+                    sensitive_env_set: Vec::new(),
+                    keyring_locked: false,
                 },
                 HarnessInstanceStatus {
                     config: HarnessInstanceConfig {
@@ -5182,6 +5184,8 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
                     version: None,
                     signed_in_as: None,
                     state_detail: None,
+                    sensitive_env_set: Vec::new(),
+                    keyring_locked: false,
                 },
             ],
             new_thread: NewThreadStart::default(),

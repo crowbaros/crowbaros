@@ -1,0 +1,681 @@
+//! Bus-free integration tests for sensitive harness environment variables
+//! kept in the keyring (Issue #631, ADR 0062).
+//!
+//! Exercises Lever's `Service` directly against `MemoryKeyring`, a file-backed
+//! `SettingsManager`, a real SQLite `Store`, a real `Log`, and a fake
+//! `HarnessFactory` that captures spawned environments — never touching the
+//! host's session bus or keyring.
+
+mod common;
+
+use common::TempDir;
+use common::fake_harness::{FakeHarnessFactory, FakeHarnessHandle};
+use crowbar_ipc::protocol::{HarnessInstanceConfig, HarnessKind, InstanceState};
+use crowbar_lever::harness::{Harness, HarnessConfig, HarnessFactory, HarnessLaunchOptions, HarnessSpawnError};
+use crowbar_lever::keyring::{Keyring, KeyringError, KeyringSignal, MemoryKeyring};
+use crowbar_lever::log::Log;
+use crowbar_lever::probe::{InstanceProber, ProbeResult};
+use crowbar_lever::service::{Service, unix_now};
+use crowbar_lever::settings::{LeverSettings, SettingsManager};
+use crowbar_lever::store::Store;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+struct RecordingFactory {
+    spawned: Arc<Mutex<Vec<HarnessConfig>>>,
+    inner: FakeHarnessFactory,
+}
+
+impl RecordingFactory {
+    fn new() -> (Self, Arc<Mutex<Vec<HarnessConfig>>>) {
+        let spawned = Arc::new(Mutex::new(Vec::new()));
+        let inner = FakeHarnessHandle::new(Default::default()).factory();
+        (
+            Self {
+                spawned: Arc::clone(&spawned),
+                inner,
+            },
+            spawned,
+        )
+    }
+}
+
+impl HarnessFactory for RecordingFactory {
+    fn spawn(
+        &mut self,
+        config: &HarnessConfig,
+        options: HarnessLaunchOptions,
+    ) -> Result<Box<dyn Harness>, HarnessSpawnError> {
+        self.spawned.lock().unwrap().push(config.clone());
+        self.inner.spawn(config, options)
+    }
+}
+
+struct FakeProber {
+    keyring: Arc<dyn Keyring>,
+}
+
+impl InstanceProber for FakeProber {
+    fn probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
+        let (sensitive_env_set, keyring_locked, state_detail) = if instance.sensitive_env.is_empty() {
+            (Vec::new(), false, None)
+        } else {
+            match self.keyring.status(&instance.id, &instance.sensitive_env) {
+                crowbar_lever::keyring::KeyringStatus::Locked(msg) => (Vec::new(), true, Some(msg)),
+                crowbar_lever::keyring::KeyringStatus::Unlocked { set } => (set, false, None),
+            }
+        };
+        if !instance.enabled {
+            return ProbeResult {
+                installed: true,
+                state: InstanceState::Off,
+                version: None,
+                signed_in_as: None,
+                state_detail: None,
+                sensitive_env_set,
+                keyring_locked,
+            };
+        }
+        if !instance.sensitive_env.is_empty() && keyring_locked {
+            return ProbeResult {
+                installed: true,
+                state: InstanceState::Locked,
+                version: Some("2.4.1".into()),
+                signed_in_as: None,
+                state_detail,
+                sensitive_env_set: Vec::new(),
+                keyring_locked: true,
+            };
+        }
+        let state = match instance.kind {
+            HarnessKind::Acp => InstanceState::Ready,
+            HarnessKind::OpenCode | HarnessKind::ClaudeCode => InstanceState::SignedIn,
+        };
+        ProbeResult {
+            installed: true,
+            state,
+            version: Some("2.4.1".into()),
+            signed_in_as: None,
+            state_detail: None,
+            sensitive_env_set,
+            keyring_locked: false,
+        }
+    }
+}
+
+fn wait_for_probe(svc: &mut Service, log: &mut Log) {
+    for _ in 0..100 {
+        let effects = svc.on_probe_ready(log);
+        if !effects.broadcasts.is_empty() || !effects.replies.is_empty() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn make_service(
+    dir: &TempDir,
+    initial_settings: Option<LeverSettings>,
+    keyring: Arc<MemoryKeyring>,
+) -> (
+    Service,
+    Log,
+    Arc<Mutex<Vec<HarnessConfig>>>,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
+    let settings_path = dir.0.join("lever.json");
+    if let Some(cfg) = initial_settings {
+        crowbar_lever::settings::write_settings_file(&settings_path, &cfg).unwrap();
+    }
+    let db_path = dir.0.join("lever.sqlite");
+    let log_path = dir.0.join("lever.log");
+    let store = Store::open(&db_path, unix_now()).unwrap();
+    let log = Log::open(log_path.clone()).unwrap();
+    let settings_mgr = SettingsManager::from_file(settings_path.clone());
+    let (factory, spawned) = RecordingFactory::new();
+    let kr_dyn: Arc<dyn Keyring> = keyring;
+    let svc = Service::with_settings_and_keyring(
+        store,
+        settings_mgr,
+        Box::new(factory),
+        Box::new(FakeProber {
+            keyring: Arc::clone(&kr_dyn),
+        }),
+        kr_dyn,
+        None,
+        dir.0.join("tools.sock"),
+        Duration::from_secs(30),
+        Duration::from_secs(5),
+        Duration::from_millis(50),
+        Duration::from_millis(50),
+    );
+    (svc, log, spawned, settings_path, db_path, log_path)
+}
+
+fn find_instance<'a>(reply: &'a Value, id: &str) -> &'a Value {
+    reply["instances"]
+        .as_array()
+        .expect("instances array")
+        .iter()
+        .find(|i| i["id"] == id)
+        .unwrap_or_else(|| panic!("instance {id} missing in {reply}"))
+}
+
+fn bytes_contain(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+#[test]
+fn sensitive_value_never_reaches_file_record_log_or_any_reply() {
+    let dir = TempDir::new();
+    let keyring = MemoryKeyring::unlocked();
+    let (mut svc, mut log, factory, settings_path, db_path, log_path) = make_service(&dir, None, Arc::clone(&keyring));
+    wait_for_probe(&mut svc, &mut log);
+
+    let sentinel = "sk-crowbar-secret-never-leak-84729104";
+
+    // Add a custom ACP instance with a plain var first.
+    let add_out = svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({
+            "op": "add-instance",
+            "instance": {
+                "id": "work-acp",
+                "kind": "acp",
+                "name": "Work ACP",
+                "accent": "#5EC287",
+                "enabled": true,
+                "program": "/bin/true",
+                "env": { "BASE_URL": "https://api.example.org", "API_KEY": "old-plain" }
+            }
+        }),
+        &mut log,
+    );
+    assert_eq!(add_out.reply.as_ref().unwrap()["reply"], "instance");
+    wait_for_probe(&mut svc, &mut log);
+
+    // Move API_KEY into the keyring with the sentinel secret.
+    let set_out = svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({
+            "op": "set-instance-secret",
+            "instance": "work-acp",
+            "name": "API_KEY",
+            "value": sentinel,
+        }),
+        &mut log,
+    );
+    let set_reply = set_out.reply.expect("set-instance-secret reply");
+    assert_eq!(set_reply["reply"], "instance", "{set_reply}");
+    assert_eq!(set_reply["instance"]["sensitive_env"], json!(["API_KEY"]));
+    assert_eq!(set_reply["instance"]["sensitive_env_set"], json!(["API_KEY"]));
+    assert!(set_reply["instance"]["env"].get("API_KEY").is_none());
+    assert!(!set_reply.to_string().contains(sentinel));
+    for b in &set_out.broadcasts {
+        assert!(!b.message.to_string().contains(sentinel));
+    }
+    wait_for_probe(&mut svc, &mut log);
+
+    // Every person-socket and surface-socket inspection reply must omit the secret.
+    for is_person in [true, false] {
+        let insts = svc.handle_request(1, is_person, false, &json!({ "op": "instances" }), &mut log);
+        let reply = insts.reply.expect("instances reply");
+        assert!(!reply.to_string().contains(sentinel));
+        let work = find_instance(&reply, "work-acp");
+        if is_person {
+            assert_eq!(work["sensitive_env"], json!(["API_KEY"]));
+            assert_eq!(work["sensitive_env_set"], json!(["API_KEY"]));
+        } else {
+            assert!(work.get("sensitive_env").is_none() || work["sensitive_env"] == json!([]));
+            assert!(work.get("sensitive_env_set").is_none() || work["sensitive_env_set"] == json!([]));
+            assert!(work.get("keyring_locked").is_none() || work["keyring_locked"] == json!(false));
+        }
+
+        let status = svc.handle_request(1, is_person, false, &json!({ "op": "status" }), &mut log);
+        assert!(!status.reply.unwrap().to_string().contains(sentinel));
+    }
+
+    // Start a thread on `work-acp` and confirm the harness received the secret
+    // in its spawn environment (while Debug redacts it).
+    let send_out = svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({ "op": "send", "thread": null, "instance": "work-acp", "text": "hello" }),
+        &mut log,
+    );
+    let send_reply = send_out.reply.expect("send reply");
+    assert_eq!(send_reply["reply"], "sent", "{send_reply}");
+    assert!(!send_reply.to_string().contains(sentinel));
+    let thread_id = send_reply["thread"].as_str().unwrap().to_string();
+
+    let cfg = factory.lock().unwrap().last().cloned().expect("harness spawned");
+    assert!(
+        cfg.env.iter().any(|(k, v)| k == "API_KEY" && v == sentinel),
+        "expected secret in harness spawn env"
+    );
+    assert!(
+        !format!("{cfg:?}").contains(sentinel),
+        "HarnessConfig Debug must redact env values"
+    );
+
+    // Resume reply on person socket must not contain the sentinel.
+    let resumed = svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({ "op": "resume", "thread": thread_id }),
+        &mut log,
+    );
+    assert!(!resumed.reply.unwrap().to_string().contains(sentinel));
+
+    // Settings file holds only the variable name, never the value.
+    let settings_raw = std::fs::read_to_string(&settings_path).unwrap();
+    assert!(settings_raw.contains("\"sensitive_env\""), "{settings_raw}");
+    assert!(settings_raw.contains("\"API_KEY\""), "{settings_raw}");
+    assert!(!settings_raw.contains(sentinel), "secret leaked into lever.json");
+    assert!(!settings_raw.contains("old-plain"), "plain copy should be removed");
+
+    // Lever's log must not contain the sentinel.
+    let log_raw = std::fs::read_to_string(&log_path).unwrap();
+    assert!(!log_raw.contains(sentinel), "secret leaked into lever.log");
+
+    // Lever's SQLite record (main db and WAL/SHM if any) must not contain the sentinel.
+    for ext in ["", "-wal", "-shm"] {
+        let path = std::path::PathBuf::from(format!("{}{ext}", db_path.display()));
+        if path.exists() {
+            let bytes = std::fs::read(&path).unwrap();
+            assert!(
+                !bytes_contain(&bytes, sentinel.as_bytes()),
+                "secret leaked into {}",
+                path.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn locked_state_refusals_and_automatic_recovery_at_unlock_without_a_bus() {
+    let dir = TempDir::new();
+    let keyring = MemoryKeyring::locked();
+    keyring.seed("secret-acp", "API_KEY", "sk-locked-then-unlocked");
+
+    let mut cfg = LeverSettings::default();
+    cfg.instances.push(HarnessInstanceConfig {
+        id: "secret-acp".into(),
+        kind: HarnessKind::Acp,
+        name: "Secret ACP".into(),
+        accent: "#49D7E8".into(),
+        enabled: true,
+        program: "/bin/true".into(),
+        config_dir: None,
+        args: Vec::new(),
+        env: BTreeMap::new(),
+        sensitive_env: vec!["API_KEY".into()],
+        free_hosted_models: false,
+        models: Default::default(),
+        watch_paths: Vec::new(),
+    });
+    cfg.instances.push(HarnessInstanceConfig {
+        id: "plain-acp".into(),
+        kind: HarnessKind::Acp,
+        name: "Plain ACP".into(),
+        accent: "#6D8191".into(),
+        enabled: true,
+        program: "/bin/true".into(),
+        config_dir: None,
+        args: Vec::new(),
+        env: BTreeMap::new(),
+        sensitive_env: Vec::new(),
+        free_hosted_models: false,
+        models: Default::default(),
+        watch_paths: Vec::new(),
+    });
+
+    let (mut svc, mut log, factory, _settings_path, _db_path, _log_path) =
+        make_service(&dir, Some(cfg), Arc::clone(&keyring));
+    let (signal, notifier) = KeyringSignal::new().unwrap();
+    svc.set_keyring_signal(signal);
+    wait_for_probe(&mut svc, &mut log);
+
+    // Locked status reported on person socket.
+    let insts = svc.handle_request(1, true, false, &json!({ "op": "instances" }), &mut log);
+    let sec = find_instance(insts.reply.as_ref().unwrap(), "secret-acp");
+    assert_eq!(sec["state"], "locked", "{sec}");
+    assert_eq!(sec["keyring_locked"], true, "{sec}");
+    assert!(sec.get("sensitive_env_set").is_none());
+
+    // Every operation that reads or mutates the instance's secrets is refused `locked`.
+    let send_err = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "thread": null, "instance": "secret-acp", "text": "hi" }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(send_err["code"], "locked", "{send_err}");
+    assert!(
+        factory.lock().unwrap().is_empty(),
+        "locked instance must start no harness"
+    );
+
+    // Verify no thread record was created on refusal.
+    let list = svc
+        .handle_request(1, true, false, &json!({ "op": "list" }), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(list["threads"].as_array().unwrap().len(), 0);
+
+    for req in [
+        json!({ "op": "models", "instance": "secret-acp" }),
+        json!({ "op": "efforts", "instance": "secret-acp", "model": "m1" }),
+        json!({ "op": "commands", "instance": "secret-acp" }),
+        json!({ "op": "set-instance-secret", "instance": "secret-acp", "name": "API_KEY", "value": "v2" }),
+        json!({ "op": "remove-instance-secret", "instance": "secret-acp", "name": "API_KEY" }),
+        json!({ "op": "remove-instance", "id": "secret-acp" }),
+        json!({
+            "op": "update-instance",
+            "instance": {
+                "id": "secret-acp",
+                "kind": "acp",
+                "name": "Secret ACP",
+                "accent": "#49D7E8",
+                "enabled": true,
+                "program": "/bin/true",
+                "sensitive_env": []
+            }
+        }),
+        json!({
+            "op": "add-instance",
+            "instance": {
+                "id": "another-secret",
+                "kind": "acp",
+                "name": "Another Secret",
+                "accent": "#49D7E8",
+                "enabled": true,
+                "program": "/bin/true"
+            },
+            "secrets": { "TOKEN": "val" }
+        }),
+    ] {
+        let rep = svc.handle_request(1, true, false, &req, &mut log).reply.unwrap();
+        assert_eq!(rep["reply"], "error", "expected refusal for {req}, got {rep}");
+        assert_eq!(rep["code"], "locked", "expected locked for {req}, got {rep}");
+    }
+
+    // Surface socket cannot call secret ops at all.
+    for op in ["set-instance-secret", "remove-instance-secret"] {
+        let rep = svc
+            .handle_request(
+                2,
+                false,
+                false,
+                &json!({ "op": op, "instance": "secret-acp", "name": "API_KEY", "value": "x" }),
+                &mut log,
+            )
+            .reply
+            .unwrap();
+        assert_eq!(rep["code"], "unsupported", "{rep}");
+    }
+
+    // Unrelated instance with no sensitive_env can still be removed while locked.
+    let rm_plain = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "remove-instance", "id": "plain-acp" }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(rm_plain["reply"], "ok", "{rm_plain}");
+
+    // Unlock the keyring and fire the watcher signal: Lever recovers by itself.
+    keyring.set_locked(false);
+    notifier.notify();
+    let _ = svc.on_keyring_changed(&mut log);
+    wait_for_probe(&mut svc, &mut log);
+
+    let insts_after = svc
+        .handle_request(1, true, false, &json!({ "op": "instances" }), &mut log)
+        .reply
+        .unwrap();
+    let sec_after = find_instance(&insts_after, "secret-acp");
+    assert_eq!(sec_after["state"], "ready", "{sec_after}");
+    assert!(sec_after.get("keyring_locked").is_none());
+    assert_eq!(sec_after["sensitive_env_set"], json!(["API_KEY"]));
+
+    // Starting a thread now succeeds and passes the secret to the harness.
+    let send_ok = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "thread": null, "instance": "secret-acp", "text": "go" }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(send_ok["reply"], "sent", "{send_ok}");
+    let envs: Vec<Vec<(String, String)>> = factory.lock().unwrap().iter().map(|c| c.env.clone()).collect();
+    assert_eq!(envs.len(), 1);
+    assert!(
+        envs[0]
+            .iter()
+            .any(|(k, v)| k == "API_KEY" && v == "sk-locked-then-unlocked"),
+        "expected secret in harness env"
+    );
+}
+
+#[test]
+fn removing_variable_instance_or_resetting_builtin_removes_keyring_entries() {
+    let dir = TempDir::new();
+    let keyring = MemoryKeyring::unlocked();
+    let (mut svc, mut log, _factory, _settings_path, _db_path, _log_path) =
+        make_service(&dir, None, Arc::clone(&keyring));
+    wait_for_probe(&mut svc, &mut log);
+
+    // Add a custom instance with two secrets atomically via `add-instance`.
+    let added = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({
+                "op": "add-instance",
+                "instance": {
+                    "id": "custom-1",
+                    "kind": "acp",
+                    "name": "Custom 1",
+                    "accent": "#49D7E8",
+                    "enabled": true,
+                    "program": "/bin/true"
+                },
+                "secrets": {
+                    "KEY_A": "secret-a",
+                    "KEY_B": "secret-b"
+                }
+            }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(added["reply"], "instance", "{added}");
+    assert!(keyring.contains("custom-1", "KEY_A"));
+    assert!(keyring.contains("custom-1", "KEY_B"));
+
+    // Remove KEY_A via `remove-instance-secret`.
+    let rm_a = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "remove-instance-secret", "instance": "custom-1", "name": "KEY_A" }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(rm_a["reply"], "instance", "{rm_a}");
+    assert!(!keyring.contains("custom-1", "KEY_A"));
+    assert!(keyring.contains("custom-1", "KEY_B"));
+
+    // Store a secret on built-in `opencode` too so we verify cross-instance isolation.
+    let set_oc = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "set-instance-secret", "instance": "opencode", "name": "OPENAI_API_KEY", "value": "oc-key" }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(set_oc["reply"], "instance", "{set_oc}");
+    assert!(keyring.contains("opencode", "OPENAI_API_KEY"));
+
+    // Removing `custom-1` deletes its remaining secret KEY_B, leaving `opencode` intact.
+    let rm_inst = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "remove-instance", "id": "custom-1" }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(rm_inst["reply"], "ok", "{rm_inst}");
+    assert!(keyring.keys_for("custom-1").is_empty());
+    assert!(keyring.contains("opencode", "OPENAI_API_KEY"));
+
+    // Resetting built-in `opencode` removes its keyring secret too.
+    let reset_oc = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "reset-instance", "id": "opencode" }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(reset_oc["reply"], "instance", "{reset_oc}");
+    assert!(keyring.keys_for("opencode").is_empty());
+    wait_for_probe(&mut svc, &mut log);
+
+    // Keyring failure returns `keyring-error` and does not persist the variable name.
+    keyring.fail_next(KeyringError::Failed("simulated daemon error".into()));
+    let fail = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "set-instance-secret", "instance": "opencode", "name": "BROKEN", "value": "val" }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(fail["code"], "keyring-error", "{fail}");
+    let insts = svc
+        .handle_request(1, true, false, &json!({ "op": "instances" }), &mut log)
+        .reply
+        .unwrap();
+    let oc = find_instance(&insts, "opencode");
+    assert!(oc.get("sensitive_env").is_none());
+}
+
+#[test]
+fn rotating_a_sensitive_value_passes_the_new_secret_to_the_next_harness_start() {
+    let dir = TempDir::new();
+    let keyring = MemoryKeyring::unlocked();
+    let (mut svc, mut log, factory, _settings_path, _db_path, _log_path) =
+        make_service(&dir, None, Arc::clone(&keyring));
+    wait_for_probe(&mut svc, &mut log);
+
+    let add = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({
+                "op": "add-instance",
+                "instance": {
+                    "id": "rot-acp",
+                    "kind": "acp",
+                    "name": "Rotate ACP",
+                    "accent": "#49D7E8",
+                    "enabled": true,
+                    "program": "/bin/true"
+                },
+                "secrets": { "API_KEY": "secret-v1" }
+            }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(add["reply"], "instance", "{add}");
+    wait_for_probe(&mut svc, &mut log);
+
+    let s1 = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "thread": null, "instance": "rot-acp", "text": "one" }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(s1["reply"], "sent", "{s1}");
+    assert!(
+        factory.lock().unwrap()[0]
+            .env
+            .iter()
+            .any(|(k, v)| k == "API_KEY" && v == "secret-v1")
+    );
+
+    // Rotate the secret in place while the variable name stays in `sensitive_env`.
+    let rot = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "set-instance-secret", "instance": "rot-acp", "name": "API_KEY", "value": "secret-v2" }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(rot["reply"], "instance", "{rot}");
+    wait_for_probe(&mut svc, &mut log);
+
+    // A new thread starts a fresh harness process with `secret-v2`.
+    let s2 = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "thread": null, "instance": "rot-acp", "text": "two" }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(s2["reply"], "sent", "{s2}");
+    assert!(
+        factory.lock().unwrap()[1]
+            .env
+            .iter()
+            .any(|(k, v)| k == "API_KEY" && v == "secret-v2")
+    );
+}

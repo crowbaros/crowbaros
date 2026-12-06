@@ -217,13 +217,18 @@ impl RunningLever {
         ]);
         cmd.args(extra);
         // Lever reads the person's OpenCode settings and store: in a test, the
-        // person has none, unless the test gives them some.
+        // person has none, unless the test gives them some. Also keep host
+        // session bus / keyring isolated so tests never touch the host keyring.
         let home = dir.join("lever-home");
+        let runtime = dir.join("lever-runtime");
+        std::fs::create_dir_all(&runtime).unwrap();
         cmd.env("HOME", &home)
             .env("XDG_CONFIG_HOME", home.join(".config"))
             .env("XDG_DATA_HOME", home.join(".local/share"))
+            .env("XDG_RUNTIME_DIR", &runtime)
             .env("CROWBAR_BIN", "");
         for key in [
+            "DBUS_SESSION_BUS_ADDRESS",
             "OPENCODE_CONFIG",
             "OPENCODE_CONFIG_DIR",
             "OPENCODE_CONFIG_CONTENT",

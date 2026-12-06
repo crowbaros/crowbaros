@@ -749,6 +749,36 @@ def passwd_rekeys_the_keyring(out):
             and only(lines, "reply") == UNLOCKED and only(lines, "keyring") == "KEYRING unlocked"
             and only(lines, "lookup") == KEYRING_SECRET and only(lines, "lock") == "0"
             and only(lines, "locked-after-lock") == "false")
+# Lever's sensitive environment variables in the person's keyring (ADR 0062, #631).
+LEVER_SENSITIVE_ENV_CHECK_PATH = rootfs.HERE / "checks/lever_sensitive_env_check.sh"
+LEVER_SENSITIVE_ENV_CHECK = (
+    f"PERSON_UID={image.PERSON_UID}\n"
+    f"LAB_PASSWORD={shlex.quote(image.LAB_ACCOUNT['password'])}\n"
+    + LEVER_SENSITIVE_ENV_CHECK_PATH.read_text()
+)
+
+
+def lever_sensitive_env_works_with_keyring(out):
+    """Whether Lever keeps a sensitive env value in the keyring (never in
+    lever.json, lever.sqlite, its log, or a reply), reports locked when the
+    keyring locks, recovers by itself at unlock, passes the value to a harness
+    started after a Lever restart, and removes it when the instance is removed."""
+    lines = labelled(out)
+    return (only(lines, "set-reply") == "ok"
+            and only(lines, "daemon-locked") == "true"
+            and only(lines, "locked-state") == "locked"
+            and only(lines, "locked-send-code") == "locked"
+            and only(lines, "recovered-state") == "ready"
+            and only(lines, "recovered-set") == "yes"
+            and only(lines, "send-reply") == "sent"
+            and only(lines, "env-match") == "yes"
+            and only(lines, "file-has-name") == "1"
+            and only(lines, "leaked") == "0"
+            and only(lines, "remove-reply") == "ok"
+            and only(lines, "keyring-after-remove") == "gone"
+            and only(lines, "prompts") == "0")
+
+
 # The person's notification service (ADR 0041), which their session bus
 # starts on first use, and where it reaches the shell.
 NOTIFY_PROGRAM = "/usr/local/bin/crowbar-notify"
@@ -1911,6 +1941,9 @@ CHECKS = [
     ("the person's password is in no process's arguments and no log",
      keyring_step("hidden"),
      lambda out: password_in_no_arguments_or_log(out)),
+    ("Lever keeps sensitive harness env values in the keyring across restart and recovers at unlock",
+     LEVER_SENSITIVE_ENV_CHECK,
+     lambda out: lever_sensitive_env_works_with_keyring(out)),
     ("the launcher starts the session bus again after a kill, and logs it",
      PERSON_IN_GUEST + BUS_IN_GUEST
      + "l=$(launcher); b=$(bus); kill -KILL \"$b\"; a=; "

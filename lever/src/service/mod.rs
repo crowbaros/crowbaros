@@ -46,6 +46,7 @@ use crate::fulcrum;
 use crate::harness::{
     Harness, HarnessConfig, HarnessDialect, HarnessEvent, HarnessFactory, HarnessLaunchOptions, HarnessSpawnError,
 };
+use crate::keyring::{Keyring, LockedKeyring};
 use crate::log::{Event, Log};
 use crate::probe::InstanceProber;
 use crate::settings::{self, LeverSettings, SettingsManager};
@@ -410,14 +411,44 @@ impl PendingActions {
 
 impl Service {
     /// Constructs Lever's production service backed by a watched
-    /// [`SettingsManager`] (`~/.config/crowbaros/lever.json`) and a
-    /// non-blocking [`InstanceProber`].
+    /// [`SettingsManager`] (`~/.config/crowbaros/lever.json`), a non-blocking
+    /// [`InstanceProber`], and a [`Keyring`].
     #[allow(clippy::too_many_arguments)]
     pub fn with_settings(
+        store: Store,
+        settings_mgr: SettingsManager,
+        harness_factory: Box<dyn HarnessFactory>,
+        prober: Box<dyn InstanceProber>,
+        fulcrum_wayland_socket: Option<PathBuf>,
+        tool_socket: PathBuf,
+        idle_timeout: Duration,
+        stop_timeout: Duration,
+        wake_quiet: Duration,
+        discovery_debounce: Duration,
+    ) -> Self {
+        Self::with_settings_and_keyring(
+            store,
+            settings_mgr,
+            harness_factory,
+            prober,
+            std::sync::Arc::new(LockedKeyring),
+            fulcrum_wayland_socket,
+            tool_socket,
+            idle_timeout,
+            stop_timeout,
+            wake_quiet,
+            discovery_debounce,
+        )
+    }
+
+    /// Constructs Lever's service with an explicit [`Keyring`] seam.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_settings_and_keyring(
         store: Store,
         mut settings_mgr: SettingsManager,
         harness_factory: Box<dyn HarnessFactory>,
         prober: Box<dyn InstanceProber>,
+        keyring: std::sync::Arc<dyn Keyring>,
         fulcrum_wayland_socket: Option<PathBuf>,
         tool_socket: PathBuf,
         idle_timeout: Duration,
@@ -431,7 +462,7 @@ impl Service {
             settings_mgr.apply_legacy_default_mode_if_no_file(&legacy_mode);
         }
         let last_pick = store.last_pick().unwrap_or_default();
-        let instances = instances::InstanceCoordinator::new(settings_mgr, prober, last_pick, true, true);
+        let instances = instances::InstanceCoordinator::new(settings_mgr, prober, keyring, last_pick, true, true);
         let mut svc = Self::build(
             store,
             instances,
@@ -511,9 +542,11 @@ impl Service {
         }
         let last_pick = store.last_pick().unwrap_or_default();
         let settings_mgr = SettingsManager::in_memory(lever_settings);
+        let keyring: std::sync::Arc<dyn Keyring> = std::sync::Arc::new(LockedKeyring);
         let instances = instances::InstanceCoordinator::new(
             settings_mgr,
-            Box::new(instances::StaticReadyProber),
+            Box::new(instances::StaticReadyProber::new(std::sync::Arc::clone(&keyring))),
+            keyring,
             last_pick,
             false,
             false,
@@ -598,6 +631,19 @@ impl Service {
         self.cgroups = cgroups;
     }
 
+    /// Replaces the keyring seam (and updates the in-process static prober for
+    /// unit tests without a session bus).
+    pub fn set_keyring_for_tests(&mut self, keyring: std::sync::Arc<dyn Keyring>) {
+        self.instances.keyring = std::sync::Arc::clone(&keyring);
+        let prober = Box::new(instances::StaticReadyProber::new(keyring));
+        let mut probed = HashMap::new();
+        for inst in &self.instances.settings.settings().instances {
+            probed.insert(inst.id.clone(), prober.quick_probe(inst));
+        }
+        self.instances.probed = probed;
+        self.instances.probe_runner = crate::probe::ProbeRunner::new(prober).ok();
+    }
+
     /// Drains queued `crowbar_agent_context_v1` and `crowbar_thread_socket_v1`
     /// events on Lever's persistent Fulcrum Wayland connection and resolves
     /// any in-turn waits woken by desktop window events.
@@ -607,7 +653,31 @@ impl Service {
         }
         self.sync_fulcrum_wayland_generation();
         self.pump_tree_bridge();
+        let desktop_locked = self
+            .fulcrum_wayland
+            .as_ref()
+            .and_then(FulcrumWaylandManager::is_desktop_locked)
+            .unwrap_or(false);
+        let desktop_unlocked = self.instances.last_desktop_locked && !desktop_locked;
+        self.instances.last_desktop_locked = desktop_locked;
         let mut effects = self.process_waits();
+        if desktop_unlocked && self.instances.probed.values().any(|p| p.keyring_locked) {
+            let affected: Vec<HarnessInstanceConfig> = self
+                .instances
+                .settings
+                .settings()
+                .instances
+                .iter()
+                .filter(|inst| !inst.sensitive_env.is_empty())
+                .cloned()
+                .collect();
+            if !affected.is_empty()
+                && let Some(runner) = self.instances.probe_runner.as_mut()
+            {
+                let generation = runner.request_probe(affected);
+                self.instances.requested_gen = generation;
+            }
+        }
         self.refresh_idle_timers();
         effects.broadcasts.extend(self.turns.activity_changed());
         effects.replies.extend(self.take_peer_replies());
@@ -1441,8 +1511,8 @@ impl Service {
             }
         }
         let cfg = self
-            .harness_config_for(instance_id)
-            .ok_or_else(|| format!("Harness instance '{instance_id}' is not configured."))?;
+            .resolve_harness_config(instance_id)
+            .map_err(|err| err.message().to_string())?;
         let free_hosted_models = self.free_hosted_models_for(instance_id);
         self.refresh_actions();
         let thread_id = key.thread_id().map(str::to_string);

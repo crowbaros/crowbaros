@@ -42,7 +42,10 @@ pub struct LeverSettingsView {
     pub open_dropdown: Option<Dropdown>,
     pub color_picker_open: bool,
     pub adding_env: bool,
+    pub new_env_sensitive: bool,
+    pub editing_secret_var: Option<String>,
     pub adding_model: bool,
+    pub wiz_new_env_sensitive: bool,
     root_focus: FocusHandle,
     sidebar_focus: [FocusHandle; PageId::ALL.len()],
     focus_pool: RefCell<FocusPool<String>>,
@@ -54,6 +57,8 @@ pub struct LeverSettingsView {
     pub args_input: Entity<TextInput>,
     pub new_env_key_input: Entity<TextInput>,
     pub new_env_val_input: Entity<TextInput>,
+    pub new_env_secret_input: Entity<TextInput>,
+    pub edit_secret_input: Entity<TextInput>,
     pub new_model_id_input: Entity<TextInput>,
     pub new_model_name_input: Entity<TextInput>,
     // Add-wizard inputs
@@ -65,6 +70,7 @@ pub struct LeverSettingsView {
     pub wiz_args_input: Entity<TextInput>,
     pub wiz_new_env_key_input: Entity<TextInput>,
     pub wiz_new_env_val_input: Entity<TextInput>,
+    pub wiz_new_env_secret_input: Entity<TextInput>,
     did_initial_probe: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -82,6 +88,22 @@ fn make_input(
             .with_inner_height(30.0)
             .with_inner_padding(8.0);
         input.set_monospace(mono);
+        input.set_palette(palette);
+        input
+    })
+}
+
+fn make_masked_input(
+    placeholder: &str,
+    max_len: usize,
+    palette: UiPalette,
+    cx: &mut Context<LeverSettingsView>,
+) -> Entity<TextInput> {
+    cx.new(|cx| {
+        let mut input = TextInput::new_masked(placeholder, max_len, cx)
+            .with_submit_cancel_keys(false)
+            .with_inner_height(30.0)
+            .with_inner_padding(8.0);
         input.set_palette(palette);
         input
     })
@@ -123,6 +145,8 @@ impl LeverSettingsView {
         let args_input = make_input("e.g. acp", 512, true, palette, cx);
         let new_env_key_input = make_input("VARIABLE_NAME", 128, true, palette, cx);
         let new_env_val_input = make_input("Value", 512, true, palette, cx);
+        let new_env_secret_input = make_masked_input("Secret value", 512, palette, cx);
+        let edit_secret_input = make_masked_input("New secret value", 512, palette, cx);
         let new_model_id_input = make_input("provider/model-id", 160, true, palette, cx);
         let new_model_name_input = make_input("Display name", 120, false, palette, cx);
 
@@ -134,6 +158,7 @@ impl LeverSettingsView {
         let wiz_args_input = make_input("e.g. acp", 512, true, palette, cx);
         let wiz_new_env_key_input = make_input("VARIABLE_NAME", 128, true, palette, cx);
         let wiz_new_env_val_input = make_input("Value", 512, true, palette, cx);
+        let wiz_new_env_secret_input = make_masked_input("Secret value", 512, palette, cx);
 
         let mut subs = Vec::new();
         for entity in [
@@ -281,7 +306,10 @@ impl LeverSettingsView {
             open_dropdown: None,
             color_picker_open: false,
             adding_env: false,
+            new_env_sensitive: false,
+            editing_secret_var: None,
             adding_model: false,
+            wiz_new_env_sensitive: false,
             root_focus,
             sidebar_focus,
             focus_pool: RefCell::new(FocusPool::new()),
@@ -292,6 +320,8 @@ impl LeverSettingsView {
             args_input,
             new_env_key_input,
             new_env_val_input,
+            new_env_secret_input,
+            edit_secret_input,
             new_model_id_input,
             new_model_name_input,
             wiz_name_input,
@@ -302,6 +332,7 @@ impl LeverSettingsView {
             wiz_args_input,
             wiz_new_env_key_input,
             wiz_new_env_val_input,
+            wiz_new_env_secret_input,
             did_initial_probe: false,
             _subscriptions: subs,
         };
@@ -320,17 +351,33 @@ impl LeverSettingsView {
         }
     }
 
+    pub fn clear_secret_inputs(&mut self, cx: &mut Context<Self>) {
+        self.new_env_secret_input.update(cx, |i, cx| {
+            let _ = i.take_text(cx);
+        });
+        self.edit_secret_input.update(cx, |i, cx| {
+            let _ = i.take_text(cx);
+        });
+        self.wiz_new_env_secret_input.update(cx, |i, cx| {
+            let _ = i.take_text(cx);
+        });
+        self.editing_secret_var = None;
+    }
+
     pub fn open_add_wizard(&mut self, cx: &mut Context<Self>) {
         if self.state.request_start_add_wizard() {
             self.open_dropdown = None;
             self.color_picker_open = false;
             self.adding_env = false;
+            self.new_env_sensitive = false;
             self.adding_model = false;
+            self.wiz_new_env_sensitive = false;
+            self.clear_secret_inputs(cx);
             self.sync_wizard_inputs(cx);
         }
     }
 
-    fn all_inputs(&self) -> [&Entity<TextInput>; 17] {
+    fn all_inputs(&self) -> [&Entity<TextInput>; 20] {
         [
             &self.name_input,
             &self.accent_input,
@@ -339,6 +386,8 @@ impl LeverSettingsView {
             &self.args_input,
             &self.new_env_key_input,
             &self.new_env_val_input,
+            &self.new_env_secret_input,
+            &self.edit_secret_input,
             &self.new_model_id_input,
             &self.new_model_name_input,
             &self.wiz_name_input,
@@ -349,6 +398,7 @@ impl LeverSettingsView {
             &self.wiz_args_input,
             &self.wiz_new_env_key_input,
             &self.wiz_new_env_val_input,
+            &self.wiz_new_env_secret_input,
         ]
     }
 

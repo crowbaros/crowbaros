@@ -198,7 +198,13 @@ locked until the unlock helper unlocks it, with no prompt, that the password
 is in no process's arguments and no log, that a login password that is not
 the keyring's unlocks the desktop and leaves the keyring locked, that
 `passwd` gives the keyring the person's new password, that locking the
-desktop leaves the keyring unlocked, that `notify-send` as the person starts the notification service under their bus, as them, which answers as
+desktop leaves the keyring unlocked, that Lever keeps a harness instance's
+sensitive environment variable in the keyring (never in `lever.json`,
+`lever.sqlite`, its log, or a reply), reports the instance `locked` and refuses
+`send` while the keyring is locked, recovers by itself when `crowbar-unlock`
+unlocks it, passes the value to a harness started after a Lever restart, and
+removes it from the keyring when the instance is removed
+(`checks/lever_sensitive_env_check.sh`), that `notify-send` as the person starts the notification service under their bus, as them, which answers as
 CrowbarOS's and passes the notification to the shell through a socket only
 the shell's account and the person's group may enter, and the shell, locked,
 drops it and logs that without its words, that `crowbar-install`, as the

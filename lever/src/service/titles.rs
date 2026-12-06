@@ -667,8 +667,8 @@ impl Service {
         let record = self.store.get_thread(&ask.thread_id)?.ok_or_else(gone)?;
         let prompt = title_prompt(&record, ask.asked);
         let config = self
-            .harness_config_for(&instance_id)
-            .ok_or_else(|| format!("Harness instance '{instance_id}' is not configured."))?;
+            .resolve_harness_config(&instance_id)
+            .map_err(|err| err.message().to_string())?;
         Ok((instance_id, model, prompt, config))
     }
 

@@ -6,6 +6,7 @@
 use crowbar_lever::cgroup::{CgroupManager, DEFAULT_CGROUP_DIR};
 use crowbar_lever::channel::{Channel, Peer};
 use crowbar_lever::claude::ProductionHarnessFactory;
+use crowbar_lever::keyring::{Keyring, KeyringSignal, SecretServiceKeyring};
 use crowbar_lever::log::{Event, Log};
 use crowbar_lever::mcp;
 use crowbar_lever::probe::SystemInstanceProber;
@@ -583,11 +584,13 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
     if let Some(err) = settings_mgr.error() {
         let _ = log.write(Event::Error, &format!("harness settings: {err}"));
     }
-    let mut service = Service::with_settings(
+    let keyring: std::sync::Arc<dyn Keyring> = std::sync::Arc::new(SecretServiceKeyring);
+    let mut service = Service::with_settings_and_keyring(
         store,
         settings_mgr,
         Box::new(ProductionHarnessFactory),
-        Box::new(SystemInstanceProber),
+        Box::new(SystemInstanceProber::new(std::sync::Arc::clone(&keyring))),
+        keyring,
         options.fulcrum_wayland_socket,
         tool_socket.clone(),
         options.idle_timeout,
@@ -595,6 +598,9 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         options.wake_quiet,
         options.discovery_debounce,
     );
+    if let Some(keyring_signal) = KeyringSignal::spawn_dbus_watcher() {
+        service.set_keyring_signal(keyring_signal);
+    }
     service.set_cgroups(cgroups);
     if let Some(path) = options.services_report {
         service.set_services_report(path);
@@ -629,6 +635,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         let discovery_fds = service.discovery_fds();
         let settings_watcher_fd = service.settings_watcher_fd();
         let probe_fd = service.probe_fd();
+        let keyring_fd = service.keyring_fd();
         let actions_watcher_fd = service.actions_watcher_fd();
         let capture_worker_fd = service.capture_worker_fd();
         let tree_bridge_fd = service.tree_bridge_fd();
@@ -728,6 +735,15 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
             i
         });
         let probe_idx = probe_fd.map(|fd| {
+            let i = pollfds.len();
+            pollfds.push(libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            });
+            i
+        });
+        let keyring_idx = keyring_fd.map(|fd| {
             let i = pollfds.len();
             pollfds.push(libc::pollfd {
                 fd,
@@ -866,6 +882,13 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
             && pollfds[i].revents & libc::POLLIN != 0
         {
             let got = service.on_probe_ready(log);
+            effects.broadcasts.extend(got.broadcasts);
+            effects.replies.extend(got.replies);
+        }
+        if let Some(i) = keyring_idx
+            && pollfds[i].revents & libc::POLLIN != 0
+        {
+            let got = service.on_keyring_changed(log);
             effects.broadcasts.extend(got.broadcasts);
             effects.replies.extend(got.replies);
         }

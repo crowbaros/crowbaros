@@ -3,13 +3,16 @@
 //! flat editor or 3-step Add harness wizard) using CrowbarOS's `DESIGN.md`
 //! palette.
 
-use crate::state::{ACCENT_SWATCHES, AddHarnessWizard, AddStep, LeverSettingsState, parse_hex_color};
+use crate::state::{
+    ACCENT_SWATCHES, AddHarnessWizard, AddStep, LeverSettingsState, SensitiveVarState, parse_hex_color,
+    sensitive_var_state,
+};
 use crate::view::LeverSettingsView;
 use crate::view::widgets::{
     accent_u32, attach_activation, attach_activation_custom_border, disconnected_notice, ghost_action,
     ghost_icon_action, hairline, harness_icon, status_line, subtle_button, switch,
 };
-use crowbar_ipc::protocol::{HarnessInstanceStatus, HarnessKind};
+use crowbar_ipc::protocol::{HarnessInstanceStatus, HarnessKind, SecretValue};
 use crowbar_ui::{
     FONT_MONO, RADIUS_CARD, RADIUS_CONTROL, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL,
     UiPalette,
@@ -265,7 +268,9 @@ fn render_left_rail(
                     this.spawn_preload_selected_models(cx);
                     this.color_picker_open = false;
                     this.adding_env = false;
+                    this.new_env_sensitive = false;
                     this.adding_model = false;
+                    this.clear_secret_inputs(cx);
                     this.sync_detail_inputs(cx);
                 }
                 cx.notify();
@@ -708,10 +713,11 @@ fn render_instance_detail(
             palette,
         ));
 
-    // 6. Environment section (plain text variables; + Add variable reveals inputs inline)
+    // 6. Environment section (plain and sensitive variables; + Add variable reveals inputs inline)
     let draft_env: Vec<(String, String)> = draft
         .map(|d| d.env.clone())
         .unwrap_or_else(|| inst.config.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+    let sensitive_env = &inst.config.sensitive_env;
 
     pane = pane
         .child(
@@ -742,21 +748,28 @@ fn render_instance_detail(
                         palette,
                         view.action_cb(cx, |this, _, cx| {
                             this.adding_env = !this.adding_env;
+                            if !this.adding_env {
+                                this.new_env_sensitive = false;
+                                this.clear_secret_inputs(cx);
+                            }
                             cx.notify();
                         }),
                     )
                 }),
         )
-        .when(draft_env.is_empty() && !view.adding_env, |d| {
-            d.child(
-                div()
-                    .px(px(20.0))
-                    .py(px(6.0))
-                    .text_size(px(TEXT_SUPPORTING))
-                    .text_color(rgb(palette.muted))
-                    .child("No environment variables set."),
-            )
-        });
+        .when(
+            draft_env.is_empty() && sensitive_env.is_empty() && !view.adding_env,
+            |d| {
+                d.child(
+                    div()
+                        .px(px(20.0))
+                        .py(px(6.0))
+                        .text_size(px(TEXT_SUPPORTING))
+                        .text_color(rgb(palette.muted))
+                        .child("No environment variables set."),
+                )
+            },
+        );
 
     for (idx, (k, v)) in draft_env.iter().enumerate() {
         let rm_env_id = format!("detail-rm-env-{idx}");
@@ -799,43 +812,255 @@ fn render_instance_detail(
         );
     }
 
+    for (idx, key) in sensitive_env.iter().enumerate() {
+        let var_state = sensitive_var_state(inst, key);
+        let is_locked = var_state == SensitiveVarState::Locked;
+        let is_editing = !is_locked && view.editing_secret_var.as_deref() == Some(key.as_str());
+        let dot_color = match var_state {
+            SensitiveVarState::Set => palette.success,
+            SensitiveVarState::NotSet => palette.muted,
+            SensitiveVarState::Locked => palette.warning,
+        };
+        let label_color = match var_state {
+            SensitiveVarState::Set | SensitiveVarState::NotSet => palette.muted,
+            SensitiveVarState::Locked => palette.warning,
+        };
+        let edit_btn_id = format!("detail-edit-secret-{idx}");
+        let edit_btn_focus = view.focus_for(&edit_btn_id, cx);
+        let edit_btn_focused = edit_btn_focus.is_focused(window);
+        let rm_sec_id = format!("detail-rm-secret-{idx}");
+        let rm_sec_focus = view.focus_for(&rm_sec_id, cx);
+        let rm_sec_focused = rm_sec_focus.is_focused(window);
+        let key_for_edit = key.clone();
+        let key_for_remove = key.clone();
+
+        pane = pane.child(
+            div()
+                .w_full()
+                .px(px(20.0))
+                .py(px(6.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .truncate()
+                                .font_family(FONT_MONO)
+                                .text_size(px(TEXT_TECHNICAL))
+                                .text_color(rgb(palette.text))
+                                .child(key.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(rgb(dot_color)))
+                                .child(
+                                    div()
+                                        .text_size(px(TEXT_SUPPORTING))
+                                        .text_color(rgb(label_color))
+                                        .child(var_state.label()),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .when(!is_locked, |d| {
+                            d.child(ghost_action(
+                                edit_btn_id,
+                                if is_editing {
+                                    "Cancel"
+                                } else if var_state == SensitiveVarState::Set {
+                                    "Replace"
+                                } else {
+                                    "Set"
+                                },
+                                false,
+                                connected,
+                                &edit_btn_focus,
+                                edit_btn_focused,
+                                palette,
+                                view.action_cb(cx, move |this, _, cx| {
+                                    if this.editing_secret_var.as_deref() == Some(key_for_edit.as_str()) {
+                                        this.editing_secret_var = None;
+                                        this.edit_secret_input.update(cx, |i, cx| {
+                                            let _ = i.take_text(cx);
+                                        });
+                                    } else {
+                                        this.editing_secret_var = Some(key_for_edit.clone());
+                                        this.edit_secret_input.update(cx, |i, cx| {
+                                            let _ = i.take_text(cx);
+                                        });
+                                    }
+                                    cx.notify();
+                                }),
+                            ))
+                        })
+                        .child(ghost_icon_action(
+                            rm_sec_id,
+                            "×",
+                            format!("Remove sensitive variable {key}"),
+                            false,
+                            connected && !is_locked,
+                            &rm_sec_focus,
+                            rm_sec_focused,
+                            palette,
+                            view.action_cb(cx, move |this, _, cx| {
+                                if this.editing_secret_var.as_deref() == Some(key_for_remove.as_str()) {
+                                    this.editing_secret_var = None;
+                                    this.edit_secret_input.update(cx, |i, cx| {
+                                        let _ = i.take_text(cx);
+                                    });
+                                }
+                                this.state.remove_sensitive_env(&key_for_remove, this.backend.as_ref());
+                                cx.notify();
+                            }),
+                        )),
+                ),
+        );
+
+        if is_editing {
+            let save_sec_id = format!("detail-save-secret-{idx}");
+            let save_sec_focus = view.focus_for(&save_sec_id, cx);
+            let save_sec_focused = save_sec_focus.is_focused(window);
+            let key_for_save = key.clone();
+            pane = pane.child(
+                div()
+                    .w_full()
+                    .px(px(20.0))
+                    .pb(px(8.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(div().flex_1().child(view.edit_secret_input.clone()))
+                    .child(subtle_button(
+                        save_sec_id,
+                        "Save",
+                        true,
+                        false,
+                        connected,
+                        &save_sec_focus,
+                        save_sec_focused,
+                        palette,
+                        view.action_cb(cx, move |this, _, cx| {
+                            let val = SecretValue::new(this.edit_secret_input.read(cx).text().to_string());
+                            if this.state.set_sensitive_env(&key_for_save, val, this.backend.as_ref()) {
+                                this.edit_secret_input.update(cx, |i, cx| {
+                                    let _ = i.take_text(cx);
+                                });
+                                this.editing_secret_var = None;
+                            }
+                            cx.notify();
+                        }),
+                    )),
+            );
+        }
+    }
+
     if view.adding_env {
         let add_env_focus = view.focus_for("detail-add-env", cx);
         let add_env_focused = add_env_focus.is_focused(window);
+        let sens_sw_focus = view.focus_for("detail-add-env-sensitive", cx);
+        let sens_sw_focused = sens_sw_focus.is_focused(window);
+        let is_sensitive = view.new_env_sensitive;
         pane = pane.child(
             div()
                 .w_full()
                 .px(px(20.0))
                 .py(px(8.0))
                 .flex()
-                .items_center()
+                .flex_col()
                 .gap(px(8.0))
-                .child(div().w(px(150.0)).child(view.new_env_key_input.clone()))
-                .child(div().flex_1().child(view.new_env_val_input.clone()))
-                .child(subtle_button(
-                    "detail-add-env",
-                    "Add",
-                    false,
-                    false,
-                    connected,
-                    &add_env_focus,
-                    add_env_focused,
-                    palette,
-                    view.action_cb(cx, |this, _, cx| {
-                        let k = this.new_env_key_input.read(cx).text().to_string();
-                        let v = this.new_env_val_input.read(cx).text().to_string();
-                        if this.state.add_env_var(&k, v, this.backend.as_ref()) {
-                            this.new_env_key_input.update(cx, |i, cx| {
-                                let _ = i.take_text(cx);
-                            });
-                            this.new_env_val_input.update(cx, |i, cx| {
-                                let _ = i.take_text(cx);
-                            });
-                            this.adding_env = false;
-                        }
-                        cx.notify();
-                    }),
-                )),
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(div().w(px(150.0)).child(view.new_env_key_input.clone()))
+                        .child(div().flex_1().child(if is_sensitive {
+                            view.new_env_secret_input.clone()
+                        } else {
+                            view.new_env_val_input.clone()
+                        }))
+                        .child(subtle_button(
+                            "detail-add-env",
+                            "Add",
+                            false,
+                            false,
+                            connected,
+                            &add_env_focus,
+                            add_env_focused,
+                            palette,
+                            view.action_cb(cx, |this, _, cx| {
+                                let k = this.new_env_key_input.read(cx).text().to_string();
+                                let ok = if this.new_env_sensitive {
+                                    let v = SecretValue::new(this.new_env_secret_input.read(cx).text().to_string());
+                                    this.state.set_sensitive_env(&k, v, this.backend.as_ref())
+                                } else {
+                                    let v = this.new_env_val_input.read(cx).text().to_string();
+                                    this.state.add_env_var(&k, v, this.backend.as_ref())
+                                };
+                                if ok {
+                                    this.new_env_key_input.update(cx, |i, cx| {
+                                        let _ = i.take_text(cx);
+                                    });
+                                    this.new_env_val_input.update(cx, |i, cx| {
+                                        let _ = i.take_text(cx);
+                                    });
+                                    this.new_env_secret_input.update(cx, |i, cx| {
+                                        let _ = i.take_text(cx);
+                                    });
+                                    this.new_env_sensitive = false;
+                                    this.adding_env = false;
+                                }
+                                cx.notify();
+                            }),
+                        )),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(TEXT_SUPPORTING))
+                                .text_color(rgb(palette.muted))
+                                .child("Sensitive — keep value in the keyring, never in the file"),
+                        )
+                        .child(switch(
+                            "detail-add-env-sensitive",
+                            "Mark environment variable sensitive",
+                            is_sensitive,
+                            connected,
+                            &sens_sw_focus,
+                            sens_sw_focused,
+                            palette,
+                            view.action_cb(cx, |this, _, cx| {
+                                this.new_env_sensitive = !this.new_env_sensitive;
+                                this.new_env_secret_input.update(cx, |i, cx| {
+                                    let _ = i.take_text(cx);
+                                });
+                                cx.notify();
+                            }),
+                        )),
+                ),
         );
     }
 
@@ -1485,8 +1710,63 @@ fn render_add_wizard(
                 );
             }
 
+            for (idx, (k, _)) in wizard.sensitive_env.iter().enumerate() {
+                let rm_id = format!("wiz-rm-secret-{idx}");
+                let rm_focus = view.focus_for(&rm_id, cx);
+                let rm_focused = rm_focus.is_focused(window);
+                env_list = env_list.child(
+                    div()
+                        .w_full()
+                        .px(px(20.0))
+                        .py(px(4.0))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(TEXT_TECHNICAL))
+                                        .text_color(rgb(palette.text))
+                                        .child(k.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(TEXT_SUPPORTING))
+                                        .text_color(rgb(palette.muted))
+                                        .child("Sensitive · keyring"),
+                                ),
+                        )
+                        .child(ghost_icon_action(
+                            rm_id,
+                            "×",
+                            format!("Remove sensitive variable {k}"),
+                            false,
+                            connected,
+                            &rm_focus,
+                            rm_focused,
+                            palette,
+                            view.action_cb(cx, move |this, _, cx| {
+                                if let Some(w) = this.state.add_wizard.as_mut()
+                                    && idx < w.sensitive_env.len()
+                                {
+                                    w.sensitive_env.remove(idx);
+                                }
+                                cx.notify();
+                            }),
+                        )),
+                );
+            }
+
             let wiz_add_env_focus = view.focus_for("wiz-add-env", cx);
             let wiz_add_env_focused = wiz_add_env_focus.is_focused(window);
+            let wiz_sens_focus = view.focus_for("wiz-add-env-sensitive", cx);
+            let wiz_sens_focused = wiz_sens_focus.is_focused(window);
+            let wiz_sensitive = view.wiz_new_env_sensitive;
             body = body.child(
                 div()
                     .w_full()
@@ -1524,38 +1804,94 @@ fn render_add_wizard(
                             .text_color(rgb(palette.text))
                             .child("Environment variables"),
                     )
-                    .when(!wizard.env.is_empty(), |d| d.child(env_list))
+                    .when(!wizard.env.is_empty() || !wizard.sensitive_env.is_empty(), |d| {
+                        d.child(env_list)
+                    })
                     .child(
                         div()
                             .w_full()
                             .px(px(20.0))
                             .py(px(6.0))
                             .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(div().w(px(150.0)).child(view.wiz_new_env_key_input.clone()))
-                            .child(div().flex_1().child(view.wiz_new_env_val_input.clone()))
-                            .child(ghost_action(
-                                "wiz-add-env",
-                                "+ Add",
-                                false,
-                                connected,
-                                &wiz_add_env_focus,
-                                wiz_add_env_focused,
-                                palette,
-                                view.action_cb(cx, |this, _, cx| {
-                                    let k = this.wiz_new_env_key_input.update(cx, |i, cx| i.take_text(cx));
-                                    let v = this.wiz_new_env_val_input.update(cx, |i, cx| i.take_text(cx));
-                                    let key = k.trim();
-                                    if !key.is_empty()
-                                        && let Some(w) = this.state.add_wizard.as_mut()
-                                    {
-                                        w.env.retain(|(ek, _)| ek != key);
-                                        w.env.push((key.to_string(), v));
-                                    }
-                                    cx.notify();
-                                }),
-                            )),
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(div().w(px(150.0)).child(view.wiz_new_env_key_input.clone()))
+                                    .child(div().flex_1().child(if wiz_sensitive {
+                                        view.wiz_new_env_secret_input.clone()
+                                    } else {
+                                        view.wiz_new_env_val_input.clone()
+                                    }))
+                                    .child(ghost_action(
+                                        "wiz-add-env",
+                                        "+ Add",
+                                        false,
+                                        connected,
+                                        &wiz_add_env_focus,
+                                        wiz_add_env_focused,
+                                        palette,
+                                        view.action_cb(cx, |this, _, cx| {
+                                            let k = this.wiz_new_env_key_input.update(cx, |i, cx| i.take_text(cx));
+                                            let key = k.trim();
+                                            if key.is_empty() {
+                                                return;
+                                            }
+                                            if this.wiz_new_env_sensitive {
+                                                let v =
+                                                    this.wiz_new_env_secret_input.update(cx, |i, cx| i.take_text(cx));
+                                                if !v.is_empty()
+                                                    && let Some(w) = this.state.add_wizard.as_mut()
+                                                {
+                                                    w.env.retain(|(ek, _)| ek != key);
+                                                    w.sensitive_env.retain(|(ek, _)| ek != key);
+                                                    w.sensitive_env.push((key.to_string(), SecretValue::new(v)));
+                                                }
+                                            } else {
+                                                let v = this.wiz_new_env_val_input.update(cx, |i, cx| i.take_text(cx));
+                                                if let Some(w) = this.state.add_wizard.as_mut() {
+                                                    w.sensitive_env.retain(|(ek, _)| ek != key);
+                                                    w.env.retain(|(ek, _)| ek != key);
+                                                    w.env.push((key.to_string(), v));
+                                                }
+                                            }
+                                            cx.notify();
+                                        }),
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(px(TEXT_SUPPORTING))
+                                            .text_color(rgb(palette.muted))
+                                            .child("Sensitive — keep value in the keyring"),
+                                    )
+                                    .child(switch(
+                                        "wiz-add-env-sensitive",
+                                        "Mark new wizard variable sensitive",
+                                        wiz_sensitive,
+                                        connected,
+                                        &wiz_sens_focus,
+                                        wiz_sens_focused,
+                                        palette,
+                                        view.action_cb(cx, |this, _, cx| {
+                                            this.wiz_new_env_sensitive = !this.wiz_new_env_sensitive;
+                                            this.wiz_new_env_secret_input.update(cx, |i, cx| {
+                                                let _ = i.take_text(cx);
+                                            });
+                                            cx.notify();
+                                        }),
+                                    )),
+                            ),
                     ),
             );
         }
