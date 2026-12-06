@@ -1466,6 +1466,7 @@ impl Service {
             if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.ensure_session(thread_id, turn, &cwd, effective_existing, &mcp_servers);
             }
+            self.sync_fallback_pid(&HarnessKey::Thread(thread_id.to_string()));
             Vec::new()
         }
     }

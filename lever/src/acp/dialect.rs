@@ -546,6 +546,6 @@ impl AcpDialect for OpenCodeAcpDialect {
 pub(crate) fn dialect_for_config(config: &HarnessConfig) -> Box<dyn AcpDialect> {
     match config.dialect.unwrap_or_default() {
         HarnessDialect::OpenCodeAcp => Box::new(OpenCodeAcpDialect::default()),
-        HarnessDialect::GenericAcp => Box::new(GenericAcpDialect),
+        HarnessDialect::GenericAcp | HarnessDialect::ClaudeCode => Box::new(GenericAcpDialect),
     }
 }

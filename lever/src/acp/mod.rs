@@ -14,7 +14,7 @@
 
 mod dialect;
 mod discovery;
-mod format;
+pub(crate) mod format;
 mod history;
 mod responses;
 mod transport;

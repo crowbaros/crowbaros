@@ -7,6 +7,7 @@ pub mod actions;
 pub(crate) mod agent_ops;
 pub mod cgroup;
 pub mod channel;
+pub mod claude;
 pub mod discovery;
 pub(crate) mod fulcrum;
 pub(crate) mod handoff;

@@ -1,11 +1,11 @@
 //! Lever (`crowbar-lever`): the CrowbarOS service that runs from boot as the
 //! person, answers the shell on its surface socket and the person's clients on
-//! its person socket, drives a harness over ACP, and keeps the record of every
-//! thread in the person's home.
+//! its person socket, drives harnesses over ACP or Claude Code stream-json, and
+//! keeps the record of every thread in the person's home.
 
-use crowbar_lever::acp::AcpHarnessFactory;
 use crowbar_lever::cgroup::{CgroupManager, DEFAULT_CGROUP_DIR};
 use crowbar_lever::channel::{Channel, Peer};
+use crowbar_lever::claude::ProductionHarnessFactory;
 use crowbar_lever::log::{Event, Log};
 use crowbar_lever::mcp;
 use crowbar_lever::probe::SystemInstanceProber;
@@ -585,7 +585,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
     let mut service = Service::with_settings(
         store,
         settings_mgr,
-        Box::new(AcpHarnessFactory),
+        Box::new(ProductionHarnessFactory),
         Box::new(SystemInstanceProber),
         options.fulcrum_wayland_socket,
         tool_socket.clone(),

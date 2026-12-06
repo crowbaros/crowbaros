@@ -372,6 +372,7 @@ fn request_from_wire(r: RequestWire) -> Request {
         detail: r.detail.unwrap_or_default(),
         path: r.path,
         answers: r.answers,
+        questions: r.questions,
         state,
         answer: r.answer,
         sending: None,

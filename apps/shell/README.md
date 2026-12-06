@@ -28,8 +28,8 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
   [--theme light] [--display-width 1280] [--width 900] [--place window] [--scroll top]
 ```
 
-Its scenes are `thread`, `request`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
-`models`, `picker`, `picker-instances`, `trouble`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `delete`, `long`,
+Its scenes are `thread`, `request`, `request-question`, `request-question-multi`, `request-plan`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
+`models`, `picker`, `picker-instances`, `picker-claude`, `trouble`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `delete`, `long`,
 `waits`, `waits-list`, and `waits-many`.
 
 The bar gallery shows the real bar, a 24-pixel layer across the top, from a
@@ -204,15 +204,36 @@ historical behavior evidence, not a current Fedora workflow.
   rejoins its events; it never sends the message a second time. A delayed
   recovery reply cannot replace a later selection. A failed socket clone also
   keeps the first connection's thread discovery available for the retry.
-- A request from the harness shows in its turn: the exact command, or the file
-  and the change, with removed (`-`) and added (`+`) lines told apart in the
-  mono face, and one control per answer it offers, named as the harness names
-  them. A click sends `answer`, and so does Alt with a digit, for the answer
-  at that place of the request that has waited longest; the request's act then says in its row
-  what was answered, or that the request was withdrawn, and the card goes; a
-  request with no act the thread shows keeps its card, which says the same.
-  A request that waits is the last thing in its turn, under what the Agent
-  said of it. A request waits with no time limit, as long as
+- All waiting Lever asks on the active thread — harness permission requests
+  (exact commands, wrapped `plan` text rather than a diff block, or edits with
+  removed `-` and added `+` lines in the mono face), Share/Use requests, and
+  structured `question` prompts (`AskUserQuestion`) — dock in a unified
+  collapsible ask panel directly above the composer instead of inline cards in
+  the transcript (keeping the transcript uncluttered while one queued ask is
+  frontmost; `Ask 1/N` shows when more than one ask is waiting):
+  - *Permission, Plan, and Share asks* show a collapsible header (with status
+    dot or Share icon, `Sending…` / `Paused` state, `×` dismiss mapped to `"no"`,
+    and collapsed one-line summary), the command/diff/plan or Share target copy,
+    and full-width clickable choice rows (`Alt+1`..`9` or bare `1`..`9` when
+    unfocused, Tab + Enter, while still exposing `answer:<request>:<answer>` and
+    `share-answer:<request>:<answer>` bounds in `controls`); the request's act
+    then says in its turn row what was answered, or that it was withdrawn, and
+    any resolved ask without an act row keeps a compact historical card in the
+    turn.
+  - *Structured `question` asks* (`kind == "question"` with `questions`) show a
+    header with question counter (`1/2`) and optional `×` dismiss (`no`) button;
+    single-select radio rows or multi-select checkbox rows with `1`..`9`
+    shortcuts and optional monospace option `preview` blocks; ~180 ms
+    auto-advance after picking a single-select option; stashing any pre-existing
+    composer draft while typing into the composer supplies or overrides a
+    custom answer (clearing custom text restores the prior option selection,
+    slash command completion stays closed, and dynamic placeholder prompts
+    `"Type your own answer, or leave this blank to use the selected option"` /
+    `"Type your answer"`); footer pill controls (`Previous`, `Next question` /
+    `Submit answer(s)`, `Submitting…`, with `Enter` advancing/submitting and
+    `Alt+digit` disabled); and once answered, a compact read-only summary card
+    in the turn.
+  A request that waits is kept with no time limit, as long as
   Lever says it does, after its turn ended too: the drawer redraws it when
   summoned again and after the shell restarts, from `resume`. Stop shows
   while the thread works or a request of its waits, and withdraws it. A long
@@ -235,10 +256,11 @@ historical behavior evidence, not a current Fedora workflow.
   to revoke), pinning to a specific window ID and clearing automatically if that
   window closes (never silently following keyboard focus). When the Agent calls
   `read_clipboard`, `read_selection`, `capture_window`, `capture_display`, or an
-  input tool (`click`, `type`, `key`, etc.) without an active Share, an inline
-  Share card appears in the thread (**Share once** / **Allow in thread** / **Not now**,
+  input tool (`click`, `type`, `key`, etc.) without an active Share, a Share ask
+  docks in the panel above the composer (**Share once** / **Allow in thread** / **Not now**,
   or **Use this turn** / **Allow use** / **Not now** for window/display use, also
-  keyboard-accessible with Tab/Enter and `Alt+1/2/3`); the shell grants to Fulcrum
+  keyboard-accessible with Tab/Enter and `Alt+1/2/3`, plus bare `1/2/3` when
+  unfocused); the shell grants to Fulcrum
   over its trusted control channel before answering Lever (using atomic `grant_shares`
   when multiple shares are granted together on one press). Turn-attached
   Shares fold into the turn's work header (`Shared: Clipboard`, `Shared: Window
@@ -266,7 +288,11 @@ historical behavior evidence, not a current Fedora workflow.
   the thread cannot take now, as `/mode` while a turn works, is shown with
   the reason, and taking it changes nothing.
 - A command that needs a choice lists the choices in the same place: `/mode`
-  the modes Lever offers, `/default-mode` the modes new threads may start in,
+  the modes Lever offers (supporting all five canonical modes: `ask-first`,
+  `accept-edits`, `auto`, `plan`, and `full-access` when offered by the
+  harness; switching to an instance that does not offer a previously pending
+  mode clears that stale pending pick), `/default-mode` the modes new threads
+  may start in,
   `/free-models` whether free hosted Models are on or off, `/effort` the effort
   levels of the thread's Model, and `/model` the Models.
   The list starts on the choice the thread is at. A command typed whole, as

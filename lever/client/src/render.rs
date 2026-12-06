@@ -254,12 +254,37 @@ pub fn show_request(
                 for line in lines {
                     eprintln!("  {line}");
                 }
+            } else if request.kind == "question" {
+                let heading = plain(&request.title);
+                eprintln!("{tag} Question: {heading}");
+                if request.questions.is_empty() {
+                    for line in detail.lines() {
+                        eprintln!("  {line}");
+                    }
+                } else {
+                    for q in &request.questions {
+                        if let Some(ref h) = q.header {
+                            eprintln!("  [{}] {}", plain(h), plain(&q.prompt));
+                        } else {
+                            eprintln!("  {}", plain(&q.prompt));
+                        }
+                        for opt in &q.options {
+                            match &opt.description {
+                                Some(desc) => {
+                                    eprintln!("    {} — {} ({})", plain(&opt.id), plain(&opt.label), plain(desc))
+                                }
+                                None => eprintln!("    {} — {}", plain(&opt.id), plain(&opt.label)),
+                            }
+                        }
+                    }
+                }
             } else {
                 let what = match request.kind.as_str() {
                     "edit" => "Edit",
                     "delete" => "Delete",
                     "move" => "Move",
                     "read" => "Read",
+                    "plan" => "Plan",
                     _ => "Act",
                 };
                 let path = request.path.as_deref().map(plain).unwrap_or_default();

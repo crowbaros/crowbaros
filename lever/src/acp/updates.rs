@@ -160,6 +160,7 @@ impl AcpHarness {
             detail,
             path,
             answers,
+            questions: Vec::new(),
         });
     }
 

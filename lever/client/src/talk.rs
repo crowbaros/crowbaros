@@ -371,6 +371,7 @@ fn watch(
                             thread: thread.to_string(),
                             request: request.clone(),
                             answer: chosen.to_string(),
+                            responses: None,
                         })?;
                         asking = None;
                     } else {

@@ -159,6 +159,7 @@ fn opens_a_v4_database_with_no_modes_or_requests_and_keeps_both_after() {
                 detail: Some("ls"),
                 path: None,
                 answers: &answers,
+                questions: &[],
             },
             4,
         )
@@ -196,6 +197,7 @@ fn opens_a_v4_database_with_no_modes_or_requests_and_keeps_both_after() {
         detail: Some("rm"),
         path: None,
         answers: &answers,
+        questions: &[],
     };
     assert!(store.insert_request(&partial, 7).is_err());
     store.conn.execute_batch("DROP TRIGGER refused").unwrap();
@@ -932,6 +934,7 @@ fn sqlite_redacts_json_escaped_wrapped_pngs_in_notes_and_harness_titles() {
                 detail: Some(&raw_note),
                 path: None,
                 answers: &[],
+                questions: &[],
             },
             105,
         )
@@ -1118,5 +1121,87 @@ fn session_ids_are_scoped_per_harness_instance_and_v12_migrates_to_opencode() {
     assert!(!store.quiet_sessions("work-acp").unwrap().contains_key("ses-q"));
 
     store.close().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn requests_table_persists_structured_questions() {
+    use crowbar_ipc::protocol::{RequestQuestion, RequestQuestionOption};
+
+    let dir = std::env::temp_dir().join(format!(
+        "crowbar-lever-store-questions-{}-{}",
+        std::process::id(),
+        crate::sys::random_hex(4)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("lever.sqlite");
+    let store = Store::open(&db, 1).unwrap();
+    let turn = store
+        .begin_turn(
+            "t-q",
+            Some(NewThread {
+                title: "Question test",
+                cwd: "/tmp",
+                harness_instance: Some("claude-code"),
+                harness_name: Some("Claude Code"),
+                mode: STARTING_MODE,
+            }),
+            "hi",
+            None,
+            None,
+            1,
+        )
+        .unwrap();
+    let questions = vec![RequestQuestion {
+        id: "q-1".into(),
+        header: Some("Style".into()),
+        prompt: "Which layout?".into(),
+        multi_select: false,
+        options: vec![
+            RequestQuestionOption {
+                id: "option-1".into(),
+                label: "Compact".into(),
+                description: Some("Tighter padding".into()),
+                preview: None,
+            },
+            RequestQuestionOption {
+                id: "option-2".into(),
+                label: "Spacious".into(),
+                description: None,
+                preview: None,
+            },
+        ],
+    }];
+    let answers = vec![
+        ("option-1".into(), "Compact".into()),
+        ("option-2".into(), "Spacious".into()),
+        ("no".into(), "Refuse".into()),
+    ];
+    let saved = store
+        .insert_request(
+            &NewRequest {
+                thread_id: "t-q",
+                turn_number: turn,
+                act: None,
+                subagent: None,
+                kind: "question",
+                title: "Which layout?",
+                detail: Some("Compact: Tighter padding\nSpacious"),
+                path: None,
+                answers: &answers,
+                questions: &questions,
+            },
+            2,
+        )
+        .unwrap();
+    assert_eq!(saved.questions, questions);
+    drop(store);
+
+    let reopened = Store::open(&db, 3).unwrap();
+    let rec = reopened.get_thread("t-q").unwrap().unwrap();
+    assert_eq!(rec.turns[0].requests.len(), 1);
+    assert_eq!(rec.turns[0].requests[0].questions, questions);
+    assert_eq!(rec.turns[0].requests[0].state, "withdrawn");
+    reopened.close().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }

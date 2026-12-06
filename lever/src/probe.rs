@@ -20,9 +20,11 @@ use std::time::Duration;
 
 /// Oldest OpenCode version Lever supports.
 pub const MIN_OPENCODE_VERSION: (u64, u64, u64) = (2, 0, 0);
-/// Oldest Claude Code version Lever supports (refined in the Claude Code
-/// adapter slice).
-pub const MIN_CLAUDE_CODE_VERSION: (u64, u64, u64) = (2, 0, 0);
+/// Oldest Claude Code version Lever supports (`2.1.49` effort levels, `2.1.111`
+/// `auto` mode without opt-in flag & `xhigh`, `<=2.1.144` `apply_flag_settings`,
+/// `2.1.211` `forwardSubagentText`, `2.1.285` background subagent `can_use_tool`
+/// stdio routing).
+pub const MIN_CLAUDE_CODE_VERSION: (u64, u64, u64) = (2, 1, 285);
 /// Maximum time a `--version` check may run before Lever terminates it.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(2);
 /// Maximum bytes read from a `--version` probe.
@@ -172,22 +174,65 @@ fn probe_instance(instance: &HarnessInstanceConfig, run_version: bool) -> ProbeR
                 state_detail: None,
             },
         },
-        HarnessKind::ClaudeCode => match detect_claude_code_signin(&env) {
-            Some(who) => ProbeResult {
-                installed: true,
-                state: InstanceState::SignedIn,
-                version,
-                signed_in_as: who,
-                state_detail: None,
-            },
-            None => ProbeResult {
-                installed: true,
-                state: InstanceState::NotSignedIn,
-                version,
-                signed_in_as: None,
-                state_detail: None,
-            },
-        },
+        HarnessKind::ClaudeCode => {
+            if run_version
+                && let Some(probe) = crate::claude::probe::probe_claude_account(
+                    &program_path,
+                    &instance.args,
+                    &env,
+                    Duration::from_secs(8),
+                )
+            {
+                let effective_version = version.clone().or(probe.version);
+                if let Some(ref ver_str) = effective_version
+                    && let Some(parsed) = parse_semver(ver_str)
+                    && parsed < MIN_CLAUDE_CODE_VERSION
+                {
+                    return ProbeResult {
+                        installed: true,
+                        state: InstanceState::UnsupportedVersion,
+                        version: Some(ver_str.clone()),
+                        signed_in_as: None,
+                        state_detail: Some(format!(
+                            "Version {ver_str} is older than Lever supports (requires {}.{}.{} or newer).",
+                            MIN_CLAUDE_CODE_VERSION.0, MIN_CLAUDE_CODE_VERSION.1, MIN_CLAUDE_CODE_VERSION.2
+                        )),
+                    };
+                }
+                if probe.authenticated {
+                    return ProbeResult {
+                        installed: true,
+                        state: InstanceState::SignedIn,
+                        version: effective_version,
+                        signed_in_as: probe.signed_in_as,
+                        state_detail: None,
+                    };
+                }
+                return ProbeResult {
+                    installed: true,
+                    state: InstanceState::NotSignedIn,
+                    version: effective_version,
+                    signed_in_as: None,
+                    state_detail: None,
+                };
+            }
+            match detect_claude_code_signin(&env) {
+                Some(who) => ProbeResult {
+                    installed: true,
+                    state: InstanceState::SignedIn,
+                    version,
+                    signed_in_as: who,
+                    state_detail: None,
+                },
+                None => ProbeResult {
+                    installed: true,
+                    state: InstanceState::NotSignedIn,
+                    version,
+                    signed_in_as: None,
+                    state_detail: None,
+                },
+            }
+        }
     }
 }
 
@@ -385,9 +430,38 @@ fn detect_opencode_signin(env: &[(String, String)]) -> Option<Option<String>> {
     None
 }
 
-/// Lightweight filesystem check for Claude Code sign-in prior to the full
-/// Claude Code adapter (#633).
+/// Lightweight filesystem check for Claude Code sign-in used for quick startup
+/// probes or when `<program>` cannot run the `initialize` probe directly.
 fn detect_claude_code_signin(env: &[(String, String)]) -> Option<Option<String>> {
+    let explicit_config_dir = env
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "CLAUDE_CONFIG_DIR")
+        .map(|(_, v)| PathBuf::from(v))
+        .filter(|p| !p.as_os_str().is_empty());
+    let home_dir = env
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "HOME")
+        .map(|(_, v)| PathBuf::from(v))
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
+
+    let email = {
+        let state_json = explicit_config_dir
+            .as_ref()
+            .map(|d| d.join(".claude.json"))
+            .or_else(|| home_dir.as_ref().map(|h| h.join(".claude.json")));
+        state_json
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .and_then(|v| {
+                v.get("oauthAccount")
+                    .and_then(|a| a.get("emailAddress").or_else(|| a.get("email")))
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(crate::claude::format::sanitize_account_label)
+            })
+    };
+
     let has_api_key = env
         .iter()
         .rev()
@@ -395,21 +469,17 @@ fn detect_claude_code_signin(env: &[(String, String)]) -> Option<Option<String>>
         .map(|(_, v)| !v.trim().is_empty())
         .unwrap_or_else(|| std::env::var("ANTHROPIC_API_KEY").is_ok_and(|v| !v.trim().is_empty()));
     if has_api_key {
-        return Some(None);
+        return Some(email);
     }
-    let config_dir = env
-        .iter()
-        .rev()
-        .find(|(k, _)| k == "CLAUDE_CONFIG_DIR")
-        .map(|(_, v)| PathBuf::from(v))
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".claude")));
-    if let Some(dir) = config_dir {
+
+    let creds_dir = explicit_config_dir.or_else(|| home_dir.map(|h| h.join(".claude")));
+    if let Some(dir) = creds_dir {
         let creds = dir.join(".credentials.json");
         if let Ok(raw) = std::fs::read_to_string(&creds)
             && let Ok(serde_json::Value::Object(map)) = serde_json::from_str(&raw)
             && !map.is_empty()
         {
-            return Some(None);
+            return Some(email);
         }
     }
     None
@@ -568,6 +638,9 @@ mod tests {
         assert_eq!(parse_semver("1.9.0-beta.1"), Some((1, 9, 0)));
         assert!(parse_semver("1.9.0").unwrap() < MIN_OPENCODE_VERSION);
         assert!(parse_semver("2.4.1").unwrap() >= MIN_OPENCODE_VERSION);
+        assert!(parse_semver("2.1.284").unwrap() < MIN_CLAUDE_CODE_VERSION);
+        assert!(parse_semver("2.1.285").unwrap() >= MIN_CLAUDE_CODE_VERSION);
+        assert!(parse_semver("2.1.337").unwrap() >= MIN_CLAUDE_CODE_VERSION);
     }
 
     #[test]

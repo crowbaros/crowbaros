@@ -23,6 +23,9 @@ This workspace also holds:
 
 - `crowbar-stub-harness` (`src/bin/stub_harness.rs`): a scripted ACP v1 stub
   harness in Rust for Lever's and `crowbar-agent`'s tests.
+- `crowbar-stub-claude` (`src/bin/stub_claude.rs`): a scripted Claude Code
+  `stream-json` stdio stub binary for `lever`'s Claude Code integration tests
+  (`tests/claude_code.rs`).
 - [`client/`](client/README.md) (`crowbar-agent`): the person's terminal client
   of Lever's person socket.
 
@@ -83,8 +86,10 @@ Harness instances are never passed on Lever's command line.
   `~/.local/bin/claude`, listed and off). Built-in instances can be edited,
   switched off, or reset to defaults, and can never be removed.
 - **Kinds.** Lever currently runs `opencode` (OpenCode over ACP with its
-  config/discovery extensions) and `acp` (any generic ACP v1 command).
-  `claude-code` is listed as built-in/off until its JSON adapter lands.
+  config/discovery extensions), `claude-code` (Claude Code over its native
+  `stream-json` stdio protocol in [`src/claude/`](src/claude/mod.rs),
+  [ADR 0064](../docs/adr/0064-lever-drives-claude-code-through-the-json-it-speaks.md)),
+  and `acp` (any generic ACP v1 command).
 - **Multiple instances and OpenCode isolation.** Several instances — including
   several of the same kind — run concurrently. For an OpenCode instance given
   its own `config_dir`, Lever sets `OPENCODE_CONFIG_DIR=<config_dir>` along
@@ -392,15 +397,68 @@ ACP today:
   A harness whose mode selector offers none of these has no modes Lever sets.
   A thread keeps its mode. A new thread starts in the starting mode, Ask first
   unless the person chose Full access, and only in one the harness offers.
-  Before each turn, Lever sets the session's mode to the thread's, with
-  `session/set_config_option`, and a turn whose mode the harness refuses
-  fails. A turn stopped while its mode is set leaves the thread working until
-  the harness answers, so the next turn knows the session's mode. A thread's
-  harness that has not answered by `--stop-timeout-ms` is stopped with every
-  process in its control group, without disturbing other threads. When the
-  harness changes a session's mode itself while a turn's prompt runs, or
-  between turns, the thread takes the new mode: OpenCode leaving Plan goes to
-  `build`, so the thread is then in Full access.
+  Before each turn, Lever sets the session's mode to the thread's, and a turn
+  whose mode the harness refuses fails. A turn stopped while its mode is set
+  leaves the thread working until the harness answers, so the next turn knows
+  the session's mode. A thread's harness that has not answered by
+  `--stop-timeout-ms` is stopped with every process in its control group,
+  without disturbing other threads. When the harness changes a session's mode
+  itself while a turn's prompt runs, or between turns, the thread takes the new
+  mode (OpenCode leaving Plan goes to `build` / Full access).
+- **Claude Code (`claude-code` over `stream-json` stdio, ADR 0064).**
+  Empirically checked against `claude` `2.1.337`, `anthropics/claude-agent-sdk-python`
+  (`6a1d71ee3c28fb5d01bd4a8fe5e6fdcf41ba4981`), and `anthropics/claude-code`
+  `CHANGELOG.md` on 2026-12-05 (`MIN_CLAUDE_CODE_VERSION = (2, 1, 285)` for
+  `supportedEffortLevels` in `2.1.49`, `auto`/`xhigh` in `2.1.111`,
+  `apply_flag_settings` by `2.1.144`, `forwardSubagentText` in `2.1.211`, and
+  background subagent `can_use_tool` stdio routing in `2.1.285`):
+  - *Probes vs. thread processes.* Short-lived `initialize` probes (`probe_claude_account`
+    for `signed_in_as` + version, and short-lived `models`/`efforts`/`commands`)
+    launch with `--output-format stream-json --input-format stream-json --verbose
+    --no-session-persistence --settings {"disableAllHooks":true} --mcp-config {"mcpServers":{}}`
+    (adding `--strict-mcp-config` unless `/etc/claude-code/managed-mcp.json`
+    exists) and probe env safeguards (`ENABLE_CLAUDEAI_MCP_SERVERS=false`,
+    `CLAUDE_CODE_AUTO_CONNECT_IDE=0`, `CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL=1`), so
+    probes write no session and open no MCP servers. Persistent per-thread
+    processes launch with `--output-format stream-json --input-format stream-json
+    --verbose --permission-prompt-tool stdio --include-partial-messages
+    --allow-dangerously-skip-permissions --permission-mode=default --mcp-config
+    <0600-json>` plus `--session-id=<uuid>` (new) or `--resume=<uuid>` (resumed)
+    and `CLAUDE_CODE_FORWARD_SUBAGENT_TEXT=1`, scrubbing host Claude Code session
+    variables (`SCRUBBED_CLAUDE_ENV`, including `CLAUDECODE`,
+    `CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_HOST_SESSION_ID`,
+    `CLAUDE_CODE_CHILD_SESSION`, `CLAUDE_CODE_SESSION_ATTENDED`,
+    `CLAUDE_CODE_MESSAGING_SOCKET`, `CLAUDE_CODE_MESSAGING_TOKEN`,
+    `CLAUDE_CODE_EXECPATH`, `CLAUDE_CODE_DESKTOP_APP_VERSION`, `CLAUDE_EFFORT`,
+    `CLAUDE_PID`, `CLAUDE_AGENT_SDK_VERSION`, and `CLAUDE_CONFIG_DIR` unless
+    the instance configures its own `CLAUDE_CONFIG_DIR`).
+  - *Private `0600` `--mcp-config` hygiene.* `CROWBAR_MCP_AUTH`,
+    `CROWBAR_MCP_SOCKET`, `CROWBAR_MCP_SESSION`, and
+    `CROWBAR_MCP_META_SESSION_KEY` are never placed on `claude`'s argv or in
+    `claude`'s own process `environ`; Lever writes them solely inside a fresh
+    `O_NOFOLLOW` `0600` file under a `0700` runtime directory passed to
+    `--mcp-config` and removes that file on drop/stop/kill.
+  - *Five modes, models, effort, steers, subagents.* Lever maps the five
+    canonical modes (`ask-first` ↔ `default`, `accept-edits` ↔ `acceptEdits`,
+    `auto` ↔ `auto`, `plan` ↔ `plan`, `full-access` ↔ `bypassPermissions`) via
+    `set_permission_mode`; switches Models via `set_model`; applies per-turn
+    effort via `apply_flag_settings` (`{"effortLevel": ...}`); steers in-flight
+    turns via queued `type: "user"` NDJSON messages; and routes `Agent`
+    subagent tasks, text deltas (`forwardSubagentText`), acts, and subagent
+    `can_use_tool` prompts without creating separate top-level threads.
+  - *Permissions, CrowbarOS MCP auto-allow, `AskUserQuestion`, and `ExitPlanMode`.*
+    Read-only and Fulcrum/root-guarded `mcp__crowbar__*` tool calls
+    (`desktop_context`, `run_as_root`, `run_as_root_in_order`, Share-gated
+    clipboard/capture/input/tree/terminal tools, and non-mutating
+    non-root `crowbar describe` actions) are auto-allowed immediately in
+    `handle_can_use_tool` so Fulcrum stays the single prompt, and their act
+    titles are normalized from `mcp__crowbar__*` to `crowbar_*`. Choosing
+    `always` on a standard tool drops any `setMode` entry and forces
+    `"destination": "session"` so `.claude/settings.local.json` is never
+    mutated. `AskUserQuestion` surfaces as `kind: "question"` with structured
+    `questions` (`header`, `prompt`, `multi_select`, options with optional
+    `preview`, answering via `updatedInput.answers` keyed by verbatim question
+    text). `ExitPlanMode` surfaces as `kind: "plan"` (`Approve plan` / `Refuse`).
 - **Lever tools over MCP (stdio, no network port).** On every thread session
   Lever starts or loads (and never on probe sessions), Lever gives the ACP
   harness one Model Context Protocol (MCP) server named `crowbar` as a stdio
@@ -1181,8 +1239,8 @@ Reply:
 - `default`: the harness's default Model ID, or `null`.
 - `free_hosted_models`: Lever's saved setting.
 - `modes`: the modes Lever offers for this harness, as `{id, name}` entries:
-  those of `ask-first`, `full-access`, and `plan` the harness reports, in that
-  order. Empty when the harness reports no modes.
+  those of `ask-first`, `accept-edits`, `auto`, `plan`, and `full-access` the
+  harness supports, in that order. Empty when the harness reports no modes.
 - `steering`: `true` when the harness last started said it can take a message
   into a turn under way (see `send`).
 
@@ -1629,13 +1687,21 @@ thread's waits, working or not, and replies `{"reply":"ok","stopped":[...]}`.
 
 #### `answer`
 
-Answers a request that waits, with one of the answers it offers. Either socket
-may answer.
+Answers a request that waits, with one of the answers it offers (or with
+structured `responses` keyed by question ID for a `question` request). Either
+socket may answer.
 
 Request:
 
 ```json
 {"op":"answer","thread":"t-01a2b3c4d5e6","request":"r-01a2b3c4d5e6","answer":"once"}
+```
+
+For a structured `question` request, pass `"answer":"reply"` with
+`"responses":{"q-1":"SQLite", ...}`:
+
+```json
+{"op":"answer","thread":"t-01a2b3c4d5e6","request":"r-01a2b3c4d5e6","answer":"reply","responses":{"q-1":"SQLite"}}
 ```
 
 Reply:
@@ -1644,9 +1710,11 @@ Reply:
 {"reply":"ok"}
 ```
 
-A `request` event with `"state":"answered"` follows. Errors: `no-thread`,
-`no-request` (no such request, or it no longer waits), `invalid-answer` (not
-one the request offers), `invalid-request`.
+A `request` event with `"state":"answered"` follows (plus `thread-updated`
+if answering a `plan` request transitions the thread out of `plan`). Errors:
+`no-thread`, `no-request` (no such request, or it no longer waits),
+`invalid-answer` (not one the request offers, or missing/empty `responses`
+for a multi-question request), `invalid-request`.
 
 #### `set-mode`
 
@@ -1669,8 +1737,9 @@ Reply:
 ```
 
 A `thread-updated` event with the mode follows. Errors: `no-thread`, `working`
-(a turn of the thread is working), `invalid-mode` (not `ask-first`,
-`full-access`, or `plan`, or one the harness is known not to offer),
+(a turn of the thread is working), `invalid-mode` (not one of `ask-first`,
+`accept-edits`, `auto`, `plan`, or `full-access`, or one the harness is known
+not to offer),
 `harness-error` (the harness did not take the mode, or stopped first; the
 thread keeps the mode it had), `invalid-request`, `storage-error` (the record
 did not take the mode: the session goes back to the thread's, and a harness
@@ -1861,11 +1930,16 @@ Pushed to every connection subscribed to `thread`:
   ```
 
 - **`request`** — a request that waits for the person, and each change to
-  it. `kind` is the kind of the act it asks about, `act` that act's ID,
+  it. `kind` is the kind of the act it asks about (including `"question"` for
+  structured prompts and `"plan"` for plan approval), `act` that act's ID,
   `subagent` the subagent's `sub-...` ID when a subagent asked it,
-  `title` what the harness calls it, and `detail` the exact command, or the
-  change as lines that begin `-` and `+`. `path` is the file, for an edit. `answers` are those the harness offers, as `once`, `always`, `no`,
-  and `never`, each with the harness's `name` for it. `state` is `waiting`,
+  `title` what the harness calls it, and `detail` the exact command, plan text,
+  or the change as lines that begin `-` and `+`. `path` is the file, for an
+  edit. `answers` are those the harness offers, as `once`, `always`, `no`,
+  and `never`, each with the harness's `name` for it. For `question` requests,
+  optional `questions` carries structured items (`id`, `header`, `prompt`,
+  `multi_select`, `options` with `id`, `label`, `description`, and optional
+  `preview`). `state` is `waiting`,
   `answered` (with `answer`), or `withdrawn`:
 
   ```json

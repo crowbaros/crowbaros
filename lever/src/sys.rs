@@ -389,8 +389,24 @@ pub fn spawn_harness_in_cgroup(
     env_remove: &[&str],
     cgroup_dir: Option<&Path>,
 ) -> Result<Child, SpawnHarnessError> {
+    spawn_harness_in_cgroup_cwd(program, args, env_set, env_remove, None, cgroup_dir)
+}
+
+/// Like [`spawn_harness_in_cgroup`], also setting the child's working
+/// directory when `cwd` is `Some`.
+pub fn spawn_harness_in_cgroup_cwd(
+    program: &str,
+    args: &[String],
+    env_set: &[(String, String)],
+    env_remove: &[&str],
+    cwd: Option<&Path>,
+    cgroup_dir: Option<&Path>,
+) -> Result<Child, SpawnHarnessError> {
     let cgroup = prepare_cgroup_exec(cgroup_dir)?;
-    let cmd = harness_command(program, args, env_set, env_remove);
+    let mut cmd = harness_command(program, args, env_set, env_remove);
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
     spawn_command_with_cgroup(cmd, cgroup)
 }
 

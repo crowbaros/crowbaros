@@ -614,13 +614,34 @@ impl Service {
                 ),
             ));
         }
-        if inst.kind == HarnessKind::ClaudeCode {
-            return Err(error_outcome(
-                "unsupported",
-                &format!("Harness '{}' (Claude Code) is not supported yet.", inst.name),
-            ));
-        }
         Ok(inst.clone())
+    }
+
+    /// Updates cached sign-in status for `instance_id` when a live harness
+    /// session reports who is signed in (ADR 0064).
+    pub(super) fn note_harness_signed_in_as(&mut self, instance_id: &str, who: Option<&str>) -> Vec<Broadcast> {
+        let Some(who) = who.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Vec::new();
+        };
+        let Some(probe) = self.instances.probed.get_mut(instance_id) else {
+            return Vec::new();
+        };
+        if matches!(
+            probe.state,
+            InstanceState::NotInstalled
+                | InstanceState::UnsupportedVersion
+                | InstanceState::Off
+                | InstanceState::Locked
+        ) {
+            return Vec::new();
+        }
+        let next_who = Some(who.to_string());
+        if probe.state == InstanceState::SignedIn && probe.signed_in_as == next_who {
+            return Vec::new();
+        }
+        probe.state = InstanceState::SignedIn;
+        probe.signed_in_as = next_who;
+        vec![self.instances_broadcast()]
     }
 
     /// Resolves which harness instance ID owns an existing thread, including

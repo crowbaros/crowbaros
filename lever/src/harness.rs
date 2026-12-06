@@ -30,6 +30,8 @@ pub enum HarnessDialect {
     OpenCodeAcp,
     /// Pure ACP v1 without vendor extensions.
     GenericAcp,
+    /// Claude Code over its bidirectional `stream-json` stdio protocol (ADR 0064).
+    ClaudeCode,
 }
 
 /// Configuration for a harness Lever can start on demand.
@@ -313,7 +315,7 @@ pub enum HarnessEvent {
         thread_id: Option<String>,
         commands: Vec<HarnessCommand>,
     },
-    /// The harness asks the person before it acts.
+    /// The harness asks the person before it acts, or puts a question/plan to them.
     PermissionRequested {
         thread_id: String,
         /// The harness's session ID for the subagent that asked, when a
@@ -330,6 +332,8 @@ pub enum HarnessEvent {
         path: Option<String>,
         /// Lever's answers with the harness's names for them.
         answers: Vec<(String, String)>,
+        /// Structured questions when `kind == Some("question")`.
+        questions: Vec<crowbar_ipc::protocol::RequestQuestion>,
     },
     /// The harness withdrew a request it asked.
     PermissionWithdrawn {
@@ -451,6 +455,19 @@ pub trait Harness {
 
     /// Whether the harness handshake has completed.
     fn is_initialized(&self) -> bool;
+    /// Whether queued in-memory events are immediately ready for `on_readable()`
+    /// without waiting on `stdout_fd()` readability.
+    fn has_pending_events(&self) -> bool {
+        false
+    }
+    /// Who is signed in on this harness session, if the harness reports it (ADR 0064).
+    fn signed_in_as(&self) -> Option<&str> {
+        None
+    }
+    /// Whether the harness child was placed inside its thread cgroup.
+    fn is_in_cgroup(&self) -> bool {
+        true
+    }
     /// Structured capabilities of this harness connection.
     fn capabilities(&self) -> HarnessCapabilities;
 
@@ -536,6 +553,10 @@ pub trait Harness {
     fn cancel_session(&mut self, session_id: &str);
     /// Answers (or withdraws with `None`) a waiting permission request.
     fn answer_permission(&mut self, handle: u64, answer: Option<&str>) -> bool;
+    /// Answers a structured `question` request with keyed responses.
+    fn answer_question(&mut self, _handle: u64, _responses: &std::collections::BTreeMap<String, String>) -> bool {
+        false
+    }
 
     /// Whether a Model catalog probe is currently in flight.
     fn probing_models(&self) -> bool;

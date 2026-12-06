@@ -14,9 +14,9 @@ mod controller_tests;
 mod tests;
 
 pub use controller::{
-    AgentController, AgentEffect, AgentIntent, AgentRenderSnapshot, ClipboardShareMode, FocusTarget, RootOp,
-    ShareGrant, ShareMenuKind, ShareScope, ThreadAction, VisualShareMode, VisualShareTarget, display_folder_path,
-    join_project_place, validate_project_form,
+    AgentController, AgentEffect, AgentIntent, AgentRenderSnapshot, ClipboardShareMode, FocusTarget, PendingAskKind,
+    PendingAskSnapshot, PendingQuestionSnapshot, RootOp, ShareGrant, ShareMenuKind, ShareScope, ThreadAction,
+    VisualShareMode, VisualShareTarget, display_folder_path, join_project_place, validate_project_form,
 };
 pub use state::AgentState;
 pub use transport::{CommandSender, start_from_env};

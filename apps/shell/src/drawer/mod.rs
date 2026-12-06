@@ -328,6 +328,7 @@ enum ShellEffect {
 #[derive(Debug, PartialEq, Eq)]
 enum ViewEffect {
     SetComposerText(String),
+    SetComposerPlaceholder(String),
     SetProjectNameText(String),
     SetProjectFolderText(String),
     SyncComposerMenu { list_open: bool, rail_open: bool },
@@ -396,6 +397,7 @@ fn classify_effect(effect: AgentEffect) -> RoutedEffect {
         AgentEffect::NotifyMarkOverlay => RoutedEffect::Shell(Box::new(ShellEffect::NotifyMarkOverlay)),
         AgentEffect::RefreshWindows => RoutedEffect::Shell(Box::new(ShellEffect::RefreshWindows)),
         AgentEffect::SetComposerText(text) => RoutedEffect::View(ViewEffect::SetComposerText(text)),
+        AgentEffect::SetComposerPlaceholder(text) => RoutedEffect::View(ViewEffect::SetComposerPlaceholder(text)),
         AgentEffect::SetProjectNameText(text) => RoutedEffect::View(ViewEffect::SetProjectNameText(text)),
         AgentEffect::SetProjectFolderText(text) => RoutedEffect::View(ViewEffect::SetProjectFolderText(text)),
         AgentEffect::SyncComposerMenu { list_open, rail_open } => {
@@ -873,6 +875,8 @@ pub struct AgentSurface {
     /// What the person typed to narrow the list of threads.
     pub(crate) filter_input: Entity<crowbar_ui::TextInput>,
     _filter_sub: Subscription,
+    /// Timer that auto-advances after selecting a single-choice Q&A option.
+    pub(crate) question_advance_task: Option<Task<()>>,
     pub(crate) frame: Rc<RefCell<ControlFrame>>,
     _input_sub: Subscription,
     _project_name_sub: Subscription,
@@ -890,10 +894,11 @@ impl AgentSurface {
         popped: bool,
         cx: &mut Context<Self>,
     ) -> Self {
+        let initial_placeholder = model.read(cx).agent.composer_placeholder();
         let palette = model.read(cx).palette();
         let ui_palette = palette.to_ui_palette();
         let input = cx.new(|cx| {
-            let mut composer = Composer::new("Ask the Agent. / for commands", 16384, cx);
+            let mut composer = Composer::new(initial_placeholder, 16384, cx);
             composer.palette = palette;
             composer
         });
@@ -1038,6 +1043,7 @@ impl AgentSurface {
             picker_closed: None,
             filter_input,
             _filter_sub: filter_sub,
+            question_advance_task: None,
             frame: Rc::new(RefCell::new(ControlFrame::default())),
             _input_sub: input_sub,
             _project_name_sub: project_name_sub,
@@ -1059,6 +1065,35 @@ impl AgentSurface {
         self.picker_search.update(cx, |input, _| input.set_palette(ui_p));
         self.project_search.update(cx, |input, _| input.set_palette(ui_p));
         cx.notify();
+    }
+
+    pub(crate) fn schedule_question_auto_advance(
+        &mut self,
+        request_id: String,
+        question_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.question_advance_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(180)).await;
+            let _ = this.update(cx, |this, cx| {
+                let matches = this
+                    .model
+                    .read(cx)
+                    .agent
+                    .render_snapshot()
+                    .pending_question
+                    .is_some_and(|pq| {
+                        pq.request_id == request_id && pq.active_question.id == question_id && !pq.sending
+                    });
+                if matches {
+                    let effects = this.model.update(cx, |m, _| {
+                        m.agent
+                            .handle_intent(AgentIntent::QuestionAdvance { request: request_id })
+                    });
+                    this.apply_effects(effects, None, cx);
+                }
+            });
+        }));
     }
 
     pub(crate) fn near_bottom(&self) -> bool {
@@ -1108,6 +1143,9 @@ impl AgentSurface {
                 if self.input.read(cx).text() != text {
                     self.input.update(cx, |input, cx| input.set_text(text, cx));
                 }
+            }
+            ViewEffect::SetComposerPlaceholder(text) => {
+                self.input.update(cx, |input, cx| input.set_placeholder(text, cx));
             }
             ViewEffect::SetProjectNameText(text) => {
                 if self.project_name_input.read(cx).text() != text {

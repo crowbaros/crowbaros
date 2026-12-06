@@ -61,7 +61,7 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent login [--harness ID]     sign in to a harness instance
        crowbar-agent status                   Lever's status and available harnesses
 
-Modes are ask-first, full-access, and plan. New threads start in ask-first
+Modes are ask-first, accept-edits, auto, plan, and full-access. New threads start in ask-first
 or full-access. A command of the harness's is sent as a request that begins
 with / and its name. Ctrl-C stops the turn the Agent is working on. Ctrl-D
 leaves.";
@@ -510,7 +510,7 @@ fn command(args: &[String]) -> Result<Command, String> {
             "--mode" if mode.is_none() => {
                 let value = rest
                     .next()
-                    .ok_or("--mode needs a mode: ask-first, full-access, or plan")?;
+                    .ok_or("--mode needs a mode: ask-first, accept-edits, auto, plan, or full-access")?;
                 if value.trim().is_empty() {
                     return Err("--mode needs a non-empty mode".to_string());
                 }

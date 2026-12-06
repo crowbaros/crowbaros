@@ -1948,6 +1948,7 @@ fn sample_request(id: &str, state: RequestState) -> Request {
                 name: "Reject".into(),
             },
         ],
+        questions: Vec::new(),
         state,
         answer: None,
         sending: None,
@@ -2005,6 +2006,7 @@ fn parses_requests_modes_and_activity() {
                         name: "Reject".into()
                     },
                 ],
+                questions: Vec::new(),
                 state: RequestState::Waiting,
                 answer: None,
                 sending: None,
@@ -5049,4 +5051,256 @@ fn ending_a_wait_that_already_ended_disturbs_nothing() {
     }))
     .unwrap();
     assert!(matches!(other.into_agent_event(), Some(AgentEvent::Error { .. })));
+}
+
+#[test]
+fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
+    use super::types::{DetailLine, RequestQuestion, RequestQuestionOption, request_detail_lines};
+    use crowbar_ipc::protocol::{
+        HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstancesSnapshot,
+        NewThreadStart,
+    };
+    use std::collections::BTreeMap;
+
+    let msg = parse_lever_message(&serde_json::json!({
+        "event": "request",
+        "thread": "t-q",
+        "turn": 1,
+        "request": "r-q",
+        "kind": "question",
+        "title": "Database",
+        "detail": "Which database?",
+        "questions": [{
+            "id": "q-1",
+            "header": "Database",
+            "prompt": "Which database?",
+            "multi_select": false,
+            "options": [
+                { "id": "option-1", "label": "PostgreSQL", "description": "Acid SQL" },
+                { "id": "option-2", "label": "SQLite" }
+            ]
+        }],
+        "answers": [{ "answer": "option-1", "name": "PostgreSQL" }, { "answer": "option-2", "name": "SQLite" }, { "answer": "no", "name": "Skip" }],
+        "state": "waiting"
+    }))
+    .unwrap();
+    let req = match msg {
+        LeverMessage::Request { request, .. } => request,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(
+        req.questions,
+        vec![RequestQuestion {
+            id: "q-1".into(),
+            header: Some("Database".into()),
+            prompt: "Which database?".into(),
+            multi_select: false,
+            options: vec![
+                RequestQuestionOption {
+                    id: "option-1".into(),
+                    label: "PostgreSQL".into(),
+                    description: Some("Acid SQL".into()),
+                    preview: None,
+                },
+                RequestQuestionOption {
+                    id: "option-2".into(),
+                    label: "SQLite".into(),
+                    description: None,
+                    preview: None,
+                },
+            ],
+        }]
+    );
+    assert_eq!(req.answer_name("option-1"), "PostgreSQL");
+    assert_eq!(req.answer_name("PostgreSQL"), "PostgreSQL");
+    assert_eq!(req.answer_name("reply"), "Answered");
+    assert_eq!(req.answer_name("no"), "Skip");
+
+    // Plan and question details render as plain readable lines, never red/green diffs.
+    let plan_lines = request_detail_lines("plan", "- Step one\n+ Step two");
+    assert!(plan_lines.iter().all(|(kind, _)| *kind == DetailLine::Plain));
+    let question_lines = request_detail_lines("question", "- Option A\n+ Option B");
+    assert!(question_lines.iter().all(|(kind, _)| *kind == DetailLine::Plain));
+    let edit_lines = request_detail_lines("edit", "-old\n+new");
+    assert_eq!(edit_lines[0].0, DetailLine::Removed);
+    assert_eq!(edit_lines[1].0, DetailLine::Added);
+
+    // Switching to an instance whose modes exclude pending_mode resets pending_mode.
+    let mut state = AgentState::new(true);
+    state.connected = true;
+    state.apply(
+        AgentEvent::Instances(InstancesSnapshot {
+            instances: vec![
+                HarnessInstanceStatus {
+                    config: HarnessInstanceConfig {
+                        id: "claude-code".into(),
+                        kind: HarnessKind::ClaudeCode,
+                        name: "Claude Code".into(),
+                        accent: "#e38b55".into(),
+                        enabled: true,
+                        program: "/usr/local/bin/claude".into(),
+                        args: Vec::new(),
+                        env: BTreeMap::new(),
+                        sensitive_env: Vec::new(),
+                        config_dir: None,
+                        free_hosted_models: false,
+                        models: InstanceModelsConfig::default(),
+                        watch_paths: Vec::new(),
+                    },
+                    builtin: true,
+                    state: crowbar_ipc::protocol::InstanceState::SignedIn,
+                    version: None,
+                    signed_in_as: None,
+                    state_detail: None,
+                },
+                HarnessInstanceStatus {
+                    config: HarnessInstanceConfig {
+                        id: "opencode".into(),
+                        kind: HarnessKind::OpenCode,
+                        name: "OpenCode".into(),
+                        accent: "#74b49b".into(),
+                        enabled: true,
+                        program: "/usr/local/bin/opencode".into(),
+                        args: Vec::new(),
+                        env: BTreeMap::new(),
+                        sensitive_env: Vec::new(),
+                        config_dir: None,
+                        free_hosted_models: false,
+                        models: InstanceModelsConfig::default(),
+                        watch_paths: Vec::new(),
+                    },
+                    builtin: true,
+                    state: crowbar_ipc::protocol::InstanceState::Ready,
+                    version: None,
+                    signed_in_as: None,
+                    state_detail: None,
+                },
+            ],
+            new_thread: NewThreadStart::default(),
+            last_pick: Default::default(),
+            settings_path: None,
+            settings_error: None,
+        }),
+        true,
+    );
+    state.apply(
+        AgentEvent::Offer(Offer {
+            instance: Some("opencode".into()),
+            models: vec![ModelInfo {
+                id: "gpt-5".into(),
+                name: "GPT-5".into(),
+                provider: Some("OpenAI".into()),
+                provider_name: None,
+                starred: false,
+                added: false,
+            }],
+            modes: vec![
+                ModeInfo {
+                    id: "ask-first".into(),
+                    name: "Ask first".into(),
+                },
+                ModeInfo {
+                    id: "plan".into(),
+                    name: "Plan".into(),
+                },
+            ],
+            default_model: None,
+            free_hosted_models: false,
+            supported: true,
+            steering: true,
+        }),
+        true,
+    );
+    state.apply(
+        AgentEvent::Offer(Offer {
+            instance: Some("claude-code".into()),
+            models: vec![ModelInfo {
+                id: "sonnet".into(),
+                name: "Sonnet".into(),
+                provider: Some("Claude".into()),
+                provider_name: None,
+                starred: false,
+                added: false,
+            }],
+            modes: vec![
+                ModeInfo {
+                    id: "ask-first".into(),
+                    name: "Ask first".into(),
+                },
+                ModeInfo {
+                    id: "accept-edits".into(),
+                    name: "Accept edits".into(),
+                },
+                ModeInfo {
+                    id: "auto".into(),
+                    name: "Auto".into(),
+                },
+                ModeInfo {
+                    id: "plan".into(),
+                    name: "Plan".into(),
+                },
+                ModeInfo {
+                    id: "full-access".into(),
+                    name: "Full access".into(),
+                },
+            ],
+            default_model: None,
+            free_hosted_models: false,
+            supported: true,
+            steering: true,
+        }),
+        true,
+    );
+    state.pick_mode("accept-edits");
+    assert_eq!(state.pending_mode.as_deref(), Some("accept-edits"));
+
+    // Cached offer reset on instance switch.
+    state.pick_instance_model("opencode", "gpt-5");
+    assert_eq!(state.pending_mode, None);
+
+    // Non-cached Offer reset on instance switch.
+    state.instance_offers.clear();
+    state.pending_mode = Some("auto".into());
+    state.apply(
+        AgentEvent::Offer(Offer {
+            instance: Some("opencode".into()),
+            models: vec![],
+            modes: vec![ModeInfo {
+                id: "ask-first".into(),
+                name: "Ask first".into(),
+            }],
+            default_model: None,
+            free_hosted_models: false,
+            supported: true,
+            steering: true,
+        }),
+        true,
+    );
+    assert_eq!(state.pending_mode, None);
+
+    // begin_answer_question works only for waiting question requests with non-empty responses.
+    state.thread = Some("t-q".into());
+    state.apply(
+        AgentEvent::Message {
+            thread: "t-q".into(),
+            turn: 1,
+            text: "Choose a database".into(),
+            context: None,
+            from_harness: false,
+            from_wait: false,
+        },
+        true,
+    );
+    state.apply(
+        AgentEvent::Request {
+            thread: "t-q".into(),
+            turn: 1,
+            request: req,
+        },
+        true,
+    );
+    assert_eq!(state.begin_answer_question("r-q", &BTreeMap::new()), None);
+    let mut responses = BTreeMap::new();
+    responses.insert("q-1".into(), "PostgreSQL".into());
+    assert_eq!(state.begin_answer_question("r-q", &responses).as_deref(), Some("t-q"));
 }

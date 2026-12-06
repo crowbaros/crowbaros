@@ -226,6 +226,148 @@ fn trusted_share_request_label(controller: &AgentRenderSnapshot, req: &agent::Sh
     }
 }
 
+#[derive(Clone)]
+enum DockedDismissTarget {
+    Question(String),
+    Request(String),
+    Share(String),
+}
+
+#[derive(Clone)]
+enum DockedChoiceTarget {
+    Request { request: String, answer: String },
+    Share { request: String, answer: String },
+}
+
+impl DockedChoiceTarget {
+    fn to_intent(&self) -> AgentIntent {
+        match self {
+            DockedChoiceTarget::Request { request, answer } => AgentIntent::AnswerRequest {
+                request: request.clone(),
+                answer: answer.clone(),
+            },
+            DockedChoiceTarget::Share { request, answer } => AgentIntent::AnswerShare {
+                request: request.clone(),
+                answer: answer.clone(),
+            },
+        }
+    }
+}
+
+fn request_kind_label(kind: &str) -> &'static str {
+    match kind {
+        "command" => "Run a command",
+        "edit" => "Edit a file",
+        "delete" => "Delete a file",
+        "move" => "Move a file",
+        "fetch" => "Fetch",
+        "read" => "Read a file",
+        "question" => "Question",
+        "plan" => "Plan",
+        _ => "Act",
+    }
+}
+
+fn request_card_heading(
+    req: &agent::Request,
+    subagent_title: Option<&str>,
+    kind: &str,
+    prefix_request: bool,
+) -> String {
+    match (req.subagent.as_deref(), subagent_title.filter(|s| !s.trim().is_empty())) {
+        (Some(_), Some(sub)) => format!("Subagent · {sub} · {kind}"),
+        (Some(_), None) => format!("Subagent · {kind}"),
+        (None, _) if prefix_request => format!("Request · {kind}"),
+        (None, _) => kind.to_string(),
+    }
+}
+
+fn share_request_icon(kind: &str) -> &'static str {
+    match kind {
+        "window" => "application",
+        "display" => "display",
+        "use_window" | "use_display" => "pointer",
+        _ => "clipboard",
+    }
+}
+
+fn share_request_heading(req: &agent::ShareRequest) -> String {
+    if req.is_use() {
+        format!("Use {}?", req.kind_label().to_lowercase())
+    } else {
+        format!("Share {}?", req.kind_label().to_lowercase())
+    }
+}
+
+fn share_request_choices(req: &agent::ShareRequest) -> [(&'static str, &'static str); 3] {
+    if req.is_use() {
+        [("once", "Use this turn"), ("allowance", "Allow use"), ("no", "Not now")]
+    } else {
+        [
+            ("once", "Share once"),
+            ("allowance", "Allow in thread"),
+            ("no", "Not now"),
+        ]
+    }
+}
+
+fn render_share_prompt_body(controller: &AgentRenderSnapshot, req: &agent::ShareRequest, p: Palette) -> Div {
+    let trusted_label = trusted_share_request_label(controller, req);
+    let display_label = trusted_label.as_deref().or(req.label.as_deref());
+    if matches!(req.kind.as_str(), "window" | "display" | "use_window" | "use_display")
+        && let Some(lbl) = display_label
+    {
+        let (name, detail) = match lbl.split_once(" — ") {
+            Some((n, d)) => (n.trim(), Some(d.trim())),
+            None => (lbl.trim(), None),
+        };
+        let verb = if req.is_use() {
+            "The Agent wants to use "
+        } else {
+            "The Agent wants to capture "
+        };
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .text_size(px(style::UI))
+                    .line_height(px(20.))
+                    .text_color(rgb(p.muted))
+                    .child(verb)
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.text))
+                            .child(name.to_string()),
+                    ),
+            )
+            .when_some(detail.filter(|d| !d.is_empty()), |col, path| {
+                col.child(
+                    div()
+                        .w_full()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .text_size(px(style::SMALL))
+                        .text_color(rgb(p.muted))
+                        .child(path.to_string()),
+                )
+            })
+    } else {
+        div()
+            .w_full()
+            .text_size(px(style::UI))
+            .line_height(px(20.))
+            .text_color(rgb(p.text))
+            .child(req.prompt_copy_with_label(trusted_label.as_deref()))
+    }
+}
+
 /// A button for an act that cannot be undone: the danger colour, not filled,
 /// so it never reads as the way forward.
 pub(crate) fn danger_colors(p: Palette) -> ButtonColors {
@@ -529,45 +671,25 @@ impl AgentSurface {
         turn_state: &agent::TurnState,
         req: &agent::Request,
         subagent_title: Option<&str>,
-        hinted: bool,
         p: Palette,
-        cx: &mut Context<Self>,
     ) -> Div {
         let view = agent::request_view(turn_state, req);
-        let waiting = view == agent::RequestView::Waiting;
-        let answerable = self.reachable;
         let (status, status_color) = match &view {
-            agent::RequestView::Waiting if !answerable => ("Paused".to_string(), p.muted),
+            agent::RequestView::Waiting if !self.reachable => ("Paused".to_string(), p.muted),
             agent::RequestView::Waiting => ("Waiting for you".to_string(), p.warning()),
             agent::RequestView::Sending(name) => (format!("Sending: {name}"), p.muted),
             agent::RequestView::Answered(name) => (format!("Answered: {name}"), p.muted),
             agent::RequestView::Withdrawn => ("Withdrawn".to_string(), p.muted),
         };
-        let kind = match req.kind.as_str() {
-            "command" => "Run a command",
-            "edit" => "Edit a file",
-            "delete" => "Delete a file",
-            "move" => "Move a file",
-            "fetch" => "Fetch",
-            "read" => "Read a file",
-            _ => "Act",
-        };
-        let header = match (req.subagent.as_deref(), subagent_title.filter(|s| !s.trim().is_empty())) {
-            (Some(_), Some(sub)) => format!("Subagent · {sub} · {kind}"),
-            (Some(_), None) => format!("Subagent · {kind}"),
-            (None, _) => format!("Request · {kind}"),
-        };
+        let kind = request_kind_label(&req.kind);
+        let header = request_card_heading(req, subagent_title, kind, true);
         let mut card = div()
             .w_full()
             .p(px(12.))
             .rounded(px(style::RADIUS_M))
             .bg(rgb(style::block_fill(p)))
             .border_1()
-            .border_color(rgb(if waiting && answerable {
-                p.warning()
-            } else {
-                style::hairline(p)
-            }))
+            .border_color(rgb(style::hairline(p)))
             .flex()
             .flex_col()
             .gap(px(8.))
@@ -583,7 +705,7 @@ impl AgentSurface {
                             .min_w_0()
                             .text_size(px(style::SMALL))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(if waiting { p.text } else { p.muted }))
+                            .text_color(rgb(p.muted))
                             .text_ellipsis()
                             .child(header),
                     )
@@ -596,14 +718,29 @@ impl AgentSurface {
                             .child(status),
                     ),
             );
+        card = self.append_request_meta_and_body(card, req, p);
+        card
+    }
+
+    fn append_request_meta_and_body<E: ParentElement>(&self, mut container: E, req: &agent::Request, p: Palette) -> E {
         let title = req.title.trim();
+        let redundant_question_title = req.kind == "question"
+            && !req.questions.is_empty()
+            && (title.eq_ignore_ascii_case("question")
+                || req
+                    .questions
+                    .first()
+                    .is_some_and(|q| q.header.as_deref() == Some(title) || q.prompt.trim() == title));
         if !title.is_empty()
+            && !redundant_question_title
             && title != req.detail.trim()
             && Some(title) != req.path.as_deref()
             && title_adds_to_path(title, req.path.as_deref())
         {
-            card = card.child(
+            container = container.child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .text_size(px(style::UI))
                     .line_height(px(19.))
                     .text_color(rgb(p.text))
@@ -611,8 +748,10 @@ impl AgentSurface {
             );
         }
         if let Some(path) = &req.path {
-            card = card.child(
+            container = container.child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .font_family("IBM Plex Mono")
                     .text_size(px(style::SMALL))
                     .line_height(px(18.))
@@ -620,98 +759,809 @@ impl AgentSurface {
                     .child(display_folder_path(path, self.home.as_deref())),
             );
         }
-        let lines = agent::request_detail_lines(&req.kind, &req.detail);
-        if !lines.is_empty() {
-            let mut detail = div()
-                .w_full()
-                .py(px(6.))
-                .rounded(px(style::RADIUS_S))
-                .bg(rgb(p.canvas))
-                .border_1()
-                .border_color(rgb(style::hairline(p)))
-                .overflow_hidden()
-                .flex()
-                .flex_col()
-                .font_family("IBM Plex Mono")
-                .text_size(px(style::SMALL))
-                .line_height(px(18.));
-            for (tone, line) in lines {
-                let row = div()
-                    .w_full()
-                    .child(if line.is_empty() { " ".to_string() } else { line });
-                let row = row.px(px(10.));
-                detail = detail.child(match tone {
-                    agent::DetailLine::Plain => row.text_color(rgb(p.text)),
-                    agent::DetailLine::Added => row
-                        .bg(rgb(style::mix(p.canvas, p.success(), 0.14)))
-                        .text_color(rgb(p.text)),
-                    agent::DetailLine::Removed => row
-                        .bg(rgb(style::mix(p.canvas, p.danger(), 0.14)))
-                        .text_color(rgb(p.text)),
-                });
-            }
-            card = card.child(detail);
+        let structured_question = req.kind == "question" && !req.questions.is_empty();
+        if structured_question {
+            container = container.child(Self::render_answered_question_summary(req, p));
+        } else if req.kind == "plan" && !req.detail.trim().is_empty() {
+            container = container.child(Self::render_plan_card_body(&req.detail, p));
+        } else if let Some(detail) = Self::render_request_detail_box(&req.kind, &req.detail, p) {
+            container = container.child(detail);
         }
-        if waiting {
-            let mut row = div().w_full().flex().flex_wrap().gap(px(6.));
-            for (i, choice) in req.answers.iter().enumerate() {
-                let id = format!("answer:{}:{}", req.id, choice.answer);
-                let primary = i == 0;
-                let request = req.id.clone();
-                let answer = choice.answer.clone();
+        container
+    }
 
-                row = row.child(
+    fn render_request_detail_box(kind: &str, detail: &str, p: Palette) -> Option<Div> {
+        let lines = agent::request_detail_lines(kind, detail);
+        if lines.is_empty() {
+            return None;
+        }
+        let mut box_div = div()
+            .w_full()
+            .py(px(6.))
+            .rounded(px(style::RADIUS_S))
+            .bg(rgb(p.canvas))
+            .border_1()
+            .border_color(rgb(style::hairline(p)))
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .font_family("IBM Plex Mono")
+            .text_size(px(style::SMALL))
+            .line_height(px(18.));
+        for (tone, line) in lines {
+            let row = div()
+                .w_full()
+                .min_w_0()
+                .px(px(10.))
+                .child(if line.is_empty() { " ".to_string() } else { line });
+            box_div = box_div.child(match tone {
+                agent::DetailLine::Plain => row.text_color(rgb(p.text)),
+                agent::DetailLine::Added => row
+                    .bg(rgb(style::mix(p.canvas, p.success(), 0.14)))
+                    .text_color(rgb(p.text)),
+                agent::DetailLine::Removed => row
+                    .bg(rgb(style::mix(p.canvas, p.danger(), 0.14)))
+                    .text_color(rgb(p.text)),
+            });
+        }
+        Some(box_div)
+    }
+
+    fn render_plan_card_body(detail: &str, p: Palette) -> Div {
+        const MAX_LINES: usize = 402;
+        let mut box_div = div()
+            .w_full()
+            .px(px(12.))
+            .py(px(10.))
+            .rounded(px(style::RADIUS_S))
+            .bg(rgb(p.canvas))
+            .border_1()
+            .border_color(rgb(style::hairline(p)))
+            .flex()
+            .flex_col()
+            .gap(px(4.));
+        let raw_lines: Vec<&str> = detail.lines().collect();
+        let shown = raw_lines.len().min(MAX_LINES);
+        for line in &raw_lines[..shown] {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                box_div = box_div.child(div().h(px(4.)));
+                continue;
+            }
+            if trimmed.starts_with('#') {
+                let heading = trimmed.trim_start_matches('#').trim();
+                if !heading.is_empty() {
+                    box_div = box_div.child(
+                        div()
+                            .w_full()
+                            .text_size(px(style::UI))
+                            .line_height(px(20.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.text))
+                            .child(heading.to_string()),
+                    );
+                }
+                continue;
+            }
+            box_div = box_div.child(
+                div()
+                    .w_full()
+                    .text_size(px(style::UI))
+                    .line_height(px(20.))
+                    .text_color(rgb(p.text))
+                    .child((*line).to_string()),
+            );
+        }
+        if raw_lines.len() > MAX_LINES {
+            box_div = box_div.child(
+                div()
+                    .text_size(px(style::META))
+                    .text_color(rgb(p.muted))
+                    .child(format!("… ({} more lines)", raw_lines.len() - MAX_LINES)),
+            );
+        }
+        box_div
+    }
+
+    fn render_answered_question_summary(req: &agent::Request, p: Palette) -> Div {
+        let mut box_div = div()
+            .w_full()
+            .px(px(10.))
+            .py(px(8.))
+            .rounded(px(style::RADIUS_S))
+            .bg(rgb(p.canvas))
+            .border_1()
+            .border_color(rgb(style::hairline(p)))
+            .flex()
+            .flex_col()
+            .gap(px(4.));
+        for q in &req.questions {
+            box_div = box_div.child(
+                div()
+                    .w_full()
+                    .text_size(px(style::SMALL))
+                    .line_height(px(18.))
+                    .text_color(rgb(p.text))
+                    .child(q.prompt.clone()),
+            );
+        }
+        box_div
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn docked_ask_header(
+        &self,
+        toggle_id: String,
+        lead: Option<AnyElement>,
+        label: String,
+        collapsed: bool,
+        collapsed_summary: Option<String>,
+        badges: Vec<String>,
+        dismiss: Option<(String, DockedDismissTarget, bool)>,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let mut left = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .when_some(lead, |row, el| row.child(el))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(style::SMALL))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.muted))
+                    .child(label),
+            );
+        if collapsed && let Some(summary) = collapsed_summary.filter(|s| !s.trim().is_empty()) {
+            left = left
+                .child(div().text_size(px(style::SMALL)).text_color(rgb(p.muted)).child("·"))
+                .child(
                     div()
-                        .id(SharedString::from(id.clone()))
-                        .relative()
-                        .h(px(32.))
-                        .px(px(10.))
-                        .rounded(px(style::RADIUS_S))
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(style::SMALL))
+                        .text_color(rgb(p.text))
+                        .text_ellipsis()
+                        .child(summary),
+                );
+        }
+
+        let mut right = div().flex_none().flex().items_center().gap(px(6.));
+        for badge in badges {
+            right = right.child(
+                div()
+                    .font_family("IBM Plex Mono")
+                    .text_size(px(style::META))
+                    .text_color(rgb(p.muted))
+                    .child(badge),
+            );
+        }
+        right = right.child(div().flex_none().child(icon(
+            if collapsed { "chevron-right" } else { "chevron-down" },
+            p.muted,
+            13.,
+        )));
+        if let Some((dismiss_id, target, interactive)) = dismiss {
+            right = right.child(
+                div()
+                    .id(SharedString::from(dismiss_id))
+                    .flex_none()
+                    .size(px(22.))
+                    .rounded(px(style::RADIUS_S))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(interactive, |d| {
+                        d.cursor_pointer()
+                            .hover(move |s| s.bg(rgb(style::mix(style::block_fill(p), p.text, 0.08))))
+                    })
+                    .when(!interactive, |d| d.opacity(0.45))
+                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Dismiss", p)).into())
+                    .child(icon("close", p.muted, 12.))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        cx.stop_propagation();
+                        if !this.reachable || !interactive {
+                            return;
+                        }
+                        this.question_advance_task = None;
+                        let intent = match &target {
+                            DockedDismissTarget::Question(id) => AgentIntent::QuestionDismiss { request: id.clone() },
+                            DockedDismissTarget::Request(id) => AgentIntent::AnswerRequest {
+                                request: id.clone(),
+                                answer: "no".into(),
+                            },
+                            DockedDismissTarget::Share(id) => AgentIntent::AnswerShare {
+                                request: id.clone(),
+                                answer: "no".into(),
+                            },
+                        };
+                        this.dispatch_intent(intent, w, cx);
+                        w.focus(&this.input.focus_handle(cx), cx);
+                    })),
+            );
+        }
+
+        div()
+            .id(SharedString::from(toggle_id))
+            .w_full()
+            .px(px(12.))
+            .py(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgb(style::mix(style::block_fill(p), p.text, 0.04))))
+            .on_click(cx.listener(|this, _, w, cx| {
+                this.dispatch_intent(AgentIntent::AskToggleCollapsed, w, cx);
+            }))
+            .child(left)
+            .child(right)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn docked_choice_row(
+        &self,
+        element_id: String,
+        tracked_id: String,
+        label: String,
+        answer_key: &str,
+        index: usize,
+        waiting: bool,
+        target: DockedChoiceTarget,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let answerable = waiting && self.reachable;
+        let primary = index == 0;
+        let reject = matches!(answer_key, "no" | "never");
+        let target_click = target.clone();
+        let target_enter = target;
+
+        let indicator = div()
+            .flex_none()
+            .size(px(14.))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(rgb(if primary && answerable { p.accent } else { p.muted }))
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(primary && answerable, |b| {
+                b.child(div().size(px(6.)).rounded(px(3.)).bg(rgb(p.accent)))
+            });
+
+        let mut row_btn = div()
+            .id(SharedString::from(element_id))
+            .relative()
+            .tab_index(0)
+            .w_full()
+            .px(px(8.))
+            .py(px(6.))
+            .rounded(px(style::RADIUS_S))
+            .border_1()
+            .border_color(transparent_black())
+            .when(primary && answerable, |b| {
+                b.bg(rgb(style::mix(style::block_fill(p), p.accent, 0.14)))
+            })
+            .when(answerable, |b| {
+                b.cursor_pointer()
+                    .hover(move |s| s.bg(rgb(style::mix(style::block_fill(p), p.text, 0.06))))
+                    .focus(move |s| s.border_color(rgb(p.focus)))
+            })
+            .when(!answerable, |b| b.opacity(0.45))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(indicator)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(style::SMALL))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(if reject {
+                        style::mix(p.muted, p.text, 0.72)
+                    } else {
+                        p.text
+                    }))
+                    .child(label),
+            );
+
+        if answerable && index < 9 {
+            row_btn = row_btn.child(
+                div()
+                    .flex_none()
+                    .px(px(5.))
+                    .py(px(1.))
+                    .rounded(px(4.))
+                    .bg(rgb(p.canvas))
+                    .border_1()
+                    .border_color(rgb(p.line))
+                    .font_family("IBM Plex Mono")
+                    .text_size(px(style::META))
+                    .text_color(rgb(p.muted))
+                    .child(format!("Alt+{}", index + 1)),
+            );
+        }
+
+        row_btn
+            .child(tracked(&self.frame, tracked_id, false))
+            .on_click(cx.listener(move |this, _, w, cx| {
+                if !this.reachable || !waiting {
+                    return;
+                }
+                this.question_advance_task = None;
+                this.dispatch_intent(target_click.to_intent(), w, cx);
+                w.focus(&this.input.focus_handle(cx), cx);
+            }))
+            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                cx.stop_propagation();
+                if !this.reachable || !waiting {
+                    return;
+                }
+                this.question_advance_task = None;
+                this.dispatch_intent(target_enter.to_intent(), w, cx);
+                w.focus(&this.input.focus_handle(cx), cx);
+            }))
+    }
+
+    fn pending_ask_panel(
+        &self,
+        controller: &AgentRenderSnapshot,
+        ask: &agent::PendingAskSnapshot,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        match &ask.kind {
+            agent::PendingAskKind::Question(pq) => self.pending_question_panel(pq, ask.pending_count, p, cx),
+            agent::PendingAskKind::Request {
+                request,
+                subagent_title,
+                sending,
+            } => {
+                let waiting = sending.is_none();
+                let interactive = self.reachable && waiting;
+                let dot_color = if interactive { p.warning() } else { p.muted };
+                let lead = div().size(px(6.)).rounded(px(3.)).bg(rgb(dot_color)).into_any_element();
+                let label = request_card_heading(
+                    request,
+                    subagent_title.as_deref(),
+                    request_kind_label(&request.kind),
+                    false,
+                );
+                let summary = request
+                    .path
+                    .as_deref()
+                    .map(|path| display_folder_path(path, self.home.as_deref()))
+                    .or_else(|| (!request.title.trim().is_empty()).then(|| request.title.trim().to_string()))
+                    .or_else(|| {
+                        request
+                            .detail
+                            .lines()
+                            .map(str::trim)
+                            .find(|l| !l.is_empty())
+                            .map(str::to_string)
+                    });
+
+                let mut badges = Vec::new();
+                if !self.reachable {
+                    badges.push("Paused".to_string());
+                } else if let Some(status) = sending {
+                    badges.push(format!("Sending: {status}…"));
+                } else if ask.pending_count > 1 {
+                    badges.push(format!("Ask 1/{}", ask.pending_count));
+                }
+
+                let dismiss = request.answers.iter().any(|a| a.answer == "no").then(|| {
+                    (
+                        format!("pending-ask-dismiss:{}", request.id),
+                        DockedDismissTarget::Request(request.id.clone()),
+                        interactive,
+                    )
+                });
+
+                let mut panel = div()
+                    .w_full()
+                    .rounded(px(style::RADIUS_L))
+                    .bg(rgb(style::block_fill(p)))
+                    .border_1()
+                    .border_color(rgb(p.line))
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .child(self.docked_ask_header(
+                        format!("pending-ask-toggle:{}", request.id),
+                        Some(lead),
+                        label,
+                        ask.collapsed,
+                        summary,
+                        badges,
+                        dismiss,
+                        p,
+                        cx,
+                    ));
+
+                if ask.collapsed {
+                    return panel;
+                }
+
+                let mut body = div()
+                    .id("pending-ask-scroll")
+                    .w_full()
+                    .max_h(px(280.))
+                    .overflow_y_scroll()
+                    .px(px(12.))
+                    .pb(px(10.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.));
+                body = self.append_request_meta_and_body(body, request, p);
+
+                if !request.answers.is_empty() {
+                    let mut choices_col = div().w_full().flex().flex_col().gap(px(2.));
+                    for (i, choice) in request.answers.iter().enumerate() {
+                        let id = format!("answer:{}:{}", request.id, choice.answer);
+                        choices_col = choices_col.child(self.docked_choice_row(
+                            id.clone(),
+                            id,
+                            choice.label(),
+                            &choice.answer,
+                            i,
+                            waiting,
+                            DockedChoiceTarget::Request {
+                                request: request.id.clone(),
+                                answer: choice.answer.clone(),
+                            },
+                            p,
+                            cx,
+                        ));
+                    }
+                    body = body.child(choices_col);
+                }
+
+                panel = panel.child(body);
+                panel
+            }
+            agent::PendingAskKind::Share { request, sending } => {
+                let waiting = sending.is_none();
+                let interactive = self.reachable && waiting;
+                let card_icon = share_request_icon(&request.kind);
+                let lead = icon(card_icon, if interactive { p.warning() } else { p.muted }, 13.).into_any_element();
+                let heading = share_request_heading(request);
+                let trusted_label = trusted_share_request_label(controller, request);
+                let summary = Some(request.prompt_copy_with_label(trusted_label.as_deref()));
+
+                let mut badges = Vec::new();
+                if !self.reachable {
+                    badges.push("Paused".to_string());
+                } else if let Some(status) = sending {
+                    badges.push(format!("Sharing: {status}…"));
+                } else if ask.pending_count > 1 {
+                    badges.push(format!("Ask 1/{}", ask.pending_count));
+                }
+
+                let dismiss = Some((
+                    format!("pending-ask-dismiss:{}", request.id),
+                    DockedDismissTarget::Share(request.id.clone()),
+                    interactive,
+                ));
+
+                let mut panel = div()
+                    .w_full()
+                    .rounded(px(style::RADIUS_L))
+                    .bg(rgb(style::block_fill(p)))
+                    .border_1()
+                    .border_color(rgb(p.line))
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .child(self.docked_ask_header(
+                        format!("pending-ask-toggle:{}", request.id),
+                        Some(lead),
+                        heading,
+                        ask.collapsed,
+                        summary,
+                        badges,
+                        dismiss,
+                        p,
+                        cx,
+                    ));
+
+                if ask.collapsed {
+                    return panel;
+                }
+
+                let choices = share_request_choices(request);
+                let mut body = div()
+                    .id("pending-ask-scroll")
+                    .w_full()
+                    .max_h(px(280.))
+                    .overflow_y_scroll()
+                    .px(px(12.))
+                    .pb(px(10.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(render_share_prompt_body(controller, request, p));
+
+                if let Some(err) = request.error.as_deref() {
+                    body = body.child(
+                        div()
+                            .w_full()
+                            .text_size(px(style::SMALL))
+                            .line_height(px(18.))
+                            .text_color(rgb(p.danger()))
+                            .child(err.to_string()),
+                    );
+                }
+
+                let mut choices_col = div().w_full().flex().flex_col().gap(px(2.));
+                for (i, (answer_key, label)) in choices.iter().enumerate() {
+                    let id = format!("share-answer:{}:{answer_key}", request.id);
+                    choices_col = choices_col.child(self.docked_choice_row(
+                        id.clone(),
+                        id,
+                        (*label).to_string(),
+                        answer_key,
+                        i,
+                        waiting,
+                        DockedChoiceTarget::Share {
+                            request: request.id.clone(),
+                            answer: (*answer_key).to_string(),
+                        },
+                        p,
+                        cx,
+                    ));
+                }
+                body = body.child(choices_col);
+                panel = panel.child(body);
+                panel
+            }
+        }
+    }
+
+    fn pending_question_panel(
+        &self,
+        pq: &agent::PendingQuestionSnapshot,
+        pending_count: usize,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let interactive = self.reachable && !pq.sending;
+        let q = &pq.active_question;
+        let header_label = q
+            .header
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("Question {}", pq.question_index + 1));
+
+        let mut badges = Vec::new();
+        if !self.reachable {
+            badges.push("Paused".to_string());
+        } else if pending_count > 1 {
+            badges.push(format!("Ask 1/{pending_count}"));
+        }
+        if pq.question_count > 1 {
+            badges.push(format!("{}/{}", pq.question_index + 1, pq.question_count));
+        }
+        let dismiss = pq.dismissible.then(|| {
+            (
+                format!("pending-question-dismiss:{}", pq.request_id),
+                DockedDismissTarget::Question(pq.request_id.clone()),
+                interactive,
+            )
+        });
+
+        let mut panel = div()
+            .w_full()
+            .rounded(px(style::RADIUS_L))
+            .bg(rgb(style::block_fill(p)))
+            .border_1()
+            .border_color(rgb(p.line))
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(self.docked_ask_header(
+                format!("pending-question-toggle:{}", pq.request_id),
+                None,
+                header_label,
+                pq.collapsed,
+                Some(q.prompt.clone()),
+                badges,
+                dismiss,
+                p,
+                cx,
+            ));
+
+        if pq.collapsed {
+            return panel;
+        }
+
+        let mut body = div()
+            .id("pending-question-scroll")
+            .w_full()
+            .max_h(px(280.))
+            .overflow_y_scroll()
+            .px(px(12.))
+            .pb(px(10.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .w_full()
+                    .text_size(px(style::UI))
+                    .line_height(px(20.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(p.text))
+                    .child(q.prompt.clone()),
+            );
+
+        if q.multi_select {
+            body = body.child(
+                div()
+                    .text_size(px(style::META))
+                    .text_color(rgb(p.muted))
+                    .child("Choose one or more"),
+            );
+        }
+
+        if !q.options.is_empty() {
+            let mut opts_col = div().w_full().flex().flex_col().gap(px(2.));
+            for (opt_idx, opt) in q.options.iter().enumerate() {
+                let is_selected = pq.selected_options.iter().any(|s| s == &opt.label);
+                let req_id = pq.request_id.clone();
+                let q_id = q.id.clone();
+                let opt_label = opt.label.clone();
+                let multi = q.multi_select;
+
+                let indicator = if multi {
+                    div()
+                        .flex_none()
+                        .size(px(14.))
+                        .rounded(px(3.))
+                        .border_1()
+                        .border_color(rgb(if is_selected { p.accent } else { p.muted }))
+                        .when(is_selected, |b| b.bg(rgb(p.accent)))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .gap(px(6.))
+                        .when(is_selected, |b| b.child(icon("check", p.on_accent, 10.)))
+                } else {
+                    div()
+                        .flex_none()
+                        .size(px(14.))
+                        .rounded(px(7.))
+                        .border_1()
+                        .border_color(rgb(if is_selected { p.accent } else { p.muted }))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(is_selected, |b| {
+                            b.child(div().size(px(6.)).rounded(px(3.)).bg(rgb(p.accent)))
+                        })
+                };
+
+                let mut text_col = div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(
+                    div()
+                        .w_full()
                         .text_size(px(style::SMALL))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .when(answerable, |b| b.cursor_pointer())
-                        .when(!answerable, |b| b.opacity(0.45))
-                        .when(primary && answerable, |b| {
-                            b.bg(rgb(p.accent)).text_color(rgb(p.on_accent))
-                        })
-                        .when(!primary || !answerable, |b| {
-                            b.border_1().border_color(rgb(p.line)).text_color(rgb(p.text))
-                        })
-                        .child(choice.label())
-                        .when(hinted && answerable && i < 9, |b| {
-                            b.child(
-                                div()
-                                    .font_family("IBM Plex Mono")
-                                    .text_size(px(style::META))
-                                    .font_weight(FontWeight::NORMAL)
-                                    .opacity(0.9)
-                                    .child(format!("Alt+{}", i + 1)),
-                            )
-                        })
-                        .child(tracked(&self.frame, id, true))
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            if !this.reachable {
-                                return;
-                            }
-                            this.dispatch_intent(
-                                AgentIntent::AnswerRequest {
-                                    request: request.clone(),
-                                    answer: answer.clone(),
-                                },
-                                w,
-                                cx,
-                            );
-                            w.focus(&this.input.focus_handle(cx), cx);
-                        })),
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.text))
+                        .child(opt.label.clone()),
                 );
+                if let Some(desc) = opt
+                    .description
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != opt.label.trim())
+                {
+                    text_col = text_col.child(
+                        div()
+                            .w_full()
+                            .text_size(px(style::META))
+                            .line_height(px(16.))
+                            .text_color(rgb(p.muted))
+                            .child(desc.to_string()),
+                    );
+                }
+
+                let mut row_btn = div()
+                    .id(SharedString::from(format!(
+                        "pending-question-opt:{}:{}:{}",
+                        pq.request_id, pq.question_index, opt_idx
+                    )))
+                    .w_full()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(px(style::RADIUS_S))
+                    .when(is_selected, |b| {
+                        b.bg(rgb(style::mix(style::block_fill(p), p.accent, 0.14)))
+                    })
+                    .when(interactive, |b| {
+                        b.cursor_pointer()
+                            .hover(move |s| s.bg(rgb(style::mix(style::block_fill(p), p.text, 0.06))))
+                    })
+                    .when(!interactive, |b| b.opacity(0.55))
+                    .flex()
+                    .items_start()
+                    .gap(px(8.))
+                    .child(div().h(px(18.)).flex().items_center().child(indicator))
+                    .child(text_col);
+
+                if opt_idx < 9 && !pq.sending {
+                    row_btn = row_btn.child(
+                        div().flex_none().h(px(18.)).flex().items_center().child(
+                            div()
+                                .px(px(5.))
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .bg(rgb(p.canvas))
+                                .border_1()
+                                .border_color(rgb(p.line))
+                                .font_family("IBM Plex Mono")
+                                .text_size(px(style::META))
+                                .text_color(rgb(p.muted))
+                                .child(format!("{}", opt_idx + 1)),
+                        ),
+                    );
+                }
+
+                let row_btn = row_btn.on_click(cx.listener(move |this, _, w, cx| {
+                    if !this.reachable {
+                        return;
+                    }
+                    if multi {
+                        this.question_advance_task = None;
+                    }
+                    this.dispatch_intent(
+                        AgentIntent::QuestionToggleOption {
+                            request: req_id.clone(),
+                            question_id: q_id.clone(),
+                            option_label: opt_label.clone(),
+                        },
+                        w,
+                        cx,
+                    );
+                    if !multi {
+                        this.schedule_question_auto_advance(req_id.clone(), q_id.clone(), cx);
+                    }
+                    w.focus(&this.input.focus_handle(cx), cx);
+                }));
+
+                let mut opt_block = div().w_full().flex().flex_col().child(row_btn);
+                if let Some(preview) = opt.preview.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    opt_block = opt_block.child(
+                        div().w_full().pl(px(30.)).pt(px(2.)).pb(px(4.)).child(
+                            div()
+                                .w_full()
+                                .px(px(8.))
+                                .py(px(6.))
+                                .rounded(px(style::RADIUS_S))
+                                .bg(rgb(p.canvas))
+                                .border_1()
+                                .border_color(rgb(style::hairline(p)))
+                                .font_family("IBM Plex Mono")
+                                .text_size(px(style::META))
+                                .line_height(px(16.))
+                                .text_color(rgb(p.muted))
+                                .child(preview.to_string()),
+                        ),
+                    );
+                }
+                opts_col = opts_col.child(opt_block);
             }
-            card = card.child(row);
+            body = body.child(opts_col);
         }
-        card
+
+        panel = panel.child(body);
+        panel
     }
 
     fn share_request_card(
@@ -719,23 +1569,9 @@ impl AgentSurface {
         controller: &AgentRenderSnapshot,
         turn_state: &agent::TurnState,
         req: &agent::ShareRequest,
-        hinted: bool,
         p: Palette,
-        cx: &mut Context<Self>,
     ) -> Div {
         let view = agent::share_request_view(turn_state, req);
-        let waiting = view == agent::RequestView::Waiting;
-        let answerable = waiting && self.reachable;
-        let is_use = req.is_use();
-        let choices = if is_use {
-            [("once", "Use this turn"), ("allowance", "Allow use"), ("no", "Not now")]
-        } else {
-            [
-                ("once", "Share once"),
-                ("allowance", "Allow in thread"),
-                ("no", "Not now"),
-            ]
-        };
         let mut card = div()
             .w_full()
             .max_w(px(480.))
@@ -743,23 +1579,20 @@ impl AgentSurface {
             .rounded(px(style::RADIUS_M))
             .bg(rgb(style::block_fill(p)))
             .border_1()
-            .border_color(rgb(if waiting { p.line } else { style::hairline(p) }))
+            .border_color(rgb(style::hairline(p)))
             .flex()
             .flex_col()
             .gap(px(8.));
 
-        let card_icon = match req.kind.as_str() {
-            "window" => "application",
-            "display" => "display",
-            "use_window" | "use_display" => "pointer",
-            _ => "clipboard",
+        let card_icon = share_request_icon(&req.kind);
+        let heading = share_request_heading(req);
+        let status = match &view {
+            agent::RequestView::Sending(name) => format!("Sharing: {name}…"),
+            agent::RequestView::Answered(name) => name.clone(),
+            agent::RequestView::Withdrawn => "Withdrawn".to_string(),
+            agent::RequestView::Waiting => String::new(),
         };
-        let heading = if is_use {
-            format!("Use {}?", req.kind_label().to_lowercase())
-        } else {
-            format!("Share {}?", req.kind_label().to_lowercase())
-        };
-        let mut header = div()
+        let header = div()
             .w_full()
             .flex()
             .items_center()
@@ -775,79 +1608,20 @@ impl AgentSurface {
                         div()
                             .text_size(px(style::UI))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(if waiting { p.text } else { p.muted }))
+                            .text_color(rgb(p.muted))
                             .child(heading),
                     ),
-            );
-        if !waiting {
-            let status = match &view {
-                agent::RequestView::Sending(name) => format!("Sharing: {name}…"),
-                agent::RequestView::Answered(name) => name.clone(),
-                agent::RequestView::Withdrawn => "Withdrawn".to_string(),
-                agent::RequestView::Waiting => String::new(),
-            };
-            header = header.child(
-                div()
-                    .text_size(px(style::META))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(p.muted))
-                    .child(status),
-            );
-        }
-        let trusted_label = trusted_share_request_label(controller, req);
-        let display_label = trusted_label.as_deref().or(req.label.as_deref());
-        let body = if matches!(req.kind.as_str(), "window" | "display" | "use_window" | "use_display")
-            && let Some(lbl) = display_label
-        {
-            let (name, detail) = match lbl.split_once(" — ") {
-                Some((n, d)) => (n.trim(), Some(d.trim())),
-                None => (lbl.trim(), None),
-            };
-            let verb = if is_use {
-                "The Agent wants to use "
-            } else {
-                "The Agent wants to capture "
-            };
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(
+            )
+            .when(!status.is_empty(), |row| {
+                row.child(
                     div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .text_size(px(style::UI))
-                        .line_height(px(20.))
+                        .text_size(px(style::META))
+                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.muted))
-                        .child(verb)
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(p.text))
-                                .child(name.to_string()),
-                        ),
+                        .child(status),
                 )
-                .when_some(detail.filter(|d| !d.is_empty()), |col, path| {
-                    col.child(
-                        div()
-                            .w_full()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .text_size(px(style::SMALL))
-                            .text_color(rgb(p.muted))
-                            .child(path.to_string()),
-                    )
-                })
-        } else {
-            div()
-                .w_full()
-                .text_size(px(style::UI))
-                .line_height(px(20.))
-                .text_color(rgb(p.text))
-                .child(req.prompt_copy_with_label(trusted_label.as_deref()))
-        };
+            });
+        let body = render_share_prompt_body(controller, req, p);
         card = card.child(header).child(body);
         if let Some(err) = req.error.as_deref() {
             card = card.child(
@@ -858,136 +1632,6 @@ impl AgentSurface {
                     .text_color(rgb(p.danger()))
                     .child(err.to_string()),
             );
-        }
-        if waiting {
-            let dimmed_by_popover = controller.share_menu.is_some() && !self.picker_open;
-            let primary_bg = if dimmed_by_popover {
-                p.surface
-            } else if p.is_dark() {
-                p.accent
-            } else {
-                p.focus
-            };
-            let primary_fg = if dimmed_by_popover {
-                p.text
-            } else if p.is_dark() {
-                p.on_accent
-            } else {
-                0xffffff
-            };
-            let primary_border = if dimmed_by_popover { p.line } else { primary_bg };
-            let primary_cap_bg = if dimmed_by_popover {
-                rgb(style::mix(p.canvas, p.line, 0.35)).into()
-            } else if p.is_dark() {
-                hsla(0., 0., 0., 0.20)
-            } else {
-                hsla(0., 0., 0., 0.24)
-            };
-            let mut row = div().w_full().flex().flex_wrap().items_center().gap(px(6.));
-            for (i, (answer_key, label)) in choices.iter().enumerate() {
-                let id = format!("share-answer:{}:{answer_key}", req.id);
-                let primary = i == 0;
-                let ghost = i == 2;
-                let request_click = req.id.clone();
-                let answer_click = (*answer_key).to_string();
-                let request_enter = req.id.clone();
-                let answer_enter = (*answer_key).to_string();
-
-                row = row.child(
-                    div()
-                        .id(SharedString::from(id.clone()))
-                        .relative()
-                        .flex_none()
-                        .tab_index(0)
-                        .h(px(30.))
-                        .px(px(if ghost { 5. } else { 7. }))
-                        .rounded(px(style::RADIUS_S))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(4.))
-                        .text_size(px(style::SMALL))
-                        .font_weight(if ghost {
-                            FontWeight::MEDIUM
-                        } else {
-                            FontWeight::SEMIBOLD
-                        })
-                        .when(answerable, |b| b.cursor_pointer())
-                        .when(!answerable, |b| b.opacity(0.45))
-                        .when(primary && answerable, |b| {
-                            b.bg(rgb(primary_bg))
-                                .border_1()
-                                .border_color(rgb(primary_border))
-                                .text_color(rgb(primary_fg))
-                                .focus(move |s| s.border_color(rgb(p.text)))
-                                .hover(|s| s.opacity(0.9))
-                        })
-                        .when(!primary && !ghost || !answerable, |b| {
-                            b.border_1()
-                                .border_color(rgb(p.line))
-                                .text_color(rgb(p.text))
-                                .focus(move |s| s.border_color(rgb(p.focus)).bg(rgb(p.surface)))
-                                .hover(move |s| s.bg(rgb(p.surface)))
-                        })
-                        .when(ghost && answerable, |b| {
-                            b.border_1()
-                                .border_color(transparent_black())
-                                .text_color(rgb(style::mix(p.muted, p.text, 0.45)))
-                                .focus(move |s| s.border_color(rgb(p.focus)).bg(rgb(p.surface)))
-                                .hover(move |s| s.text_color(rgb(p.text)).bg(rgb(style::hover_fill(p))))
-                        })
-                        .child(*label)
-                        .when(hinted && answerable, |b| {
-                            b.child(
-                                div()
-                                    .px(px(3.))
-                                    .py(px(1.))
-                                    .rounded(px(3.))
-                                    .bg(if primary {
-                                        primary_cap_bg
-                                    } else {
-                                        rgb(style::mix(p.canvas, p.line, 0.35)).into()
-                                    })
-                                    .font_family("IBM Plex Mono")
-                                    .text_size(px(9.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(if primary { primary_fg } else { p.text }))
-                                    .child(format!("Alt+{}", i + 1)),
-                            )
-                        })
-                        .child(tracked(&self.frame, id, true))
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            if !this.reachable {
-                                return;
-                            }
-                            this.dispatch_intent(
-                                AgentIntent::AnswerShare {
-                                    request: request_click.clone(),
-                                    answer: answer_click.clone(),
-                                },
-                                w,
-                                cx,
-                            );
-                            w.focus(&this.input.focus_handle(cx), cx);
-                        }))
-                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                            cx.stop_propagation();
-                            if !this.reachable {
-                                return;
-                            }
-                            this.dispatch_intent(
-                                AgentIntent::AnswerShare {
-                                    request: request_enter.clone(),
-                                    answer: answer_enter.clone(),
-                                },
-                                w,
-                                cx,
-                            );
-                            w.focus(&this.input.focus_handle(cx), cx);
-                        })),
-                );
-            }
-            card = card.child(row);
         }
         card
     }
@@ -6022,12 +6666,10 @@ impl AgentSurface {
     }
 
     /// One turn: what the person said, what the Agent did, and what it said.
-    #[allow(clippy::too_many_arguments)]
     fn turn(
         &self,
         controller: &AgentRenderSnapshot,
         turn: &agent::Turn,
-        first_waiting: Option<&str>,
         compact: bool,
         now: i64,
         p: Palette,
@@ -6252,23 +6894,33 @@ impl AgentSurface {
         for sub in &turn.subagents {
             turn_col = turn_col.child(self.subagent_section(controller, turn, sub, p, cx));
         }
-        // A request that waits is the turn's last word, under what the Agent
-        // said of it. One that was answered shows in its act's row; without
-        // an act to show in, it keeps its card here.
-        let request = |this: &Self, req: &agent::Request, cx: &mut Context<Self>| {
-            let hinted = first_waiting == Some(req.id.as_str());
-            let sub_title = req
-                .subagent
-                .as_deref()
-                .and_then(|sid| turn.subagents.iter().find(|s| s.id == sid).map(|s| s.title.as_str()));
-            this.request_card(&turn.state, req, sub_title, hinted, p, cx)
+        // Waiting / sending requests and Share requests dock directly above the
+        // composer; completed or withdrawn ones that have no act row to fold
+        // into keep a compact historical card in the turn.
+        let is_active_req = |req: &agent::Request| {
+            matches!(
+                agent::request_view(&turn.state, req),
+                agent::RequestView::Waiting | agent::RequestView::Sending(_)
+            )
         };
-        let waits = |req: &agent::Request| agent::request_view(&turn.state, req) == agent::RequestView::Waiting;
-        for req in turn.requests.iter().filter(|req| !waits(req)) {
+        let is_active_share = |req: &agent::ShareRequest| {
+            matches!(
+                agent::share_request_view(&turn.state, req),
+                agent::RequestView::Waiting | agent::RequestView::Sending(_)
+            )
+        };
+        for req in turn.requests.iter().filter(|req| !is_active_req(req)) {
             let folded = req.act.as_ref().is_some_and(|act| self.act_outcomes.contains_key(act));
             if !folded {
-                turn_col = turn_col.child(request(self, req, cx));
+                let sub_title = req
+                    .subagent
+                    .as_deref()
+                    .and_then(|sid| turn.subagents.iter().find(|s| s.id == sid).map(|s| s.title.as_str()));
+                turn_col = turn_col.child(self.request_card(&turn.state, req, sub_title, p));
             }
+        }
+        for req in turn.share_requests.iter().filter(|req| !is_active_share(req)) {
+            turn_col = turn_col.child(self.share_request_card(controller, &turn.state, req, p));
         }
         for note in &turn.notes {
             turn_col = turn_col.child(
@@ -6304,18 +6956,6 @@ impl AgentSurface {
                 }
                 agent::AnswerPart::Steered(steer) => message_bubble(steer.text.clone(), p),
             });
-        }
-        for req in turn.requests.iter().filter(|req| waits(req)) {
-            turn_col = turn_col.child(request(self, req, cx));
-        }
-        let share_waits =
-            |req: &agent::ShareRequest| agent::share_request_view(&turn.state, req) == agent::RequestView::Waiting;
-        for req in turn.share_requests.iter().filter(|req| !share_waits(req)) {
-            turn_col = turn_col.child(self.share_request_card(controller, &turn.state, req, false, p, cx));
-        }
-        for req in turn.share_requests.iter().filter(|req| share_waits(req)) {
-            let hinted = first_waiting == Some(req.id.as_str());
-            turn_col = turn_col.child(self.share_request_card(controller, &turn.state, req, hinted, p, cx));
         }
         let ended = match &turn.state {
             agent::TurnState::Stopped if acts.is_none() => Some("Stopped."),
@@ -6525,7 +7165,7 @@ impl AgentSurface {
         let show_stop = state.can_stop();
         // Enter takes a row of an open list, so the send control is quiet then.
         let can_send = state.can_send() && !controller.draft.trim().is_empty() && controller.menu.is_none();
-        let send = if show_stop {
+        let stop_control = show_stop.then(|| {
             div()
                 .id("stop-agent-turn")
                 .relative()
@@ -6547,6 +7187,103 @@ impl AgentSurface {
                     this.dispatch_intent(AgentIntent::StopTurn, w, cx);
                     w.focus(&this.input.focus_handle(cx), cx);
                 }))
+        });
+        let send = if let Some(ref pq) = controller.pending_question {
+            let compact = column < 520.;
+            let primary_label = if pq.sending {
+                "Submitting…"
+            } else if !pq.is_last_question {
+                if compact { "Next" } else { "Next question" }
+            } else if compact {
+                "Submit"
+            } else if pq.question_count > 1 {
+                "Submit answers"
+            } else {
+                "Submit answer"
+            };
+            let ready = self.reachable
+                && !pq.sending
+                && if pq.is_last_question {
+                    pq.is_complete
+                } else {
+                    pq.can_advance
+                };
+            let req_prev = pq.request_id.clone();
+            let req_next = pq.request_id.clone();
+            let mut actions = div().flex_none().flex().items_center().gap(px(6.));
+            if pq.question_index > 0 {
+                actions = actions.child(
+                    div()
+                        .id("pending-question-previous")
+                        .h(px(28.))
+                        .px(px(10.))
+                        .rounded(px(style::RADIUS_S))
+                        .border_1()
+                        .border_color(rgb(p.line))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(style::SMALL))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.text))
+                        .when(!pq.sending && self.reachable, |b| b.cursor_pointer())
+                        .when(pq.sending || !self.reachable, |b| b.opacity(0.45))
+                        .child("Previous")
+                        .when(!pq.sending && self.reachable, |b| {
+                            b.on_click(cx.listener(move |this, _, w, cx| {
+                                this.question_advance_task = None;
+                                this.dispatch_intent(
+                                    AgentIntent::QuestionPrevious {
+                                        request: req_prev.clone(),
+                                    },
+                                    w,
+                                    cx,
+                                );
+                                w.focus(&this.input.focus_handle(cx), cx);
+                            }))
+                        }),
+                );
+            }
+            actions = actions.child(
+                div()
+                    .id("pending-question-advance")
+                    .h(px(28.))
+                    .px(px(12.))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(style::SMALL))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .when(ready, |b| {
+                        b.cursor_pointer().bg(rgb(p.accent)).text_color(rgb(p.on_accent))
+                    })
+                    .when(!ready, |b| {
+                        b.opacity(0.45)
+                            .bg(rgb(style::mix(field_fill(p), p.line, 0.5)))
+                            .text_color(rgb(p.muted))
+                    })
+                    .child(primary_label)
+                    .when(ready, |b| {
+                        b.on_click(cx.listener(move |this, _, w, cx| {
+                            this.question_advance_task = None;
+                            this.dispatch_intent(
+                                AgentIntent::QuestionAdvance {
+                                    request: req_next.clone(),
+                                },
+                                w,
+                                cx,
+                            );
+                            w.focus(&this.input.focus_handle(cx), cx);
+                        }))
+                    }),
+            );
+            if let Some(stop_btn) = stop_control {
+                actions = actions.child(stop_btn);
+            }
+            actions.into_any_element()
+        } else if let Some(stop_btn) = stop_control {
+            stop_btn.into_any_element()
         } else {
             div()
                 .id("send-agent-message")
@@ -6572,6 +7309,7 @@ impl AgentSurface {
                     this.dispatch_intent(AgentIntent::Enter, w, cx);
                     w.focus(&this.input.focus_handle(cx), cx);
                 }))
+                .into_any_element()
         };
         div().flex_none().w_full().pt(px(4.)).pb(px(12.)).child(
             div()
@@ -6607,6 +7345,13 @@ impl AgentSurface {
                     |d| d.child(self.visual_share_menu_panel(controller, true, p, cx)),
                 )
                 .when_some(self.waits_strip(controller, p, cx), |d, strip| d.child(strip))
+                .when_some(
+                    controller
+                        .pending_ask
+                        .as_ref()
+                        .filter(|_| !self.picker_open && controller.share_menu.is_none()),
+                    |d, ask| d.child(self.pending_ask_panel(controller, ask, p, cx)),
+                )
                 .child(
                     div()
                         .w_full()
@@ -7068,33 +7813,8 @@ impl Render for AgentSurface {
                     .child("Opening thread…"),
             );
         } else if !state.turns.is_empty() {
-            let first_waiting = state
-                .turns
-                .iter()
-                .find_map(|turn| {
-                    turn.requests
-                        .iter()
-                        .find(|req| agent::request_view(&turn.state, req) == agent::RequestView::Waiting)
-                        .map(|req| req.id.clone())
-                })
-                .or_else(|| {
-                    state.turns.iter().find_map(|turn| {
-                        turn.share_requests
-                            .iter()
-                            .find(|req| agent::share_request_view(&turn.state, req) == agent::RequestView::Waiting)
-                            .map(|req| req.id.clone())
-                    })
-                });
             for turn in &state.turns {
-                body = body.child(self.turn(
-                    &controller,
-                    turn,
-                    first_waiting.as_deref(),
-                    layout == Layout::Single,
-                    now,
-                    p,
-                    cx,
-                ));
+                body = body.child(self.turn(&controller, turn, layout == Layout::Single, now, p, cx));
             }
         } else {
             let (title, says): (&str, String) = if !state.configured || !state.connected {
@@ -7587,13 +8307,60 @@ impl Render for AgentSurface {
                         }
                         _ => {}
                     }
-                } else if event.keystroke.modifiers.alt
+                } else if !event.is_held
+                    && !list_view
+                    && !confirm_delete
+                    && !form_open
+                    && !this.picker_open
+                    && this.reachable
                     && let Some(digit) = key.chars().next().and_then(|c| c.to_digit(10)).filter(|d| *d >= 1)
+                    && let Some(ask) = this.model.read(cx).agent.render_snapshot().pending_ask
                 {
-                    if should_answer_with_alt_digit(event.is_held, list_view, confirm_delete || form_open)
-                        && this.dispatch_intent(AgentIntent::AnswerWaiting(digit as usize - 1), w, cx)
-                    {
-                        cx.stop_propagation();
+                    let alt_shortcut = modifiers.alt && !modifiers.control && !modifiers.platform;
+                    let bare_unfocused_digit = !modifiers.alt
+                        && !modifiers.control
+                        && !modifiers.shift
+                        && !modifiers.platform
+                        && !this.input.focus_handle(cx).is_focused(w);
+                    match ask.kind {
+                        agent::PendingAskKind::Question(pq)
+                            if !ask.collapsed && !pq.sending && (alt_shortcut || bare_unfocused_digit) =>
+                        {
+                            if let Some(opt) = pq.active_question.options.get(digit as usize - 1) {
+                                cx.stop_propagation();
+                                let multi = pq.active_question.multi_select;
+                                let req_id = pq.request_id.clone();
+                                let q_id = pq.active_question.id.clone();
+                                let opt_label = opt.label.clone();
+                                if multi {
+                                    this.question_advance_task = None;
+                                }
+                                this.dispatch_intent(
+                                    AgentIntent::QuestionToggleOption {
+                                        request: req_id.clone(),
+                                        question_id: q_id.clone(),
+                                        option_label: opt_label,
+                                    },
+                                    w,
+                                    cx,
+                                );
+                                if !multi {
+                                    this.schedule_question_auto_advance(req_id, q_id, cx);
+                                }
+                            }
+                        }
+                        agent::PendingAskKind::Request { .. } | agent::PendingAskKind::Share { .. }
+                            if (alt_shortcut || (!ask.collapsed && bare_unfocused_digit))
+                                && should_answer_with_alt_digit(
+                                    event.is_held,
+                                    list_view,
+                                    confirm_delete || form_open,
+                                )
+                                && this.dispatch_intent(AgentIntent::AnswerWaiting(digit as usize - 1), w, cx) =>
+                        {
+                            cx.stop_propagation();
+                        }
+                        _ => {}
                     }
                 } else if key == "escape" && this.picker_open {
                     cx.stop_propagation();
@@ -7693,6 +8460,7 @@ mod tests {
                 answer: "once".into(),
                 name: "Allow once".into(),
             }],
+            questions: Vec::new(),
             state,
             answer: (state == RequestState::Answered).then(|| "once".into()),
             sending: None,

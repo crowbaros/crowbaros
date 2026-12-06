@@ -18,8 +18,9 @@ tag.
 | `desktop_check.py` | Thin CLI orchestrator for the desktop check and Base boot checks, on a fresh copy of Base's image, with retained diagnostics |
 | `desktop_session.py` | Deep `DesktopSession` guest driver: QMP input/captures, pixel/region checks, IPC queries, `~/.config` backup/restore, and diagnostics |
 | `scenarios/` | Domain-organized desktop check scenarios: `shell.py`, `apps.py`, `fulcrum.py`, `notifications.py`, `agent_surface.py`, `agent_threads.py` (with `StubModelSession`), and `portal.py` |
-| `evidence.py` | Shared timestamped evidence log and structured result recording used by both checks |
-| `stub_model.py` | Scripted OpenAI-compatible stub Model in Python, installed only in lab images |
+| `claude_check.py` | Headless Base boot check installing real Claude Code via `crowbar-install claude-code` and driving Lever against `stub_model.py` |
+| `evidence.py` | Shared timestamped evidence log and structured result recording used by the checks |
+| `stub_model.py` | Scripted OpenAI-compatible and Anthropic `/v1/messages` stub Model in Python, installed only in lab images |
 | `tree_apps.py` | A GTK 4 app and a Qt 6 app whose trees the compositor check reads from the accessibility bus, copied into the guest |
 | `guest.py` | What both checks share (building on `base/vm.py`): isolated UEFI VM runs on a copy of Base's disk, QMP input/screendumps and their pixels, VNC monitor hotplug, framed Unix-socket requests (`ask_framed`), and SSH |
 | `test_*.py` | Unit tests for the guest driver, session helpers, and checks |
@@ -27,6 +28,7 @@ tag.
 ```sh
 lab/void/compositor_check.py   # build Base, boot a copy, run every compositor check, record evidence
 lab/void/desktop_check.py      # build Base, boot a copy, run Base's boot checks and the desktop checks
+lab/void/claude_check.py       # build Base, boot a copy, install Claude Code, drive Lever against stub_model.py
 ```
 
 The scripts use only the Python standard library and need no sudo. Base keeps

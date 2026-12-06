@@ -51,6 +51,7 @@ pub fn answer(lever: &mut Connection, thread: &str, request: &str, answer: &str)
         thread: thread.to_string(),
         request: request.to_string(),
         answer: answer.to_string(),
+        responses: None,
     })?;
     if refused(&reply).is_some() {
         return Ok(Ended::Failed);

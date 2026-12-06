@@ -236,10 +236,12 @@ pub struct McpImageBlock {
 }
 
 /// Lever's canonical mode IDs and their human-readable names.
-pub const CANONICAL_MODES: [(&str, &str); 3] = [
+pub const CANONICAL_MODES: [(&str, &str); 5] = [
     ("ask-first", "Ask first"),
-    ("full-access", "Full access"),
+    ("accept-edits", "Accept edits"),
+    ("auto", "Auto"),
     ("plan", "Plan"),
+    ("full-access", "Full access"),
 ];
 
 /// Returns the canonical human-readable name for a built-in mode ID, if known.
@@ -723,8 +725,33 @@ pub fn answer_label(answer: &str) -> &'static str {
         "always" => "Always allow",
         "no" => "Refuse",
         "never" => "Never allow",
+        "reply" => "Answered",
         _ => "Answer",
     }
+}
+
+/// One selectable choice inside a harness question request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestQuestionOption {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+}
+
+/// One question the harness asks the person as part of a `question` request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestQuestion {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    pub prompt: String,
+    #[serde(default)]
+    pub multi_select: bool,
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+    pub options: Vec<RequestQuestionOption>,
 }
 
 /// A permission request on the wire (inside a turn or `request` event).
@@ -746,6 +773,12 @@ pub struct RequestWire {
     pub path: Option<String>,
     #[serde(default, deserialize_with = "deserialize_lenient_vec")]
     pub answers: Vec<RequestAnswer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
+    pub questions: Vec<RequestQuestion>,
     #[serde(default = "default_waiting")]
     pub state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1025,6 +1058,8 @@ pub enum ClientRequest {
         thread: String,
         request: String,
         answer: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        responses: Option<BTreeMap<String, String>>,
     },
     AnswerShare {
         thread: String,
@@ -1823,8 +1858,67 @@ mod tests {
             name: "Confirm".into(),
         }];
         assert_eq!(mode_name("ask-first", &custom), "Confirm");
+        assert_eq!(mode_name("accept-edits", &custom), "Accept edits");
+        assert_eq!(mode_name("auto", &custom), "Auto");
+        assert_eq!(mode_name("plan", &custom), "Plan");
         assert_eq!(mode_name("full-access", &custom), "Full access");
         assert_eq!(mode_name("other", &custom), "other");
+    }
+
+    #[test]
+    fn request_questions_and_answer_responses_roundtrip() {
+        let req = Event::Request {
+            thread: "t-1".into(),
+            turn: 2,
+            request: RequestWire {
+                id: "r-q1".into(),
+                act: None,
+                subagent: None,
+                kind: "question".into(),
+                title: "Which framework?".into(),
+                detail: Some("Choose one".into()),
+                path: None,
+                answers: vec![RequestAnswer {
+                    answer: "no".into(),
+                    name: "Refuse".into(),
+                }],
+                questions: vec![RequestQuestion {
+                    id: "q-1".into(),
+                    header: Some("Framework".into()),
+                    prompt: "Which framework should we use?".into(),
+                    multi_select: false,
+                    options: vec![
+                        RequestQuestionOption {
+                            id: "option-1".into(),
+                            label: "Leptos".into(),
+                            description: Some("Reactive Rust web UI".into()),
+                            preview: Some("```rust\nrsx! { p { \"hi\" } }\n```".into()),
+                        },
+                        RequestQuestionOption {
+                            id: "option-2".into(),
+                            label: "Yew".into(),
+                            description: None,
+                            preview: None,
+                        },
+                    ],
+                }],
+                state: "waiting".into(),
+                answer: None,
+            },
+        };
+        let encoded = serde_json::to_value(&req).unwrap();
+        assert_eq!(encoded["questions"][0]["id"], "q-1");
+        assert_eq!(serde_json::from_value::<Event>(encoded).unwrap(), req);
+
+        let ans = ClientRequest::Answer {
+            thread: "t-1".into(),
+            request: "r-q1".into(),
+            answer: "reply".into(),
+            responses: Some(BTreeMap::from([("q-1".into(), "Leptos".into())])),
+        };
+        let encoded_ans = serde_json::to_value(&ans).unwrap();
+        assert_eq!(encoded_ans["responses"]["q-1"], "Leptos");
+        assert_eq!(serde_json::from_value::<ClientRequest>(encoded_ans).unwrap(), ans);
     }
 
     #[test]

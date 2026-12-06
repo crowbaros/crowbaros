@@ -221,7 +221,7 @@ pub fn to_harness_config(instance: &HarnessInstanceConfig) -> HarnessConfig {
     let dialect = match instance.kind {
         HarnessKind::OpenCode => Some(HarnessDialect::OpenCodeAcp),
         HarnessKind::Acp => Some(HarnessDialect::GenericAcp),
-        HarnessKind::ClaudeCode => None,
+        HarnessKind::ClaudeCode => Some(HarnessDialect::ClaudeCode),
     };
     let watch_paths = instance.watch_paths.iter().map(|p| expand_tilde(p)).collect();
     HarnessConfig {
@@ -461,7 +461,10 @@ pub fn normalize_instance(mut inst: HarnessInstanceConfig) -> HarnessInstanceCon
     inst.name = inst.name.trim().to_string();
     inst.program = inst.program.trim().to_string();
     inst.config_dir = inst.config_dir.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    if inst.kind == HarnessKind::OpenCode && inst.id != OPENCODE_INSTANCE_ID && inst.config_dir.is_none() {
+    if ((inst.kind == HarnessKind::OpenCode && inst.id != OPENCODE_INSTANCE_ID)
+        || (inst.kind == HarnessKind::ClaudeCode && inst.id != CLAUDE_CODE_INSTANCE_ID))
+        && inst.config_dir.is_none()
+    {
         inst.config_dir = Some(format!("~/.config/crowbaros/harnesses/{}", inst.id));
     }
     if inst.accent.trim().is_empty() {

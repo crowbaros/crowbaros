@@ -234,7 +234,7 @@ pub fn discoverer_for_harness(config: &HarnessConfig) -> Option<Box<dyn SessionD
     }
     let use_opencode = match config.dialect {
         Some(HarnessDialect::OpenCodeAcp) => true,
-        Some(HarnessDialect::GenericAcp) => false,
+        Some(HarnessDialect::GenericAcp | HarnessDialect::ClaudeCode) => false,
         None => opencode::is_opencode_config(config),
     };
     if use_opencode {

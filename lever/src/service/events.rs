@@ -77,6 +77,7 @@ impl Service {
                 detail,
                 path,
                 answers,
+                questions,
             } => {
                 if harness_subagent_id.is_none() && !self.turns.deleting(&thread_id) {
                     self.mark_handoff_delivered(&thread_id, log);
@@ -92,6 +93,7 @@ impl Service {
                     detail.as_deref(),
                     path.as_deref(),
                     &answers,
+                    &questions,
                     log,
                 )
             }
@@ -187,12 +189,18 @@ impl Service {
     }
 
     fn on_initialized(&mut self, key: &HarnessKey, log: &mut Log) -> Effects {
+        let mut effects = Effects::default();
         if let Some(slot) = self.harnesses.get(key) {
             let inst_id = slot.instance_id.clone();
             let steering = slot.harness.capabilities().supports_steering;
+            let who = slot.harness.signed_in_as().map(str::to_string);
             self.catalog.instance_mut(&inst_id).steering = steering;
+            if who.is_some() {
+                effects
+                    .broadcasts
+                    .extend(self.note_harness_signed_in_as(&inst_id, who.as_deref()));
+            }
         }
-        let mut effects = Effects::default();
         match key {
             HarnessKey::Thread(tid) => {
                 let waiting = self
@@ -367,7 +375,20 @@ impl Service {
     ) -> Effects {
         let mut effects = Effects::default();
         let thread_key = HarnessKey::Thread(thread_id.to_string());
+        self.sync_fallback_pid(&thread_key);
         let instance_id = self.slot_instance_id(&thread_key);
+        if let Some(ref inst_id) = instance_id
+            && let Some(slot) = self.harnesses.get(&thread_key)
+        {
+            let steering = slot.harness.capabilities().supports_steering;
+            let who = slot.harness.signed_in_as().map(str::to_string);
+            self.catalog.instance_mut(inst_id).steering = steering;
+            if who.is_some() {
+                effects
+                    .broadcasts
+                    .extend(self.note_harness_signed_in_as(inst_id, who.as_deref()));
+            }
+        }
         let slot_stale = self.harnesses.get(&thread_key).is_some_and(|s| s.env_stale);
         if let Some(cat) = catalog
             && !slot_stale
@@ -642,7 +663,20 @@ impl Service {
     ) -> Effects {
         let mut effects = Effects::default();
         let thread_key = HarnessKey::Thread(thread_id.to_string());
+        self.sync_fallback_pid(&thread_key);
         let instance_id = self.slot_instance_id(&thread_key);
+        if let Some(ref inst_id) = instance_id
+            && let Some(slot) = self.harnesses.get(&thread_key)
+        {
+            let steering = slot.harness.capabilities().supports_steering;
+            let who = slot.harness.signed_in_as().map(str::to_string);
+            self.catalog.instance_mut(inst_id).steering = steering;
+            if who.is_some() {
+                effects
+                    .broadcasts
+                    .extend(self.note_harness_signed_in_as(inst_id, who.as_deref()));
+            }
+        }
         let slot_stale = self.harnesses.get(&thread_key).is_some_and(|s| s.env_stale);
         if !slot_stale
             && let Some(catalog) = catalog

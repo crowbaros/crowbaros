@@ -1,6 +1,6 @@
 //! Record and patch DTOs persisted in Lever's SQLite store.
 
-use crowbar_ipc::protocol::{ShareAudit, ShareRequestWire};
+use crowbar_ipc::protocol::{RequestQuestion, ShareAudit, ShareRequestWire};
 
 #[derive(Debug, Clone)]
 pub struct ThreadSummary {
@@ -204,6 +204,7 @@ pub struct RequestRecord {
     pub detail: Option<String>,
     pub path: Option<String>,
     pub answers: Vec<(String, String)>,
+    pub questions: Vec<RequestQuestion>,
     /// `waiting`, `answered`, or `withdrawn`.
     pub state: String,
     pub answer: Option<String>,
@@ -220,6 +221,7 @@ pub struct NewRequest<'a> {
     pub detail: Option<&'a str>,
     pub path: Option<&'a str>,
     pub answers: &'a [(String, String)],
+    pub questions: &'a [RequestQuestion],
 }
 
 #[derive(Debug, Clone)]
