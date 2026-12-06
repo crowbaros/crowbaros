@@ -410,7 +410,7 @@ person. `findings.json` is:
     "revision": "<commit>", "dirty": false, "built": true,
     "harness": "Claude Code", "harness_version": "<claude --version>",
     "model": "claude-fable-5-2",
-    "sign_in": "<how Claude Code was signed in, and as whom Lever says>",
+    "sign_in": "<what the sign-in took, never whose account it is>",
     "stopped": "<why the run stopped early, when it did>",
     "token_found_in": ["<files the token was taken out of>"]
   },

@@ -404,6 +404,29 @@ class DrivingATask(unittest.TestCase):
             self.assertIn(('ctrl', 'alt', 'ret'), drawer.keys)
             self.assertEqual(record['asks'], 1)
 
+    def test_the_drawer_is_up_when_the_person_says_yes_to_an_ask(self):
+        # A thread's ask never brings the drawer up; the yes is given over it.
+        with tempfile.TemporaryDirectory() as tmp:
+            drawer = FakeDrawer(tmp, [working(), working(), done()])
+            original = drawer.agent_view
+            up_at_yes = []
+
+            def view():
+                if drawer.polls == 1:
+                    drawer.asks = 1
+                    drawer.drawer_up = False
+                return original()
+            drawer.agent_view = view
+            original_key = drawer.key
+
+            def key(*keys):
+                if keys == ('ctrl', 'alt', 'ret'):
+                    up_at_yes.append(drawer.drawer_up)
+                original_key(*keys)
+            drawer.key = key
+            self.drive(drawer)
+            self.assertEqual(up_at_yes, [True])
+
     def test_a_turn_that_never_ends_is_a_finding(self):
         with tempfile.TemporaryDirectory() as tmp:
             drawer = FakeDrawer(tmp, [working()])
@@ -543,6 +566,15 @@ class GivingTheTokenToLever(unittest.TestCase):
         status = er.instance_ready(session)
         self.assertEqual(status['version'], '2.1.400')
         self.assertEqual(status['signed_in_as'], 'lab@example.org')
+
+    def test_the_findings_say_what_the_sign_in_took_and_never_whose_it_is(self):
+        # Findings are filed as public issues: an account's address stays out.
+        note = er.sign_in_note({'state': 'signed-in', 'signed_in_as': 'lab@example.org'})
+        self.assertIn(er.TOKEN_ENV, note)
+        self.assertIn(er.HARNESS_TOKEN_VAR, note)
+        self.assertIn('keyring', note)
+        self.assertNotIn('lab@example.org', note)
+        self.assertNotIn('example.org', note)
 
 
 class ScoredRunsNeverCallARealModel(unittest.TestCase):

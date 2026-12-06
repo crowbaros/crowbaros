@@ -259,6 +259,14 @@ def instance_ready(session):
     return status
 
 
+def sign_in_note(status):
+    """What the sign-in took, for the findings. Never whose account it is:
+    findings are filed as public issues."""
+    return (f"{TOKEN_ENV} from the runner, given to Claude Code as {HARNESS_TOKEN_VAR}, the "
+            f"instance's sensitive value in the person's keyring; Lever reports the instance "
+            f"{status.get('state')}")
+
+
 def describe(leave):
     """What a task should leave behind, in words."""
     kind = leave['kind']
@@ -439,7 +447,12 @@ def drive_task(session, task, redactor, poll=2.0, clock=time.monotonic, sleep=ti
                                            'answered': 'once'})
                 acted = True
             if session.count(ASK_WAITS) > asks_before + record['asks']:
-                # An ask counts a yes only after half a second shown, unchanged.
+                # A thread's ask never brings the drawer up: the yes is given
+                # over it, and counts only after half a second shown, unchanged.
+                if not view.get('drawer_up'):
+                    session.key('meta_l', 'spc')
+                    view = session.wait('the drawer opens on the ask', lambda: (v := session.agent_view())
+                                        and v['drawer_up'] and v)
                 sleep(1.5)
                 shot('ask', view)
                 session.key('ctrl', 'alt', 'ret')
@@ -629,10 +642,7 @@ def main(argv=None, environ=None, preflight=None):
         gave = True
         restart_lever(session)
         status = instance_ready(session)
-        findings.run['sign_in'] = (
-            f"{TOKEN_ENV} from the runner, given to Claude Code as {HARNESS_TOKEN_VAR}, the instance's "
-            f"sensitive value in the person's keyring; Lever says signed in as "
-            f"{status.get('signed_in_as') or 'someone it does not name'}")
+        findings.run['sign_in'] = sign_in_note(status)
         for task in tasks:
             session.log(f"Task {task['id']}: {task['ask']}")
             record = drive_task(session, task, redactor)
