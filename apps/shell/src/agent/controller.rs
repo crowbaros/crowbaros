@@ -1308,6 +1308,11 @@ impl AgentController {
         if matches!(event, AgentEvent::Connected { .. } | AgentEvent::Disconnected) {
             self.seen_sent = None;
         }
+        // What the drawer shows of a thread once Lever is out of reach is
+        // what it had: the thread is looked at again when Lever gives it.
+        if matches!(event, AgentEvent::Disconnected) {
+            self.opened = None;
+        }
         // Lever gave the thread, or took the message that began it: the
         // drawer shows it now.
         match &event {
@@ -2266,7 +2271,7 @@ impl AgentController {
         {
             self.seen_sent = None;
         }
-        if !self.drawer_up || self.confirm_delete || !self.state.configured || !self.state.connected {
+        if !self.drawer_up || !self.state.configured || !self.state.connected {
             return;
         }
         let Some(thread) = self.looked_at().map(str::to_string) else {
@@ -2288,8 +2293,12 @@ impl AgentController {
     /// while it was in front stays unread until they leave it.
     fn looked_at(&self) -> Option<&str> {
         let thread = self.state.thread.as_deref()?;
-        (!self.state.list_view && self.opened.as_deref() == Some(thread) && self.kept_unread.as_deref() != Some(thread))
-            .then_some(thread)
+        // The question before a delete takes the thread's place on screen.
+        (!self.state.list_view
+            && !self.confirm_delete
+            && self.opened.as_deref() == Some(thread)
+            && self.kept_unread.as_deref() != Some(thread))
+        .then_some(thread)
     }
 
     fn set_composer_text(&mut self, text: impl Into<String>, effects: &mut Vec<AgentEffect>) {
@@ -2793,13 +2802,14 @@ impl AgentController {
                         None
                     }
                 };
-                // Another thread than the one in front is not shown until
-                // Lever has given it.
-                if self.state.thread != thread {
+                if self.state.select_thread(thread.clone()) {
+                    // A thread that is picked is read from Lever again, the
+                    // one in front too when it is picked from the list: it
+                    // is not shown until Lever has given it.
                     self.opened = None;
-                }
-                if self.state.select_thread(thread.clone()) && self.state.configured {
-                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread }));
+                    if self.state.configured {
+                        effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread }));
+                    }
                 }
                 let draft = self.drafts.get(&draft_key(&self.state)).cloned().unwrap_or_default();
                 self.set_composer_text(draft, effects);

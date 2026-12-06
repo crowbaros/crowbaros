@@ -5792,6 +5792,8 @@ fn lever_is_told_again_that_a_thread_was_looked_at_after_a_lost_connection() {
     // Without that, its list coming again would not have Lever told twice.
     assert!(!seen(&ctrl.handle_event(unread_first())));
     let _ = ctrl.handle_event(AgentEvent::Disconnected);
+    // The thread is kept in front, but Lever has yet to give it again: a
+    // turn that ended meanwhile has not been shown.
     let mut effects = ctrl.handle_event(AgentEvent::Connected {
         status: status(true, true),
         resumed: None,
@@ -5799,6 +5801,20 @@ fn lever_is_told_again_that_a_thread_was_looked_at_after_a_lost_connection() {
         resume_error: None,
     });
     effects.extend(ctrl.handle_event(unread_first()));
+    assert!(!seen(&effects), "{effects:?}");
+    // Lever gives it, and is told it was looked at.
+    let effects = ctrl.handle_event(AgentEvent::Recovered(super::types::ResumedThread {
+        thread: "t-1".into(),
+        title: "First".into(),
+        cwd: "/home/person/Code/site".into(),
+        instance: None,
+        harness_name: None,
+        model: None,
+        effort: None,
+        mode: None,
+        working: false,
+        turns: Vec::new(),
+    }));
     assert!(seen(&effects), "{effects:?}");
 }
 
@@ -5863,7 +5879,36 @@ fn a_thread_that_could_not_be_opened_is_not_looked_at() {
         "its row still says a turn ended unread"
     );
 
+    // The same holds for the thread that was in front, picked again from
+    // the list after a turn of it ended there.
+    let mut ctrl = controller_with_two_threads();
+    let _ = act(&mut ctrl, ThreadAction::List);
+    let mut one = listed_thread("t-1", "First", "/home/person/Code/site");
+    one.unread = true;
+    let front_unread = AgentEvent::Threads {
+        threads: vec![one, listed_thread("t-2", "Second", "")],
+        finished: false,
+    };
+    let seen_first = |effects: &[AgentEffect]| {
+        has_command(
+            effects,
+            |cmd| matches!(cmd, AgentCommand::MarkUnread { thread, unread: false } if thread == "t-1"),
+        )
+    };
+    let mut effects = ctrl.handle_event(front_unread.clone());
+    effects.extend(act(&mut ctrl, ThreadAction::Open("t-1".into())));
+    effects.extend(ctrl.handle_event(AgentEvent::Error {
+        code: "storage-error".into(),
+        message: "The record could not be read.".into(),
+        request: None,
+    }));
+    effects.extend(ctrl.handle_event(front_unread));
+    assert!(!seen_first(&effects), "{effects:?}");
+    assert_eq!(ctrl.render_snapshot().looked_at, None);
+
     // Picked again, and given this time, it is looked at.
+    let mut ctrl = controller_with_two_threads();
+    let _ = ctrl.handle_event(list.clone());
     let _ = act(&mut ctrl, ThreadAction::Open("t-2".into()));
     let effects = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
         thread: "t-2".into(),
