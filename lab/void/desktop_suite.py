@@ -73,8 +73,7 @@ def settings(session, state):
     looks = itertools.count()
 
     def reported():
-        x, y = STILL_POINTS[next(looks) % len(STILL_POINTS)]
-        session.qmp.pointer(x / 1280, y / 960)
+        session.point(*STILL_POINTS[next(looks) % len(STILL_POINTS)])
         return re.search(
             re.escape(SETTINGS_CLASS) + r': [1-9]',
             session.run("grep 'commits so far' /var/log/crowbar-compositor.log | tail -1 || true"))
