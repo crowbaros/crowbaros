@@ -69,6 +69,6 @@ def install_claude_code(session):
     time.sleep(3)
     s.capture('lever-settings-install-4-after')
     s.check('after the install, Claude Code is on and waits for its sign-in',
-            'not-signed-in' in after or 'signed-in' in after, after)
+            'not-signed-in' in after, after)
     s.check('the install raised no ask', s.count('root helper connected') == asks)
     s.key('esc')

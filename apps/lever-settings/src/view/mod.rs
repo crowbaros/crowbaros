@@ -502,7 +502,7 @@ impl LeverSettingsView {
 
     /// Asks Lever to look again at one instance, or at all of them.
     pub fn spawn_check_again(&mut self, target: Option<String>, silent: bool, cx: &mut Context<Self>) {
-        let Some(start_seq) = self.state.begin_look(target.clone()) else {
+        let Some(start_seq) = self.state.begin_look(target.clone(), silent) else {
             return;
         };
         cx.notify();
@@ -557,6 +557,7 @@ impl LeverSettingsView {
             cx.notify();
             return;
         };
+        cx.notify();
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
             let res = cx
@@ -942,8 +943,8 @@ impl LeverSettingsView {
                     "Install",
                     false,
                 ),
-                PendingConfirm::StopInstallClose { name, unsaved } => (
-                    if *unsaved {
+                PendingConfirm::StopInstallClose { name } => (
+                    if self.state.close_discards_edits() {
                         format!("{name} is still installing. Closing stops it and discards your unsaved edits.")
                     } else {
                         format!("{name} is still installing. Closing stops it.")

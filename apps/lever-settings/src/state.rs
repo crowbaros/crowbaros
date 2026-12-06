@@ -436,11 +436,9 @@ pub enum PendingConfirm {
         origin: String,
         needs_root: bool,
     },
-    /// Close the window while an install runs, which stops it, and drops
-    /// any `unsaved` edits.
+    /// Close the window while an install runs, which stops it.
     StopInstallClose {
         name: String,
-        unsaved: bool,
     },
 }
 
@@ -609,6 +607,7 @@ impl LeverSettingsState {
         self.connected = false;
         self.connection_error = Some(message);
         self.checking = false;
+        self.queued_look = None;
         self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
         self.confirm = None;
         self.add_wizard = None;
@@ -1267,18 +1266,27 @@ impl LeverSettingsState {
         }
     }
 
+    #[cfg(test)]
     pub fn begin_check_again(&mut self) -> Option<u64> {
+        self.begin_check(false)
+    }
+
+    /// Starts a look. One the person asked for clears the error shown; a
+    /// silent one leaves it, since it may say why the last act failed.
+    fn begin_check(&mut self, silent: bool) -> Option<u64> {
         if !self.require_connected() || self.checking {
             return None;
         }
         self.checking = true;
-        self.refusal_error = None;
+        if !silent {
+            self.refusal_error = None;
+        }
         Some(self.snapshot_seq)
     }
 
     /// Starts a look at one instance, or at all. While another runs, the
     /// look is queued to follow it, and None is returned.
-    pub fn begin_look(&mut self, target: Option<String>) -> Option<u64> {
+    pub fn begin_look(&mut self, target: Option<String>, silent: bool) -> Option<u64> {
         if self.connected && self.checking {
             self.queued_look = Some(match self.queued_look.take() {
                 None => target,
@@ -1287,7 +1295,7 @@ impl LeverSettingsState {
             });
             return None;
         }
-        self.begin_check_again()
+        self.begin_check(silent)
     }
 
     /// The look queued while another ran, once that one has ended.
@@ -1433,7 +1441,8 @@ impl LeverSettingsState {
         self.install_lookup = None;
         // The answer may come late: ask nothing over another question, once
         // Lever is gone, or once there is nothing left to install.
-        if self.confirm.is_some() || self.install.is_some() || !self.connected {
+        let shown = self.page == PageId::Harnesses && self.add_wizard.is_none();
+        if self.confirm.is_some() || self.install.is_some() || !self.connected || !shown {
             return;
         }
         let Some(inst) = self.instance(instance_id).filter(|inst| can_install(inst)) else {
@@ -1498,8 +1507,9 @@ impl LeverSettingsState {
             return false;
         }
         let Some(current) = self.instance(&run.id).cloned() else {
+            // Removed meanwhile: another instance may still run the program.
             self.notice = Some(format!("Installed {name}."));
-            return false;
+            return true;
         };
         if current.config.enabled {
             self.notice = Some(format!("Installed {name}."));
@@ -1674,7 +1684,9 @@ impl LeverSettingsState {
                 }
             }
             PendingConfirm::Install { id, name, recipe, .. } => {
-                if !self.require_connected() || self.install.is_some() {
+                // Lever may have looked again since the confirm opened.
+                let still_needed = self.instance(&id).is_some_and(can_install);
+                if !self.require_connected() || self.install.is_some() || !still_needed {
                     return false;
                 }
                 self.refusal_error = None;
@@ -1870,12 +1882,16 @@ impl LeverSettingsState {
     /// unsaved draft edits while connected (DESIGN.md unsaved-close pattern).
     /// When disconnected from Lever, edits cannot be saved, so closing discards
     /// them without blocking the window from closing.
+    /// Whether closing now drops edits: unsaved edits Lever could still
+    /// take. Read as the close confirm shows, so edits made after it asked
+    /// count too.
+    pub fn close_discards_edits(&self) -> bool {
+        self.connected && self.draft_is_dirty()
+    }
+
     pub fn request_close(&mut self) -> bool {
         if let Some(run) = self.install.as_ref() {
-            self.confirm = Some(PendingConfirm::StopInstallClose {
-                name: run.name.clone(),
-                unsaved: self.connected && self.draft_is_dirty(),
-            });
+            self.confirm = Some(PendingConfirm::StopInstallClose { name: run.name.clone() });
             return false;
         }
         if self.connected && self.draft_is_dirty() {
@@ -2590,8 +2606,7 @@ mod tests {
         assert_eq!(
             state.confirm,
             Some(PendingConfirm::StopInstallClose {
-                name: "Claude Code".into(),
-                unsaved: false,
+                name: "Claude Code".into()
             })
         );
         assert!(!state.handle_escape(), "Escape keeps installing");
@@ -2632,7 +2647,11 @@ mod tests {
         let mut state = LeverSettingsState::new(PageId::Harnesses);
         state.load_initial(&backend);
         let first = state.begin_check_again().unwrap();
-        assert_eq!(state.begin_look(Some("claude-code".into())), None, "one look at a time");
+        assert_eq!(
+            state.begin_look(Some("claude-code".into()), true),
+            None,
+            "one look at a time"
+        );
         state.apply_check_result(first, backend.check_instances(None), true);
         assert_eq!(
             state.take_queued_look(),
@@ -2660,10 +2679,10 @@ mod tests {
         assert_eq!(
             state.confirm,
             Some(PendingConfirm::StopInstallClose {
-                name: "Claude Code".into(),
-                unsaved: true,
+                name: "Claude Code".into()
             })
         );
+        assert!(state.close_discards_edits());
     }
 
     #[test]
@@ -2756,6 +2775,85 @@ mod tests {
         start_install(&mut state, &backend);
         assert_eq!(state.instance_label("claude-code"), "Installing…");
         assert_eq!(state.instance_label("opencode"), "Signed in as person@example.org");
+    }
+
+    #[test]
+    fn a_failed_switch_on_keeps_its_reason_through_the_look_after() {
+        let backend = FakeBackend::with_defaults();
+        let mut state = LeverSettingsState::new(PageId::Harnesses);
+        state.load_initial(&backend);
+        start_install(&mut state, &backend);
+        backend.refuse_next("storage-error", "Could not write lever.json: disk full");
+
+        assert!(
+            run_install(&mut state, &backend),
+            "Lever still looks at what was installed"
+        );
+        assert!(state.begin_look(None, true).is_some());
+        assert_eq!(
+            state.refusal_error.as_deref(),
+            Some("Could not write lever.json: disk full"),
+            "the silent look keeps why it was not switched on"
+        );
+        assert_eq!(
+            state.notice.as_deref(),
+            Some("Installed Claude Code, but could not switch it on.")
+        );
+    }
+
+    #[test]
+    fn an_open_install_confirm_runs_nothing_once_there_is_nothing_to_install() {
+        let backend = FakeBackend::with_defaults();
+        let mut state = LeverSettingsState::new(PageId::Harnesses);
+        state.load_initial(&backend);
+        let recipe = state.request_install("claude-code").unwrap();
+        state.apply_install_details("claude-code", backend.vendor_app(&recipe));
+        assert!(matches!(state.confirm, Some(PendingConfirm::Install { .. })));
+
+        // Installed at a terminal, and seen at the next look.
+        state
+            .instances
+            .iter_mut()
+            .find(|i| i.config.id == "claude-code")
+            .unwrap()
+            .installed = true;
+        assert!(!state.execute_confirm(&backend));
+        assert_eq!(state.install, None);
+        assert!(backend.inner.lock().unwrap().installs.is_empty());
+    }
+
+    #[test]
+    fn stop_and_close_names_edits_made_after_it_asked() {
+        let backend = FakeBackend::with_defaults();
+        let mut state = LeverSettingsState::new(PageId::Harnesses);
+        state.load_initial(&backend);
+        start_install(&mut state, &backend);
+        assert!(!state.request_close());
+        assert!(!state.close_discards_edits());
+        state.draft.as_mut().unwrap().name = "Renamed OpenCode".into();
+        assert!(state.close_discards_edits());
+    }
+
+    #[test]
+    fn a_recipe_lookup_that_returns_after_the_person_moved_on_asks_nothing() {
+        let backend = FakeBackend::with_defaults();
+        let mut state = LeverSettingsState::new(PageId::Harnesses);
+        state.load_initial(&backend);
+        let recipe = state.request_install("claude-code").unwrap();
+        state.set_page_local(PageId::Threads, &backend);
+        state.apply_install_details("claude-code", backend.vendor_app(&recipe));
+        assert_eq!(state.confirm, None);
+    }
+
+    #[test]
+    fn a_disconnect_drops_a_queued_look() {
+        let backend = FakeBackend::with_defaults();
+        let mut state = LeverSettingsState::new(PageId::Harnesses);
+        state.load_initial(&backend);
+        state.begin_check_again().unwrap();
+        assert_eq!(state.begin_look(None, true), None);
+        state.apply_disconnected("Lever stopped.".into());
+        assert_eq!(state.take_queued_look(), None);
     }
 
     #[test]
