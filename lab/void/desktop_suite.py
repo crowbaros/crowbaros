@@ -1,0 +1,211 @@
+"""The desktop check's scenarios, by name, in the order the suite runs them.
+
+`SCENARIOS` is the one registry: the suite runs `SUITE`, its scenarios in
+order on one boot, and `desktop_check.py --only <name>` runs any one of them
+alone. Each scenario has a short, stable name, says what it checks, and
+names the setup steps it needs when it runs alone (`SETUP`). In the suite,
+an earlier scenario leaves the desktop as the next one needs it, so the suite
+runs no setup steps. Every check a scenario records names it, in
+`results.json`.
+"""
+from dataclasses import dataclass
+import re
+import time
+from typing import Callable
+
+from scenarios import (agent_surface, agent_threads, apps, default_apps, fulcrum, launcher_entries, lever_settings,
+                       notifications, portal, screenshot, shell, snapshots)
+
+SETTINGS_CLASS = 'com.crowbaros.StudioSettings'
+# The dock's entries on the first display: Applications, Files, Chromium,
+# Terminal, and Settings.
+DOCK_Y = 935
+TERMINAL_X = 680
+SETTINGS_X = 720
+
+
+def unlocked(session, state):
+    """The lock screen the session starts behind, and the person's password
+    typed into it."""
+    session.wait('the session starts locked', lambda: session.snapshot().get('locked'))
+    session.unlock()
+    session.wait('the session unlocks', lambda: not session.snapshot().get('locked'))
+
+
+def light(session, state):
+    """The Light appearance saved, as Studio Settings saves it in the suite,
+    and the shell following it. What was saved is handed on as `saved`."""
+    notifications.use_theme(session, 'light')
+    state['saved'] = session.preferences()
+
+
+def from_the_dock(session, x, app_class, name):
+    """Opens an app from its dock entry, and waits for its window to take the
+    keyboard."""
+    session.click(x, DOCK_Y)
+    window = session.wait(f'{name} opens from the dock',
+                          lambda: next((c for c in session.snapshot()['clients'] if c['class'] == app_class), None))
+    session.wait(f'{name} takes the keyboard', lambda: session.snapshot()['active']['address'] == window['address'])
+    return window
+
+
+def terminal(session, state):
+    """A Terminal opened from the dock, as the compositor's restart opens it
+    in the suite. Its window is handed on as `terminal`."""
+    state['terminal'] = from_the_dock(session, TERMINAL_X, 'foot', 'Terminal')
+
+
+def settings(session, state):
+    """Studio Settings opened from the dock, as the suite leaves it open, and
+    drawn: Fulcrum has reported its commits."""
+    from_the_dock(session, SETTINGS_X, SETTINGS_CLASS, 'Studio Settings')
+    session.wait('Fulcrum reports what Studio Settings drew', lambda: re.search(
+        re.escape(SETTINGS_CLASS) + r': [1-9]',
+        session.run("grep 'commits so far' /var/log/crowbar-compositor.log | tail -1 || true")))
+
+
+def second_display(session, state):
+    """A second display plugged in to the right of the first, as the Agent's
+    surface scenario leaves it."""
+    connected = session.count('output connected name=Virtual-2')
+    session.guest.plug_monitor(1, 1024, 768)
+    session.wait('the second display comes up', lambda: session.count('output connected name=Virtual-2') > connected)
+    session.displays({'op': 'configure_output', 'name': 'Virtual-2', 'x': 1280, 'y': 0})
+    session.wait('the second display is to the right of the first', lambda: any(
+        o['name'] == 'Virtual-2' and o['x'] == 1280 for o in session.displays({'op': 'outputs'})['outputs']))
+    # The shell's layers come up on the new display.
+    time.sleep(2)
+
+
+# What a scenario run alone may need set up first, in the order the steps run.
+SETUP = {
+    'unlocked': unlocked,
+    'light': light,
+    'terminal': terminal,
+    'settings': settings,
+    'second-display': second_display,
+}
+
+
+@dataclass(frozen=True)
+class Scenario:
+    """One scenario: its name, what it checks, how it runs, and the setup steps
+    it needs when it runs alone. `run(session, state)` reads what an earlier
+    scenario or a setup step handed on from `state`, and puts there what it
+    hands on itself."""
+
+    name: str
+    about: str
+    run: Callable
+    needs: tuple = ('unlocked',)
+    in_suite: bool = True
+
+
+def _compositor_restart(session, state):
+    state['terminal'] = fulcrum.compositor_restart(session)
+
+
+def _settings_appearance(session, state):
+    _, state['saved'] = apps.studio_settings_appearance_flow(session, state['terminal'])
+
+
+def _default_apps(session, state):
+    default_apps.packages(session)
+    default_apps.playback(session)
+
+
+SCENARIOS = (
+    Scenario('boot-lock', "The session starts locked, Base's boot checks pass, and only the password unlocks it",
+             lambda session, state: shell.boot_lock_and_base_checks(session, state['built']), needs=()),
+    Scenario('default-apps', 'Packages installs, updates, and removes; Files plays audio and video',
+             _default_apps),
+    Scenario('apps-dark', 'Editor, Monitor, Viewer, Packages, Calculator, Theme Studio, and the pickers, in Dark',
+             lambda session, state: apps.run_theme_apps(session, 'dark')),
+    Scenario('screenshot-dark', 'The screenshot overlay saves and copies a region, a window, and a display, in Dark',
+             lambda session, state: screenshot.captures(session, 'dark')),
+    Scenario('notifications-dark', 'Notification cards show, dismiss, and drop while locked, in Dark',
+             lambda session, state: notifications.notification_cards(session, 'dark')),
+    Scenario('popovers-and-locks', 'The launcher, Quick Settings, the Calendar, and every way to lock',
+             lambda session, state: shell.launcher_popovers_and_locks(session)),
+    Scenario('compositor-restart', "The compositor's service restarts, and the desktop comes back locked",
+             _compositor_restart),
+    Scenario('settings-appearance', 'Studio Settings previews, saves, and undoes an appearance; the bar keeps up',
+             _settings_appearance, needs=('unlocked', 'terminal')),
+    Scenario('identities', "Each process runs as its own account and inherits nothing it shouldn't",
+             lambda session, state: fulcrum.identities(session), needs=('unlocked', 'terminal', 'settings')),
+    Scenario('socket-refusals', "Trusted sockets and the person's own socket refuse anyone else",
+             lambda session, state: fulcrum.socket_refusals(session)),
+    Scenario('display-bridge', 'The display bridge applies and restores outputs, input, and power',
+             lambda session, state: fulcrum.display_bridge(session)),
+    Scenario('between-apps', 'Copy and paste, the primary selection, and drag and drop, between apps',
+             lambda session, state: fulcrum.between_apps(session)),
+    Scenario('shell-restart', 'The shell restarts, and the apps keep running',
+             lambda session, state: shell.shell_restart_check(session), needs=('unlocked', 'terminal')),
+    Scenario('rendering-idle', 'Fulcrum records what it draws, and a still desktop draws nothing',
+             lambda session, state: fulcrum.rendering_and_idle(session), needs=('unlocked', 'settings')),
+    Scenario('display-unplugged', 'The only display is unplugged and plugged in again',
+             lambda session, state: fulcrum.display_unplugged(session), needs=('unlocked', 'terminal')),
+    Scenario('reboot-persistence', 'What the person saved survives a reboot; the popovers and OSD, in Light',
+             lambda session, state: shell.reboot_persistence_and_light_popovers(session, state['saved']),
+             needs=('unlocked', 'light')),
+    Scenario('apps-light', 'Editor, Monitor, Viewer, Packages, Calculator, Theme Studio, and the pickers, in Light',
+             lambda session, state: apps.run_theme_apps(session, 'light'), needs=('unlocked', 'light')),
+    Scenario('screenshot-light', 'The screenshot overlay saves and copies a region, a window, and a display, in Light',
+             lambda session, state: screenshot.captures(session, 'light'), needs=('unlocked', 'light')),
+    Scenario('notifications-light', 'Notification cards show, dismiss, and drop while locked, in Light',
+             lambda session, state: notifications.notification_cards(session, 'light'), needs=('unlocked', 'light')),
+    Scenario('settings-pages', "Every page of Studio Settings loads what it shows, in Light and in Dark",
+             lambda session, state: apps.studio_settings_pages_flow(session, state['built']),
+             needs=('unlocked', 'light')),
+    Scenario('files-archive', 'Files makes a zip and a tar.zst archive and extracts each',
+             lambda session, state: apps.files_archive_roundtrip(session)),
+    Scenario('files-transfers', 'Files moves a cut from another app, and drags files between its windows',
+             lambda session, state: apps.files_transfers(session)),
+    Scenario('files-and-browser', 'Files and Chromium are the defaults, and open from the dock',
+             lambda session, state: apps.files_and_browser_defaults(session)),
+    Scenario('agent-surface', "Super+Space brings the Agent's surface up and puts it away, on one display or two",
+             lambda session, state: agent_surface.agent_surface(session), needs=('unlocked', 'light')),
+    Scenario('lever-idle', "The drawer reaches Lever, idle with OpenCode configured and not started",
+             lambda session, state: agent_surface.agent_reached_lever_idle(session)),
+    Scenario('agent-threads', 'Threads in the drawer, on Lever and OpenCode, against the stub Model',
+             lambda session, state: agent_threads.agent_drawer_thread(session),
+             needs=('unlocked', 'terminal', 'settings', 'second-display')),
+    Scenario('snapshots', 'A snapshot is taken, a rollback staged, and the selected system boots',
+             lambda session, state: snapshots.rollback(session)),
+    Scenario('portal', "The portal's appearance and file picker, for an app that asks",
+             lambda session, state: portal.portal(session), in_suite=False),
+    Scenario('launcher', "The person's own launcher entry, with its icon, in Dark and in Light",
+             lambda session, state: launcher_entries.launcher_entries(session), in_suite=False),
+    Scenario('lever-settings-install', 'Claude Code installs from Lever Settings; the guest needs the network',
+             lambda session, state: lever_settings.install_claude_code(session), in_suite=False),
+)
+SUITE = tuple(scenario for scenario in SCENARIOS if scenario.in_suite)
+BY_NAME = {scenario.name: scenario for scenario in SCENARIOS}
+
+
+def start(session):
+    """QMP to the booted guest, and the shell ready."""
+    session.qmp = session.guest.qmp()
+    session.ready()
+
+
+def run_suite(session, built):
+    """Run Base's boot checks and every desktop scenario in order, on one
+    boot. A failed check ends the run."""
+    start(session)
+    state = {'built': built}
+    for scenario in SUITE:
+        session.begin_scenario(scenario.name)
+        scenario.run(session, state)
+
+
+def run_alone(session, built, name):
+    """Run one scenario alone: what it needs set up, then its checks."""
+    scenario = BY_NAME[name]
+    start(session)
+    state = {'built': built}
+    session.begin_scenario(name)
+    for step in scenario.needs:
+        session.log(f'SETUP: {step}')
+        SETUP[step](session, state)
+    scenario.run(session, state)
