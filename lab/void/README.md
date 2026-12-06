@@ -345,7 +345,8 @@ Fable 5.2 in Ask first. Then it types each task into a new thread from the
 Agent's surface, summoned afresh so it has the keyboard whatever window the
 task's setup opened. It says yes to every
 request, share, and ask, as the person who asked would, one at a time as the
-drawer shows them, and picks the first option of each question. It follows
+drawer shows them, and picks the first option of each question from the
+keyboard, since the shell records no control for one. It follows
 the turn to its end, puts the drawer away, and looks for what the task should
 have left behind.
 
@@ -434,7 +435,7 @@ person. `findings.json` is:
       "thread": "<thread ID>", "model": "<the Model the thread reported>",
       "answer": "<the thread's last answer>",
       "turn_end": "done | failed | stopped | interrupted | timed out",
-      "requests": [{"kind": "...", "detail": "...", "answered": "once | the first option | null"}],
+      "requests": [{"kind": "...", "detail": "...", "answered": "once | the first option of each question | null"}],
       "asks": 0,
       "shots": ["shots/<id>-01-asked.png"], "shots_withheld": [],
       "error": null, "seconds": 0
@@ -447,6 +448,9 @@ person. `findings.json` is:
 A share's `detail` is its label, and a request that offered no answer has
 `answered` null. `seen` says whether one thing a task should leave was there. It is a finding
 for whoever files from it, and the run adds none of them up. A task that
-broke has its `error`, and the run goes on to the next. A run whose guest
+broke has its `error`, and the run goes on to the next. A turn that runs
+out of its task's minutes is stopped through Lever before the task's
+teardown, so it cannot go on changing the guest under the next task; one
+that does not stop says so in the task's `error`. A run whose guest
 disk could not be deleted says so in `stopped`, and exits 1. `--no-build`
 makes `built` false: the run then booted the image the last build left.

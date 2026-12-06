@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import tempfile
 import unittest
@@ -272,18 +273,23 @@ class WhatATaskLeftBehind(unittest.TestCase):
 
 
 class FakeVm:
-    def __init__(self, work, stops=True):
+    def __init__(self, work, stops=True, interrupted=False):
         self.work = Path(work)
         self.disk = self.work / 'disk.raw'
         self.disk.write_bytes(b'disk')
         self.stops = stops
+        self.interrupted = interrupted
         self.up = True
         self.killed = False
+        self.sigint_while_stopping = None
 
     def running(self):
         return self.up
 
     def stop(self):
+        self.sigint_while_stopping = signal.getsignal(signal.SIGINT)
+        if self.interrupted:
+            raise KeyboardInterrupt
         if self.stops:
             self.up = False
 
@@ -302,9 +308,12 @@ class FakeDrawer:
     """A guest whose drawer, Fulcrum, and person behave as the shell's do.
 
     `turn` is the states the last turn goes through. A state with something
-    waiting stays until the person clicks its control; any other moves on at
-    the next look. As in the shell, only the first waiting request, share,
-    or question has controls ("Ask 1/N")."""
+    waiting stays until the person answers it; any other moves on at the
+    next look. As in the shell, only the first waiting request or share has
+    controls ("Ask 1/N"), and a question has none: Alt and a digit picks that
+    option of the question showing, a question with one answer then goes on
+    by itself, and one that allows several, or takes typed words, goes on at
+    Enter."""
 
     def __init__(self, work, turn, token_on_screen=False, clients=(), connected_after=0):
         self.work = Path(work)
@@ -325,6 +334,10 @@ class FakeDrawer:
         self.results = []
         self.logged = []
         self.apps = {}
+        self.question_at = 0
+        self.question_answered = False
+        self.stops = True
+        self.stopped = False
 
     # What the runner asks of a DesktopSession.
     def log(self, message):
@@ -345,8 +358,33 @@ class FakeDrawer:
         self.keys.append(keys)
         if keys == ('meta_l', 'spc'):
             self.drawer_up = not self.drawer_up
+        question = self.question()
+        if question is None:
+            return
+        asked = question['questions'][self.question_at]
+        if keys == ('alt', '1') and asked['options']:
+            self.question_answered = True
+            if not asked.get('multi_select'):
+                self.next_question(question)
+        elif keys == ('ret',) and self.question_answered:
+            self.next_question(question)
+
+    def question(self):
+        """The question the drawer shows, if it is up and one waits first."""
+        state = self.current() if self.drawer_up else None
+        first = next((r for r in (state or {}).get('requests', []) if r['state'] == 'waiting'), None)
+        return first if first and first.get('kind') == 'question' else None
+
+    def next_question(self, question):
+        self.question_at += 1
+        self.question_answered = False
+        if self.question_at == len(question['questions']):
+            self.question_at = 0
+            self.step = min(self.step + 1, len(self.turn) - 1)
 
     def type(self, text):
+        if self.question() is not None:
+            self.question_answered = True
         self.typed.append(text)
 
     def click(self, x, y):
@@ -365,6 +403,8 @@ class FakeDrawer:
 
     def run(self, command, timeout=20):
         self.ran.append(command)
+        if '"op": "stop"' in command and self.stops:
+            self.stopped = True
         for app_id, needle in self.apps.items():
             if needle in command:
                 self.clients.append({'class': app_id, 'thread': None, 'title': app_id})
@@ -380,6 +420,8 @@ class FakeDrawer:
         return {'clients': list(self.clients), 'active': {}}
 
     def current(self):
+        if self.stopped:
+            return {'state': {'kind': 'stopped'}, 'answer': ''}
         return self.turn[self.step] if self.typed and self.turn else None
 
     def controls(self):
@@ -390,9 +432,7 @@ class FakeDrawer:
             if r['state'] != 'waiting':
                 continue
             if r.get('kind') == 'question':
-                return [{'id': f"pending-question-opt:{r['request']}:0:{n}", 'x': 30, 'y': 30 + 20 * n,
-                         'w': 10, 'h': 10} for n in range(2)] + [
-                    {'id': f"pending-question-dismiss:{r['request']}", 'x': 30, 'y': 90, 'w': 10, 'h': 10}]
+                return []
             return [{'id': f"answer:{r['request']}:{a['answer']}", 'x': 10, 'y': 10 + 20 * n, 'w': 10, 'h': 10}
                     for n, a in enumerate(r['answers'])]
         for r in state.get('share_requests', []):
@@ -431,9 +471,15 @@ def working():
     return {'state': {'kind': 'working'}, 'answer': ''}
 
 
-def request(rid, answers=('once', 'always', 'no'), kind='command', detail='ls'):
-    return {'request': rid, 'state': 'waiting', 'kind': kind, 'detail': detail,
-            'answers': [{'answer': a} for a in answers]}
+def request(rid, answers=('once', 'always', 'no'), kind='command', detail='ls', questions=()):
+    return dict({'request': rid, 'state': 'waiting', 'kind': kind, 'detail': detail,
+                 'answers': [{'answer': a} for a in answers]},
+                **({'questions': list(questions)} if questions else {}))
+
+
+def question(qid, options=('One', 'Two'), several=False):
+    return {'id': qid, 'prompt': f'{qid}?', 'multi_select': several,
+            'options': [{'id': o.lower(), 'label': o} for o in options]}
 
 
 def asking(*requests, shares=()):
@@ -527,15 +573,57 @@ class DrivingATask(unittest.TestCase):
             self.assertEqual(len(record['requests']), 2)
             self.assertEqual(record['turn_end'], 'done')
 
-    def test_a_question_is_answered_with_its_first_option(self):
+    def ask_questions(self, tmp, *questions):
+        asked = request('q1', answers=('reply', 'no'), kind='question', detail='Which one?', questions=questions)
+        drawer = FakeDrawer(tmp, [asking(asked), done()])
+        return drawer, self.drive(drawer)
+
+    def test_each_question_is_answered_with_its_first_option_from_the_keyboard(self):
+        # The shell records no control for a question's options, so no click
+        # can find one: Alt+1 picks the first option of the question showing.
         with tempfile.TemporaryDirectory() as tmp:
-            question = request('q1', answers=('reply', 'no'), kind='question', detail='Which one?')
-            drawer = FakeDrawer(tmp, [asking(question), done()])
-            record = self.drive(drawer)
+            drawer, record = self.ask_questions(tmp, question('first'), question('second'))
             self.assertIsNone(record['error'])
-            self.assertEqual(drawer.clicked, [(35, 35)])
-            self.assertEqual(record['requests'][0]['kind'], 'question')
+            self.assertEqual(drawer.clicked, [])
+            self.assertEqual(drawer.keys.count(('alt', '1')), 2)
+            self.assertEqual(record['requests'], [{'kind': 'question', 'detail': 'Which one?',
+                                                   'answered': 'the first option of each question'}])
             self.assertEqual(record['turn_end'], 'done')
+
+    def test_a_question_that_allows_several_answers_goes_on_at_enter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            drawer, record = self.ask_questions(tmp, question('which', several=True))
+            self.assertIsNone(record['error'])
+            at = drawer.keys.index(('alt', '1'))
+            self.assertEqual(drawer.keys[at + 1], ('ret',))
+            self.assertEqual(record['turn_end'], 'done')
+
+    def test_a_question_with_no_options_is_answered_in_words(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            drawer, record = self.ask_questions(tmp, question('why', options=()))
+            self.assertIsNone(record['error'])
+            self.assertEqual(drawer.typed[1:], [er.WORDS_FOR_A_QUESTION])
+            self.assertEqual(record['turn_end'], 'done')
+
+    def test_a_turn_that_runs_out_of_time_is_stopped_before_its_teardown(self):
+        # A turn left running would go on changing the guest under the next task.
+        with tempfile.TemporaryDirectory() as tmp:
+            drawer = FakeDrawer(tmp, [working()])
+            task = self.task(teardown=[{'as': 'root', 'run': 'xbps-remove -y tree'}])
+            record = self.drive(drawer, task, clock=iter(range(0, 10 ** 6, 30)).__next__)
+            self.assertEqual(record['turn_end'], 'timed out')
+            self.assertIsNone(record['error'])
+            stop = next(n for n, c in enumerate(drawer.ran) if '"op": "stop"' in c)
+            self.assertIn('"thread": "t1"', drawer.ran[stop])
+            self.assertLess(stop, drawer.ran.index('xbps-remove -y tree'))
+
+    def test_a_turn_that_will_not_stop_is_said_in_its_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            drawer = FakeDrawer(tmp, [working()])
+            drawer.stops = False
+            record = self.drive(drawer, clock=iter(range(0, 10 ** 6, 30)).__next__)
+            self.assertEqual(record['turn_end'], 'timed out')
+            self.assertIn('did not stop', record['error'])
 
     def test_a_request_with_no_answers_is_a_finding_and_not_a_crash(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -678,6 +766,25 @@ class TheRunEnds(unittest.TestCase):
             log.close()
             self.assertTrue(vm.killed)
             self.assertFalse(vm.disk.exists())
+
+    def test_an_interrupt_while_the_guest_stops_still_kills_it_and_deletes_its_disk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vm = FakeVm(tmp, interrupted=True)
+            log = er.RedactingLog(Path(tmp) / 'run.log', er.Redactor(TOKEN))
+            er.finish(vm, log, er.Redactor(TOKEN))
+            log.close()
+            self.assertTrue(vm.killed)
+            self.assertFalse(vm.disk.exists())
+
+    def test_ctrl_c_is_held_off_while_the_guest_stops_and_its_disk_goes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vm = FakeVm(tmp)
+            before = signal.getsignal(signal.SIGINT)
+            log = er.RedactingLog(Path(tmp) / 'run.log', er.Redactor(TOKEN))
+            er.finish(vm, log, er.Redactor(TOKEN))
+            log.close()
+            self.assertIs(vm.sigint_while_stopping, signal.SIG_IGN)
+            self.assertIs(signal.getsignal(signal.SIGINT), before)
 
     def test_the_run_directory_is_scrubbed_and_where_the_token_was_is_said(self):
         with tempfile.TemporaryDirectory() as tmp:

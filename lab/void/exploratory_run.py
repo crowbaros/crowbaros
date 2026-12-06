@@ -29,6 +29,7 @@ Lever holds the instance locked it cannot, and the run says so and stops
 before the first task.
 """
 import argparse
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -71,6 +72,10 @@ KEYRING_ATTRIBUTES = ('crowbaros', 'lever-env', 'instance', INSTANCE_ID, 'variab
 ASK_WAITS = "a thread's ask waits"
 # The states a turn ends in.
 TURN_ENDS = ('done', 'failed', 'stopped', 'interrupted')
+# How many looks a turn asked to stop is given to end.
+STOP_LOOKS = 30
+# What the person types for a question that offers no options.
+WORDS_FOR_A_QUESTION = 'Yes, go ahead.'
 # What may be looked for after a task, and what each kind needs.
 LEAVE_KINDS = {'answer': ('contains',), 'file': ('path',), 'window': ('app_id',),
                'snapshot': ('label',), 'command': ('run',)}
@@ -395,17 +400,17 @@ def _waiting(turn, key):
     return [r for r in (turn or {}).get(key, []) if r.get('state') == 'waiting']
 
 
-def _question_option(view, request_id, asked):
-    """The first option of the first question of `request_id` not yet
-    answered, as the drawer draws it, or None."""
-    prefix = f'pending-question-opt:{request_id}:'
-    options = []
-    for c in view.get('controls', []):
-        if c['id'].startswith(prefix):
-            question, option = c['id'][len(prefix):].split(':')
-            if f'{request_id}:{question}' not in asked:
-                options.append((int(question), int(option), c['id']))
-    return min(options)[2] if options else None
+def _question_waits(view, request_id):
+    """Whether the drawer's thread still has `request_id` waiting."""
+    turns = view['state'].get('turns') or []
+    return any(r['request'] == request_id for r in _waiting(turns[-1] if turns else None, 'requests'))
+
+
+def stop_turn(session, thread):
+    """Asks Lever to stop the thread's turn, as the drawer's Stop does."""
+    person, _ = session.person()
+    ask = guest.ask_framed(LEVER_PERSON_SOCKET, {'op': 'stop', 'thread': thread}, timeout=10, strict=True)
+    session.run(f'chpst -u {shlex.quote(person)} {ask}', timeout=30)
 
 
 def drive_task(session, task, redactor, poll=2.0, clock=time.monotonic, sleep=time.sleep):
@@ -456,18 +461,32 @@ def drive_task(session, task, redactor, poll=2.0, clock=time.monotonic, sleep=ti
             rid = request['request']
             entry = {'kind': request.get('kind'), 'detail': redactor.redact(request.get('detail', '')),
                      'answered': None}
-            if request.get('kind') == 'question':
-                view = drawer_showing(f'a question of {rid}', lambda v: _question_option(v, rid, answered))
-                cid = _question_option(view, rid, answered)
-                if cid is None:
-                    continue
-                click(view, cid)
-                answered.add(rid + ':' + cid.split(':')[2])
-                record['requests'].append(dict(entry, answered='the first option'))
-                return True
             if rid in answered:
                 continue
             answered.add(rid)
+            if request.get('kind') == 'question':
+                questions = request.get('questions') or []
+                if not questions:
+                    record['requests'].append(entry)
+                    session.log(f'Question {rid} asks nothing')
+                    return False
+                drawer_showing(f'the question of {rid}', lambda v: _question_waits(v, rid))
+                # The shell records no control for a question's options, so
+                # the person answers from the keyboard. Alt and a digit picks
+                # that option of the question showing. A question with one
+                # answer then goes on by itself, and one that allows several,
+                # or takes typed words, goes on at Enter.
+                for question in questions:
+                    sleep(0.5)
+                    if question.get('options'):
+                        session.key('alt', '1')
+                    else:
+                        session.type(WORDS_FOR_A_QUESTION)
+                    sleep(0.5)
+                    if question.get('multi_select') or not question.get('options'):
+                        session.key('ret')
+                record['requests'].append(dict(entry, answered='the first option of each question'))
+                return True
             answers = [a['answer'] for a in request.get('answers', [])]
             if not answers:
                 record['requests'].append(entry)
@@ -524,6 +543,20 @@ def drive_task(session, task, redactor, poll=2.0, clock=time.monotonic, sleep=ti
                 break
             if clock() >= deadline:
                 record['turn_end'] = 'timed out'
+                # Left running, the turn would go on changing the guest under
+                # the teardown and the next task.
+                session.log(f'{task["id"]} ran out of time: stopping its turn')
+                stop_turn(session, record['thread'])
+                for _ in range(STOP_LOOKS):
+                    view = session.agent_view()
+                    turns = view['state'].get('turns') or []
+                    last = turns[-1] if turns else None
+                    if last and last['state']['kind'] in TURN_ENDS:
+                        break
+                    sleep(poll)
+                else:
+                    raise RuntimeError('the turn ran out of time and did not stop when asked: '
+                                       'what it does next may show in a later task')
                 break
             sleep(poll)
         record['answer'] = redactor.redact((last or {}).get('answer', ''))
@@ -619,23 +652,41 @@ class SignedInGuest(guest.Guest):
         shutil.rmtree(self.sockets, ignore_errors=True)
 
 
+@contextlib.contextmanager
+def interrupts_held_off():
+    """Ctrl-C does nothing inside: what runs here must finish. Outside the
+    main thread a signal's handler cannot be set, and none arrives there."""
+    try:
+        before = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    except ValueError:
+        yield
+        return
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, before)
+
+
 def finish(vm, log, redactor):
     """Stops the guest, killing it if it will not stop, deletes its disk
     whatever happened, and takes the token out of every file the run keeps.
-    Returns the files it was in."""
-    try:
+    Returns the files it was in. Ctrl-C is held off until it is done, and an
+    interrupt that reaches the stop all the same still ends in the kill and
+    the delete."""
+    with interrupts_held_off():
+        try:
+            if vm.running():
+                vm.stop()
+        except BaseException as error:  # noqa: B902 - the disk goes whatever stopped the stop
+            log.log(f'Stopping the guest failed: {error!r}')
         if vm.running():
-            vm.stop()
-    except Exception as error:
-        log.log(f'Stopping the guest failed: {error}')
-    if vm.running():
-        vm.kill()
-        log.log('The guest did not stop, so it was killed: a disk that held the token is not kept.')
-    if vm.discard_disk():
-        log.log("The guest's disk is deleted.")
-    else:
-        log.log("The guest's disk could not be deleted. Delete it by hand: " + str(vm.disk))
-    return redactor.scrub_tree(vm.work)
+            vm.kill()
+            log.log('The guest did not stop, so it was killed: a disk that held the token is not kept.')
+        if vm.discard_disk():
+            log.log("The guest's disk is deleted.")
+        else:
+            log.log("The guest's disk could not be deleted. Delete it by hand: " + str(vm.disk))
+        return redactor.scrub_tree(vm.work)
 
 
 def install_claude_code(session):
@@ -806,7 +857,8 @@ def main(argv=None, environ=None, preflight=None):
                     pass
                 session.qmp = None
         finally:
-            # Whatever stopped the run, a second Ctrl-C included, the disk goes.
+            # Whatever stopped the run, a second Ctrl-C included, the disk goes:
+            # `finish` holds Ctrl-C off while it stops the guest and deletes it.
             leaked = finish(vm, log, redactor)
             if vm.disk.exists():
                 findings.run['stopped'] = '; '.join(filter(None, [
