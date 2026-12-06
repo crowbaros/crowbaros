@@ -5,34 +5,38 @@
 //! pointer off the control first. An absolute pointer, like a VM's tablet,
 //! can jump from on the control to another window: the window then hears
 //! `wl_pointer.leave` with no motion before it, which GPUI gives as
-//! `MouseExited`. The dock's label is an `on_hover` and the Agent surface's
-//! YOLO switch a `tooltip`, so each is tried both ways.
+//! `MouseExited`. The dock's label is an `on_hover` and the YOLO mode switch
+//! in the Agent's surface a `tooltip`, so each is tried both ways.
 
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui::{
-    AppContext, Context, InteractiveElement, IntoElement, Modifiers, MouseExitEvent, ParentElement, Pixels, Point,
-    Render, StatefulInteractiveElement, Styled, TestAppContext, VisualTestContext, Window, div, px,
+    AppContext, Context, FileDropEvent, InteractiveElement, IntoElement, Modifiers, MouseExitEvent, ParentElement,
+    Pixels, Point, Render, StatefulInteractiveElement, Styled, TestAppContext, VisualTestContext, Window, div, px,
 };
 
 /// More than GPUI waits before it shows a tooltip.
 const TOOLTIP_DELAY: Duration = Duration::from_secs(1);
 
-/// On the hover control, on the tooltip control, and on neither.
-const ON_HOVER: Point<Pixels> = Point { x: px(10.), y: px(10.) };
-const ON_TOOLTIP: Point<Pixels> = Point {
+/// Points on the hover control, on the tooltip control, and on neither.
+const AT_HOVER_CONTROL: Point<Pixels> = Point { x: px(10.), y: px(10.) };
+const AT_TOOLTIP_CONTROL: Point<Pixels> = Point {
     x: px(110.),
     y: px(10.),
 };
-const ON_NEITHER: Point<Pixels> = Point {
+const AT_NEITHER: Point<Pixels> = Point {
     x: px(60.),
     y: px(150.),
 };
 
-struct Controls {
+/// What the window shows of the two controls, as the test sees it.
+#[derive(Clone, Default)]
+struct Seen {
     hovered: Rc<Cell<bool>>,
     tip_drawn: Rc<Cell<bool>>,
 }
+
+struct Controls(Seen);
 
 struct Tip(Rc<Cell<bool>>);
 
@@ -45,8 +49,8 @@ impl Render for Tip {
 
 impl Render for Controls {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let hovered = self.hovered.clone();
-        let tip_drawn = self.tip_drawn.clone();
+        let hovered = self.0.hovered.clone();
+        let tip_drawn = self.0.tip_drawn.clone();
         div()
             .size_full()
             .child(
@@ -70,21 +74,14 @@ impl Render for Controls {
     }
 }
 
-struct Setup {
-    hovered: Rc<Cell<bool>>,
-    tip_drawn: Rc<Cell<bool>>,
-}
-
-fn open(cx: &mut TestAppContext) -> (Setup, &mut VisualTestContext) {
-    let hovered = Rc::new(Cell::new(false));
-    let tip_drawn = Rc::new(Cell::new(false));
+fn open(cx: &mut TestAppContext) -> (Seen, &mut VisualTestContext) {
+    let seen = Seen::default();
     let (_, cx) = cx.add_window_view({
-        let hovered = hovered.clone();
-        let tip_drawn = tip_drawn.clone();
-        |_, _| Controls { hovered, tip_drawn }
+        let seen = seen.clone();
+        |_, _| Controls(seen)
     });
     frame(cx);
-    (Setup { hovered, tip_drawn }, cx)
+    (seen, cx)
 }
 
 /// Draws a frame, as the window does after anything changed.
@@ -108,79 +105,93 @@ fn leave(cx: &mut VisualTestContext, from: Point<Pixels>) {
     frame(cx);
 }
 
-/// Whether a frame drawn now draws the tooltip.
-fn tip_shows(setup: &Setup, cx: &mut VisualTestContext) -> bool {
-    setup.tip_drawn.set(false);
+/// Draws a frame now, and says whether it drew the tooltip.
+fn frame_draws_tip(seen: &Seen, cx: &mut VisualTestContext) -> bool {
+    seen.tip_drawn.set(false);
     cx.update(|window, _| window.refresh());
     frame(cx);
-    setup.tip_drawn.get()
+    seen.tip_drawn.get()
 }
 
-fn show_tip(setup: &Setup, cx: &mut VisualTestContext) {
-    move_to(cx, ON_TOOLTIP);
+fn show_tip(seen: &Seen, cx: &mut VisualTestContext) {
+    move_to(cx, AT_TOOLTIP_CONTROL);
     cx.executor().advance_clock(TOOLTIP_DELAY);
     cx.run_until_parked();
     frame(cx);
-    assert!(tip_shows(setup, cx), "the tooltip did not show under the pointer");
+    assert!(frame_draws_tip(seen, cx), "the tooltip did not show under the pointer");
 }
 
 #[gpui::test]
 fn hover_goes_when_the_pointer_moves_off_the_control(cx: &mut TestAppContext) {
-    let (setup, cx) = open(cx);
-    move_to(cx, ON_HOVER);
-    assert!(setup.hovered.get());
-    move_to(cx, ON_NEITHER);
-    assert!(!setup.hovered.get());
+    let (seen, cx) = open(cx);
+    move_to(cx, AT_HOVER_CONTROL);
+    assert!(seen.hovered.get());
+    move_to(cx, AT_NEITHER);
+    assert!(!seen.hovered.get());
 }
 
 #[gpui::test]
 fn hover_goes_when_the_pointer_leaves_the_window_from_the_control(cx: &mut TestAppContext) {
-    let (setup, cx) = open(cx);
-    move_to(cx, ON_HOVER);
-    assert!(setup.hovered.get());
-    leave(cx, ON_HOVER);
-    assert!(!setup.hovered.get(), "the hover came back after the pointer left");
+    let (seen, cx) = open(cx);
+    move_to(cx, AT_HOVER_CONTROL);
+    assert!(seen.hovered.get());
+    leave(cx, AT_HOVER_CONTROL);
+    assert!(!seen.hovered.get(), "the hover came back after the pointer left");
     frame(cx);
     assert!(
-        !setup.hovered.get(),
+        !seen.hovered.get(),
         "the hover came back a frame after the pointer left"
     );
 }
 
 #[gpui::test]
+fn a_drag_ending_elsewhere_does_not_bring_the_hover_back(cx: &mut TestAppContext) {
+    let (seen, cx) = open(cx);
+    move_to(cx, AT_HOVER_CONTROL);
+    leave(cx, AT_HOVER_CONTROL);
+    // A drag out of the window ends while the pointer is over another one.
+    cx.simulate_event(FileDropEvent::Ended);
+    frame(cx);
+    assert!(
+        !seen.hovered.get(),
+        "the hover came back when a drag ended outside the window"
+    );
+}
+
+#[gpui::test]
 fn tooltip_goes_when_the_pointer_moves_off_the_control(cx: &mut TestAppContext) {
-    let (setup, cx) = open(cx);
-    show_tip(&setup, cx);
-    move_to(cx, ON_NEITHER);
-    assert!(!tip_shows(&setup, cx));
+    let (seen, cx) = open(cx);
+    show_tip(&seen, cx);
+    move_to(cx, AT_NEITHER);
+    assert!(!frame_draws_tip(&seen, cx));
 }
 
 #[gpui::test]
 fn tooltip_goes_when_the_pointer_leaves_the_window_from_the_control(cx: &mut TestAppContext) {
-    let (setup, cx) = open(cx);
-    show_tip(&setup, cx);
-    leave(cx, ON_TOOLTIP);
-    assert!(!tip_shows(&setup, cx), "the tooltip stayed after the pointer left");
+    let (seen, cx) = open(cx);
+    show_tip(&seen, cx);
+    leave(cx, AT_TOOLTIP_CONTROL);
+    assert!(!frame_draws_tip(&seen, cx), "the tooltip stayed after the pointer left");
 }
 
 #[gpui::test]
 fn a_tooltip_waiting_to_show_does_not_show_after_the_pointer_left(cx: &mut TestAppContext) {
-    let (setup, cx) = open(cx);
-    move_to(cx, ON_TOOLTIP);
-    leave(cx, ON_TOOLTIP);
+    let (seen, cx) = open(cx);
+    move_to(cx, AT_TOOLTIP_CONTROL);
+    leave(cx, AT_TOOLTIP_CONTROL);
     cx.executor().advance_clock(TOOLTIP_DELAY);
     cx.run_until_parked();
-    assert!(!tip_shows(&setup, cx), "the tooltip showed after the pointer left");
+    assert!(!frame_draws_tip(&seen, cx), "the tooltip showed after the pointer left");
 }
 
 #[gpui::test]
 fn hover_and_tooltip_come_back_when_the_pointer_comes_back(cx: &mut TestAppContext) {
-    let (setup, cx) = open(cx);
-    move_to(cx, ON_HOVER);
-    leave(cx, ON_HOVER);
+    let (seen, cx) = open(cx);
+    move_to(cx, AT_HOVER_CONTROL);
+    leave(cx, AT_HOVER_CONTROL);
     // GPUI's Wayland window gives the pointer's entry as a move.
-    move_to(cx, ON_HOVER);
-    assert!(setup.hovered.get());
-    leave(cx, ON_HOVER);
-    show_tip(&setup, cx);
+    move_to(cx, AT_HOVER_CONTROL);
+    assert!(seen.hovered.get());
+    leave(cx, AT_HOVER_CONTROL);
+    show_tip(&seen, cx);
 }

@@ -318,9 +318,14 @@ fn nothing_is_hovered_once_the_pointer_leaves_the_window() {
     assert!(hit_test.contains("HitTest::default()"));
     assert!(window.contains("self.mouse_hit_test = self.pointer_hit_test(&self.next_frame);"));
     assert!(window.contains("self.mouse_hit_test = self.pointer_hit_test(&self.rendered_frame);"));
-    assert!(window.contains("PlatformInput::MouseExited(_) | PlatformInput::FileDrop(FileDropEvent::Exited)"));
+    let exited = between(&window, "PlatformInput::MouseExited(mouse_exited) => {", "}");
+    assert!(exited.contains("self.refresh();"));
+    let placed = between(&window, "// window first, and is back with the next event that places it.", "\n        }\n");
+    assert!(placed.contains("PlatformInput::MouseExited(_) | PlatformInput::FileDrop(FileDropEvent::Exited) => {"));
+    assert!(placed.contains("PlatformInput::FileDrop(_) | PlatformInput::MousePressure(_) => {}"));
     let div = source("gpui/src/elements/div.rs");
     let tooltips = between(&div, "fn register_tooltip_mouse_handlers(", "\n}\n");
     assert!(tooltips.contains("move |_: &MouseExitEvent, phase, window: &mut Window, _cx| {"));
-    assert!(div.contains("&& !window.pointer_left()"));
+    let prepaint = between(&div, "let check_is_hovered_during_prepaint = Rc::new({", "});");
+    assert!(prepaint.contains("&& !window.pointer_left()"));
 }

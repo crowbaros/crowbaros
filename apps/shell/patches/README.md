@@ -31,7 +31,9 @@ hand, again. The copy is an ignored build input. Apache-2.0 notices are kept.
 
 The shell's `tests/gpui_source.rs` fails when the prepared copy loses a patch.
 `tests/gpui_axis.rs` and `tests/gpui_clipboard.rs` compile the patched axis
-and clipboard code with GPUI's real types.
+and clipboard code with GPUI's real types. A test that needs GPUI's test
+window, as `libs/crowbar-ui/tests/pointer_leave.rs` does, is in
+`libs/crowbar-ui`, whose tests build GPUI with it.
 
 The gpui-probe builds the published crates with no patches.
 
@@ -189,6 +191,8 @@ leaves, since it moves across the window first; an absolute pointer, as a
 VM's tablet, can jump straight from the element to another window.
 
 With the patch the window keeps that the pointer left, until the next event
-that places it, and nothing is under it meanwhile. It draws again, so hover
-styles go, and a tooltip goes, or is not shown if it was waiting to show.
+that places it, and nothing is under it meanwhile. A drag of files that
+leaves the window counts as the pointer leaving; one that ends, or a change
+of pressure, places nothing. The window draws again, so hover styles go, and
+a tooltip goes, or is not shown if it was waiting to show.
 `libs/crowbar-ui/tests/pointer_leave.rs` drives it through GPUI's test window.

@@ -88,23 +88,28 @@ diff --git a/gpui/src/window.rs b/gpui/src/window.rs
                  PlatformInput::MouseExited(mouse_exited)
              }
              PlatformInput::ModifiersChanged(modifiers_changed) => {
-@@ -6356,6 +6377,15 @@ impl Window {
+@@ -6356,6 +6377,20 @@ impl Window {
              PlatformInput::KeyDown(_) | PlatformInput::KeyUp(_) => event,
          };
  
 +        // The pointer leaves as the platform says, with no move outside the
 +        // window first, and is back with the next event that places it.
-+        if event.mouse_event().is_some() || event.touch_event().is_some() {
-+            self.pointer_left = matches!(
-+                event,
-+                PlatformInput::MouseExited(_) | PlatformInput::FileDrop(FileDropEvent::Exited)
-+            );
++        match &event {
++            PlatformInput::MouseExited(_) | PlatformInput::FileDrop(FileDropEvent::Exited) => {
++                self.pointer_left = true;
++            }
++            // A drag that ended, or a press that changed, places nothing.
++            PlatformInput::FileDrop(_) | PlatformInput::MousePressure(_) => {}
++            _ if event.mouse_event().is_some() || event.touch_event().is_some() => {
++                self.pointer_left = false;
++            }
++            _ => {}
 +        }
 +
          if let Some(any_mouse_event) = event.mouse_event() {
              self.dispatch_mouse_event(any_mouse_event, cx);
          } else if let Some(any_key_event) = event.keyboard_event() {
-@@ -6573,7 +6603,7 @@ impl Window {
+@@ -6573,7 +6608,7 @@ impl Window {
      }
  
      fn dispatch_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {
