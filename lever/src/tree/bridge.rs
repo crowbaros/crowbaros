@@ -522,7 +522,7 @@ impl<B: Bus> BridgeCore<B> {
         };
         let (nodes, focus) = match self.walk(window_id, &frame, &watch) {
             Ok(tree) => tree,
-            Err(_) => return self.unavailable(window_id, "The window's tree went from the bus.".into()),
+            Err(message) => return self.unavailable(window_id, message),
         };
         let window = self.windows.get_mut(window_id)?;
         window.frame = Some(frame);
@@ -578,9 +578,12 @@ impl<B: Bus> BridgeCore<B> {
         frame: &NodeKey,
         watch: &Watch,
     ) -> Result<(BTreeMap<u32, OutNode>, u32), String> {
-        let root = self.bus.node(frame)?;
+        let root = self
+            .bus
+            .node(frame)
+            .map_err(|_| "The window's tree went from the bus.".to_string())?;
         let Some((offset, scale)) = root.extents.and_then(|ext| frame_transform(ext, watch)) else {
-            return Err("The window's size changed while its tree was read.".into());
+            return Err("The window's frame no longer matched its size while its tree was read.".into());
         };
         let deadline = Instant::now() + WALK_TIME;
         let mut reads = 1usize;
@@ -1248,8 +1251,46 @@ pub(crate) mod tests {
         );
 
         // If the frame's size no longer matches the watch (e.g. mid-read resize),
-        // frame_transform returns None instead of falling back to 1x and publishing
-        // unscaled device-pixel coordinates.
+        // frame_transform returns None and BridgeCore::walk reports Unavailable
+        // instead of falling back to 1x and publishing unscaled device pixels.
         assert_eq!(frame_transform((0, 0, 1200, 900), &shadow_watch), None);
+
+        struct ResizingBus {
+            inner: FakeBus,
+            frame: NodeKey,
+            walk_extents: Option<(i32, i32, i32, i32)>,
+        }
+        impl Bus for ResizingBus {
+            fn apps(&mut self) -> Result<Vec<(NodeKey, u32)>, String> {
+                self.inner.apps()
+            }
+            fn summary(&mut self, key: &NodeKey) -> Result<Summary, String> {
+                self.inner.summary(key)
+            }
+            fn node(&mut self, key: &NodeKey) -> Result<RawNode, String> {
+                let mut n = self.inner.node(key)?;
+                if *key == self.frame {
+                    n.extents = self.walk_extents;
+                }
+                Ok(n)
+            }
+        }
+        let mut inner = FakeBus::default();
+        inner.gtk_window(":1.12", 855, "/w1", "Studio Settings", (1470, 1080));
+        let mut bridge_resize = BridgeCore::new(ResizingBus {
+            inner,
+            frame: key(":1.12", "/w1"),
+            walk_extents: Some((0, 0, 1960, 1440)),
+        });
+        let mut w_resize = watch("0x7", 855, "Studio Settings", (980, 720));
+        w_resize.scale_120 = 180;
+        let out_resize = bridge_resize.watch(w_resize);
+        assert!(
+            matches!(
+                &out_resize[..],
+                [Output::Unavailable { message, .. }] if message.contains("no longer matched its size")
+            ),
+            "{out_resize:?}"
+        );
     }
 }

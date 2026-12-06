@@ -536,30 +536,36 @@ impl ContextCache {
     }
 
     /// The window's preferred scale in 120ths, matching Fulcrum's
-    /// `preferred_scale` from desktop context:
-    /// - An unshown window (`display: None`, e.g. an unvisited Agent's
-    ///   workspace) is on no display and uses `SCALE_ONE` (120).
-    /// - An Agent's workspace window (`thread.is_some()` or `workspace == 0`)
-    ///   only enters its named display.
-    /// - Otherwise, the largest scale among displays whose logical rectangle
-    ///   (`output.logical_size()` from physical mode pixels and `scale_120`)
-    ///   the window overlaps, falling back to its named display or `SCALE_ONE`.
-    ///   If desktop context lags behind Fulcrum's `entered` set, the bridge's
-    ///   `frame_scale` tries 1× before scaling.
+    /// `preferred_scale` / `outputs_for_surface` from desktop context:
+    /// - A visited Agent's workspace window (`workspace == 0` with
+    ///   `display: Some(...)`) enters only that visited display.
+    /// - An unvisited non-thread window in an Agent's workspace
+    ///   (`workspace == 0`, `display: None`, `thread: None`) is inactive
+    ///   offscreen and uses `SCALE_ONE` (120).
+    /// - Otherwise — including person's workspaces (and thread-opened windows
+    ///   moved to them) as well as unvisited Agent's workspaces whose
+    ///   thread-owned windows remain active offscreen (ADR 0046) — intersect
+    ///   the window's logical rectangle against each display's logical
+    ///   rectangle (`output.logical_size()` from physical mode pixels and
+    ///   `scale_120`), taking the largest scale, or falling back to its named
+    ///   display or `SCALE_ONE`.
     fn window_scale_120(&self, window_id: &str) -> u32 {
         let Some(window) = self.windows.get(window_id) else {
             return crate::tree::bridge::SCALE_ONE;
         };
-        let Some(display_name) = window.display.as_deref() else {
-            return crate::tree::bridge::SCALE_ONE;
-        };
-        let named_scale = self
-            .displays
-            .get(display_name)
+        let named_scale = window
+            .display
+            .as_deref()
+            .and_then(|name| self.displays.get(name))
             .filter(|d| d.scale > 0)
             .map_or(crate::tree::bridge::SCALE_ONE, |d| d.scale as u32);
-        if window.thread.is_some() || window.workspace == 0 {
-            return named_scale;
+        if window.workspace == 0 {
+            if window.display.is_some() {
+                return named_scale;
+            }
+            if window.thread.is_none() {
+                return crate::tree::bridge::SCALE_ONE;
+            }
         }
         if let Some(rect) = &window.rect {
             let mut best: Option<u32> = None;
@@ -3447,7 +3453,9 @@ mod tests {
             attention: 0,
             thread: None,
         });
-        // Unshown Agent's workspace window: display is None even though its local rect starts at (0, 0).
+        // Unshown Agent's workspace thread window: display is None, but Fulcrum's
+        // outputs_for_surface enters it on the outputs its offscreen rect overlaps
+        // (anchored on outputs[0] DP-1 at 240).
         cache.apply(crowbar_agent_context_v1::Event::Window {
             id: "0x3".into(),
             app_id: "com.crowbaros.StudioSettings".into(),
@@ -3477,10 +3485,42 @@ mod tests {
             attention: 0,
             thread: Some("t-2".into()),
         });
+        // Thread-opened window moved by the person to workspace 1 straddling DP-1 and DP-2 -> max 240.
+        cache.apply(crowbar_agent_context_v1::Event::Window {
+            id: "0x5".into(),
+            app_id: "com.crowbaros.StudioSettings".into(),
+            title: "Studio Settings".into(),
+            workspace: 1,
+            display: Some("DP-2".into()),
+            mode: crowbar_agent_context_v1::window_mode::FLOATING,
+            x: 1500,
+            y: 100,
+            width: 980,
+            height: 720,
+            attention: 0,
+            thread: Some("t-3".into()),
+        });
+        // Far off-screen window overlapping no display -> 120.
+        cache.apply(crowbar_agent_context_v1::Event::Window {
+            id: "0x6".into(),
+            app_id: "com.crowbaros.StudioSettings".into(),
+            title: "Studio Settings".into(),
+            workspace: 0,
+            display: None,
+            mode: crowbar_agent_context_v1::window_mode::FLOATING,
+            x: 5000,
+            y: 5000,
+            width: 980,
+            height: 720,
+            attention: 0,
+            thread: Some("t-4".into()),
+        });
         assert_eq!(cache.window_scale_120("0x1"), 150);
         assert_eq!(cache.window_scale_120("0x2"), 240);
-        assert_eq!(cache.window_scale_120("0x3"), 120);
+        assert_eq!(cache.window_scale_120("0x3"), 240);
         assert_eq!(cache.window_scale_120("0x4"), 150);
+        assert_eq!(cache.window_scale_120("0x5"), 240);
+        assert_eq!(cache.window_scale_120("0x6"), 120);
         assert_eq!(cache.window_scale_120("0x99"), 120);
     }
 

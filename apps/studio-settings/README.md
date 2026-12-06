@@ -108,7 +108,7 @@ across the file and compositor. `--print-settings` reads preferences headlessly.
 
 Studio Mode is neutral styling, not display calibration. Every control across
 all ten pages is exposed in GPUI's AccessKit tree with a role, accessible name,
-state, and bounds (with masked passphrases keeping their text out of the tree),
+state, and bounds (with passphrases keeping their text out of the tree even when revealed),
 and verified by `crowbar_ui::assert_window_tree` (`src/tree_tests.rs`, #542).
 IME, third-party themes, and the production Settings API require separate
 qualification. The shell follows saved preferences, including Studio Mode.
