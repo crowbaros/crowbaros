@@ -120,6 +120,22 @@ pub struct Snapshot {
     pub warnings: Vec<String>,
 }
 
+impl Snapshot {
+    /// Each core's use by core number, cpu2 before cpu10, without the all-cores total.
+    pub fn cores(&self) -> impl Iterator<Item = (&str, Option<f64>)> {
+        let mut cores: Vec<_> = self
+            .cpu
+            .iter()
+            .filter_map(|(name, value)| {
+                let number = name.strip_prefix("cpu")?.parse::<u32>().ok()?;
+                Some((number, name.as_str(), *value))
+            })
+            .collect();
+        cores.sort_unstable_by_key(|(number, ..)| *number);
+        cores.into_iter().map(|(_, name, value)| (name, value))
+    }
+}
+
 struct Raw {
     at: Instant,
     cpu: BTreeMap<String, CpuTime>,
@@ -499,6 +515,22 @@ mod tests {
         ]);
         assert_eq!(rates(&before, &after, 2.), (Some(10.), Some(30.)));
         assert_eq!(rates(&BTreeMap::new(), &after, 2.), (None, None));
+    }
+    #[test]
+    fn cores_come_in_number_order_without_the_total() {
+        let mut s = Snapshot::default();
+        s.cpu.insert("cpu".into(), Some(50.));
+        for n in [0, 1, 10, 11, 2, 3, 4, 5, 6, 7, 8, 9] {
+            s.cpu.insert(format!("cpu{n}"), Some(n as f64));
+        }
+        let names: Vec<_> = s.cores().map(|(name, _)| name).collect();
+        assert_eq!(
+            names,
+            [
+                "cpu0", "cpu1", "cpu2", "cpu3", "cpu4", "cpu5", "cpu6", "cpu7", "cpu8", "cpu9", "cpu10", "cpu11"
+            ]
+        );
+        assert_eq!(s.cores().nth(10), Some(("cpu10", Some(10.))));
     }
     #[test]
     fn live_metrics_read_without_privileges() {

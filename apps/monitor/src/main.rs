@@ -457,31 +457,30 @@ impl Monitor {
         let Some(s) = &self.snapshot else {
             return body.child("Reading system metrics…").into_any_element();
         };
-        body =
-            body.child(div().text_size(px(28.)).child("Overview"))
-                .child(
-                    div()
-                        .text_color(rgb(self.palette.muted))
-                        .child("Last 60 samples · 1 second active / 5 seconds inactive"),
-                )
-                .child(self.chart(
-                    "CPU · all cores",
-                    "cpu",
-                    percent(s.cpu.get("cpu").copied().flatten()),
-                    Some(100.),
-                ))
-                .child(
-                    div().flex().flex_wrap().gap_3().children(
-                        s.cpu
-                            .iter()
-                            .filter(|(name, _)| name.as_str() != "cpu")
-                            .map(|(name, value)| {
-                                div()
-                                    .w(px(150.))
-                                    .child(self.chart(name, name, percent(*value), Some(100.)))
-                            }),
-                    ),
-                );
+        body = body
+            .child(div().text_size(px(28.)).child("Overview"))
+            .child(
+                div()
+                    .text_color(rgb(self.palette.muted))
+                    .child("Last 60 samples · 1 second active / 5 seconds inactive"),
+            )
+            .child(self.chart(
+                "CPU · all cores",
+                "cpu",
+                percent(s.cpu.get("cpu").copied().flatten()),
+                Some(100.),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_3()
+                    .children(s.cores().map(|(name, value)| {
+                        div()
+                            .w(px(150.))
+                            .child(self.chart(name, name, percent(value), Some(100.)))
+                    })),
+            );
         let pair = |left, right| {
             div()
                 .flex()
