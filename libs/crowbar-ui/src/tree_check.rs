@@ -11,11 +11,11 @@
 //! `.role(...)` themselves, and app tests should also assert that expected
 //! controls appear in the returned [`TreeReport`].
 
-use std::fmt;
+use std::{collections::HashMap, fmt};
 
 use gpui::{
     Pixels, Point, Role,
-    accesskit::{NodeId, Rect, Toggled, TreeUpdate},
+    accesskit::{Node, NodeId, Rect, Toggled, TreeUpdate},
     point, px,
 };
 
@@ -50,8 +50,9 @@ pub struct TreeControl {
     pub name: String,
     pub value: Option<String>,
     pub disabled: bool,
-    /// Wholly out of view, as a control scrolled out of its scroll view is.
-    /// Assistive technology leaves a hidden control out, and it has no place.
+    /// Hidden, or inside a hidden control, as one scrolled wholly out of its
+    /// scroll view is. Assistive technology leaves it out unless it has
+    /// focus, and GPUI gives it no bounds.
     pub hidden: bool,
     pub selected: Option<bool>,
     pub toggled: Option<Toggled>,
@@ -99,6 +100,26 @@ pub fn audit_tree(update: Option<&TreeUpdate>) -> Result<TreeReport, Vec<TreeIss
     let mut window_title = None;
     let mut controls = Vec::new();
     let mut issues = Vec::new();
+    let parents: HashMap<NodeId, NodeId> = update
+        .nodes
+        .iter()
+        .flat_map(|(id, node)| node.children().iter().map(move |child| (*child, *id)))
+        .collect();
+    let nodes: HashMap<NodeId, &Node> = update.nodes.iter().map(|(id, node)| (*id, node)).collect();
+    // As AccessKit does, a node inside a hidden node is hidden too. The walk
+    // up stops after as many steps as there are nodes, should a tree loop.
+    let hidden = |mut id: NodeId| {
+        for _ in 0..=nodes.len() {
+            if nodes.get(&id).is_some_and(|node| node.is_hidden()) {
+                return true;
+            }
+            match parents.get(&id) {
+                Some(parent) => id = *parent,
+                None => return false,
+            }
+        }
+        false
+    };
 
     for (id, node) in &update.nodes {
         if *id == root_id && node.role() == Role::Window {
@@ -123,7 +144,7 @@ pub fn audit_tree(update: Option<&TreeUpdate>) -> Result<TreeReport, Vec<TreeIss
             name,
             value: node.value().map(str::to_string),
             disabled: node.is_disabled(),
-            hidden: node.is_hidden(),
+            hidden: hidden(*id),
             selected: node.is_selected(),
             toggled: node.toggled(),
             expanded: node.is_expanded(),
@@ -438,8 +459,11 @@ mod tests {
     /// below.
     struct ScrolledRowsView {
         scroll: ScrollHandle,
-        clicks: Rc<RefCell<Vec<&'static str>>>,
+        clicks: Clicks,
     }
+
+    /// The rows clicked, by name, in order.
+    type Clicks = Rc<RefCell<Vec<&'static str>>>;
 
     const ROWS: [&str; 6] = ["A", "B", "C", "D", "E", "F"];
     const VIEWPORT_HEIGHT: f32 = 100.0;
@@ -448,7 +472,7 @@ mod tests {
 
     impl Render for ScrolledRowsView {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let clickable = |id: &'static str, clicks: Rc<RefCell<Vec<&'static str>>>| {
+            let clickable = |id: &'static str, clicks: Clicks| {
                 div()
                     .id(id)
                     .role(Role::Button)
@@ -478,7 +502,7 @@ mod tests {
         }
     }
 
-    fn scrolled_rows(cx: &mut TestAppContext) -> (Rc<RefCell<Vec<&'static str>>>, &mut VisualTestContext) {
+    fn scrolled_rows(cx: &mut TestAppContext) -> (Clicks, &mut VisualTestContext) {
         let clicks = Rc::new(RefCell::new(Vec::new()));
         let clicks_ref = clicks.clone();
         let (_, cx): (Entity<ScrolledRowsView>, &mut VisualTestContext) = cx.add_window_view(|_, _| {
@@ -533,6 +557,9 @@ mod tests {
                 .find(Role::Button, row)
                 .expect("scrolled-out row stays in the tree");
             assert!(control.hidden, "row {row} is wholly out of view");
+            // Not even a box at the scroll view's edge, which lies on the
+            // footer: AccessKit shows a hidden node that has focus.
+            assert_eq!(control.bounds, None, "row {row} has no place");
             assert_eq!(control.center_logical(scale), None, "row {row} has no place to click");
         }
         for row in ["B", "C", "D", "E"] {
@@ -569,5 +596,33 @@ mod tests {
                 "clicking hidden row {row} clicks nothing else"
             );
         }
+    }
+
+    /// A group with no height at the top of the window, whose button
+    /// overflows it and is drawn.
+    struct ZeroHeightGroupView;
+    impl Render for ZeroHeightGroupView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                div()
+                    .id("group")
+                    .role(Role::Group)
+                    .aria_label("Group")
+                    .w_full()
+                    .h(px(0.0))
+                    .child(div().id("inside").role(Role::Button).aria_label("Inside").h(px(40.0))),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_control_with_no_area_is_not_hidden_with_what_it_holds(cx: &mut TestAppContext) {
+        let (_, cx): (Entity<ZeroHeightGroupView>, &mut VisualTestContext) =
+            cx.add_window_view(|_, _| ZeroHeightGroupView);
+        let report = assert_window_tree(cx);
+        let group = report.find(Role::Group, "Group").expect("group in tree");
+        assert!(!group.hidden, "a group with no area is not out of view");
+        let inside = report.find(Role::Button, "Inside").expect("button in tree");
+        assert!(!inside.hidden, "the button the group holds is drawn");
     }
 }

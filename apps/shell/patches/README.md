@@ -167,9 +167,12 @@ With the patch a node's bounds are its box clipped to the content mask its
 ancestors set, and the place an assistive technology's Click goes to is the
 centre of that clipped box. A node wholly outside the mask is marked hidden,
 so AccessKit leaves it and what is in it out of AT-SPI, and Lever leaves out
-what is not showing; AccessKit still keeps a hidden node that has focus. A
-hidden node has no place, so a Click on it does nothing rather than land
-beside it. Upstream tracks the hidden half as zed#66730; nothing upstream
-clips the bounds yet. `TestWindow` and `VisualTestContext` gain
-`simulate_a11y_action`, so `crowbar-ui`'s `tree_check` tests can send a Click
-as AT-SPI's DoAction does.
+what is not showing. AccessKit still shows a hidden node that has focus, so a
+hidden node has no bounds at all, rather than a box at the scroll view's edge,
+and a Click on it does nothing rather than land beside it. A box with no area
+is never hidden, as what overflows it may still be drawn.
+
+Upstream tracks the hidden half as zed#66730; nothing upstream clips the
+bounds yet. `TestWindow` and `VisualTestContext` gain `simulate_a11y_action`,
+so `crowbar-ui`'s `tree_check` tests can send a Click as AT-SPI's DoAction
+does.
