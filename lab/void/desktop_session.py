@@ -230,6 +230,9 @@ class DesktopSession:
         # Checks the target skips, by name, each with why: on real hardware,
         # those that hold the VM's own devices to be there or not.
         self.skip_checks = {}
+        # Captures the target skips, by a word in their name, each with why:
+        # on real hardware, those that may show the machine's network.
+        self.skip_captures = {}
         # The displays, as last read, and when.
         self._layout = (None, 0.0)
         # The harness behind the Agent's scenarios, when a scenario installed
@@ -404,10 +407,10 @@ class DesktopSession:
     def layout(self):
         """The displays as the desktop lays them out, in logical pixels, from
         the shell's display bridge. Read without a line in the log: a click
-        may read it. A drag's moves share one reading for a second; plugging
+        may read it. A drag's moves share one reading; plugging
         a display in, configuring one, and rebooting read it afresh."""
         outputs, read = self._layout
-        if outputs is not None and time.monotonic() - read < 1:
+        if outputs is not None and time.monotonic() - read < 0.3:
             return outputs
         code = display_request({'op': 'outputs'})
         person = self.person()[0]
@@ -521,6 +524,10 @@ class DesktopSession:
         """Capture a display as `name`.png in the run's directory; `name` may
         hold a folder. A desktop that refuses a capture while it is locked,
         as Fulcrum refuses a client, has the capture recorded as skipped."""
+        skipped = next((why for word, why in self.skip_captures.items() if word in name), None)
+        if skipped:
+            self.skip(f'capture {name}', skipped)
+            return
         path = self.work / f'{name}.png'
         path.parent.mkdir(parents=True, exist_ok=True)
         try:

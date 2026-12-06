@@ -225,6 +225,17 @@ VM_DEVICES = {
 }
 
 
+# Captures that may show a real machine's network or what it is, by a word in
+# their name, each with why a real machine skips it: they would put the
+# machine's addresses and network names in the run's directory.
+SHOWS_THE_MACHINE = {
+    'quick-settings': "Quick Settings may show the machine's network",
+    'settings-network': "the Network page may show the machine's addresses and network names",
+    'settings-bluetooth': "the Bluetooth page may show the machine's adapter and devices",
+    'settings-about': 'the About page shows what the machine is',
+}
+
+
 def start(session):
     """The target's keyboard, pointer, and captures, and the shell ready."""
     session.connect()

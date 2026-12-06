@@ -28,6 +28,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import uuid
 
 import guest
 
@@ -74,18 +75,26 @@ class NotFresh(RuntimeError):
     """The machine's disk has run the scenarios before."""
 
 
-def place(value, lab, size):
+class WrongDisk(Exception):
+    """After a reboot, the machine came up on a disk that is not the one this
+    run claimed. It is no `RuntimeError`, so no wait swallows it, and from
+    then on nothing more runs on the machine."""
+
+
+def place(value, lab, size, middle=True):
     """One coordinate of a point on the lab's canvas, on a display `size`
     logical pixels long: a point in the first third keeps its distance from
-    the start, one in the last third its distance from the end, and one
-    between its distance from the middle. On the lab's own display each
+    the start, one in the last third its distance from the end, and, across
+    the display (`middle`), one between its distance from the middle. Down
+    the display, one in the first two thirds keeps its distance from the top,
+    so a list down a window stays in order. On the lab's own display each
     stays where it is. The dock's entries, centred at the bottom, the bar's
-    controls at either end, and a window centred on the display land where
+    controls at either end, and the rows of a window below the bar land where
     they are on a display of another size."""
-    if value < lab / 3:
-        return value
     if value > lab * 2 / 3:
         return size - (lab - value)
+    if value < lab / 3 or not middle:
+        return value
     return size / 2 + (value - lab / 2)
 
 
@@ -97,9 +106,9 @@ class Placement:
     def lab(self, x, y, beside=0, layout=None):
         outputs = layout()
         first = outputs[0]
-        within = lambda value, lab, size: min(max(place(value, lab, size), 0), size - 1)
+        within = lambda value, lab, size, middle=True: min(max(place(value, lab, size, middle), 0), size - 1)
         return guest.desktop_fraction(first['x'] + within(x, guest.LAB_WIDTH, first['width']),
-                                      first['y'] + within(y, guest.LAB_HEIGHT, first['height']), outputs)
+                                      first['y'] + within(y, guest.LAB_HEIGHT, first['height'], False), outputs)
 
     def desktop(self, x, y, layout):
         return guest.desktop_fraction(x, y, layout())
@@ -112,7 +121,7 @@ class Placement:
         across, down = size[0] / output['width'], size[1] / output['height']
         x, y, width, height = box
         left = place(x + width / 2, guest.LAB_WIDTH, output['width']) - width / 2
-        top = place(y + height / 2, guest.LAB_HEIGHT, output['height']) - height / 2
+        top = place(y + height / 2, guest.LAB_HEIGHT, output['height'], middle=False) - height / 2
         wide = min(size[0], max(1, round(width * across)))
         high = min(size[1], max(1, round(height * down)))
         return (min(max(round(left * across), 0), size[0] - wide), min(max(round(top * down), 0), size[1] - high),
@@ -278,8 +287,13 @@ class Machine:
         self.dirty = False
         self.verified = False
         # The boot before a reboot, until the machine is seen to come back on
-        # this disk.
+        # this disk; this run's claim on the disk; and why nothing more runs
+        # there, once it came up on another.
         self.boot_before = None
+        self.token = None
+        self.wrong_disk = ''
+        # Whether the run may have changed the disk: set as it claims it.
+        self.touched = False
         self._names = self._machine_names()
 
     @classmethod
@@ -323,6 +337,7 @@ class Machine:
         replaced, for what the run logs and saves."""
         for name in self._names:
             text = re.sub(r'(?<![\w-])' + re.escape(name) + r'(?![\w-])', 'the-machine', text, flags=re.I)
+        text = text.replace(str(self.key), 'the-ssh-key')
         text = DMI.sub("DMI: the machine's model", text)
         text = MAC.sub('xx:xx:xx:xx:xx:xx', text)
         text = IPV6.sub('an-ipv6-address', text)
@@ -338,19 +353,35 @@ class Machine:
                 '-o', 'GlobalKnownHostsFile=/dev/null', '-o', 'LogLevel=ERROR', f'{user}@{self.destination}']
 
     def ssh(self, command, check=True, timeout=120, user='root', input=None):
+        if self.wrong_disk:
+            raise WrongDisk(self.wrong_disk)
         if self.boot_before is not None:
             # Once the machine has booted again, the first command it answers
-            # finds the disk this run claimed, or nothing more runs there.
+            # finds this run's own claim on the disk, or nothing more runs
+            # there. Until it answers, the command is not run, and the caller
+            # sees the connection fail.
             booted = self._run('cat /proc/sys/kernel/random/boot_id', 15)
-            if booted.returncode == 0 and booted.stdout.strip() != self.boot_before:
+            if booted.returncode:
+                return self._failed(command, booted, check)
+            if booted.stdout.strip() != self.boot_before:
+                claim = self._run(f'cat {BUILD_MARK} >/dev/null && cat {RAN}/begun', 15)
+                if claim.returncode == 255:
+                    return self._failed(command, claim, check)
+                if claim.returncode or claim.stdout.strip() != self.token:
+                    self.wrong_disk = ('after a reboot the machine came up on a disk that is not the lab build '
+                                       'this run claimed, so nothing more runs there')
+                    raise WrongDisk(self.wrong_disk)
                 self.boot_before = None
-                if self._run(f'test -f {BUILD_MARK} && test -d {RAN}', 15).returncode:
-                    raise NotALabBuild('after a reboot the machine came up on a disk that is not the lab build '
-                                       'this run began on')
         result = self._run(command, timeout, user, input)
         if check and result.returncode != 0:
             raise RuntimeError(self.redact(f'machine command failed ({result.returncode}): {command}\n'
                                            f'{result.stdout}{result.stderr}'))
+        return result
+
+    def _failed(self, command, result, check):
+        """What the caller of `ssh` gets when its command did not run."""
+        if check:
+            raise RuntimeError(self.redact(f'the machine did not run: {command}\n{result.stderr}'))
         return result
 
     def _run(self, command, timeout, user='root', input=None):
@@ -359,7 +390,7 @@ class Machine:
 
     def reachable(self, timeout=15):
         try:
-            return self.ssh('true', check=False, timeout=timeout).returncode == 0
+            return self._run('true', timeout).returncode == 0
         except subprocess.TimeoutExpired:
             return False
 
@@ -390,14 +421,22 @@ class Machine:
         except (ValueError, KeyError, TypeError):
             raise NotALabBuild(f"the machine's disk has no mark of the build it holds at {BUILD_MARK}: it is "
                                'a lab build from before builds carried one. Write a fresh lab build to it')
-        stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-        claimed = self.ssh(f'mkdir -p {os.path.dirname(RAN)} && mkdir {RAN} && echo {stamp} > {RAN}/begun',
-                           check=False)
+        self.ssh(f'mkdir -p {os.path.dirname(RAN)}')
+        # One mkdir claims the disk: a second run's fails. From here the run
+        # may have changed the disk, even if SSH loses the answer.
+        self.touched = True
+        claimed = self.ssh(f'mkdir {RAN}', check=False)
         if claimed.returncode == 255:
-            raise RuntimeError(self.redact('the machine did not answer: ' + claimed.stderr.strip()))
+            raise RuntimeError(self.redact('the machine did not answer whether it was claimed: '
+                                           + claimed.stderr.strip()))
         if claimed.returncode:
+            # Another run's claim: this one made nothing.
+            self.touched = False
             raise NotFresh("the machine's disk has run the scenarios before, and they count on a new disk. "
                            'Write a fresh lab build to it')
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        self.token = f'{stamp} {uuid.uuid4().hex}'
+        self.ssh(f'echo {shlex.quote(self.token)} > {RAN}/begun')
         self.build, self.revision, self.dirty, self.verified = build, commit, dirty, True
 
     def describe(self):
@@ -408,8 +447,9 @@ class Machine:
 
     def running(self):
         """Whether the run may read the machine's logs: only once it has
-        passed as a lab build, and while it answers."""
-        return self.verified and self.reachable(timeout=10)
+        passed as a lab build, never once it came up on another disk, and
+        while it answers."""
+        return self.verified and not self.wrong_disk and self.reachable(timeout=10)
 
     def devices(self, layout):
         return Devices(self, layout)

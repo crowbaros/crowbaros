@@ -393,16 +393,19 @@ log and by where the keyboard went, never by a pixel. A locked desktop gives
 a capture no pixels, so each capture of the lock screen is recorded as a
 skipped check, `capture <name>`, with the reason. Before a scenario reboots,
 the run sets the firmware's `BootNext` to the boot entry the machine booted
-from, so it comes back to the same disk, and once the machine has booted
-again, the first command it answers finds this run's claim on the disk, or
-the run stops.
+from, so it comes back to the same disk. Once the machine has booted
+again, the first command it answers must find this run's own claim on the
+disk; if it finds another disk, the run stops there, runs nothing more on
+the machine, and reads none of its logs.
 
 The scenarios' fixed points were measured on the VM's 1280 by 960 display.
-On another display the target places each one: a point in the first third
-of an axis keeps its distance from that edge, one in the last third its
-distance from the far edge, and one between its distance from the middle,
-so the dock's entries, the bar's controls, and the middle of a window
-centred on the display land where they do on the VM. Pixel and region reads
+On another display the target places each one. Across the display, a point
+in the first third keeps its distance from the left, one in the last third
+its distance from the right, and one between its distance from the middle.
+Down the display, a point in the last third keeps its distance from the
+bottom, and any other its distance from the top, so a list down a window
+stays in order. The dock's entries, the bar's controls, and the rows of a
+window below the bar land where they do on the VM. Pixel and region reads
 are placed the same way, in the capture's own pixels: a box keeps its size,
 goes where its middle is placed, and stays within the capture. A scenario that finds
 a point at run time clicks it as it is (`click_at`): the drawer's controls
@@ -427,6 +430,10 @@ What real hardware skips, each with its reason in `results.json`:
 - In `settings-pages`, the checks that the Network page shows the VM's one
   Ethernet card and no Wi-Fi, and that the Bluetooth page shows no adapter:
   a real machine's devices are its own (`VM_DEVICES` in `desktop_suite.py`).
+- The captures of Quick Settings and of Studio Settings' Network, Bluetooth,
+  and About pages, which may show the machine's addresses, its network's
+  name, or what it is (`SHOWS_THE_MACHINE`), each recorded as a skipped
+  check. The checks of those pages still run.
 
 `agent-threads` runs on one display, as its `second-display` setup step
 cannot plug in a second.

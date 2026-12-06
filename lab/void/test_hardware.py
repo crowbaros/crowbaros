@@ -63,6 +63,15 @@ class Placing(unittest.TestCase):
         # The drawer's ground, at the right and low down.
         self.assertEqual(hardware.PLACEMENT.image((1250, 700, 1, 1), 0, size, layout), (3750, 1380, 3, 3))
 
+    def test_a_list_down_a_window_stays_in_order(self):
+        # Studio Settings' sidebar: Network, Sound, Bluetooth, Input, Power,
+        # Default Apps, About, Storage, on the 1280 by 720 display of a 4K
+        # panel at 3x.
+        rows = [252, 300, 348, 396, 444, 492, 540, 588]
+        placed = [round(hardware.PLACEMENT.lab(136, y, layout=lambda: FOUR_K)[1] * 720, 6) for y in rows]
+        self.assertEqual(placed, sorted(placed))
+        self.assertEqual(placed, [float(y) for y in rows])
+
     def test_a_box_across_a_third_keeps_its_size_and_stays_in_the_capture(self):
         wide = lambda: [{'name': 'DP-1', 'x': 0, 'y': 0, 'width': 1920, 'height': 1080, 'scale': 120}]
         # The emoji the Characters picker shows straddles the first third.
@@ -216,8 +225,9 @@ class Redacting(unittest.TestCase):
                 'host MACHINE.EXAMPLE.ORG, and router.example.org\n'
                 'DMI: Maker Model 123/BOARD, BIOS 1.0 01/01/2026\n')
         redacted = self.machine.redact(text)
+        redacted += self.machine.redact(f'TimeoutExpired(ssh -i {self.machine.key} root@x)')
         for secret in ('machine.example.org', '192.0.2', '2001:db8', 'fe80::1', '02:00:5e', 'example.org',
-                       'EXAMPLE', 'Maker Model'):
+                       'EXAMPLE', 'Maker Model', str(self.machine.key)):
             self.assertNotIn(secret, redacted)
         self.assertIn("DMI: the machine's model", redacted)
         self.assertNotIn(' machine is up', redacted)
@@ -239,7 +249,8 @@ class Refusals(unittest.TestCase):
     """A run stops before any check, and changes nothing, unless the disk is
     a lab build that has not run the scenarios yet."""
 
-    def machine(self, stub=True, account='crowbar', mark=MARK, ran=False):
+    def machine(self, stub=True, account='crowbar', mark=MARK, ran=False, claim=None):
+        claim = (1 if ran else 0) if claim is None else claim
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
 
@@ -250,8 +261,8 @@ class Refusals(unittest.TestCase):
                 return 0, f'{account}:x:{base.PERSON_UID}:{base.PERSON_UID}::/home/{account}:/bin/bash\n'
             if command == 'cat ' + hardware.BUILD_MARK:
                 return (0, json.dumps(mark)) if mark is not None else (1, '')
-            if command.startswith(f'mkdir -p /var/lib/crowbar-lab && mkdir {hardware.RAN} && '):
-                return (1 if ran else 0), ''
+            if command == f'mkdir {hardware.RAN}':
+                return claim, ''
             return 0, ''
         return LocalMachine(temporary.name, responder=responder)
 
@@ -260,7 +271,8 @@ class Refusals(unittest.TestCase):
             machine.start()
         self.assertFalse(machine.verified)
         self.assertFalse(machine.running())
-        self.assertFalse([c for c in machine.commands if not c.startswith(('test ', 'getent ', 'cat ', 'mkdir -p '))],
+        self.assertFalse(machine.touched, 'a refused run changed nothing')
+        self.assertFalse([c for c in machine.commands if not c.startswith(('test ', 'getent ', 'cat ', 'mkdir '))],
                          'a refused disk is only read, or claimed by a run that finds it claimed')
 
     def test_a_disk_without_the_stub_model_is_not_a_lab_build(self):
@@ -276,14 +288,23 @@ class Refusals(unittest.TestCase):
     def test_a_disk_that_has_run_the_scenarios_is_refused(self):
         self.refused(self.machine(ran=True), hardware.NotFresh, 'run the scenarios before')
 
+    def test_an_unanswered_claim_is_an_error_and_may_have_changed_the_disk(self):
+        machine = self.machine(claim=255)
+        with self.assertRaisesRegex(RuntimeError, 'did not answer whether it was claimed') as raised:
+            machine.start()
+        self.assertNotIsInstance(raised.exception, hardware.NotFresh)
+        self.assertTrue(machine.touched)
+        self.assertFalse(machine.verified)
+
     def test_a_fresh_lab_build_is_marked_as_begun_and_named(self):
         machine = self.machine()
         machine.start()
         self.assertTrue(machine.verified)
         self.assertEqual((machine.revision, machine.dirty, machine.build), ('c' * 40, False, MARK))
-        # One mkdir claims the disk: a second run's fails.
-        self.assertTrue(machine.commands[-1].startswith(f'mkdir -p /var/lib/crowbar-lab && mkdir {hardware.RAN} && '))
+        # One mkdir claims the disk: a second run's fails. Then the run's own token.
+        self.assertEqual(machine.commands[-3:-1], ['mkdir -p /var/lib/crowbar-lab', f'mkdir {hardware.RAN}'])
         self.assertTrue(machine.commands[-1].endswith(f' > {hardware.RAN}/begun'))
+        self.assertIn(machine.token.split()[1], machine.commands[-1])
         self.assertEqual(machine.describe(),
                          f"The machine's disk holds the lab build of {'c' * 40}, built 2026-12-06T10:00:00Z")
 
@@ -304,31 +325,51 @@ class Refusals(unittest.TestCase):
     def test_after_a_reboot_nothing_runs_on_another_disk(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        boot, lab_disk, ran = ['one'], [True], []
+        boot, claim, down, ran = ['one'], ['RUN TOKEN'], [False], []
 
         class Rebooting(LocalMachine):
             def _run(self, command, timeout, user='root', input=None):
+                if down[0]:
+                    return subprocess.CompletedProcess([], 255, '', 'connection refused')
                 ran.append(command)
                 if command == 'cat /proc/sys/kernel/random/boot_id':
                     return subprocess.CompletedProcess([], 0, boot[0] + '\n', '')
-                if command.startswith('test -f ' + hardware.BUILD_MARK):
-                    return subprocess.CompletedProcess([], 0 if lab_disk[0] else 1, '', '')
+                if command == f'cat {hardware.BUILD_MARK} >/dev/null && cat {hardware.RAN}/begun':
+                    return subprocess.CompletedProcess([], 0 if claim[0] else 1, (claim[0] or '') + '\n', '')
                 return subprocess.CompletedProcess([], 0, '', '')
 
+            def reachable(self, timeout=15):
+                return hardware.Machine.reachable(self, timeout)
+
         machine = Rebooting(temporary.name)
+        machine.verified, machine.token = True, 'RUN TOKEN'
         machine.ssh = hardware.Machine.ssh.__get__(machine)
         machine.prepare_reboot()
         machine.ssh('true')
         self.assertIsNotNone(machine.boot_before, 'the same boot is not yet the next one')
-        boot[0] = 'two'
+        # While the machine is down, a command is not run, and fails as SSH's would.
+        down[0] = True
+        self.assertEqual(machine.ssh('echo while down', check=False).returncode, 255)
+        with self.assertRaises(RuntimeError):
+            machine.ssh('echo while down')
+        down[0], boot[0] = False, 'two'
         machine.ssh('true')
-        self.assertIsNone(machine.boot_before)
-        self.assertIn(f'test -f {hardware.BUILD_MARK} && test -d {hardware.RAN}', ran)
+        self.assertIsNone(machine.boot_before, "this run's own claim came back")
+        self.assertNotIn('echo while down', ran)
+
+        # Another lab disk, even one claimed by another run, is not this one.
         machine.prepare_reboot()
-        boot[0], lab_disk[0] = 'three', False
-        with self.assertRaisesRegex(hardware.NotALabBuild, 'after a reboot'):
+        boot[0], claim[0] = 'three', 'ANOTHER RUN'
+        with self.assertRaisesRegex(hardware.WrongDisk, 'after a reboot'):
+            machine.ssh('cat /proc/sys/kernel/random/boot_id', check=False)
+        # The refusal stands: no wait swallows it, nothing more runs, and no
+        # diagnostics read the other disk.
+        self.assertNotIsInstance(hardware.WrongDisk('x'), RuntimeError)
+        ran.clear()
+        with self.assertRaises(hardware.WrongDisk):
             machine.ssh('sv restart crowbar-compositor')
-        self.assertNotIn('sv restart crowbar-compositor', ran)
+        self.assertEqual(ran, [])
+        self.assertFalse(machine.running())
 
     def test_nothing_plugs_a_display_into_real_hardware(self):
         with self.assertRaises(guest.Unsupported):
@@ -386,6 +427,15 @@ class HardwareSession(unittest.TestCase):
     def test_a_pixel_of_the_lab_canvas_is_read_where_it_lands(self):
         self.devices.picture = (3840, 2160)
         self.assertEqual(self.session.pixel('drawer', 1250, 700), (3750 % 256, 1380 % 256, 7))
+
+    def test_a_capture_that_may_show_the_machine_is_skipped_and_never_taken(self):
+        self.session.skip_captures = {'settings-network': "the Network page may show the machine's addresses"}
+        self.session.capture('05a-settings-network-light')
+        [row] = self.session.results
+        self.assertEqual((row['name'], row['skipped']), ('capture 05a-settings-network-light', True))
+        self.assertFalse((self.machine.work / '05a-settings-network-light.png').exists())
+        self.session.capture('05b-settings-sound-light')
+        self.assertTrue((self.machine.work / '05b-settings-sound-light.png').exists())
 
     def test_a_capture_the_locked_desktop_refuses_is_recorded_as_skipped(self):
         self.devices.refuse = True
@@ -451,13 +501,13 @@ class HardwareRuns(unittest.TestCase):
         def __init__(self, work, refuse=None):
             self.work = Path(work)
             self.refuse = refuse
-            self.verified = False
+            self.verified = self.touched = False
             self.revision, self.dirty, self.build = '', False, None
 
         def start(self):
             if self.refuse:
                 raise self.refuse
-            self.verified = True
+            self.verified = self.touched = True
             self.revision, self.build = MARK['commit'], MARK
 
         def describe(self):
@@ -514,8 +564,19 @@ class HardwareRuns(unittest.TestCase):
         card = json.loads((machine.work / 'scorecard.json').read_text())
         self.assertEqual((card['target']['kind'], card['commit'], card['evidence']), ('hardware', MARK['commit'], True))
         self.assertEqual(code, 0)
-        # Checks of the VM's own devices are the target's to skip.
+        # Checks of the VM's own devices, and captures that may show the
+        # machine, are the target's to skip.
         self.assertEqual(self.sessions[0].skip_checks, desktop_suite.VM_DEVICES)
+        self.assertEqual(self.sessions[0].skip_captures, desktop_suite.SHOWS_THE_MACHINE)
+
+    def test_a_checkout_with_changes_scores_as_dirty(self):
+        machine = self.Machine('/nonexistent')
+        machine.checkout_dirty = True
+        self.assertTrue(desktop_check.scorecard_of(self.sessions_for_card(), machine, None, True, 'hardware')['dirty'])
+
+    def sessions_for_card(self):
+        import test_desktop_check
+        return test_desktop_check.SuiteSession(self)
 
     def test_a_disk_built_from_another_commit_is_no_evidence(self):
         machine, code, _, log = self.main(checkout='f' * 40)

@@ -49,7 +49,9 @@ def scorecard_of(session, vm, only, evidence, kind='vm'):
                                   'how': scorecard.PINNED_HOW}
     return scorecard.card(
         session.results, expected=[only] if only else [s.name for s in SUITE], begun=session.evidence.begun,
-        commit=vm.revision, dirty=vm.dirty, evidence=evidence, target=scorecard.target(compositor_log, kind),
+        # On real hardware, the scenarios' checkout may have changes the disk's build has not.
+        commit=vm.revision, dirty=vm.dirty or getattr(vm, 'checkout_dirty', False), evidence=evidence,
+        target=scorecard.target(compositor_log, kind),
         only=only, model=MODEL, harness=harness, timings=scorecard.timings(compositor_log),
         shots=scorecard.shots(vm.work))
 
@@ -122,6 +124,7 @@ def main():
                             f'come from {vm.checkout}. Write a lab build of this checkout to the disk')
             built = vm.build['programs']
             session.skip_checks = dict(desktop_suite.VM_DEVICES)
+            session.skip_captures = dict(desktop_suite.SHOWS_THE_MACHINE)
             for name, reason in skip.items():
                 session.log(f'Skipped on real hardware: {name}: {reason}')
         else:
@@ -167,9 +170,9 @@ def main():
         failed = len(session.failed())
         if not args.build:
             session.log(guest.NOT_EVIDENCE)
-        if on_hardware and vm.verified:
-            session.log('The machine keeps its disk, which this run changed: write a fresh lab build to it '
-                        'before the next run.')
+        if on_hardware and vm.touched:
+            session.log('The machine keeps its disk, which this run may have changed: write a fresh lab build '
+                        'to it before the next run.')
         elif on_hardware:
             session.log('The run changed nothing on the machine.')
         elif not failed and not vm.discard_disk():
