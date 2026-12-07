@@ -702,6 +702,21 @@ class Desktop(BuildFixture):
         img_cmd, _ = self.image_step()
         self.assertIn('--mount', img_cmd[:img_cmd.index('sh')])
 
+    def test_lab_rootfs_cache_is_invalidated_when_the_base_root_changes(self):
+        script = (rootfs.HERE / 'host/image.sh').read_text()
+        self.assertIn("ROOT_ID=$(stat -c '%i:%Y' \"$ROOTFS\")", script)
+        self.assertIn('PKGDB_HASH=$(sha256sum "$ROOTFS"/var/db/xbps/pkgdb-*.plist', script)
+        self.assertIn('"$KVER" "$PKGDB_HASH"', script)
+        lab_root = self.work / 'rootfs-lab'
+        lab_done = self.work / 'rootfs-lab.done'
+        lab_root.mkdir(parents=True)
+        lab_done.write_text('stale')
+        rootfs.invalidate_lab_root()
+        self.assertTrue(any(
+            'rm' in cmd and str(lab_root) in cmd and str(lab_done) in cmd
+            for cmd in self.commands
+        ))
+
 
 class NoHarnessOrNode(BuildFixture):
     """Base carries no Pi Durable Harness, no Node.js, and no `crowbar-agent`

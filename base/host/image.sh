@@ -33,7 +33,9 @@ if [ -n "$LAB_PACKAGES" ]; then
   LAB_DONE="$WORK/rootfs-lab.done"
   ROOT_STAMP=""
   [ -f "$ROOTFS.done" ] && ROOT_STAMP=$(cat "$ROOTFS.done")
-  WANTED_LAB=$(printf '%s\n%s\n%s\n' "$ROOT_STAMP" "$REPOS" "$LAB_PACKAGES")
+  ROOT_ID=$(stat -c '%i:%Y' "$ROOTFS")
+  PKGDB_HASH=$(sha256sum "$ROOTFS"/var/db/xbps/pkgdb-*.plist 2>/dev/null || true)
+  WANTED_LAB=$(printf '%s\n%s\n%s\n%s\n%s\n%s\n' "$ROOT_STAMP" "$ROOT_ID" "$KVER" "$PKGDB_HASH" "$REPOS" "$LAB_PACKAGES")
   if [ ! -d "$LAB_ROOT" ] || [ ! -f "$LAB_DONE" ] || [ "$(cat "$LAB_DONE")" != "$WANTED_LAB" ]; then
     LAB_PART="$WORK/rootfs-lab.part"
     rm -rf "$LAB_PART" "$LAB_ROOT" "$LAB_DONE"

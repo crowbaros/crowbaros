@@ -16,7 +16,7 @@ directory:
 python3 ../shell/packaging/prepare-gpui.py
 cargo build --release --locked
 cargo test --release --locked --all-features
-target/release/crowbaros-lever-settings --version
+../../target/release/crowbaros-lever-settings --version
 ```
 
 You can also open directly on a specific page:

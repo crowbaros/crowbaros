@@ -87,7 +87,7 @@ cargo run --manifest-path compositor/Cargo.toml --release --features nested -- -
   --apps-socket /tmp/fulcrum/apps --apps-uid "$(id -u)"
 # Then:
 WAYLAND_DISPLAY=/tmp/fulcrum/apps CROWBAR_SESSION=crowbaros \
-  "$PWD/apps/studio-settings/target/release/crowbaros-studio-settings"
+  "$PWD/target/release/crowbaros-studio-settings"
 ```
 
 For a dedicated Void TTY, use the operator-led procedure and prerequisites in

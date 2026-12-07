@@ -59,6 +59,18 @@ BOOT_ROOT_EXACT = {
 SAFE_LOG_RE = re.compile(rb"[^A-Za-z0-9._/-]")
 
 
+# Surfaces whose production Rust source is scanned directly by
+# `libs/crowbar-actions/tests/suite/parity.rs`. Changes to any of these apps
+# must also run `crowbar-actions` tests (without pulling in unrelated
+# reverse-dependents of `crowbar-actions`).
+PARITY_SCANNED_APPS = (
+    "crowbaros-monitor",
+    "crowbaros-shell",
+    "crowbaros-software",
+    "crowbaros-studio-settings",
+)
+
+
 def sanitize(path_bytes):
     """Render arbitrary path bytes as safe ASCII with no runner command tokens."""
     return SAFE_LOG_RE.sub(b"?", path_bytes).decode("ascii")
@@ -218,6 +230,7 @@ def classify(repo_root, env):
     lab_scripts = False
     compositor = False
     boot = False
+    parity_touched = False
     seed_pkgs = set()
     logs = []
 
@@ -271,6 +284,10 @@ def classify(repo_root, env):
         for prefix, pkg in member_prefixes:
             if f.startswith(prefix):
                 seed_pkgs.add(pkg)
+                if pkg in PARITY_SCANNED_APPS and not any(
+                    f.startswith(p) for p in GPUI_PATCH_PREFIXES
+                ):
+                    parity_touched = True
                 boot = True
                 matched = True
                 break
@@ -281,6 +298,8 @@ def classify(repo_root, env):
             seed_pkgs |= all_pkgs
 
     affected = transitive_dependents(seed_pkgs, rev_deps)
+    if parity_touched and "crowbar-actions" in all_pkgs:
+        affected.add("crowbar-actions")
     rust_pkgs = sorted(affected - gpui_pkgs)
     iface_pkgs = sorted(affected & gpui_pkgs)
 

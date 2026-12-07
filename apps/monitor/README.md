@@ -70,7 +70,7 @@ From this directory, with Base's GPUI build dependencies installed:
 python3 ../shell/packaging/prepare-gpui.py
 cargo build --release --locked
 cargo test --locked
-target/release/crowbaros-monitor
+../../target/release/crowbaros-monitor
 ```
 
 From the repository root, `lab/void/desktop_check.py` builds and tests Monitor

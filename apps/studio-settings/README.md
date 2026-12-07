@@ -17,7 +17,7 @@ with the shell's copy of GPUI, `gpui-pre` 0.3.15 with our patches
 python3 ../shell/packaging/prepare-gpui.py
 cargo build --release --locked
 cargo test --release --locked
-target/release/crowbaros-studio-settings --version
+../../target/release/crowbaros-studio-settings --version
 ```
 
 On Base, the person opens Settings from the shell's launcher, and Base's

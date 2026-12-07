@@ -62,8 +62,8 @@ From this directory with Base's GPUI build dependencies installed:
 python3 ../shell/packaging/prepare-gpui.py
 cargo build --release --locked
 cargo test --locked
-target/release/crowbaros-software --version
-target/release/crowbaros-software
+../../target/release/crowbaros-software --version
+../../target/release/crowbaros-software
 ```
 
 Run the last command in the person's Wayland session. Base installs the binary

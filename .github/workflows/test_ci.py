@@ -154,10 +154,9 @@ class Changes(unittest.TestCase):
     def test_a_single_gpui_app_runs_interface_without_rust_or_compositor(self):
         for path, pkg in (
             ('apps/calc/src/main.rs', 'crowbaros-calc'),
+            ('apps/editor/src/main.rs', 'crowbaros-editor'),
             ('apps/files/src/main.rs', 'crowbaros-files'),
-            ('apps/monitor/src/main.rs', 'crowbaros-monitor'),
             ('apps/viewer/src/main.rs', 'crowbaros-viewer'),
-            ('apps/software/src/main.rs', 'crowbaros-software'),
             ('apps/theme-studio/src/main.rs', 'crowbaros-theme-studio'),
             ('apps/lever-settings/src/main.rs', 'crowbaros-lever-settings'),
         ):
@@ -171,6 +170,28 @@ class Changes(unittest.TestCase):
                 self.assertEqual(needs['boot'], 'true')
                 self.assertEqual(needs['rust_packages'], '')
                 self.assertEqual(needs['interface_packages'].split(), [pkg])
+
+    def test_parity_scanned_apps_also_run_crowbar_actions(self):
+        # Every app scanned by libs/crowbar-actions/tests/suite/parity.rs must
+        # trigger crowbar-actions tests without pulling in unrelated Rust crates.
+        parity_rs = (REPO_ROOT / 'libs/crowbar-actions/tests/suite/parity.rs').read_text()
+        block = parity_rs.split('const ALL_DESKTOP_SURFACES', 1)[1].split('];', 1)[0]
+        scanned_dirs = [
+            line.strip().strip('",').removesuffix('/src')
+            for line in block.splitlines()
+            if '"apps/' in line
+        ]
+        mod = load_classify()
+        dir_to_pkg, _, _, _ = mod.load_workspace_graph(REPO_ROOT)
+        expected_pkgs = sorted(dir_to_pkg[d] for d in scanned_dirs)
+        self.assertEqual(sorted(mod.PARITY_SCANNED_APPS), expected_pkgs)
+        for app_dir in scanned_dirs:
+            with self.subTest(app_dir=app_dir):
+                before = self.git('rev-parse', 'HEAD')
+                head = self.commit({f'{app_dir}/src/main.rs': 'fn main() {}\n'})
+                needs = self.needs(base=before, head=head)
+                self.assertEqual(needs['rust_packages'].split(), ['crowbar-actions'])
+                self.assertEqual(needs['interface_packages'].split(), [dir_to_pkg[app_dir]])
 
     def test_lever_runs_lever_and_agent_without_gpui_apps(self):
         head = self.commit({'lever/src/main.rs': 'fn main() { loop {} }\n'})
