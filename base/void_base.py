@@ -87,7 +87,10 @@ def launch(window):
         path.unlink(missing_ok=True)
     vm.close_ssh_controls(SSH_CONTROLS)
     SSH_CONTROLS.mkdir(mode=0o700, exist_ok=True)
-    display = ["-display", "gtk"] if window else ["-display", "none"]
+    # QEMU's window blanks the pointer on full screen, a grab, or a change of
+    # mouse, until the guest sends a new pointer image; show-cursor has it
+    # fall back to the host's pointer there instead.
+    display = ["-display", "gtk,show-cursor=on"] if window else ["-display", "none"]
     # GTK plugs in every connector, and the tablet's absolute pointer spans
     # every display, so a window that shows one display has one connector.
     outputs = 1 if window else 2

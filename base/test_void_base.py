@@ -3294,3 +3294,46 @@ class CrowbarActionsChecks(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class Launch(unittest.TestCase):
+    """The QEMU command `void_base.py boot` starts."""
+
+    def command(self, window):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        work = Path(temporary.name)
+        base = work / 'base.raw'
+        base.write_bytes(b'')
+        ran = []
+        patches = [
+            patch.object(void_base.image, 'preflight', lambda **_: None),
+            patch.object(void_base, 'running', lambda: False),
+            patch.object(void_base, 'BASE_DISK', base),
+            patch.object(void_base, 'DISK', work / 'disk.raw'),
+            patch.object(void_base, 'NVRAM', work / 'nvram.fd'),
+            patch.object(void_base, 'SERIAL_SOCK', work / 'serial.sock'),
+            patch.object(void_base, 'SERIAL_LOG', work / 'serial.log'),
+            patch.object(void_base, 'MONITOR_SOCK', work / 'monitor.sock'),
+            patch.object(void_base, 'PIDFILE', work / 'qemu.pid'),
+            patch.object(void_base, 'WORK', work),
+            patch.object(void_base, 'SSH_CONTROLS', work / 'ssh'),
+            patch.object(void_base.vm, 'prepare_disk', lambda *a, **k: None),
+            patch.object(void_base.vm, 'close_ssh_controls', lambda *a: None),
+            patch.object(void_base, 'run', lambda *args, **_: ran.append([str(a) for a in args])),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        void_base.launch(window)
+        return ran[-1]
+
+    def test_the_window_falls_back_to_the_host_pointer_where_qemu_blanks_it(self):
+        # QEMU's GTK window blanks the pointer on full screen, a grab, or a
+        # change of mouse, until the guest sends a new pointer image.
+        command = self.command(window=True)
+        self.assertEqual(command[command.index('-display') + 1], 'gtk,show-cursor=on')
+
+    def test_a_guest_with_no_window_has_no_display(self):
+        command = self.command(window=False)
+        self.assertEqual(command[command.index('-display') + 1], 'none')
