@@ -8,10 +8,9 @@ use gpui::{prelude::*, *};
 
 use super::{
     AGENT_HEADER_HEIGHT, AgentSurface, ControlFrame, ProjectStep, code, controls_on_display, place, project_sources,
-    rows::{self, parse_hex_accent},
-    should_answer_with_alt_digit, should_take_composer_enter,
+    rows, should_answer_with_alt_digit, should_take_composer_enter,
     style::{self, Layout},
-    tracked,
+    thread_list, tracked,
 };
 use crate::{
     agent::{
@@ -2331,6 +2330,10 @@ impl AgentSurface {
         }
         let mode = state.shown_mode();
         let full_access = mode.as_deref() == Some("full-access");
+        let harness = state
+            .active_instance()
+            .and_then(|id| state.instances.iter().find(|inst| inst.config.id == id))
+            .map(|inst| rows::instance_mark(inst, &state.instances));
         // Lifted off the box's own fill, so each reads as a control; cool blue-tinted in light.
         let fill = if p.is_dark() {
             style::mix(field_fill(p), p.text, 0.08)
@@ -2380,6 +2383,10 @@ impl AgentSurface {
                     .text_color(rgb(p.muted))
                     .hover(move |s| s.text_color(rgb(p.text)))
                     .when(self.picker_open, |c| c.text_color(rgb(p.text)))
+                    // The harness the thread runs on, before its Model.
+                    .when_some(harness, |c, mark| {
+                        c.child(thread_list::harness_icon(&mark, 14., fill, p))
+                    })
                     .child(div().min_w_0().text_ellipsis().child(runs_on))
                     .child(div().flex_none().child(icon("chevron-down", p.muted, 12.))),
             )
@@ -4035,9 +4042,10 @@ impl AgentSurface {
         panel.child(Self::share_menu_footer(footer_hints, p))
     }
 
-    /// The picker over the message box: the providers, the Models of the one
-    /// picked or of a search, the effort levels of the thread's Model, the
-    /// thread's mode, and where Models come from.
+    /// The picker over the message box: the person's harnesses on a rail,
+    /// the providers of the harness picked, the Models of the provider
+    /// picked or of a search through every harness, the effort levels of
+    /// the thread's Model, the thread's mode, and where Models come from.
     fn picker_panel(
         &self,
         controller: &AgentRenderSnapshot,
@@ -4049,32 +4057,72 @@ impl AgentSurface {
         let state = &controller.state;
         let locked = state.mode_locked();
         let current = state.shown_model();
-        let providers = agent::providers(&state.models);
         let query = self.picker_search.read(cx).text().trim().to_lowercase();
-        let provider_of = |id: &str| {
-            state
-                .models
-                .iter()
-                .find(|m| m.id == id)
-                .map(|m| m.provider.clone().unwrap_or_default())
+        let searching = !query.is_empty();
+        let harnesses = state.picker_instances();
+        let harness = state.picker_instance(self.picker_harness.as_deref());
+        let harness_id = harness.map(|inst| inst.config.id.as_str());
+        let active = state.active_instance();
+        // The thread's Model is ticked only among the Models of its harness.
+        let on_active = harness_id.is_none() || harness_id == active;
+        // What the harness the rail is on offers, once Lever has said. With
+        // no harness known, the picker lists what the drawer holds.
+        let offered: Option<&[agent::types::ModelInfo]> = match harness_id {
+            Some(id) => state.offer_models(id),
+            None => Some(state.models.as_slice()),
         };
+        let providers = agent::providers(offered.unwrap_or_default());
         let provider = self
             .picker_provider
             .clone()
-            .or_else(|| current.as_deref().and_then(provider_of))
-            .or_else(|| providers.first().map(|p| p.id.clone()))
+            .filter(|id| providers.iter().any(|each| &each.id == id))
+            .or_else(|| {
+                let model = current.as_deref().filter(|_| on_active)?;
+                offered?
+                    .iter()
+                    .find(|m| m.id == model)
+                    .map(|m| m.provider.clone().unwrap_or_default())
+            })
+            .or_else(|| providers.first().map(|each| each.id.clone()))
             .unwrap_or_default();
+        // A pick for a new thread names its harness where the person has
+        // more than one to start it on.
+        let names_harness = state.thread.is_none() && harnesses.len() > 1;
+        let pick = |instance: Option<&str>, model: &str| match instance {
+            Some(instance) if names_harness => Run::PickInstanceModel {
+                instance: instance.to_string(),
+                model: model.to_string(),
+            },
+            _ => Run::PickModel(model.to_string()),
+        };
         let heading = |text: &'static str| {
             div()
                 .px(px(8.))
                 .pb(px(4.))
                 .text_size(px(style::META))
+                .line_height(px(PICKER_HEADING))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(p.muted))
                 .child(text)
         };
-        // One row of a list in the picker, with a tick on the one in use.
-        let row = |id: String, control: String, label: String, on: bool, run: Run, cx: &mut Context<Self>| {
+        let note = |text: String| {
+            div()
+                .px(px(8.))
+                .py(px(4.))
+                .text_size(px(style::SMALL))
+                .line_height(px(18.))
+                .text_color(rgb(p.muted))
+                .child(text)
+        };
+        // One row of a list in the picker, with a tick on the one in use
+        // and, in a search, the Model's provider after its name.
+        let row = |id: String,
+                   control: String,
+                   label: String,
+                   detail: Option<String>,
+                   on: bool,
+                   run: Run,
+                   cx: &mut Context<Self>| {
             div()
                 .id(SharedString::from(id))
                 .relative()
@@ -4094,6 +4142,18 @@ impl AgentSurface {
                 .border_color(transparent_black())
                 .focus(move |s| s.border_color(rgb(p.focus)))
                 .child(div().flex_1().min_w_0().text_ellipsis().child(label))
+                .when_some(detail, |r, detail| {
+                    r.child(
+                        div()
+                            .flex_none()
+                            .max_w(relative(0.4))
+                            .text_ellipsis()
+                            .text_size(px(style::SMALL))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(rgb(p.muted))
+                            .child(detail),
+                    )
+                })
                 .when(on, |r| r.child(div().flex_none().child(icon("check", p.focus, 14.))))
                 .child(tracked(&self.frame, control, false))
                 .on_click({
@@ -4108,16 +4168,77 @@ impl AgentSurface {
                 }))
         };
 
+        // The harnesses, each as its icon: the picker starts here, since two
+        // harnesses may each have Models of one provider.
+        let mut harness_rail = div()
+            .flex_none()
+            .pr(px(6.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(2.))
+            // Level with the first row of the lists beside it.
+            .child(div().h(px(PICKER_HEADING + 4.)));
+        for inst in &harnesses {
+            let id = inst.config.id.clone();
+            let on = !searching && Some(id.as_str()) == harness_id;
+            let says = match instance_trouble(inst, state.offer_models(&id).is_some()) {
+                Some(trouble) => format!("{}  ·  {trouble}", inst.config.name),
+                None => inst.config.name.clone(),
+            };
+            let tip = says.clone();
+            let pick = id.clone();
+            harness_rail = harness_rail.child(
+                div()
+                    .id(SharedString::from(format!("picker-harness-{id}")))
+                    .role(Role::Button)
+                    .aria_label(says)
+                    .relative()
+                    .size(px(style::CONTROL))
+                    .rounded(px(style::RADIUS_S))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .when(on, |r| r.bg(rgb(p.surface)))
+                    .when(!on, |r| r.hover(move |s| s.bg(rgb(p.surface))))
+                    .tab_index(0)
+                    .border_1()
+                    .border_color(transparent_black())
+                    .focus(move |s| s.border_color(rgb(p.focus)))
+                    .child(thread_list::harness_icon(
+                        &rows::instance_mark(inst, &state.instances),
+                        18.,
+                        if on { p.surface } else { p.elevated() },
+                        p,
+                    ))
+                    .child(tracked(&self.frame, format!("picker-harness:{id}"), false))
+                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into())
+                    .on_click({
+                        let pick = pick.clone();
+                        cx.listener(move |this, _, _, cx| this.pick_harness(pick.clone(), cx))
+                    })
+                    .on_action(cx.listener(move |this, _: &SendMessage, _, cx| {
+                        cx.stop_propagation();
+                        this.pick_harness(pick.clone(), cx);
+                    })),
+            );
+        }
+
+        // The providers the harness has Models from. A harness that names
+        // no provider has no column of them.
+        let show_providers = !(providers.len() == 1 && providers[0].id.is_empty());
         let mut rail = div()
             .flex_none()
             .w(px(116.))
             .pr(px(6.))
+            .when(!harnesses.is_empty(), |rail| rail.pl(px(6.)))
             .flex()
             .flex_col()
             .gap(px(2.))
             .child(heading("Provider"));
         for each in &providers {
-            let on = query.is_empty() && each.id == provider;
+            let on = !searching && each.id == provider;
             let pick = each.id.clone();
             rail = rail.child(
                 div()
@@ -4184,144 +4305,121 @@ impl AgentSurface {
                 .child(div().flex_none().child(icon("search", p.muted, 14.)))
                 .child(div().flex_1().min_w_0().child(self.picker_search.clone())),
         );
-        let enabled_instances = state.enabled_instances();
-        let multi_instance = state.thread.is_none() && enabled_instances.len() > 1;
-        if multi_instance {
-            let active_inst = state.active_instance();
-            let mut any_row = false;
-            for inst in &enabled_instances {
-                let inst_id = inst.config.id.as_str();
-                let accent = parse_hex_accent(&inst.config.accent).unwrap_or(p.focus);
-                let offer_known_for_inst =
-                    state.instance_offers.contains_key(inst_id) || (active_inst == Some(inst_id) && state.offer_known);
-                let offer_models: &[agent::types::ModelInfo] = state
-                    .instance_offers
-                    .get(inst_id)
-                    .map(|o| o.models.as_slice())
-                    .or_else(|| (active_inst == Some(inst_id)).then_some(state.models.as_slice()))
-                    .unwrap_or(&[]);
-                let filtered: Vec<_> = offer_models
+        if searching {
+            // A search looks through every harness on the rail, and says
+            // which harness and provider each Model it finds is of.
+            let groups: Vec<(
+                Option<&crowbar_ipc::protocol::HarnessInstanceStatus>,
+                &[agent::types::ModelInfo],
+            )> = if harnesses.is_empty() {
+                vec![(None, state.models.as_slice())]
+            } else {
+                harnesses
                     .iter()
-                    .filter(|m| {
-                        query.is_empty()
-                            || m.label().to_lowercase().contains(&query)
-                            || m.id.to_lowercase().contains(&query)
-                            || inst.config.name.to_lowercase().contains(&query)
-                    })
+                    .map(|inst| (Some(*inst), state.offer_models(&inst.config.id).unwrap_or_default()))
+                    .collect()
+            };
+            let mut found = false;
+            for (inst, offer) in groups {
+                let of = inst.map(|inst| inst.config.id.as_str());
+                let hits: Vec<_> = offer
+                    .iter()
+                    .filter(|m| model_matches(m, inst.map(|inst| inst.config.name.as_str()), &query))
+                    .take(PICKER_ROWS)
                     .collect();
-                if !query.is_empty() && filtered.is_empty() {
+                if hits.is_empty() {
                     continue;
                 }
-                any_row = true;
-                models = models.child(
-                    div()
-                        .px(px(8.))
-                        .pt(px(6.))
-                        .pb(px(2.))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(div().w(px(7.)).h(px(7.)).rounded_full().bg(rgb(accent)))
-                        .child(
-                            div()
-                                .text_size(px(style::META))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(p.muted))
-                                .child(inst.config.name.clone()),
-                        ),
-                );
-                if filtered.is_empty() {
-                    let empty_note = match inst.state {
-                        crowbar_ipc::protocol::InstanceState::NotInstalled => "Not installed",
-                        crowbar_ipc::protocol::InstanceState::NotSignedIn
-                            if !(inst.config.kind == crowbar_ipc::protocol::HarnessKind::OpenCode
-                                && inst.config.free_hosted_models)
-                                && !offer_known_for_inst =>
-                        {
-                            "Not signed in"
-                        }
-                        crowbar_ipc::protocol::InstanceState::Locked => "Locked",
-                        crowbar_ipc::protocol::InstanceState::UnsupportedVersion => "Unsupported version",
-                        _ if !offer_known_for_inst => "Asking the harness for its Models…",
-                        _ => "No Models available",
-                    };
+                found = true;
+                if let Some(inst) = inst.filter(|_| harnesses.len() > 1) {
                     models = models.child(
                         div()
                             .px(px(8.))
-                            .py(px(3.))
-                            .text_size(px(style::SMALL))
-                            .text_color(rgb(p.muted))
-                            .child(empty_note),
+                            .pt(px(6.))
+                            .pb(px(2.))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(thread_list::harness_icon(
+                                &rows::instance_mark(inst, &state.instances),
+                                14.,
+                                p.elevated(),
+                                p,
+                            ))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_ellipsis()
+                                    .text_size(px(style::META))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.muted))
+                                    .child(inst.config.name.clone()),
+                            ),
                     );
-                } else {
-                    for model in filtered {
-                        let is_current = active_inst == Some(inst_id) && current.as_deref() == Some(model.id.as_str());
-                        models = models.child(row(
-                            format!("picker-model-{inst_id}-{}", model.id),
-                            format!("picker-model:{inst_id}:{}", model.id),
-                            model.label().to_string(),
-                            is_current,
-                            Run::PickInstanceModel {
-                                instance: inst_id.to_string(),
-                                model: model.id.clone(),
-                            },
-                            cx,
-                        ));
-                    }
+                }
+                for model in hits {
+                    // A Model of a harness the rail is not on is named with
+                    // its harness, since two harnesses may offer one Model.
+                    let (id, control) = match of.filter(|of| Some(*of) != harness_id) {
+                        Some(of) => (
+                            format!("picker-model-{of}-{}", model.id),
+                            format!("picker-model:{of}:{}", model.id),
+                        ),
+                        None => (
+                            format!("picker-model-{}", model.id),
+                            format!("picker-model:{}", model.id),
+                        ),
+                    };
+                    models = models.child(row(
+                        id,
+                        control,
+                        model.label().to_string(),
+                        model.provider_name.clone().filter(|name| !name.trim().is_empty()),
+                        (of.is_none() || of == active) && current.as_deref() == Some(model.id.as_str()),
+                        pick(of, &model.id),
+                        cx,
+                    ));
                 }
             }
-            if !any_row {
-                models = models.child(
-                    div()
-                        .px(px(8.))
-                        .py(px(4.))
-                        .text_size(px(style::SMALL))
-                        .line_height(px(18.))
-                        .text_color(rgb(p.muted))
-                        .child("No Model has that in its name."),
-                );
+            if !found {
+                models = models.child(note("No Model has that in its name.".to_string()));
             }
         } else {
-            let listed: Vec<_> = state
-                .models
+            let of_provider: Vec<_> = offered
+                .unwrap_or_default()
                 .iter()
-                .filter(|m| {
-                    if query.is_empty() {
-                        m.provider.clone().unwrap_or_default() == provider
-                    } else {
-                        m.label().to_lowercase().contains(&query) || m.id.to_lowercase().contains(&query)
-                    }
-                })
-                .take(12)
+                .filter(|m| m.provider.as_deref().unwrap_or_default() == provider)
                 .collect();
-            for model in &listed {
+            for model in of_provider.iter().take(PICKER_ROWS) {
                 models = models.child(row(
                     format!("picker-model-{}", model.id),
                     format!("picker-model:{}", model.id),
                     model.label().to_string(),
-                    current.as_deref() == Some(model.id.as_str()),
-                    Run::PickModel(model.id.clone()),
+                    None,
+                    on_active && current.as_deref() == Some(model.id.as_str()),
+                    pick(harness_id, &model.id),
                     cx,
                 ));
             }
-            if listed.is_empty() {
-                models = models.child(
-                    div()
-                        .px(px(8.))
-                        .py(px(4.))
-                        .text_size(px(style::SMALL))
-                        .line_height(px(18.))
-                        .text_color(rgb(p.muted))
-                        .child(if let Some(error) = state.modes_error.clone() {
-                            error
-                        } else if state.modes_loading || !state.offer_known {
-                            "Asking the harness for its Models…".to_string()
-                        } else if query.is_empty() {
-                            "No Models here. Set up a harness in Lever Settings.".to_string()
-                        } else {
-                            "No Model has that in its name.".to_string()
-                        }),
-                );
+            if of_provider.len() > PICKER_ROWS {
+                models = models.child(note(format!(
+                    "{} more. Search to find one.",
+                    of_provider.len() - PICKER_ROWS
+                )));
+            }
+            if of_provider.is_empty() {
+                let trouble = harness.and_then(|inst| instance_trouble(inst, offered.is_some()));
+                models = models.child(note(
+                    if let Some(error) = state.modes_error.clone().filter(|_| on_active) {
+                        error
+                    } else if let Some(trouble) = trouble {
+                        trouble.to_string()
+                    } else if offered.is_none() || (on_active && (state.modes_loading || !state.offer_known)) {
+                        "Asking the harness for its Models…".to_string()
+                    } else {
+                        "No Models here. Set up a harness in Lever Settings.".to_string()
+                    },
+                ));
             }
         }
 
@@ -4505,7 +4603,10 @@ impl AgentSurface {
                     .p(px(8.))
                     .flex()
                     .when(locked, |d| d.opacity(0.55))
-                    .when(!multi_instance, |d| d.child(rail.border_r_1().border_color(rgb(rule))))
+                    .when(!harnesses.is_empty(), |d| {
+                        d.child(harness_rail.border_r_1().border_color(rgb(rule)))
+                    })
+                    .when(show_providers, |d| d.child(rail.border_r_1().border_color(rgb(rule))))
                     .child(models.px(px(6.)))
                     .when_some(beside, |d, efforts| {
                         d.child(efforts.border_l_1().border_color(rgb(rule)))
@@ -4998,6 +5099,39 @@ pub(crate) fn settings_line(configured: bool, no_harness: bool, connected: bool)
 pub(crate) fn picker_lists_room(surface_height: f32) -> f32 {
     const AROUND: f32 = 390.;
     (surface_height - AROUND).clamp(3. * 30. + 16., 420.)
+}
+
+/// The height of a line of a heading over one of the picker's lists.
+const PICKER_HEADING: f32 = 16.;
+/// The most Models the picker lists of one provider, or finds in one
+/// harness. A search finds the rest.
+const PICKER_ROWS: usize = 12;
+
+/// Why a harness has no Models to pick, where its state says, as the
+/// picker's rail and its list tell the person. `offer_known` is whether
+/// Lever has said what the harness offers.
+pub(crate) fn instance_trouble(
+    inst: &crowbar_ipc::protocol::HarnessInstanceStatus,
+    offer_known: bool,
+) -> Option<&'static str> {
+    use crowbar_ipc::protocol::{HarnessKind, InstanceState};
+    let free_hosted = inst.config.kind == HarnessKind::OpenCode && inst.config.free_hosted_models;
+    match inst.state {
+        _ if !inst.config.enabled => Some("Off"),
+        InstanceState::Off => Some("Off"),
+        InstanceState::NotInstalled => Some("Not installed"),
+        InstanceState::NotSignedIn if !free_hosted && !offer_known => Some("Not signed in"),
+        InstanceState::Locked => Some("Locked"),
+        InstanceState::UnsupportedVersion => Some("Unsupported version"),
+        _ => None,
+    }
+}
+
+/// Whether a search in the picker finds `model`: by its name, its ID, its
+/// provider's name, or the name of its harness.
+pub(crate) fn model_matches(model: &agent::types::ModelInfo, harness: Option<&str>, query: &str) -> bool {
+    let has = |text: &str| text.to_lowercase().contains(query);
+    has(model.label()) || has(&model.id) || model.provider_name.as_deref().is_some_and(has) || harness.is_some_and(has)
 }
 
 /// The switch for free hosted Models, as the picker and the Model list both
@@ -8381,8 +8515,8 @@ impl Render for AgentSurface {
 #[cfg(test)]
 mod tests {
     use super::{
-        View, WaitTone, act_outcomes, acts_folded, bar_offers_new_thread, code_spans, context_label, offers_send_again,
-        table_cells, title_adds_to_path, wait_came_line, wait_icon, wait_line, wait_title,
+        View, WaitTone, act_outcomes, acts_folded, bar_offers_new_thread, code_spans, context_label, instance_trouble,
+        model_matches, offers_send_again, table_cells, title_adds_to_path, wait_came_line, wait_icon, wait_line, wait_title,
     };
     use crate::agent;
     use crate::agent::types::{Act, ActState, DesktopContext, Request, RequestAnswer, RequestState, Turn, TurnState};
@@ -8396,6 +8530,58 @@ mod tests {
         assert!(!bar_offers_new_thread(View::List, Layout::Split));
         assert!(!bar_offers_new_thread(View::Form, Layout::Single));
         assert!(!bar_offers_new_thread(View::Choice, Layout::Single));
+    }
+
+    #[test]
+    fn the_picker_says_why_a_harness_has_no_models_to_pick() {
+        let instance = |kind: &str, state: &str, free: bool, enabled: bool| {
+            serde_json::from_value::<crowbar_ipc::protocol::HarnessInstanceStatus>(serde_json::json!({
+                "id": "h", "kind": kind, "name": "H", "program": "h", "state": state,
+                "free_hosted_models": free, "enabled": enabled,
+            }))
+            .unwrap()
+        };
+        let says = |kind: &str, state: &str, known: bool| instance_trouble(&instance(kind, state, false, true), known);
+        assert_eq!(says("claude-code", "signed-in", true), None);
+        assert_eq!(says("claude-code", "not-installed", false), Some("Not installed"));
+        assert_eq!(says("claude-code", "locked", true), Some("Locked"));
+        assert_eq!(
+            says("claude-code", "unsupported-version", true),
+            Some("Unsupported version")
+        );
+        assert_eq!(says("claude-code", "not-signed-in", false), Some("Not signed in"));
+        // Lever listed its Models all the same: there is something to pick.
+        assert_eq!(says("claude-code", "not-signed-in", true), None);
+        // OpenCode's free hosted Models need no sign-in.
+        assert_eq!(
+            instance_trouble(&instance("opencode", "not-signed-in", true, true), false),
+            None
+        );
+        // A thread's harness that was switched off, on the thread's rail.
+        assert_eq!(
+            instance_trouble(&instance("opencode", "signed-in", false, false), true),
+            Some("Off")
+        );
+        assert_eq!(says("opencode", "off", true), Some("Off"));
+    }
+
+    #[test]
+    fn a_search_finds_a_model_by_its_name_id_provider_or_harness() {
+        let model = agent::types::ModelInfo {
+            id: "anthropic/claude-opus-5-5".into(),
+            name: "Opus 5.5".into(),
+            provider: Some("anthropic".into()),
+            provider_name: Some("Anthropic".into()),
+            starred: false,
+            added: false,
+        };
+        // The picker lowers what was typed before it looks.
+        assert!(model_matches(&model, Some("Claude Work"), "opus"));
+        assert!(model_matches(&model, Some("Claude Work"), "claude-opus"));
+        assert!(model_matches(&model, Some("Claude Work"), "anthropic"));
+        assert!(model_matches(&model, Some("Claude Work"), "work"));
+        assert!(!model_matches(&model, Some("Claude Work"), "sonnet"));
+        assert!(!model_matches(&model, None, "work"));
     }
 
     #[test]

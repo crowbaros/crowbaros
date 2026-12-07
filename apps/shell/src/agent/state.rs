@@ -887,6 +887,39 @@ impl AgentState {
         }
     }
 
+    /// The harnesses on the Model picker's rail: each that is on, for a new
+    /// thread, and the one the thread is on, for a thread, which stays on
+    /// its harness.
+    pub fn picker_instances(&self) -> Vec<&HarnessInstanceStatus> {
+        match (&self.thread, self.thread_instance.as_deref()) {
+            (Some(_), Some(id)) => self.instances.iter().filter(|inst| inst.config.id == id).collect(),
+            (Some(_), None) => Vec::new(),
+            (None, _) => self.enabled_instances(),
+        }
+    }
+
+    /// The harness whose providers and Models the picker lists: the one
+    /// the person turned to on the rail, else the thread's, else the first
+    /// on the rail.
+    pub fn picker_instance(&self, turned_to: Option<&str>) -> Option<&HarnessInstanceStatus> {
+        let rail = self.picker_instances();
+        let by_id = |id: &str| rail.iter().copied().find(|inst| inst.config.id == id);
+        turned_to
+            .and_then(by_id)
+            .or_else(|| self.active_instance().and_then(by_id))
+            .or_else(|| rail.first().copied())
+    }
+
+    /// What `instance` offers, once Lever has said: its own offer, or the
+    /// drawer's where that is the instance the drawer is on.
+    pub fn offer_models(&self, instance: &str) -> Option<&[ModelInfo]> {
+        if let Some(offer) = self.instance_offers.get(instance) {
+            return Some(offer.models.as_slice());
+        }
+        let shown = self.offer_instance.as_deref().or(self.active_instance());
+        ((self.offer_known || !self.models.is_empty()) && shown == Some(instance)).then_some(self.models.as_slice())
+    }
+
     fn recompute_default_instance(&mut self) {
         let is_enabled =
             |id: &str| self.enabled_instance_ids.is_empty() || self.enabled_instance_ids.iter().any(|e| e == id);

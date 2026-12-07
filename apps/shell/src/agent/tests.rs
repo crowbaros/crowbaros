@@ -3075,6 +3075,118 @@ fn selecting_new_thread_clears_the_previous_threads_work_and_mode() {
     );
 }
 
+/// A harness instance as Lever reports it, signed in and on.
+fn harness_instance(id: &str, kind: &str, name: &str) -> crowbar_ipc::protocol::HarnessInstanceStatus {
+    serde_json::from_value(serde_json::json!({
+        "id": id, "kind": kind, "name": name, "program": "harness", "state": "signed-in",
+    }))
+    .unwrap()
+}
+
+#[test]
+fn the_picker_starts_with_the_harness_since_two_may_have_models_of_one_provider() {
+    let model = |id: &str, name: &str| ModelInfo {
+        id: id.into(),
+        name: name.into(),
+        provider: Some("anthropic".into()),
+        provider_name: Some("Anthropic".into()),
+        starred: false,
+        added: false,
+    };
+    let offer_of = |instance: &str, models: Vec<ModelInfo>| Offer {
+        instance: Some(instance.into()),
+        models,
+        ..offer()
+    };
+    let mut state = AgentState::new(true);
+    state.connected = true;
+    state.apply(
+        AgentEvent::Instances(InstancesSnapshot {
+            instances: vec![
+                harness_instance("opencode", "opencode", "OpenCode"),
+                harness_instance("claude-code", "claude-code", "Claude Code"),
+                harness_instance("claude-work", "claude-code", "Claude Work"),
+            ],
+            new_thread: NewThreadStart::default(),
+            last_pick: Default::default(),
+            settings_path: None,
+            settings_error: None,
+            titles: Default::default(),
+        }),
+        true,
+    );
+    state.apply(
+        AgentEvent::Offer(offer_of(
+            "opencode",
+            vec![model("anthropic/claude-opus-5-5", "Claude Opus 5.5")],
+        )),
+        true,
+    );
+    state.apply(
+        AgentEvent::Offer(offer_of(
+            "claude-code",
+            vec![model("opus", "Opus 5.5"), model("fable", "Fable 5.2")],
+        )),
+        true,
+    );
+    let ids = |list: Vec<&crowbar_ipc::protocol::HarnessInstanceStatus>| {
+        list.iter().map(|inst| inst.config.id.clone()).collect::<Vec<_>>()
+    };
+    let names = |models: Option<&[ModelInfo]>| models.map(|list| list.iter().map(|m| m.id.clone()).collect::<Vec<_>>());
+
+    // A new thread: every harness that is on is on the rail, in Lever's
+    // order, and the picker opens on the one the thread would start on.
+    assert_eq!(
+        ids(state.picker_instances()),
+        ["opencode", "claude-code", "claude-work"]
+    );
+    let starts_on = state.active_instance().map(str::to_string);
+    assert!(starts_on.is_some());
+    assert_eq!(
+        state.picker_instance(None).map(|inst| inst.config.id.clone()),
+        starts_on
+    );
+    // Turning to a harness lists its Models and not the other's, though
+    // both have them from the one provider.
+    assert_eq!(
+        state
+            .picker_instance(Some("claude-code"))
+            .map(|inst| inst.config.id.as_str()),
+        Some("claude-code")
+    );
+    assert_eq!(
+        names(state.offer_models("claude-code")),
+        Some(vec!["opus".to_string(), "fable".to_string()])
+    );
+    assert_eq!(
+        names(state.offer_models("opencode")),
+        Some(vec!["anthropic/claude-opus-5-5".to_string()])
+    );
+    // Lever has yet to say what the third offers.
+    assert_eq!(names(state.offer_models("claude-work")), None);
+    // A harness that is not on the rail is not turned to.
+    assert_eq!(
+        state.picker_instance(Some("gone")).map(|inst| inst.config.id.clone()),
+        starts_on
+    );
+
+    // A thread stays on its harness, so its picker has that one alone.
+    state.thread = Some("t-1".into());
+    state.thread_instance = Some("claude-code".into());
+    assert_eq!(ids(state.picker_instances()), ["claude-code"]);
+    assert_eq!(
+        state
+            .picker_instance(Some("opencode"))
+            .map(|inst| inst.config.id.as_str()),
+        Some("claude-code")
+    );
+    // A thread whose harness is gone has none, and the picker lists what
+    // the drawer holds.
+    state.thread_instance = Some("removed".into());
+    assert!(state.picker_instances().is_empty());
+    assert!(state.picker_instance(None).is_none());
+}
+
 fn offer() -> Offer {
     let model = |id: &str, name: &str, provider: &str, provider_name: &str| ModelInfo {
         id: id.into(),

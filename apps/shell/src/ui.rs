@@ -64,6 +64,8 @@ impl AssetSource for Assets {
             "alert" => include_bytes!("../assets/alert.svg"),
             "pointer" => include_bytes!("../assets/pointer.svg"),
             "clock" => include_bytes!("../assets/clock.svg"),
+            "harness-claude-code" => include_bytes!("../assets/harness-claude-code.svg"),
+            "harness-opencode" => include_bytes!("../assets/harness-opencode.svg"),
             "mark-micro" => include_bytes!("../assets/mark-micro.png"),
             "mark-dark" => include_bytes!("../assets/mark-dark.png"),
             "mark-frost" => include_bytes!("../assets/mark-frost.png"),

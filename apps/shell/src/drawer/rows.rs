@@ -43,16 +43,52 @@ pub(crate) enum Dimmed {
     Removed,
 }
 
-/// A thread's harness, as its icon at the right of the row's third line.
+/// A harness as its icon: on a thread's row, in the message box, and in the
+/// Model picker's rail.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HarnessMark {
-    /// The letters in the icon, as Lever Settings shows the instance.
+    /// The kind of harness, where its instance is among the person's. A
+    /// kind with a mark of its own is drawn as that mark.
+    pub kind: Option<HarnessKind>,
+    /// The letters of a harness with no mark of its own, as Lever Settings
+    /// shows the instance.
     pub letters: String,
     /// The instance's name, or the harness's where the instance is gone.
     pub name: String,
     /// The instance's accent colour, where it has one that can be read.
     pub accent: Option<u32>,
+    /// Another of the person's harnesses is of the same kind, so a mark
+    /// carries the accent to tell the two apart.
+    pub twin: bool,
     pub dimmed: Option<Dimmed>,
+}
+
+impl HarnessMark {
+    /// The mark of the harness's kind among the shell's icons, for a kind
+    /// that has one.
+    pub(crate) fn asset(&self) -> Option<&'static str> {
+        match self.kind? {
+            HarnessKind::ClaudeCode => Some("harness-claude-code"),
+            HarnessKind::OpenCode => Some("harness-opencode"),
+            HarnessKind::Acp => None,
+        }
+    }
+
+    /// The colour a mark is drawn in: its own, which for OpenCode is ink
+    /// that reads on the theme.
+    pub(crate) fn colour(&self, dark: bool) -> u32 {
+        match self.kind {
+            Some(HarnessKind::ClaudeCode) => 0xd97757,
+            _ if dark => 0xf1ecec,
+            _ => 0x211e1e,
+        }
+    }
+
+    /// The accent to show beside a mark: only where a mark alone would not
+    /// say which of two instances this is.
+    pub(crate) fn badge(&self) -> Option<u32> {
+        self.accent.filter(|_| self.twin && self.asset().is_some())
+    }
 }
 
 /// One row of the thread list.
@@ -141,6 +177,21 @@ fn is_home(cwd: &str, home: Option<&str>) -> bool {
     }
 }
 
+/// An instance of the person's as its icon. `instances` is every harness
+/// they have, on or off.
+pub(crate) fn instance_mark(inst: &HarnessInstanceStatus, instances: &[HarnessInstanceStatus]) -> HarnessMark {
+    HarnessMark {
+        kind: Some(inst.config.kind),
+        letters: kind_letters(inst.config.kind).into(),
+        name: inst.config.name.clone(),
+        accent: parse_hex_accent(&inst.config.accent),
+        twin: instances
+            .iter()
+            .any(|other| other.config.id != inst.config.id && other.config.kind == inst.config.kind),
+        dimmed: (!inst.config.enabled || inst.state == InstanceState::Off).then_some(Dimmed::Off),
+    }
+}
+
 fn harness_mark(thread: &ThreadSummary, instances: &[HarnessInstanceStatus]) -> HarnessMark {
     let recorded = thread
         .harness_name
@@ -152,20 +203,19 @@ fn harness_mark(thread: &ThreadSummary, instances: &[HarnessInstanceStatus]) -> 
         .as_deref()
         .and_then(|id| instances.iter().find(|inst| inst.config.id == id));
     match instance {
-        Some(inst) => HarnessMark {
-            letters: kind_letters(inst.config.kind).into(),
-            name: inst.config.name.clone(),
-            accent: parse_hex_accent(&inst.config.accent),
-            dimmed: (!inst.config.enabled || inst.state == InstanceState::Off).then_some(Dimmed::Off),
-        },
+        Some(inst) => instance_mark(inst, instances),
         None => {
             let name = recorded
                 .or(thread.instance.as_deref())
                 .unwrap_or("Unknown harness")
                 .to_string();
             HarnessMark {
+                // The record names the instance and not its kind, so one
+                // that is gone has letters and no mark.
+                kind: None,
                 letters: name_letters(&name),
                 accent: None,
+                twin: false,
                 // An instance is known gone only once Lever has said which
                 // there are, and only for a thread that names one.
                 dimmed: (thread.instance.is_some() && !instances.is_empty()).then_some(Dimmed::Removed),
@@ -457,12 +507,15 @@ mod tests {
         assert_eq!(
             row.harness,
             HarnessMark {
+                kind: Some(HarnessKind::ClaudeCode),
                 letters: "CC".into(),
                 name: "Claude Work".into(),
                 accent: Some(0xd97757),
+                twin: false,
                 dimmed: None,
             }
         );
+        assert_eq!(row.harness.asset(), Some("harness-claude-code"));
         assert_eq!(
             row.name(),
             "Fix the drawer flicker, project crowbaros, Model Sonnet 5.5, on Claude Work, changed 1h ago"
@@ -516,6 +569,11 @@ mod tests {
         let removed = thread_row(&t, &list, None, Some("/home/crowbar"), None, false, NOW);
         assert_eq!(removed.harness.dimmed, Some(Dimmed::Removed));
         assert_eq!(removed.harness.letters, "CC");
+        assert_eq!(
+            removed.harness.asset(),
+            None,
+            "its kind went with it, so it has letters"
+        );
         assert_eq!(removed.harness.accent, None);
         assert!(
             removed.name().contains("on Claude Code, which was removed"),
@@ -584,6 +642,64 @@ mod tests {
         t.model = None;
         let none = thread_row(&t, &instances(), None, Some("/home/crowbar"), None, false, NOW);
         assert_eq!(none.model, "Claude Work");
+    }
+
+    #[test]
+    fn a_harness_is_drawn_as_its_kinds_mark_in_the_marks_own_colour() {
+        let list = instances();
+        let claude = instance_mark(&list[1], &list);
+        assert_eq!(claude.asset(), Some("harness-claude-code"));
+        assert_eq!(claude.colour(true), 0xd97757);
+        assert_eq!(claude.colour(false), 0xd97757, "Claude's orange on any theme");
+        let opencode = instance_mark(&list[0], &list);
+        assert_eq!(opencode.asset(), Some("harness-opencode"));
+        assert_eq!(opencode.colour(true), 0xf1ecec, "light ink on a dark theme");
+        assert_eq!(opencode.colour(false), 0x211e1e, "dark ink on a light one");
+        // Each mark is among the shell's icons.
+        for mark in [&claude, &opencode] {
+            let bytes = gpui::AssetSource::load(&crate::ui::Assets, mark.asset().unwrap()).unwrap();
+            assert!(bytes.is_some_and(|bytes| bytes.starts_with(b"<svg")), "{}", mark.name);
+        }
+        // A harness CrowbarOS has no mark for keeps its letters on its accent.
+        let acp = instance("local", HarnessKind::Acp, "Local ACP", "#74b49b", true);
+        let mark = instance_mark(&acp, std::slice::from_ref(&acp));
+        assert_eq!(mark.asset(), None);
+        assert_eq!(mark.letters, "ACP");
+        assert_eq!(mark.accent, Some(0x74b49b));
+    }
+
+    #[test]
+    fn two_instances_of_one_kind_each_carry_their_accent_beside_the_mark() {
+        let mut list = instances();
+        // One of each kind: the mark alone says which harness it is.
+        assert_eq!(instance_mark(&list[1], &list).badge(), None);
+        list.push(instance(
+            "claude-home",
+            HarnessKind::ClaudeCode,
+            "Claude Home",
+            "#6e9cd8",
+            true,
+        ));
+        assert_eq!(instance_mark(&list[1], &list).badge(), Some(0xd97757));
+        assert_eq!(instance_mark(&list[2], &list).badge(), Some(0x6e9cd8));
+        assert_eq!(
+            instance_mark(&list[0], &list).badge(),
+            None,
+            "OpenCode is still the only one"
+        );
+        // An instance that is off still counts: its threads stay in the list.
+        list[2] = instance("claude-home", HarnessKind::ClaudeCode, "Claude Home", "#6e9cd8", false);
+        assert_eq!(instance_mark(&list[1], &list).badge(), Some(0xd97757));
+        // Letters are already on the accent, and take no badge.
+        list.push(instance("a", HarnessKind::Acp, "A", "#111111", true));
+        list.push(instance("b", HarnessKind::Acp, "B", "#222222", true));
+        assert_eq!(instance_mark(&list[3], &list).badge(), None);
+        // A thread's row shows it too.
+        let mut t = thread("Fix the drawer flicker", "/home/crowbar/Code/crowbaros");
+        t.instance = Some("claude-home".into());
+        let row = thread_row(&t, &list, None, Some("/home/crowbar"), None, false, NOW);
+        assert_eq!(row.harness.badge(), Some(0x6e9cd8));
+        assert_eq!(row.harness.dimmed, Some(Dimmed::Off));
     }
 
     #[test]
