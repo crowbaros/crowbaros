@@ -1144,6 +1144,14 @@ mod tests {
     }
 
     #[test]
+    fn an_app_opens_links_in_the_persons_default_browser_not_one_named_for_it() {
+        // A `BROWSER` sends links past mimeapps.list, and stops
+        // `xdg-settings` from changing the default browser.
+        let env = environment(&person(Path::new("/home/alex")));
+        assert!(!env.contains_key("BROWSER"), "{:?}", env.get("BROWSER"));
+    }
+
+    #[test]
     fn an_app_learns_it_is_on_crowbaros_desktop() {
         let env = environment(&person(Path::new("/home/alex")));
         assert_eq!(env["XDG_CURRENT_DESKTOP"], "CrowbarOS");
