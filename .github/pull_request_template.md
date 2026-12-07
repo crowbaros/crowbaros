@@ -13,8 +13,8 @@ It becomes the commit on main. See AGENTS.md. -->
 ## Verification
 
 <!-- What you ran and what you saw. "Tests pass" alone is not enough.
-Name anything you could not run. For interface changes, add before and after
-captures. CI boots Base on main after the merge; add the evidence for any
-check AGENTS.md leaves to you, and which main commit it ran on. -->
+Name anything you could not run. CI boots Base on main after the merge. If you
+ran a lab check or took captures, add what it wrote and which main commit it
+ran on. -->
 
 <!-- If an agent did the work, end with its model and harness. -->
