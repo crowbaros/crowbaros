@@ -2869,12 +2869,16 @@ class Launch(unittest.TestCase):
                 patch.object(void_base.image, 'preflight'), \
                 patch.object(void_base, 'running', return_value=False), \
                 patch.object(void_base.vm, 'prepare_disk'), \
+                patch.object(void_base.vm, 'close_ssh_controls') as close_ssh_controls, \
                 patch.object(void_base, 'run', side_effect=lambda *argv: commands.append(argv)):
             # launch() clears the last run's files; keep it off the real ones.
-            names = ('BASE_DISK', 'DISK', 'NVRAM', 'SERIAL_SOCK', 'SERIAL_LOG', 'MONITOR_SOCK', 'PIDFILE', 'WORK')
+            # and off the real guest's SSH connections.
+            names = ('BASE_DISK', 'DISK', 'NVRAM', 'SERIAL_SOCK', 'SERIAL_LOG', 'MONITOR_SOCK', 'PIDFILE', 'WORK',
+                     'SSH_CONTROLS')
             with patch.multiple(void_base, **{name: Path(tmp) / name for name in names}):
                 void_base.BASE_DISK.touch()
                 void_base.launch(window)
+                close_ssh_controls.assert_called_once_with(void_base.SSH_CONTROLS)
         return commands[-1]
 
     def test_the_window_shows_the_one_display_the_tablet_points_at(self):
