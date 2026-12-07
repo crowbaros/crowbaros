@@ -1,7 +1,7 @@
 //! End-to-end integration tests for in-turn event waits against
 //! `crowbar-stub-harness` (ADR 0052, #590).
 
-mod common;
+use crate::common;
 
 use common::fake_fulcrum::*;
 use common::*;

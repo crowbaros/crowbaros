@@ -17,7 +17,7 @@ use backhand::compression::Compressor;
 use backhand::{FilesystemCompressor, FilesystemWriter, NodeHeader};
 use sha2::{Digest, Sha256};
 
-const T3_CODE: &str = include_str!("../recipes/t3-code.toml");
+const T3_CODE: &str = include_str!("../../recipes/t3-code.toml");
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 fn asset() -> &'static str {

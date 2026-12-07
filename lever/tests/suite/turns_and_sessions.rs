@@ -1,6 +1,6 @@
 //! Turn streaming, concurrent threads, session recovery, redaction, DB write-failure retry, and README contract.
 
-mod common;
+use crate::common;
 
 #[allow(unused_imports)]
 use common::*;

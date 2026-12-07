@@ -1,6 +1,6 @@
 //! Subagents, harness-started turns, held stops, nested subagents, mode settling, and subagent-request prompt holds.
 
-mod common;
+use crate::common;
 
 #[allow(unused_imports)]
 use common::*;

@@ -1,6 +1,6 @@
 //! Models, free hosted Models, modes, permission requests, efforts, commands, catalog refresh, and transport retry.
 
-mod common;
+use crate::common;
 
 #[allow(unused_imports)]
 use common::*;

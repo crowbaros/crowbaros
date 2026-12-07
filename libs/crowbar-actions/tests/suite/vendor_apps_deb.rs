@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use sha2::{Digest, Sha256};
 
-const GOOGLE_CHROME: &str = include_str!("../recipes/google-chrome.toml");
+const GOOGLE_CHROME: &str = include_str!("../../recipes/google-chrome.toml");
 const REPOSITORY: &str = "https://dl.google.com/linux/chrome/deb";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 

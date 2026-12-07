@@ -1,6 +1,6 @@
 //! OS seams: Unix sockets, SO_PEERCRED, framing, backpressure, signals, and connection limits.
 
-mod common;
+use crate::common;
 
 #[allow(unused_imports)]
 use common::*;

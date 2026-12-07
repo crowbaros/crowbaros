@@ -2,7 +2,7 @@
 //! GPUI's own full test harness is unnecessary for MIME and byte transport rules.
 use gpui::{ClipboardEntry, ClipboardItem};
 
-#[path = "../gpui-source/gpui_linux/src/linux/wayland/clipboard/data.rs"]
+#[path = "../../gpui-source/gpui_linux/src/linux/wayland/clipboard/data.rs"]
 #[rustfmt::skip] // Generated dependency source keeps GPUI's formatting.
 mod clipboard_data;
 

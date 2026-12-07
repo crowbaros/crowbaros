@@ -1,6 +1,6 @@
 //! Project promotion (make-project), list-dirs, thread-history handoff, retired-session deletion, and MCP routing.
 
-mod common;
+use crate::common;
 
 #[allow(unused_imports)]
 use common::*;

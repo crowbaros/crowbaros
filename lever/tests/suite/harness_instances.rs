@@ -2,7 +2,7 @@
 //! live watching, probing, multi-instance concurrency, refusals, and restart
 //! persistence (ADR 0062 / issue #628).
 
-mod common;
+use crate::common;
 
 use common::*;
 use serde_json::{Value, json};

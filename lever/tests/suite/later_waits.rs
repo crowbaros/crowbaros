@@ -1,7 +1,7 @@
 //! Waits that outlast their turn, schedules, and a Stop that holds every
 //! wait, against `crowbar-stub-harness` (ADR 0052, ADR 0058, #592).
 
-mod common;
+use crate::common;
 
 use common::fake_fulcrum::*;
 use common::*;

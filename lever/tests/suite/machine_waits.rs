@@ -5,7 +5,7 @@
 //! running service: Base's service report is a file the test writes, the
 //! shell is a peer on Lever's surface socket, and a project is a folder.
 
-mod common;
+use crate::common;
 
 use common::*;
 use serde_json::{Value, json};

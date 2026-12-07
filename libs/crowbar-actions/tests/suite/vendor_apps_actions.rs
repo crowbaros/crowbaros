@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const CROWBAR: &str = env!("CARGO_BIN_EXE_crowbar");
-const CODEX: &str = include_str!("../recipes/codex.toml");
+const CODEX: &str = include_str!("../../recipes/codex.toml");
 const ARCH: &str = std::env::consts::ARCH;
 
 static SEQ: AtomicU64 = AtomicU64::new(0);

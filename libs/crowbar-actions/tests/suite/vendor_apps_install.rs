@@ -16,8 +16,8 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use sha2::{Digest, Sha256};
 
-const CODEX: &str = include_str!("../recipes/codex.toml");
-const CLAUDE_CODE: &str = include_str!("../recipes/claude-code.toml");
+const CODEX: &str = include_str!("../../recipes/codex.toml");
+const CLAUDE_CODE: &str = include_str!("../../recipes/claude-code.toml");
 const ARCH: &str = std::env::consts::ARCH;
 
 /// The program, in Codex's package, that `codex` is linked to.

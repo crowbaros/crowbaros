@@ -6,7 +6,7 @@
 //! `HarnessFactory` that captures spawned environments — never touching the
 //! host's session bus or keyring.
 
-mod common;
+use crate::common;
 
 use common::TempDir;
 use common::fake_harness::{FakeHarnessFactory, FakeHarnessHandle};

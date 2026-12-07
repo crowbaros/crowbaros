@@ -1,6 +1,6 @@
 //! Per-thread harness process and control group tests (ADR 0050, #547, #427).
 
-mod common;
+use crate::common;
 
 use common::*;
 use serde_json::{Value, json};

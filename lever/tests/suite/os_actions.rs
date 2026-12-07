@@ -3,7 +3,7 @@
 //! exposes them on its `crowbar` MCP server, enforces OpenCode `ask-first` vs `build`
 //! mode rules, and reloads when the `crowbar` command changes on disk.
 
-mod common;
+use crate::common;
 
 use common::fake_root_helper::{FakeRootHelper, result_of};
 use common::{BIN, RunningLever, STUB_BIN, TempDir, handshake, read_frame, read_until, write_frame, write_script};

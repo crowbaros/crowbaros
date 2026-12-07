@@ -1,6 +1,6 @@
 //! Steering and ADR 0037 queued-message FIFO drain, unqueue, stop, and interrupt.
 
-mod common;
+use crate::common;
 
 #[allow(unused_imports)]
 use common::*;
