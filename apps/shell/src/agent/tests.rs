@@ -3170,20 +3170,35 @@ fn the_picker_starts_with_the_harness_since_two_may_have_models_of_one_provider(
         starts_on
     );
 
-    // A thread stays on its harness, so its picker has that one alone.
+    // A thread stays on its harness: the others are on its rail, to be
+    // seen, and only its own is turned to and picked from.
     state.thread = Some("t-1".into());
     state.thread_instance = Some("claude-code".into());
-    assert_eq!(ids(state.picker_instances()), ["claude-code"]);
+    assert_eq!(
+        ids(state.picker_instances()),
+        ["opencode", "claude-code", "claude-work"]
+    );
+    assert!(state.picker_offers("claude-code"));
+    assert!(!state.picker_offers("opencode"));
     assert_eq!(
         state
             .picker_instance(Some("opencode"))
             .map(|inst| inst.config.id.as_str()),
         Some("claude-code")
     );
-    // A thread whose harness is gone has none, and the picker lists what
-    // the drawer holds.
+    // A thread's harness that was switched off stays on its rail.
+    state.instances[1].config.enabled = false;
+    assert_eq!(
+        ids(state.picker_instances()),
+        ["opencode", "claude-code", "claude-work"]
+    );
+    state.thread = None;
+    assert_eq!(ids(state.picker_instances()), ["opencode", "claude-work"]);
+    assert!(state.picker_offers("opencode"), "a new thread starts on any of them");
+    // A thread whose harness is gone has none to pick from, and the picker
+    // lists what the drawer holds.
+    state.thread = Some("t-1".into());
     state.thread_instance = Some("removed".into());
-    assert!(state.picker_instances().is_empty());
     assert!(state.picker_instance(None).is_none());
 }
 

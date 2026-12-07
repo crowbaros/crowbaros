@@ -887,22 +887,31 @@ impl AgentState {
         }
     }
 
-    /// The harnesses on the Model picker's rail: each that is on, for a new
-    /// thread, and the one the thread is on, for a thread, which stays on
-    /// its harness.
+    /// The harnesses on the Model picker's rail: each that is on, and the
+    /// thread's own though it is off.
     pub fn picker_instances(&self) -> Vec<&HarnessInstanceStatus> {
-        match (&self.thread, self.thread_instance.as_deref()) {
-            (Some(_), Some(id)) => self.instances.iter().filter(|inst| inst.config.id == id).collect(),
-            (Some(_), None) => Vec::new(),
-            (None, _) => self.enabled_instances(),
-        }
+        let own = self.thread.as_ref().and(self.thread_instance.as_deref());
+        self.instances
+            .iter()
+            .filter(|inst| inst.config.enabled || own == Some(inst.config.id.as_str()))
+            .collect()
+    }
+
+    /// Whether the picker lists `instance`'s Models for the person to pick
+    /// from. A thread stays on its harness, so only its own are.
+    pub fn picker_offers(&self, instance: &str) -> bool {
+        self.thread.is_none() || self.thread_instance.as_deref() == Some(instance)
     }
 
     /// The harness whose providers and Models the picker lists: the one
     /// the person turned to on the rail, else the thread's, else the first
     /// on the rail.
     pub fn picker_instance(&self, turned_to: Option<&str>) -> Option<&HarnessInstanceStatus> {
-        let rail = self.picker_instances();
+        let rail: Vec<_> = self
+            .picker_instances()
+            .into_iter()
+            .filter(|inst| self.picker_offers(&inst.config.id))
+            .collect();
         let by_id = |id: &str| rail.iter().copied().find(|inst| inst.config.id == id);
         turned_to
             .and_then(by_id)

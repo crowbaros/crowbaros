@@ -356,8 +356,9 @@ historical behavior evidence, not a current Fedora workflow.
   person's harnesses that are on, each as its icon on a rail, then the
   providers of the harness picked, then the Models of the provider picked.
   A search looks through every harness on the rail and says which harness
-  and provider each Model it finds is of. A thread stays on its harness, so
-  its rail has that one alone. Beside these are the effort levels of the
+  and provider each Model it finds is of. Each list scrolls under its
+  heading. A thread stays on its harness, so the others on its rail are
+  dimmed, say which harness the thread is on, and cannot be picked. Beside these are the effort levels of the
   thread's Model, the modes, a switch for free hosted Models, and **Sign
   in**. A harness's icon is the mark of its kind in the mark's own colour,
   with the instance's accent colour at its corner where the person has two

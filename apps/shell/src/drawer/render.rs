@@ -4060,6 +4060,12 @@ impl AgentSurface {
         let query = self.picker_search.read(cx).text().trim().to_lowercase();
         let searching = !query.is_empty();
         let harnesses = state.picker_instances();
+        // The harnesses whose Models can be picked: a thread's own alone.
+        let offering: Vec<_> = harnesses
+            .iter()
+            .copied()
+            .filter(|inst| state.picker_offers(&inst.config.id))
+            .collect();
         let harness = state.picker_instance(self.picker_harness.as_deref());
         let harness_id = harness.map(|inst| inst.config.id.as_str());
         let active = state.active_instance();
@@ -4087,7 +4093,7 @@ impl AgentSurface {
             .unwrap_or_default();
         // A pick for a new thread names its harness where the person has
         // more than one to start it on.
-        let names_harness = state.thread.is_none() && harnesses.len() > 1;
+        let names_harness = state.thread.is_none() && offering.len() > 1;
         let pick = |instance: Option<&str>, model: &str| match instance {
             Some(instance) if names_harness => Run::PickInstanceModel {
                 instance: instance.to_string(),
@@ -4107,6 +4113,7 @@ impl AgentSurface {
         };
         let note = |text: String| {
             div()
+                .flex_none()
                 .px(px(8.))
                 .py(px(4.))
                 .text_size(px(style::SMALL))
@@ -4126,6 +4133,7 @@ impl AgentSurface {
             div()
                 .id(SharedString::from(id))
                 .relative()
+                .flex_none()
                 .w_full()
                 .h(px(style::CONTROL))
                 .px(px(8.))
@@ -4168,6 +4176,9 @@ impl AgentSurface {
                 }))
         };
 
+        // The room each list has under its heading, past which it scrolls.
+        let lists_room = picker_lists_room(window.viewport_size().height.into());
+        let list_room = picker_list_room(lists_room);
         // The harnesses, each as its icon: the picker starts here, since two
         // harnesses may each have Models of one provider.
         let mut harness_rail = div()
@@ -4179,12 +4190,22 @@ impl AgentSurface {
             .gap(px(2.))
             // Level with the first row of the lists beside it.
             .child(div().h(px(PICKER_HEADING + 4.)));
+        // What a thread runs on, for the harnesses it cannot move to.
+        let stays_on = state
+            .thread_harness_name
+            .clone()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| "another harness".to_string());
         for inst in &harnesses {
             let id = inst.config.id.clone();
+            let offers = state.picker_offers(&id);
             let on = !searching && Some(id.as_str()) == harness_id;
-            let says = match instance_trouble(inst, state.offer_models(&id).is_some()) {
-                Some(trouble) => format!("{}  ·  {trouble}", inst.config.name),
-                None => inst.config.name.clone(),
+            let says = if !offers {
+                format!("{}  ·  This thread is on {stays_on}", inst.config.name)
+            } else if let Some(trouble) = instance_trouble(inst, state.offer_models(&id).is_some()) {
+                format!("{}  ·  {trouble}", inst.config.name)
+            } else {
+                inst.config.name.clone()
             };
             let tip = says.clone();
             let pick = id.clone();
@@ -4194,18 +4215,23 @@ impl AgentSurface {
                     .role(Role::Button)
                     .aria_label(says)
                     .relative()
+                    .flex_none()
                     .size(px(style::CONTROL))
                     .rounded(px(style::RADIUS_S))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .cursor_pointer()
-                    .when(on, |r| r.bg(rgb(p.surface)))
-                    .when(!on, |r| r.hover(move |s| s.bg(rgb(p.surface))))
-                    .tab_index(0)
                     .border_1()
                     .border_color(transparent_black())
-                    .focus(move |s| s.border_color(rgb(p.focus)))
+                    .when(on, |r| r.bg(rgb(p.surface)))
+                    .when(offers, |r| {
+                        r.cursor_pointer()
+                            .tab_index(0)
+                            .focus(move |s| s.border_color(rgb(p.focus)))
+                    })
+                    .when(offers && !on, |r| r.hover(move |s| s.bg(rgb(p.surface))))
+                    // A harness the thread cannot move to is there to be seen.
+                    .when(!offers, |r| r.opacity(0.38))
                     .child(thread_list::harness_icon(
                         &rows::instance_mark(inst, &state.instances),
                         18.,
@@ -4216,11 +4242,17 @@ impl AgentSurface {
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into())
                     .on_click({
                         let pick = pick.clone();
-                        cx.listener(move |this, _, _, cx| this.pick_harness(pick.clone(), cx))
+                        cx.listener(move |this, _, _, cx| {
+                            if offers {
+                                this.pick_harness(pick.clone(), cx);
+                            }
+                        })
                     })
                     .on_action(cx.listener(move |this, _: &SendMessage, _, cx| {
                         cx.stop_propagation();
-                        this.pick_harness(pick.clone(), cx);
+                        if offers {
+                            this.pick_harness(pick.clone(), cx);
+                        }
                     })),
             );
         }
@@ -4228,7 +4260,7 @@ impl AgentSurface {
         // The providers the harness has Models from. A harness that names
         // no provider has no column of them.
         let show_providers = !(providers.len() == 1 && providers[0].id.is_empty());
-        let mut rail = div()
+        let rail = div()
             .flex_none()
             .w(px(116.))
             .pr(px(6.))
@@ -4237,13 +4269,22 @@ impl AgentSurface {
             .flex_col()
             .gap(px(2.))
             .child(heading("Provider"));
+        let mut provider_list = div()
+            .id("agent-picker-providers")
+            .w_full()
+            .max_h(px(list_room))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(2.));
         for each in &providers {
             let on = !searching && each.id == provider;
             let pick = each.id.clone();
-            rail = rail.child(
+            provider_list = provider_list.child(
                 div()
                     .id(SharedString::from(format!("picker-provider-{}", each.id)))
                     .relative()
+                    .flex_none()
                     .w_full()
                     .h(px(style::CONTROL))
                     .px(px(8.))
@@ -4276,15 +4317,18 @@ impl AgentSurface {
                     })),
             );
         }
+        let rail = rail.child(provider_list);
 
         let search_focused = self.picker_search.focus_handle(cx).is_focused(window);
+        // The Models scroll under their heading, however many there are.
         let mut models = div()
-            .flex_1()
-            .min_w_0()
+            .id("agent-picker-models")
+            .w_full()
+            .max_h(px(list_room))
+            .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(2.))
-            .child(heading("Model"));
+            .gap(px(2.));
         let search = div().w_full().px(px(8.)).pt(px(8.)).child(
             div()
                 .w_full()
@@ -4311,10 +4355,10 @@ impl AgentSurface {
             let groups: Vec<(
                 Option<&crowbar_ipc::protocol::HarnessInstanceStatus>,
                 &[agent::types::ModelInfo],
-            )> = if harnesses.is_empty() {
+            )> = if offering.is_empty() {
                 vec![(None, state.models.as_slice())]
             } else {
-                harnesses
+                offering
                     .iter()
                     .map(|inst| (Some(*inst), state.offer_models(&inst.config.id).unwrap_or_default()))
                     .collect()
@@ -4325,15 +4369,15 @@ impl AgentSurface {
                 let hits: Vec<_> = offer
                     .iter()
                     .filter(|m| model_matches(m, inst.map(|inst| inst.config.name.as_str()), &query))
-                    .take(PICKER_ROWS)
                     .collect();
                 if hits.is_empty() {
                     continue;
                 }
                 found = true;
-                if let Some(inst) = inst.filter(|_| harnesses.len() > 1) {
+                if let Some(inst) = inst.filter(|_| offering.len() > 1) {
                     models = models.child(
                         div()
+                            .flex_none()
                             .px(px(8.))
                             .pt(px(6.))
                             .pb(px(2.))
@@ -4390,7 +4434,7 @@ impl AgentSurface {
                 .iter()
                 .filter(|m| m.provider.as_deref().unwrap_or_default() == provider)
                 .collect();
-            for model in of_provider.iter().take(PICKER_ROWS) {
+            for model in &of_provider {
                 models = models.child(row(
                     format!("picker-model-{}", model.id),
                     format!("picker-model:{}", model.id),
@@ -4400,12 +4444,6 @@ impl AgentSurface {
                     pick(harness_id, &model.id),
                     cx,
                 ));
-            }
-            if of_provider.len() > PICKER_ROWS {
-                models = models.child(note(format!(
-                    "{} more. Search to find one.",
-                    of_provider.len() - PICKER_ROWS
-                )));
             }
             if of_provider.is_empty() {
                 let trouble = harness.and_then(|inst| instance_trouble(inst, offered.is_some()));
@@ -4598,7 +4636,7 @@ impl AgentSurface {
                 div()
                     .id("agent-picker-lists")
                     .w_full()
-                    .max_h(px(picker_lists_room(window.viewport_size().height.into())))
+                    .max_h(px(lists_room))
                     .overflow_y_scroll()
                     .p(px(8.))
                     .flex()
@@ -4607,7 +4645,17 @@ impl AgentSurface {
                         d.child(harness_rail.border_r_1().border_color(rgb(rule)))
                     })
                     .when(show_providers, |d| d.child(rail.border_r_1().border_color(rgb(rule))))
-                    .child(models.px(px(6.)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .px(px(6.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(heading("Model"))
+                            .child(models),
+                    )
                     .when_some(beside, |d, efforts| {
                         d.child(efforts.border_l_1().border_color(rgb(rule)))
                     }),
@@ -5103,9 +5151,13 @@ pub(crate) fn picker_lists_room(surface_height: f32) -> f32 {
 
 /// The height of a line of a heading over one of the picker's lists.
 const PICKER_HEADING: f32 = 16.;
-/// The most Models the picker lists of one provider, or finds in one
-/// harness. A search finds the rest.
-const PICKER_ROWS: usize = 12;
+
+/// The room one of the picker's lists has under its heading, of the room
+/// they have together. Past it that list scrolls, and its heading stays.
+pub(crate) fn picker_list_room(lists_room: f32) -> f32 {
+    // The space around the lists, and the heading with the gap under it.
+    lists_room - 16. - (PICKER_HEADING + 4.)
+}
 
 /// Why a harness has no Models to pick, where its state says, as the
 /// picker's rail and its list tell the person. `offer_known` is whether
@@ -9208,11 +9260,15 @@ mod tests {
 
     #[test]
     fn the_pickers_lists_fit_a_small_window_and_the_keys_go_round_a_list() {
-        use super::{picker_lists_room, stepped_row};
+        use super::{picker_list_room, picker_lists_room, stepped_row};
         // The least window the surface has, 480 tall: three rows, and the rest scrolls.
         assert_eq!(picker_lists_room(480.), 106.);
         assert!(picker_lists_room(760.) > picker_lists_room(480.));
         assert_eq!(picker_lists_room(4000.), 420.);
+        // Each list scrolls under its own heading: a long provider's Models
+        // are all there, twelve and more, in the room the picker has.
+        assert_eq!(picker_list_room(picker_lists_room(480.)), 70.);
+        assert_eq!(picker_list_room(picker_lists_room(4000.)), 384.);
 
         assert_eq!(stepped_row(0, 5, false), 1);
         assert_eq!(stepped_row(4, 5, false), 0);
