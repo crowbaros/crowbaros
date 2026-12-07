@@ -123,6 +123,10 @@ enum Request {
         fraction: Option<f64>,
         popped: bool,
     },
+    DockPins {},
+    SaveDockPins {
+        pins: Vec<String>,
+    },
     LauncherEntries {},
     Launch {
         desktop: String,
@@ -213,6 +217,8 @@ fn dispatch(
             Ok(json!({"ok": true, "place": person_state::drawer_place(&person.dir, person.uid)?}))
         }
         Request::SaveDrawerPlace { fraction, popped } => person_state::save_drawer_place(person, fraction, popped),
+        Request::DockPins {} => Ok(json!({"ok": true, "pins": person_state::dock_pins(&person.dir, person.uid)?})),
+        Request::SaveDockPins { pins } => person_state::save_dock_pins(person, &pins),
         Request::LauncherEntries {} => {
             launcher_entries::reply(&launcher_entries::Places::for_person(person), &app::app_path(person))
         }
@@ -915,6 +921,80 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
         let save = json!({"op":"save_drawer_place","fraction":0.7,"popped":true});
+        let _ = ask(format!("{save}\n").as_bytes(), SHELL_UID, &person);
+        assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "untouched");
+    }
+
+    #[test]
+    fn the_shell_saves_the_persons_dock_pins_and_reads_them_back() {
+        let home = Home::new();
+        let person = person(home.path());
+        let (none, _) = ask(b"{\"op\":\"dock_pins\"}\n", SHELL_UID, &person);
+        assert_eq!(none, json!({"ok": true, "pins": null}));
+
+        let pins = json!(["foot.desktop", "org.example.App.desktop", "chromium.desktop"]);
+        let save = json!({"op":"save_dock_pins","pins":pins});
+        let (saved, ran) = ask(format!("{save}\n").as_bytes(), SHELL_UID, &person);
+        assert_eq!(saved, json!({"ok": true}));
+        assert!(ran.is_empty());
+        let (read, _) = ask(b"{\"op\":\"dock_pins\"}\n", SHELL_UID, &person);
+        assert_eq!(read, json!({"ok": true, "pins": {"pins": pins}}));
+        let file = home.folder().join("dock.json");
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+
+        // An empty dock is kept as empty, not as Base's.
+        let save = json!({"op":"save_dock_pins","pins":[]});
+        assert_eq!(
+            ask(format!("{save}\n").as_bytes(), SHELL_UID, &person).0,
+            json!({"ok": true})
+        );
+        let (read, _) = ask(b"{\"op\":\"dock_pins\"}\n", SHELL_UID, &person);
+        assert_eq!(read["pins"], json!({"pins": []}));
+
+        // Only the shell, only entry IDs, none twice, and no more than the
+        // dock keeps. What was saved stays as it was.
+        let too_many: Vec<String> = (0..=person_state::MAX_PINS).map(|n| format!("a{n}.desktop")).collect();
+        for (peer, request) in [
+            (SHELL_UID + 1, json!({"op":"save_dock_pins","pins":["foot.desktop"]})),
+            (SHELL_UID + 1, json!({"op":"dock_pins"})),
+            (SHELL_UID, json!({"op":"save_dock_pins","pins":["../../.bashrc"]})),
+            (
+                SHELL_UID,
+                json!({"op":"save_dock_pins","pins":["/usr/share/applications/foot.desktop"]}),
+            ),
+            (SHELL_UID, json!({"op":"save_dock_pins","pins":["foot"]})),
+            (SHELL_UID, json!({"op":"save_dock_pins","pins":[".desktop"]})),
+            (SHELL_UID, json!({"op":"save_dock_pins","pins":[".hidden.desktop"]})),
+            (SHELL_UID, json!({"op":"save_dock_pins","pins":["a b.desktop"]})),
+            (
+                SHELL_UID,
+                json!({"op":"save_dock_pins","pins":[format!("{}.desktop", "a".repeat(128))]}),
+            ),
+            (
+                SHELL_UID,
+                json!({"op":"save_dock_pins","pins":["foot.desktop","foot.desktop"]}),
+            ),
+            (SHELL_UID, json!({"op":"save_dock_pins","pins":too_many})),
+            (SHELL_UID, json!({"op":"save_dock_pins","pins":"foot.desktop"})),
+            (SHELL_UID, json!({"op":"save_dock_pins","pins":[1]})),
+            (SHELL_UID, json!({"op":"save_dock_pins"})),
+            (SHELL_UID, json!({"op":"save_dock_pins","pins":[],"path":"/etc/shadow"})),
+            (SHELL_UID, json!({"op":"dock_pins","path":"/etc/shadow"})),
+        ] {
+            let (reply, ran) = ask(format!("{request}\n").as_bytes(), peer, &person);
+            assert_eq!(reply["ok"], false, "{request}");
+            assert!(ran.is_empty());
+        }
+        let (read, _) = ask(b"{\"op\":\"dock_pins\"}\n", SHELL_UID, &person);
+        assert_eq!(read["pins"], json!({"pins": []}));
+
+        // A link in the place of the file is not written through.
+        let elsewhere = home.path().join("elsewhere.json");
+        std::fs::write(&elsewhere, "untouched").unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
+        let save = json!({"op":"save_dock_pins","pins":["foot.desktop"]});
         let _ = ask(format!("{save}\n").as_bytes(), SHELL_UID, &person);
         assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "untouched");
     }
