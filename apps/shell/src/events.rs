@@ -23,6 +23,9 @@ pub enum Event {
     Summon(crate::compositor::Summon),
     /// The person pressed the global stop key binding (`Super+Escape`) in Fulcrum.
     StopAgent,
+    /// A window is opening where the drawer would cover it, and Fulcrum
+    /// asks for the drawer to be put away.
+    PutAgentAway,
     /// A hardware volume, mute, or brightness key was pressed.
     MediaKey(MediaKey),
     /// Updated Quick Settings hardware status from the launcher service.

@@ -39,10 +39,8 @@ sides hold.
 - Fill in the [pull request template](.github/pull_request_template.md). Under
   Verification, say what you ran and what you saw, and name what you could not
   run. End with the model and harness that did the work.
-- Merge when the `CI passed` check is green, then delete the branch. A branch
-  need not be up to date with `main`, and nobody runs a check again because
-  the other person merged ([ADR 0033](docs/adr/0033-crowbaros-is-public-and-base-boots-in-ci.md)).
-- CI runs again on `main` after every merge, and catches two changes that pass
+- Merge when the `CI passed` check is green, then delete the branch.
+- CI in github runs again on `main` after every merge, and catches two changes that pass
   alone but fail together. When `main` fails, fixing it comes before other
   work: the person whose merge came last opens a pull request with the fix and
   a test.
@@ -67,8 +65,7 @@ sides hold.
   `crowbar-actions` and its thin `crowbar-install` face), and the `Interface`
   matrix for the GPUI apps and their libraries. A project added to either must
   pass all three. The compositor has its own `Compositor` job.
-- CI boots Base on `main` alone, never on a pull request
-  ([ADR 0056](docs/adr/0056-base-boots-in-ci-on-main-alone.md)). Its
+- CI boots Base on `main` alone, never on a pull request. Its
   `Base boots` job runs `base/void_base.py check` on GitHub's runner, with
   KVM, after a merge that changes `base/`, `compositor/`, `lever/`,
   `libs/`, or an app Base ships, and as each week starts.

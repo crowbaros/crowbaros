@@ -174,6 +174,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                     refresh = true;
                 }
             }
+            Event::PutAgentAway => drawer::put_drawer_away(model, cx),
             Event::StopAgent => {
                 log::info!("SHELL agent-stop source=compositor");
                 let effects = model.update(cx, |m, _| m.agent.handle_intent(AgentIntent::StopAllFromCompositor));

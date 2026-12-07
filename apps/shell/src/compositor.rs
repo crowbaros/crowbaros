@@ -372,6 +372,7 @@ pub(crate) fn shell_event(message: &serde_json::Value) -> Option<Event> {
             Err(e) => unread("summon", &e),
         },
         "stop_agent" => Some(Event::StopAgent),
+        "put_agent_away" => Some(Event::PutAgentAway),
         "snapshot" => match snapshot_from(message.clone()) {
             Ok(snapshot) => Some(Event::Snapshot(snapshot)),
             Err(e) => unread("snapshot", &e),
@@ -2158,6 +2159,10 @@ mod tests {
         assert!(matches!(
             shell_event(&serde_json::json!({"event": "stop_agent"})),
             Some(Event::StopAgent)
+        ));
+        assert!(matches!(
+            shell_event(&serde_json::json!({"event": "put_agent_away"})),
+            Some(Event::PutAgentAway)
         ));
     }
 

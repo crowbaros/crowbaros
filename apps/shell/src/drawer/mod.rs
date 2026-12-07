@@ -1746,6 +1746,21 @@ pub fn spawn_sync_external_drawer_place(model: &Entity<Model>, cx: &mut App) {
 /// retain keyboard focus over the Agent's surface), reconciles any external
 /// compositor close of the drawer window, then brings the surface up, takes the
 /// keyboard back, or puts it away.
+/// Puts the drawer away, as Fulcrum asks when a window opens too wide for
+/// the room beside it. A surface popped out into a window covers nothing,
+/// and stays.
+pub fn put_drawer_away(model: &Entity<Model>, cx: &mut App) {
+    if reconcile_drawer_window(model, cx) {
+        cx.refresh_windows();
+    }
+    let m = model.read(cx);
+    let Some(w) = m.agent_window.filter(|_| !m.drawer_place.popped) else {
+        return;
+    };
+    log::info!("SHELL agent-surface put-away source=compositor");
+    let _ = w.update(cx, |view, w, cx| view.put_away(w, cx));
+}
+
 pub fn summoned(model: &Entity<Model>, summon: compositor::Summon, cx: &mut App) {
     close_active_popover(model, cx);
     if reconcile_drawer_window(model, cx) {
