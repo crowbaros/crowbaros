@@ -757,6 +757,9 @@ pub struct Dock {
     pub hovered: Option<SharedString>,
     /// The width the dock's layer was last asked to take.
     pub width: f32,
+    /// Whether the dock has drawn a frame, so the compositor has configured
+    /// its layer. A layer resized before then is placed at its first size.
+    pub drawn: bool,
 }
 
 /// How long an app started from the dock pulses while no window comes.
@@ -905,7 +908,15 @@ impl Render for Dock {
         let hovered = self.hovered.clone();
 
         let width = dock_layer_width(slots.len());
-        if (width - self.width).abs() > 0.5 {
+        if !self.drawn {
+            let dock = cx.entity();
+            window.on_next_frame(move |_, cx| {
+                dock.update(cx, |dock, cx| {
+                    dock.drawn = true;
+                    cx.notify();
+                })
+            });
+        } else if (width - self.width).abs() > 0.5 {
             self.width = width;
             cx.defer_in(window, move |_, window, _| {
                 window.resize(size(px(width), px(DOCK_LAYER_HEIGHT)));
@@ -1053,7 +1064,7 @@ impl Render for Dock {
             .when_some(hovered.filter(|_| menu_for.is_none()), |d, label| {
                 d.child(
                     div()
-                        .max_w(px(width - 16.))
+                        .max_w(px(self.width - 16.))
                         .px(px(8.))
                         .py(px(3.))
                         .rounded(px(6.))

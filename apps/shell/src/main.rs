@@ -40,8 +40,7 @@ use compositor::CompositorClient;
 use events::Event;
 use launcher_client::LauncherClient;
 use ui::{
-    ActivePopover, Assets, BAR_HEIGHT, ClockDisplay, DOCK_HEIGHT, DOCK_LAYER_HEIGHT, DOCK_WIDTH, Model,
-    close_active_popover, layer,
+    ActivePopover, Assets, BAR_HEIGHT, ClockDisplay, DOCK_HEIGHT, DOCK_LAYER_HEIGHT, Model, close_active_popover, layer,
 };
 use unlock::UnlockClient;
 
@@ -512,12 +511,13 @@ fn main() -> anyhow::Result<()> {
         )
         .expect("Bar layer");
 
+        let dock_width = chrome::dock_layer_width(model.read(cx).dock.slots.len());
         cx.open_window(
             layer(
                 "dock",
                 Layer::Top,
                 Anchor::BOTTOM,
-                DOCK_WIDTH,
+                dock_width,
                 DOCK_LAYER_HEIGHT,
                 Some(DOCK_HEIGHT),
                 KeyboardInteractivity::None,
@@ -526,7 +526,8 @@ fn main() -> anyhow::Result<()> {
                 cx.new(|_| chrome::Dock {
                     model: model.clone(),
                     hovered: None,
-                    width: DOCK_WIDTH,
+                    width: dock_width,
+                    drawn: false,
                 })
             },
         )
