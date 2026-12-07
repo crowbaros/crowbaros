@@ -35,7 +35,7 @@ pub const NEW_WINDOW_OFFSET: (i32, i32) = (48, 48);
 /// The app ID of Lever Settings, which Fulcrum opens centred on the display
 /// the pointer is on (ADR 0062), in the room the Agent's drawer leaves
 /// beside it. Where it does not fit there, Fulcrum asks the shell to put the
-/// drawer away, so the window is never under it.
+/// drawer away, so the window is never under it (ADR 0066).
 pub const LEVER_SETTINGS_APP_ID: &str = "com.crowbaros.LeverSettings";
 
 /// The colour behind everything, until the shell's wallpaper covers it:
