@@ -317,7 +317,8 @@ class Guest:
         )
 
     def ssh_args(self, user="root"):
-        return base_vm.ssh_args(self.key, self.ssh_port, self.known_hosts, user)
+        control_path = base_vm.ssh_control_path(self.sockets, user) if self.sockets.is_dir() else None
+        return base_vm.ssh_args(self.key, self.ssh_port, self.known_hosts, user, control_path=control_path)
 
     def ssh(self, command, check=True, timeout=120, user="root", input=None):
         result = subprocess.run(
@@ -331,6 +332,9 @@ class Guest:
         return result
 
     def wait_ssh(self, timeout=180):
+        # Drop any pre-reboot ControlMaster socket so the first probe dials fresh.
+        base_vm.close_ssh_controls(self.sockets)
+
         def ready():
             try:
                 return self.ssh("true", check=False, timeout=15).returncode == 0
@@ -374,6 +378,7 @@ class Guest:
         try:
             self._stop()
         finally:
+            base_vm.close_ssh_controls(self.sockets)
             shutil.rmtree(self.sockets, ignore_errors=True)
 
     def discard_disk(self):

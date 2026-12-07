@@ -1,6 +1,7 @@
 """Base's build, rootfs trust, VM helpers, and boot checks."""
 import ast
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -253,7 +254,31 @@ class RootFits(unittest.TestCase):
         script = (rootfs.HERE / 'host/image.sh').read_text()
         check = script.index('base/host/root-fits.sh" "$WORK/root.img" "$ROOT_GIB"')
         self.assertLess(script.index('mkfs.btrfs -q -f -L'), check)
-        self.assertLess(check, script.index('dd if="$WORK/root.img" of="$OUT"'))
+        self.assertLess(check, script.index('place-partition.py" "$WORK/root.img" "$OUT"'))
+
+    def test_place_partition_writes_sparse_image_at_offset(self):
+        spec = importlib.util.spec_from_file_location(
+            'place_partition', rootfs.HERE / 'host/place-partition.py')
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as temporary:
+            src = Path(temporary) / 'part.img'
+            dst = Path(temporary) / 'disk.img'
+            with open(src, 'wb') as out:
+                out.write(b'HEADER')
+                out.seek(2 * 1024 * 1024)
+                out.write(b'TAIL')
+                out.truncate(3 * 1024 * 1024)
+            with open(dst, 'wb') as out:
+                out.truncate(5 * 1024 * 1024)
+            mod.place(src, dst, 1)
+            with open(dst, 'rb') as check:
+                check.seek(1 * 1024 * 1024)
+                self.assertEqual(check.read(6), b'HEADER')
+                check.seek(3 * 1024 * 1024)
+                self.assertEqual(check.read(4), b'TAIL')
+                check.seek(0)
+                self.assertEqual(check.read(6), b'\x00' * 6)
 
 
 class PinFixture(unittest.TestCase):
@@ -611,7 +636,6 @@ class Desktop(BuildFixture):
 
     def test_calculator_and_shared_evaluator_are_built_with_the_desktop(self):
         self.assertIn('apps/calc', dict(image.PROJECTS))
-        self.assertIn('libs/crowbar-calc', dict(image.PROJECTS))
         self.assertEqual(image.PROGRAMS['crowbaros-calc'], 'apps/calc')
         entry = (rootfs.ROOT / 'apps/calc/packaging/com.crowbaros.Calc.desktop').read_text()
         self.assertIn('Exec=crowbaros-calc', entry)
@@ -677,6 +701,21 @@ class Desktop(BuildFixture):
         image.build(lab_account=True)
         img_cmd, _ = self.image_step()
         self.assertIn('--mount', img_cmd[:img_cmd.index('sh')])
+
+    def test_lab_rootfs_cache_is_invalidated_when_the_base_root_changes(self):
+        script = (rootfs.HERE / 'host/image.sh').read_text()
+        self.assertIn("ROOT_ID=$(stat -c '%i:%Y' \"$ROOTFS\")", script)
+        self.assertIn('PKGDB_HASH=$(sha256sum "$ROOTFS"/var/db/xbps/pkgdb-*.plist', script)
+        self.assertIn('"$KVER" "$PKGDB_HASH"', script)
+        lab_root = self.work / 'rootfs-lab'
+        lab_done = self.work / 'rootfs-lab.done'
+        lab_root.mkdir(parents=True)
+        lab_done.write_text('stale')
+        rootfs.invalidate_lab_root()
+        self.assertTrue(any(
+            'rm' in cmd and str(lab_root) in cmd and str(lab_done) in cmd
+            for cmd in self.commands
+        ))
 
 
 class NoHarnessOrNode(BuildFixture):
@@ -1823,7 +1862,7 @@ class PortalChecks(unittest.TestCase):
         packages = rootfs.CFG['packages']
         self.assertIn('xdg-desktop-portal', packages)
         self.assertIn('xdg-desktop-portal-gtk', packages)
-        self.assertIn(('base/portal', 'portal'), image.PROJECTS)
+        self.assertIn(('base/portal', ''), image.PROJECTS)
         self.assertEqual(image.PROGRAMS['crowbar-portal'], 'base/portal')
         script = (rootfs.HERE / 'host/image.sh').read_text()
         for source, target in (
@@ -2432,6 +2471,16 @@ class AudioBluetoothAndMpv(unittest.TestCase):
 
 
 class SharedVmHelpers(unittest.TestCase):
+    def test_ssh_args_multiplexes_when_control_dir_exists(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            sock = vm.ssh_control_path(temporary, 'root')
+            args = vm.ssh_args(Path('/key'), 22240, Path('/kh'), 'root', control_path=sock)
+            self.assertIn('ControlMaster=auto', args)
+            self.assertIn(f'ControlPath={sock}', args)
+            missing = vm.ssh_control_path(Path(temporary) / 'missing', 'root')
+            plain = vm.ssh_args(Path('/key'), 22240, Path('/kh'), 'root', control_path=missing)
+            self.assertNotIn('ControlMaster=auto', plain)
+
     def test_pid_running_and_stop_guest_lifecycle(self):
         with tempfile.TemporaryDirectory() as tmp:
             pidfile = Path(tmp) / 'qemu.pid'
@@ -2600,7 +2649,7 @@ class CrowbarInstallChecks(unittest.TestCase):
         self.checks = {name: (command, ok, as_person) for name, command, ok, *as_person in boot_checks.CHECKS}
 
     def test_the_image_ships_the_program_and_the_recipes_as_root_s(self):
-        self.assertIn(('libs/crowbar-actions', 'actions'), image.PROJECTS)
+        self.assertIn(('libs/crowbar-actions', ''), image.PROJECTS)
         self.assertEqual(image.PROGRAMS['crowbar-install'], 'libs/crowbar-actions')
         self.assertTrue((rootfs.ROOT / 'libs/crowbar-actions/recipes/codex.toml').is_file())
         script = (rootfs.HERE / 'host/image.sh').read_text()
@@ -3126,7 +3175,7 @@ class CrowbarActionsChecks(unittest.TestCase):
         self.checks = {name: (command, ok, as_person) for name, command, ok, *as_person in boot_checks.CHECKS}
 
     def test_the_image_builds_and_ships_crowbar(self):
-        self.assertIn(('libs/crowbar-actions', 'actions'), image.PROJECTS)
+        self.assertIn(('libs/crowbar-actions', ''), image.PROJECTS)
         self.assertEqual(image.PROGRAMS['crowbar'], 'libs/crowbar-actions')
 
     def test_the_image_builds_and_ships_lever_settings(self):

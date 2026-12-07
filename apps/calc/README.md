@@ -54,8 +54,8 @@ With Base's GPUI build dependencies installed, from this directory:
 python3 ../shell/packaging/prepare-gpui.py
 cargo build --release --locked
 cargo test --locked
-target/release/crowbaros-calc --version
-target/release/crowbaros-calc
+../../target/release/crowbaros-calc --version
+../../target/release/crowbaros-calc
 ```
 
 The pure evaluator lives in [`libs/crowbar-calc`](../../libs/crowbar-calc/).

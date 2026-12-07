@@ -27,16 +27,3 @@ serde_json = "1"
 libc = "0.2"
 # GPUI's own image crate, to read an image's size from its header before anything decodes it.
 image = { version = "=0.25.10", default-features = false }
-
-[profile.release]
-opt-level = 2
-debug = 0
-lto = false
-codegen-units = 16
-
-# The shell's GPUI: gpui-pre 0.3.15 with our patches.
-# apps/shell/packaging/prepare-gpui.py makes it.
-[patch.crates-io]
-gpui-pre = { path = "../shell/gpui-source/gpui" }
-gpui-pre-linux = { path = "../shell/gpui-source/gpui_linux" }
-gpui-pre-wgpu = { path = "../shell/gpui-source/gpui_wgpu" }

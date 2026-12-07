@@ -2,15 +2,16 @@ name: CI
 
 # Every pull request and every push to main runs this workflow, so "CI passed"
 # is always reported: it is the one check main's ruleset requires (ADR 0033).
-# A pull request runs the quick checks: the lab scripts, and each Rust
-# project's format, lint, and tests. Base boots only on main, after each merge
-# that changes what goes into the image, and as each week starts, with every
-# job: that run installs the week's Void root and saves it, and shows what a
-# week of Void's updates did to main (ADR 0056).
-# A required check that a path filter skips would leave a pull request
-# waiting on it forever, so the filtering happens in the `changes` job
-# instead, and each job runs only when the change needs it. A change to docs
-# alone runs `changes` and the gate, and nothing else.
+# A pull request runs only the quick jobs the changed files need: lab scripts,
+# affected Rust workspace crates (with cached dependencies), and Fulcrum when
+# compositor/ changes. Base boots only on main, after each merge that changes
+# what goes into the image, and as each week starts, with every job: that run
+# installs the week's Void root and saves it, and shows what a week of Void's
+# updates did to main (ADR 0056).
+# A required check that a path filter skips would leave a pull request waiting
+# on it forever, so the filtering happens in the `changes` job instead, and
+# each job runs only when the change needs it. A change to docs alone runs
+# `changes` and the gate, and nothing else.
 
 on:
   pull_request:
@@ -42,6 +43,9 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.classify.outputs.code }}
+      lab_scripts: ${{ steps.classify.outputs.lab_scripts }}
+      rust_packages: ${{ steps.classify.outputs.rust_packages }}
+      interface_packages: ${{ steps.classify.outputs.interface_packages }}
       compositor: ${{ steps.classify.outputs.compositor }}
       boot: ${{ steps.classify.outputs.boot }}
     steps:
@@ -51,17 +55,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # Docs are any Markdown file, docs/, compositor/docs/, .impeccable/, and
-      # LICENSE. Everything else is code. The boot check covers what goes into
-      # Base's image: base/, the compositor, Lever, the libs (including
-      # crowbar-actions and crowbar-install), and the apps Base ships. The boot
-      # job itself skips every pull request.
-      # A moved file counts at both its paths (`--no-renames`): Git names a
-      # move by where the file went, and code moved into docs/ is still a
-      # change to the code. Each path is read as it is, ended by a NUL
-      # (`-z`): on a line of its own, Git puts a name with a quote, a
-      # backslash, or a letter outside ASCII in quotes, which no pattern
-      # here starts with. test_ci.py runs this script.
+      # Classifies changed files using the real Cargo workspace dependency
+      # graph (.github/workflows/classify.py). test_ci.py tests this script.
       - name: Classify the changed files
         id: classify
         env:
@@ -70,42 +65,12 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.sha }}
-        run: |
-          # A path is bytes, and need not be text in any encoding: read and
-          # matched a byte at a time, none can be taken with the NUL after it.
-          export LC_ALL=C
-          files=$(mktemp)
-          if [ "$EVENT" = pull_request ]; then
-            git diff -z --name-only --no-renames "$PR_BASE...$PR_HEAD" > "$files"
-          elif [ -n "$BEFORE" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-            git diff -z --name-only --no-renames "$BEFORE" "$AFTER" > "$files"
-          else
-            git ls-files -z > "$files"
-          fi
-          code=false compositor=false boot=false
-          while IFS= read -r -d '' f; do
-            case "$f" in
-              *.md|docs/*|compositor/docs/*|.impeccable/*|LICENSE) continue ;;
-            esac
-            # For the log, with every character but letters, digits, and
-            # `._/-` shown as `?`: the runner reads `::` at the start of a
-            # line and `##[` anywhere in one as a command, and a name may
-            # hold either, and a newline before it.
-            printf 'code: %s\n' "${f//[^A-Za-z0-9._\/-]/?}"
-            code=true
-            case "$f" in
-              compositor/*|.github/workflows/compositor.yml) compositor=true ;;
-            esac
-            case "$f" in
-              base/*|compositor/*|lever/*|libs/*|apps/shell/*|apps/files/*|apps/editor/*|apps/monitor/*|apps/viewer/*|apps/calc/*|apps/software/*|apps/theme-studio/*|apps/studio-settings/*|apps/lever-settings/*|.github/workflows/ci.yml) boot=true ;;
-            esac
-          done < "$files"
-          printf 'code=%s\ncompositor=%s\nboot=%s\n' "$code" "$compositor" "$boot" | tee -a "$GITHUB_OUTPUT"
+        run: python3 .github/workflows/classify.py
 
   check:
     name: Lab scripts
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.lab_scripts == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -116,7 +81,11 @@ jobs:
 
       - name: Lab scripts compile and pass their tests
         run: |
-          python3 -m py_compile base/*.py lab/void/*.py lab/void/scenarios/*.py .github/workflows/*.py apps/shell/packaging/*.py
+          python3 -m py_compile base/*.py base/host/*.py lab/void/*.py lab/void/scenarios/*.py .github/workflows/*.py apps/shell/packaging/*.py
+          sh -n base/host/build.sh
+          sh -n base/host/image.sh
+          sh -n base/host/rootfs.sh
+          sh -n base/host/root-fits.sh
           sh -n base/checks/opencode_stub_check.sh
           sh -n base/checks/crowbar_install_check.sh
           sh -n base/checks/appimage_check.sh
@@ -127,28 +96,21 @@ jobs:
           python3 -m unittest discover -s .github/workflows -p "test_*.py"
           python3 -m unittest discover -s apps/shell/packaging -p "test_*.py"
 
-  # Lever, Base's services, and the libraries with no GPUI (crowbar-install
-  # lives in libs/crowbar-actions).
-  # Lever and crowbar-actions build the compositor's fulcrum-wire, so a change
-  # to compositor/wire/ or compositor/protocols/ runs them, as any code does.
-  # The helpers' and the portal's bus tests start the runner's own
-  # dbus-daemon, which they do only where asked: never on a person's desktop
-  # by chance.
+  # Lever, Base's services, and the libraries with no GPUI.
+  # Runs only when at least one non-GPUI workspace crate (or its dependency,
+  # including compositor/wire or compositor/protocols) changed. Shares one
+  # Cargo target cached on main by Cargo.lock + rustc version.
+  # The helpers' and the portal's bus tests start the runner's own dbus-daemon
+  # only where CROWBAR_HOST_BUS_TESTS=1 is set.
   rust:
-    name: Rust (${{ matrix.project }})
+    name: Rust
     needs: changes
-    if: needs.changes.outputs.code == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        project: [lever, base/helpers, base/portal, base/notify, libs/crowbar-ipc, libs/crowbar-fs, libs/crowbar-actions, libs/crowbar-theme]
+    if: needs.changes.outputs.rust_packages != ''
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       CROWBAR_HOST_BUS_TESTS: "1"
-    defaults:
-      run:
-        working-directory: ${{ matrix.project }}
+      RUST_PACKAGES_ALL: "crowbar-actions crowbar-agent crowbar-calc crowbar-fs crowbar-helpers crowbar-ipc crowbar-lever crowbar-notify crowbar-portal crowbar-theme"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -156,33 +118,121 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
+        id: rustc
         run: |
           rustup toolchain install stable --profile minimal --component clippy,rustfmt
           rustup default stable
+          echo "key=$(rustc -Vv | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Cargo cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cache/crowbaros/gpui
+            target
+          key: ci-rust-${{ hashFiles('Cargo.lock') }}-${{ steps.rustc.outputs.key }}
+          restore-keys: |
+            ci-rust-${{ hashFiles('Cargo.lock') }}-
+            ci-rust-
+
+      # Root Cargo.toml patches gpui-pre to apps/shell/gpui-source, so Cargo
+      # requires those directories to exist on disk even when building non-GPUI
+      # crates (takes ~1s from cache and needs no C dev libraries).
+      - name: Prepare GPUI
+        run: python3 apps/shell/packaging/prepare-gpui.py
+
+      - name: Align file times with cached build
+        run: |
+          old=@946684800
+          if [ ! -d target ]; then
+            git ls-files -z | xargs -0 -r touch -h -c -d "$old" --
+            find apps/shell/gpui-source -exec touch -h -d "$old" {} +
+            exit 0
+          fi
+          built=$(cat target/.ci-built-sha 2>/dev/null || true)
+          if [ -z "$built" ] || ! git fetch -q --no-tags --depth=1 origin "$built"; then
+            echo "No matching build commit; compiling workspace crates with cached dependencies."
+            exit 0
+          fi
+          export LC_ALL=C
+          changed=$(mktemp)
+          git diff -z --name-only --no-renames "$built" HEAD > "$changed"
+          git ls-files -z | xargs -0 -r touch -h -c -d "$old" --
+          find apps/shell/gpui-source -exec touch -h -d "$old" {} +
+          xargs -0 -r touch -h -c -- < "$changed"
+          echo "Files changed since $built: $(tr -cd '\0' < "$changed" | wc -c)"
 
       - name: Lint
+        env:
+          AFFECTED: ${{ needs.changes.outputs.rust_packages }}
+          EVENT: ${{ github.event_name }}
+          CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
         run: |
-          cargo fmt --check
-          cargo clippy --locked --all-targets --all-features -- -D warnings
+          cargo fmt --all --check
+          # On a main cache miss, warm every non-GPUI crate so PRs hit cache.
+          pkgs="$AFFECTED"
+          if [ "$EVENT" != pull_request ] && [ "$CACHE_HIT" != true ]; then
+            pkgs="$RUST_PACKAGES_ALL"
+          fi
+          args=""
+          for p in $pkgs; do args="$args -p $p"; done
+          # shellcheck disable=SC2086
+          cargo clippy --locked --all-targets --all-features $args -- -D warnings
 
       - name: Test
-        run: cargo test --locked --all-features
+        env:
+          AFFECTED: ${{ needs.changes.outputs.rust_packages }}
+          EVENT: ${{ github.event_name }}
+          CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+        run: |
+          pkgs="$AFFECTED"
+          if [ "$EVENT" != pull_request ] && [ "$CACHE_HIT" != true ]; then
+            pkgs="$RUST_PACKAGES_ALL"
+          fi
+          # crowbar-agent's integration tests invoke the crowbar-lever binaries.
+          case " $pkgs " in
+            *" crowbar-agent "*)
+              case " $pkgs " in
+                *" crowbar-lever "*) ;;
+                *) cargo build --locked --bins -p crowbar-lever ;;
+              esac
+              ;;
+          esac
+          args=""
+          for p in $pkgs; do args="$args -p $p"; done
+          # shellcheck disable=SC2086
+          cargo test --locked --all-features $args
 
-  # The GPUI apps and their libraries. Every feature is on, so the shell's
-  # drawer gallery, which Base never builds, is linted and tested here.
+      - name: Record cache revision
+        if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
+        run: git rev-parse HEAD > target/.ci-built-sha
+
+      - name: Save Cargo cache
+        if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cache/crowbaros/gpui
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  # The GPUI apps and crowbar-ui. Runs only when a GPUI crate or any of its
+  # dependencies changed. Compiling all 11 GPUI crates together in one cached
+  # workspace job keeps one feature hash for GPUI and gpui-component so PRs
+  # get a 100% cache hit on external crates and unchanged apps.
   shell:
-    name: Interface (${{ matrix.project }})
+    name: Interface
     needs: changes
-    if: needs.changes.outputs.code == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        project: [apps/shell, apps/files, apps/editor, apps/monitor, apps/viewer, apps/calc, libs/crowbar-calc, apps/software, apps/theme-studio, apps/studio-settings, apps/lever-settings, libs/crowbar-ui]
+    if: needs.changes.outputs.interface_packages != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: ${{ matrix.project }}
+    env:
+      INTERFACE_PACKAGES_ALL: "crowbar-ui crowbaros-calc crowbaros-editor crowbaros-files crowbaros-lever-settings crowbaros-monitor crowbaros-shell crowbaros-software crowbaros-studio-settings crowbaros-theme-studio crowbaros-viewer"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -190,9 +240,11 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
+        id: rustc
         run: |
           rustup toolchain install stable --profile minimal --component clippy,rustfmt
           rustup default stable
+          echo "key=$(rustc -Vv | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
       # What GPUI links. It links libxkbcommon-x11 even though the shell only
       # runs on Wayland. The tests open no window.
@@ -203,19 +255,77 @@ jobs:
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
             libfontconfig-dev libfreetype-dev poppler-utils
 
+      - name: Restore Cargo cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cache/crowbaros/gpui
+            target
+          key: ci-interface-${{ hashFiles('Cargo.lock', 'apps/shell/patches/*', 'apps/shell/packaging/prepare-gpui.py') }}-${{ steps.rustc.outputs.key }}
+          restore-keys: |
+            ci-interface-${{ hashFiles('Cargo.lock', 'apps/shell/patches/*', 'apps/shell/packaging/prepare-gpui.py') }}-
+            ci-interface-
+
       # Rebuilds the patched GPUI source from the pinned crate and checks its
       # checksum. The apps build with it. See apps/shell/README.md.
       - name: Prepare GPUI
-        working-directory: apps/shell
-        run: python3 packaging/prepare-gpui.py
+        run: python3 apps/shell/packaging/prepare-gpui.py
+
+      - name: Align file times with cached build
+        run: |
+          old=@946684800
+          if [ ! -d target ]; then
+            git ls-files -z | xargs -0 -r touch -h -c -d "$old" --
+            find apps/shell/gpui-source -exec touch -h -d "$old" {} +
+            exit 0
+          fi
+          built=$(cat target/.ci-built-sha 2>/dev/null || true)
+          if [ -z "$built" ] || ! git fetch -q --no-tags --depth=1 origin "$built"; then
+            echo "No matching build commit; compiling GPUI crates with cached dependencies."
+            exit 0
+          fi
+          export LC_ALL=C
+          changed=$(mktemp)
+          git diff -z --name-only --no-renames "$built" HEAD > "$changed"
+          git ls-files -z | xargs -0 -r touch -h -c -d "$old" --
+          if ! grep -qzE '^apps/shell/(packaging|patches)/' "$changed"; then
+            find apps/shell/gpui-source -exec touch -h -d "$old" {} +
+          fi
+          xargs -0 -r touch -h -c -- < "$changed"
+          echo "Files changed since $built: $(tr -cd '\0' < "$changed" | wc -c)"
 
       - name: Lint
         run: |
-          cargo fmt --check
-          cargo clippy --locked --all-targets --all-features -- -D warnings
+          cargo fmt --all --check
+          args=""
+          for p in $INTERFACE_PACKAGES_ALL; do args="$args -p $p"; done
+          # shellcheck disable=SC2086
+          cargo clippy --locked --all-targets --all-features $args -- -D warnings
 
       - name: Test
-        run: cargo test --locked --all-features
+        run: |
+          args=""
+          for p in $INTERFACE_PACKAGES_ALL; do args="$args -p $p"; done
+          # shellcheck disable=SC2086
+          cargo test --locked --all-features $args
+
+      - name: Record cache revision
+        if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
+        run: git rev-parse HEAD > target/.ci-built-sha
+
+      - name: Save Cargo cache
+        if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cache/crowbaros/gpui
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
   # The compositor's own workflow (ADR 0031), run when its code changes.
   compositor:
@@ -341,10 +451,11 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
+            ~/.cache/crowbaros/gpui
             .lab/base/target
-          key: base-build-${{ hashFiles('base/config.json', 'compositor/Cargo.lock', 'apps/shell/Cargo.lock', 'apps/files/Cargo.lock', 'apps/editor/Cargo.lock', 'apps/monitor/Cargo.lock', 'apps/viewer/Cargo.lock', 'apps/calc/Cargo.lock', 'apps/software/Cargo.lock', 'apps/theme-studio/Cargo.lock', 'libs/crowbar-calc/Cargo.lock', 'apps/studio-settings/Cargo.lock', 'apps/lever-settings/Cargo.lock', 'libs/crowbar-actions/Cargo.lock', 'libs/crowbar-fs/Cargo.lock', 'libs/crowbar-ipc/Cargo.lock', 'libs/crowbar-theme/Cargo.lock', 'libs/crowbar-ui/Cargo.lock', 'base/helpers/Cargo.lock', 'lever/Cargo.lock', 'base/portal/Cargo.lock', 'base/notify/Cargo.lock') }}-${{ github.sha }}
+          key: base-build-${{ hashFiles('base/config.json', 'Cargo.lock', 'compositor/Cargo.lock') }}-${{ github.sha }}
           restore-keys: |
-            base-build-${{ hashFiles('base/config.json', 'compositor/Cargo.lock', 'apps/shell/Cargo.lock', 'apps/files/Cargo.lock', 'apps/editor/Cargo.lock', 'apps/monitor/Cargo.lock', 'apps/viewer/Cargo.lock', 'apps/calc/Cargo.lock', 'apps/software/Cargo.lock', 'apps/theme-studio/Cargo.lock', 'libs/crowbar-calc/Cargo.lock', 'apps/studio-settings/Cargo.lock', 'apps/lever-settings/Cargo.lock', 'libs/crowbar-actions/Cargo.lock', 'libs/crowbar-fs/Cargo.lock', 'libs/crowbar-ipc/Cargo.lock', 'libs/crowbar-theme/Cargo.lock', 'libs/crowbar-ui/Cargo.lock', 'base/helpers/Cargo.lock', 'lever/Cargo.lock', 'base/portal/Cargo.lock', 'base/notify/Cargo.lock') }}-
+            base-build-${{ hashFiles('base/config.json', 'Cargo.lock', 'compositor/Cargo.lock') }}-
             base-build-
 
       # Cargo rebuilds a crate whose files are newer than its last build, and
@@ -424,18 +535,19 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
+            ~/.cache/crowbaros/gpui
             .lab/base/target
           key: ${{ steps.build.outputs.cache-primary-key }}
 
-  # Every boot on main saves the desktop's build under its own commit, about
-  # 2.7 GB each time. Past 10 GB GitHub drops the caches used longest ago,
-  # which may be the Void root or the packages. So main keeps its newest two
-  # builds: two, for a run on main that is restoring one as the next is
-  # saved. Two runs on main may delete the same build, and the one that
-  # finds it gone goes on; a delete that fails for any other reason leaves
-  # more builds than main keeps, which fails the job. Three may be left, as
-  # another run may save one meanwhile. A job of its own, as no other job's token can
-  # write, and it checks out and runs nothing from the repository.
+  # Every boot on main saves the desktop's build under its own commit. Past
+  # 10 GB GitHub drops the caches used longest ago, which may be the Void root
+  # or the packages. So main keeps its newest two builds: two, for a run on
+  # main that is restoring one as the next is saved. Two runs on main may
+  # delete the same build, and the one that finds it gone goes on; a delete
+  # that fails for any other reason leaves more builds than main keeps, which
+  # fails the job. Three may be left, as another run may save one meanwhile.
+  # A job of its own, as no other job's token can write, and it checks out and
+  # runs nothing from the repository.
   prune:
     name: Old builds
     needs: boot

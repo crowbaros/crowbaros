@@ -75,15 +75,33 @@ def tree(directory):
     return f"tree {digest.hexdigest()}\n"
 
 
+def archive_cache(root):
+    """Where downloaded .crate archives live.
+
+    The real checkout shares `$XDG_CACHE_HOME/crowbaros/gpui` across checkouts
+    and worktrees so a new worktree never downloads crates.io again. Tests that
+    pass a temporary `root` keep using `root/.upstream-cache`.
+    """
+    if root == ROOT:
+        xdg = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+        return xdg / "crowbaros/gpui"
+    return root / ".upstream-cache"
+
+
 def archive(root, name, sha, version):
     """The crate's archive in the cache, downloaded once and checked every time.
 
     A download is written to a file of its own and kept only once it matches,
     so one that stops partway is never kept. A kept archive that no longer
     matches is removed, so the next run downloads it again."""
-    cache = root / ".upstream-cache"
-    cache.mkdir(exist_ok=True)
+    cache = archive_cache(root)
+    cache.mkdir(parents=True, exist_ok=True)
     kept = cache / f"{name}-{version}.crate"
+    # Reuse a previously cached copy in the checkout's legacy .upstream-cache if present.
+    legacy = root / ".upstream-cache" / f"{name}-{version}.crate"
+    if not kept.exists() and legacy != kept and legacy.exists():
+        if hashlib.sha256(legacy.read_bytes()).hexdigest() == sha:
+            shutil.copyfile(legacy, kept)
     if not kept.exists():
         with urllib.request.urlopen(url(name, version), timeout=60) as response:
             data = response.read()

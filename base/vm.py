@@ -52,22 +52,57 @@ def prepare_disk(base_disk, disk, nvram, cfg=None, copy_fn=None):
     shutil.copyfile(cfg["firmware_vars"], nvram)
 
 
-def ssh_args(key, ssh_port, known_hosts, user="root"):
-    """OpenSSH argv connecting to a local QEMU guest on `ssh_port`."""
-    return [
+def ssh_control_path(sockets_dir, user="root"):
+    """Short Unix socket path for OpenSSH ControlMaster multiplexing."""
+    return Path(sockets_dir) / f"ssh-{user}.sock"
+
+
+def ssh_args(key, ssh_port, known_hosts, user="root", control_path=None):
+    """OpenSSH argv connecting to a local QEMU guest on `ssh_port`.
+
+    When `control_path` is given and its parent directory exists, OpenSSH
+    multiplexes commands over one persistent connection so checks running
+    hundreds of guest commands pay the SSH handshake only once per user.
+    """
+    args = [
         "ssh", "-i", str(key), "-p", str(ssh_port),
         "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
         "-o", "StrictHostKeyChecking=accept-new",
         "-o", f"UserKnownHostsFile={known_hosts}",
         "-o", "GlobalKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
-        f"{user}@127.0.0.1",
     ]
+    if control_path is not None and Path(control_path).parent.is_dir():
+        args += [
+            "-o", "ControlMaster=auto",
+            "-o", f"ControlPath={control_path}",
+            "-o", "ControlPersist=60",
+            "-o", "ServerAliveInterval=5",
+            "-o", "ServerAliveCountMax=2",
+        ]
+    args.append(f"{user}@127.0.0.1")
+    return args
 
 
-def ssh_run(key, ssh_port, known_hosts, command, user="root", timeout=60):
+def close_ssh_controls(sockets_dir):
+    """Tear down any lingering OpenSSH ControlMaster sockets in `sockets_dir`."""
+    directory = Path(sockets_dir)
+    if not directory.is_dir():
+        return
+    for sock in directory.glob("ssh-*.sock"):
+        try:
+            subprocess.run(
+                ["ssh", "-o", f"ControlPath={sock}", "-O", "exit", "127.0.0.1"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        sock.unlink(missing_ok=True)
+
+
+def ssh_run(key, ssh_port, known_hosts, command, user="root", timeout=60, control_path=None):
     """Run one command in the guest over SSH and return CompletedProcess."""
     return subprocess.run(
-        ssh_args(key, ssh_port, known_hosts, user) + [command],
+        ssh_args(key, ssh_port, known_hosts, user, control_path=control_path) + [command],
         text=True, capture_output=True, timeout=timeout,
     )
 

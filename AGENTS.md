@@ -54,17 +54,20 @@ sides hold.
   a change needs, and `CI passed` passes when they all do. `CI passed` is the
   one check `main`'s ruleset requires. A change to docs alone runs only those
   two.
-- Before you push code, run the format check, lint, and tests below in each
-  project you changed, and in any project that calls an API you changed. CI
-  runs them in every project, so leave the rest to it. Don't build Base, or
-  a project you did not touch, to check a change CI covers.
-- On every code change, CI runs `cargo fmt --check`,
-  `cargo clippy --locked --all-targets --all-features -- -D warnings`, and
-  `cargo test --locked --all-features` for each Rust project: the `Rust`
-  matrix for Lever, Base's services, and the libraries without GPUI (including
-  `crowbar-actions` and its thin `crowbar-install` face), and the `Interface`
-  matrix for the GPUI apps and their libraries. A project added to either must
-  pass all three. The compositor has its own `Compositor` job.
+- Before you push code, run the format check, lint, and tests below for each
+  crate you changed, and any crate that calls an API you changed (`cargo fmt
+  --all --check`, `cargo clippy --locked --all-targets --all-features -p <pkg>
+  -- -D warnings`, `cargo test --locked --all-features -p <pkg>`). CI runs them
+  for every affected crate in the workspace, so leave the rest to it. Don't
+  build Base, or a crate you did not touch, to check a change CI covers.
+- CI's `changes` job reads the root Cargo workspace (`Cargo.toml`) to select
+  only the jobs a change can affect: `Lab scripts`, `Rust` (Lever, Base's
+  services, and non-GPUI libraries), `Interface` (the GPUI apps and
+  `crowbar-ui`), and `Compositor` (Fulcrum, which keeps its own Cargo project
+  and lockfile under ADR 0028 and ADR 0031). Every Rust job runs `cargo fmt
+  --all --check`, `cargo clippy --locked --all-targets --all-features -- -D
+  warnings`, and `cargo test --locked --all-features` with Cargo dependencies
+  cached from `main`. A crate added to the workspace must pass all three.
 - CI boots Base on `main` alone, never on a pull request. Its
   `Base boots` job runs `base/void_base.py check` on GitHub's runner, with
   KVM, after a merge that changes `base/`, `compositor/`, `lever/`,

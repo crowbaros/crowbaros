@@ -162,6 +162,15 @@ def repositories():
     return repo, repo + "/nonfree"
 
 
+def invalidate_lab_root():
+    """Remove any cached lab-layered rootfs when the underlying Void root changes."""
+    lab_root = WORK / "rootfs-lab"
+    lab_done = WORK / "rootfs-lab.done"
+    lab_part = WORK / "rootfs-lab.part"
+    if lab_root.exists() or lab_part.exists() or lab_done.exists():
+        run(*userns(), "rm", "-rf", lab_root, lab_part, lab_done)
+
+
 def install(target, packages, what, force, missing=lambda: None, repositories=None):
     """Install a Void root of these packages, from these repositories, at `target`.
 
@@ -182,6 +191,8 @@ def install(target, packages, what, force, missing=lambda: None, repositories=No
     xbps = fetch()
     WORK.mkdir(parents=True, exist_ok=True)
     done.unlink(missing_ok=True)
+    if target == ROOTFS:
+        invalidate_lab_root()
     env = dict(os.environ, XBPS=str(xbps / "usr/bin"), ROOTFS=str(target),
                REPOS=" ".join(repositories), KEYS=str(xbps / "var/db/xbps/keys"),
                PKGCACHE=str(CACHE / "packages"), PACKAGES=" ".join(packages))
@@ -282,6 +293,7 @@ def restore_root(archive):
     done = ROOTFS.with_name(ROOTFS.name + ".done")
     WORK.mkdir(parents=True, exist_ok=True)
     done.unlink(missing_ok=True)
+    invalidate_lab_root()
     try:
         run(*userns(), "rm", "-rf", ROOTFS)
         run(*userns(), "tar", *ROOT_ARCHIVE, "-C", WORK, "-xpf", archive)

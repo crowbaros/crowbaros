@@ -1,0 +1,47 @@
+[workspace]
+resolver = "3"
+members = [
+    "apps/calc",
+    "apps/editor",
+    "apps/files",
+    "apps/lever-settings",
+    "apps/monitor",
+    "apps/shell",
+    "apps/software",
+    "apps/studio-settings",
+    "apps/theme-studio",
+    "apps/viewer",
+    "base/helpers",
+    "base/notify",
+    "base/portal",
+    "lever",
+    "lever/client",
+    "libs/crowbar-actions",
+    "libs/crowbar-calc",
+    "libs/crowbar-fs",
+    "libs/crowbar-ipc",
+    "libs/crowbar-theme",
+    "libs/crowbar-ui",
+]
+exclude = [
+    "compositor",
+    "apps/gpui-probe",
+]
+
+# The shell's GPUI: gpui-pre 0.3.15 with our patches.
+# apps/shell/packaging/prepare-gpui.py makes it.
+[patch.crates-io]
+gpui-pre = { path = "apps/shell/gpui-source/gpui" }
+gpui-pre-linux = { path = "apps/shell/gpui-source/gpui_linux" }
+gpui-pre-wgpu = { path = "apps/shell/gpui-source/gpui_wgpu" }
+
+[profile.dev]
+# Line tables keep full file:line backtraces while cutting debug info size and link time.
+# CI overrides this with CARGO_PROFILE_DEV_DEBUG=0.
+debug = "line-tables-only"
+
+[profile.release]
+opt-level = 2
+debug = 0
+lto = false
+codegen-units = 16

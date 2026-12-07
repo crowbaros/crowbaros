@@ -47,7 +47,9 @@ diagnostics. Credentials and disks stay out of published evidence.
 
 ## Build the interfaces on Void
 
-Each app has its own Cargo project and lockfile. Build in a dedicated Void glibc
+The shipped apps, shared libraries, Base services, and Lever share the root
+Cargo workspace (`Cargo.toml` and `Cargo.lock`) so GPUI and shared crates
+compile once into one `target/` directory. Build in a dedicated Void glibc
 development machine or build root, not the person's running desktop. The tested
 development packages include `gcc`, `pkg-config`, `patch`,
 `libxkbcommon-devel`, `libxkbcommon-x11`, `wayland-devel`, `fontconfig-devel`, and
@@ -63,12 +65,8 @@ not a build dependency):
 
 ```sh
 python3 apps/shell/packaging/prepare-gpui.py
-cargo build --release --locked --manifest-path apps/shell/Cargo.toml
-cargo test --release --locked --manifest-path apps/shell/Cargo.toml
-cargo build --release --locked --manifest-path apps/files/Cargo.toml
-cargo test --release --locked --manifest-path apps/files/Cargo.toml
-cargo build --release --locked --manifest-path apps/studio-settings/Cargo.toml
-cargo test --release --locked --manifest-path apps/studio-settings/Cargo.toml
+cargo build --release --locked -p crowbaros-shell -p crowbaros-files -p crowbaros-studio-settings
+cargo test --locked -p crowbaros-shell -p crowbaros-files -p crowbaros-studio-settings
 ```
 
 The preparer verifies the pinned GPUI archive and applies the existing layer-shell
@@ -89,7 +87,7 @@ cargo run --manifest-path compositor/Cargo.toml --release --features nested -- -
   --apps-socket /tmp/fulcrum/apps --apps-uid "$(id -u)"
 # Then:
 WAYLAND_DISPLAY=/tmp/fulcrum/apps CROWBAR_SESSION=crowbaros \
-  "$PWD/apps/studio-settings/target/release/crowbaros-studio-settings"
+  "$PWD/target/release/crowbaros-studio-settings"
 ```
 
 For a dedicated Void TTY, use the operator-led procedure and prerequisites in

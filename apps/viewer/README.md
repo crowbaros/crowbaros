@@ -44,9 +44,9 @@ directory:
 python3 ../shell/packaging/prepare-gpui.py
 cargo build --release --locked
 cargo test --locked
-target/release/crowbaros-viewer --version
-target/release/crowbaros-viewer picture.png
-target/release/crowbaros-viewer document.pdf
+../../target/release/crowbaros-viewer --version
+../../target/release/crowbaros-viewer picture.png
+../../target/release/crowbaros-viewer document.pdf
 ```
 
 `--inspect PATH` reads a document without opening a window and prints JSON

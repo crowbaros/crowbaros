@@ -23,6 +23,7 @@ the image with its runit services from desktop/.
 """
 import argparse
 from datetime import datetime, timezone
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -30,6 +31,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -53,6 +55,9 @@ SERIAL_SOCK = WORK / "serial.sock"
 SERIAL_LOG = WORK / "serial.log"
 MONITOR_SOCK = WORK / "monitor.sock"
 PIDFILE = WORK / "qemu.pid"
+SSH_CONTROLS = Path(tempfile.gettempdir()) / (
+    f"crowbaros-base-{hashlib.sha256(os.fsencode(WORK.resolve())).hexdigest()[:16]}"
+)
 LAB_ACCOUNT = image.LAB_ACCOUNT
 PERSON_UID = image.PERSON_UID
 
@@ -80,6 +85,8 @@ def launch(window):
     vm.prepare_disk(BASE_DISK, DISK, NVRAM, CFG, copy_fn=run)
     for path in (SERIAL_SOCK, SERIAL_LOG, MONITOR_SOCK, PIDFILE, WORK / "known_hosts"):
         path.unlink(missing_ok=True)
+    vm.close_ssh_controls(SSH_CONTROLS)
+    SSH_CONTROLS.mkdir(mode=0o700, exist_ok=True)
     display = ["-display", "gtk"] if window else ["-display", "none"]
     # GTK plugs in every connector, and the tablet's absolute pointer spans
     # every display, so a window that shows one display has one connector.
@@ -111,7 +118,9 @@ def ssh_args(user="root"):
 
 
 def ssh(command, timeout=60, user="root"):
-    return vm.ssh_run(KEY, CFG["ssh_port"], WORK / "known_hosts", command, user=user, timeout=timeout)
+    control_path = vm.ssh_control_path(SSH_CONTROLS, user) if SSH_CONTROLS.is_dir() else None
+    return vm.ssh_run(KEY, CFG["ssh_port"], WORK / "known_hosts", command, user=user,
+                      timeout=timeout, control_path=control_path)
 
 
 def ssh_up():
@@ -160,7 +169,11 @@ def stop():
             except ProcessLookupError:
                 pass
 
-    result = vm.stop_guest(PIDFILE, running, poweroff, fallback_quit)
+    try:
+        result = vm.stop_guest(PIDFILE, running, poweroff, fallback_quit)
+    finally:
+        vm.close_ssh_controls(SSH_CONTROLS)
+        shutil.rmtree(SSH_CONTROLS, ignore_errors=True)
     if result is None:
         print("The guest is not running")
         return

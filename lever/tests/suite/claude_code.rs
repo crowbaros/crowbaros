@@ -1,0 +1,1802 @@
+//! End-to-end CI integration tests for Lever's Claude Code adapter
+//! (`crowbar-lever` driving `crowbar-stub-claude`).
+
+use crate::common;
+
+use common::fake_fulcrum::FakeFulcrum;
+use common::{
+    RunningLever, TempDir, handshake, my_uid, read_frame, read_until, resume, text_of, turn_events, write_frame,
+};
+use serde_json::{Value, json};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::time::Duration;
+
+const STUB_CLAUDE_BIN: &str = env!("CARGO_BIN_EXE_crowbar-stub-claude");
+
+fn write_claude_settings(dir: &Path, instances: Value) -> std::path::PathBuf {
+    let settings_path = dir.join("lever-settings.json");
+    let body = json!({
+        "version": 1,
+        "instances": instances,
+        "new_thread": {},
+    });
+    std::fs::write(&settings_path, serde_json::to_vec_pretty(&body).unwrap()).unwrap();
+    settings_path
+}
+
+fn claude_instance_json(id: &str, name: &str, script: &Path, log: Option<&Path>, config_dir: Option<&Path>) -> Value {
+    let mut args = vec!["--script".to_string(), script.to_str().unwrap().to_string()];
+    if let Some(log) = log {
+        args.push("--log".to_string());
+        args.push(log.to_str().unwrap().to_string());
+    }
+    let mut inst = json!({
+        "id": id,
+        "kind": "claude-code",
+        "name": name,
+        "accent": "#d97757",
+        "enabled": true,
+        "program": STUB_CLAUDE_BIN,
+        "args": args,
+        "env": {},
+    });
+    if let Some(cfg) = config_dir {
+        inst["config_dir"] = json!(cfg.to_str().unwrap());
+    }
+    inst
+}
+
+fn write_stub_account(cfg_dir: &Path, email: &str) {
+    std::fs::create_dir_all(cfg_dir).unwrap();
+    std::fs::write(
+        cfg_dir.join("account.json"),
+        serde_json::to_vec(&json!({
+            "tokenSource": "oauth",
+            "email": email,
+            "apiProvider": "firstParty"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}
+
+fn wait_for_instance_state(person: &mut UnixStream, id: &str, expected: &str) -> Value {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        write_frame(person, &json!({ "op": "instances" })).unwrap();
+        let reply = read_until(person, |f| f.get("reply").is_some());
+        if let Some(inst) = reply["instances"]
+            .as_array()
+            .and_then(|arr| arr.iter().find(|i| i["id"] == id))
+            && inst["state"] == expected
+        {
+            return inst.clone();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for instance {id} to reach {expected}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn send_to(
+    person: &mut UnixStream,
+    thread: Option<&str>,
+    instance: Option<&str>,
+    text: &str,
+    cwd: &Path,
+) -> (String, u64) {
+    let mut req = json!({
+        "op": "send",
+        "thread": thread,
+        "text": text,
+        "cwd": cwd.to_str().unwrap(),
+    });
+    if let Some(inst) = instance {
+        req["instance"] = json!(inst);
+    }
+    write_frame(person, &req).unwrap();
+    let sent = read_until(person, |f| f.get("reply").is_some());
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    (
+        sent["thread"].as_str().unwrap().to_string(),
+        sent["turn"].as_u64().unwrap(),
+    )
+}
+
+fn read_log_entries(path: &Path) -> Vec<Value> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+fn assert_no_claude_internals(value: &Value, forbidden: &[&str]) {
+    let text = value.to_string();
+    for needle in forbidden {
+        assert!(!text.contains(needle), "wire leaked {needle:?}: {text}");
+    }
+}
+
+#[test]
+fn claude_probe_reports_signed_in_as_five_modes_models_efforts_commands_and_streams_turn() {
+    let dir = TempDir::new();
+    let workdir = dir.0.join("work");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let cfg_dir = dir.0.join("claude-cfg");
+    write_stub_account(&cfg_dir, "person@example.org");
+    let log_path = dir.0.join("stub.log");
+    let script_path = common::write_script(
+        &dir.0,
+        &json!({
+            "rules": [{
+                "contains": "hello",
+                "steps": [
+                    { "step": "tool_call", "id": "tu_read_1", "tool": "Read", "input": { "file_path": "/tmp/demo.rs" }, "ask": false, "output": "fn main() {}" },
+                    { "step": "text", "text": "Hello back from Claude!" }
+                ]
+            }]
+        }),
+    );
+
+    let settings = write_claude_settings(
+        &dir.0,
+        json!([claude_instance_json(
+            "claude-code",
+            "Claude Code",
+            &script_path,
+            Some(&log_path),
+            Some(&cfg_dir)
+        )]),
+    );
+    let _lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), settings.to_str().unwrap().into()],
+        &[],
+    );
+    let mut person = handshake(&_lever.person);
+
+    let inst = wait_for_instance_state(&mut person, "claude-code", "signed-in");
+    assert_eq!(inst["signed_in_as"], "person@example.org");
+    assert_eq!(inst["version"], "2.1.337");
+
+    write_frame(&mut person, &json!({ "op": "models", "instance": "claude-code" })).unwrap();
+    let models = read_until(&mut person, |f| f.get("reply").is_some());
+    assert_eq!(models["reply"], "models", "{models}");
+    let mode_ids: Vec<&str> = models["modes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(mode_ids, ["ask-first", "accept-edits", "auto", "plan", "full-access"]);
+    assert_eq!(models["models"].as_array().unwrap().len(), 3);
+
+    write_frame(
+        &mut person,
+        &json!({ "op": "efforts", "instance": "claude-code", "model": "default" }),
+    )
+    .unwrap();
+    let efforts = read_until(&mut person, |f| f.get("reply").is_some());
+    assert_eq!(efforts["reply"], "efforts", "{efforts}");
+    assert_eq!(efforts["efforts"].as_array().unwrap().len(), 5);
+
+    write_frame(&mut person, &json!({ "op": "commands", "instance": "claude-code" })).unwrap();
+    let cmds = read_until(&mut person, |f| f.get("reply").is_some());
+    assert_eq!(cmds["reply"], "commands", "{cmds}");
+    let cmds_arr = if cmds["known"] == true {
+        cmds["commands"].as_array().unwrap().clone()
+    } else {
+        let ev = read_until(&mut person, |f| f["event"] == "commands");
+        ev["commands"].as_array().unwrap().clone()
+    };
+    assert!(cmds_arr.iter().any(|c| c["name"] == "compact"));
+
+    let (thread, turn) = send_to(&mut person, None, Some("claude-code"), "hello", &workdir);
+    let events = turn_events(&mut person, &thread, turn);
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    assert_eq!(text_of(&events), "Hello back from Claude!");
+    assert!(
+        events
+            .iter()
+            .any(|e| e["event"] == "act" && e["kind"] == "read" && e["state"] == "done"),
+        "expected completed read act: {events:?}"
+    );
+}
+
+#[test]
+fn claude_requests_support_once_always_with_session_scope_and_no_settings_writes_and_refuse() {
+    let dir = TempDir::new();
+    let workdir = dir.0.join("work");
+    std::fs::create_dir_all(workdir.join(".claude")).unwrap();
+    let cfg_dir = dir.0.join("claude-cfg");
+    write_stub_account(&cfg_dir, "person@example.org");
+    let log_path = dir.0.join("stub.log");
+    let script_path = common::write_script(
+        &dir.0,
+        &json!({
+            "rules": [
+                {
+                    "contains": "bash_once",
+                    "steps": [
+                        {
+                            "step": "tool_call",
+                            "id": "tu_b_1",
+                            "tool": "Bash",
+                            "input": { "command": "echo first" },
+                            "suggestions": [
+                                { "type": "addRules", "rules": [{ "toolName": "Bash" }], "behavior": "allow", "destination": "localSettings" },
+                                { "type": "setMode", "mode": "acceptEdits", "destination": "session" }
+                            ],
+                            "output": "first ok"
+                        },
+                        { "step": "text", "text": "bash1 done" }
+                    ]
+                },
+                {
+                    "contains": "bash_always",
+                    "steps": [
+                        {
+                            "step": "tool_call",
+                            "id": "tu_b_2",
+                            "tool": "Bash",
+                            "input": { "command": "echo second" },
+                            "suggestions": [
+                                { "type": "addRules", "rules": [{ "toolName": "Bash" }], "behavior": "allow", "destination": "localSettings" },
+                                { "type": "setMode", "mode": "acceptEdits", "destination": "session" }
+                            ],
+                            "output": "second ok"
+                        },
+                        { "step": "text", "text": "bash2 done" }
+                    ]
+                },
+                {
+                    "contains": "bash_after_always",
+                    "steps": [
+                        {
+                            "step": "tool_call",
+                            "id": "tu_b_3",
+                            "tool": "Bash",
+                            "input": { "command": "echo third" },
+                            "suggestions": [],
+                            "output": "third ok"
+                        },
+                        { "step": "text", "text": "bash3 auto ok" }
+                    ]
+                },
+                {
+                    "contains": "bash_refuse",
+                    "steps": [
+                        {
+                            "step": "tool_call",
+                            "id": "tu_b_4",
+                            "tool": "Write",
+                            "input": { "file_path": "/tmp/denied.txt", "content": "x" },
+                            "suggestions": [],
+                            "output": "should not run"
+                        },
+                        { "step": "text", "text": "handled refusal" }
+                    ]
+                }
+            ]
+        }),
+    );
+
+    let settings = write_claude_settings(
+        &dir.0,
+        json!([claude_instance_json(
+            "claude-code",
+            "Claude Code",
+            &script_path,
+            Some(&log_path),
+            Some(&cfg_dir)
+        )]),
+    );
+    let _lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), settings.to_str().unwrap().into()],
+        &[],
+    );
+    let mut person = handshake(&_lever.person);
+    wait_for_instance_state(&mut person, "claude-code", "signed-in");
+
+    // 1. Once: asks, allows once, next call asks again.
+    let (thread, turn1) = send_to(&mut person, None, Some("claude-code"), "bash_once", &workdir);
+    let req1 = read_until(&mut person, |f| f["event"] == "request" && f["state"] == "waiting");
+    let answers1: Vec<&str> = req1["answers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["answer"].as_str().unwrap())
+        .collect();
+    assert_eq!(answers1, ["once", "always", "no"]);
+    write_frame(
+        &mut person,
+        &json!({ "op": "answer", "thread": thread, "request": req1["request"], "answer": "once" }),
+    )
+    .unwrap();
+    let r = read_until(&mut person, |f| f.get("reply").is_some());
+    assert_eq!(r["reply"], "ok");
+    let ev1 = turn_events(&mut person, &thread, turn1);
+    assert_eq!(text_of(&ev1), "bash1 done");
+
+    // 2. Always allow: asks again (since once was temporary), answering always keeps session rule
+    // WITHOUT setMode switching away from ask-first.
+    let (_, turn2) = send_to(&mut person, Some(&thread), None, "bash_always", &workdir);
+    let req2 = read_until(&mut person, |f| f["event"] == "request" && f["state"] == "waiting");
+    write_frame(
+        &mut person,
+        &json!({ "op": "answer", "thread": thread, "request": req2["request"], "answer": "always" }),
+    )
+    .unwrap();
+    assert_eq!(read_until(&mut person, |f| f.get("reply").is_some())["reply"], "ok");
+    let ev2 = turn_events(&mut person, &thread, turn2);
+    assert_eq!(text_of(&ev2), "bash2 done");
+
+    // Verify setMode was stripped and rule stayed destination="session".
+    let logs = read_log_entries(&log_path);
+    let upd_entry = logs
+        .iter()
+        .find(|e| e["event"] == "updated_permissions")
+        .expect("updated_permissions logged");
+    let updates = upd_entry["updates"].as_array().unwrap();
+    assert!(updates.iter().all(|u| u["type"] != "setMode"), "{upd_entry}");
+    assert!(updates.iter().all(|u| u["destination"] == "session"), "{upd_entry}");
+    assert!(!workdir.join(".claude/settings.local.json").exists());
+    assert!(!cfg_dir.join("settings.json").exists());
+
+    // Thread mode must still be ask-first.
+    let resumed = resume(&mut person, &thread);
+    assert_eq!(resumed["mode"], "ask-first");
+
+    // 3. Second Bash call in same session runs without asking!
+    let (_, turn3) = send_to(&mut person, Some(&thread), None, "bash_after_always", &workdir);
+    let ev3 = turn_events(&mut person, &thread, turn3);
+    assert!(!ev3.iter().any(|e| e["event"] == "request"));
+    assert_eq!(text_of(&ev3), "bash3 auto ok");
+
+    // 4. Refuse ("no"): Write request with no suggestions offers only ["once", "no"] (no "always"),
+    // is refused, act ends failed, and turn completes cleanly.
+    let (_, turn4) = send_to(&mut person, Some(&thread), None, "bash_refuse", &workdir);
+    let req4 = read_until(&mut person, |f| f["event"] == "request" && f["state"] == "waiting");
+    assert_eq!(req4["kind"], "edit");
+    let answers4: Vec<&str> = req4["answers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["answer"].as_str().unwrap())
+        .collect();
+    assert_eq!(answers4, ["once", "no"]);
+    assert!(req4["detail"].as_str().unwrap().contains("+x"), "{req4}");
+    write_frame(
+        &mut person,
+        &json!({ "op": "answer", "thread": thread, "request": req4["request"], "answer": "always" }),
+    )
+    .unwrap();
+    let refused_always = read_until(&mut person, |f| f.get("reply").is_some());
+    assert_eq!(refused_always["reply"], "error");
+    assert_eq!(refused_always["code"], "invalid-answer");
+    write_frame(
+        &mut person,
+        &json!({ "op": "answer", "thread": thread, "request": req4["request"], "answer": "no" }),
+    )
+    .unwrap();
+    assert_eq!(read_until(&mut person, |f| f.get("reply").is_some())["reply"], "ok");
+    let ev4 = turn_events(&mut person, &thread, turn4);
+    assert!(
+        ev4.iter().any(|e| e["event"] == "act" && e["state"] == "failed"),
+        "{ev4:?}"
+    );
+    assert_eq!(text_of(&ev4), "handled refusal");
+}
+
+#[test]
+fn claude_ask_user_question_supports_single_select_multi_question_and_decline() {
+    let dir = TempDir::new();
+    let workdir = dir.0.join("work");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let cfg_dir = dir.0.join("claude-cfg");
+    write_stub_account(&cfg_dir, "person@example.org");
+    let script_path = common::write_script(
+        &dir.0,
+        &json!({
+            "rules": [
+                {
+                    "contains": "single_q",
+                    "steps": [{
+                        "step": "ask_user_question",
+                        "id": "tu_q1",
+                        "questions": [{
+                            "question": "Pick a color?",
+                            "header": "Color",
+                            "multiSelect": false,
+                            "options": [
+                                { "label": "Blue", "description": "Sky" },
+                                { "label": "Red", "description": "Fire" }
+                            ]
+                        }]
+                    }]
+                },
+                {
+                    "contains": "multi_q",
+                    "steps": [{
+                        "step": "ask_user_question",
+                        "id": "tu_q2",
+                        "questions": [
+                            {
+                                "question": "Which runtime?",
+                                "header": "Runtime",
+                                "multiSelect": false,
+                                "options": [
+                                    { "label": "Rust", "description": "Fast" },
+                                    { "label": "Python", "description": "Scripted" }
+                                ]
+                            },
+                            {
+                                "question": "Extra checks?",
+                                "header": "Checks",
+                                "multiSelect": true,
+                                "options": [
+                                    { "label": "Clippy", "description": "Lint" },
+                                    { "label": "Fuzz", "description": "Fuzzing" }
+                                ]
+                            }
+                        ]
+                    }]
+                }
+            ]
+        }),
+    );
+
+    let settings = write_claude_settings(
+        &dir.0,
+        json!([claude_instance_json(
+            "claude-code",
+            "Claude Code",
+            &script_path,
+            None,
+            Some(&cfg_dir)
+        )]),
+    );
+    let _lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), settings.to_str().unwrap().into()],
+        &[],
+    );
+    let mut person = handshake(&_lever.person);
+    wait_for_instance_state(&mut person, "claude-code", "signed-in");
+
+    // 1. Single-select button click.
+    let (thread, turn1) = send_to(&mut person, None, Some("claude-code"), "single_q", &workdir);
+    let req1 = read_until(&mut person, |f| f["event"] == "request" && f["state"] == "waiting");
+    assert_eq!(req1["kind"], "question");
+    assert_eq!(req1["questions"].as_array().unwrap().len(), 1);
+    assert_eq!(req1["answers"][0]["answer"], "option-1");
+    assert_eq!(req1["answers"][0]["name"], "Blue");
+    write_frame(
+        &mut person,
+        &json!({ "op": "answer", "thread": thread, "request": req1["request"], "answer": "option-1" }),
+    )
+    .unwrap();
+    assert_eq!(read_until(&mut person, |f| f.get("reply").is_some())["reply"], "ok");
+    let ev1 = turn_events(&mut person, &thread, turn1);
+    assert!(
+        ev1.iter()
+            .any(|e| e["event"] == "request" && e["request"] == req1["request"] && e["answer"] == "Blue"),
+        "expected single-choice question answer to persist human label: {ev1:?}"
+    );
+    assert!(text_of(&ev1).contains("\"Pick a color?\":\"Blue\""), "{ev1:?}");
+
+    // 2. Multi-question structured responses map.
+    let (_, turn2) = send_to(&mut person, Some(&thread), None, "multi_q", &workdir);
+    let req2 = read_until(&mut person, |f| f["event"] == "request" && f["state"] == "waiting");
+    assert_eq!(req2["questions"].as_array().unwrap().len(), 2);
+    write_frame(
+        &mut person,
+        &json!({
+            "op": "answer",
+            "thread": thread,
+            "request": req2["request"],
+            "answer": "reply",
+            "responses": {
+                "q-1": "Rust",
+                "q-2": "Clippy, Fuzz"
+            }
+        }),
+    )
+    .unwrap();
+    assert_eq!(read_until(&mut person, |f| f.get("reply").is_some())["reply"], "ok");
+    let ev2 = turn_events(&mut person, &thread, turn2);
+    let txt2 = text_of(&ev2);
+    assert!(txt2.contains("\"Which runtime?\":\"Rust\""), "{txt2}");
+    assert!(txt2.contains("\"Extra checks?\":\"Clippy, Fuzz\""), "{txt2}");
+
+    // 3. Decline via "no".
+    let (_, turn3) = send_to(&mut person, Some(&thread), None, "single_q", &workdir);
+    let req3 = read_until(&mut person, |f| f["event"] == "request" && f["state"] == "waiting");
+    write_frame(
+        &mut person,
+        &json!({ "op": "answer", "thread": thread, "request": req3["request"], "answer": "no" }),
+    )
+    .unwrap();
+    assert_eq!(read_until(&mut person, |f| f.get("reply").is_some())["reply"], "ok");
+    let ev3 = turn_events(&mut person, &thread, turn3);
+    assert_eq!(text_of(&ev3), "Question skipped.");
+}
+
+#[test]
+fn claude_exit_plan_mode_exits_to_ask_first_on_approve_and_stays_in_plan_on_refuse() {
+    let dir = TempDir::new();
+    let workdir = dir.0.join("work");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let cfg_dir = dir.0.join("claude-cfg");
+    write_stub_account(&cfg_dir, "person@example.org");
+    let script_path = common::write_script(
+        &dir.0,
+        &json!({
+            "rules": [{
+                "contains": "make a plan",
+                "steps": [
+                    { "step": "exit_plan_mode", "id": "tu_plan_1", "plan": "- Step one\n- Step two" }
+                ]
+            }]
+        }),
+    );
+
+    let settings = write_claude_settings(
+        &dir.0,
+        json!([claude_instance_json(
+            "claude-code",
+            "Claude Code",
+            &script_path,
+            None,
+            Some(&cfg_dir)
+        )]),
+    );
+    let _lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), settings.to_str().unwrap().into()],
+        &[],
+    );
+    let mut person = handshake(&_lever.person);
+    wait_for_instance_state(&mut person, "claude-code", "signed-in");
+
+    let (thread, turn1) = send_to(&mut person, None, Some("claude-code"), "make a plan", &workdir);
+    let req1 = read_until(&mut person, |f| f["event"] == "request" && f["state"] == "waiting");
+    assert_eq!(req1["kind"], "plan");
+    assert_eq!(req1["detail"], "- Step one\n- Step two");
+    let answers: Vec<&str> = req1["answers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["answer"].as_str().unwrap())
+        .collect();
+    assert_eq!(answers, ["once", "no"]);
+
+    // Switch to plan mode after initial request or verify approve exits to ask-first:
+    write_frame(
+        &mut person,
+        &json!({ "op": "answer", "thread": thread, "request": req1["request"], "answer": "no" }),
+    )
+    .unwrap();
+    assert_eq!(read_until(&mut person, |f| f.get("reply").is_some())["reply"], "ok");
+    let ev1 = turn_events(&mut person, &thread, turn1);
+    assert_eq!(text_of(&ev1), "Plan refused; staying in plan mode.");
+
+    // Explicitly switch thread into plan mode, run turn, and approve ExitPlanMode.
+    write_frame(
+        &mut person,
+        &json!({ "op": "set-mode", "thread": thread, "mode": "plan" }),
+    )
+    .unwrap();
+    assert_eq!(
+        read_until(&mut person, |f| f.get("reply").is_some())["reply"],
+        "mode-set"
+    );
+
+    let (_, turn2) = send_to(&mut person, Some(&thread), None, "make a plan", &workdir);
+    let req2 = read_until(&mut person, |f| f["event"] == "request" && f["state"] == "waiting");
+    write_frame(
+        &mut person,
+        &json!({ "op": "answer", "thread": thread, "request": req2["request"], "answer": "once" }),
+    )
+    .unwrap();
+    assert_eq!(read_until(&mut person, |f| f.get("reply").is_some())["reply"], "ok");
+    let mut ev2 = Vec::new();
+    loop {
+        let frame = read_frame(&mut person).unwrap();
+        if frame["thread"] != thread {
+            continue;
+        }
+        let finished = frame["turn"] == turn2
+            && ["done", "stopped", "failed", "interrupted"]
+                .iter()
+                .any(|end| frame["event"] == *end);
+        ev2.push(frame);
+        if finished {
+            break;
+        }
+    }
+    assert_eq!(text_of(&ev2), "Plan approved and executing.");
+    assert!(
+        ev2.iter()
+            .any(|e| e["event"] == "thread-updated" && e["mode"] == "ask-first"),
+        "expected mode sync back to ask-first after approving plan: {ev2:?}"
+    );
+    let resumed = resume(&mut person, &thread);
+    assert_eq!(resumed["mode"], "ask-first");
+}
+
+#[test]
+fn claude_stop_interrupts_running_turn_and_waiting_requests() {
+    let dir = TempDir::new();
+    let workdir = dir.0.join("work");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let cfg_dir = dir.0.join("claude-cfg");
+    write_stub_account(&cfg_dir, "person@example.org");
+    let script_path = common::write_script(
+        &dir.0,
+        &json!({
+            "rules": [
+                {
+                    "contains": "sleep_turn",
+                    "steps": [{ "step": "sleep_ms", "ms": 30000 }]
+                },
+                {
+                    "contains": "ask_turn",
+                    "steps": [{ "step": "tool_call", "id": "tu_s_1", "tool": "Bash", "input": { "command": "sleep 99" } }]
+                }
+            ]
+        }),
+    );
+
+    let settings = write_claude_settings(
+        &dir.0,
+        json!([claude_instance_json(
+            "claude-code",
+            "Claude Code",
+            &script_path,
+            None,
+            Some(&cfg_dir)
+        )]),
+    );
+    let _lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), settings.to_str().unwrap().into()],
+        &[],
+    );
+    let mut person = handshake(&_lever.person);
+    wait_for_instance_state(&mut person, "claude-code", "signed-in");
+
+    let (thread, turn1) = send_to(&mut person, None, Some("claude-code"), "sleep_turn", &workdir);
+    write_frame(&mut person, &json!({ "op": "stop", "thread": thread })).unwrap();
+    assert_eq!(read_until(&mut person, |f| f.get("reply").is_some())["reply"], "ok");
+    let ev1 = turn_events(&mut person, &thread, turn1);
+    assert_eq!(ev1.last().unwrap()["event"], "stopped", "{ev1:?}");
+
+    let (_, turn2) = send_to(&mut person, Some(&thread), None, "ask_turn", &workdir);
+    let req = read_until(&mut person, |f| f["event"] == "request" && f["state"] == "waiting");
+    write_frame(&mut person, &json!({ "op": "stop", "thread": thread })).unwrap();
+    assert_eq!(read_until(&mut person, |f| f.get("reply").is_some())["reply"], "ok");
+    let ev2 = turn_events(&mut person, &thread, turn2);
+    assert!(
+        ev2.iter()
+            .any(|e| e["event"] == "request" && e["request"] == req["request"] && e["state"] == "withdrawn"),
+        "expected waiting request withdrawn on Stop: {ev2:?}"
+    );
+    assert_eq!(ev2.last().unwrap()["event"], "stopped", "{ev2:?}");
+}
+
+#[test]
+fn claude_mid_turn_steer_is_accepted_and_recorded() {
+    let dir = TempDir::new();
+    let workdir = dir.0.join("work");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let cfg_dir = dir.0.join("claude-cfg");
+    write_stub_account(&cfg_dir, "person@example.org");
+    let script_path = common::write_script(
+        &dir.0,
+        &json!({
+            "rules": [{
+                "contains": "wait_steer",
+                "steps": [
+                    { "step": "text", "text": "Working..." },
+                    { "step": "await_steer", "timeout_ms": 5000, "reply_prefix": "Took steer: " }
+                ]
+            }]
+        }),
+    );
+
+    let settings = write_claude_settings(
+        &dir.0,
+        json!([claude_instance_json(
+            "claude-code",
+            "Claude Code",
+            &script_path,
+            None,
+            Some(&cfg_dir)
+        )]),
+    );
+    let _lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), settings.to_str().unwrap().into()],
+        &[],
+    );
+    let mut person = handshake(&_lever.person);
+    wait_for_instance_state(&mut person, "claude-code", "signed-in");
+
+    let (thread, turn) = send_to(&mut person, None, Some("claude-code"), "wait_steer", &workdir);
+    let _ = read_until(&mut person, |f| f["event"] == "text");
+
+    write_frame(
+        &mut person,
+        &json!({ "op": "send", "thread": thread, "text": "change course" }),
+    )
+    .unwrap();
+    let steer_reply = read_until(&mut person, |f| f.get("reply").is_some());
+    assert!(
+        matches!(steer_reply["reply"].as_str(), Some("steered" | "queued")),
+        "{steer_reply}"
+    );
+    let ev = turn_events(&mut person, &thread, turn);
+    assert!(text_of(&ev).contains("Took steer: change course"), "{ev:?}");
+    let resumed = resume(&mut person, &thread);
+    assert_eq!(resumed["turns"][0]["steered"][0]["text"], "change course");
+}
+
+#[test]
+fn claude_stop_cancels_queued_steer_and_normal_completion_cancels_before_drain() {
+    let dir = TempDir::new();
+    let workdir = dir.0.join("work");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let cfg_dir = dir.0.join("claude-cfg");
+    write_stub_account(&cfg_dir, "person@example.org");
+    let log_path = dir.0.join("stub.log");
+    let script_path = common::write_script(
+        &dir.0,
+        &json!({
+            "rules": [
+                {
+                    "contains": "stop_before_steer",
+                    "steps": [
+                        { "step": "text", "text": "Holding..." },
+                        { "step": "sleep_ms", "ms": 30000 }
+                    ]
+                },
+                {
+                    "contains": "hold_ask",
+                    "steps": [
+                        { "step": "text", "text": "Asking..." },
+                        { "step": "tool_call", "id": "tu_hold", "tool": "Bash", "input": { "command": "echo hold" } },
+                        { "step": "text", "text": "Finished first." }
+                    ]
+                },
+                {
+                    "contains": "follow_up_turn",
+                    "steps": [{ "step": "text", "text": "Ran after cancel!" }]
+                }
+            ]
+        }),
+    );
+
+    let settings = write_claude_settings(
+        &dir.0,
+        json!([claude_instance_json(
+            "claude-code",
+            "Claude Code",
+            &script_path,
+            Some(&log_path),
+            Some(&cfg_dir)
+        )]),
+    );
+    let _lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), settings.to_str().unwrap().into()],
+        &[],
+    );
+    let mut person = handshake(&_lever.person);
+    wait_for_instance_state(&mut person, "claude-code", "signed-in");
+
+    let wait_log_event = |target_event: &str, min_count: usize| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            let count = read_log_entries(&log_path)
+                .into_iter()
+                .filter(|e| e["event"].as_str() == Some(target_event))
+                .count();
+            if count >= min_count {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        panic!("timed out waiting for {min_count} {target_event} log entries");
+    };
+
+    // 1. Stop arrives while a steer is sitting in Claude Code's queue before starting.
+    // A steer holds its own connection waiting for the harness reply, so use a second
+    // client connection (`steerer`) while `person` watches and sends Stop.
+    let mut steerer = handshake(&_lever.person);
+    let (thread, turn1) = send_to(&mut person, None, Some("claude-code"), "stop_before_steer", &workdir);
+    let _ = read_until(&mut person, |f| f["event"] == "text");
+    write_frame(
+        &mut steerer,
+        &json!({ "op": "send", "thread": thread, "text": "never_should_run" }),
+    )
+    .unwrap();
+    wait_log_event("steer_queued", 1);
+
+    write_frame(&mut person, &json!({ "op": "stop", "thread": thread })).unwrap();
+    assert_eq!(read_until(&mut person, |f| f.get("reply").is_some())["reply"], "ok");
+    let steer_reply1 = read_until(&mut steerer, |f| f.get("reply").is_some());
+    assert_eq!(steer_reply1["reply"], "queued", "{steer_reply1}");
+    let ev1 = turn_events(&mut person, &thread, turn1);
+    assert!(
+        ev1.iter().any(|e| e["event"] == "queued" && e["state"] == "dropped"),
+        "expected dropped steer event on Stop: {ev1:?}"
+    );
+    assert_eq!(ev1.last().unwrap()["event"], "stopped", "{ev1:?}");
+
+    let logs1 = read_log_entries(&log_path);
+    assert!(
+        logs1
+            .iter()
+            .any(|e| e["event"] == "interrupt" && e["cancel_queued"] == true),
+        "expected interrupt with cancel_queued: true: {logs1:?}"
+    );
+    let resumed1 = resume(&mut person, &thread);
+    assert_eq!(resumed1["turns"].as_array().unwrap().len(), 1);
+    assert!(
+        resumed1["turns"][0]["steered"].as_array().is_none_or(Vec::is_empty),
+        "{resumed1}"
+    );
+
+    // 2. Normal turn finishes without consuming a queued steer: Lever must cancel it cleanly
+    // before draining & running it as the next turn.
+    let (_, turn2) = send_to(&mut person, Some(&thread), None, "hold_ask", &workdir);
+    let req = read_until(&mut person, |f| f["event"] == "request" && f["state"] == "waiting");
+    write_frame(
+        &mut steerer,
+        &json!({ "op": "send", "thread": thread, "text": "follow_up_turn" }),
+    )
+    .unwrap();
+    wait_log_event("steer_queued", 2);
+
+    write_frame(
+        &mut person,
+        &json!({ "op": "answer", "thread": thread, "request": req["request"], "answer": "once" }),
+    )
+    .unwrap();
+    assert_eq!(read_until(&mut person, |f| f.get("reply").is_some())["reply"], "ok");
+    let steer_queued = read_until(&mut steerer, |f| f.get("reply").is_some());
+    assert_eq!(steer_queued["reply"], "queued", "{steer_queued}");
+    let ev2 = turn_events(&mut person, &thread, turn2);
+    assert!(text_of(&ev2).contains("Finished first."), "{ev2:?}");
+
+    // The cancelled steer is drained by Lever as turn 3.
+    let ev3 = turn_events(&mut person, &thread, 3);
+    assert!(text_of(&ev3).contains("Ran after cancel!"), "{ev3:?}");
+
+    let logs2 = read_log_entries(&log_path);
+    assert!(
+        logs2
+            .iter()
+            .any(|e| e["event"] == "cancel_async_message" && e["cancelled"] == true),
+        "expected cancel_async_message confirmation in logs: {logs2:?}"
+    );
+}
+
+#[test]
+fn claude_model_effort_and_all_five_modes_switch_cleanly() {
+    let dir = TempDir::new();
+    let workdir = dir.0.join("work");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let cfg_dir = dir.0.join("claude-cfg");
+    write_stub_account(&cfg_dir, "person@example.org");
+    let log_path = dir.0.join("stub.log");
+    let script_path = common::write_script(
+        &dir.0,
+        &json!({
+            "rules": [{
+                "contains": "state?",
+                "steps": [{ "step": "report_state", "prefix": "STATE: " }]
+            }]
+        }),
+    );
+
+    let settings = write_claude_settings(
+        &dir.0,
+        json!([claude_instance_json(
+            "claude-code",
+            "Claude Code",
+            &script_path,
+            Some(&log_path),
+            Some(&cfg_dir)
+        )]),
+    );
+    let _lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), settings.to_str().unwrap().into()],
+        &[],
+    );
+    let mut person = handshake(&_lever.person);
+    wait_for_instance_state(&mut person, "claude-code", "signed-in");
+
+    let (thread, t1) = send_to(&mut person, None, Some("claude-code"), "state?", &workdir);
+    assert_eq!(turn_events(&mut person, &thread, t1).last().unwrap()["event"], "done");
+
+    // "default" offers xhigh; "sonnet" offers low/medium/high.
+    write_frame(
+        &mut person,
+        &json!({ "op": "set-effort", "thread": thread, "effort": "xhigh" }),
+    )
+    .unwrap();
+    assert_eq!(
+        read_until(&mut person, |f| f.get("reply").is_some())["reply"],
+        "effort-set"
+    );
+
+    write_frame(
+        &mut person,
+        &json!({ "op": "set-model", "thread": thread, "model": "sonnet" }),
+    )
+    .unwrap();
+    assert_eq!(
+        read_until(&mut person, |f| f.get("reply").is_some())["reply"],
+        "model-set"
+    );
+
+    write_frame(
+        &mut person,
+        &json!({ "op": "set-effort", "thread": thread, "effort": "xhigh" }),
+    )
+    .unwrap();
+    assert_eq!(
+        read_until(&mut person, |f| f.get("reply").is_some())["code"],
+        "invalid-effort"
+    );
+
+    write_frame(
+        &mut person,
+        &json!({ "op": "set-effort", "thread": thread, "effort": "high" }),
+    )
+    .unwrap();
+    assert_eq!(
+        read_until(&mut person, |f| f.get("reply").is_some())["reply"],
+        "effort-set"
+    );
+
+    for mode in ["accept-edits", "auto", "plan", "full-access", "ask-first"] {
+        write_frame(
+            &mut person,
+            &json!({ "op": "set-mode", "thread": thread, "mode": mode }),
+        )
+        .unwrap();
+        let r = read_until(&mut person, |f| f.get("reply").is_some());
+        assert_eq!(r["reply"], "mode-set", "mode={mode}: {r}");
+    }
+
+    write_frame(
+        &mut person,
+        &json!({ "op": "set-mode", "thread": thread, "mode": "accept-edits" }),
+    )
+    .unwrap();
+    assert_eq!(
+        read_until(&mut person, |f| f.get("reply").is_some())["reply"],
+        "mode-set"
+    );
+
+    let (_, t2) = send_to(&mut person, Some(&thread), None, "state?", &workdir);
+    let ev2 = turn_events(&mut person, &thread, t2);
+    assert_eq!(
+        text_of(&ev2),
+        "STATE: model=sonnet mode=acceptEdits effort=high prior_turns=1"
+    );
+}
+
+#[test]
+fn claude_resumes_same_uuid_after_lever_restart_and_falls_back_afresh_when_missing() {
+    let dir = TempDir::new();
+    let workdir = dir.0.join("work");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let cfg_dir = dir.0.join("claude-cfg");
+    write_stub_account(&cfg_dir, "person@example.org");
+    let log_path = dir.0.join("stub.log");
+    let script_path = common::write_script(
+        &dir.0,
+        &json!({
+            "default_steps": [{ "step": "report_state", "prefix": "S: " }]
+        }),
+    );
+    let settings = write_claude_settings(
+        &dir.0,
+        json!([claude_instance_json(
+            "claude-code",
+            "Claude Code",
+            &script_path,
+            Some(&log_path),
+            Some(&cfg_dir)
+        )]),
+    );
+
+    let thread = {
+        let _lever = RunningLever::start_raw(
+            &dir.0,
+            my_uid(),
+            my_uid(),
+            &["--settings".into(), settings.to_str().unwrap().into()],
+            &[],
+        );
+        let mut person = handshake(&_lever.person);
+        wait_for_instance_state(&mut person, "claude-code", "signed-in");
+        let (thread, t1) = send_to(&mut person, None, Some("claude-code"), "first turn", &workdir);
+        let ev1 = turn_events(&mut person, &thread, t1);
+        assert_eq!(text_of(&ev1), "S: model=default mode=default effort= prior_turns=0");
+        thread
+    };
+
+    // Restart Lever -> resume existing session UUID.
+    {
+        let _lever = RunningLever::start_raw(
+            &dir.0,
+            my_uid(),
+            my_uid(),
+            &["--settings".into(), settings.to_str().unwrap().into()],
+            &[],
+        );
+        let mut person = handshake(&_lever.person);
+        wait_for_instance_state(&mut person, "claude-code", "signed-in");
+        let (_, t2) = send_to(&mut person, Some(&thread), None, "second turn", &workdir);
+        let ev2 = turn_events(&mut person, &thread, t2);
+        assert_eq!(text_of(&ev2), "S: model=default mode=default effort= prior_turns=1");
+
+        let logs = read_log_entries(&log_path);
+        let spawns: Vec<&Value> = logs
+            .iter()
+            .filter(|e| e["event"] == "spawn" && e["no_session_persistence"] == false)
+            .collect();
+        assert_eq!(spawns.len(), 2, "{spawns:?}");
+        assert_eq!(spawns[0]["session_id"], spawns[1]["session_id"]);
+        assert_eq!(spawns[1]["resumed"], true);
+    }
+
+    // Wipe persisted Claude session on disk, restart Lever -> automatic afresh fallback.
+    std::fs::remove_dir_all(cfg_dir.join("stub-sessions")).unwrap();
+    {
+        let _lever = RunningLever::start_raw(
+            &dir.0,
+            my_uid(),
+            my_uid(),
+            &["--settings".into(), settings.to_str().unwrap().into()],
+            &[],
+        );
+        let mut person = handshake(&_lever.person);
+        wait_for_instance_state(&mut person, "claude-code", "signed-in");
+        let (_, t3) = send_to(&mut person, Some(&thread), None, "third turn", &workdir);
+        let ev3 = turn_events(&mut person, &thread, t3);
+        assert!(
+            ev3.iter()
+                .any(|e| { e["event"] == "note" && e["text"].as_str().is_some_and(|t| t.contains("began a new one")) }),
+            "expected afresh note on missing session fallback: {ev3:?}"
+        );
+        assert_eq!(text_of(&ev3), "S: model=default mode=default effort= prior_turns=0");
+    }
+}
+
+#[test]
+fn claude_subagent_lifecycle_streams_acts_requests_and_stops() {
+    let dir = TempDir::new();
+    let workdir = dir.0.join("work");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let cfg_dir = dir.0.join("claude-cfg");
+    write_stub_account(&cfg_dir, "person@example.org");
+    let script_path = common::write_script(
+        &dir.0,
+        &json!({
+            "rules": [
+                {
+                    "contains": "run_sub",
+                    "steps": [
+                        {
+                            "step": "subagent",
+                            "task_id": "task_sub_1",
+                            "tool_use_id": "tu_agent_1",
+                            "description": "Check config",
+                            "prompt": "Read Cargo.toml",
+                            "steps": [
+                                { "step": "tool_call", "id": "tu_child_1", "tool": "Bash", "input": { "command": "ls" }, "output": "Cargo.toml" },
+                                { "step": "text", "text": "Found Cargo.toml" }
+                            ]
+                        },
+                        { "step": "text", "text": "Subagent finished." }
+                    ]
+                },
+                {
+                    "contains": "stop_sub",
+                    "steps": [
+                        {
+                            "step": "subagent",
+                            "task_id": "task_sub_2",
+                            "tool_use_id": "tu_agent_2",
+                            "description": "Long task",
+                            "prompt": "Wait here",
+                            "steps": [
+                                { "step": "sleep_ms", "ms": 30000 }
+                            ]
+                        }
+                    ]
+                }
+            ]
+        }),
+    );
+
+    let settings = write_claude_settings(
+        &dir.0,
+        json!([claude_instance_json(
+            "claude-code",
+            "Claude Code",
+            &script_path,
+            None,
+            Some(&cfg_dir)
+        )]),
+    );
+    let _lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), settings.to_str().unwrap().into()],
+        &[],
+    );
+    let mut person = handshake(&_lever.person);
+    wait_for_instance_state(&mut person, "claude-code", "signed-in");
+
+    let (thread, t1) = send_to(&mut person, None, Some("claude-code"), "run_sub", &workdir);
+    let req = read_until(&mut person, |f| f["event"] == "request" && f["state"] == "waiting");
+    let req_sub_id = req["subagent"]
+        .as_str()
+        .expect("subagent attribution on request")
+        .to_string();
+    write_frame(
+        &mut person,
+        &json!({ "op": "answer", "thread": thread, "request": req["request"], "answer": "once" }),
+    )
+    .unwrap();
+    assert_eq!(read_until(&mut person, |f| f.get("reply").is_some())["reply"], "ok");
+    let ev1 = turn_events(&mut person, &thread, t1);
+    assert!(
+        ev1.iter()
+            .any(|e| e["event"] == "subagent-text" && e["text"] == "Found Cargo.toml"),
+        "{ev1:?}"
+    );
+    assert!(
+        ev1.iter().any(|e| e["event"] == "subagent"
+            && e["subagent"] == req_sub_id
+            && e["state"] == "done"
+            && e["title"] == "Check config"),
+        "{ev1:?}"
+    );
+    assert_eq!(text_of(&ev1), "Subagent finished.");
+
+    // Stop active subagent when stopping the thread -> sends stop_task + interrupt.
+    let (_, t2) = send_to(&mut person, Some(&thread), None, "stop_sub", &workdir);
+    let sub_ev = read_until(&mut person, |f| f["event"] == "subagent" && f["state"] == "working");
+    let sub_id = sub_ev["subagent"].as_str().unwrap().to_string();
+    write_frame(&mut person, &json!({ "op": "stop", "thread": thread })).unwrap();
+    assert_eq!(read_until(&mut person, |f| f.get("reply").is_some())["reply"], "ok");
+    let ev2 = turn_events(&mut person, &thread, t2);
+    assert!(
+        ev2.iter()
+            .any(|e| e["event"] == "subagent" && e["subagent"] == sub_id && e["state"] == "stopped"),
+        "{ev2:?}"
+    );
+}
+
+#[test]
+fn claude_crowbar_mcp_keeps_auth_off_argv_and_env_and_auto_allows_root_without_double_prompt() {
+    let dir = TempDir::new();
+    let workdir = dir.0.join("work");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let cfg_dir = dir.0.join("claude-cfg");
+    write_stub_account(&cfg_dir, "person@example.org");
+    let fulcrum = FakeFulcrum::start(&dir.0, Vec::new());
+    let log_path = dir.0.join("stub.log");
+    let script_path = common::write_script(
+        &dir.0,
+        &json!({
+            "rules": [{
+                "contains": "mcp_test",
+                "steps": [
+                    {
+                        "step": "call_mcp",
+                        "id": "tu_mcp_ctx",
+                        "server": "crowbar",
+                        "tool": "desktop_context",
+                        "arguments": {},
+                        "ask": true
+                    },
+                    {
+                        "step": "call_mcp",
+                        "id": "tu_mcp_root",
+                        "server": "crowbar",
+                        "tool": "run_as_root",
+                        "arguments": { "argv": ["true"] },
+                        "ask": true
+                    },
+                    {
+                        "step": "call_mcp",
+                        "id": "tu_mcp_proj",
+                        "server": "crowbar",
+                        "tool": "make_project",
+                        "arguments": { "name": "mcpdemo", "place": workdir },
+                        "ask": true
+                    },
+                    { "step": "text", "text": "MCP complete" }
+                ]
+            }]
+        }),
+    );
+
+    let settings = write_claude_settings(
+        &dir.0,
+        json!([claude_instance_json(
+            "claude-code",
+            "Claude Code",
+            &script_path,
+            Some(&log_path),
+            Some(&cfg_dir)
+        )]),
+    );
+    let _lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &[
+            "--settings".into(),
+            settings.to_str().unwrap().into(),
+            "--fulcrum-wayland-socket".into(),
+            fulcrum.socket.to_str().unwrap().into(),
+        ],
+        &[("CLAUDECODE", "ambient-host-should-be-scrubbed")],
+    );
+    let mut person = handshake(&_lever.person);
+    wait_for_instance_state(&mut person, "claude-code", "signed-in");
+
+    let (thread, turn) = send_to(&mut person, None, Some("claude-code"), "mcp_test", &workdir);
+    // desktop_context AND run_as_root auto-allowed by ClaudeHarness -> the ONLY request raised is make_project!
+    let req = read_until(&mut person, |f| f["event"] == "request" && f["state"] == "waiting");
+    assert_eq!(req["title"], "crowbar_make_project", "{req}");
+    assert!(!req["title"].as_str().unwrap().contains("mcp__"));
+    write_frame(
+        &mut person,
+        &json!({ "op": "answer", "thread": thread, "request": req["request"], "answer": "once" }),
+    )
+    .unwrap();
+    assert_eq!(read_until(&mut person, |f| f.get("reply").is_some())["reply"], "ok");
+
+    let ev = turn_events(&mut person, &thread, turn);
+    assert_eq!(ev.last().unwrap()["event"], "done", "{ev:?}");
+    assert_eq!(text_of(&ev), "MCP complete");
+    assert!(workdir.join("mcpdemo").is_dir());
+
+    let logs = read_log_entries(&log_path);
+    let thread_spawn = logs
+        .iter()
+        .find(|e| e["event"] == "spawn" && e["no_session_persistence"] == false)
+        .unwrap();
+    assert_eq!(thread_spawn["has_crowbar_mcp_auth_env"], false);
+    assert_eq!(thread_spawn["has_claudecode_env"], false);
+    assert_eq!(thread_spawn["forward_subagent_text"], "1");
+    assert_eq!(thread_spawn["mcp_config_mode"], 0o600);
+    assert!(
+        !thread_spawn["argv"].to_string().contains("CROWBAR_MCP_AUTH"),
+        "{thread_spawn}"
+    );
+    assert!(!cfg_dir.join("settings.json").exists());
+}
+
+#[test]
+fn claude_mid_turn_exit_ends_turn_withdraws_request_and_cleans_0600_mcp_config() {
+    let dir = TempDir::new();
+    let workdir = dir.0.join("work");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let cfg_dir = dir.0.join("claude-cfg");
+    write_stub_account(&cfg_dir, "person@example.org");
+    let log_path = dir.0.join("stub.log");
+    let script_path = common::write_script(
+        &dir.0,
+        &json!({
+            "rules": [
+                {
+                    "contains": "crash_now",
+                    "steps": [{ "step": "exit_mid_turn", "code": 1 }]
+                },
+                {
+                    "contains": "ask_then_next",
+                    "steps": [{ "step": "sleep_ms", "ms": 100 }]
+                }
+            ]
+        }),
+    );
+
+    let settings = write_claude_settings(
+        &dir.0,
+        json!([claude_instance_json(
+            "claude-code",
+            "Claude Code",
+            &script_path,
+            Some(&log_path),
+            Some(&cfg_dir)
+        )]),
+    );
+    let _lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), settings.to_str().unwrap().into()],
+        &[],
+    );
+    let mut person = handshake(&_lever.person);
+    wait_for_instance_state(&mut person, "claude-code", "signed-in");
+
+    let (thread, turn) = send_to(&mut person, None, Some("claude-code"), "crash_now", &workdir);
+    let ev = turn_events(&mut person, &thread, turn);
+    assert_eq!(ev.last().unwrap()["event"], "interrupted", "{ev:?}");
+
+    let logs = read_log_entries(&log_path);
+    let mcp_path = logs
+        .iter()
+        .find(|e| e["event"] == "spawn" && e["no_session_persistence"] == false)
+        .and_then(|e| e["mcp_config_path"].as_str())
+        .map(std::path::PathBuf::from)
+        .expect("mcp_config_path recorded");
+    common::wait_until("0600 MCP config file removed after harness exit", || !mcp_path.exists());
+}
+
+#[test]
+fn claude_rejects_versions_older_than_2_1_285() {
+    let dir = TempDir::new();
+    let workdir = dir.0.join("work");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let cfg_dir = dir.0.join("claude-cfg");
+    write_stub_account(&cfg_dir, "person@example.org");
+    let script_path = common::write_script(&dir.0, &json!({ "version": "2.1.284 (Claude Code)" }));
+
+    let mut inst = claude_instance_json("claude-code", "Claude Code", &script_path, None, Some(&cfg_dir));
+    inst["env"]["STUB_CLAUDE_VERSION"] = json!("2.1.284 (Claude Code)");
+    let settings = write_claude_settings(&dir.0, json!([inst]));
+
+    let _lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), settings.to_str().unwrap().into()],
+        &[],
+    );
+    let mut person = handshake(&_lever.person);
+
+    let probed = wait_for_instance_state(&mut person, "claude-code", "unsupported-version");
+    assert_eq!(probed["version"], "2.1.284");
+
+    write_frame(
+        &mut person,
+        &json!({ "op": "send", "thread": null, "instance": "claude-code", "text": "hi", "cwd": workdir }),
+    )
+    .unwrap();
+    let err = read_frame(&mut person).unwrap();
+    assert_eq!(err["reply"], "error");
+    assert_eq!(err["code"], "unsupported-version", "{err}");
+}
+
+#[test]
+fn claude_two_instances_keep_separate_config_dir_and_sign_in() {
+    let dir = TempDir::new();
+    let workdir = dir.0.join("work");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let cfg_one = dir.0.join("cfg-one");
+    let cfg_two = dir.0.join("cfg-two");
+    write_stub_account(&cfg_one, "one@example.org");
+    write_stub_account(&cfg_two, "two@example.org");
+    let log_one = dir.0.join("stub-one.log");
+    let log_two = dir.0.join("stub-two.log");
+    let script_path = common::write_script(
+        &dir.0,
+        &json!({ "default_steps": [{ "step": "text", "text": "isolated reply" }] }),
+    );
+
+    let settings = write_claude_settings(
+        &dir.0,
+        json!([
+            claude_instance_json(
+                "claude-code",
+                "Claude Personal",
+                &script_path,
+                Some(&log_one),
+                Some(&cfg_one)
+            ),
+            claude_instance_json(
+                "claude-work",
+                "Claude Work",
+                &script_path,
+                Some(&log_two),
+                Some(&cfg_two)
+            ),
+        ]),
+    );
+    let _lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), settings.to_str().unwrap().into()],
+        &[],
+    );
+    let mut person = handshake(&_lever.person);
+
+    let i1 = wait_for_instance_state(&mut person, "claude-code", "signed-in");
+    let i2 = wait_for_instance_state(&mut person, "claude-work", "signed-in");
+    assert_eq!(i1["signed_in_as"], "one@example.org");
+    assert_eq!(i2["signed_in_as"], "two@example.org");
+
+    let (t1, turn1) = send_to(&mut person, None, Some("claude-code"), "hi one", &workdir);
+    assert_eq!(turn_events(&mut person, &t1, turn1).last().unwrap()["event"], "done");
+    let (t2, turn2) = send_to(&mut person, None, Some("claude-work"), "hi two", &workdir);
+    assert_eq!(turn_events(&mut person, &t2, turn2).last().unwrap()["event"], "done");
+
+    let logs1 = read_log_entries(&log_one);
+    let logs2 = read_log_entries(&log_two);
+    assert_eq!(logs1.last().unwrap()["claude_config_dir"], cfg_one.to_str().unwrap());
+    assert_eq!(logs2.last().unwrap()["claude_config_dir"], cfg_two.to_str().unwrap());
+}
+
+#[test]
+fn claude_wire_protocol_never_exposes_claude_names_modes_or_internal_ids() {
+    let dir = TempDir::new();
+    let workdir = dir.0.join("work");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let cfg_dir = dir.0.join("claude-cfg");
+    write_stub_account(&cfg_dir, "person@example.org");
+    let log_path = dir.0.join("stub.log");
+    let script_path = common::write_script(
+        &dir.0,
+        &json!({
+            "rules": [{
+                "contains": "audit",
+                "steps": [
+                    { "step": "tool_call", "id": "tu_audit_1", "tool": "Bash", "input": { "command": "echo audit" } },
+                    { "step": "ask_user_question", "id": "tu_audit_q", "questions": [{ "question": "Proceed?", "header": "Q", "multiSelect": false, "options": [{ "label": "Yes", "description": "Go" }] }] },
+                    { "step": "exit_plan_mode", "id": "tu_audit_plan", "plan": "- Item" },
+                    {
+                        "step": "subagent",
+                        "task_id": "task_audit_sub",
+                        "tool_use_id": "tu_audit_agent",
+                        "description": "Audit",
+                        "prompt": "Check",
+                        "steps": [{ "step": "text", "text": "Sub done" }]
+                    },
+                    { "step": "text", "text": "All audited" }
+                ]
+            }]
+        }),
+    );
+
+    let settings = write_claude_settings(
+        &dir.0,
+        json!([claude_instance_json(
+            "claude-code",
+            "Claude Code",
+            &script_path,
+            Some(&log_path),
+            Some(&cfg_dir)
+        )]),
+    );
+    let _lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), settings.to_str().unwrap().into()],
+        &[],
+    );
+    let mut person = handshake(&_lever.person);
+    wait_for_instance_state(&mut person, "claude-code", "signed-in");
+
+    let (thread, turn) = send_to(&mut person, None, Some("claude-code"), "audit", &workdir);
+    let mut captured = Vec::new();
+    loop {
+        let frame = read_frame(&mut person).unwrap();
+        captured.push(frame.clone());
+        if frame["thread"] == thread && frame["event"] == "request" && frame["state"] == "waiting" {
+            let answer = match frame["kind"].as_str() {
+                Some("question") => "option-1",
+                _ => "once",
+            };
+            write_frame(
+                &mut person,
+                &json!({ "op": "answer", "thread": thread, "request": frame["request"], "answer": answer }),
+            )
+            .unwrap();
+        }
+        if frame["thread"] == thread && frame["turn"] == turn && frame["event"] == "done" {
+            break;
+        }
+    }
+
+    let logs = read_log_entries(&log_path);
+    let session_uuid = logs
+        .iter()
+        .find(|e| e["event"] == "spawn" && e["no_session_persistence"] == false)
+        .and_then(|e| e["session_id"].as_str())
+        .unwrap()
+        .to_string();
+
+    let forbidden = [
+        "acceptEdits",
+        "bypassPermissions",
+        "dontAsk",
+        "AskUserQuestion",
+        "ExitPlanMode",
+        "can_use_tool",
+        "control_request",
+        "mcp__crowbar__",
+        "tu_audit_1",
+        "tu_audit_q",
+        "tu_audit_plan",
+        "tu_audit_agent",
+        "task_audit_sub",
+        session_uuid.as_str(),
+    ];
+    for frame in &captured {
+        assert_no_claude_internals(frame, &forbidden);
+    }
+    let resumed = resume(&mut person, &thread);
+    assert_no_claude_internals(&resumed, &forbidden);
+}
+
+#[test]
+fn claude_threads_first_title_is_written_by_its_small_model_in_a_run_that_saves_no_session() {
+    let dir = TempDir::new();
+    let workdir = dir.0.join("work");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let cfg = dir.0.join("cfg");
+    write_stub_account(&cfg, "one@example.org");
+    let log = dir.0.join("stub.log");
+    let script_path = common::write_script(
+        &dir.0,
+        &json!({
+            "title": "\"Fixing the drawer flicker.\"",
+            "default_steps": [{ "step": "text", "text": "the reply" }],
+        }),
+    );
+    let settings = write_claude_settings(
+        &dir.0,
+        json!([claude_instance_json(
+            "claude-code",
+            "Claude Code",
+            &script_path,
+            Some(&log),
+            Some(&cfg)
+        )]),
+    );
+    let _lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), settings.to_str().unwrap().into()],
+        &[],
+    );
+    let mut person = handshake(&_lever.person);
+    wait_for_instance_state(&mut person, "claude-code", "signed-in");
+
+    let (thread, turn) = send_to(
+        &mut person,
+        None,
+        Some("claude-code"),
+        "why does the drawer flicker?",
+        &workdir,
+    );
+    assert_eq!(turn_events(&mut person, &thread, turn).last().unwrap()["event"], "done");
+
+    // The first line gives way to the title the Model wrote.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let row = loop {
+        write_frame(&mut person, &json!({ "op": "list" })).unwrap();
+        let list = read_until(&mut person, |f| f.get("reply").is_some());
+        let row = list["threads"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|t| t["thread"] == thread.as_str()))
+            .cloned()
+            .expect("the thread is listed");
+        if row["title"] != "why does the drawer flicker?" && row.get("titling").is_none() {
+            break row;
+        }
+        assert!(std::time::Instant::now() < deadline, "no title was written: {row}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(row["title"], "Fixing the drawer flicker");
+
+    // The run that wrote it was told to save no session, ran none of the
+    // person's hooks, was given none of CrowbarOS's tools, and was on the
+    // instance's own sign-in.
+    let runs = read_log_entries(&dir.0.join("stub.log.titles"));
+    let spawn = runs
+        .iter()
+        .find(|e| e["event"] == "spawn")
+        .expect("a title run started");
+    let argv: Vec<&str> = spawn["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(argv.contains(&"--no-session-persistence"), "{argv:?}");
+    assert!(argv.contains(&r#"{"disableAllHooks":true}"#), "{argv:?}");
+    // It has none of Claude Code's own tools, nor the person's tool servers.
+    let tools = argv.iter().position(|a| *a == "--tools").expect("--tools is given");
+    assert_eq!(argv.get(tools + 1), Some(&""), "{argv:?}");
+    // A machine whose tool servers are managed for it keeps those: Lever
+    // gives the flag only where there is no managed file, as it does for
+    // its probes, so what this expects follows the machine it runs on.
+    assert_eq!(
+        argv.contains(&"--strict-mcp-config"),
+        !Path::new("/etc/claude-code/managed-mcp.json").exists(),
+        "{argv:?}"
+    );
+    assert_eq!(spawn["claude_config_dir"], cfg.to_str().unwrap());
+    assert_eq!(spawn["has_crowbar_mcp_auth_env"], false);
+    assert!(
+        runs.iter().any(|e| e["event"] == "set_model" && e["model"] == "haiku"),
+        "{runs:?}"
+    );
+    // The thread's own process is in the thread's log alone, and the run
+    // left nothing in the thread.
+    assert!(
+        read_log_entries(&log)
+            .iter()
+            .filter(|e| e["event"] == "spawn")
+            .all(|e| e["no_session_persistence"] == false || e["session_id"] == "00000000-0000-4000-8000-000000000000")
+    );
+    let resumed = resume(&mut person, &thread);
+    assert_eq!(resumed["turns"].as_array().unwrap().len(), 1, "{resumed}");
+    assert_eq!(resumed["turns"][0]["answer"], "the reply");
+}
+
+#[test]
+fn claude_regenerate_title_is_answered_at_once_and_holds_nothing_the_peer_sends_next() {
+    let dir = TempDir::new();
+    let workdir = dir.0.join("work");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let cfg = dir.0.join("cfg");
+    write_stub_account(&cfg, "one@example.org");
+    // The Model takes four seconds to write a title the person asks for.
+    let script_path = common::write_script(
+        &dir.0,
+        &json!({
+            "title": "A title from the Model",
+            "regenerate_delay_ms": 4000,
+            "default_steps": [{ "step": "text", "text": "the reply" }],
+        }),
+    );
+    let settings = write_claude_settings(
+        &dir.0,
+        json!([claude_instance_json(
+            "claude-code",
+            "Claude Code",
+            &script_path,
+            None,
+            Some(&cfg)
+        )]),
+    );
+    let _lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), settings.to_str().unwrap().into()],
+        &[],
+    );
+    let mut person = handshake(&_lever.person);
+    wait_for_instance_state(&mut person, "claude-code", "signed-in");
+    let (thread, turn) = send_to(&mut person, None, Some("claude-code"), "tidy my notes", &workdir);
+    assert_eq!(turn_events(&mut person, &thread, turn).last().unwrap()["event"], "done");
+    let listed_title = |person: &mut UnixStream| {
+        write_frame(person, &json!({ "op": "list" })).unwrap();
+        let list = read_until(person, |f| f["reply"] == "list");
+        list["threads"][0].clone()
+    };
+    // The thread's first title is in before the person asks for another.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while listed_title(&mut person).get("titling").is_some() {
+        assert!(std::time::Instant::now() < deadline, "the first title never came");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // Asked for a title, Lever answers before the Model has written it, and
+    // answers what the same connection asks next: a Stop would not wait.
+    let asked = std::time::Instant::now();
+    write_frame(&mut person, &json!({ "op": "regenerate-title", "thread": thread })).unwrap();
+    write_frame(&mut person, &json!({ "op": "status" })).unwrap();
+    let first = read_until(&mut person, |f| f.get("reply").is_some());
+    assert_eq!(first["reply"], "ok", "{first}");
+    let second = read_until(&mut person, |f| f.get("reply").is_some());
+    assert_eq!(second["reply"], "status", "{second}");
+    assert!(
+        asked.elapsed() < Duration::from_millis(2000),
+        "both answers came while the Model was still writing: {:?}",
+        asked.elapsed()
+    );
+    assert_eq!(
+        listed_title(&mut person)["titling"],
+        true,
+        "the title is still being written"
+    );
+
+    // A request about a thread that is gone is refused as its own kind of
+    // reply, which names the thread.
+    write_frame(
+        &mut person,
+        &json!({ "op": "rename", "thread": "t-none", "title": "x" }),
+    )
+    .unwrap();
+    let refused = read_until(&mut person, |f| f.get("reply").is_some());
+    assert_eq!(refused["reply"], "thread-refused", "{refused}");
+    assert_eq!(refused["thread"], "t-none");
+    assert_eq!(refused["code"], "no-thread");
+}
+
+#[test]
+fn claude_signed_in_by_a_token_in_the_keyring_is_reported_signed_in() {
+    use crowbar_ipc::protocol::{HarnessInstanceConfig, InstanceState};
+    use crowbar_lever::keyring::{Keyring, MemoryKeyring};
+    use crowbar_lever::probe::{InstanceProber, SystemInstanceProber};
+    use crowbar_lever::settings::builtin_claude_code;
+    use std::sync::Arc;
+
+    let dir = TempDir::new();
+    let script = common::write_script(&dir.0, &json!({ "default_steps": [] }));
+    for (n, var) in ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN"]
+        .into_iter()
+        .enumerate()
+    {
+        let id = format!("claude-token-{n}");
+        // An empty configuration directory: the stub answers the account
+        // probe as not authenticated, as Claude Code does when its token
+        // lives only in the keyring and the probe runs without it.
+        let config_dir = dir.0.join(&id);
+        std::fs::create_dir_all(&config_dir).unwrap();
+        let instance = HarnessInstanceConfig {
+            id: id.clone(),
+            enabled: true,
+            program: STUB_CLAUDE_BIN.to_string(),
+            args: vec!["--script".into(), script.to_str().unwrap().into()],
+            config_dir: Some(config_dir.to_str().unwrap().into()),
+            sensitive_env: vec![var.to_string()],
+            ..builtin_claude_code()
+        };
+        let keyring = MemoryKeyring::unlocked();
+        let prober = SystemInstanceProber::new(Arc::clone(&keyring) as Arc<dyn Keyring>);
+
+        let unset = prober.probe(&instance);
+        assert_eq!(unset.state, InstanceState::NotSignedIn, "{var} not yet in the keyring");
+
+        keyring.seed(&id, var, "token-never-logged");
+        let full = prober.probe(&instance);
+        assert_eq!(full.state, InstanceState::SignedIn, "{var} in the keyring: {full:?}");
+        assert_eq!(full.sensitive_env_set, vec![var.to_string()]);
+    }
+}

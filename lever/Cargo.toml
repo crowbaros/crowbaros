@@ -6,10 +6,6 @@ license = "MIT"
 publish = false
 description = "Lever, the CrowbarOS service that drives the person's harnesses. Part of Base."
 
-[workspace]
-members = [".", "client"]
-default-members = [".", "client"]
-
 [lib]
 name = "crowbar_lever"
 path = "src/lib.rs"

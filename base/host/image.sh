@@ -24,7 +24,34 @@ set -eu
 unset TMPDIR
 R="$WORK/staging"
 rm -rf "$R" "$WORK/esp.img" "$WORK/root.img"
-cp -a --reflink=auto "$ROOTFS" "$R"
+# When LAB_PACKAGES are requested, cache a reflinked rootfs-lab holding those
+# packages keyed on the base rootfs stamp and package list so lab checks do not
+# reinstall Python/GTK/Qt on every build. A person's image (empty LAB_PACKAGES)
+# always copies directly from the clean ROOTFS and never touches rootfs-lab.
+if [ -n "$LAB_PACKAGES" ]; then
+  LAB_ROOT="$WORK/rootfs-lab"
+  LAB_DONE="$WORK/rootfs-lab.done"
+  ROOT_STAMP=""
+  [ -f "$ROOTFS.done" ] && ROOT_STAMP=$(cat "$ROOTFS.done")
+  ROOT_ID=$(stat -c '%i:%Y' "$ROOTFS")
+  PKGDB_HASH=$(sha256sum "$ROOTFS"/var/db/xbps/pkgdb-*.plist 2>/dev/null || true)
+  WANTED_LAB=$(printf '%s\n%s\n%s\n%s\n%s\n%s\n' "$ROOT_STAMP" "$ROOT_ID" "$KVER" "$PKGDB_HASH" "$REPOS" "$LAB_PACKAGES")
+  if [ ! -d "$LAB_ROOT" ] || [ ! -f "$LAB_DONE" ] || [ "$(cat "$LAB_DONE")" != "$WANTED_LAB" ]; then
+    LAB_PART="$WORK/rootfs-lab.part"
+    rm -rf "$LAB_PART" "$LAB_ROOT" "$LAB_DONE"
+    cp -a --reflink=auto "$ROOTFS" "$LAB_PART"
+    mount --make-rslave /
+    mount --rbind /dev "$LAB_PART/dev"
+    # shellcheck disable=SC2086
+    XBPS_ARCH=x86_64 "$XBPS/xbps-install.static" -y -r "$LAB_PART" -c "$PKGCACHE" -R "$REPOS" $LAB_PACKAGES
+    umount -l "$LAB_PART/dev"
+    mv "$LAB_PART" "$LAB_ROOT"
+    printf '%s' "$WANTED_LAB" > "$LAB_DONE"
+  fi
+  cp -a --reflink=auto "$LAB_ROOT" "$R"
+else
+  cp -a --reflink=auto "$ROOTFS" "$R"
+fi
 rm -rf "$R/var/cache/xbps"
 mkdir -p "$R/var/cache/xbps"
 
@@ -205,20 +232,8 @@ install -D -m 644 "$DESKTOP/mimeapps.list" "$R/etc/xdg/mimeapps.list"
 sed -i 's|^Exec=\(/usr/bin/\)\?chromium\b|Exec=/usr/local/bin/chromium|g' "$R/usr/share/applications/chromium.desktop"
 printf '[Icon Theme]\nInherits=Vanilla-DMZ\n' > "$R/usr/share/icons/default/index.theme"
 
-# The lab's image alone gets LAB_PACKAGES, which its checks need in the guest
-# and a person's image never has. They come from the root's own package index,
-# so they match what the root was installed with, and through the same cache.
-# Their scripts get the host's /dev, as the root's install does: Python's
-# byte-compiles its library, which needs /dev/shm. It is unbound before the
-# root is packed.
-if [ -n "$LAB_PACKAGES" ]; then
-  mount --make-rslave /
-  mount --rbind /dev "$R/dev"
-  # shellcheck disable=SC2086
-  XBPS_ARCH=x86_64 "$XBPS/xbps-install.static" -y -r "$R" -c "$PKGCACHE" -R "$REPOS" $LAB_PACKAGES
-  # The host's mounts under /dev come locked to the bind, so they leave with it.
-  umount -l "$R/dev"
-fi
+# The lab's image alone gets STUB_MODEL and APPIMAGE_RUNTIME (LAB_PACKAGES were
+# already layered into the cached rootfs-lab above).
 if [ -n "${STUB_MODEL:-}" ]; then
   install -D -m 755 "$STUB_MODEL" "$R/usr/local/lib/crowbar-lab/stub-model.py"
 fi
@@ -276,7 +291,7 @@ label: gpt
 start=2048, size=$((ESP_MIB * 2048)), type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name="$ESP_LABEL"
 start=$(((1 + ESP_MIB) * 2048)), size=$((ROOT_MIB * 2048)), type=4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709, name="$ROOT_LABEL"
 PARTS
-dd if="$WORK/esp.img" of="$OUT" bs=1M seek=1 conv=notrunc,sparse status=none
-dd if="$WORK/root.img" of="$OUT" bs=1M seek=$((1 + ESP_MIB)) conv=notrunc,sparse status=none
+python3 "$REPO_ROOT/base/host/place-partition.py" "$WORK/esp.img" "$OUT" 1
+python3 "$REPO_ROOT/base/host/place-partition.py" "$WORK/root.img" "$OUT" $((1 + ESP_MIB))
 rm -f "$WORK/esp.img" "$WORK/root.img"
 rm -rf "$R"

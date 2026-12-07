@@ -1,0 +1,322 @@
+//! Our copy of GPUI keeps each patch `patches/README.md` lists. Each test
+//! reads the prepared source, `gpui-source/`, for what one patch does, so a
+//! move of the copy that drops a patch fails here and not on the desktop.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+fn shell() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn read(path: &Path) -> String {
+    fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+fn source(path: &str) -> String {
+    read(&shell().join("gpui-source").join(path))
+}
+
+/// The text between `start` and the next `end` after it.
+fn between<'a>(text: &'a str, start: &str, end: &str) -> &'a str {
+    let (_, after) = text
+        .split_once(start)
+        .unwrap_or_else(|| panic!("{start:?} is not in the source"));
+    after
+        .split_once(end)
+        .unwrap_or_else(|| panic!("{end:?} does not follow {start:?}"))
+        .0
+}
+
+/// `proc-macro-error2` 2.0.1, the newest there is, re-exports a private
+/// crate (rust-lang/rust#127909). No app of ours may build it.
+#[test]
+fn no_app_builds_proc_macro_error2() {
+    for app in ["../../Cargo.lock", "../gpui-probe/Cargo.lock"] {
+        let lock = read(&shell().join(app));
+        assert!(
+            !lock.contains("name = \"proc-macro-error2\""),
+            "{app} names proc-macro-error2"
+        );
+        assert!(
+            lock.contains("name = \"gpui-pre\""),
+            "{app} names no gpui-pre: is this still GPUI's lockfile?"
+        );
+    }
+}
+
+/// `patches/gpui-pre-0.3.15-layer-shell-stretch.patch`: an axis a layer
+/// surface asked for at zero is asked for at zero again whenever its size is
+/// set, so the compositor goes on stretching it after a display's mode
+/// changes. Feeding the configured size back cropped the bar.
+#[test]
+fn a_stretched_layer_axis_is_asked_for_at_zero_again() {
+    let window = source("gpui_linux/src/linux/wayland/window.rs");
+    assert!(window.contains("stretch_width: width == 0.0,"));
+    assert!(window.contains("stretch_height: height == 0.0,"));
+    let geometry = between(&window, "fn set_geometry(", "\n    }\n");
+    assert!(geometry.contains("if *stretch_width { 0 } else { width as u32 }"));
+    assert!(geometry.contains("if *stretch_height { 0 } else { height as u32 }"));
+    assert!(
+        !geometry.contains("layer_surface.set_size(width as u32, height as u32)"),
+        "a layer surface's configured size is fed back as fixed"
+    );
+}
+
+/// The behavior tests use the same selector as Wayland's actual offer and
+/// send paths. A helper left disconnected would pass while image copy stayed
+/// broken.
+#[test]
+fn wayland_image_clipboard_routes_offers_and_transfers_through_the_tested_selector() {
+    let client = source("gpui_linux/src/linux/wayland/client.rs");
+    let write = between(
+        &client,
+        "    pub(crate) fn write_to_clipboard(",
+        "    pub(crate) fn read_from_primary(",
+    );
+    assert!(write.contains("for mime_type in state.clipboard.mime_types()"));
+    assert!(write.contains("data_source.offer(state.clipboard.self_mime())"));
+    let clipboard = source("gpui_linux/src/linux/wayland/clipboard.rs");
+    assert!(clipboard.contains("data::mime_types(contents.entries())"));
+    assert!(clipboard.contains("data::bytes_for_mime(contents.entries(), &mime_type, &self.self_mime)"));
+    assert!(clipboard.contains("self.send_bytes(fd, bytes)"));
+}
+
+/// `patches/gpui-pre-0.3.15-file-clipboard.patch`: Files reads one format of
+/// the clipboard, knows when its selection changed, and starts a native drag
+/// of its own.
+#[test]
+fn files_clipboard_and_drag_reach_the_app() {
+    let app = source("gpui/src/app.rs");
+    assert!(app.contains("pub fn clipboard_revision(&self) -> u64"));
+    assert!(app.contains("pub fn open_clipboard_mime(&self, mime: &str)"));
+    let window = source("gpui/src/window.rs");
+    assert!(window.contains("pub fn start_external_drag(&self, payload: &crate::ExternalDragPayload)"));
+    let clipboard = source("gpui_linux/src/linux/wayland/clipboard.rs");
+    let set = between(
+        &clipboard,
+        "    pub fn set(&mut self, item: ClipboardItem) {",
+        "\n    }\n",
+    );
+    assert!(set.contains("self.revision += 1;"));
+    let offer = between(&clipboard, "    pub fn set_offer(", "\n    }\n");
+    assert!(offer.contains("self.revision += 1;"));
+    // The Linux platform reaches Wayland's clipboard for both, where the
+    // platform's defaults would answer 0 and nothing.
+    let platform = source("gpui_linux/src/linux/platform.rs");
+    assert!(platform.contains("self.connection.borrow().clipboard_revision()"));
+    assert!(platform.contains("self.connection.borrow().open_clipboard_mime(mime)"));
+    let connection = source("gpui_linux/src/linux/display_connection.rs");
+    assert!(connection.contains("DisplayConnection::Wayland(connection) => connection.clipboard_revision(),"));
+    assert!(connection.contains("DisplayConnection::Wayland(connection) => connection.open_clipboard_mime(mime),"));
+    let client = source("gpui_linux/src/linux/wayland/client.rs");
+    assert!(client.contains("self.0.borrow().clipboard.revision"));
+    assert!(client.contains("self.0.borrow().clipboard.open_clipboard_mime(mime)"));
+    let open = between(
+        &clipboard,
+        "    pub fn open_clipboard_mime(&self, mime: &str)",
+        "\n    }\n",
+    );
+    assert!(open.contains("data::bytes_for_mime("));
+    assert!(open.contains("offer.inner.receive(mime.to_owned(), writer.as_fd());"));
+}
+
+/// Each drag keeps its own list until its source finishes. A target may read
+/// a drop's list after the drop, so an earlier drag whose target reads late
+/// still sends its own list, and its end leaves the drag in progress alone. A
+/// drag offers Copy alone: nothing removes the files after a Move.
+#[test]
+fn each_drag_sends_its_own_list_and_offers_copy() {
+    let client = source("gpui_linux/src/linux/wayland/client.rs");
+    let start = between(&client, "    pub fn start_external_drag(", "\n    }\n");
+    assert!(start.contains("source.set_actions(DndAction::Copy);"));
+    assert!(!start.contains("DndAction::Move"));
+    assert!(start.contains("state.earlier_drags.push((earlier.source, earlier.bytes));"));
+    let send = between(
+        &client,
+        "            (DataSourceKind::Drag, wl_data_source::Event::Send { fd, .. }) => {",
+        "state.clipboard.send_bytes(fd, bytes);",
+    );
+    assert!(send.contains(".filter(|drag| drag.source == *data_source)"));
+    assert!(send.contains(".find(|(source, _)| source == data_source)"));
+    let end = between(
+        &client,
+        "wl_data_source::Event::DndFinished | wl_data_source::Event::Cancelled,",
+        "external_drag.window.handle_input(input);",
+    );
+    let (check, take) = end
+        .split_once("state.external_drag.take()")
+        .expect("the drag in progress is taken when it ends");
+    assert!(check.contains(".is_none_or(|drag| drag.source != *data_source)"));
+    assert!(check.contains("state.earlier_drags.retain(|(source, _)| source != data_source);"));
+    // It stops there: falling through would end the drag in progress.
+    assert!(check.contains("data_source.destroy();\n                    return;"));
+    assert!(take.contains("external_drag.source.destroy();"));
+}
+
+/// The receiver of a clipboard or drag transfer may hand over a blocking
+/// pipe. The event loop writes to it only once it is non-blocking, so a full
+/// pipe waits for room and does not hold every window.
+#[test]
+fn transfers_never_block_the_event_loop() {
+    let clipboard = source("gpui_linux/src/linux/wayland/clipboard.rs");
+    let send = between(
+        &clipboard,
+        "    pub fn send_bytes(&self, fd: OwnedFd, bytes: Vec<u8>) {",
+        "self.loop_handle",
+    );
+    assert!(send.contains("libc::fcntl(raw, libc::F_SETFL, flags | libc::O_NONBLOCK)"));
+}
+
+/// Source is optional in the Wayland protocol. Axis + Frame must reach the
+/// tested selector, and both representations must be consumed once per frame.
+#[test]
+fn wayland_axis_frames_do_not_require_an_axis_source() {
+    let client = source("gpui_linux/src/linux/wayland/client.rs");
+    assert!(!client.contains("axis_source: AxisSource"));
+    let axis = between(
+        &client,
+        "            wl_pointer::Event::Axis {",
+        "            wl_pointer::Event::AxisDiscrete {",
+    );
+    assert!(axis.contains(".continuous_scroll_delta"));
+    assert!(
+        !axis.contains("return;"),
+        "bare Axis must not be dropped based on a source"
+    );
+    let frame = between(
+        &client,
+        "            wl_pointer::Event::Frame => {",
+        "            _ => {}",
+    );
+    assert!(frame.contains("state.continuous_scroll_delta.take()"));
+    assert!(frame.contains("state.discrete_scroll_delta.take()"));
+    assert!(frame.contains("scroll_delta(continuous, discrete)"));
+    assert_eq!(frame.matches("PlatformInput::Scroll(").count(), 1);
+}
+
+/// `patches/gpui-pre-0.3.15-server-decorations.patch`: Fulcrum offers no
+/// decoration protocol and draws each window's frame itself. A window that
+/// asked for server-side decorations keeps them, so the component library
+/// draws no shadow of its own and the window keeps the size it asked for.
+#[test]
+fn a_window_keeps_the_decorations_it_asked_for_without_a_decoration_protocol() {
+    let window = source("gpui_linux/src/linux/wayland/window.rs");
+    let request = between(
+        &window,
+        "    fn request_decorations(&self, decorations: WindowDecorations) {",
+        "\n    }\n",
+    );
+    let (_, fallback) = request
+        .split_once("            None => {")
+        .expect("request_decorations handles a compositor with no decoration protocol");
+    assert!(fallback.contains("state.decorations = decorations;"));
+    assert!(
+        !fallback.contains("state.decorations = WindowDecorations::Client;"),
+        "a window is moved to client-side decorations it did not ask for"
+    );
+}
+
+/// `patches/gpui-pre-0.3.15-emoji-families.patch`: a color emoji face, which
+/// has no Latin `m`, is still a primary font when asked for by name.
+#[test]
+fn a_named_emoji_face_is_a_primary_font() {
+    let fonts = source("gpui_wgpu/src/cosmic_text_system.rs");
+    let guard = between(&fonts, "if font.as_swash().charmap().map('m') == 0", "{");
+    assert!(guard.contains("&& !check_is_known_emoji_font(&postscript_name)"));
+}
+
+/// `patches/gpui-pre-0.3.15-run-backgrounds.patch`: the background of a run
+/// of text is as tall as the line's letters, so code in a sentence that wraps
+/// shows as one piece on each line and not as one block.
+#[test]
+fn a_runs_background_is_as_tall_as_its_letters() {
+    let line = source("gpui/src/text_system/line.rs");
+    let background = between(&line, "fn run_background(", "\n}\n");
+    assert!(background.contains("(layout.ascent + layout.descent).min(line_height)"));
+    assert!(background.contains("origin.y + above"));
+    // Every background a line paints goes through it: none is the line's own height.
+    let painter = between(&line, "fn paint_line_background(", "fn run_background(");
+    assert_eq!(painter.matches("window.paint_quad(run_background(").count(), 3);
+    assert_eq!(painter.matches("window.paint_quad(").count(), 3);
+}
+
+/// `patches/gpui-pre-0.3.15-a11y-tree.patch`: Wayland sets AccessKit's root
+/// window bounds (zed#67304) so AT-SPI `GetExtents` gives the window's size
+/// instead of an invalid box, `StatefulInteractiveElement` exposes
+/// `aria_disabled`, and `TestWindow` captures `TreeUpdate`s for our shared
+/// tree audit test.
+#[test]
+fn wayland_sets_a11y_root_bounds_and_test_window_captures_tree_updates() {
+    let wayland = source("gpui_linux/src/linux/wayland/window.rs");
+    assert!(wayland.contains("fn sync_a11y_window_bounds("));
+    assert!(wayland.contains("adapter.set_root_window_bounds(rect, rect)"));
+    let init = between(&wayland, "fn a11y_init(", "fn a11y_tree_update(");
+    assert!(init.contains("sync_a11y_window_bounds(&mut state)"));
+    let bounds = between(&wayland, "fn a11y_update_window_bounds(", "\n}\n");
+    assert!(bounds.contains("sync_a11y_window_bounds(&mut state)"));
+    let resize = between(&wayland, "pub fn set_size_and_scale(", "fn notify_resize(");
+    assert!(resize.contains("sync_a11y_window_bounds(&mut state)"));
+    let div = source("gpui/src/elements/div.rs");
+    assert!(div.contains("fn aria_disabled("));
+    assert!(div.contains("node.set_disabled()"));
+    let test_window = source("gpui/src/platform/test/window.rs");
+    assert!(test_window.contains("pub fn activate_a11y("));
+    assert!(test_window.contains("pub fn last_a11y_tree_update("));
+}
+
+/// `patches/gpui-pre-0.3.15-a11y-scroll-clip.patch`: a node's AccessKit
+/// bounds are the part of it its ancestors draw, so a control cut off by a
+/// scroll view reports its visible part, and one wholly out of view is hidden
+/// (zed#66730) with no bounds and no place for an action to click. `crowbar-ui`'s
+/// `tree_check` tests show both through a test window.
+#[test]
+fn a11y_bounds_are_clipped_to_what_is_drawn() {
+    let element = source("gpui/src/element.rs");
+    let node = between(
+        &element,
+        "let mut node = accesskit::Node::new(role);",
+        "window.a11y.nodes.push(",
+    );
+    assert!(node.contains("if bounds.is_empty() || bounds.intersects(&mask) {"));
+    assert!(node.contains("let shown = bounds.intersect(&mask);"));
+    assert!(node.contains("x0: (shown.origin.x.0 * scale) as f64,"));
+    assert!(
+        !node.contains("x0: (bounds.origin.x.0 * scale) as f64,"),
+        "a node reports its unclipped bounds"
+    );
+    assert!(node.contains("window.a11y.node_bounds.insert(node_id, shown);"));
+    assert!(node.contains("node.set_hidden();"));
+    let test_window = source("gpui/src/platform/test/window.rs");
+    assert!(test_window.contains("pub fn simulate_a11y_action("));
+}
+
+/// `patches/gpui-pre-0.3.15-pointer-leave.patch`: once the pointer leaves a
+/// window, nothing in it is hovered and a tooltip goes, though no move off
+/// the element came first (#615). `libs/crowbar-ui/tests/pointer_leave.rs`
+/// drives it through GPUI's test window.
+#[test]
+fn nothing_is_hovered_once_the_pointer_leaves_the_window() {
+    let window = source("gpui/src/window.rs");
+    let hit_test = between(&window, "fn pointer_hit_test(", "\n    }\n");
+    assert!(hit_test.contains("if self.pointer_left {"));
+    assert!(hit_test.contains("HitTest::default()"));
+    assert!(window.contains("self.mouse_hit_test = self.pointer_hit_test(&self.next_frame);"));
+    assert!(window.contains("self.mouse_hit_test = self.pointer_hit_test(&self.rendered_frame);"));
+    let exited = between(&window, "PlatformInput::MouseExited(mouse_exited) => {", "}");
+    assert!(exited.contains("self.refresh();"));
+    let placed = between(
+        &window,
+        "// window first, and is back with the next event that places it.",
+        "\n        }\n",
+    );
+    assert!(placed.contains("PlatformInput::MouseExited(_) | PlatformInput::FileDrop(FileDropEvent::Exited) => {"));
+    assert!(placed.contains("PlatformInput::FileDrop(_) | PlatformInput::MousePressure(_) => {}"));
+    let div = source("gpui/src/elements/div.rs");
+    let tooltips = between(&div, "fn register_tooltip_mouse_handlers(", "\n}\n");
+    assert!(tooltips.contains("move |_: &MouseExitEvent, phase, window: &mut Window, _cx| {"));
+    let prepaint = between(&div, "let check_is_hovered_during_prepaint = Rc::new({", "});");
+    assert!(prepaint.contains("&& !window.pointer_left()"));
+}

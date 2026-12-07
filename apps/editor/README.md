@@ -33,7 +33,7 @@ From this directory, with the GPUI build dependencies used by Base installed:
 python3 ../shell/packaging/prepare-gpui.py
 cargo build --release --locked
 cargo test --locked
-target/release/crowbaros-editor README.md Cargo.toml
+../../target/release/crowbaros-editor README.md Cargo.toml
 ```
 
 From the repository root, `lab/void/desktop_check.py` builds Editor in Base’s

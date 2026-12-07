@@ -71,13 +71,13 @@ directory:
 python3 ../shell/packaging/prepare-gpui.py
 cargo build --release --locked
 cargo test --release --locked
-target/release/crowbaros-files --version
+../../target/release/crowbaros-files --version
 ```
 
 Pass an optional path or `file://` URI to open directly at that location:
 
 ```sh
-target/release/crowbaros-files ~/Code
+../../target/release/crowbaros-files ~/Code
 ```
 
 ## Keyboard shortcuts

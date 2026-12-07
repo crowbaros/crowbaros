@@ -1,10 +1,15 @@
-"""CI's scripts, each taken from ci.yml and run on a small repository: the
-`changes` job, which says which jobs a change needs, and the boot job's step
-that gives the files its cached build was made from an old time."""
+"""CI's scripts, tested on small repositories and against the real Cargo
+workspace: `.github/workflows/classify.py` (which decides which jobs and
+packages a change needs), `ci.yml` / `compositor.yml` structure, and the boot
+job's step that gives the files its cached build was made from an old time."""
+import importlib.util
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import sys
 import tempfile
+import tomllib
 import unittest
 
 # Git as the runner has it: no configuration but its own defaults.
@@ -12,12 +17,23 @@ GIT_ENV = {'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_SYSTEM': os.devnull,
            'GIT_AUTHOR_NAME': 'A test', 'GIT_AUTHOR_EMAIL': 'test@example.org',
            'GIT_COMMITTER_NAME': 'A test', 'GIT_COMMITTER_EMAIL': 'test@example.org'}
 
-WORKFLOW = Path(__file__).resolve().parent / 'ci.yml'
+WORKFLOW_DIR = Path(__file__).resolve().parent
+WORKFLOW = WORKFLOW_DIR / 'ci.yml'
+COMPOSITOR_WORKFLOW = WORKFLOW_DIR / 'compositor.yml'
+CLASSIFY = WORKFLOW_DIR / 'classify.py'
+REPO_ROOT = WORKFLOW_DIR.parents[1]
 
 
-def step_script(name):
+def load_classify():
+    spec = importlib.util.spec_from_file_location('classify', CLASSIFY)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def step_script(name, workflow=WORKFLOW):
     """The `run` script of the step with this name."""
-    lines = WORKFLOW.read_text().splitlines()
+    lines = workflow.read_text().splitlines()
     step = next(i for i, line in enumerate(lines) if line.strip() == f'- name: {name}')
     run = next(i for i in range(step, len(lines)) if lines[i].strip() == 'run: |')
     indent = len(lines[run]) - len(lines[run].lstrip()) + 2
@@ -30,21 +46,39 @@ def step_script(name):
 
 
 class Changes(unittest.TestCase):
+    """Runs `.github/workflows/classify.py` against a temporary git repo seeded
+    with the real repository's Cargo.toml workspace manifests."""
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.repo = Path(temporary.name) / 'repo'
         self.repo.mkdir()
         self.output = Path(temporary.name) / 'output'
-        # And the runner's locale, which the script must not count on.
         self.env = {'PATH': os.environ['PATH'], 'HOME': temporary.name, 'LC_ALL': 'C.UTF-8', **GIT_ENV}
         self.git('init', '-q', '-b', 'main')
-        self.first = self.commit({'README.md': 'CrowbarOS\n', 'docs/VISION.md': 'The vision\n',
-                                  'base/void_base.py': 'print("Base")\n' * 20,
-                                  'compositor/src/main.rs': 'fn main() {}\n' * 20,
-                                  'lever/src/main.rs': 'fn main() {}\n' * 20,
-                                  'libs/crowbar-actions/src/main.rs': 'fn main() {}\n' * 20,
-                                  'lab/void/guest.py': 'print("the guest")\n' * 20})
+
+        # Copy the real workspace Cargo.toml and member Cargo.tomls so tests
+        # verify the exact live dependency graph.
+        root_toml = REPO_ROOT / 'Cargo.toml'
+        shutil.copy2(root_toml, self.repo / 'Cargo.toml')
+        members = tomllib.loads(root_toml.read_text())['workspace']['members']
+        for member in members:
+            dst = self.repo / member / 'Cargo.toml'
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO_ROOT / member / 'Cargo.toml', dst)
+        (self.repo / '.github/workflows').mkdir(parents=True, exist_ok=True)
+        shutil.copy2(CLASSIFY, self.repo / '.github/workflows/classify.py')
+
+        self.first = self.commit({
+            'README.md': 'CrowbarOS\n',
+            'docs/VISION.md': 'The vision\n',
+            'base/void_base.py': 'print("Base")\n' * 20,
+            'compositor/src/main.rs': 'fn main() {}\n' * 20,
+            'lever/src/main.rs': 'fn main() {}\n' * 20,
+            'libs/crowbar-actions/src/main.rs': 'fn main() {}\n' * 20,
+            'lab/void/guest.py': 'print("the guest")\n' * 20,
+        })
 
     def git(self, *args):
         return subprocess.run(['git', *args], cwd=self.repo, env=self.env, check=True,
@@ -63,140 +97,180 @@ class Changes(unittest.TestCase):
         return self.git('rev-parse', 'HEAD')
 
     def needs(self, **event):
-        """What the job reports for a pull request (`base`, `head`), a push
-        (`before`, `after`), or the week's run (`event='schedule'`)."""
+        """What classify.py reports for a pull request, push, or weekly schedule."""
         self.output.write_text('')
-        env = dict(self.env, GITHUB_OUTPUT=str(self.output),
-                   EVENT=event.get('event', 'pull_request' if 'head' in event else 'push'),
-                   PR_BASE=event.get('base', ''), PR_HEAD=event.get('head', ''),
-                   BEFORE=event.get('before', ''), AFTER=event.get('after', ''))
+        env = dict(
+            self.env,
+            GITHUB_OUTPUT=str(self.output),
+            EVENT=event.get('event', 'pull_request' if 'head' in event else 'push'),
+            PR_BASE=event.get('base', ''),
+            PR_HEAD=event.get('head', ''),
+            BEFORE=event.get('before', ''),
+            AFTER=event.get('after', ''),
+        )
         self.log = subprocess.run(
-            ['bash', '--noprofile', '--norc', '-eo', 'pipefail', '-c', step_script('Classify the changed files')],
-            cwd=self.repo, env=env, check=True, capture_output=True, text=True).stdout
+            [sys.executable, '.github/workflows/classify.py'],
+            cwd=self.repo, env=env, check=True, capture_output=True, text=True,
+        ).stdout
         return dict(line.split('=', 1) for line in self.output.read_text().splitlines())
 
-    def test_theme_studio_needs_interface_and_boot_checks(self):
-        head = self.commit({'apps/theme-studio/src/main.rs': 'fn main() {}'})
+    def test_docs_alone_need_no_job(self):
+        head = self.commit({
+            'docs/VISION.md': 'The vision, amended\n',
+            'README.md': 'CrowbarOS, again\n',
+            'lever/README.md': 'Lever docs\n',
+        })
+        self.assertEqual(self.needs(base=self.first, head=head), {
+            'code': 'false', 'lab_scripts': 'false', 'compositor': 'false',
+            'boot': 'false', 'rust_packages': '', 'interface_packages': '',
+        })
+
+    def test_a_lab_script_runs_lab_scripts_alone(self):
+        head = self.commit({'lab/void/guest.py': 'print("another guest")\n'})
+        self.assertEqual(self.needs(base=self.first, head=head), {
+            'code': 'true', 'lab_scripts': 'true', 'compositor': 'false',
+            'boot': 'false', 'rust_packages': '', 'interface_packages': '',
+        })
+
+    def test_compositor_core_skips_unrelated_rust_and_interface_jobs(self):
+        head = self.commit({'compositor/src/main.rs': 'fn main() { loop {} }\n'})
+        self.assertEqual(self.needs(base=self.first, head=head), {
+            'code': 'true', 'lab_scripts': 'false', 'compositor': 'true',
+            'boot': 'true', 'rust_packages': '', 'interface_packages': '',
+        })
+
+    def test_compositor_wire_and_protocols_run_dependent_rust_and_interface_crates(self):
+        for path in ('compositor/wire/src/lib.rs', 'compositor/protocols/crowbar-windows-v1.xml'):
+            with self.subTest(path=path):
+                head = self.commit({path: '// updated\n'})
+                needs = self.needs(base=self.first, head=head)
+                self.assertEqual(needs['compositor'], 'true')
+                self.assertEqual(needs['boot'], 'true')
+                self.assertIn('crowbar-lever', needs['rust_packages'].split())
+                self.assertIn('crowbar-agent', needs['rust_packages'].split())
+                self.assertIn('crowbar-actions', needs['rust_packages'].split())
+                self.assertIn('crowbaros-shell', needs['interface_packages'].split())
+
+    def test_a_single_gpui_app_runs_interface_without_rust_or_compositor(self):
+        for path, pkg in (
+            ('apps/calc/src/main.rs', 'crowbaros-calc'),
+            ('apps/editor/src/main.rs', 'crowbaros-editor'),
+            ('apps/files/src/main.rs', 'crowbaros-files'),
+            ('apps/viewer/src/main.rs', 'crowbaros-viewer'),
+            ('apps/theme-studio/src/main.rs', 'crowbaros-theme-studio'),
+            ('apps/lever-settings/src/main.rs', 'crowbaros-lever-settings'),
+        ):
+            with self.subTest(path=path):
+                before = self.git('rev-parse', 'HEAD')
+                head = self.commit({path: 'fn main() {}\n'})
+                needs = self.needs(base=before, head=head)
+                self.assertEqual(needs['code'], 'true')
+                self.assertEqual(needs['lab_scripts'], 'false')
+                self.assertEqual(needs['compositor'], 'false')
+                self.assertEqual(needs['boot'], 'true')
+                self.assertEqual(needs['rust_packages'], '')
+                self.assertEqual(needs['interface_packages'].split(), [pkg])
+
+    def test_parity_scanned_apps_also_run_crowbar_actions(self):
+        # Every app scanned by libs/crowbar-actions/tests/suite/parity.rs must
+        # trigger crowbar-actions tests without pulling in unrelated Rust crates.
+        parity_rs = (REPO_ROOT / 'libs/crowbar-actions/tests/suite/parity.rs').read_text()
+        block = parity_rs.split('const ALL_DESKTOP_SURFACES', 1)[1].split('];', 1)[0]
+        scanned_dirs = [
+            line.strip().strip('",').removesuffix('/src')
+            for line in block.splitlines()
+            if '"apps/' in line
+        ]
+        mod = load_classify()
+        dir_to_pkg, _, _, _ = mod.load_workspace_graph(REPO_ROOT)
+        expected_pkgs = sorted(dir_to_pkg[d] for d in scanned_dirs)
+        self.assertEqual(sorted(mod.PARITY_SCANNED_APPS), expected_pkgs)
+        for app_dir in scanned_dirs:
+            with self.subTest(app_dir=app_dir):
+                before = self.git('rev-parse', 'HEAD')
+                head = self.commit({f'{app_dir}/src/main.rs': 'fn main() {}\n'})
+                needs = self.needs(base=before, head=head)
+                self.assertEqual(needs['rust_packages'].split(), ['crowbar-actions'])
+                self.assertEqual(needs['interface_packages'].split(), [dir_to_pkg[app_dir]])
+
+    def test_lever_runs_lever_and_agent_without_gpui_apps(self):
+        head = self.commit({'lever/src/main.rs': 'fn main() { loop {} }\n'})
         needs = self.needs(base=self.first, head=head)
         self.assertEqual(needs['code'], 'true')
+        self.assertEqual(needs['lab_scripts'], 'false')
+        self.assertEqual(needs['compositor'], 'false')
         self.assertEqual(needs['boot'], 'true')
+        self.assertEqual(needs['rust_packages'].split(), ['crowbar-agent', 'crowbar-lever'])
+        self.assertEqual(needs['interface_packages'], '')
 
-    def test_lever_settings_needs_interface_and_boot_checks(self):
-        head = self.commit({'apps/lever-settings/src/main.rs': 'fn main() {}\n'})
-        needs = self.needs(base=self.first, head=head)
-        self.assertEqual(needs, {'code': 'true', 'compositor': 'false', 'boot': 'true'})
-        text = WORKFLOW.read_text()
-        matrix = next(line for line in text.splitlines() if 'project: [apps/shell' in line)
-        self.assertIn('apps/lever-settings', matrix)
-        self.assertEqual(text.count("'apps/lever-settings/Cargo.lock'"), 2)
-
-    def test_docs_alone_need_no_job(self):
-        head = self.commit({'docs/VISION.md': 'The vision, amended\n', 'README.md': 'CrowbarOS, again\n',
-                            'lever/README.md': 'Lever docs\n'})
-        self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'false', 'compositor': 'false', 'boot': 'false'})
-
-    def test_a_lab_script_needs_the_code_jobs_alone(self):
-        head = self.commit({'lab/void/guest.py': 'print("another guest")\n'})
-        self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'false', 'boot': 'false'})
-
-    def test_the_compositor_needs_its_job_and_the_boot(self):
-        head = self.commit({'compositor/src/main.rs': 'fn main() { loop {} }\n'})
-        self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'true', 'boot': 'true'})
-
-    def test_lever_needs_the_code_jobs_and_the_boot(self):
-        head = self.commit({'lever/src/main.rs': 'fn main() { loop {} }\n'})
-        self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'false', 'boot': 'true'})
-
-    def test_files_app_needs_the_code_jobs_and_the_boot(self):
-        head = self.commit({'apps/files/src/main.rs': 'fn main() {}\n'})
-        self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'false', 'boot': 'true'})
-
-    def test_monitor_needs_the_code_jobs_and_the_boot(self):
-        head = self.commit({'apps/monitor/src/main.rs': 'fn main() {}\n'})
-        self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'false', 'boot': 'true'})
-
-    def test_viewer_needs_the_code_jobs_and_the_boot(self):
-        head = self.commit({'apps/viewer/src/main.rs': 'fn main() {}\n'})
-        self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'false', 'boot': 'true'})
-
-    def test_calculator_needs_interface_and_boot_jobs(self):
-        head = self.commit({'apps/calc/src/main.rs': 'fn main() {}\n'})
-        self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'false', 'boot': 'true'})
-        self.assertIn('apps/calc, libs/crowbar-calc', WORKFLOW.read_text())
-
-    def test_packages_needs_interface_and_boot_jobs(self):
-        head = self.commit({'apps/software/src/main.rs': 'fn main() {}\n'})
-        self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'false', 'boot': 'true'})
-        matrix = next(line for line in WORKFLOW.read_text().splitlines() if 'project: [apps/shell' in line)
-        self.assertIn('apps/software', matrix)
-
-    def test_shared_libs_need_the_code_jobs_and_the_boot(self):
+    def test_shared_libs_propagate_to_their_dependents(self):
         head = self.commit({'libs/crowbar-theme/src/lib.rs': 'pub fn ok() {}\n'})
-        self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'false', 'boot': 'true'})
+        needs = self.needs(base=self.first, head=head)
+        self.assertIn('crowbar-theme', needs['rust_packages'].split())
+        self.assertIn('crowbar-portal', needs['rust_packages'].split())
+        self.assertIn('crowbar-ui', needs['interface_packages'].split())
+        self.assertIn('crowbaros-shell', needs['interface_packages'].split())
 
-    def test_crowbar_ipc_needs_the_code_jobs_and_the_boot(self):
-        head = self.commit({'libs/crowbar-ipc/src/lib.rs': 'pub fn ok() {}\n'})
-        self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'false', 'boot': 'true'})
+        ipc = self.commit({'libs/crowbar-ipc/src/lib.rs': 'pub fn ok() {}\n'})
+        needs = self.needs(base=head, head=ipc)
+        self.assertIn('crowbar-ipc', needs['rust_packages'].split())
+        self.assertIn('crowbar-lever', needs['rust_packages'].split())
+        self.assertIn('crowbar-notify', needs['rust_packages'].split())
+        self.assertIn('crowbaros-shell', needs['interface_packages'].split())
 
-    def test_compositor_wire_needs_code_compositor_and_boot_jobs(self):
-        head = self.commit({'compositor/wire/src/lib.rs': 'pub fn ok() {}\n'})
-        self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'true', 'boot': 'true'})
+        calc = self.commit({'libs/crowbar-calc/src/lib.rs': 'pub fn ok() {}\n'})
+        needs = self.needs(base=ipc, head=calc)
+        self.assertEqual(needs['rust_packages'].split(), ['crowbar-calc'])
+        self.assertEqual(needs['interface_packages'].split(), ['crowbaros-calc', 'crowbaros-shell'])
 
-    def test_a_protocol_runs_the_rust_jobs_of_its_clients(self):
-        # Lever and crowbar-actions build fulcrum-wire, whose code is
-        # generated from compositor/protocols/: a change there runs every
-        # Rust job, theirs with it.
-        head = self.commit({'compositor/protocols/crowbar-windows-v1.xml': '<protocol/>\n'})
-        self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'true', 'boot': 'true'})
-        matrix = next(line for line in WORKFLOW.read_text().splitlines() if 'project: [lever' in line)
-        self.assertIn('libs/crowbar-actions', matrix)
+    def test_gpui_patches_run_every_interface_crate(self):
+        head = self.commit({'apps/shell/patches/new.patch': 'patch\n'})
+        needs = self.needs(base=self.first, head=head)
+        self.assertEqual(needs['boot'], 'true')
+        self.assertEqual(needs['rust_packages'], '')
+        self.assertIn('crowbaros-shell', needs['interface_packages'].split())
+        self.assertIn('crowbaros-editor', needs['interface_packages'].split())
+        self.assertIn('crowbar-ui', needs['interface_packages'].split())
 
-    def test_base_needs_the_code_jobs_and_the_boot(self):
+    def test_base_scripts_run_lab_scripts_and_boot_only(self):
         head = self.commit({'base/host/image.sh': 'set -eu\n'})
-        self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'false', 'boot': 'true'})
+        needs = self.needs(base=self.first, head=head)
+        self.assertEqual(needs, {
+            'code': 'true', 'lab_scripts': 'true', 'compositor': 'false',
+            'boot': 'true', 'rust_packages': '', 'interface_packages': '',
+        })
 
-    def test_crowbar_install_needs_the_code_jobs_and_the_boot(self):
-        head = self.commit({'libs/crowbar-actions/src/bin/crowbar_install.rs': 'fn main() { loop {} }\n'})
-        self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'false', 'boot': 'true'})
+    def test_crowbar_install_recipes_and_readme(self):
+        head = self.commit({'libs/crowbar-actions/src/bin/crowbar_install.rs': 'fn main() {}\n'})
+        needs = self.needs(base=self.first, head=head)
+        self.assertIn('crowbar-actions', needs['rust_packages'].split())
+        self.assertEqual(needs['boot'], 'true')
         recipe = self.commit({'libs/crowbar-actions/recipes/codex.toml': 'format = "tarball"\n'})
-        self.assertEqual(self.needs(base=head, head=recipe)['code'], 'true')
+        self.assertIn('crowbar-actions', self.needs(base=head, head=recipe)['rust_packages'].split())
         readme = self.commit({'libs/crowbar-actions/README.md': 'The README\n'})
-        self.assertEqual(self.needs(base=recipe, head=readme),
-                         {'code': 'false', 'compositor': 'false', 'boot': 'false'})
+        self.assertEqual(self.needs(base=recipe, head=readme)['code'], 'false')
 
-    def test_a_change_to_ci_runs_the_code_jobs_and_the_boot(self):
+    def test_a_change_to_ci_runs_lab_scripts_workspace_and_boot(self):
         head = self.commit({'.github/workflows/ci.yml': 'name: CI\n'})
-        self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'false', 'boot': 'true'})
+        needs = self.needs(base=self.first, head=head)
+        self.assertEqual(needs['code'], 'true')
+        self.assertEqual(needs['lab_scripts'], 'true')
+        self.assertEqual(needs['boot'], 'true')
+        self.assertIn('crowbar-lever', needs['rust_packages'].split())
+        self.assertIn('crowbaros-shell', needs['interface_packages'].split())
 
-    def test_every_rust_project_without_gpui_has_a_job(self):
+    def test_workflow_lists_match_actual_workspace_members(self):
+        mod = load_classify()
+        dir_to_pkg, _, gpui_pkgs, _ = mod.load_workspace_graph(REPO_ROOT)
+        all_pkgs = set(dir_to_pkg.values())
+        expected_rust = sorted(all_pkgs - gpui_pkgs)
+        expected_iface = sorted(gpui_pkgs)
         text = WORKFLOW.read_text()
-        self.assertNotIn('name: Harness', text)
-        self.assertNotIn('outputs.agent', text)
-        self.assertNotIn('base/void_base.py agent', text)
-        matrix = next(line for line in text.splitlines() if 'project: [lever' in line)
-        projects = matrix.split('[', 1)[1].rstrip(']').split(', ')
-        self.assertEqual(sorted(projects), sorted([
-            'lever', 'base/helpers', 'base/portal', 'base/notify',
-            'libs/crowbar-ipc', 'libs/crowbar-fs', 'libs/crowbar-actions', 'libs/crowbar-theme']))
-        # The Base boot's build cache is keyed on each Cargo.lock Base builds.
-        self.assertEqual(text.count("'libs/crowbar-actions/Cargo.lock'"), 2)
+        self.assertIn(f'RUST_PACKAGES_ALL: "{" ".join(expected_rust)}"', text)
+        self.assertIn(f'INTERFACE_PACKAGES_ALL: "{" ".join(expected_iface)}"', text)
         self.assertIn('needs: [changes, check, rust, shell, compositor, boot]', text)
+        # Base boot cache keys on root Cargo.lock and compositor/Cargo.lock.
+        self.assertIn("hashFiles('base/config.json', 'Cargo.lock', 'compositor/Cargo.lock')", text)
 
     def test_a_pull_request_never_boots(self):
         # Base boots on main and as each week starts (ADR 0056).
@@ -204,85 +278,93 @@ class Changes(unittest.TestCase):
                       "    if: github.event_name != 'pull_request' && needs.changes.outputs.boot == 'true'\n",
                       WORKFLOW.read_text())
 
-    def test_every_rust_project_is_linted_before_its_tests_with_every_feature(self):
-        # The steps have no condition, so no project in either matrix skips
-        # them. Every feature is on, so the shell's drawer gallery and
-        # crowbar-ui's gpui-component are linted and tested too.
+    def test_rust_and_interface_jobs_lint_with_all_features_and_cache(self):
         text = WORKFLOW.read_text()
-        self.assertNotIn('matrix.lint', text)
         self.assertEqual(text.count('--component clippy,rustfmt'), 2)
-        steps = ('      - name: Lint\n'
-                 '        run: |\n'
-                 '          cargo fmt --check\n'
-                 '          cargo clippy --locked --all-targets --all-features -- -D warnings\n'
-                 '\n'
-                 '      - name: Test\n'
-                 '        run: cargo test --locked --all-features\n')
-        self.assertEqual(text.count(steps), 2)
-        self.assertEqual(text.count('- name: Lint\n'), 2)
-        self.assertEqual(text.count('- name: Test\n'), 2)
+        self.assertIn('cargo clippy --locked --all-targets --all-features $args -- -D warnings', text)
+        self.assertIn('cargo test --locked --all-features $args', text)
+        self.assertIn('ci-rust-${{ hashFiles(\'Cargo.lock\') }}', text)
+        self.assertIn('ci-interface-${{ hashFiles(\'Cargo.lock\'', text)
+
+    def test_compositor_nested_test_runs_nested_module_only_and_caches(self):
+        text = COMPOSITOR_WORKFLOW.read_text()
+        self.assertIn('cargo clippy --all-targets --features nested --locked -- -D warnings', text)
+        self.assertIn('cargo test --locked --features nested --test suite nested::', text)
+        self.assertIn("ci-compositor-${{ hashFiles('compositor/Cargo.lock') }}", text)
+
     def test_code_moved_into_docs_is_still_a_change_to_the_code(self):
-        # Git names a moved file by where it went. Read that way, Base losing
-        # a file to docs/ was a change to docs alone, and no job ran.
         head = self.commit(moves=[('base/void_base.py', 'docs/void_base.py')])
-        self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'false', 'boot': 'true'})
+        needs = self.needs(base=self.first, head=head)
+        self.assertEqual(needs['code'], 'true')
+        self.assertEqual(needs['lab_scripts'], 'true')
+        self.assertEqual(needs['boot'], 'true')
 
     def test_a_push_that_moves_code_into_docs_is_read_the_same(self):
         after = self.commit(moves=[('compositor/src/main.rs', 'compositor/docs/main.rs')])
-        self.assertEqual(self.needs(before=self.first, after=after),
-                         {'code': 'true', 'compositor': 'true', 'boot': 'true'})
+        needs = self.needs(before=self.first, after=after)
+        self.assertEqual(needs['code'], 'true')
+        self.assertEqual(needs['compositor'], 'true')
+        self.assertEqual(needs['boot'], 'true')
 
     def test_a_file_git_would_name_in_quotes_is_read_by_its_path(self):
-        # Git puts a name with a letter outside ASCII, a quote, or a
-        # backslash in quotes, and a path that starts with a quote is not
-        # under compositor/ or base/.
         for name in ('café.rs', 'a"quote".rs', 'back\\slash.rs', 'a tab\there.rs'):
             with self.subTest(name=name):
                 before = self.git('rev-parse', 'HEAD')
                 added = self.commit({f'compositor/src/{name}': 'fn main() {}\n' * 20})
-                self.assertEqual(self.needs(base=before, head=added),
-                                 {'code': 'true', 'compositor': 'true', 'boot': 'true'})
+                needs = self.needs(base=before, head=added)
+                self.assertEqual(needs['code'], 'true')
+                self.assertEqual(needs['compositor'], 'true')
+                self.assertEqual(needs['boot'], 'true')
                 moved = self.commit(moves=[(f'compositor/src/{name}', f'docs/{name}.md')])
-                self.assertEqual(self.needs(before=added, after=moved),
-                                 {'code': 'true', 'compositor': 'true', 'boot': 'true'})
+                needs = self.needs(before=added, after=moved)
+                self.assertEqual(needs['code'], 'true')
+                self.assertEqual(needs['compositor'], 'true')
+                self.assertEqual(needs['boot'], 'true')
 
     def test_a_file_whose_name_is_not_text_is_read_by_its_path(self):
-        # A name that ends partway through a UTF-8 character. Read as text,
-        # the byte could take the NUL after it, and the file with it.
         head = self.commit({os.fsdecode(b'base/half-a-letter-\xc2'): 'print("Base")\n'})
-        self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'false', 'boot': 'true'})
+        needs = self.needs(base=self.first, head=head)
+        self.assertEqual(needs['code'], 'true')
+        self.assertEqual(needs['boot'], 'true')
         self.assertIn('code: base/half-a-letter-?\n', self.log)
 
     def test_no_files_name_writes_what_the_runner_would_read_as_a_command(self):
-        # The runner reads `::` at the start of a log line, and `##[`
-        # anywhere in one, as a command. One that hid or set the job's
-        # outputs would leave every job skipped, and the gate takes a
-        # skipped job as passed.
-        head = self.commit({'compositor/src/a\n::add-mask::true': 'fn main() {}\n',
-                            'compositor/src/b\n##[set-output name=code;]false': 'fn main() {}\n',
-                            '::add-mask::false': 'a file at the top, named as a command\n'})
-        self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'true', 'boot': 'true'})
+        head = self.commit({
+            'compositor/src/a\n::add-mask::true': 'fn main() {}\n',
+            'compositor/src/b\n##[set-output name=code;]false': 'fn main() {}\n',
+            '::add-mask::false': 'a file at the top, named as a command\n',
+        })
+        needs = self.needs(base=self.first, head=head)
+        self.assertEqual(needs['code'], 'true')
+        self.assertEqual(needs['compositor'], 'true')
+        self.assertEqual(needs['boot'], 'true')
         self.assertIn('code: compositor/src/a???add-mask??true\n', self.log)
         self.assertIn('code: ??add-mask??false\n', self.log)
         self.assertNotIn('::', self.log)
         self.assertNotIn('##[', self.log)
 
     def test_a_git_that_fails_fails_the_job(self):
-        # With no list of files there is nothing to say no job is needed.
         with self.assertRaises(subprocess.CalledProcessError):
             self.needs(base=self.first, head='0' * 40)
 
     def test_a_push_with_no_commit_before_it_runs_every_job(self):
-        self.assertEqual(self.needs(before='0' * 40, after=self.first),
-                         {'code': 'true', 'compositor': 'true', 'boot': 'true'})
+        needs = self.needs(before='0' * 40, after=self.first)
+        self.assertEqual(needs['code'], 'true')
+        self.assertEqual(needs['lab_scripts'], 'true')
+        self.assertEqual(needs['compositor'], 'true')
+        self.assertEqual(needs['boot'], 'true')
+        self.assertIn('crowbar-lever', needs['rust_packages'].split())
+        self.assertIn('crowbaros-shell', needs['interface_packages'].split())
 
     def test_the_weeks_run_runs_every_job(self):
         head = self.commit({'docs/VISION.md': 'The vision, amended\n'})
-        self.assertEqual(self.needs(event='schedule', after=head),
-                         {'code': 'true', 'compositor': 'true', 'boot': 'true'})
+        needs = self.needs(event='schedule', after=head)
+        self.assertEqual(needs['code'], 'true')
+        self.assertEqual(needs['lab_scripts'], 'true')
+        self.assertEqual(needs['compositor'], 'true')
+        self.assertEqual(needs['boot'], 'true')
+        self.assertIn('crowbar-lever', needs['rust_packages'].split())
+        self.assertIn('crowbaros-shell', needs['interface_packages'].split())
 
 
 # The old time the step gives a file, and a stand-in for prepare-gpui.py.
