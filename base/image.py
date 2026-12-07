@@ -20,15 +20,16 @@ KEY = rootfs.WORK / "id_ed25519"
 ACCOUNT_FILE = rootfs.HERE / "account.json"
 
 # What the desktop is built from: each Cargo project, and the part of the
-# target directory it builds in. The apps share theirs.
+# target directory it builds in. Everything but the compositor shares the root
+# Cargo workspace and its target directory; the compositor keeps its own
+# lockfile and target (ADR 0028, ADR 0031).
 PROJECTS = [
     ("compositor", "compositor"), ("apps/shell", ""), ("apps/files", ""),
     ("apps/editor", ""), ("apps/monitor", ""), ("apps/viewer", ""),
-    ("apps/calc", ""), ("apps/software", ""), ("apps/theme-studio", ""), ("libs/crowbar-calc", ""),
-    ("apps/studio-settings", ""), ("apps/lever-settings", ""), ("base/helpers", "helpers"), ("lever", "lever"),
-    ("base/portal", "portal"),
-    ("base/notify", "notify"),
-    ("libs/crowbar-actions", "actions"),
+    ("apps/calc", ""), ("apps/software", ""), ("apps/theme-studio", ""),
+    ("apps/studio-settings", ""), ("apps/lever-settings", ""), ("base/helpers", ""),
+    ("lever", ""), ("base/portal", ""), ("base/notify", ""),
+    ("libs/crowbar-actions", ""),
 ]
 # The programs the image holds, and the project each comes from. The probe is
 # Fulcrum's test client. The helpers are the desktop's four helpers in one
@@ -176,16 +177,17 @@ def compile_desktop(force):
                    missing=lambda: None if (BUILD_ROOT / "usr/bin/gcc").exists() else "no gcc")
     toolchain = rust_toolchain()
     rootfs.run(sys.executable, rootfs.ROOT / "apps/shell/packaging/prepare-gpui.py")
-    for project, _ in PROJECTS:
+    for manifest in (rootfs.ROOT / "compositor/Cargo.toml", rootfs.ROOT / "Cargo.toml"):
         rootfs.run("cargo", "fetch", "--locked", "--target", "x86_64-unknown-linux-gnu",
-                   "--manifest-path", rootfs.ROOT / project / "Cargo.toml")
+                   "--manifest-path", manifest)
     TARGET.mkdir(parents=True, exist_ok=True)
     cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
     # The build binds both in. Cargo makes `git` only for a git dependency.
     for cache in ("registry", "git"):
         (cargo_home / cache).mkdir(parents=True, exist_ok=True)
+    workspace_bins = [name for name, project in PROGRAMS.items() if project != "compositor"]
     env = dict(os.environ, B=str(BUILD_ROOT), SRC=str(rootfs.ROOT), TARGET=str(TARGET), RUST=str(toolchain),
-               PROJECTS=" ".join(f"{project}:{part}" for project, part in PROJECTS),
+               WORKSPACE_BINS=" ".join(workspace_bins),
                CARGO_REGISTRY=str(cargo_home / "registry"), CARGO_GIT=str(cargo_home / "git"))
     rootfs.run(*rootfs.userns(), "--mount", "sh", rootfs.HERE / "host/build.sh", env=env)
     for name, path in binaries().items():
