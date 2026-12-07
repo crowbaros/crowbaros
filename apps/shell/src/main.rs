@@ -12,6 +12,7 @@ mod clipboard_picker;
 mod composer;
 mod compositor;
 mod control_server;
+mod dock;
 mod drawer;
 mod events;
 mod launcher;
@@ -102,6 +103,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 let lock_changes = lock::lock_screen_changes(&s, model.read(cx).lock.is_some());
                 let effects = model.update(cx, |m, _| {
                     m.snapshot = s.clone();
+                    chrome::reconcile_dock(m);
                     let displays = m.displays.clone();
                     m.agent
                         .handle_intent(AgentIntent::DesktopSnapshot { snapshot: s, displays })
@@ -265,6 +267,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             Event::Apps(catalog) => {
                 let gone = model.update(cx, |m, _| {
                     m.apps = catalog.apps;
+                    chrome::reconcile_dock(m);
                     ui::next_icons(&mut m.icons, catalog.icons)
                 });
                 for image in gone {
@@ -277,6 +280,9 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 refresh = true;
             }
             Event::Launch(result) => {
+                if result.is_err() {
+                    model.update(cx, |m, _| m.dock_launching.clear());
+                }
                 if let Some(ActivePopover::Launcher(w)) = model.read(cx).active_popover {
                     match result {
                         Ok(()) => close_active_popover(model, cx),
@@ -313,6 +319,9 @@ fn tick(model: &Entity<Model>, cx: &mut App) -> bool {
     let (refresh, appearance_changed, timer_changed, calendar_handle) = model.update(cx, |m, _| {
         let mut refresh = false;
         let mut appearance_changed = false;
+        if !m.dock_launching.is_empty() && chrome::reconcile_dock(m) {
+            refresh = true;
+        }
         if m.clock != now.bar || m.lock_time != now.lock_time || m.lock_date != now.lock_date {
             m.clock = now.bar;
             m.lock_time = now.lock_time;
@@ -470,6 +479,9 @@ fn main() -> anyhow::Result<()> {
         model.update(cx, |m, _| {
             m.drawer_place_keeper = drawer::PlaceKeeper::for_shell(&m.launcher_client);
             m.drawer_place = m.drawer_place_keeper.read();
+            m.dock_keeper = dock::Keeper::for_shell(&m.launcher_client);
+            m.dock = dock::Dock::with_pins(m.dock_keeper.read());
+            chrome::reconcile_dock(m);
         });
 
         cx.open_window(
@@ -514,6 +526,7 @@ fn main() -> anyhow::Result<()> {
                 cx.new(|_| chrome::Dock {
                     model: model.clone(),
                     hovered: None,
+                    width: DOCK_WIDTH,
                 })
             },
         )

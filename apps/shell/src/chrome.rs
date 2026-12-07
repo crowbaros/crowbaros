@@ -4,11 +4,14 @@
 
 use gpui::{prelude::*, *};
 
+use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer};
+
 use crate::{
-    agent, agent_workspaces, appearance, calendar,
-    catalog::AppEntry,
-    compositor, drawer, launcher, lock, quick_settings,
-    ui::{Model, asset, icon},
+    agent, agent_workspaces, appearance, calendar, compositor, drawer, launcher, lock, quick_settings,
+    ui::{
+        ActivePopover, Close, DOCK_HEIGHT, DOCK_LAYER_HEIGHT, DOCK_WIDTH, Model, app_icon, asset,
+        clear_active_popover_if, close_active_popover, icon, layer,
+    },
 };
 
 pub fn bar_mark_asset(preferences: &appearance::Preferences) -> &'static str {
@@ -57,20 +60,14 @@ pub enum DockPinState {
     Focused { attention: bool },
 }
 
-pub fn dock_pin_state(app: Option<&AppEntry>, snapshot: &compositor::Snapshot) -> DockPinState {
-    let Some(app) = app else {
-        return DockPinState::Idle;
-    };
-    let running = snapshot.clients.iter().any(|c| app.matches_class(&c.class));
-    let focused = app.matches_class(&snapshot.active.class);
-    if !running && !focused {
+/// How an app in the dock shows: idle, running, or with the keyboard in one
+/// of its windows, and whether one of them wants attention.
+pub fn dock_pin_state(windows: &[&compositor::Client], active: &compositor::Client) -> DockPinState {
+    if windows.is_empty() {
         return DockPinState::Idle;
     }
-    let attention = snapshot
-        .clients
-        .iter()
-        .any(|c| c.attention && app.matches_class(&c.class));
-    if focused {
+    let attention = windows.iter().any(|c| c.attention);
+    if !active.address.is_empty() && windows.iter().any(|c| c.address == active.address) {
         DockPinState::Focused { attention }
     } else {
         DockPinState::Running { attention }
@@ -756,41 +753,293 @@ impl Render for Bar {
 
 pub struct Dock {
     pub model: Entity<Model>,
-    pub hovered: Option<&'static str>,
+    /// The name of the app under the pointer, shown above the dock.
+    pub hovered: Option<SharedString>,
+    /// The width the dock's layer was last asked to take.
+    pub width: f32,
 }
 
-pub fn activate_pin(model: &Entity<Model>, id: &str, cx: &mut App) {
-    let m = model.read(cx);
-    if let Some(app) = m.apps.iter().find(|a| a.id == id) {
-        if let Some(client) = m.snapshot.clients.iter().find(|c| app.matches_class(&c.class)) {
-            m.compositor.focus_window(client.address.clone());
-        } else {
-            m.launcher_client
-                .launch(app.path.clone(), m.compositor.clone(), m.tx.clone());
+/// How long an app started from the dock pulses while no window comes.
+pub const LAUNCH_PULSE: std::time::Duration = std::time::Duration::from_secs(12);
+/// Each slot's width and the gap between slots.
+const SLOT_WIDTH: f32 = 36.;
+const SLOT_GAP: f32 = 4.;
+/// The dock's padding and border, each side, around its slots.
+const DOCK_INSET: f32 = 6.;
+
+/// How wide the dock's pill is with `slots` apps besides Applications.
+pub fn dock_pill_width(slots: usize) -> f32 {
+    let n = (slots + 1) as f32;
+    n * SLOT_WIDTH + (n - 1.) * SLOT_GAP + 2. * DOCK_INSET
+}
+
+/// How wide the dock's layer is, with room either side for the name of the
+/// app under the pointer.
+pub fn dock_layer_width(slots: usize) -> f32 {
+    (dock_pill_width(slots) + 120.).max(DOCK_WIDTH)
+}
+
+/// How far the centre of slot `index` (Applications is 0) is from the
+/// centre of the dock.
+pub fn slot_offset(slots: usize, index: usize) -> f32 {
+    DOCK_INSET + index as f32 * (SLOT_WIDTH + SLOT_GAP) + SLOT_WIDTH / 2. - dock_pill_width(slots) / 2.
+}
+
+/// Brings the dock up to date with the apps installed and the windows open,
+/// and ends the pulse of each app whose window came.
+pub fn reconcile_dock(m: &mut Model) -> bool {
+    let changed = m.dock.reconcile(&m.apps, &m.snapshot.clients);
+    let (pins, apps, snapshot) = (&m.dock.pins, &m.apps, &m.snapshot);
+    let before = m.dock_launching.len();
+    m.dock_launching.retain(|id, (at, count)| {
+        at.elapsed() < LAUNCH_PULSE && crate::dock::windows_of(pins, apps, id, snapshot).len() <= *count
+    });
+    changed || before != m.dock_launching.len()
+}
+
+fn change_dock(model: &Entity<Model>, cx: &mut App, change: impl FnOnce(&mut crate::dock::Dock) -> bool) {
+    let changed = model.update(cx, |m, _| {
+        if !change(&mut m.dock) {
+            return false;
         }
+        reconcile_dock(m);
+        m.dock_keeper.keep(&m.dock.pins);
+        log::info!("SHELL dock pins={}", m.dock.pins.join(","));
+        true
+    });
+    if changed {
+        cx.refresh_windows();
+    }
+}
+
+/// Keeps an app in the dock, after its last pin.
+pub fn pin_app(model: &Entity<Model>, id: &str, cx: &mut App) {
+    change_dock(model, cx, |dock| dock.pin(id));
+}
+
+/// No longer keeps an app in the dock.
+pub fn unpin_app(model: &Entity<Model>, id: &str, cx: &mut App) {
+    change_dock(model, cx, |dock| dock.unpin(id));
+}
+
+/// Moves an app to another slot and pins it there.
+pub fn move_app(model: &Entity<Model>, id: &str, to: usize, cx: &mut App) {
+    change_dock(model, cx, |dock| dock.move_to(id, to));
+}
+
+/// Starts a new window of an app, and has it pulse in the dock until the
+/// window comes.
+pub fn launch_app(model: &Entity<Model>, id: &str, cx: &mut App) {
+    model.update(cx, |m, _| {
+        let Some(app) = m.apps.iter().find(|a| a.id == id) else {
+            return;
+        };
+        let count = crate::dock::windows_of(&m.dock.pins, &m.apps, id, &m.snapshot).len();
+        log::info!("SHELL dock launch app={id}");
+        m.launcher_client
+            .launch(app.path.clone(), m.compositor.clone(), m.tx.clone());
+        m.dock_launching
+            .insert(id.to_string(), (std::time::Instant::now(), count));
+    });
+    cx.refresh_windows();
+}
+
+/// A click on an app: brings one of its windows forward, the next one each
+/// click, or starts it when it has none.
+pub fn activate_app(model: &Entity<Model>, id: &str, cx: &mut App) {
+    let m = model.read(cx);
+    match crate::dock::window_to_focus(&m.dock.pins, &m.apps, id, &m.snapshot) {
+        Some(address) => m.compositor.focus_window(address),
+        None => launch_app(model, id, cx),
+    }
+}
+
+/// Asks each of an app's windows to close.
+pub fn quit_app(model: &Entity<Model>, id: &str, cx: &mut App) {
+    let m = model.read(cx);
+    let windows: Vec<String> = crate::dock::windows_of(&m.dock.pins, &m.apps, id, &m.snapshot)
+        .into_iter()
+        .map(|client| client.address.clone())
+        .collect();
+    log::info!("SHELL dock quit app={id} windows={}", windows.len());
+    m.compositor.close_windows(windows);
+}
+
+/// An app being dragged to another slot.
+#[derive(Clone)]
+pub struct DockDrag {
+    id: String,
+    icon: crate::catalog::AppEntry,
+    icons: crate::ui::Icons,
+    palette: appearance::Palette,
+}
+
+impl Render for DockDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette;
+        div()
+            .size(px(32.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(7.))
+            .bg(rgb(p.surface))
+            .border_1()
+            .border_color(rgb(p.focus))
+            .opacity(0.9)
+            .child(app_icon(&self.icon, &self.icons, p.text, 20.))
     }
 }
 
 impl Render for Dock {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
         let p = m.palette();
         let apps = m.apps.clone();
+        let icons = m.icons.clone();
         let snapshot = m.snapshot.clone();
-        let hovered = self.hovered;
-        let mut pins: Vec<(&'static str, &'static str, Option<&'static str>)> = vec![("apps", "Applications", None)];
-        if apps.iter().any(|a| a.id == "com.crowbaros.Files.desktop") {
-            pins.push(("files", "Files", Some("com.crowbaros.Files.desktop")))
+        let pins = m.dock.pins.clone();
+        let slots = m.dock.slots.clone();
+        let launching = m.dock_launching.clone();
+        let menu_for = m.dock_menu_for.clone();
+        let hovered = self.hovered.clone();
+
+        let width = dock_layer_width(slots.len());
+        if (width - self.width).abs() > 0.5 {
+            self.width = width;
+            cx.defer_in(window, move |_, window, _| {
+                window.resize(size(px(width), px(DOCK_LAYER_HEIGHT)));
+            });
         }
-        if apps.iter().any(|a| a.id == "chromium.desktop") {
-            pins.push(("browser", "Chromium", Some("chromium.desktop")))
-        }
-        if apps.iter().any(|a| a.id == "foot.desktop") {
-            pins.push(("terminal", "Terminal", Some("foot.desktop")))
-        }
-        if apps.iter().any(|a| a.id == "com.crowbaros.StudioSettings.desktop") {
-            pins.push(("settings", "Settings", Some("com.crowbaros.StudioSettings.desktop")))
-        }
+
+        let slot_count = slots.len();
+        let applications = div()
+            .id("dock-apps")
+            .w(px(SLOT_WIDTH))
+            .h(px(32.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(2.))
+            .rounded(px(7.))
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgb(p.surface)))
+            .child(icon(
+                "apps",
+                if hovered.as_deref() == Some("Applications") {
+                    p.text
+                } else {
+                    p.muted
+                },
+                20.,
+            ))
+            .child(div().h(px(4.)))
+            .on_hover(cx.listener(|this, entered: &bool, _, cx| this.hover("Applications".into(), *entered, cx)))
+            .drag_over::<DockDrag>(move |s, _, _, _| s.bg(rgb(p.surface)))
+            .on_drop(cx.listener(|this, drag: &DockDrag, _, cx| move_app(&this.model, &drag.id, 0, cx)))
+            .on_click(cx.listener(|this, _, _, cx| launcher::toggle(this.model.clone(), cx)));
+
+        let app_slots = slots.into_iter().enumerate().filter_map(|(index, id)| {
+            let app = apps.iter().find(|a| a.id == id)?.clone();
+            let windows = crate::dock::windows_of(&pins, &apps, &id, &snapshot);
+            let state = dock_pin_state(&windows, &snapshot.active);
+            let pulsing = launching
+                .get(&id)
+                .is_some_and(|(at, count)| windows.len() <= *count && at.elapsed() < LAUNCH_PULSE);
+            let is_focused = matches!(state, DockPinState::Focused { .. });
+            let label: SharedString = app.name.clone().into();
+            let indicator = div()
+                .h(px(4.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .map(|slot| match state {
+                    DockPinState::Focused { attention } => {
+                        slot.child(div().w(px(12.)).h(px(2.)).rounded(px(1.)).bg(rgb(if attention {
+                            p.accent
+                        } else {
+                            p.focus
+                        })))
+                    }
+                    DockPinState::Running { attention: true } => {
+                        slot.child(div().w(px(12.)).h(px(2.)).rounded(px(1.)).bg(rgb(p.accent)))
+                    }
+                    DockPinState::Running { attention: false } => {
+                        slot.child(div().size(px(4.)).rounded_full().bg(rgb(p.muted)))
+                    }
+                    DockPinState::Idle => slot,
+                });
+            let glyph = div()
+                .size(px(20.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(app_icon(&app, &icons, p.text, 20.));
+            let glyph = if pulsing {
+                glyph
+                    .with_animation(
+                        SharedString::from(format!("dock-pulse-{id}")),
+                        Animation::new(std::time::Duration::from_millis(1200))
+                            .repeat()
+                            .with_easing(pulsating_between(0.3, 1.)),
+                        |glyph, delta| glyph.opacity(delta),
+                    )
+                    .into_any_element()
+            } else {
+                glyph.into_any_element()
+            };
+            let drag = DockDrag {
+                id: id.clone(),
+                icon: app.clone(),
+                icons: icons.clone(),
+                palette: p,
+            };
+            let (click_id, aux_id) = (id.clone(), id.clone());
+            let hover_label = label.clone();
+            Some(
+                div()
+                    .id(SharedString::from(format!("dock-{id}")))
+                    .w(px(SLOT_WIDTH))
+                    .h(px(32.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(2.))
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .when(is_focused || menu_for.as_deref() == Some(id.as_str()), |d| {
+                        d.bg(rgb(p.surface))
+                    })
+                    .hover(move |s| s.bg(rgb(p.surface)))
+                    .child(glyph)
+                    .child(indicator)
+                    .on_hover(
+                        cx.listener(move |this, entered: &bool, _, cx| this.hover(hover_label.clone(), *entered, cx)),
+                    )
+                    .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                    .drag_over::<DockDrag>(move |s, _, _, _| s.border_1().border_color(rgb(p.focus)))
+                    .on_drop(
+                        cx.listener(move |this, drag: &DockDrag, _, cx| move_app(&this.model, &drag.id, index, cx)),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| activate_app(&this.model, &click_id, cx)))
+                    .on_aux_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        if event.is_middle_click() {
+                            launch_app(&this.model, &aux_id, cx);
+                        } else if event.is_right_click() {
+                            this.hovered = None;
+                            toggle_dock_menu(
+                                this.model.clone(),
+                                aux_id.clone(),
+                                slot_offset(slot_count, index + 1),
+                                cx,
+                            );
+                        }
+                    })),
+            )
+        });
+
         div()
             .size_full()
             .flex()
@@ -798,12 +1047,13 @@ impl Render for Dock {
             .items_center()
             .justify_end()
             .gap(px(5.))
-            .pb(px(6.))
+            .pb(px(5.))
             .font_family("Manrope")
             .text_color(rgb(p.text))
-            .when_some(hovered, |d, label| {
+            .when_some(hovered.filter(|_| menu_for.is_none()), |d, label| {
                 d.child(
                     div()
+                        .max_w(px(width - 16.))
                         .px(px(8.))
                         .py(px(3.))
                         .rounded(px(6.))
@@ -812,95 +1062,221 @@ impl Render for Dock {
                         .border_color(rgb(p.line))
                         .text_size(px(11.))
                         .text_color(rgb(p.text))
+                        .text_ellipsis()
                         .child(label),
                 )
             })
             .child(
                 div()
+                    .id("dock")
                     .flex()
                     .items_center()
-                    .gap(px(4.))
-                    .px(px(5.))
-                    .py(px(4.))
+                    .gap(px(SLOT_GAP))
+                    .px(px(DOCK_INSET - 1.))
+                    .py(px(3.))
                     .rounded(px(11.))
                     .bg(rgb(p.canvas))
                     .border_1()
                     .border_color(rgb(p.line))
-                    .children(pins.into_iter().map(|(ic, label, id)| {
-                        let app = id.and_then(|id| apps.iter().find(|a| a.id == id));
-                        let state = dock_pin_state(app, &snapshot);
-                        let is_hovered = hovered == Some(label);
-                        let is_focused = matches!(state, DockPinState::Focused { .. });
-                        let icon_color = match state {
-                            DockPinState::Focused { .. } => p.focus,
-                            DockPinState::Running { .. } => p.text,
-                            DockPinState::Idle => {
-                                if is_hovered {
-                                    p.text
-                                } else {
-                                    p.muted
-                                }
-                            }
-                        };
-                        let indicator =
-                            div()
-                                .h(px(4.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .map(|slot| match state {
-                                    DockPinState::Focused { attention } => {
-                                        slot.child(div().w(px(12.)).h(px(2.)).rounded(px(1.)).bg(rgb(if attention {
-                                            p.accent
-                                        } else {
-                                            p.focus
-                                        })))
-                                    }
-                                    DockPinState::Running { attention: true } => {
-                                        slot.child(div().w(px(12.)).h(px(2.)).rounded(px(1.)).bg(rgb(p.accent)))
-                                    }
-                                    DockPinState::Running { attention: false } => {
-                                        slot.child(div().size(px(4.)).rounded_full().bg(rgb(p.muted)))
-                                    }
-                                    DockPinState::Idle => slot,
-                                });
-                        div()
-                            .id(ic)
-                            .w(px(36.))
-                            .h(px(28.))
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(2.))
-                            .rounded(px(7.))
-                            .cursor_pointer()
-                            .when(is_focused, |d| d.bg(rgb(p.surface)))
-                            .hover(move |s| s.bg(rgb(p.surface)))
-                            .child(icon(ic, icon_color, 17.))
-                            .child(indicator)
-                            .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
-                                let next = if *entered {
-                                    Some(label)
-                                } else if this.hovered == Some(label) {
-                                    None
-                                } else {
-                                    this.hovered
-                                };
-                                if this.hovered != next {
-                                    this.hovered = next;
-                                    cx.notify();
-                                }
-                            }))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(id) = id {
-                                    activate_pin(&this.model, id, cx)
-                                } else {
-                                    launcher::toggle(this.model.clone(), cx)
-                                }
-                            }))
-                    })),
+                    .child(applications)
+                    .children(app_slots),
             )
+    }
+}
+
+impl Dock {
+    fn hover(&mut self, label: SharedString, entered: bool, cx: &mut Context<Self>) {
+        let next = if entered {
+            Some(label)
+        } else if self.hovered.as_ref() == Some(&label) {
+            None
+        } else {
+            self.hovered.clone()
+        };
+        if self.hovered != next {
+            self.hovered = next;
+            cx.notify();
+        }
+    }
+}
+
+/// The menu of one app in the dock, opened with a right click on it.
+pub struct DockMenu {
+    model: Entity<Model>,
+    focus: FocusHandle,
+    id: String,
+    /// How far the app's slot is from the centre of the dock.
+    offset: f32,
+}
+
+const DOCK_MENU_WIDTH: f32 = 184.;
+
+impl DockMenu {
+    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        clear_active_popover_if(&self.model, |p| matches!(p, ActivePopover::DockMenu(_)), cx);
+        self.model.update(cx, |m, _| m.dock_menu_for = None);
+        window.remove_window();
+        cx.refresh_windows();
+    }
+}
+
+/// What an app's menu in the dock offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DockMenuItem {
+    NewWindow,
+    KeepInDock,
+    RemoveFromDock,
+    Quit,
+}
+
+impl DockMenuItem {
+    pub fn label(self) -> &'static str {
+        match self {
+            DockMenuItem::NewWindow => "New Window",
+            DockMenuItem::KeepInDock => "Keep in Dock",
+            DockMenuItem::RemoveFromDock => "Remove from Dock",
+            DockMenuItem::Quit => "Quit",
+        }
+    }
+}
+
+/// The items of an app's menu: New Window and Quit while it runs, and Keep
+/// in Dock or Remove from Dock.
+pub fn dock_menu_items(running: bool, pinned: bool) -> Vec<DockMenuItem> {
+    let mut items = Vec::new();
+    if running {
+        items.push(DockMenuItem::NewWindow);
+    }
+    items.push(if pinned {
+        DockMenuItem::RemoveFromDock
+    } else {
+        DockMenuItem::KeepInDock
+    });
+    if running {
+        items.push(DockMenuItem::Quit);
+    }
+    items
+}
+
+impl Render for DockMenu {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let m = self.model.read(cx);
+        let p = m.palette();
+        let running = !crate::dock::windows_of(&m.dock.pins, &m.apps, &self.id, &m.snapshot).is_empty();
+        let pinned = m.dock.is_pinned(&self.id);
+        let name = m
+            .apps
+            .iter()
+            .find(|a| a.id == self.id)
+            .map_or_else(|| self.id.clone(), |a| a.name.clone());
+        let viewport = window.viewport_size();
+        let left = (f32::from(viewport.width) / 2. + self.offset - DOCK_MENU_WIDTH / 2.)
+            .clamp(8., (f32::from(viewport.width) - DOCK_MENU_WIDTH - 8.).max(8.));
+        let panel = div()
+            .id("dock-menu")
+            .absolute()
+            .left(px(left))
+            .bottom(px(DOCK_HEIGHT + 2.))
+            .w(px(DOCK_MENU_WIDTH))
+            .p(px(5.))
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .rounded(px(10.))
+            .bg(rgb(p.canvas))
+            .border_1()
+            .border_color(rgb(p.line))
+            .text_color(rgb(p.text))
+            .text_size(px(12.5))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .px(px(8.))
+                    .pt(px(3.))
+                    .pb(px(4.))
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.muted))
+                    .text_ellipsis()
+                    .child(name),
+            )
+            .children(dock_menu_items(running, pinned).into_iter().map(|item| {
+                let id = self.id.clone();
+                div()
+                    .id(item.label())
+                    .px(px(8.))
+                    .py(px(5.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(p.surface)))
+                    .child(item.label())
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        log::info!("SHELL dock menu {:?} app={id}", item);
+                        let model = this.model.clone();
+                        this.close(w, cx);
+                        match item {
+                            DockMenuItem::NewWindow => launch_app(&model, &id, cx),
+                            DockMenuItem::KeepInDock => pin_app(&model, &id, cx),
+                            DockMenuItem::RemoveFromDock => unpin_app(&model, &id, cx),
+                            DockMenuItem::Quit => quit_app(&model, &id, cx),
+                        }
+                    }))
+            }));
+        div()
+            .id("dock-menu-backdrop")
+            .key_context("DockMenu")
+            .track_focus(&self.focus)
+            .size_full()
+            .relative()
+            .font_family("Manrope")
+            .on_action(cx.listener(|this, _: &Close, w, cx| this.close(w, cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.close(w, cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, _, w, cx| this.close(w, cx)))
+            .on_mouse_down(MouseButton::Middle, cx.listener(|this, _, w, cx| this.close(w, cx)))
+            .child(panel)
+    }
+}
+
+/// Opens the menu of an app in the dock above its slot, `offset` from the
+/// dock's centre, or closes the one that is open.
+pub fn toggle_dock_menu(model: Entity<Model>, id: String, offset: f32, cx: &mut App) {
+    let open = model.read(cx).active_popover;
+    close_active_popover(&model, cx);
+    if matches!(open, Some(ActivePopover::DockMenu(_))) {
+        return;
+    }
+    let model2 = model.clone();
+    let shown = id.clone();
+    let result = cx.open_window(
+        layer(
+            "dock-menu",
+            Layer::Overlay,
+            Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
+            0.,
+            0.,
+            Some(-1.),
+            KeyboardInteractivity::Exclusive,
+        ),
+        move |w, cx| {
+            let focus = cx.focus_handle();
+            w.focus(&focus, cx);
+            cx.new(|_| DockMenu {
+                model: model2,
+                focus,
+                id,
+                offset,
+            })
+        },
+    );
+    match result {
+        Ok(w) => {
+            model.update(cx, |m, _| {
+                m.active_popover = Some(ActivePopover::DockMenu(w));
+                m.dock_menu_for = Some(shown);
+            });
+            cx.refresh_windows();
+        }
+        Err(e) => log::error!("Opening the dock's menu: {e}"),
     }
 }
 
@@ -1036,9 +1412,16 @@ mod tests {
             thread: None,
         };
 
+        let apps = vec![foot.clone(), settings.clone()];
+        let state = |app: &AppEntry, snapshot: &compositor::Snapshot| {
+            dock_pin_state(
+                &crate::dock::windows_of(&[], &apps, &app.id, snapshot),
+                &snapshot.active,
+            )
+        };
         let empty = compositor::Snapshot::default();
-        assert_eq!(dock_pin_state(None, &empty), DockPinState::Idle);
-        assert_eq!(dock_pin_state(Some(&foot), &empty), DockPinState::Idle);
+        assert_eq!(dock_pin_state(&[], &empty.active), DockPinState::Idle);
+        assert_eq!(state(&foot, &empty), DockPinState::Idle);
 
         let focused_foot = compositor::Snapshot {
             workspace: 1,
@@ -1048,12 +1431,9 @@ mod tests {
             locked: false,
             visiting: None,
         };
+        assert_eq!(state(&foot, &focused_foot), DockPinState::Focused { attention: false });
         assert_eq!(
-            dock_pin_state(Some(&foot), &focused_foot),
-            DockPinState::Focused { attention: false }
-        );
-        assert_eq!(
-            dock_pin_state(Some(&settings), &focused_foot),
+            state(&settings, &focused_foot),
             DockPinState::Running { attention: false }
         );
 
@@ -1068,7 +1448,7 @@ mod tests {
             visiting: None,
         };
         assert_eq!(
-            dock_pin_state(Some(&settings), &urgent_snapshot),
+            state(&settings, &urgent_snapshot),
             DockPinState::Running { attention: true }
         );
 
@@ -1080,11 +1460,27 @@ mod tests {
             locked: false,
             visiting: None,
         };
-        assert_eq!(
-            dock_pin_state(Some(&settings), &no_active),
-            DockPinState::Running { attention: false }
-        );
-        assert_eq!(dock_pin_state(Some(&foot), &no_active), DockPinState::Idle);
+        assert_eq!(state(&settings, &no_active), DockPinState::Running { attention: false });
+        assert_eq!(state(&foot, &no_active), DockPinState::Idle);
+    }
+
+    #[test]
+    fn an_apps_menu_offers_new_window_and_quit_only_while_it_runs() {
+        use super::{DockMenuItem::*, dock_menu_items};
+        assert_eq!(dock_menu_items(true, true), vec![NewWindow, RemoveFromDock, Quit]);
+        assert_eq!(dock_menu_items(true, false), vec![NewWindow, KeepInDock, Quit]);
+        assert_eq!(dock_menu_items(false, true), vec![RemoveFromDock]);
+        assert_eq!(dock_menu_items(false, false), vec![KeepInDock]);
+    }
+
+    #[test]
+    fn the_dock_grows_with_its_apps_and_a_menu_opens_over_its_slot() {
+        use super::{dock_layer_width, dock_pill_width, slot_offset};
+        assert_eq!(dock_layer_width(0), crate::ui::DOCK_WIDTH);
+        assert!(dock_layer_width(12) > dock_pill_width(12));
+        // Applications and one app: their centres either side of the dock's.
+        assert_eq!(slot_offset(1, 0), -slot_offset(1, 1));
+        assert_eq!(slot_offset(2, 1), 0.);
     }
 
     #[test]

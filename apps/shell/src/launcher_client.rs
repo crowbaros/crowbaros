@@ -280,6 +280,18 @@ impl LauncherClient {
             .map(drop)
     }
 
+    /// The apps the person keeps in the dock, as the launcher service has
+    /// them saved: `{"pins": [...]}`, or none when nothing is.
+    pub fn dock_pins(&self) -> Result<Option<Value>> {
+        let reply = self.request(json!({ "op": "dock_pins" }))?;
+        Ok(Some(reply["pins"].clone()).filter(|pins| !pins.is_null()))
+    }
+
+    /// Saves the apps the person keeps in the dock, by launcher entry ID.
+    pub fn save_dock_pins(&self, pins: &[String]) -> Result<()> {
+        self.request(json!({ "op": "save_dock_pins", "pins": pins })).map(drop)
+    }
+
     /// Reads a saved preference document (`"input"` or `"power"`).
     pub fn saved_preferences(&self, kind: &str) -> Result<Value> {
         let reply = self.request(json!({ "op": format!("{kind}_preferences") }))?;
