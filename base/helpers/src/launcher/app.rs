@@ -73,6 +73,10 @@ pub fn app_path(person: &Account) -> String {
 /// What a login gives the person, and what the desktop adds, with the
 /// session bus the launcher keeps for them, and what tells an app to offer
 /// the tree of its controls on the accessibility bus.
+///
+/// It sets no `BROWSER`: programs that read it open links there instead of
+/// the person's default browser, and `xdg-settings` refuses to change the
+/// default while it is set, so a browser's own "Set as default" fails.
 pub fn app_environment(person: &Account, locale: &str) -> Vec<(String, String)> {
     let home = person.dir.display();
     let shell = if person.shell.is_empty() {
@@ -92,7 +96,6 @@ pub fn app_environment(person: &Account, locale: &str) -> Vec<(String, String)> 
         ("XDG_CURRENT_DESKTOP", "CrowbarOS".into()),
         ("XDG_SESSION_TYPE", "wayland".into()),
         ("WAYLAND_DISPLAY", WAYLAND_DISPLAY.into()),
-        ("BROWSER", "chromium".into()),
         ("XCURSOR_THEME", "Vanilla-DMZ".into()),
         ("XCURSOR_SIZE", "24".into()),
         ("CROWBAR_DISPLAY_SOCKET", "/run/crowbar-displays/socket".into()),
