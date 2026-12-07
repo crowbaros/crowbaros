@@ -60,6 +60,7 @@ impl AssetSource for Assets {
             "dock-right" => include_bytes!("../assets/dock-right.svg"),
             "folder" => include_bytes!("../assets/folder.svg"),
             "folder-plus" => include_bytes!("../assets/folder-plus.svg"),
+            "new-thread" => include_bytes!("../assets/new-thread.svg"),
             "alert" => include_bytes!("../assets/alert.svg"),
             "pointer" => include_bytes!("../assets/pointer.svg"),
             "clock" => include_bytes!("../assets/clock.svg"),

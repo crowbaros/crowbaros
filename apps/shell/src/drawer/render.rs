@@ -5536,6 +5536,12 @@ enum View {
     Form,
 }
 
+/// Whether the header carries its own New thread button: over a thread, and
+/// the list's while it is not beside it, as a split layout has it.
+fn bar_offers_new_thread(view: View, layout: Layout) -> bool {
+    view == View::Thread && layout != Layout::Split
+}
+
 impl AgentSurface {
     /// Where the person types to narrow the list of threads.
     fn filter_field(&self, p: Palette, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -5792,6 +5798,17 @@ impl AgentSurface {
             if view == View::List {
                 bar = bar.child(self.new_thread_button(true, free, p, cx).mr(px(4.)));
             }
+        }
+        if bar_offers_new_thread(view, layout) {
+            bar = bar.child(
+                style::icon_button("agent-new-thread", "new-thread", "New thread (Ctrl+N)", free, p)
+                    .child(tracked(&self.frame, "new-thread".into(), false))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if free {
+                            this.action(ThreadAction::New, w, cx);
+                        }
+                    })),
+            );
         }
         // A thread with a window has an Agent's workspace the person can go
         // to and watch.
@@ -8402,11 +8419,21 @@ impl Render for AgentSurface {
 #[cfg(test)]
 mod tests {
     use super::{
-        WaitTone, act_outcomes, acts_folded, code_spans, context_label, offers_send_again, table_cells,
-        title_adds_to_path, wait_came_line, wait_icon, wait_line, wait_title,
+        View, WaitTone, act_outcomes, acts_folded, bar_offers_new_thread, code_spans, context_label, offers_send_again,
+        table_cells, title_adds_to_path, wait_came_line, wait_icon, wait_line, wait_title,
     };
     use crate::agent;
     use crate::agent::types::{Act, ActState, DesktopContext, Request, RequestAnswer, RequestState, Turn, TurnState};
+    use crate::drawer::style::Layout;
+
+    #[test]
+    fn a_thread_offers_a_new_one_from_its_header_unless_the_list_is_beside_it() {
+        assert!(bar_offers_new_thread(View::Thread, Layout::Single));
+        assert!(!bar_offers_new_thread(View::Thread, Layout::Split));
+        assert!(!bar_offers_new_thread(View::Form, Layout::Single));
+        assert!(!bar_offers_new_thread(View::List, Layout::Single));
+        assert!(!bar_offers_new_thread(View::Choice, Layout::Single));
+    }
 
     #[test]
     fn an_answered_request_is_told_in_its_acts_row_and_a_waiting_one_is_not() {
