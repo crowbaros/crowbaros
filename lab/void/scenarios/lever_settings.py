@@ -7,7 +7,6 @@ real `vendor-apps install` action for the `claude-code` recipe, so the guest
 needs the network. Captures of each step are in the run's directory, as
 `lever-settings-install-*.png`.
 """
-import re
 import time
 
 import guest
@@ -16,10 +15,7 @@ void_base = guest.void_base
 
 APP_ID = 'com.crowbaros.LeverSettings'
 # The lab display is 1280 by 960. Fulcrum centres Lever Settings' 980 by 720
-# window below the bar, so its top left corner lands here. These points are on
-# the lab's canvas: another target places them on its own display, keeping
-# each one's distance from the middle (#619), so on a display of another size
-# they hold only while the window keeps its size there.
+# window below the bar, so its top left corner lands here.
 ORIGIN = (150, 108)
 # Where controls sit in the window, from its top left corner.
 CLAUDE_CODE_ROW = (290, 208)
@@ -35,18 +31,9 @@ def claude_code_line(session):
     return next((line for line in out.splitlines() if line.startswith('claude-code')), '')
 
 
-def version_in(line):
-    """The version Lever probed, from its line for an instance, or `None`."""
-    match = re.search(r'\(v([^;)\s]+)', line)
-    return match[1] if match else None
-
-
 def install_claude_code(session):
     """Press Install on Claude Code in Lever Settings and see it through."""
     s = session
-    # Claude Code is this run's harness even if the install never ends; its
-    # version is known once it does.
-    s.note_harness('claude-code', None, 'not installed: the run ended before the install did')
     _, home = s.person()
     program = f'{home}/.local/bin/claude'
     s.check('Claude Code starts not installed', s.guest.ssh(f'test ! -e {program}', check=False).returncode == 0)
@@ -79,7 +66,6 @@ def install_claude_code(session):
     after = s.wait('Lever looks again and finds Claude Code on and installed',
                    lambda: (line := claude_code_line(s)) and '  off' not in line
                    and 'not-installed' not in line and line, timeout=60)
-    s.note_harness('claude-code', version_in(after), "Lever's line for the instance after the install")
     time.sleep(3)
     s.capture('lever-settings-install-4-after')
     s.check('after the install, Claude Code is on and waits for its sign-in',
