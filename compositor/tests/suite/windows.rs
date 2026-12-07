@@ -883,6 +883,103 @@ fn an_oversized_new_window_respects_min_and_max_size_hints_and_handles_refusal()
     );
 }
 
+/// Whether Fulcrum asked the shell to put the Agent's drawer away, of what
+/// it sent before the reply to a request made now.
+fn asked_to_put_agent_away(control: &mut Control) -> bool {
+    control.send(r#"{"op":"snapshot"}"#);
+    let mut asked = false;
+    loop {
+        let message = control.message();
+        asked |= message == r#"{"event":"put_agent_away"}"#;
+        if message.starts_with(r#"{"reply":"#) {
+            return asked;
+        }
+    }
+}
+
+#[test]
+fn lever_settings_opens_beside_the_drawer_or_has_it_put_away() {
+    use zwlr_layer_surface_v1::keyboard_interactivity::ON_DEMAND;
+    const OVERLAY: u32 = 3;
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut shell = compositor.shell();
+    open_top_bar(&mut shell, 44);
+    let drawer_width = 400;
+    let _drawer = shell
+        .open_layer(
+            LayerRequest {
+                layer: OVERLAY,
+                namespace: crowbar_compositor::agent::AGENT_NAMESPACE,
+                size: (drawer_width, 0),
+                anchor: TOP | BOTTOM | RIGHT,
+                exclusive_zone: -1,
+                keyboard: ON_DEMAND,
+            },
+            0xff10_2030,
+        )
+        .unwrap();
+    let usable = compositor.with(|state| state.usable_area(state.outputs()[0].number));
+    let beside =
+        crowbar_compositor::geometry::Rect::new(usable.x, usable.y, usable.width - drawer_width as i32, usable.height);
+    compositor.pointer(200, 200);
+    let mut app = client(&compositor);
+
+    // It fits beside the drawer: it opens centred there, and the drawer stays.
+    app.open_toplevel(
+        "Lever Settings",
+        crowbar_compositor::LEVER_SETTINGS_APP_ID,
+        (640, 480),
+        BLUE,
+    )
+    .unwrap();
+    let rect = compositor.with(|state| *state.window_rects().last().unwrap());
+    assert_inside_usable(rect, beside);
+    assert_eq!(
+        rect,
+        crowbar_compositor::geometry::Rect::new(
+            beside.x + (beside.width - 640) / 2,
+            beside.y + (beside.height - 480) / 2,
+            640,
+            480,
+        )
+    );
+    assert!(
+        !asked_to_put_agent_away(&mut control),
+        "the drawer stays where the window fits beside it"
+    );
+
+    // Too wide for the room beside the drawer: it opens centred on the
+    // display, and the shell is asked to put the drawer away.
+    let wide = beside.width + 40;
+    app.open_toplevel(
+        "Lever Settings",
+        crowbar_compositor::LEVER_SETTINGS_APP_ID,
+        (wide, 480),
+        GREEN,
+    )
+    .unwrap();
+    let rect = compositor.with(|state| *state.window_rects().last().unwrap());
+    assert_inside_usable(rect, usable);
+    assert_eq!(
+        rect,
+        crowbar_compositor::geometry::Rect::new(
+            usable.x + (usable.width - wide) / 2,
+            usable.y + (usable.height - 480) / 2,
+            wide,
+            480,
+        )
+    );
+    assert!(
+        asked_to_put_agent_away(&mut control),
+        "the drawer must not cover the window"
+    );
+
+    // Another app's window leaves the drawer be.
+    app.open_toplevel("Other", "test.other", (1100, 480), RED).unwrap();
+    assert!(!asked_to_put_agent_away(&mut control));
+}
+
 #[test]
 fn lever_settings_opens_centred_on_the_display_the_pointer_is_on() {
     let compositor = Compositor::start();

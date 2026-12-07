@@ -33,7 +33,9 @@ use crate::{
 pub const NEW_WINDOW_OFFSET: (i32, i32) = (48, 48);
 
 /// The app ID of Lever Settings, which Fulcrum opens centred on the display
-/// the pointer is on (ADR 0062).
+/// the pointer is on (ADR 0062), in the room the Agent's drawer leaves
+/// beside it. Where it does not fit there, Fulcrum asks the shell to put the
+/// drawer away, so the window is never under it.
 pub const LEVER_SETTINGS_APP_ID: &str = "com.crowbaros.LeverSettings";
 
 /// The colour behind everything, until the shell's wallpaper covers it:
@@ -220,9 +222,22 @@ impl State {
             let location = match over {
                 Some((_, location, _)) => location,
                 None if centred => {
+                    let output = output.expect("an Agent's workspace is never centred in");
+                    let (room, bounds) = match self.room_beside_drawer(output, size.width) {
+                        Some(room) => room,
+                        None => {
+                            // Too wide for the room beside the drawer: the
+                            // drawer goes, and the window has the display.
+                            if self.drawer_on(output).is_some() {
+                                crate::log::info!("lever settings wants the drawer's room");
+                                self.control_event("put_agent_away");
+                            }
+                            (area, bounds)
+                        }
+                    };
                     let desired = (
-                        area.x + (area.width - size.width) / 2,
-                        area.y + (area.height - size.height) / 2,
+                        room.x + (room.width - size.width) / 2,
+                        room.y + (room.height - size.height) / 2,
                     );
                     clamp_location(desired, (size.width, size.height), bounds)
                 }
@@ -299,6 +314,43 @@ impl State {
         if let Some(window) = self.windows.iter_mut().find(|window| window.surface == surface) {
             window.attention = !focused && window.thread.is_none();
         }
+    }
+
+    /// The rectangle the Agent's drawer covers on an output, while it shows
+    /// there.
+    fn drawer_on(&self, output: u64) -> Option<Rect> {
+        self.mapped_layers()
+            .filter(|layer| layer.namespace == crate::agent::AGENT_NAMESPACE && layer.output == output)
+            .last()
+            .map(|layer| layer.rect)
+            .filter(|rect| !rect.is_empty())
+    }
+
+    /// The room on an output a window `width` wide is centred in so that the
+    /// Agent's drawer covers none of it, with the bounds its corner is kept
+    /// in: the wider side of the usable area the drawer leaves. The whole
+    /// usable area while no drawer shows there, and none when the window,
+    /// with its frame, is wider than the room beside the drawer.
+    fn room_beside_drawer(&self, output: u64, width: i32) -> Option<(Rect, Rect)> {
+        let area = self.usable_area(output);
+        let Some(drawer) = self.drawer_on(output) else {
+            return Some((area, self.placement_bounds(output)));
+        };
+        let left = Rect::new(area.x, area.y, (drawer.x - area.x).clamp(0, area.width), area.height);
+        let right_x = (drawer.x + drawer.width).clamp(area.x, area.x + area.width);
+        let right = Rect::new(right_x, area.y, area.x + area.width - right_x, area.height);
+        let room = if left.width >= right.width { left } else { right };
+        let frame = crate::scene::FRAME_WIDTH;
+        if width + 2 * frame > room.width {
+            return None;
+        }
+        let bounds = Rect::new(
+            room.x + frame,
+            room.y + frame,
+            room.width - 2 * frame,
+            (room.height - 2 * frame).max(1),
+        );
+        Some((room, bounds))
     }
 
     /// The output a dialog's mapped parent is centred on, or `None` if it has
