@@ -932,7 +932,13 @@ mod tests {
         let (none, _) = ask(b"{\"op\":\"dock_pins\"}\n", SHELL_UID, &person);
         assert_eq!(none, json!({"ok": true, "pins": null}));
 
-        let pins = json!(["foot.desktop", "org.example.App.desktop", "chromium.desktop"]);
+        // Any name the launcher lists: spaces and letters past ASCII too.
+        let pins = json!([
+            "foot.desktop",
+            "My App.desktop",
+            "Café.desktop",
+            "org.example.App.desktop"
+        ]);
         let save = json!({"op":"save_dock_pins","pins":pins});
         let (saved, ran) = ask(format!("{save}\n").as_bytes(), SHELL_UID, &person);
         assert_eq!(saved, json!({"ok": true}));
@@ -966,10 +972,11 @@ mod tests {
             (SHELL_UID, json!({"op":"save_dock_pins","pins":["foot"]})),
             (SHELL_UID, json!({"op":"save_dock_pins","pins":[".desktop"]})),
             (SHELL_UID, json!({"op":"save_dock_pins","pins":[".hidden.desktop"]})),
-            (SHELL_UID, json!({"op":"save_dock_pins","pins":["a b.desktop"]})),
+            (SHELL_UID, json!({"op":"save_dock_pins","pins":["a\nb.desktop"]})),
+            (SHELL_UID, json!({"op":"save_dock_pins","pins":["a\u{0}b.desktop"]})),
             (
                 SHELL_UID,
-                json!({"op":"save_dock_pins","pins":[format!("{}.desktop", "a".repeat(128))]}),
+                json!({"op":"save_dock_pins","pins":[format!("{}.desktop", "a".repeat(248))]}),
             ),
             (
                 SHELL_UID,

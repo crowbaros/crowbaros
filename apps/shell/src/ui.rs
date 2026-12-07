@@ -202,7 +202,12 @@ pub fn layer_with_margin(
 
 /// The keys the shell's layers take, each in its own context.
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
+    cx.bind_keys(key_bindings());
+}
+
+/// The shell's own keys, each in the key context it acts in.
+fn key_bindings() -> Vec<KeyBinding> {
+    vec![
         KeyBinding::new("escape", Close, Some("Screenshot")),
         KeyBinding::new("enter", Open, Some("Screenshot")),
         KeyBinding::new("down", Next, Some("ClipboardPicker")),
@@ -218,13 +223,42 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", Close, Some("ThemeSwitcher")),
         KeyBinding::new("escape", Close, Some("QuickSettings")),
         KeyBinding::new("escape", Close, Some("Calendar")),
+        KeyBinding::new("escape", Close, Some("DockMenu")),
         KeyBinding::new("left", PrevMonth, Some("Calendar")),
         KeyBinding::new("right", NextMonth, Some("Calendar")),
         KeyBinding::new("enter", Unlock, Some("Lock")),
         KeyBinding::new("enter", SendMessage, Some("AgentSurface && !Composer")),
         KeyBinding::new("tab", Next, Some("AgentSurface")),
         KeyBinding::new("shift-tab", Previous, Some("AgentSurface")),
-    ]);
+    ]
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::{Close, key_bindings};
+    use gpui::{KeyContext, Keystroke};
+
+    #[test]
+    fn escape_closes_each_popover_that_takes_the_keyboard() {
+        let escape = [Keystroke::parse("escape").unwrap()];
+        for context in [
+            "Screenshot",
+            "ClipboardPicker",
+            "Launcher",
+            "ThemeSwitcher",
+            "QuickSettings",
+            "Calendar",
+            "DockMenu",
+        ] {
+            let contexts = [KeyContext::parse(context).unwrap()];
+            let closes = key_bindings().iter().any(|binding| {
+                binding.match_keystrokes(&escape) == Some(false)
+                    && binding.predicate().is_some_and(|p| p.eval(&contexts))
+                    && binding.action().partial_eq(&Close)
+            });
+            assert!(closes, "Escape does not close {context}");
+        }
+    }
 }
 
 pub struct ClockDisplay {

@@ -511,7 +511,7 @@ fn main() -> anyhow::Result<()> {
         )
         .expect("Bar layer");
 
-        let dock_width = chrome::dock_layer_width(model.read(cx).dock.slots.len());
+        let dock_width = chrome::dock_layer_width(model.read(cx).dock.slots.len(), None);
         cx.open_window(
             layer(
                 "dock",

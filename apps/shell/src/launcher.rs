@@ -134,6 +134,9 @@ impl Render for Launcher {
         let pinned_menu = menu
             .as_ref()
             .is_some_and(|(id, _)| self.model.read(cx).dock.is_pinned(id));
+        let can_pin = menu
+            .as_ref()
+            .is_some_and(|(id, _)| self.model.read(cx).dock.can_pin(id));
         self.input.update(cx, |input, _| input.set_palette(p.to_ui_palette()));
         div()
             .id("launcher-backdrop")
@@ -471,15 +474,15 @@ impl Render for Launcher {
                     ),
             )
             .when_some(menu, |d, (id, at)| {
-                d.child(self.render_menu(id, at, pinned_menu, p, cx))
+                d.child(self.render_menu(id, at, pinned_menu, can_pin, p, cx))
             })
     }
 }
 
 /// Whether an entry is an app the dock can keep: not one of the launcher's
-/// own actions.
+/// own actions, and named as the launcher service keeps a pin.
 fn pinnable(app: &AppEntry) -> bool {
-    !app.id.starts_with("crowbaros:")
+    crate::dock::is_desktop_id(&app.id)
 }
 
 impl Launcher {
@@ -488,10 +491,12 @@ impl Launcher {
         id: String,
         at: Point<Pixels>,
         pinned: bool,
+        can_pin: bool,
         p: crate::appearance::Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let label = if pinned { "Remove from Dock" } else { "Keep in Dock" };
+        let enabled = pinned || can_pin;
         div()
             .id("launcher-menu")
             .absolute()
@@ -512,10 +517,13 @@ impl Launcher {
                     .px(px(8.))
                     .py(px(5.))
                     .rounded(px(6.))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(rgb(p.surface)))
-                    .child(label)
+                    .when(enabled, |d| d.cursor_pointer().hover(move |s| s.bg(rgb(p.surface))))
+                    .when(!enabled, |d| d.text_color(rgb(p.muted)))
+                    .child(if enabled { label } else { "The dock is full" })
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        if !enabled {
+                            return;
+                        }
                         log::info!("SHELL launcher {label} app={id}");
                         this.menu = None;
                         if pinned {

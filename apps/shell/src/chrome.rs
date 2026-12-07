@@ -770,22 +770,66 @@ const SLOT_GAP: f32 = 4.;
 /// The dock's padding and border, each side, around its slots.
 const DOCK_INSET: f32 = 6.;
 
-/// How wide the dock's pill is with `slots` apps besides Applications.
-pub fn dock_pill_width(slots: usize) -> f32 {
+/// The least a slot shrinks to on a narrow display.
+const MIN_SLOT_WIDTH: f32 = 20.;
+/// What the dock leaves of its display on each side.
+const DOCK_MARGIN: f32 = 8.;
+
+/// How big the dock's slots are: full size, or smaller on a display too
+/// narrow for all of them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DockFit {
+    pub slot: f32,
+    pub gap: f32,
+}
+
+impl DockFit {
+    /// How big an app's icon is in a slot of this size.
+    pub fn icon(self) -> f32 {
+        (20. * self.slot / SLOT_WIDTH).round()
+    }
+}
+
+/// The slots' size for `slots` apps besides Applications on a display of
+/// `display_width`, or full size where its width is not known.
+pub fn dock_fit(slots: usize, display_width: Option<f32>) -> DockFit {
+    let full = DockFit {
+        slot: SLOT_WIDTH,
+        gap: SLOT_GAP,
+    };
+    let Some(display) = display_width else {
+        return full;
+    };
     let n = (slots + 1) as f32;
-    n * SLOT_WIDTH + (n - 1.) * SLOT_GAP + 2. * DOCK_INSET
+    let room = display - 2. * (DOCK_MARGIN + DOCK_INSET);
+    let needed = n * SLOT_WIDTH + (n - 1.) * SLOT_GAP;
+    if needed <= room {
+        return full;
+    }
+    let scale = (room / needed).clamp(MIN_SLOT_WIDTH / SLOT_WIDTH, 1.);
+    DockFit {
+        slot: (SLOT_WIDTH * scale).floor(),
+        gap: (SLOT_GAP * scale).floor(),
+    }
+}
+
+/// How wide the dock's pill is with `slots` apps besides Applications.
+pub fn dock_pill_width(slots: usize, fit: DockFit) -> f32 {
+    let n = (slots + 1) as f32;
+    n * fit.slot + (n - 1.) * fit.gap + 2. * DOCK_INSET
 }
 
 /// How wide the dock's layer is, with room either side for the name of the
-/// app under the pointer.
-pub fn dock_layer_width(slots: usize) -> f32 {
-    (dock_pill_width(slots) + 120.).max(DOCK_WIDTH)
+/// app under the pointer, and no wider than its display.
+pub fn dock_layer_width(slots: usize, display_width: Option<f32>) -> f32 {
+    let width = (dock_pill_width(slots, dock_fit(slots, display_width)) + 120.).max(DOCK_WIDTH);
+    display_width.map_or(width, |display| width.min(display))
 }
 
 /// How far the centre of slot `index` (Applications is 0) is from the
 /// centre of the dock.
-pub fn slot_offset(slots: usize, index: usize) -> f32 {
-    DOCK_INSET + index as f32 * (SLOT_WIDTH + SLOT_GAP) + SLOT_WIDTH / 2. - dock_pill_width(slots) / 2.
+pub fn slot_offset(slots: usize, index: usize, fit: DockFit) -> f32 {
+    DOCK_INSET + index as f32 * (fit.slot + fit.gap) + fit.slot / 2. - dock_pill_width(slots, fit) / 2.
 }
 
 /// Brings the dock up to date with the apps installed and the windows open,
@@ -907,7 +951,12 @@ impl Render for Dock {
         let menu_for = m.dock_menu_for.clone();
         let hovered = self.hovered.clone();
 
-        let width = dock_layer_width(slots.len());
+        let display_width = window
+            .display(cx)
+            .map(|display| f32::from(display.bounds().size.width))
+            .filter(|width| *width >= 1.);
+        let fit = dock_fit(slots.len(), display_width);
+        let width = dock_layer_width(slots.len(), display_width);
         if !self.drawn {
             let dock = cx.entity();
             window.on_next_frame(move |_, cx| {
@@ -926,7 +975,7 @@ impl Render for Dock {
         let slot_count = slots.len();
         let applications = div()
             .id("dock-apps")
-            .w(px(SLOT_WIDTH))
+            .w(px(fit.slot))
             .h(px(32.))
             .flex()
             .flex_col()
@@ -982,11 +1031,11 @@ impl Render for Dock {
                     DockPinState::Idle => slot,
                 });
             let glyph = div()
-                .size(px(20.))
+                .size(px(fit.icon()))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(app_icon(&app, &icons, p.text, 20.));
+                .child(app_icon(&app, &icons, p.text, fit.icon()));
             let glyph = if pulsing {
                 glyph
                     .with_animation(
@@ -1011,7 +1060,7 @@ impl Render for Dock {
             Some(
                 div()
                     .id(SharedString::from(format!("dock-{id}")))
-                    .w(px(SLOT_WIDTH))
+                    .w(px(fit.slot))
                     .h(px(32.))
                     .flex()
                     .flex_col()
@@ -1043,7 +1092,7 @@ impl Render for Dock {
                             toggle_dock_menu(
                                 this.model.clone(),
                                 aux_id.clone(),
-                                slot_offset(slot_count, index + 1),
+                                slot_offset(slot_count, index + 1, fit),
                                 cx,
                             );
                         }
@@ -1082,7 +1131,7 @@ impl Render for Dock {
                     .id("dock")
                     .flex()
                     .items_center()
-                    .gap(px(SLOT_GAP))
+                    .gap(px(fit.gap))
                     .px(px(DOCK_INSET - 1.))
                     .py(px(3.))
                     .rounded(px(11.))
@@ -1151,18 +1200,18 @@ impl DockMenuItem {
     }
 }
 
-/// The items of an app's menu: New Window and Quit while it runs, and Keep
-/// in Dock or Remove from Dock.
-pub fn dock_menu_items(running: bool, pinned: bool) -> Vec<DockMenuItem> {
+/// The items of an app's menu: New Window and Quit while it runs, and
+/// Remove from Dock, or Keep in Dock where the dock can keep it.
+pub fn dock_menu_items(running: bool, pinned: bool, can_pin: bool) -> Vec<DockMenuItem> {
     let mut items = Vec::new();
     if running {
         items.push(DockMenuItem::NewWindow);
     }
-    items.push(if pinned {
-        DockMenuItem::RemoveFromDock
-    } else {
-        DockMenuItem::KeepInDock
-    });
+    if pinned {
+        items.push(DockMenuItem::RemoveFromDock);
+    } else if can_pin {
+        items.push(DockMenuItem::KeepInDock);
+    }
     if running {
         items.push(DockMenuItem::Quit);
     }
@@ -1175,6 +1224,7 @@ impl Render for DockMenu {
         let p = m.palette();
         let running = !crate::dock::windows_of(&m.dock.pins, &m.apps, &self.id, &m.snapshot).is_empty();
         let pinned = m.dock.is_pinned(&self.id);
+        let can_pin = m.dock.can_pin(&self.id);
         let name = m
             .apps
             .iter()
@@ -1211,7 +1261,7 @@ impl Render for DockMenu {
                     .text_ellipsis()
                     .child(name),
             )
-            .children(dock_menu_items(running, pinned).into_iter().map(|item| {
+            .children(dock_menu_items(running, pinned, can_pin).into_iter().map(|item| {
                 let id = self.id.clone();
                 div()
                     .id(item.label())
@@ -1478,20 +1528,42 @@ mod tests {
     #[test]
     fn an_apps_menu_offers_new_window_and_quit_only_while_it_runs() {
         use super::{DockMenuItem::*, dock_menu_items};
-        assert_eq!(dock_menu_items(true, true), vec![NewWindow, RemoveFromDock, Quit]);
-        assert_eq!(dock_menu_items(true, false), vec![NewWindow, KeepInDock, Quit]);
-        assert_eq!(dock_menu_items(false, true), vec![RemoveFromDock]);
-        assert_eq!(dock_menu_items(false, false), vec![KeepInDock]);
+        assert_eq!(
+            dock_menu_items(true, true, false),
+            vec![NewWindow, RemoveFromDock, Quit]
+        );
+        assert_eq!(dock_menu_items(true, false, true), vec![NewWindow, KeepInDock, Quit]);
+        assert_eq!(dock_menu_items(false, true, false), vec![RemoveFromDock]);
+        assert_eq!(dock_menu_items(false, false, true), vec![KeepInDock]);
+        // A full dock offers no Keep in Dock.
+        assert_eq!(dock_menu_items(true, false, false), vec![NewWindow, Quit]);
     }
 
     #[test]
     fn the_dock_grows_with_its_apps_and_a_menu_opens_over_its_slot() {
-        use super::{dock_layer_width, dock_pill_width, slot_offset};
-        assert_eq!(dock_layer_width(0), crate::ui::DOCK_WIDTH);
-        assert!(dock_layer_width(12) > dock_pill_width(12));
+        use super::{dock_fit, dock_layer_width, dock_pill_width, slot_offset};
+        let full = dock_fit(1, None);
+        assert_eq!(dock_layer_width(0, None), crate::ui::DOCK_WIDTH);
+        assert!(dock_layer_width(12, None) > dock_pill_width(12, dock_fit(12, None)));
         // Applications and one app: their centres either side of the dock's.
-        assert_eq!(slot_offset(1, 0), -slot_offset(1, 1));
-        assert_eq!(slot_offset(2, 1), 0.);
+        assert_eq!(slot_offset(1, 0, full), -slot_offset(1, 1, full));
+        assert_eq!(slot_offset(2, 1, full), 0.);
+    }
+
+    #[test]
+    fn the_dock_fits_its_display_with_every_pin_the_launcher_service_keeps() {
+        use super::{dock_fit, dock_layer_width, dock_pill_width};
+        let slots = crate::dock::MAX_PINS;
+        // Unbounded, 32 pins would be wider than a small display.
+        assert!(dock_pill_width(slots, dock_fit(slots, None)) > 1024.);
+        for display in [1024., 1280., 1920.] {
+            let fit = dock_fit(slots, Some(display));
+            assert!(dock_pill_width(slots, fit) <= display - 16., "{display}: {fit:?}");
+            assert!(dock_layer_width(slots, Some(display)) <= display);
+            assert!(fit.icon() >= 11.);
+        }
+        // A display with room keeps the slots at full size.
+        assert_eq!(dock_fit(4, Some(1024.)), dock_fit(4, None));
     }
 
     #[test]

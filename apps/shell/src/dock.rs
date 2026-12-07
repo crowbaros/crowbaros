@@ -24,6 +24,28 @@ pub const BASE_PINS: [&str; 4] = [
 
 /// The most apps the dock keeps pinned, as the launcher service bounds it.
 pub const MAX_PINS: usize = 32;
+/// The longest request line the launcher service reads, its newline too.
+const MAX_REQUEST: usize = 4096;
+
+/// A launcher entry's ID the launcher service keeps as a pin: a `.desktop`
+/// file name that does not start with a `.`, of at most 255 bytes, with no
+/// `/` and no control character.
+pub fn is_desktop_id(id: &str) -> bool {
+    id.len() <= 255
+        && id.len() > ".desktop".len()
+        && id.ends_with(".desktop")
+        && !id.starts_with('.')
+        && !id.chars().any(|c| c == '/' || c.is_control())
+}
+
+/// Whether the launcher service takes these pins in one request.
+fn fits(pins: &[String]) -> bool {
+    pins.len() <= MAX_PINS
+        && serde_json::json!({"op": "save_dock_pins", "pins": pins})
+            .to_string()
+            .len()
+            < MAX_REQUEST
+}
 
 /// What the dock holds.
 #[derive(Clone, Debug, PartialEq)]
@@ -86,10 +108,16 @@ impl Dock {
         changed
     }
 
+    /// Whether the dock can keep one more app, as the launcher service
+    /// would take it.
+    pub fn can_pin(&self, id: &str) -> bool {
+        is_desktop_id(id) && !self.is_pinned(id) && fits(&[self.pins.as_slice(), &[id.to_string()]].concat())
+    }
+
     /// Keeps an app in the dock, after the last pinned app it shows. False
-    /// when it is pinned already or the dock keeps no more.
+    /// when it is pinned already or the dock can keep no more.
     pub fn pin(&mut self, id: &str) -> bool {
-        if self.is_pinned(id) || self.pins.len() >= MAX_PINS {
+        if !self.can_pin(id) {
             return false;
         }
         self.slots.retain(|slot| slot != id);
@@ -114,7 +142,7 @@ impl Dock {
         let Some(from) = self.slots.iter().position(|slot| slot == id) else {
             return false;
         };
-        if !self.is_pinned(id) && self.pins.len() >= MAX_PINS {
+        if !self.is_pinned(id) && !self.can_pin(id) {
             return false;
         }
         let to = to.min(self.slots.len() - 1);
@@ -197,7 +225,7 @@ pub fn pins_from(value: &serde_json::Value) -> Option<Vec<String>> {
     let list = value.get("pins")?.as_array()?;
     let mut pins: Vec<String> = Vec::new();
     for pin in list.iter().filter_map(serde_json::Value::as_str) {
-        if pin.ends_with(".desktop") && !pin.contains('/') && !pins.iter().any(|p| p == pin) {
+        if is_desktop_id(pin) && !pins.iter().any(|p| p == pin) {
             pins.push(pin.to_string());
         }
     }
@@ -443,6 +471,24 @@ mod tests {
         dock.slots.push("editor.desktop".into());
         assert!(!dock.move_to("editor.desktop", 0));
         assert_eq!(dock.pins.len(), MAX_PINS);
+    }
+
+    #[test]
+    fn the_dock_pins_only_what_the_launcher_service_keeps() {
+        let mut dock = Dock::with_pins(Vec::new());
+        for id in ["My App.desktop", "Café.desktop"] {
+            assert!(dock.pin(id), "{id}");
+        }
+        for id in ["crowbaros:screenshot", ".hidden.desktop", "a/b.desktop", "a\nb.desktop"] {
+            assert!(!dock.pin(id), "{id}");
+        }
+        // Pins long enough to fill a request are refused before the launcher
+        // service would refuse them all.
+        let mut dock = Dock::with_pins(Vec::new());
+        let long = |n: usize| format!("{n:02}{}.desktop", "a".repeat(200));
+        let kept = (0..MAX_PINS).take_while(|n| dock.pin(&long(*n))).count();
+        assert!(kept < MAX_PINS && kept > 10, "{kept}");
+        assert!(fits(&dock.pins));
     }
 
     #[test]
