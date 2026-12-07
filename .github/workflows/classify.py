@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+"""Classify changed repository paths into the CI jobs they require.
+
+Reads the root Cargo workspace and its member manifests so the reverse
+dependency graph between crates can never drift from Cargo.toml. Outputs
+key=value pairs for GitHub Actions (`GITHUB_OUTPUT`).
+
+Environment inputs:
+  EVENT     GitHub event name (`pull_request`, `push`, `schedule`, ...)
+  PR_BASE   Base SHA for `pull_request`
+  PR_HEAD   Head SHA for `pull_request`
+  BEFORE    Previous SHA for `push`
+  AFTER     Current SHA for `push`
+  GITHUB_OUTPUT  Optional path to append outputs to
+"""
+from collections import deque
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tomllib
+
+ROOT = Path(__file__).resolve().parents[2]
+
+DOC_PREFIXES = (b"docs/", b"compositor/docs/", b".impeccable/")
+DOC_EXACT = {b"LICENSE"}
+GLOBAL_FILES = {
+    b"Cargo.toml",
+    b"Cargo.lock",
+    b"rustfmt.toml",
+    b".github/workflows/ci.yml",
+    b".github/workflows/classify.py",
+}
+GPUI_PATCH_PREFIXES = (b"apps/shell/patches/", b"apps/shell/packaging/")
+LAB_SCRIPT_PREFIXES = (
+    b"base/checks/",
+    b"base/desktop/",
+    b"base/host/",
+    b"base/system/",
+    b"lab/void/",
+    b"apps/shell/packaging/",
+    b".github/workflows/",
+)
+LAB_SCRIPT_EXACT = {b"base/config.json"}
+BASE_NON_CRATE_PREFIXES = (
+    b"base/checks/",
+    b"base/desktop/",
+    b"base/host/",
+    b"base/system/",
+)
+BOOT_ROOT_EXACT = {
+    b"Cargo.toml",
+    b"Cargo.lock",
+    b".github/workflows/ci.yml",
+    b".github/workflows/classify.py",
+    b"base/config.json",
+}
+SAFE_LOG_RE = re.compile(rb"[^A-Za-z0-9._/-]")
+
+
+def sanitize(path_bytes):
+    """Render arbitrary path bytes as safe ASCII with no runner command tokens."""
+    return SAFE_LOG_RE.sub(b"?", path_bytes).decode("ascii")
+
+
+def is_doc(path_bytes):
+    return (
+        path_bytes.endswith(b".md")
+        or path_bytes in DOC_EXACT
+        or any(path_bytes.startswith(prefix) for prefix in DOC_PREFIXES)
+    )
+
+
+def load_workspace_graph(repo_root):
+    """Read root Cargo.toml and member Cargo.tomls to map paths, deps, and GPUI usage."""
+    root_manifest = repo_root / "Cargo.toml"
+    if not root_manifest.exists():
+        return {}, {}, set(), set()
+
+    workspace = tomllib.loads(root_manifest.read_text()).get("workspace", {})
+    members = workspace.get("members", [])
+
+    # member_dir (posix str) -> package name, and package name -> member_dir
+    dir_to_pkg = {}
+    pkg_to_dir = {}
+    raw_manifests = {}
+    for member in members:
+        manifest_path = repo_root / member / "Cargo.toml"
+        if not manifest_path.exists():
+            continue
+        data = tomllib.loads(manifest_path.read_text())
+        pkg = data.get("package", {}).get("name")
+        if not pkg:
+            continue
+        norm = Path(member).as_posix()
+        dir_to_pkg[norm] = pkg
+        pkg_to_dir[pkg] = norm
+        raw_manifests[pkg] = data
+
+    # Build forward and reverse dependency edges among workspace packages
+    # plus external sentinel "fulcrum-wire" for compositor/wire and compositor/protocols.
+    rev_deps = {pkg: set() for pkg in pkg_to_dir}
+    rev_deps["fulcrum-wire"] = set()
+    direct_gpui = set()
+
+    for pkg, data in raw_manifests.items():
+        all_deps = {}
+        for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+            all_deps.update(data.get(section, {}))
+        for dep_key, spec in all_deps.items():
+            dep_name = spec.get("package", dep_key) if isinstance(spec, dict) else dep_key
+            if dep_name in ("gpui-pre", "gpui-pre-platform", "gpui-pre-linux", "gpui-pre-wgpu"):
+                direct_gpui.add(pkg)
+            if dep_name in rev_deps:
+                rev_deps[dep_name].add(pkg)
+            elif isinstance(spec, dict) and "path" in spec:
+                # Resolve path dependency in case crate key differs from package name.
+                target_dir = (repo_root / pkg_to_dir[pkg] / spec["path"]).resolve()
+                try:
+                    rel = target_dir.relative_to(repo_root.resolve()).as_posix()
+                except ValueError:
+                    rel = ""
+                if rel in dir_to_pkg:
+                    rev_deps[dir_to_pkg[rel]].add(pkg)
+                elif rel == "compositor/wire":
+                    rev_deps["fulcrum-wire"].add(pkg)
+
+    # `crowbar-agent`'s integration test spawns the built `crowbar-lever` and
+    # `crowbar-stub-harness` binaries, so changes to `crowbar-lever` must test
+    # `crowbar-agent` too.
+    if "crowbar-lever" in rev_deps and "crowbar-agent" in rev_deps:
+        rev_deps["crowbar-lever"].add("crowbar-agent")
+
+    # Transitive closure of GPUI-dependent packages.
+    gpui_pkgs = set()
+    queue = deque(direct_gpui)
+    while queue:
+        cur = queue.popleft()
+        if cur in gpui_pkgs:
+            continue
+        gpui_pkgs.add(cur)
+        for dependent in rev_deps.get(cur, ()):
+            if dependent not in gpui_pkgs:
+                queue.append(dependent)
+
+    # Packages whose binaries or code go into Base's image.
+    boot_pkgs = set(pkg_to_dir)
+    return dir_to_pkg, rev_deps, gpui_pkgs, boot_pkgs
+
+
+def transitive_dependents(seeds, rev_deps):
+    affected = set()
+    queue = deque(seeds)
+    while queue:
+        cur = queue.popleft()
+        if cur in affected:
+            continue
+        affected.add(cur)
+        for dependent in rev_deps.get(cur, ()):
+            if dependent not in affected:
+                queue.append(dependent)
+    affected.discard("fulcrum-wire")
+    return affected
+
+
+def changed_files(repo_root, env):
+    event = env.get("EVENT", "")
+    pr_base = env.get("PR_BASE", "")
+    pr_head = env.get("PR_HEAD", "")
+    before = env.get("BEFORE", "")
+    after = env.get("AFTER", "")
+
+    if event == "pull_request":
+        cmd = ["git", "diff", "-z", "--name-only", "--no-renames", f"{pr_base}...{pr_head}"]
+        full = False
+    elif before and subprocess.run(
+        ["git", "cat-file", "-e", f"{before}^{{commit}}"],
+        cwd=repo_root,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ).returncode == 0:
+        cmd = ["git", "diff", "-z", "--name-only", "--no-renames", before, after]
+        full = False
+    else:
+        cmd = ["git", "ls-files", "-z"]
+        full = True
+
+    out = subprocess.run(cmd, cwd=repo_root, check=True, capture_output=True).stdout
+    paths = [p for p in out.split(b"\0") if p]
+    return paths, full
+
+
+def classify(repo_root, env):
+    dir_to_pkg, rev_deps, gpui_pkgs, _ = load_workspace_graph(repo_root)
+    all_pkgs = set(dir_to_pkg.values())
+    non_gpui_all = sorted(all_pkgs - gpui_pkgs)
+    gpui_all = sorted(gpui_pkgs)
+    # Longest member path first so lever/client matches before lever.
+    member_prefixes = sorted(
+        ((f"{d}/".encode("ascii"), pkg) for d, pkg in dir_to_pkg.items()),
+        key=lambda item: len(item[0]),
+        reverse=True,
+    )
+
+    paths, full = changed_files(repo_root, env)
+    if full or env.get("EVENT") == "schedule":
+        return {
+            "code": "true",
+            "lab_scripts": "true",
+            "compositor": "true",
+            "boot": "true",
+            "rust_packages": " ".join(non_gpui_all),
+            "interface_packages": " ".join(gpui_all),
+        }, []
+
+    code = False
+    lab_scripts = False
+    compositor = False
+    boot = False
+    seed_pkgs = set()
+    logs = []
+
+    for f in paths:
+        if is_doc(f):
+            continue
+        logs.append(f"code: {sanitize(f)}")
+        code = True
+
+        matched = False
+
+        if f in GLOBAL_FILES:
+            lab_scripts = True
+            boot = True
+            seed_pkgs |= all_pkgs
+            if f in (b".github/workflows/ci.yml", b".github/workflows/classify.py"):
+                # Workflow edits validate lab scripts, workspace crates, and boot.
+                pass
+            matched = True
+
+        if f in BOOT_ROOT_EXACT:
+            boot = True
+
+        if f == b".github/workflows/compositor.yml" or f.startswith(b"compositor/"):
+            compositor = True
+            boot = True
+            if f.startswith(b"compositor/wire/") or f.startswith(b"compositor/protocols/"):
+                seed_pkgs.add("fulcrum-wire")
+            matched = True
+
+        if any(f.startswith(prefix) for prefix in GPUI_PATCH_PREFIXES):
+            seed_pkgs |= gpui_pkgs
+            boot = True
+            matched = True
+
+        if (
+            f in LAB_SCRIPT_EXACT
+            or f.endswith(b".desktop")
+            or any(f.startswith(prefix) for prefix in LAB_SCRIPT_PREFIXES)
+            or (f.startswith(b"base/") and b"/" not in f[5:] and f.endswith(b".py"))
+        ):
+            lab_scripts = True
+            matched = True
+
+        if any(f.startswith(prefix) for prefix in BASE_NON_CRATE_PREFIXES) or (
+            f.startswith(b"base/") and b"/" not in f[5:]
+        ):
+            boot = True
+            matched = True
+
+        for prefix, pkg in member_prefixes:
+            if f.startswith(prefix):
+                seed_pkgs.add(pkg)
+                boot = True
+                matched = True
+                break
+
+        if not matched:
+            # Unknown non-doc file: fail safe by running lab scripts and all workspace crates.
+            lab_scripts = True
+            seed_pkgs |= all_pkgs
+
+    affected = transitive_dependents(seed_pkgs, rev_deps)
+    rust_pkgs = sorted(affected - gpui_pkgs)
+    iface_pkgs = sorted(affected & gpui_pkgs)
+
+    return {
+        "code": "true" if code else "false",
+        "lab_scripts": "true" if lab_scripts else "false",
+        "compositor": "true" if compositor else "false",
+        "boot": "true" if boot else "false",
+        "rust_packages": " ".join(rust_pkgs),
+        "interface_packages": " ".join(iface_pkgs),
+    }, logs
+
+
+def main():
+    repo_root = Path(os.environ.get("CLASSIFY_REPO", str(Path.cwd()))).resolve()
+    outputs, logs = classify(repo_root, os.environ)
+    for line in logs:
+        print(line)
+    lines = [f"{k}={v}" for k, v in outputs.items()]
+    for line in lines:
+        print(line)
+    out_path = os.environ.get("GITHUB_OUTPUT")
+    if out_path:
+        with open(out_path, "a", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n")
+
+
+if __name__ == "__main__":
+    main()

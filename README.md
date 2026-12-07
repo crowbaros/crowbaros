@@ -60,9 +60,10 @@ lab/void/desktop_check.py      # the desktop and Base boot checks, on a copy of 
 ```
 
 The compositor's own build and test commands are in its
-[README](compositor/README.md#build-and-test). The GPUI apps are separate Cargo projects with their own pinned
-dependencies. See [`apps/`](apps/README.md) for how to build and run
-them.
+[README](compositor/README.md#build-and-test). All other Rust crates (apps,
+libraries, Base services, and Lever) share the root Cargo workspace
+(`Cargo.toml`, `Cargo.lock`, and `target/`). See [`apps/`](apps/README.md) for
+how to build and run the GPUI apps.
 
 ## Working in this repository
 
