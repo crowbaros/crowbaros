@@ -658,6 +658,11 @@ impl State {
                 let surface = self.control_window_argument(&request)?;
                 self.return_window(surface).map(|()| ok_reply()).map_err(str::to_string)
             }),
+            "close_window" => only(&["id"], &request).and_then(|()| {
+                let surface = self.control_window_argument(&request)?;
+                self.close_toplevel(surface);
+                Ok(ok_reply())
+            }),
             "focus_window" => only(&["id"], &request).and_then(|()| {
                 let surface = match request.get("id") {
                     Some(Value::String(id)) => parse_window_id(id),

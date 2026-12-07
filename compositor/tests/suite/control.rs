@@ -211,6 +211,56 @@ fn the_shell_focuses_a_window_on_another_workspace() {
 }
 
 #[test]
+fn the_shell_asks_a_window_to_close_and_no_other() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut app = compositor.app();
+    let one = app.open_toplevel("one", "test.one", (200, 100), 0xffc0_2020).unwrap();
+    let two = app.open_toplevel("two", "test.two", (200, 100), 0xff20_c020).unwrap();
+    app.roundtrip().unwrap();
+    let snapshot = control.ask(r#"{"op":"snapshot"}"#);
+    let ids = ids(&snapshot);
+    let two_id = ids
+        .iter()
+        .find(|id| snapshot.contains(&format!(r#""id":"{id}","app_id":"test.two""#)))
+        .unwrap();
+
+    assert_eq!(
+        control.ask(&format!(r#"{{"op":"close_window","id":"{two_id}"}}"#)),
+        r#"{"reply":"ok"}"#
+    );
+    app.roundtrip().unwrap();
+    assert!(
+        app.take_event(two.toplevel, "close").is_some(),
+        "two was not asked to close"
+    );
+    assert!(
+        app.take_event(one.toplevel, "close").is_none(),
+        "one was asked to close"
+    );
+
+    // No window, a field it does not take, and a locked desktop are refused.
+    for request in [
+        r#"{"op":"close_window","id":"0x999"}"#.to_string(),
+        r#"{"op":"close_window"}"#.to_string(),
+        format!(r#"{{"op":"close_window","id":"{two_id}","all":true}}"#),
+    ] {
+        assert!(control.ask(&request).starts_with(r#"{"reply":"error""#), "{request}");
+    }
+    compositor.with(|state| state.lock("test"));
+    control.send(&format!(r#"{{"op":"close_window","id":"{two_id}"}}"#));
+    let reply = loop {
+        let message = control.message();
+        if message.starts_with(r#"{"reply":"#) {
+            break message;
+        }
+    };
+    assert!(reply.starts_with(r#"{"reply":"error""#), "{reply}");
+    app.roundtrip().unwrap();
+    assert!(app.take_event(two.toplevel, "close").is_none(), "closed while locked");
+}
+
+#[test]
 fn a_bad_request_gets_an_error_and_the_channel_goes_on() {
     let compositor = Compositor::start();
     let mut control = Control::connect(&compositor);
