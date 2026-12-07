@@ -79,7 +79,8 @@ sides hold.
   yourself, show its `.lab/base/boot-<time>.log`, and open an issue.
 - A bug fix comes with a test that fails without the fix.
 - CI cannot draw a window or run the graphical guest, so the lab checks are
-  the person's to ask for, never a gate on a pull request. An agent runs
+  the person's to ask for, never a gate on a pull request
+  ([ADR 0067](docs/adr/0067-the-lab-checks-run-when-the-person-asks-and-gate-no-pull-request.md)). An agent runs
   `lab/void/compositor_check.py`, `lab/void/desktop_check.py`, or captures of
   an app only when the person it works for asks. If you run one, show what it
   wrote (the compositor check's evidence log, the desktop check's
