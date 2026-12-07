@@ -54,17 +54,64 @@ pub(super) fn save_drawer_place(person: &Account, fraction: Option<f64>, popped:
     if fraction.is_some_and(|part| !part.is_finite() || !(0.05..=1.0).contains(&part)) {
         return Err("The width must be a part of the display's from 0.05 to 1".into());
     }
+    save(person, DRAWER_PLACE, &json!({"fraction": fraction, "popped": popped}))
+}
+
+/// The name the person's dock pins are saved under.
+const DOCK_PINS: &str = "dock.json";
+/// The most apps the dock keeps pinned.
+pub(super) const MAX_PINS: usize = 32;
+/// The longest launcher entry ID a pin may name, in bytes: a file name's.
+const MAX_PIN_ID: usize = 255;
+
+/// The apps the person keeps in the dock, by their launcher entries' IDs, in
+/// order, for the shell. None when none are saved, and the dock keeps Base's.
+pub(super) fn dock_pins(home: &Path, uid: u32) -> Result<Option<Value>, String> {
+    preferences(home, uid, DOCK_PINS)
+}
+
+/// Saves the apps the person keeps in the dock, in the person's own folder
+/// under a fixed name. The shell says only a list of launcher entry IDs, at
+/// most [`MAX_PINS`], each a plain `.desktop` file name, none twice: nothing
+/// it says names a path. No symbolic link is followed on the way.
+pub(super) fn save_dock_pins(person: &Account, pins: &[String]) -> Result<Value, String> {
+    if pins.len() > MAX_PINS {
+        return Err(format!("The dock keeps at most {MAX_PINS} apps"));
+    }
+    for (at, pin) in pins.iter().enumerate() {
+        if !is_desktop_id(pin) {
+            return Err("Each pin is a launcher entry's ID".into());
+        }
+        if pins[..at].contains(pin) {
+            return Err("An app is pinned once".into());
+        }
+    }
+    save(person, DOCK_PINS, &json!({"pins": pins}))
+}
+
+/// A launcher entry's ID as the launcher lists one: a `.desktop` file name
+/// that does not start with a `.`, of at most 255 bytes, with no `/` and no
+/// control character.
+pub(super) fn is_desktop_id(id: &str) -> bool {
+    id.len() <= MAX_PIN_ID
+        && id.len() > ".desktop".len()
+        && id.ends_with(".desktop")
+        && !id.starts_with('.')
+        && !id.chars().any(|c| c == '/' || c.is_control())
+}
+
+/// Writes one of the person's settings files, `filename` fixed by the caller
+/// and never by a request, through the folder's own descriptor so the file
+/// lands in the folder that was opened and no other.
+fn save(person: &Account, filename: &str, body: &Value) -> Result<Value, String> {
     std::fs::create_dir_all(person.dir.join(".config/crowbaros")).map_err(|e| e.to_string())?;
     let folder = person_folder(&person.dir).map_err(|e| e.to_string())?;
-    // Through the folder's own descriptor, so the file lands in the folder
-    // that was opened and no other.
-    let path = PathBuf::from(format!("/proc/self/fd/{}/{DRAWER_PLACE}", folder.as_raw_fd()));
-    let body = json!({"fraction": fraction, "popped": popped}).to_string();
+    let path = PathBuf::from(format!("/proc/self/fd/{}/{filename}", folder.as_raw_fd()));
     let options = crowbar_fs::WriteOptions {
         refuse_symlink_ancestors: false,
         ..crowbar_fs::WriteOptions::private()
     };
-    crowbar_fs::write_atomic(&path, body.as_bytes(), options).map_err(|e| e.to_string())?;
+    crowbar_fs::write_atomic(&path, body.to_string().as_bytes(), options).map_err(|e| e.to_string())?;
     Ok(json!({"ok": true}))
 }
 

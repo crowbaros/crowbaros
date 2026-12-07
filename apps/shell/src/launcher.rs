@@ -20,6 +20,8 @@ pub struct Launcher {
     selected: usize,
     pub error: Option<String>,
     pub busy: bool,
+    /// The app whose menu is open, and where in the launcher it opened.
+    menu: Option<(String, Point<Pixels>)>,
     _subscription: Subscription,
 }
 
@@ -60,6 +62,15 @@ impl Launcher {
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         clear_active_popover_if(&self.model, |p| matches!(p, ActivePopover::Launcher(_)), cx);
         window.remove_window();
+    }
+
+    /// Closes the open app's menu, if one is. True if one was.
+    fn close_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.menu.take().is_some();
+        if open {
+            cx.notify();
+        }
+        open
     }
 
     fn step(&mut self, delta: i32, cx: &mut Context<Self>) {
@@ -119,10 +130,18 @@ impl Render for Launcher {
         let selected = self.selected;
         let offset = (selected / 6) * 6;
         let busy = self.busy;
+        let menu = self.menu.clone();
+        let pinned_menu = menu
+            .as_ref()
+            .is_some_and(|(id, _)| self.model.read(cx).dock.is_pinned(id));
+        let can_pin = menu
+            .as_ref()
+            .is_some_and(|(id, _)| self.model.read(cx).dock.can_pin(id));
         self.input.update(cx, |input, _| input.set_palette(p.to_ui_palette()));
         div()
             .id("launcher-backdrop")
             .size_full()
+            .relative()
             .flex()
             .items_start()
             .justify_center()
@@ -135,8 +154,19 @@ impl Render for Launcher {
             .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &Open, w, cx| this.open(w, cx)))
-            .on_action(cx.listener(|this, _: &Close, w, cx| this.close(w, cx)))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.close(w, cx)))
+            .on_action(cx.listener(|this, _: &Close, w, cx| {
+                if !this.close_menu(cx) {
+                    this.close(w, cx)
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, w, cx| {
+                    if !this.close_menu(cx) {
+                        this.close(w, cx)
+                    }
+                }),
+            )
             .child(
                 div()
                     .id("launcher-panel")
@@ -149,7 +179,13 @@ impl Render for Launcher {
                     .border_1()
                     .border_color(rgb(p.line))
                     .overflow_hidden()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.close_menu(cx);
+                            cx.stop_propagation()
+                        }),
+                    )
                     .child(
                         div()
                             .h(px(46.))
@@ -242,6 +278,7 @@ impl Render for Launcher {
                                     .take(6)
                                     .map(|(index, app)| {
                                         let is_selected = index == selected;
+                                        let menu_id = pinnable(&app).then(|| app.id.clone());
                                         div()
                                             .id(("result", index))
                                             .relative()
@@ -314,6 +351,15 @@ impl Render for Launcher {
                                                 this.selected = index;
                                                 this.open(w, cx)
                                             }))
+                                            .when_some(menu_id, |d, id| {
+                                                d.on_aux_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                                                    if event.is_right_click() {
+                                                        this.selected = index;
+                                                        this.menu = Some((id.clone(), event.position()));
+                                                        cx.notify();
+                                                    }
+                                                }))
+                                            })
                                     }),
                             ),
                     )
@@ -427,6 +473,67 @@ impl Render for Launcher {
                             ),
                     ),
             )
+            .when_some(menu, |d, (id, at)| {
+                d.child(self.render_menu(id, at, pinned_menu, can_pin, p, cx))
+            })
+    }
+}
+
+/// Whether an entry is an app the dock can keep: not one of the launcher's
+/// own actions, and named as the launcher service keeps a pin.
+fn pinnable(app: &AppEntry) -> bool {
+    crate::dock::is_desktop_id(&app.id)
+}
+
+impl Launcher {
+    fn render_menu(
+        &self,
+        id: String,
+        at: Point<Pixels>,
+        pinned: bool,
+        can_pin: bool,
+        p: crate::appearance::Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let label = if pinned { "Remove from Dock" } else { "Keep in Dock" };
+        let enabled = pinned || can_pin;
+        div()
+            .id("launcher-menu")
+            .absolute()
+            .left(at.x)
+            .top(at.y)
+            .w(px(184.))
+            .p(px(5.))
+            .rounded(px(10.))
+            .bg(rgb(p.canvas))
+            .border_1()
+            .border_color(rgb(p.line))
+            .text_size(px(12.5))
+            .text_color(rgb(p.text))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .id("launcher-menu-pin")
+                    .px(px(8.))
+                    .py(px(5.))
+                    .rounded(px(6.))
+                    .when(enabled, |d| d.cursor_pointer().hover(move |s| s.bg(rgb(p.surface))))
+                    .when(!enabled, |d| d.text_color(rgb(p.muted)))
+                    .child(if enabled { label } else { "The dock is full" })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !enabled {
+                            return;
+                        }
+                        log::info!("SHELL launcher {label} app={id}");
+                        this.menu = None;
+                        if pinned {
+                            crate::chrome::unpin_app(&this.model, &id, cx);
+                        } else {
+                            crate::chrome::pin_app(&this.model, &id, cx);
+                        }
+                        cx.notify();
+                    })),
+            )
     }
 }
 
@@ -485,6 +592,7 @@ pub fn toggle(model: Entity<Model>, cx: &mut App) {
                     selected: 0,
                     error: None,
                     busy: false,
+                    menu: None,
                     _subscription: subscription,
                 }
             })

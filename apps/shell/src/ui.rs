@@ -202,7 +202,12 @@ pub fn layer_with_margin(
 
 /// The keys the shell's layers take, each in its own context.
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
+    cx.bind_keys(key_bindings());
+}
+
+/// The shell's own keys, each in the key context it acts in.
+fn key_bindings() -> Vec<KeyBinding> {
+    vec![
         KeyBinding::new("escape", Close, Some("Screenshot")),
         KeyBinding::new("enter", Open, Some("Screenshot")),
         KeyBinding::new("down", Next, Some("ClipboardPicker")),
@@ -218,13 +223,42 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", Close, Some("ThemeSwitcher")),
         KeyBinding::new("escape", Close, Some("QuickSettings")),
         KeyBinding::new("escape", Close, Some("Calendar")),
+        KeyBinding::new("escape", Close, Some("DockMenu")),
         KeyBinding::new("left", PrevMonth, Some("Calendar")),
         KeyBinding::new("right", NextMonth, Some("Calendar")),
         KeyBinding::new("enter", Unlock, Some("Lock")),
         KeyBinding::new("enter", SendMessage, Some("AgentSurface && !Composer")),
         KeyBinding::new("tab", Next, Some("AgentSurface")),
         KeyBinding::new("shift-tab", Previous, Some("AgentSurface")),
-    ]);
+    ]
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::{Close, key_bindings};
+    use gpui::{KeyContext, Keystroke};
+
+    #[test]
+    fn escape_closes_each_popover_that_takes_the_keyboard() {
+        let escape = [Keystroke::parse("escape").unwrap()];
+        for context in [
+            "Screenshot",
+            "ClipboardPicker",
+            "Launcher",
+            "ThemeSwitcher",
+            "QuickSettings",
+            "Calendar",
+            "DockMenu",
+        ] {
+            let contexts = [KeyContext::parse(context).unwrap()];
+            let closes = key_bindings().iter().any(|binding| {
+                binding.match_keystrokes(&escape) == Some(false)
+                    && binding.predicate().is_some_and(|p| p.eval(&contexts))
+                    && binding.action().partial_eq(&Close)
+            });
+            assert!(closes, "Escape does not close {context}");
+        }
+    }
 }
 
 pub struct ClockDisplay {
@@ -254,6 +288,7 @@ pub enum ActivePopover {
     ThemeSwitcher(WindowHandle<appearance::ThemeSwitcher>),
     Picker(WindowHandle<clipboard_picker::Picker>),
     WindowMenu(WindowHandle<crate::agent_workspaces::WindowMenu>),
+    DockMenu(WindowHandle<chrome::DockMenu>),
 }
 
 impl ActivePopover {
@@ -268,6 +303,7 @@ impl ActivePopover {
             ActivePopover::ThemeSwitcher(w) => w.update(cx, |view, w, cx| view.close(w, cx)).is_ok(),
             ActivePopover::Picker(w) => w.update(cx, |view, w, cx| view.close(w, cx)).is_ok(),
             ActivePopover::WindowMenu(w) => w.update(cx, |view, w, cx| view.close(w, cx)).is_ok(),
+            ActivePopover::DockMenu(w) => w.update(cx, |view, w, cx| view.close(w, cx)).is_ok(),
         }
     }
 
@@ -350,6 +386,15 @@ pub struct Model {
     pub agent_tx: Option<agent::CommandSender>,
     pub agent_view: Arc<Mutex<agent::AgentViewSnapshot>>,
     pub apps: Vec<catalog::AppEntry>,
+    /// What the dock holds: the person's pins and the apps that run.
+    pub dock: crate::dock::Dock,
+    /// Where the dock's pins are kept between one start and the next.
+    pub dock_keeper: crate::dock::Keeper,
+    /// Apps started from the dock whose window has not come yet, each with
+    /// when it was started and how many windows it had then.
+    pub dock_launching: HashMap<String, (std::time::Instant, usize)>,
+    /// The app whose menu in the dock is open.
+    pub dock_menu_for: Option<String>,
     /// The icons the apps' entries name, drawn by Base's launcher service.
     pub icons: Icons,
     pub tx: events::Sender,
@@ -405,6 +450,10 @@ impl Model {
             agent_tx,
             agent_view,
             apps: catalog::discover(),
+            dock: Default::default(),
+            dock_keeper: Default::default(),
+            dock_launching: HashMap::new(),
+            dock_menu_for: None,
             icons: Default::default(),
             tx,
             compositor,

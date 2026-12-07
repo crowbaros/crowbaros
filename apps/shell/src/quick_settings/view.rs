@@ -216,7 +216,7 @@ impl Render for QuickSettingsPopover {
                                 .on_click(cx.listener(|this, _, w, cx| {
                                     let model = this.model.clone();
                                     this.close(w, cx);
-                                    chrome::activate_pin(&model, "com.crowbaros.StudioSettings.desktop", cx);
+                                    chrome::activate_app(&model, "com.crowbaros.StudioSettings.desktop", cx);
                                 })),
                         ),
                 )

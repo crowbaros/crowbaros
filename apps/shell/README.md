@@ -83,6 +83,28 @@ historical behavior evidence, not a current Fedora workflow.
   bar clock calendar (`crowbaros-calendar`), the transient volume/brightness OSD
   pill (`crowbaros-osd`), an app's notifications (`crowbaros-notifications`),
   the wallpaper, the lock screen, or the Agent's surface.
+- The dock shows Applications, then the person's pinned apps in pin order,
+  then the apps that run and are not pinned, in the order they started. Each
+  app keeps its slot while it stays, is drawn with its entry's icon, and
+  pulses after a start from the dock until its window comes. Only a window
+  whose app has a launcher entry is shown, and never a thread's window. A
+  click brings forward one of the app's windows, the one on the workspace in
+  front first and the next one on each click, or starts the app; a middle
+  click starts a new window. A right click opens the app's menu (layer
+  `crowbaros-dock-menu`): New Window and Quit while it runs, which asks each
+  of its windows to close through the compositor's `close_window`, and Keep
+  in Dock or Remove from Dock. An unpinned app that runs stays until its last
+  window closes. Dragging an app to another slot moves it there and pins it.
+  On a display too narrow for every slot, the slots and their icons shrink,
+  and Escape closes the app's menu.
+  A right click on an app in the launcher keeps it in the dock or removes it.
+  The pins are kept in `~/.config/crowbaros/dock.json`, which Base's launcher
+  service writes and reads for the shell (`save_dock_pins`, `dock_pins`),
+  at most 32 launcher entry IDs that fit one request; a full dock offers no
+  Keep in Dock. Base's pins (Files, Chromium, the terminal,
+  Settings) are the dock's until the person changes them, and a pin whose app
+  is not installed is kept but not shown. In a same-user session with no
+  launcher service the shell keeps them in its runtime directory.
 - Clicking the top-right Quick Settings control opens a floating layer popover
   with Wi-Fi (`iwd`), Bluetooth (`BlueZ`), PipeWire volume and microphone mute,
   display brightness (when `/sys/class/backlight/*` exists), Lock/Suspend/Reboot/Power

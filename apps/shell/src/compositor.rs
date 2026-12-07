@@ -201,6 +201,10 @@ pub trait Adapter: Send + Sync {
     fn move_window(&self, _address: &str, _workspace: i32) -> Result<()> {
         bail!("This compositor does not move windows for the shell")
     }
+    /// Asks a window to close, as its own close button would.
+    fn close_window(&self, _address: &str) -> Result<()> {
+        bail!("This compositor does not close windows for the shell")
+    }
     /// Sends a thread's window back to its thread's Agent's workspace.
     fn return_window(&self, _address: &str) -> Result<()> {
         bail!("This compositor has no Agent's workspaces")
@@ -813,6 +817,11 @@ impl Adapter for Compositor {
             .map(drop)
     }
 
+    fn close_window(&self, address: &str) -> Result<()> {
+        self.request(serde_json::json!({"op": "close_window", "id": address}))
+            .map(drop)
+    }
+
     fn prepare_screenshot(&self) -> Result<crate::screenshot::Target> {
         Ok(serde_json::from_value(
             self.request(serde_json::json!({"op":"prepare_screenshot"}))?,
@@ -1332,8 +1341,26 @@ impl CompositorClient {
         });
     }
 
+    /// Asks each window to close, off the thread that draws the shell.
+    pub fn close_windows(&self, addresses: Vec<String>) {
+        let Some(adapter) = self.adapter.clone() else {
+            return;
+        };
+        let addresses: Vec<String> = addresses.into_iter().filter(|a| is_window_address(a)).collect();
+        if addresses.is_empty() {
+            return;
+        }
+        std::thread::spawn(move || {
+            for address in addresses {
+                if let Err(e) = adapter.close_window(&address) {
+                    log::warn!("Close: {e}");
+                }
+            }
+        });
+    }
+
     pub fn focus_window(&self, address: String) {
-        if address.starts_with("0x") && address[2..].chars().all(|c| c.is_ascii_hexdigit()) {
+        if is_window_address(&address) {
             let Some(adapter) = self.adapter.clone() else {
                 return;
             };
@@ -1344,6 +1371,11 @@ impl CompositorClient {
             });
         }
     }
+}
+
+/// A window's address as the compositor gives it: `0x` and hex digits.
+fn is_window_address(address: &str) -> bool {
+    address.len() > 2 && address.starts_with("0x") && address[2..].chars().all(|c| c.is_ascii_hexdigit())
 }
 
 /// How often the shell asks again while there is no display. The compositor
