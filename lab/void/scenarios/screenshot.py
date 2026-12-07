@@ -1,12 +1,6 @@
-"""Drive the person's screenshot overlay and compare its disk and clipboard PNGs.
-
-The overlay saves in the display's own pixels, which on a display at a scale
-above 1 are more than its logical ones. What each saved PNG should measure is
-read from the run's own captures of the display and from Fulcrum's scale.
-"""
+"""Drive the person's screenshot overlay and compare its disk and clipboard PNGs."""
 import hashlib
 import json
-import math
 import shlex
 import subprocess
 import time
@@ -73,29 +67,22 @@ print(hashlib.sha256(p.stdout).hexdigest())
     session.check('cancelling creates no screenshot', files() == before)
 
     opened('meta_l', 'shift', 's')
-    session.point(240, 180)
+    session.qmp.pointer(240/1280, 180/960)
     session.button(True)
-    session.point(600, 420)
+    session.qmp.pointer(600/1280, 420/960)
     session.button(False)
     time.sleep(.25)
     session.capture(f'screenshot-{theme}-region-overlay')
     session.key('ret')
-    # The box dragged over, in the display's pixels, from where each end of
-    # the drag landed: 360 by 240 on the lab's display.
-    start = session.box(f'screenshot-{theme}-region-overlay', 240, 180, 1, 1)
-    end = session.box(f'screenshot-{theme}-region-overlay', 600, 420, 1, 1)
-    saved(before, (end[0] - start[0], end[1] - start[1]), 'region', tolerance=max(1, start[2]))
+    saved(before, (360, 240), 'region', tolerance=1)
 
     target = session.ask_framed('/run/crowbar-trusted/compositor/control', '{"op":"prepare_screenshot"}', user='crowbar-shell')
     before = files()
     opened('sysrq')
     session.key('w')
-    # The window's place within its display, in logical pixels, and the display's scale.
     left, top, width, height = target['windows'][0]
-    scale = target['scale_120'] / 120
-    session.click_in(target['output'], left + width//2, top + height//2)
-    saved(before, (round(width * scale), round(height * scale)), 'window',
-          tolerance=0 if scale == 1 else math.ceil(scale))
+    session.click(left + width//2, top + height//2)
+    saved(before, (width, height), 'window')
 
     before = files()
     reference = session.region('screenshot-' + theme + '-desktop', 460, 24, 300, 36)
@@ -110,14 +97,12 @@ print(hashlib.sha256(p.stdout).hexdigest())
     session.wait('launcher opens the screenshot overlay', lambda: 'SHELL screenshot open=true' in session.shell_log()[offset:])
     session.key('d')
     session.key('ret')
-    whole = guest.png_pixels(session.work / f'screenshot-{theme}-desktop.png')[:2]
-    display = saved(before, whole, 'display')
+    display = saved(before, (1280, 960), 'display')
     _, _, rows = guest.png_pixels(display)
-    x, y, w, h = session.box('screenshot-' + theme + '-desktop', 460, 24, 300, 36)
-    toolbar = b''.join(row[3*x:3*(x + w)] for row in rows[y:y + h])
+    toolbar = b''.join(row[3*460:3*760] for row in rows[24:60])
     session.check('the saved display excludes the overlay toolbar', toolbar == reference)
     # wl-paste maps an ordinary surface to request the clipboard.
-    session.click_in(target['output'], left + width//2, top + height//2)
+    session.click(left + width//2, top + height//2)
     session.wait('Calculator regains focus after wl-paste', focused)
     session.key('ctrl', 'q')
     session.wait('Calculator closes after capture', lambda: all(c['address'] != address for c in session.snapshot()['clients']))

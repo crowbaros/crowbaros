@@ -98,66 +98,8 @@ def ask_fulcrum(path, request, timeout=5):
     return ask_framed(path, request, timeout=timeout)
 
 
-class Unsupported(Exception):
-    """What a target cannot do, and why: a real machine has no display a
-    program can plug in, for one."""
-
-
-class CaptureRefused(Exception):
-    """A capture the target's desktop refused, and why: a locked desktop gives
-    a client no pixels."""
-
-
-# The display the VM boots with, on which the scenarios' fixed points were
-# measured: the lab's canvas.
-LAB_WIDTH, LAB_HEIGHT = 1280, 960
-
-
-def logical(outputs):
-    """The displays as the desktop lays them out: each output of the display
-    bridge's `outputs` reply, with its width and height in logical pixels, as
-    Fulcrum rounds its mode over its scale."""
-    def over(pixels, scale):
-        return (pixels * 120 + scale // 2) // max(scale, 1)
-    return [dict(o, width=over(o['width'], o['scale']), height=over(o['height'], o['scale'])) for o in outputs]
-
-
-def desktop_fraction(x, y, outputs):
-    """A point on the desktop, in logical pixels, as fractions of all its
-    displays together: Fulcrum maps an absolute pointer across that whole."""
-    left = min(o['x'] for o in outputs)
-    top = min(o['y'] for o in outputs)
-    width = max(o['x'] + o['width'] for o in outputs) - left
-    height = max(o['y'] + o['height'] for o in outputs) - top
-    return (x - left) / width, (y - top) / height
-
-
-class LabDisplay:
-    """Where the VM puts a point: its display is the lab's canvas, so a fixed
-    point lands where it was measured. With a second display plugged in to
-    the right of the first, QEMU's tablet spans both."""
-
-    def lab(self, x, y, beside=0, layout=None):
-        """A point on the lab's canvas, as fractions for the tablet, with
-        `beside` pixels of a display to the first's right."""
-        return x / (LAB_WIDTH + beside), y / LAB_HEIGHT
-
-    def desktop(self, x, y, layout):
-        """A point found on the desktop, as fractions for the tablet."""
-        return desktop_fraction(x, y, layout())
-
-    def image(self, box, head, size, layout):
-        """A box on the lab's canvas, in a capture's pixels: the same."""
-        return box
-
-
-LAB_DISPLAY = LabDisplay()
-
-
 class Qmp:
-    """A QMP connection: QEMU's JSON control protocol. It is the VM's
-    keyboard, pointer, and capture: what `DesktopSession` drives as its
-    devices."""
+    """A QMP connection: QEMU's JSON control protocol."""
 
     def __init__(self, sock_path):
         self.sock = socket.socket(socket.AF_UNIX)
@@ -199,14 +141,9 @@ class Qmp:
 
     def click(self):
         for down in (True, False):
-            self.button("left", down)
+            self.command("input-send-event", events=[
+                {"type": "btn", "data": {"down": down, "button": "left"}}])
             time.sleep(0.15)
-
-    def button(self, name, down):
-        """A button goes down or up: `left`, `right`, `middle`, or a notch of
-        the wheel, `wheel-up` or `wheel-down`."""
-        self.command("input-send-event", events=[
-            {"type": "btn", "data": {"down": down, "button": name}}])
 
     def screendump(self, path, head):
         path = Path(path)
@@ -272,21 +209,6 @@ def png_pixels(path):
     return width, height, rows
 
 
-def write_png(path, width, height, rgb):
-    """Write `rgb`, three bytes a pixel row by row, as a PNG that
-    `png_pixels` reads quickly: every row unfiltered."""
-    stride = width * 3
-    if len(rgb) != stride * height:
-        raise ValueError(f"{len(rgb)} bytes are not {width} by {height} pixels")
-
-    def chunk(kind, body):
-        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
-
-    raw = b"".join(b"\0" + rgb[y * stride:(y + 1) * stride] for y in range(height))
-    Path(path).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
-                           + chunk(b"IDAT", zlib.compress(raw, 1)) + chunk(b"IEND", b""))
-
-
 def build_base(log_path, build=True):
     """Build Base's image with the lab account, logging output to `log_path`,
     and return each program's digest. Without `build`, the image and the
@@ -326,11 +248,7 @@ def add_arguments(parser):
 
 
 class Guest:
-    """One isolated UEFI VM run on a copy of Base's disk: the desktop check's
-    first target. `hardware.Machine` is the other."""
-
-    kind = "vm"
-    placement = LAB_DISPLAY
+    """One isolated UEFI VM run on a copy of Base's disk."""
 
     def __init__(self, work, name, ssh_port, revision="", dirty=False):
         self.work = Path(work)
@@ -423,13 +341,6 @@ class Guest:
 
     def qmp(self):
         return Qmp(self.qmp_sock)
-
-    def devices(self, layout=None):
-        """The keyboard, pointer, and captures: QEMU's, over QMP."""
-        return self.qmp()
-
-    def prepare_reboot(self):
-        """Nothing: the run's own firmware variables boot its own disk."""
 
     def plug_monitor(self, head, width, height):
         """Plug a monitor into a connector by asking QEMU's VNC server for a

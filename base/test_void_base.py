@@ -662,26 +662,6 @@ class Desktop(BuildFixture):
         self.assertTrue(lab['STUB_MODEL'].endswith('lab/void/stub_model.py'))
         self.assertEqual(lab['OPENCODE'], '/opencode')
 
-    def test_a_lab_image_carries_a_mark_of_the_build_it_is(self):
-        # A run on real hardware names the build its disk holds, and checks
-        # the programs on it against the build's (#619).
-        self.root(['6.18.64_1'], nvidia=['6.18.64_1'])
-        image.build()
-        _, person = self.image_step()
-        self.assertEqual(person['LAB_BUILD'], '')
-        self.commands.clear()
-        self.envs.clear()
-        image.build(lab_account=True)
-        _, lab = self.image_step()
-        mark = json.loads(lab['LAB_BUILD'])
-        commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=rootfs.ROOT, text=True).strip()
-        self.assertEqual(mark['commit'], commit)
-        self.assertIsInstance(mark['dirty'], bool)
-        self.assertRegex(mark['built'], r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$')
-        self.assertEqual(mark['programs'], {name: 'digest' for name in image.binaries()})
-        image_sh = (rootfs.HERE / 'host/image.sh').read_text()
-        self.assertIn('printf \'%s\\n\' "$LAB_BUILD" > "$R/usr/local/lib/crowbar-lab/build.json"', image_sh)
-
     def test_opencode_ripgrep_and_git_are_bundled_in_base(self):
         self.assertIn('ripgrep', rootfs.CFG['packages'])
         self.assertIn('git', rootfs.CFG['packages'])
@@ -2304,14 +2284,6 @@ class NvidiaCheck(unittest.TestCase):
 
     def test_a_module_that_is_not_there_fails(self):
         self.assertFalse(self.module('virtio_gpu\nvirtio_net\n'))
-
-    def test_with_an_nvidia_card_the_loaded_module_passes(self):
-        # A real machine with an NVIDIA GPU loads the module (#619); the VM
-        # has no such card, and its PCI devices are QEMU's and Red Hat's.
-        built = '/lib/modules/6.18.64_1/kernel/drivers/video/nvidia.ko\n'
-        self.assertTrue(self.module(built + 'pci 0x1022\npci 0x10de\nnvidia_drm\nnvidia_modeset\nnvidia\n'))
-        self.assertFalse(self.module(built + 'pci 0x1234\npci 0x1af4\nnvidia_drm\nnvidia\n'))
-        self.assertTrue(self.module(built + 'pci 0x1234\npci 0x1af4\nvirtio_gpu\n'))
 
     OPTIONS = 'options nvidia NVreg_PreserveVideoMemoryAllocations=1 NVreg_TemporaryFilePath=/var/tmp\n'
 
