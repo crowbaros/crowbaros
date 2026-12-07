@@ -20,14 +20,3 @@ gpui-kit-assets = "=0.12.0"
 crowbar-fs = { path = "../../libs/crowbar-fs" }
 crowbar-ui = { path = "../../libs/crowbar-ui", features = ["gpui-component"] }
 crowbar-theme = { path = "../../libs/crowbar-theme" }
-
-[patch.crates-io]
-gpui-pre = { path = "../shell/gpui-source/gpui" }
-gpui-pre-linux = { path = "../shell/gpui-source/gpui_linux" }
-gpui-pre-wgpu = { path = "../shell/gpui-source/gpui_wgpu" }
-
-[profile.release]
-opt-level = 2
-debug = 0
-lto = false
-codegen-units = 16

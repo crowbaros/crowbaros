@@ -34,20 +34,7 @@ fn between<'a>(text: &'a str, start: &str, end: &str) -> &'a str {
 /// crate (rust-lang/rust#127909). No app of ours may build it.
 #[test]
 fn no_app_builds_proc_macro_error2() {
-    for app in [
-        "Cargo.lock",
-        "../files/Cargo.lock",
-        "../studio-settings/Cargo.lock",
-        "../lever-settings/Cargo.lock",
-        "../editor/Cargo.lock",
-        "../monitor/Cargo.lock",
-        "../viewer/Cargo.lock",
-        "../calc/Cargo.lock",
-        "../software/Cargo.lock",
-        "../theme-studio/Cargo.lock",
-        "../gpui-probe/Cargo.lock",
-        "../../libs/crowbar-ui/Cargo.lock",
-    ] {
+    for app in ["../../Cargo.lock", "../gpui-probe/Cargo.lock"] {
         let lock = read(&shell().join(app));
         assert!(
             !lock.contains("name = \"proc-macro-error2\""),
