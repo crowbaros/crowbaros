@@ -84,6 +84,11 @@ EMBEDDED_READERS = {
     b"base/system/04-crowbar-snapshots.sh": ("crowbar-helpers",),
 }
 
+# Directories outside a crate's own directory that the crate's tests read at run time.
+TEST_READ_PREFIXES = {
+    b"base/desktop/themes/": ("crowbar-theme",),
+}
+
 # Base's image carries the stub model for its boot check, though the file lives with the lab's scripts.
 BOOT_CHECK_INPUTS = (b"lab/void/stub_model.py",)
 
@@ -311,6 +316,9 @@ def classify(repo_root, env):
             boot = True
 
         seed_pkgs.update(all_pkgs.intersection(EMBEDDED_READERS.get(f, ())))
+        for prefix, readers in TEST_READ_PREFIXES.items():
+            if f.startswith(prefix):
+                seed_pkgs.update(all_pkgs.intersection(readers))
 
         for prefix, pkg in member_prefixes:
             if f.startswith(prefix):

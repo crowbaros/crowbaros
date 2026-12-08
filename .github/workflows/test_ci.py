@@ -224,6 +224,25 @@ class Changes(unittest.TestCase):
                 selected = set(needs['rust_packages'].split()) | set(needs['interface_packages'].split())
                 self.assertLessEqual(set(readers), selected)
 
+    def test_a_directory_a_crates_tests_read_runs_that_crate(self):
+        mod = load_classify()
+        dir_to_pkg, _, _ = mod.load_workspace_graph(REPO_ROOT)
+        pkg_to_dir = {pkg: d for d, pkg in dir_to_pkg.items()}
+        for prefix, readers in mod.TEST_READ_PREFIXES.items():
+            directory = prefix.decode().rstrip('/')
+            self.assertTrue((REPO_ROOT / directory).is_dir(), directory)
+            for reader in readers:
+                with self.subTest(prefix=prefix, reader=reader):
+                    named = any(
+                        directory in source.read_text()
+                        for source in (REPO_ROOT / pkg_to_dir[reader]).rglob('*.rs')
+                    )
+                    self.assertTrue(named, f'{reader} no longer reads {directory}')
+                    before = self.git('rev-parse', 'HEAD')
+                    head = self.commit({f'{directory}/changed/theme.json': '{}\n'})
+                    needs = self.needs(base=before, head=head)
+                    self.assertIn(reader, needs['rust_packages'].split())
+
     def test_a_dependency_for_one_target_alone_still_counts(self):
         mod = load_classify()
         with tempfile.TemporaryDirectory() as tmp:
