@@ -32,7 +32,7 @@ const ROOT_HELPER_DEPENDENCIES: &[(&str, &[&str])] = &[
         "crowbar-helpers",
         &["crowbar-ipc", "crowbar-person", "libc", "serde", "serde_json"],
     ),
-    ("crowbar-person", &["libc"]),
+    ("crowbar-person", &["crowbar-ipc", "libc"]),
     ("crowbar-ipc", &["libc", "serde", "serde_json"]),
 ];
 
@@ -651,7 +651,10 @@ mod tests {
                     ("gpui-pre", DepKind::Normal),
                 ],
             ),
-            ("crowbar-person", vec![("libc", DepKind::Normal)]),
+            (
+                "crowbar-person",
+                vec![("crowbar-ipc", DepKind::Normal), ("libc", DepKind::Normal)],
+            ),
             (
                 "crowbar-helpers",
                 vec![("crowbar-ipc", DepKind::Normal), ("crowbar-person", DepKind::Normal)],
@@ -854,6 +857,8 @@ mod tests {
         assert_edge_rejected("crowbar-ipc", "rustix", DepKind::Normal);
         assert_edge_rejected("crowbar-helpers", "crowbar-protocol", DepKind::Normal);
         assert_edge_rejected("crowbar-person", "crowbar-protocol", DepKind::Normal);
+        assert_edge_rejected("crowbar-person", "crowbar-fs", DepKind::Normal);
+        assert_edge_rejected("crowbar-person", "serde_json", DepKind::Normal);
         assert_edge_rejected("crowbar-ipc", "crowbar-protocol", DepKind::Normal);
 
         let mut graph = valid_baseline_graph();
