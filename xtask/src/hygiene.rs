@@ -135,14 +135,7 @@ const PHRASE_OWNERS: &[(&str, &str)] = &[
 /// [`PHRASE_OWNERS`], each as its file and the string as the source has it.
 /// No other string may, and an entry its file no longer holds must leave the
 /// list, so it can only shrink.
-const STILL_SPELLED: &[(&str, &str)] = &[
-    ("apps/lever-settings/src/gallery.rs", "/usr/local/bin/opencode"),
-    ("apps/shell/src/gallery/scenes.rs", "/usr/local/bin/opencode"),
-    ("lever/src/claude/mod.rs", "CLAUDE_CONFIG_DIR"),
-    ("lever/src/claude/transport.rs", "CLAUDE_CONFIG_DIR"),
-    ("lever/src/opencode/permissions.rs", "OPENCODE_CONFIG_DIR"),
-    ("lever/src/probe.rs", "CLAUDE_CONFIG_DIR"),
-];
+const STILL_SPELLED: &[(&str, &str)] = &[];
 
 /// Code that some crates alone write, outside tests: the code as it is
 /// spelled, the crates that write it, and what any other crate does
@@ -158,13 +151,7 @@ const CODE_OWNERS: &[(&str, &[&str], &str)] = &[(
 /// [`CODE_OWNERS`], each with the code as that list spells it. No other file
 /// may, and an entry whose file no longer writes it must leave the list, so
 /// it can only shrink.
-const STILL_WRITTEN: &[(&str, &str)] = &[
-    ("apps/lever-settings/src/backend.rs", "ServerMessage::Reply("),
-    ("apps/shell/src/agent/transport.rs", "ServerMessage::Reply("),
-    ("apps/shell/src/agent/wire.rs", "ServerMessage::Reply("),
-    ("lever/client/src/connection.rs", "ServerMessage::Reply("),
-    ("lever/client/src/talk.rs", "ServerMessage::Reply("),
-];
+const STILL_WRITTEN: &[(&str, &str)] = &[];
 
 /// Runtime paths and environment names that two crates of the root
 /// workspace still spell, outside tests. Every other string that starts

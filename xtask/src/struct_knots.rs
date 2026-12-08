@@ -12,15 +12,4 @@
 /// cycle, and one that has left every cycle must leave, which
 /// `cargo run -p xtask -- knots --prune` does.
 #[rustfmt::skip]
-pub(crate) const SHARED_STRUCT_KNOTS: &[(&str, &str, &str)] = &[
-    ("compositor/src", "State", "agent_input"),
-    ("compositor/src", "State", "agent_ops"),
-    ("compositor/src", "State", "virtual_input"),
-    ("lever/src/service", "Service", "later"),
-    ("lever/src/service", "Service", "ops"),
-    ("lever/src/service", "Service", "queue"),
-    ("lever/src/service", "Service", "shares"),
-    ("lever/src/service", "Service", "slots"),
-    ("lever/src/service", "Service", "turns"),
-    ("lever/src/service", "Service", "waits"),
-];
+pub(crate) const SHARED_STRUCT_KNOTS: &[(&str, &str, &str)] = &[];
