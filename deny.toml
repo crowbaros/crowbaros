@@ -142,7 +142,7 @@ skip = [
     { crate = "read-fonts@0.37.0", reason = "pulled alongside read-fonts 0.41" },
     { crate = "rustc-hash@1.1.0", reason = "pulled alongside rustc-hash 2" },
     { crate = "serde_spanned@0.6.9", reason = "pulled by toml 0.8 alongside toml 1" },
-    { crate = "sha2@0.10.9", reason = "pulled by crowbar-vendor-apps/oo7 while rust-embed uses sha2 0.11" },
+    { crate = "sha2@0.10.9", reason = "pulled by crowbar-vendor-apps/crowbar-lever/oo7 while rust-embed uses sha2 0.11" },
     { crate = "skrifa@0.40.0", reason = "pulled by cosmic-text 0.19 alongside swash/usvg 0.44" },
     { crate = "spin@0.9.9", reason = "pulled by flume alongside gpui-pre 0.10" },
     { crate = "syn@2.0.119", reason = "proc-macro dependencies split across syn 2 and syn 3" },
