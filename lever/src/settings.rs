@@ -39,7 +39,8 @@ const MAX_SETTINGS_BYTES: usize = 1024 * 1024;
 /// `$XDG_CONFIG_HOME/crowbaros/lever.json` when `XDG_CONFIG_HOME` is an
 /// absolute path, otherwise `$HOME/.config/crowbaros/lever.json`.
 pub fn default_settings_path() -> PathBuf {
-    crowbar_config_path(SETTINGS_FILE_NAME).unwrap_or_else(|_| Path::new(".config/crowbaros").join(SETTINGS_FILE_NAME))
+    crowbar_config_path(SETTINGS_FILE_NAME)
+        .unwrap_or_else(|_| Path::new(crowbar_fs::PERSON_CONFIG_DIR).join(SETTINGS_FILE_NAME))
 }
 
 /// Whether `id` is one of the two fixed built-in instance IDs.

@@ -329,7 +329,7 @@ pub fn check_creates(path: &str) -> Result<(), String> {
         ));
     }
     let under = |folder: &str| path == folder || path.starts_with(&format!("{folder}/"));
-    if SHARED.contains(&path) || under(".local/share/crowbaros") || under(".config/crowbaros") {
+    if SHARED.contains(&path) || under(".local/share/crowbaros") || under(crowbar_fs::PERSON_CONFIG_DIR) {
         return Err(format!(
             "`install.creates` names {path}, which holds more than this app's files"
         ));
