@@ -66,6 +66,7 @@ PARITY_SCANNED_PREFIXES = (b"apps/", b"base/launcher/")
 CONTRACTS = b"compositor/tests/fixtures/"
 CONTRACT_READERS = {
     b"compositor/tests/fixtures/app-ids/": ("crowbaros-lever-settings", "crowbaros-shell"),
+    b"compositor/tests/fixtures/ctrl-alt-del/": ("crowbar-helpers",),
     b"compositor/tests/fixtures/frames/": ("crowbar-ipc",),
     b"compositor/tests/fixtures/root-helper-ask/": ("crowbar-helpers", "crowbar-ipc"),
     b"compositor/tests/fixtures/settings-bridge/": ("crowbar-actions", "crowbar-protocol", "crowbaros-shell"),
@@ -95,6 +96,9 @@ DOCS_TESTS_READ = {
 
 # Rust sources a Python unit test under base/ or lab/void/ reads, to hold a value stated in several places together.
 SCRIPT_TEST_SOURCES = {
+    b"apps/shell/src/control_server.rs",
+    b"apps/shell/src/notifications/link.rs",
+    b"apps/shell/src/unlock.rs",
     b"base/helpers/src/ctrl_alt_del.rs",
     b"base/helpers/src/root_helper/mod.rs",
     b"base/helpers/src/shell_connect.rs",
@@ -108,6 +112,7 @@ SCRIPT_TEST_SOURCES = {
     b"libs/crowbar-ipc/src/root_helper.rs",
     b"libs/crowbar-ipc/src/settings_bridge.rs",
     b"libs/crowbar-protocol/src/launcher.rs",
+    b"libs/crowbar-protocol/src/notifications.rs",
     b"libs/crowbar-protocol/src/lever/desktop.rs",
     b"libs/crowbar-theme/src/builtin.rs",
 }
