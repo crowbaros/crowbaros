@@ -30,12 +30,12 @@ pub(crate) fn spawn(command: &mut Command) -> std::io::Result<Child> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testdir::TestDir;
     use std::os::unix::fs::PermissionsExt;
+    use tempfile::TempDir;
 
     #[test]
     fn a_program_still_open_for_writing_is_started_once_it_is_closed() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let program = dir.path().join("tool");
         let file = std::fs::File::create(&program).unwrap();
         std::fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();

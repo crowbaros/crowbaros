@@ -1,7 +1,7 @@
 use super::*;
-use crate::testdir::TestDir;
 use std::collections::BTreeMap;
 use std::fs;
+use tempfile::TempDir;
 
 impl Home {
     pub(crate) fn lock(&self) -> Result<Lock, String> {
@@ -51,7 +51,7 @@ fn installed(home: &Home) -> (String, std::path::PathBuf) {
 
 #[test]
 fn a_committed_install_keeps_no_journal_nor_anything_set_aside() {
-    let dir = TestDir::new();
+    let dir = TempDir::new().unwrap();
     let home = Home::at(dir.path());
     let lock = home.lock().unwrap();
     let mut out1 = Output::Stdio;
@@ -77,7 +77,7 @@ fn a_committed_install_keeps_no_journal_nor_anything_set_aside() {
 
 #[test]
 fn an_install_dropped_before_its_record_puts_back_the_folder_and_the_link() {
-    let dir = TestDir::new();
+    let dir = TempDir::new().unwrap();
     let home = Home::at(dir.path());
     let lock = home.lock().unwrap();
     let mut out1 = Output::Stdio;
@@ -90,7 +90,7 @@ fn an_install_dropped_before_its_record_puts_back_the_folder_and_the_link() {
 
 #[test]
 fn an_install_stopped_after_its_link_changed_is_put_back_by_the_next_lock() {
-    let dir = TestDir::new();
+    let dir = TempDir::new().unwrap();
     let home = Home::at(dir.path());
     let mut out1 = Output::Stdio;
     let mut out2 = Output::Stdio;
@@ -118,7 +118,7 @@ fn an_install_stopped_after_its_link_changed_is_put_back_by_the_next_lock() {
 
 #[test]
 fn an_install_stopped_after_its_record_keeps_it_and_clears_what_was_set_aside() {
-    let dir = TestDir::new();
+    let dir = TempDir::new().unwrap();
     let home = Home::at(dir.path());
     {
         let lock = home.lock().unwrap();
@@ -139,7 +139,7 @@ fn an_install_stopped_after_its_record_keeps_it_and_clears_what_was_set_aside() 
 
 #[test]
 fn a_journal_that_names_a_path_no_install_takes_is_not_followed() {
-    let dir = TestDir::new();
+    let dir = TempDir::new().unwrap();
     let home = Home::at(dir.path());
     fs::write(dir.path().join(".bashrc"), "mine").unwrap();
     let lock = home.lock().unwrap();
@@ -202,7 +202,7 @@ fn a_path_with_a_dot_part_or_at_another_depth_is_not_taken() {
         assert!(taken(path, false).is_none(), "{path}");
     }
     assert!(taken(".local/bin/codex", false).is_some());
-    let dir = TestDir::new();
+    let dir = TempDir::new().unwrap();
     let home = Home::at(dir.path());
     fs::create_dir_all(home.bin()).unwrap();
     fs::write(home.bin().join("other"), "someone's").unwrap();
@@ -213,7 +213,7 @@ fn a_path_with_a_dot_part_or_at_another_depth_is_not_taken() {
 
 #[test]
 fn a_stale_set_aside_copy_goes_before_the_journal_names_the_path() {
-    let dir = TestDir::new();
+    let dir = TempDir::new().unwrap();
     let home = Home::at(dir.path());
     fs::create_dir_all(home.bin()).unwrap();
     std::os::unix::fs::symlink("current", home.bin().join("codex")).unwrap();
@@ -233,7 +233,7 @@ fn a_stale_set_aside_copy_goes_before_the_journal_names_the_path() {
 
 #[test]
 fn a_journal_with_no_id_is_undone_even_beside_a_record_with_none() {
-    let dir = TestDir::new();
+    let dir = TempDir::new().unwrap();
     let home = Home::at(dir.path());
     {
         let lock = home.lock().unwrap();
@@ -260,7 +260,7 @@ fn a_journal_with_no_id_is_undone_even_beside_a_record_with_none() {
 
 #[test]
 fn a_command_of_the_person_s_own_put_where_a_stopped_install_linked_stays() {
-    let dir = TestDir::new();
+    let dir = TempDir::new().unwrap();
     let home = Home::at(dir.path());
     fs::create_dir_all(home.bin()).unwrap();
     fs::write(home.bin().join("codex"), "the person's own").unwrap();
@@ -274,7 +274,7 @@ fn a_command_of_the_person_s_own_put_where_a_stopped_install_linked_stays() {
 
 #[test]
 fn what_cannot_be_put_back_keeps_the_journal_and_the_next_lock_finishes() {
-    let dir = TestDir::new();
+    let dir = TempDir::new().unwrap();
     let home = Home::at(dir.path());
     let mut out1 = Output::Stdio;
     let mut out2 = Output::Stdio;
@@ -311,7 +311,7 @@ fn what_cannot_be_put_back_keeps_the_journal_and_the_next_lock_finishes() {
 
 #[test]
 fn what_a_step_left_running_past_the_wait_keeps_the_journal_and_nothing_is_put_back() {
-    let dir = TestDir::new();
+    let dir = TempDir::new().unwrap();
     let home = Home::at(dir.path());
     let mut sleeper;
     {
@@ -359,7 +359,7 @@ fn a_launcher_path_is_taken_only_as_a_file_at_its_own_depth() {
     ] {
         assert_eq!(taken(path, false), None, "{path}");
     }
-    let dir = TestDir::new();
+    let dir = TempDir::new().unwrap();
     let home = Home::at(dir.path());
     let apps = home.icons().join("hicolor/64x64/apps");
     fs::create_dir_all(&apps).unwrap();

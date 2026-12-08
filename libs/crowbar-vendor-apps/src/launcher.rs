@@ -130,8 +130,8 @@ pub(crate) fn is_icon(home: &Home, relative: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testdir::TestDir;
     use std::fs;
+    use tempfile::TempDir;
 
     fn icon(folder: &str) -> Icon {
         Icon {
@@ -143,7 +143,7 @@ mod tests {
 
     #[test]
     fn the_entry_and_icons_are_named_for_the_app_where_the_launcher_reads_them() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let home = Home::at(dir.path());
         let files = files(
             &home,
@@ -179,7 +179,7 @@ mod tests {
 
     #[test]
     fn an_icons_folder_that_is_a_link_to_storage_elsewhere_is_refused_on_write_and_remove() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let home = Home::at(&dir.path().join("home"));
         let shared = dir.path().join("shared-icons");
         fs::create_dir_all(shared.join("hicolor/64x64/apps")).unwrap();
@@ -208,7 +208,7 @@ mod tests {
 
     #[test]
     fn a_record_cannot_remove_anything_outside_the_launcher_s_folders() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let home = Home::at(dir.path());
         fs::create_dir_all(dir.path().join(".local/share/applications")).unwrap();
         fs::write(dir.path().join(".bashrc"), "mine").unwrap();

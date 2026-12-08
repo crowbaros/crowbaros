@@ -2,12 +2,12 @@ use super::icon_cache::{DRAWN, Known, PROBES, icon_candidates};
 use super::icon_render::{MAX_ICON_SOURCE_EDGE, MAX_SVG_BYTES, draw};
 use super::*;
 use crate::sys;
-use crate::sys::tests::TempDir;
 use serde_json::json;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
+use tempfile::TempDir;
 
 const PATH: &str = "/usr/bin:/bin";
 const RED_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#ff0000"/></svg>"##;
@@ -18,20 +18,20 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let dir = TempDir::new();
+        let dir = TempDir::new().unwrap();
         for folder in [
             "home/.local/share/applications",
             "system/applications",
             "system/icons",
             "pixmaps",
         ] {
-            std::fs::create_dir_all(dir.0.join(folder)).unwrap();
+            std::fs::create_dir_all(dir.path().join(folder)).unwrap();
         }
         Self { dir }
     }
 
     fn home(&self) -> PathBuf {
-        self.dir.0.join("home")
+        self.dir.path().join("home")
     }
 
     fn places(&self) -> Places {
@@ -39,9 +39,9 @@ impl Fixture {
             home: self.home(),
             uid: sys::uid(),
             system_uid: sys::uid(),
-            system_applications: vec![self.dir.0.join("system/applications")],
-            system_icons: vec![self.dir.0.join("system/icons")],
-            pixmaps: self.dir.0.join("pixmaps"),
+            system_applications: vec![self.dir.path().join("system/applications")],
+            system_icons: vec![self.dir.path().join("system/icons")],
+            pixmaps: self.dir.path().join("pixmaps"),
             // Long enough that no test but the one about time runs out of it.
             draw_budget: Duration::from_secs(60),
             // Each fixture its own, so one test's late drawings hold up no other's.
@@ -53,7 +53,7 @@ impl Fixture {
     }
 
     fn write(&self, relative: &str, data: impl AsRef<[u8]>) -> PathBuf {
-        let path = self.dir.0.join(relative);
+        let path = self.dir.path().join(relative);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, data).unwrap();
         path
@@ -296,7 +296,7 @@ fn a_symlink_fifo_folder_hard_link_or_another_owners_entry_is_left_out() {
     crate::sys::tests::mkfifo(&folder.join("pipe.desktop"));
     std::fs::create_dir(folder.join("dir.desktop")).unwrap();
     let linked = home.entry("linked.desktop", "");
-    std::fs::hard_link(&linked, home.dir.0.join("second")).unwrap();
+    std::fs::hard_link(&linked, home.dir.path().join("second")).unwrap();
     home.write(
         "home/.local/share/applications/latin1.desktop",
         b"[Desktop Entry]\nName=\xe9\n",
@@ -331,19 +331,19 @@ fn a_symlinked_folder_of_entries_or_icons_is_not_followed_and_the_systems_icons_
         "[Desktop Entry]\nType=Application\nName=M\nExec=x\nIcon=mine\n",
     );
     std::fs::remove_dir(share.join("applications")).unwrap();
-    std::os::unix::fs::symlink(home.dir.0.join("moved/apps"), share.join("applications")).unwrap();
+    std::os::unix::fs::symlink(home.dir.path().join("moved/apps"), share.join("applications")).unwrap();
     let reply = home.reply();
     assert_eq!(reply["entries"], json!([]));
     assert_eq!(centre(&pixels(&reply, "viewer")), [255, 0, 0, 255]);
     std::fs::remove_file(share.join("applications")).unwrap();
     home.entry("mine.desktop", "Icon=mine\n");
     home.write("moved/icons/hicolor/scalable/apps/mine.svg", RED_SVG);
-    std::os::unix::fs::symlink(home.dir.0.join("moved/icons"), share.join("icons")).unwrap();
+    std::os::unix::fs::symlink(home.dir.path().join("moved/icons"), share.join("icons")).unwrap();
     assert_eq!(home.reply()["icons"].get("mine"), None);
     std::fs::remove_file(share.join("icons")).unwrap();
     std::fs::create_dir_all(share.join("icons/hicolor/scalable/apps")).unwrap();
     std::os::unix::fs::symlink(
-        home.dir.0.join("moved/icons/hicolor/scalable/apps/mine.svg"),
+        home.dir.path().join("moved/icons/hicolor/scalable/apps/mine.svg"),
         share.join("icons/hicolor/scalable/apps/mine.svg"),
     )
     .unwrap();
@@ -354,14 +354,14 @@ fn a_symlinked_folder_of_entries_or_icons_is_not_followed_and_the_systems_icons_
 fn a_link_in_the_systems_folders_is_followed_to_a_file_of_the_systems() {
     let home = Fixture::new();
     home.write("system/icons/hicolor/scalable/apps/real.svg", RED_SVG);
-    let apps = home.dir.0.join("system/icons/hicolor/scalable/apps");
+    let apps = home.dir.path().join("system/icons/hicolor/scalable/apps");
     std::os::unix::fs::symlink("real.svg", apps.join("linked.svg")).unwrap();
-    std::os::unix::fs::symlink(apps.join("real.svg"), home.dir.0.join("pixmaps/pix.svg")).unwrap();
+    std::os::unix::fs::symlink(apps.join("real.svg"), home.dir.path().join("pixmaps/pix.svg")).unwrap();
     let entry = home.write(
         "system/applications/real.desktop",
         "[Desktop Entry]\nType=Application\nName=R\nExec=r\nIcon=linked\n",
     );
-    std::os::unix::fs::symlink(&entry, home.dir.0.join("system/applications/alias.desktop")).unwrap();
+    std::os::unix::fs::symlink(&entry, home.dir.path().join("system/applications/alias.desktop")).unwrap();
     home.write(
         "system/applications/sub/real.desktop",
         "[Desktop Entry]\nType=Application\nName=P\nExec=p\nIcon=pix\n",
@@ -952,7 +952,7 @@ fn cli_and_shell_resolve_the_same_entries_including_symlinks_hardlinks_masking_a
     let tool = home.write("home/.local/bin/tool", "#!/bin/sh\n");
     std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    let sys_apps = home.dir.0.join("system/applications");
+    let sys_apps = home.dir.path().join("system/applications");
     std::fs::create_dir_all(&sys_apps).unwrap();
     for (id, body) in [
         (
@@ -995,7 +995,7 @@ fn cli_and_shell_resolve_the_same_entries_including_symlinks_hardlinks_masking_a
         "[Desktop Entry]\nType=Application\nName=Personal Hardlink\nExec=fake\n",
     )
     .unwrap();
-    std::fs::hard_link(&hl, home.dir.0.join("second-link")).unwrap();
+    std::fs::hard_link(&hl, home.dir.path().join("second-link")).unwrap();
     std::fs::write(
         person_apps.join("editor.desktop"),
         "[Desktop Entry]\nType=Application\nName=Personal Editor\nExec=my-editor %F\n",

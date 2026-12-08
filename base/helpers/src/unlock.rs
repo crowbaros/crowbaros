@@ -404,8 +404,8 @@ mod tests {
     /// unlocked, so a slow keyring never holds the desktop locked.
     #[test]
     fn over_its_socket_the_shell_is_answered_before_the_keyring_is_unlocked() {
-        let dir = crate::sys::tests::TempDir::new();
-        let path = dir.0.join("socket");
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("socket");
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let (answered, heard) = std::sync::mpsc::channel();
         let mut fake = Fake::new("crowbar");
@@ -428,8 +428,8 @@ mod tests {
     /// the first ends, the next is heard again.
     #[test]
     fn while_the_keyring_is_still_unlocking_the_next_unlock_is_answered() {
-        let dir = crate::sys::tests::TempDir::new();
-        let path = dir.0.join("socket");
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("socket");
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let (release, held) = std::sync::mpsc::channel();
         let mut fake = Fake::new("crowbar");
@@ -574,8 +574,8 @@ mod tests {
 
     #[test]
     fn over_its_socket_the_helper_hears_one_attempt_at_a_time() {
-        let dir = crate::sys::tests::TempDir::new();
-        let path = dir.0.join("socket");
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("socket");
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let mut fake = Fake::new("crowbar");
         fake.sleep = std::time::Duration::from_millis(300);
@@ -603,11 +603,9 @@ mod tests {
     /// Plays the compositor at its unlock socket for one connection: reads
     /// as many bytes as `hears`, checks them, and sends `says`, a step at a
     /// time. The bytes are those of the compositor's README.
-    fn compositor(
-        steps: Vec<(&'static [u8], &'static [u8])>,
-    ) -> (crate::sys::tests::TempDir, std::thread::JoinHandle<()>) {
-        let dir = crate::sys::tests::TempDir::new();
-        let listener = UnixListener::bind(dir.0.join("compositor")).unwrap();
+    fn compositor(steps: Vec<(&'static [u8], &'static [u8])>) -> (tempfile::TempDir, std::thread::JoinHandle<()>) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let listener = UnixListener::bind(dir.path().join("compositor")).unwrap();
         let served = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             for (hears, says) in steps {
@@ -632,7 +630,7 @@ mod tests {
             ("unlock", b"\0\0\0\x0f{\"op\":\"unlock\"}".as_slice()),
         ] {
             let (dir, served) = compositor(vec![(VERSION, VERSION), (frame, b"\0\0\0\x0e{\"reply\":\"ok\"}")]);
-            assert_eq!(tell_compositor(&dir.0.join("compositor"), op), Ok(()));
+            assert_eq!(tell_compositor(&dir.path().join("compositor"), op), Ok(()));
             served.join().unwrap();
         }
     }
@@ -647,7 +645,7 @@ mod tests {
             ),
         ]);
         assert_eq!(
-            tell_compositor(&dir.0.join("compositor"), "unlock"),
+            tell_compositor(&dir.path().join("compositor"), "unlock"),
             Err("not now".to_string())
         );
         served.join().unwrap();
@@ -668,7 +666,7 @@ mod tests {
         ] {
             let (dir, served) = compositor(vec![(VERSION, says)]);
             let start = std::time::Instant::now();
-            let told = tell_compositor(&dir.0.join("compositor"), "unlock");
+            let told = tell_compositor(&dir.path().join("compositor"), "unlock");
             assert!(told.is_err(), "{:?}", String::from_utf8_lossy(says));
             assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
             served.join().unwrap();
@@ -677,8 +675,8 @@ mod tests {
 
     #[test]
     fn over_its_socket_the_helper_refuses_anyone_but_the_shell() {
-        let dir = crate::sys::tests::TempDir::new();
-        let path = dir.0.join("socket");
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("socket");
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let mut fake = Fake::new("crowbar");
         let asker = std::thread::spawn(move || ask_socket(&path, "crowbar"));
@@ -717,9 +715,9 @@ mod tests {
         serde_json::from_slice(&message).unwrap()
     }
 
-    fn compositor_answering(reply: &'static str) -> (crate::sys::tests::TempDir, std::thread::JoinHandle<Value>) {
-        let dir = crate::sys::tests::TempDir::new();
-        let listener = UnixListener::bind(dir.0.join("compositor")).unwrap();
+    fn compositor_answering(reply: &'static str) -> (tempfile::TempDir, std::thread::JoinHandle<Value>) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let listener = UnixListener::bind(dir.path().join("compositor")).unwrap();
         let served = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             assert_eq!(read_frame(&mut stream), json!({"version": 1}));
@@ -761,7 +759,11 @@ mod tests {
             ),
         ] {
             let (dir, served) = compositor_answering(reply);
-            assert_eq!(tell_compositor(&dir.0.join("compositor"), op), told, "{reply_file}");
+            assert_eq!(
+                tell_compositor(&dir.path().join("compositor"), op),
+                told,
+                "{reply_file}"
+            );
             assert_eq!(
                 served.join().unwrap(),
                 serde_json::from_str::<Value>(request).unwrap(),
@@ -797,7 +799,7 @@ mod tests {
 
     fn refusal_of_a_compositor_that_gives_no_message() -> String {
         let (dir, served) = compositor_answering("{\"reply\":\"error\"}");
-        let refusal = tell_compositor(&dir.0.join("compositor"), "unlock").unwrap_err();
+        let refusal = tell_compositor(&dir.path().join("compositor"), "unlock").unwrap_err();
         served.join().unwrap();
         refusal
     }

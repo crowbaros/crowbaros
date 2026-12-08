@@ -24,8 +24,6 @@ mod origin;
 mod output;
 mod step;
 mod store;
-#[cfg(test)]
-mod testdir;
 mod version;
 mod void;
 

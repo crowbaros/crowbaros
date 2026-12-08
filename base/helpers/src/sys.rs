@@ -53,30 +53,9 @@ pub(crate) fn keep_across_exec(fd: &impl AsRawFd) -> io::Result<()> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
     use std::os::unix::net::UnixStream;
-
-    /// A fresh, empty directory under the system's temporary one, removed
-    /// when dropped.
-    pub(crate) struct TempDir(pub(crate) std::path::PathBuf);
-
-    impl TempDir {
-        pub(crate) fn new() -> TempDir {
-            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!("crowbar-helpers-{}-{n}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir(&path).unwrap();
-            TempDir(path)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
 
     #[test]
     fn a_peer_is_known_by_its_user_id() {

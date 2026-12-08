@@ -395,10 +395,10 @@ mod tests {
 
     #[test]
     fn shared_listing_locks_run_concurrently_and_conflict_with_exclusive_writes() {
-        let dir = crate::sys::tests::TempDir::new();
-        let reader_a = File::open(&dir.0).unwrap();
-        let reader_b = File::open(&dir.0).unwrap();
-        let writer = File::open(&dir.0).unwrap();
+        let dir = tempfile::TempDir::new().unwrap();
+        let reader_a = File::open(dir.path()).unwrap();
+        let reader_b = File::open(dir.path()).unwrap();
+        let writer = File::open(dir.path()).unwrap();
 
         reader_a.try_lock_shared().unwrap();
         reader_b.try_lock_shared().unwrap();
@@ -407,7 +407,7 @@ mod tests {
         drop(reader_a);
         drop(reader_b);
         writer.try_lock().unwrap();
-        let blocked_reader = File::open(&dir.0).unwrap();
+        let blocked_reader = File::open(dir.path()).unwrap();
         assert!(blocked_reader.try_lock_shared().is_err());
     }
 }

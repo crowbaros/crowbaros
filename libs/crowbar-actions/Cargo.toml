@@ -25,6 +25,7 @@ toml = { workspace = true }
 [dev-dependencies]
 # A pseudo-terminal for the password prompt's tests.
 rustix = { workspace = true, features = ["pty"] }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

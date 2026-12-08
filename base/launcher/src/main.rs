@@ -400,13 +400,13 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sys::tests::TempDir;
     use base64::Engine;
     use crowbar_actions::power::PowerAct;
     use crowbar_theme::wallpaper;
     use serde_json::json;
     use std::collections::VecDeque;
     use std::path::PathBuf;
+    use tempfile::TempDir;
 
     type OutputHandler = Box<dyn FnMut(&RecordedCommand) -> CommandOutput>;
 
@@ -530,9 +530,9 @@ mod tests {
 
     /// The reply to `line` from `peer`, and every command recorded (both launched and output).
     fn ask(line: &[u8], peer: u32, person: &Account) -> (serde_json::Value, Vec<RecordedCommand>) {
-        let backlight = TempDir::new();
+        let backlight = TempDir::new().unwrap();
         let mut runner = FakeRunner::new();
-        let reply = answer(peer, SHELL_UID, &mut &line[..], person, &backlight.0, &mut runner);
+        let reply = answer(peer, SHELL_UID, &mut &line[..], person, backlight.path(), &mut runner);
         let mut ran = runner.launched;
         ran.extend(runner.outputs_ran);
         (reply, ran)
@@ -544,15 +544,15 @@ mod tests {
 
     impl Home {
         fn new() -> Home {
-            let dir = TempDir::new();
-            std::fs::create_dir_all(dir.0.join(".config/crowbaros")).unwrap();
+            let dir = TempDir::new().unwrap();
+            std::fs::create_dir_all(dir.path().join(".config/crowbaros")).unwrap();
             Home { dir }
         }
         fn path(&self) -> &Path {
-            &self.dir.0
+            self.dir.path()
         }
         fn folder(&self) -> PathBuf {
-            self.dir.0.join(".config/crowbaros")
+            self.dir.path().join(".config/crowbaros")
         }
     }
 
@@ -673,7 +673,7 @@ mod tests {
     #[test]
     fn a_launch_runs_gio_as_the_launcher_itself_at_the_persons_socket() {
         let home = Home::new();
-        let backlight = TempDir::new();
+        let backlight = TempDir::new().unwrap();
         let entry = home.path().join("foot.desktop");
         std::fs::write(&entry, "[Desktop Entry]\nType=Application\nName=Foot\nExec=foot %F\n").unwrap();
         let line = format!("{}\n", json!({"op": "launch", "desktop": entry}));
@@ -683,7 +683,7 @@ mod tests {
             SHELL_UID,
             &mut line.as_bytes(),
             &person(home.path()),
-            &backlight.0,
+            backlight.path(),
             &mut runner,
         );
         assert_eq!(reply, json!({"ok": true}));
@@ -703,7 +703,7 @@ mod tests {
     #[test]
     fn a_failed_launch_is_reported() {
         let home = Home::new();
-        let backlight = TempDir::new();
+        let backlight = TempDir::new().unwrap();
         let entry = home.path().join("broken.desktop");
         std::fs::write(&entry, "").unwrap();
         let line = format!("{}\n", json!({"op": "launch", "desktop": entry}));
@@ -714,7 +714,7 @@ mod tests {
             SHELL_UID,
             &mut line.as_bytes(),
             &person(home.path()),
-            &backlight.0,
+            backlight.path(),
             &mut runner,
         );
         assert_eq!(reply, json!({"ok": false, "error": "The application failed to launch"}));
@@ -1004,9 +1004,9 @@ mod tests {
     #[test]
     fn over_its_socket_the_launcher_refuses_anyone_but_the_shell() {
         let home = Home::new();
-        let backlight = TempDir::new();
-        let dir = TempDir::new();
-        let path = dir.0.join("socket");
+        let backlight = TempDir::new().unwrap();
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("socket");
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let asker = std::thread::spawn(move || {
             let mut stream = std::os::unix::net::UnixStream::connect(&path).unwrap();
@@ -1019,7 +1019,7 @@ mod tests {
             &listener,
             crate::sys::uid() + 1,
             &person(home.path()),
-            &backlight.0,
+            backlight.path(),
             &mut runner,
         );
         if let Some(reply) = asker.join().unwrap() {
@@ -1032,8 +1032,8 @@ mod tests {
     #[test]
     fn quick_status_and_brightness_ops_run_in_process_through_answer() {
         let home = Home::new();
-        let backlight = TempDir::new();
-        let bl = backlight.0.join("amdgpu_bl0");
+        let backlight = TempDir::new().unwrap();
+        let bl = backlight.path().join("amdgpu_bl0");
         std::fs::create_dir_all(&bl).unwrap();
         std::fs::write(bl.join("max_brightness"), "200\n").unwrap();
         std::fs::write(bl.join("brightness"), "100\n").unwrap();
@@ -1125,7 +1125,7 @@ mod tests {
             SHELL_UID,
             &mut b"{\"op\":\"quick_status\"}\n".as_slice(),
             &alex,
-            &backlight.0,
+            backlight.path(),
             &mut runner,
         );
         assert_eq!(
@@ -1164,7 +1164,7 @@ mod tests {
             SHELL_UID,
             &mut b"{\"op\":\"set_brightness\",\"percent\":80}\n".as_slice(),
             &alex,
-            &backlight.0,
+            backlight.path(),
             &mut runner,
         );
         assert_eq!(set_b["ok"], true);
@@ -1175,7 +1175,7 @@ mod tests {
             SHELL_UID,
             &mut b"{\"op\":\"step_brightness\",\"delta\":-15}\n".as_slice(),
             &alex,
-            &backlight.0,
+            backlight.path(),
             &mut runner,
         );
         assert_eq!(step_b["ok"], true);
@@ -1187,7 +1187,7 @@ mod tests {
             SHELL_UID,
             &mut b"{\"op\":\"set_brightness\",\"percent\":4294967297}\n".as_slice(),
             &alex,
-            &backlight.0,
+            backlight.path(),
             &mut runner,
         );
         assert_eq!(high_b["ok"], true);
@@ -1198,7 +1198,7 @@ mod tests {
             SHELL_UID,
             &mut b"{\"op\":\"set_brightness\",\"percent\":0}\n".as_slice(),
             &alex,
-            &backlight.0,
+            backlight.path(),
             &mut runner,
         );
         assert_eq!(low_b["ok"], true);
@@ -1208,7 +1208,7 @@ mod tests {
     #[test]
     fn audio_ops_drive_wpctl_through_command_runner() {
         let home = Home::new();
-        let backlight = TempDir::new();
+        let backlight = TempDir::new().unwrap();
         let alex = person(home.path());
         let mut runner = FakeRunner::with_outputs(VecDeque::from([
             ok_out(""),
@@ -1238,7 +1238,7 @@ mod tests {
             SHELL_UID,
             &mut b"{\"op\":\"set_volume\",\"percent\":85}\n".as_slice(),
             &alex,
-            &backlight.0,
+            backlight.path(),
             &mut runner,
         );
         assert_eq!(set["ok"], true);
@@ -1253,7 +1253,7 @@ mod tests {
             SHELL_UID,
             &mut b"{\"op\":\"step_volume\",\"delta\":5}\n".as_slice(),
             &alex,
-            &backlight.0,
+            backlight.path(),
             &mut runner,
         );
         assert_eq!(step["ok"], true);
@@ -1270,7 +1270,7 @@ mod tests {
             SHELL_UID,
             &mut b"{\"op\":\"toggle_mute\"}\n".as_slice(),
             &alex,
-            &backlight.0,
+            backlight.path(),
             &mut runner,
         );
         assert_eq!(mute["ok"], true);
@@ -1281,7 +1281,7 @@ mod tests {
             SHELL_UID,
             &mut b"{\"op\":\"toggle_mic_mute\"}\n".as_slice(),
             &alex,
-            &backlight.0,
+            backlight.path(),
             &mut runner,
         );
         assert_eq!(mic["ok"], true);
@@ -1292,7 +1292,7 @@ mod tests {
             SHELL_UID,
             &mut b"{\"op\":\"set_volume\",\"percent\":50}\n".as_slice(),
             &alex,
-            &backlight.0,
+            backlight.path(),
             &mut runner,
         );
         assert_eq!(failed, json!({"ok": false, "error": "Could not set volume"}));
@@ -1301,7 +1301,7 @@ mod tests {
     #[test]
     fn wifi_and_bluetooth_power_ops_drive_dbus_through_command_runner() {
         let home = Home::new();
-        let backlight = TempDir::new();
+        let backlight = TempDir::new().unwrap();
         let alex = person(home.path());
         let iwd_on = "object path \"/net/connman/iwd/0/1\"\nstring \"net.connman.iwd.Device\"\nstring \"Powered\"\nboolean true\n";
         let iwd_off = "object path \"/net/connman/iwd/0/1\"\nstring \"net.connman.iwd.Device\"\nstring \"Powered\"\nboolean false\n";
@@ -1328,7 +1328,7 @@ mod tests {
             SHELL_UID,
             &mut b"{\"op\":\"set_wifi_power\",\"powered\":false}\n".as_slice(),
             &alex,
-            &backlight.0,
+            backlight.path(),
             &mut runner,
         );
         assert_eq!(wifi["ok"], true);
@@ -1345,7 +1345,7 @@ mod tests {
             SHELL_UID,
             &mut b"{\"op\":\"set_bluetooth_power\",\"powered\":true}\n".as_slice(),
             &alex,
-            &backlight.0,
+            backlight.path(),
             &mut runner,
         );
         assert_eq!(bt["ok"], true);
@@ -1358,7 +1358,7 @@ mod tests {
             SHELL_UID,
             &mut b"{\"op\":\"set_wifi_power\",\"powered\":true}\n".as_slice(),
             &alex,
-            &backlight.0,
+            backlight.path(),
             &mut runner,
         );
         assert_eq!(missing["ok"], false);
@@ -1369,7 +1369,7 @@ mod tests {
             SHELL_UID,
             &mut b"{\"op\":\"set_wifi_power\",\"powered\":false}\n".as_slice(),
             &alex,
-            &backlight.0,
+            backlight.path(),
             &mut runner,
         );
         assert_eq!(bad_path, json!({"ok": false, "error": "Invalid D-Bus object path"}));
@@ -1381,7 +1381,7 @@ mod tests {
     #[test]
     fn power_op_only_accepts_bounded_actions_from_the_shell() {
         let home = Home::new();
-        let backlight = TempDir::new();
+        let backlight = TempDir::new().unwrap();
         for (action, expected, act) in [
             ("suspend", PowerAction::Suspend, PowerAct::Sleep),
             ("reboot", PowerAction::Reboot, PowerAct::Restart),
@@ -1394,7 +1394,7 @@ mod tests {
                 SHELL_UID,
                 &mut line.as_bytes(),
                 &person(home.path()),
-                &backlight.0,
+                backlight.path(),
                 &mut runner,
             );
             assert_eq!(reply, json!({"ok": true}), "{action}");
@@ -1413,7 +1413,7 @@ mod tests {
                 SHELL_UID,
                 &mut &line[..],
                 &person(home.path()),
-                &backlight.0,
+                backlight.path(),
                 &mut runner,
             );
             assert_eq!(reply["ok"], false);
@@ -1424,7 +1424,7 @@ mod tests {
     #[test]
     fn launch_with_file_and_link_args_passes_separator_and_validates_bounds() {
         let home = Home::new();
-        let backlight = TempDir::new();
+        let backlight = TempDir::new().unwrap();
         let alex = person(home.path());
         let entry = home.path().join("editor.desktop");
         std::fs::write(
@@ -1447,7 +1447,7 @@ mod tests {
             SHELL_UID,
             &mut line.as_bytes(),
             &alex,
-            &backlight.0,
+            backlight.path(),
             &mut runner,
         );
         assert_eq!(reply, json!({"ok": true}));
@@ -1587,11 +1587,11 @@ mod tests {
     #[test]
     fn with_no_hardware_each_quick_control_replies_with_this_json() {
         let home = Home::new();
-        let backlight = TempDir::new();
+        let backlight = TempDir::new().unwrap();
         let alex = person(home.path());
         let mut runner = FakeRunner::new();
         assert_eq!(
-            ask_with(json!({"op": "quick_status"}), &alex, &backlight.0, &mut runner),
+            ask_with(json!({"op": "quick_status"}), &alex, backlight.path(), &mut runner),
             json!({
                 "ok": true,
                 "audio": {"available": false},
@@ -1623,7 +1623,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                ask_with(request.clone(), &alex, &backlight.0, &mut runner),
+                ask_with(request.clone(), &alex, backlight.path(), &mut runner),
                 json!({"ok": false, "error": error}),
                 "{request}"
             );
@@ -1634,8 +1634,8 @@ mod tests {
     #[test]
     fn with_part_of_the_hardware_each_quick_control_replies_with_this_json() {
         let home = Home::new();
-        let backlight = TempDir::new();
-        let panel = backlight.0.join("amdgpu_bl0");
+        let backlight = TempDir::new().unwrap();
+        let panel = backlight.path().join("amdgpu_bl0");
         std::fs::create_dir_all(&panel).unwrap();
         std::fs::write(panel.join("max_brightness"), "200\n").unwrap();
         std::fs::write(panel.join("brightness"), "100\n").unwrap();
@@ -1675,7 +1675,7 @@ mod tests {
             "powered": false,
             "adapter_path": "/org/bluez/hci0",
         });
-        let status = ask_with(json!({"op": "quick_status"}), &alex, &backlight.0, &mut runner);
+        let status = ask_with(json!({"op": "quick_status"}), &alex, backlight.path(), &mut runner);
         assert_eq!(
             status,
             json!({
@@ -1716,7 +1716,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                ask_with(request.clone(), &alex, &backlight.0, &mut runner),
+                ask_with(request.clone(), &alex, backlight.path(), &mut runner),
                 reply,
                 "{request}"
             );
@@ -1732,15 +1732,15 @@ mod tests {
     #[test]
     fn the_theme_catalog_and_each_theme_request_reply_with_this_json() {
         let home = Home::new();
-        let images = TempDir::new();
+        let images = TempDir::new().unwrap();
         let alex = person(home.path());
-        let backlight = TempDir::new();
+        let backlight = TempDir::new().unwrap();
         let mut runner = FakeRunner::new();
         let store = crowbar_theme::ThemeStore::new(home.folder(), PathBuf::from("/usr/share/crowbaros/themes"));
         let backgrounds: Vec<PathBuf> = ["first.png", "second.png"]
             .into_iter()
             .map(|name| {
-                let path = images.0.join(name);
+                let path = images.path().join(name);
                 image::RgbaImage::from_pixel(2, 1, image::Rgba([10, 100, 200, 255]))
                     .save(&path)
                     .unwrap();
@@ -1785,13 +1785,13 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                ask_with(request.clone(), &alex, &backlight.0, &mut runner),
+                ask_with(request.clone(), &alex, backlight.path(), &mut runner),
                 reply,
                 "{request}"
             );
         }
 
-        let catalog = ask_with(json!({"op": "themes"}), &alex, &backlight.0, &mut runner);
+        let catalog = ask_with(json!({"op": "themes"}), &alex, backlight.path(), &mut runner);
         let mut active = store.load_active();
         assert!(active.background_path.is_some());
         active.background_path = None;
@@ -1836,16 +1836,16 @@ mod tests {
             ask_with(
                 json!({"op": "apply_theme", "id": "plain"}),
                 &alex,
-                &backlight.0,
+                backlight.path(),
                 &mut runner
             ),
             json!({"ok": true})
         );
         assert_eq!(
-            ask_with(json!({"op": "cycle_background"}), &alex, &backlight.0, &mut runner),
+            ask_with(json!({"op": "cycle_background"}), &alex, backlight.path(), &mut runner),
             json!({"ok": false, "error": "This theme has no backgrounds."})
         );
-        let plain = ask_with(json!({"op": "themes"}), &alex, &backlight.0, &mut runner);
+        let plain = ask_with(json!({"op": "themes"}), &alex, backlight.path(), &mut runner);
         assert_eq!(plain["active"]["background"], Value::Null);
         assert_eq!(plain["active"]["background_path"], Value::Null);
         assert_eq!(plain["active"].as_object().unwrap().len(), 9);
@@ -1856,17 +1856,17 @@ mod tests {
     fn the_wallpaper_and_screenshot_requests_reply_with_this_json() {
         let home = Home::new();
         let alex = person(home.path());
-        let backlight = TempDir::new();
+        let backlight = TempDir::new().unwrap();
         let mut runner = FakeRunner::new();
         let revision = "ab".repeat(16);
         let data = json!({"op": "wallpaper_data", "revision": revision});
         assert_eq!(
-            ask_with(data.clone(), &alex, &backlight.0, &mut runner),
+            ask_with(data.clone(), &alex, backlight.path(), &mut runner),
             json!({"ok": false, "error": "No custom wallpaper is saved"})
         );
         let bytes = save_wallpaper(&home, [0xab; 16]);
         assert_eq!(
-            ask_with(data, &alex, &backlight.0, &mut runner),
+            ask_with(data, &alex, backlight.path(), &mut runner),
             json!({
                 "ok": true,
                 "wallpaper": {"revision": revision, "width": 2, "height": 1},
@@ -1884,7 +1884,7 @@ mod tests {
                 ask_with(
                     json!({"op": "wallpaper_data", "revision": revision}),
                     &alex,
-                    &backlight.0,
+                    backlight.path(),
                     &mut runner
                 ),
                 json!({"ok": false, "error": error})
@@ -1895,7 +1895,7 @@ mod tests {
             ask_with(
                 json!({"op": "open_screenshot", "name": "screenshot-20261204-132244.png"}),
                 &alex,
-                &backlight.0,
+                backlight.path(),
                 &mut runner
             ),
             json!({"ok": true})
@@ -1916,7 +1916,7 @@ mod tests {
             ask_with(
                 json!({"op": "open_screenshot", "name": "../notes.png"}),
                 &alex,
-                &backlight.0,
+                backlight.path(),
                 &mut runner
             ),
             json!({"ok": false, "error": "Invalid screenshot name"})
@@ -1928,7 +1928,7 @@ mod tests {
     fn a_dock_or_a_drawer_place_the_launcher_refuses_gets_these_replies() {
         let home = Home::new();
         let alex = person(home.path());
-        let backlight = TempDir::new();
+        let backlight = TempDir::new().unwrap();
         let mut runner = FakeRunner::new();
         let too_many: Vec<String> = (0..=crowbar_protocol::launcher::MAX_DOCK_PINS)
             .map(|n| format!("a{n}.desktop"))
@@ -1952,7 +1952,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                ask_with(request.clone(), &alex, &backlight.0, &mut runner),
+                ask_with(request.clone(), &alex, backlight.path(), &mut runner),
                 json!({"ok": false, "error": error}),
                 "{request}"
             );

@@ -9,8 +9,6 @@
 //! `crowbar-vendor-apps` crate, which implements [`VendorAppsPort`].
 
 pub mod recipe;
-#[cfg(test)]
-pub(crate) mod testdir;
 
 use crate::error::ActionError;
 use crowbar_ipc::root_helper::OutputStream;

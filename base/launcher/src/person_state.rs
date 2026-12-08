@@ -207,7 +207,7 @@ pub(super) fn cycle_background(person: &Account) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sys::tests::TempDir;
+    use tempfile::TempDir;
 
     struct Home {
         dir: TempDir,
@@ -215,17 +215,17 @@ mod tests {
 
     impl Home {
         fn new() -> Self {
-            let dir = TempDir::new();
-            std::fs::create_dir_all(dir.0.join(".config/crowbaros")).unwrap();
+            let dir = TempDir::new().unwrap();
+            std::fs::create_dir_all(dir.path().join(".config/crowbaros")).unwrap();
             Self { dir }
         }
 
         fn path(&self) -> &Path {
-            &self.dir.0
+            self.dir.path()
         }
 
         fn folder(&self) -> PathBuf {
-            self.dir.0.join(".config/crowbaros")
+            self.dir.path().join(".config/crowbaros")
         }
 
         fn read(&self, uid: u32) -> Result<Option<Value>, String> {
@@ -497,10 +497,10 @@ mod tests {
 
     #[test]
     fn a_theme_the_shell_asks_for_is_applied_with_its_background_as_the_wallpaper() {
-        let images = TempDir::new();
+        let images = TempDir::new().unwrap();
         let (asked, expected) = (Home::new(), Home::new());
-        save_themes(&asked, &images.0);
-        save_themes(&expected, &images.0);
+        save_themes(&asked, images.path());
+        save_themes(&expected, images.path());
         let person = person(&asked);
         assert_eq!(files(&asked), files(&expected));
 
@@ -560,9 +560,9 @@ mod tests {
 
     #[test]
     fn a_theme_request_the_launcher_refuses_gets_these_replies_and_changes_nothing() {
-        let images = TempDir::new();
+        let images = TempDir::new().unwrap();
         let home = Home::new();
-        save_themes(&home, &images.0);
+        save_themes(&home, images.path());
         let person = person(&home);
         let before = files(&home);
         for (id, background, reply) in [

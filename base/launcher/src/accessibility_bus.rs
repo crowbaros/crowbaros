@@ -212,8 +212,8 @@ pub(super) fn keep_running(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sys::tests::TempDir;
     use std::os::unix::net::UnixListener;
+    use tempfile::TempDir;
 
     const QUICK: BusTiming = BusTiming {
         answer: Duration::from_secs(5),
@@ -321,8 +321,8 @@ mod tests {
 
     #[test]
     fn a_bus_is_started_when_none_answers_and_again_when_it_ends() {
-        let dir = TempDir::new();
-        let path = dir.0.join("bus");
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("bus");
         let mut started = 0;
         let mut enabled = 0;
         let mut spawn = || {
@@ -362,8 +362,8 @@ mod tests {
 
     #[test]
     fn no_bus_is_started_while_one_answers_and_status_is_enabled_once() {
-        let dir = TempDir::new();
-        let path = dir.0.join("bus");
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("bus");
         let _activated = UnixListener::bind(&path).unwrap();
         let mut started = 0;
         let mut enabled = 0;
@@ -382,8 +382,8 @@ mod tests {
 
     #[test]
     fn enabling_is_retried_until_the_session_bus_answers() {
-        let dir = TempDir::new();
-        let path = dir.0.join("bus");
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("bus");
         let mut attempts = 0;
         let mut spawn = || stand_in(&path, 0.25);
         let mut enable = || {
@@ -417,8 +417,8 @@ mod tests {
 
     #[test]
     fn a_bus_that_never_answers_is_stopped_and_said_so() {
-        let dir = TempDir::new();
-        let path = dir.0.join("bus");
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("bus");
         let mut spawn = || Command::new("/bin/false").spawn();
         let mut enable = || Ok(());
         let mut lines = Vec::new();

@@ -469,7 +469,7 @@ fn a_name_cannot_reach_out_of_the_recipe_folder() {
 
 #[test]
 fn a_person_s_recipe_wins_and_says_so() {
-    let dir = crate::vendor_apps::testdir::TestDir::new();
+    let dir = tempfile::TempDir::new().unwrap();
     let (person, shipped) = (dir.path().join("person"), dir.path().join("shipped"));
     std::fs::create_dir_all(&person).unwrap();
     std::fs::create_dir_all(&shipped).unwrap();
@@ -573,7 +573,7 @@ fn root_steps_validate_expand_and_round_trip_through_toml() {
 
 #[test]
 fn list_all_merges_person_over_shipped_and_collects_warnings() {
-    let dir = crate::vendor_apps::testdir::TestDir::new();
+    let dir = tempfile::TempDir::new().unwrap();
     let (person, shipped) = (dir.path().join("person"), dir.path().join("shipped"));
     std::fs::create_dir_all(&person).unwrap();
     std::fs::create_dir_all(&shipped).unwrap();

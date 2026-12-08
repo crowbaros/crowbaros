@@ -9,5 +9,8 @@ description = "The person's account on this machine and the environment their pr
 [dependencies]
 libc = { workspace = true }
 
+[dev-dependencies]
+tempfile = { workspace = true }
+
 [lints]
 workspace = true

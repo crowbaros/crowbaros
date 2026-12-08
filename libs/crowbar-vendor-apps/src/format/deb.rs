@@ -330,9 +330,9 @@ fn read_inside(app: &Path, relative: &Path, limit: usize) -> Option<Vec<u8>> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::testdir::TestDir;
     use std::io::Write;
     use tar::EntryType;
+    use tempfile::TempDir;
 
     /// An ar archive of these members, as dpkg writes one.
     pub(crate) fn ar(members: &[(&str, &[u8])]) -> Vec<u8> {
@@ -403,7 +403,7 @@ pub(crate) mod tests {
 
     #[test]
     fn only_the_package_s_files_are_unpacked_and_not_what_it_puts_in_etc() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let download = dir.path().join("download");
         std::fs::write(
             &download,
@@ -446,13 +446,13 @@ pub(crate) mod tests {
             frame
         };
         for (name, data) in [("data.tar.gz", gz), ("data.tar", files.clone())] {
-            let dir = TestDir::new();
+            let dir = TempDir::new().unwrap();
             let download = dir.path().join("download");
             std::fs::write(&download, ar(&[("debian-binary", b"2.0\n"), (name, &data)])).unwrap();
             unpack(&download, &dir.path().join("app")).unwrap();
             assert!(dir.path().join("app/bin/tool").is_file(), "{name}");
         }
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let download = dir.path().join("download");
         std::fs::write(&download, ar(&[("debian-binary/", b"2.0\n"), ("data.tar.zst/", &zst)])).unwrap();
         unpack(&download, &dir.path().join("app")).unwrap();
@@ -464,7 +464,7 @@ pub(crate) mod tests {
 
     #[test]
     fn what_is_not_a_package_or_breaks_the_tarball_s_rules_is_refused() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let download = dir.path().join("download");
         for (bytes, what) in [
             (b"not a package".to_vec(), "not a Debian package"),
@@ -484,7 +484,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_entry_is_the_one_named_or_the_only_one() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let app = dir.path();
         let folder = app.join(APPLICATIONS);
         std::fs::create_dir_all(&folder).unwrap();
@@ -514,7 +514,7 @@ pub(crate) mod tests {
 
     #[test]
     fn icons_come_from_hicolor_or_else_from_the_recipe_s_pattern() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let app = dir.path();
         let logos = app.join("opt/vendor");
         std::fs::create_dir_all(&logos).unwrap();
@@ -544,7 +544,7 @@ pub(crate) mod tests {
 
     #[test]
     fn oversized_debian_binary_and_etc_bomb_and_symlinked_applications_are_refused() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let mut fake = MAGIC.to_vec();
         fake.extend(
             format!(
@@ -590,7 +590,7 @@ pub(crate) mod tests {
 
     #[test]
     fn xz_256mib_dictionary_unpacks_and_tight_limit_reports_memory_limit() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let mut compressed = xz(&tar(&[("./opt/app/bin", 0o755, b"ok")]));
         // Patch LZMA2 dict prop at offset 16 to 32 (256 MiB, matching Chrome) and recompute header CRC32.
         let header_len = (usize::from(compressed[12]) + 1) * 4;
@@ -622,7 +622,7 @@ pub(crate) mod tests {
 
     #[test]
     fn zstd_frames_declaring_oversized_windows_are_refused_before_decoding() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         // Non-single-segment zstd frame with Window_Descriptor = 0xF0 (exp=30 -> 1 TiB).
         let huge_window = [0x28, 0xB5, 0x2F, 0xFD, 0x00, 0xF0];
         let pkg1 = ar(&[("debian-binary", b"2.0\n"), ("data.tar.zst", &huge_window)]);

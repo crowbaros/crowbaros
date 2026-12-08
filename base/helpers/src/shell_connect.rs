@@ -75,23 +75,23 @@ pub(crate) fn main(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sys::tests::TempDir;
     use std::os::unix::net::UnixListener;
+    use tempfile::TempDir;
 
     const QUICK: Duration = Duration::from_millis(10);
 
     #[test]
     fn the_shell_connects_to_the_compositors_account() {
-        let dir = TempDir::new();
-        let path = dir.0.join("wayland");
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("wayland");
         let _listener = UnixListener::bind(&path).unwrap();
         assert!(connect(&path, crate::sys::uid(), 3, QUICK).is_ok());
     }
 
     #[test]
     fn a_socket_served_by_another_account_is_refused() {
-        let dir = TempDir::new();
-        let path = dir.0.join("wayland");
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("wayland");
         let _listener = UnixListener::bind(&path).unwrap();
         let error = connect(&path, crate::sys::uid() + 1, 3, QUICK).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
@@ -99,8 +99,8 @@ mod tests {
 
     #[test]
     fn the_shell_waits_for_the_compositor_and_then_gives_up() {
-        let dir = TempDir::new();
-        let path = dir.0.join("wayland");
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("wayland");
         let started = std::time::Instant::now();
         assert!(connect(&path, crate::sys::uid(), 3, QUICK).is_err());
         assert!(started.elapsed() >= QUICK * 3);

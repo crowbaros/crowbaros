@@ -157,8 +157,8 @@ pub(super) fn keep_running(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sys::tests::TempDir;
     use std::os::unix::net::UnixListener;
+    use tempfile::TempDir;
 
     const QUICK: BusTiming = BusTiming {
         answer: Duration::from_secs(5),
@@ -248,8 +248,8 @@ mod tests {
 
     #[test]
     fn a_bus_is_ready_once_it_answers_at_its_socket() {
-        let dir = TempDir::new();
-        let path = dir.0.join("bus");
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("bus");
         let mut child = stand_in(&path, 5.0).unwrap();
         assert_eq!(wait_until_it_answers(&mut child, &path, QUICK.answer), Ok(()));
         let _ = child.kill();
@@ -258,8 +258,8 @@ mod tests {
 
     #[test]
     fn an_older_bus_that_still_answers_is_not_taken_for_the_new_one() {
-        let dir = TempDir::new();
-        let path = dir.0.join("bus");
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("bus");
         let _older = UnixListener::bind(&path).unwrap();
         let short = Duration::from_millis(200);
         let mut silent = Command::new("/bin/sleep").arg("5").spawn().unwrap();
@@ -279,8 +279,8 @@ mod tests {
 
     #[test]
     fn a_new_bus_starts_once_an_older_one_that_still_answers_has_gone() {
-        let dir = TempDir::new();
-        let path = dir.0.join("bus");
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("bus");
         let older = UnixListener::bind(&path).unwrap();
         let going = {
             let path = path.clone();
@@ -310,8 +310,8 @@ mod tests {
 
     #[test]
     fn a_stale_socket_left_by_a_killed_bus_is_not_taken_for_an_answer() {
-        let dir = TempDir::new();
-        let path = dir.0.join("bus");
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("bus");
         drop(UnixListener::bind(&path).unwrap());
         assert!(path.exists());
         // Wait out any parallel test's fork holding the inherited socket fd before exec closes it.
@@ -328,8 +328,8 @@ mod tests {
 
     #[test]
     fn a_bus_that_exits_or_never_answers_is_reported_and_stopped() {
-        let dir = TempDir::new();
-        let path = dir.0.join("bus");
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("bus");
         let exits = start(&mut || Command::new("/bin/false").spawn(), &path, QUICK).unwrap_err();
         assert!(exits.contains("exited before it answered"), "{exits}");
         let silent = BusTiming {
@@ -355,8 +355,8 @@ mod tests {
 
     #[test]
     fn a_bus_that_exits_is_started_again_and_each_restart_is_logged() {
-        let dir = TempDir::new();
-        let path = dir.0.join("bus");
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("bus");
         let mut starts = 0;
         let mut start_bus = || {
             starts += 1;
@@ -385,8 +385,8 @@ mod tests {
 
     #[test]
     fn a_bus_whose_socket_is_taken_from_it_is_stopped_and_started_again() {
-        let dir = TempDir::new();
-        let path = dir.0.join("bus");
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("bus");
         let mut spawn = || stand_in(&path, 30.0);
         let first = start(&mut spawn, &path, QUICK).unwrap();
         let pid = first.id();
@@ -414,8 +414,8 @@ mod tests {
 
     #[test]
     fn a_bus_that_cannot_start_is_tried_again() {
-        let dir = TempDir::new();
-        let path = dir.0.join("bus");
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("bus");
         let mut tries = 0;
         let mut logged = Vec::new();
         let last = keep_running(
@@ -451,9 +451,9 @@ mod tests {
             Path::new(DAEMON).exists(),
             "CROWBAR_HOST_BUS_TESTS=1, but there is no {DAEMON}"
         );
-        let home = TempDir::new();
-        let path = home.0.join("bus");
-        let config = home.0.join("bus.conf");
+        let home = TempDir::new().unwrap();
+        let path = home.path().join("bus");
+        let config = home.path().join("bus.conf");
         std::fs::write(
             &config,
             format!(
@@ -464,7 +464,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let mut alex = person(&home.0);
+        let mut alex = person(home.path());
         alex.uid = sys::uid();
         let mut start_bus = || {
             let mut command = app::app_command(DAEMON, &alex, "C.UTF-8");
@@ -472,9 +472,9 @@ mod tests {
                 .arg(format!("--config-file={}", config.display()))
                 .args(["--nofork", "--nopidfile"])
                 .arg(format!("--address={}", address_at(&path)))
-                .env("XDG_RUNTIME_DIR", &home.0)
-                .env("XDG_DATA_HOME", home.0.join("data"))
-                .env("XDG_CONFIG_HOME", home.0.join("config"))
+                .env("XDG_RUNTIME_DIR", home.path())
+                .env("XDG_DATA_HOME", home.path().join("data"))
+                .env("XDG_CONFIG_HOME", home.path().join("config"))
                 .env("DBUS_SESSION_BUS_ADDRESS", address_at(&path))
                 .stdin(Stdio::null())
                 .stdout(Stdio::null());

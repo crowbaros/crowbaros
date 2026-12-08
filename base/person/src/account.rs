@@ -131,30 +131,10 @@ pub fn take_account(uid: libc::uid_t, gid: libc::gid_t, groups: &[libc::gid_t]) 
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
     use std::os::unix::net::UnixStream;
-
-    /// A fresh, empty directory under the system's temporary one, removed
-    /// when dropped.
-    pub(crate) struct TempDir(pub(crate) std::path::PathBuf);
-
-    impl TempDir {
-        pub(crate) fn new() -> TempDir {
-            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!("crowbar-person-{}-{n}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir(&path).unwrap();
-            TempDir(path)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    use tempfile::TempDir;
 
     #[test]
     fn an_account_is_found_by_name_and_by_user_id() {
@@ -168,8 +148,8 @@ pub(crate) mod tests {
     #[test]
     fn a_socket_is_bound_for_its_group_alone() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let dir = TempDir::new();
-        let path = dir.0.join("socket");
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("socket");
         std::fs::write(&path, "stale").unwrap();
         let gid = account_by_uid(uid()).unwrap().unwrap().gid;
         // Only root may chown to root; non-root tests keep their own UID as chown(2) allows.

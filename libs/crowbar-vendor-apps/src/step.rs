@@ -411,10 +411,10 @@ fn wait_in_own_group(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testdir::TestDir;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
+    use tempfile::TempDir;
 
     fn step(creates: &[&str]) -> InstallStep {
         InstallStep {
@@ -425,7 +425,7 @@ mod tests {
 
     /// A home, and a staging folder whose staged app holds `tool`, a script
     /// that runs `script` in the home.
-    fn setup(dir: &TestDir, script: &str) -> (Home, PathBuf, PathBuf) {
+    fn setup(dir: &TempDir, script: &str) -> (Home, PathBuf, PathBuf) {
         let home = dir.path().join("home");
         fs::create_dir_all(&home).unwrap();
         let staging = dir.path().join("staging");
@@ -439,7 +439,7 @@ mod tests {
 
     #[test]
     fn a_step_runs_from_the_staging_folder_with_the_version_and_its_failure_is_said() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let (_, staged, staging) = setup(
             &dir,
             "mkdir -p .local/share/tool && echo \"$2\" > .local/share/tool/v\n",
@@ -479,7 +479,7 @@ mod tests {
 
     #[test]
     fn what_is_there_already_is_not_taken_over_by_a_first_install() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let (home, _, _) = setup(&dir, "");
         let step = step(&[".local/bin/tool", ".local/share/tool"]);
         check_free(&home, "tool", &step, &[]).unwrap();
@@ -495,7 +495,7 @@ mod tests {
 
     #[test]
     fn a_step_that_takes_too_long_is_stopped_with_what_it_started() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let pid_file = dir.path().join("pid");
         let mut command = Command::new("/bin/sh");
         command

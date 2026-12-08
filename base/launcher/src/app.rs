@@ -117,7 +117,7 @@ fn run_launch_with_log(command: &mut Command, log_path: &Path) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sys::tests::TempDir;
+    use tempfile::TempDir;
 
     fn person(home: &Path) -> Account {
         Account {
@@ -131,12 +131,12 @@ mod tests {
 
     #[test]
     fn any_desktop_entry_launches_by_its_full_path() {
-        let home = TempDir::new();
-        let entry = home.0.join(".local/share/applications/mine.desktop");
+        let home = TempDir::new().unwrap();
+        let entry = home.path().join(".local/share/applications/mine.desktop");
         std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
         std::fs::write(&entry, "[Desktop Entry]\n").unwrap();
         assert_eq!(desktop_path(entry.to_str().unwrap()), Ok(entry.clone()));
-        let script = home.0.join("script.sh");
+        let script = home.path().join("script.sh");
         std::fs::write(&script, "").unwrap();
         for path in [
             "mine.desktop",
@@ -145,15 +145,15 @@ mod tests {
         ] {
             assert!(desktop_path(path).is_err(), "{path}");
         }
-        let folder = home.0.join("x.desktop");
+        let folder = home.path().join("x.desktop");
         std::fs::rename(entry.parent().unwrap(), &folder).unwrap();
         assert!(desktop_path(folder.to_str().unwrap()).is_err());
     }
 
     #[test]
     fn a_program_run_as_an_app_gets_the_apps_environment_alone_and_starts_in_the_persons_home() {
-        let home = TempDir::new();
-        let alex = person(&home.0);
+        let home = TempDir::new().unwrap();
+        let alex = person(home.path());
         let run = |program: &str| {
             let command = [program.to_string()];
             let out = as_app(&command, alex.uid, &alex, "en_GB.UTF-8")
@@ -176,13 +176,16 @@ mod tests {
             "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{}/bus",
             alex.uid
         )));
-        assert_eq!(Path::new(run("/bin/pwd").trim_end()), home.0.canonicalize().unwrap());
+        assert_eq!(
+            Path::new(run("/bin/pwd").trim_end()),
+            home.path().canonicalize().unwrap()
+        );
     }
 
     #[test]
     fn a_program_run_as_an_app_is_given_its_arguments() {
-        let home = TempDir::new();
-        let alex = person(&home.0);
+        let home = TempDir::new().unwrap();
+        let alex = person(home.path());
         let command = ["/bin/echo", "--state", "a b"].map(str::to_string);
         let out = as_app(&command, alex.uid, &alex, "C.UTF-8").unwrap().output().unwrap();
         assert_eq!(String::from_utf8(out.stdout).unwrap(), "--state a b\n");
@@ -202,8 +205,8 @@ mod tests {
 
     #[test]
     fn failed_launch_includes_bounded_diagnostic_from_log() {
-        let dir = TempDir::new();
-        let log = dir.0.join("apps.log");
+        let dir = TempDir::new().unwrap();
+        let log = dir.path().join("apps.log");
         std::fs::write(&log, "earlier unrelated line\n").unwrap();
 
         let mut cmd = Command::new("/bin/sh");

@@ -370,7 +370,7 @@ mod tests {
 
     #[test]
     fn a_download_gives_both_its_sha256_and_its_sha512() {
-        let dir = crate::testdir::TestDir::new();
+        let dir = tempfile::TempDir::new().unwrap();
         let to = dir.path().join("download");
         let hashes = download_at_most(&serve_once(b"abc".to_vec(), true), &to, 1000).unwrap();
         // FIPS 180-4's own examples for "abc".
@@ -388,7 +388,7 @@ mod tests {
 
     #[test]
     fn a_download_larger_than_the_limit_is_refused_and_nothing_kept() {
-        let dir = crate::testdir::TestDir::new();
+        let dir = tempfile::TempDir::new().unwrap();
         for say_length in [true, false] {
             let to = dir.path().join(format!("download-{say_length}"));
             let error = download_at_most(&serve_once(vec![7; 5000], say_length), &to, 1000).unwrap_err();

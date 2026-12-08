@@ -83,8 +83,8 @@ mod tests {
     }
 
     fn rebooted_over_socket(data: &'static [u8], compositor_uid: u32) -> bool {
-        let dir = crate::sys::tests::TempDir::new();
-        let path = dir.0.join("socket");
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("socket");
         let listener = UnixListener::bind(&path).unwrap();
         let sender = std::thread::spawn(move || {
             let mut stream = UnixStream::connect(&path).unwrap();

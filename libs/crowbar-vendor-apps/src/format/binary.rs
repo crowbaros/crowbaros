@@ -71,12 +71,12 @@ fn decompress(from: &Path, to: &Path, limit: u64) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testdir::TestDir;
     use ruzstd::encoding::{CompressionLevel, compress_to_vec};
+    use tempfile::TempDir;
 
     #[test]
     fn a_program_that_decompresses_to_more_than_the_limit_is_refused_and_nothing_left() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let download = dir.path().join("download");
         fs::write(&download, compress_to_vec(&[7u8; 5000][..], CompressionLevel::Fastest)).unwrap();
         let to = dir.path().join("tool");
@@ -89,7 +89,7 @@ mod tests {
 
     #[test]
     fn a_program_compressed_with_zstd_is_decompressed_and_runnable() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let download = dir.path().join("download");
         let program = b"#!/bin/sh\necho 'tool 1.0.0'\n".repeat(100);
         fs::write(&download, compress_to_vec(&program[..], CompressionLevel::Fastest)).unwrap();
@@ -103,7 +103,7 @@ mod tests {
 
     #[test]
     fn a_plain_program_is_moved_in_place() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let download = dir.path().join("download");
         fs::write(&download, b"\x7fELF").unwrap();
         let into = dir.path().join("app");
@@ -114,7 +114,7 @@ mod tests {
 
     #[test]
     fn a_file_that_is_not_zstd_or_a_name_the_command_keeps_is_refused() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let download = dir.path().join("download");
         fs::write(&download, b"not zstd at all").unwrap();
         let error = unpack(&download, "tool.zst", &dir.path().join("app")).unwrap_err();

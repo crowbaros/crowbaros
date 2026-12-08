@@ -78,27 +78,6 @@ pub(crate) mod tests {
     use std::ffi::CString;
     use std::path::Path;
 
-    /// A fresh, empty directory under the system's temporary one, removed
-    /// when dropped.
-    pub(crate) struct TempDir(pub(crate) std::path::PathBuf);
-
-    impl TempDir {
-        pub(crate) fn new() -> TempDir {
-            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!("crowbar-launcher-{}-{n}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir(&path).unwrap();
-            TempDir(path)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     /// Makes a named pipe at `path`.
     pub(crate) fn mkfifo(path: &Path) {
         let path = CString::new(path.to_str().unwrap()).unwrap();

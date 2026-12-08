@@ -432,7 +432,7 @@ pub(crate) struct AppImageRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testdir::TestDir;
+    use tempfile::TempDir;
 
     #[test]
     fn every_path_comes_from_the_home() {
@@ -449,7 +449,7 @@ mod tests {
 
     #[test]
     fn a_link_that_is_not_the_apps_own_is_left_alone() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let home = Home::at(dir.path());
         fs::create_dir_all(home.bin()).unwrap();
         fs::write(home.bin().join("codex"), "#!/bin/sh\n").unwrap();
@@ -474,7 +474,7 @@ mod tests {
 
     #[test]
     fn a_staging_folder_goes_when_dropped_and_one_left_by_a_stopped_install_goes_at_the_next_lock() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let home = Home::at(dir.path());
         let lock = home.lock().unwrap();
         let staging = home.staging("codex", &lock).unwrap();
@@ -491,7 +491,7 @@ mod tests {
 
     #[test]
     fn removing_a_path_in_the_home_never_follows_a_link_or_leaves_the_home() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let home = Home::at(&dir.path().join("home"));
         let kept = dir.path().join("kept");
         fs::create_dir_all(&kept).unwrap();
@@ -536,7 +536,7 @@ mod tests {
 
     #[test]
     fn a_lock_that_is_a_link_is_refused_and_what_it_leads_to_left_as_it_is() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let home = Home::at(dir.path());
         fs::create_dir_all(home.apps()).unwrap();
         fs::write(dir.path().join("precious"), "kept").unwrap();
@@ -548,7 +548,7 @@ mod tests {
 
     #[test]
     fn a_backup_with_no_journal_is_put_back_or_dropped_by_the_next_lock() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let home = Home::at(dir.path());
         drop(home.lock().unwrap());
         fs::create_dir_all(home.backup("codex")).unwrap();
@@ -567,7 +567,7 @@ mod tests {
 
     #[test]
     fn a_symlinked_bin_is_refused_and_what_it_holds_left_alone() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let home = Home::at(&dir.path().join("home"));
         let shared = dir.path().join("shared");
         fs::create_dir_all(&shared).unwrap();
@@ -589,7 +589,7 @@ mod tests {
 
     #[test]
     fn a_name_that_is_not_an_app_s_is_never_followed_out_of_the_apps_folder() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let home = Home::at(dir.path());
         drop(home.lock().unwrap());
         let crowbaros = dir.path().join(".local/share/crowbaros");
@@ -613,7 +613,7 @@ mod tests {
 
     #[test]
     fn a_set_aside_folder_that_cannot_be_removed_does_not_stop_the_lock() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let home = Home::at(dir.path());
         drop(home.lock().unwrap());
         fs::create_dir_all(home.app("codex")).unwrap();

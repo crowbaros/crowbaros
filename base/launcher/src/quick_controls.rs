@@ -444,7 +444,7 @@ pub(super) fn ask_root_helper(action: PowerAction) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sys::tests::TempDir;
+    use tempfile::TempDir;
 
     fn query_brightness_in(base: &Path) -> Value {
         serde_json::to_value(super::query_brightness_in(base)).unwrap()
@@ -463,16 +463,16 @@ mod tests {
         let status = "Audio\n ├─ Sinks:\n │  *   32. Dummy Output [vol: 1.00]\n ├─ Sources:\n";
         assert_eq!(parse_default_sink_name(status).as_deref(), Some("Dummy Output"));
 
-        let dir = TempDir::new();
-        assert_eq!(query_brightness_in(&dir.0)["available"], false);
-        let bl = dir.0.join("intel_backlight");
+        let dir = TempDir::new().unwrap();
+        assert_eq!(query_brightness_in(dir.path())["available"], false);
+        let bl = dir.path().join("intel_backlight");
         std::fs::create_dir_all(&bl).unwrap();
         std::fs::write(bl.join("max_brightness"), "200\n").unwrap();
         std::fs::write(bl.join("brightness"), "100\n").unwrap();
-        let state = query_brightness_in(&dir.0);
+        let state = query_brightness_in(dir.path());
         assert_eq!(state["available"], true);
         assert_eq!(state["percent"], 50);
-        let updated = set_brightness_in(&dir.0, 75).unwrap();
+        let updated = set_brightness_in(dir.path(), 75).unwrap();
         assert_eq!(updated["percent"], 75);
         assert_eq!(std::fs::read_to_string(bl.join("brightness")).unwrap().trim(), "150");
     }

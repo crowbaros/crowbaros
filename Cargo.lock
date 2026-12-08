@@ -1438,6 +1438,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "tempfile",
  "toml 1.2.3+spec-1.1.0",
 ]
 
@@ -1485,6 +1486,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -1511,6 +1513,7 @@ dependencies = [
  "libc",
  "resvg",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -1552,6 +1555,7 @@ name = "crowbar-person"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "tempfile",
 ]
 
 [[package]]
@@ -1608,6 +1612,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tar",
+ "tempfile",
  "ureq",
 ]
 

@@ -123,7 +123,7 @@ pub fn app_command(program: &str, person: &Account, locale: &str) -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::account::tests::TempDir;
+    use tempfile::TempDir;
 
     fn person(home: &Path) -> Account {
         Account {
@@ -203,10 +203,10 @@ mod tests {
 
     #[test]
     fn an_app_gets_the_systems_locale() {
-        let dir = TempDir::new();
-        let conf = dir.0.join("locale.conf");
+        let dir = TempDir::new().unwrap();
+        let conf = dir.path().join("locale.conf");
         std::fs::write(&conf, "# comment\nLANG=\"en_GB.UTF-8\"\n").unwrap();
         assert_eq!(system_locale(&conf), "en_GB.UTF-8");
-        assert_eq!(system_locale(&dir.0.join("missing")), "C.UTF-8");
+        assert_eq!(system_locale(&dir.path().join("missing")), "C.UTF-8");
     }
 }

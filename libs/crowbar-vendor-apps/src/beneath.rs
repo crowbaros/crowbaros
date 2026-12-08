@@ -420,12 +420,12 @@ fn temporary_name(name: &OsStr) -> std::ffi::OsString {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testdir::TestDir;
     use std::fs;
+    use tempfile::TempDir;
 
     #[test]
     fn a_folder_is_reached_and_made_with_no_link_followed() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let made = super::dir(dir.path(), Path::new(".local/bin"), true).unwrap().unwrap();
         assert_eq!(made.path, dir.path().join(".local/bin"));
         assert!(
@@ -444,7 +444,7 @@ mod tests {
 
     #[test]
     fn a_symlinked_parent_is_refused_on_write_and_on_remove() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let shared = dir.path().join("shared");
         fs::create_dir_all(shared.join("apps")).unwrap();
         fs::write(shared.join("apps/t.desktop"), "someone else's").unwrap();
@@ -463,7 +463,7 @@ mod tests {
 
     #[test]
     fn removing_a_folder_takes_what_it_holds_and_a_link_only_itself() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let outside = dir.path().join("outside");
         fs::create_dir_all(&outside).unwrap();
         fs::write(outside.join("keep"), "kept").unwrap();

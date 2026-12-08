@@ -291,9 +291,9 @@ fn png_square_edge(bytes: &[u8]) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testdir::TestDir;
     use backhand::compression::Compressor;
     use backhand::{FilesystemCompressor, FilesystemWriter, NodeHeader};
+    use tempfile::TempDir;
 
     /// What goes in a test's AppImage: a file with its bytes, or a link.
     enum Part<'a> {
@@ -354,8 +354,8 @@ mod tests {
     const ENTRY: &[u8] =
         b"[Desktop Entry]\nType=Application\nName=App\nExec=AppRun %U\nIcon=app\nX-AppImage-Version=1.2.3\n";
 
-    fn open(parts: &[Part]) -> (TestDir, AppImage) {
-        let dir = TestDir::new();
+    fn open(parts: &[Part]) -> (TempDir, AppImage) {
+        let dir = TempDir::new().unwrap();
         let path = dir.path().join("app.AppImage");
         std::fs::write(&path, appimage(parts)).unwrap();
         let image = AppImage::open(&path).unwrap();
@@ -384,7 +384,7 @@ mod tests {
         let mut head = runtime_header(64);
         head[4] = 1;
         assert!(payload_offset(&head).unwrap_err().contains("64-bit"));
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let path = dir.path().join("broken.AppImage");
         let mut bytes = runtime_header(64);
         bytes.extend(b"not a squashfs");

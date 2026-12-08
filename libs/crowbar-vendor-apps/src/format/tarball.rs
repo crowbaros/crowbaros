@@ -293,10 +293,10 @@ fn make_folder(into: &Path, plain: &Path) -> Result<(), String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::testdir::TestDir;
     use flate2::Compression;
     use flate2::write::GzEncoder;
     use std::os::unix::fs::PermissionsExt;
+    use tempfile::TempDir;
 
     /// A tarball holding each `(path, mode, contents)`.
     pub(crate) fn tarball(files: &[(&str, u32, &[u8])]) -> Vec<u8> {
@@ -313,7 +313,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_tarball_unpacks_with_its_programs_runnable() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let download = dir.path().join("download");
         std::fs::write(
             &download,
@@ -329,7 +329,7 @@ pub(crate) mod tests {
 
     #[test]
     fn an_entry_outside_the_folder_or_the_record_s_name_is_refused() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let download = dir.path().join("download");
         // tar::Builder refuses to write `..`, so the name goes in raw.
         let mut header = tar::Header::new_gnu();
@@ -355,7 +355,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_size_a_pax_header_gives_counts_against_the_limit() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let download = dir.path().join("download");
         let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
         builder.append_pax_extensions([("size", &b"2000"[..])]).unwrap();
@@ -398,7 +398,7 @@ pub(crate) mod tests {
     #[test]
     fn a_folder_the_tarball_makes_read_only_can_be_written_in_and_removed() {
         for folder_first in [true, false] {
-            let dir = TestDir::new();
+            let dir = TempDir::new().unwrap();
             let download = dir.path().join("download");
             std::fs::write(&download, read_only_folder(folder_first)).unwrap();
             let into = dir.path().join("app");
@@ -413,7 +413,7 @@ pub(crate) mod tests {
     #[test]
     fn a_folder_entry_through_a_link_the_tarball_made_is_refused_and_nothing_outside_changed() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let victim = dir.path().join("victim");
         std::fs::create_dir_all(&victim).unwrap();
         std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -441,7 +441,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_tarball_that_unpacks_to_more_than_the_limit_is_refused() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let download = dir.path().join("download");
         std::fs::write(&download, tarball(&[("a", 0o644, &[1; 600]), ("b", 0o644, &[2; 600])])).unwrap();
         let error = unpack_at_most(&download, &dir.path().join("app"), 1000).unwrap_err();
@@ -452,7 +452,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_file_that_is_not_a_tarball_is_refused() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let download = dir.path().join("download");
         std::fs::write(&download, b"not a tarball").unwrap();
         assert!(unpack(&download, &dir.path().join("app")).is_err());
@@ -460,7 +460,7 @@ pub(crate) mod tests {
 
     #[test]
     fn in_tree_symlinks_cannot_bypass_record_or_excluded_paths() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let mut builder = tar::Builder::new(Vec::new());
         let mut link = tar::Header::new_gnu();
         link.set_size(0);
@@ -500,7 +500,7 @@ pub(crate) mod tests {
 
     #[test]
     fn internal_hard_link_works_and_excluded_hard_link_is_refused() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let mut builder = tar::Builder::new(Vec::new());
         let mut file = tar::Header::new_gnu();
         file.set_size(5);
@@ -533,7 +533,7 @@ pub(crate) mod tests {
 
     #[test]
     fn entry_count_limit_and_truncated_tar_are_refused() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let mut builder = tar::Builder::new(Vec::new());
         for i in 0..6 {
             let mut h = tar::Header::new_gnu();
@@ -569,7 +569,7 @@ pub(crate) mod tests {
 
     #[test]
     fn oversized_pax_metadata_is_refused_and_staging_symlinks_preserve_sibling_files() {
-        let dir = TestDir::new();
+        let dir = TempDir::new().unwrap();
         let mut builder = tar::Builder::new(Vec::new());
         let big_comment = vec![b'x'; 8192];
         builder
