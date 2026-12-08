@@ -1,17 +1,13 @@
 // SPDX-License-Identifier: MIT
 use super::client::for_a_while;
-use super::hyprland::Hyprland;
 use super::protocol::snapshot_from;
 use super::test_support::{VERSION, exchange_versions, framed, read_frame, scripted};
 use super::*;
 use crate::channel::{Receiver, channel};
 use std::{
-    fs,
     io::{Read, Write},
-    os::unix::net::{UnixListener, UnixStream},
-    path::PathBuf,
+    os::unix::net::UnixStream,
     sync::Arc,
-    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
@@ -99,10 +95,6 @@ fn the_shell_waits_for_a_display() {
 
 #[test]
 fn the_wait_for_a_display_ends_without_a_compositor_to_ask() {
-    let hyprland = Hyprland {
-        socket: PathBuf::from("/nonexistent"),
-    };
-    wait_for_a_display_on(&hyprland, || panic!("waited")).unwrap();
     let (ours, theirs) = UnixStream::pair().unwrap();
     drop(theirs);
     let compositor = Compositor::new(ours, None).unwrap();
@@ -401,159 +393,22 @@ fn a_control_channel_descriptor_is_adopted_and_used() {
     });
     let descriptor = ours.into_raw_fd().to_string();
 
-    let adapter = adapter_for(
-        Some(descriptor),
-        Err(anyhow::anyhow!("No Hyprland session signature")),
-        None,
-    )
-    .unwrap();
+    let adapter = adapter_for(Some(descriptor), None).unwrap();
     adapter.focus_workspace(2).unwrap();
 
     peer.join().unwrap();
 }
 
-fn scripted_hyprland(script: Vec<(&'static str, &'static str)>) -> (PathBuf, JoinHandle<()>) {
-    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let base = std::env::temp_dir();
-    let root = if base.as_os_str().len() > 48 {
-        PathBuf::from("/tmp")
-    } else {
-        base
-    };
-    let dir = root.join(format!(
-        "crowbaros-shell-test-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("hyprland.sock");
-    let listener = UnixListener::bind(&path).unwrap();
-    let peer = std::thread::spawn(move || {
-        for (expected, reply) in script {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut bytes = [0u8; 256];
-            let n = stream.read(&mut bytes).unwrap();
-            assert_eq!(std::str::from_utf8(&bytes[..n]).unwrap(), expected);
-            stream.write_all(reply.as_bytes()).unwrap();
-        }
-        let _ = fs::remove_dir_all(dir);
-    });
-    (path, peer)
+#[test]
+fn a_broken_control_channel_gives_no_adapter() {
+    assert!(adapter_for(Some("not-a-descriptor".into()), None).is_err());
 }
 
 #[test]
-fn without_a_control_channel_the_shell_reads_its_snapshot_from_hyprland() {
-    let (socket, peer) = scripted_hyprland(vec![
-        ("j/activeworkspace", r#"{"id":2,"name":"2"}"#),
-        (
-            "j/clients",
-            r#"[{"address":"0x1","class":"org.example.Terminal","title":"Terminal","workspace":{"id":1,"name":"1"}}]"#,
-        ),
-        (
-            "j/activewindow",
-            r#"{"address":"0x1","class":"org.example.Terminal","title":"Terminal","workspace":{"id":1,"name":"1"}}"#,
-        ),
-    ]);
+fn without_a_control_channel_there_is_no_adapter() {
+    let error = adapter_for(None, None).err().unwrap();
 
-    let adapter = adapter_for(None, Ok(socket), None).unwrap();
-    let snapshot = adapter.snapshot().unwrap();
-
-    let terminal = Client {
-        address: "0x1".into(),
-        class: "org.example.Terminal".into(),
-        title: "Terminal".into(),
-        workspace: Workspace { id: 1 },
-        attention: false,
-        fullscreen: false,
-        output: String::new(),
-        thread: None,
-    };
-    assert_eq!(
-        snapshot,
-        Snapshot {
-            workspace: 2,
-            clients: vec![terminal.clone()],
-            active: terminal,
-            connected: true,
-            locked: false,
-            visiting: None,
-        }
-    );
-    peer.join().unwrap();
-}
-
-#[test]
-fn a_hyprland_window_whose_workspace_has_no_id_does_not_lose_the_snapshot() {
-    let (socket, peer) = scripted_hyprland(vec![
-        ("j/activeworkspace", r#"{"id":1,"name":"1"}"#),
-        (
-            "j/clients",
-            concat!(
-                r#"[{"address":"0x1","class":"org.example.Terminal","title":"Terminal","workspace":{"id":1,"name":"1"}},"#,
-                r#"{"address":"0x2","class":"org.example.Notes","title":"Notes","workspace":{"address":"0x0","type":"special","name":"notes"}}]"#
-            ),
-        ),
-        (
-            "j/activewindow",
-            r#"{"address":"0x1","class":"org.example.Terminal","title":"Terminal","workspace":{"id":1,"name":"1"}}"#,
-        ),
-    ]);
-
-    let snapshot = adapter_for(None, Ok(socket), None).unwrap().snapshot().unwrap();
-
-    assert_eq!(snapshot.workspace, 1);
-    assert_eq!(
-        snapshot.clients,
-        vec![
-            Client {
-                address: "0x1".into(),
-                class: "org.example.Terminal".into(),
-                title: "Terminal".into(),
-                workspace: Workspace { id: 1 },
-                attention: false,
-                fullscreen: false,
-                output: String::new(),
-                thread: None,
-            },
-            Client {
-                address: "0x2".into(),
-                class: "org.example.Notes".into(),
-                title: "Notes".into(),
-                workspace: Workspace { id: 0 },
-                attention: false,
-                fullscreen: false,
-                output: String::new(),
-                thread: None,
-            },
-        ]
-    );
-    peer.join().unwrap();
-}
-
-#[test]
-fn without_a_control_channel_focus_requests_go_to_hyprland() {
-    let (socket, peer) = scripted_hyprland(vec![
-        (r#"/eval hl.dispatch(hl.dsp.focus({workspace="3"}))"#, "ok"),
-        (r#"/eval hl.dispatch(hl.dsp.focus({window="address:0x1f"}))"#, "ok"),
-    ]);
-
-    let adapter = adapter_for(None, Ok(socket), None).unwrap();
-    adapter.focus_workspace(3).unwrap();
-    adapter.focus_window("0x1f").unwrap();
-
-    peer.join().unwrap();
-}
-
-#[test]
-fn a_broken_control_channel_does_not_fall_back_to_hyprland() {
-    let (socket, _peer) = scripted_hyprland(vec![]);
-
-    assert!(adapter_for(Some("not-a-descriptor".into()), Ok(socket), None).is_err());
-}
-
-#[test]
-fn with_neither_a_control_channel_nor_hyprland_there_is_no_adapter() {
-    assert!(adapter_for(None, Err(anyhow::anyhow!("No Hyprland session signature")), None).is_err());
+    assert_eq!(error.to_string(), "No compositor control channel");
 }
 
 #[test]

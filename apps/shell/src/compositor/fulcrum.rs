@@ -247,10 +247,6 @@ impl Adapter for Compositor {
         self.request(serde_json::json!({ "op": op })).map(drop)
     }
 
-    fn reports_outputs(&self) -> bool {
-        true
-    }
-
     fn outputs(&self) -> Result<serde_json::Value> {
         self.request(serde_json::json!({ "op": "outputs" }))
     }

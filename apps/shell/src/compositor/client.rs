@@ -2,34 +2,26 @@
 use anyhow::{Context, Result};
 use crowbar_ipc::shell_control;
 use std::{
-    path::PathBuf,
     sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
 
 use super::{
     fulcrum::Compositor,
-    hyprland::Hyprland,
     protocol::{Adapter, Event, Request, SharesGrantRequest, SharesSnapshot, Snapshot},
 };
 use crate::channel::Sender;
 
 /// Picks the adapter for the compositor the shell runs under.
 ///
-/// A control channel means the CrowbarOS compositor started the shell, and
-/// only that channel is used: if it is unusable, the shell does not fall back
-/// to Hyprland. With no control channel, the shell uses the Hyprland socket.
+/// A control channel means the CrowbarOS compositor started the shell. With
+/// no control channel, or one that is unusable, there is no adapter.
 pub(super) fn adapter_for(
     control_descriptor: Option<String>,
-    hyprland_socket: Result<PathBuf>,
     events: Option<Sender<Event>>,
 ) -> Result<Arc<dyn Adapter>> {
-    match control_descriptor {
-        Some(descriptor) => Ok(Arc::new(Compositor::inherited(&descriptor, events)?)),
-        None => Ok(Arc::new(Hyprland {
-            socket: hyprland_socket.context("No compositor control channel")?,
-        })),
-    }
+    let descriptor = control_descriptor.context("No compositor control channel")?;
+    Ok(Arc::new(Compositor::inherited(&descriptor, events)?))
 }
 
 /// Injected handle to the compositor adapter and its ordered Agent keyboard
@@ -46,13 +38,9 @@ impl CompositorClient {
     /// it close-on-exec before any child process or thread is started), and
     /// enables clipboard capture.
     pub(crate) fn connect(events: Sender<Event>) -> Self {
-        let adapter = adapter_for(
-            std::env::var(shell_control::FD_ENV).ok(),
-            Hyprland::socket_path(),
-            Some(events),
-        )
-        .inspect_err(|e| log::warn!("Compositor: {e}"))
-        .ok();
+        let adapter = adapter_for(std::env::var(shell_control::FD_ENV).ok(), Some(events))
+            .inspect_err(|e| log::warn!("Compositor: {e}"))
+            .ok();
         let client = match adapter {
             Some(adapter) => Self::from_adapter(adapter),
             None => Self::disconnected(),
@@ -122,13 +110,9 @@ impl CompositorClient {
         self.adapter()?.grant_shares(thread, request)
     }
 
-    /// Connected display names reported by the compositor, when supported.
+    /// Connected display names reported by the compositor.
     pub(crate) fn display_names(&self) -> Option<Vec<String>> {
-        let adapter = self.adapter().ok()?;
-        if !adapter.reports_outputs() {
-            return None;
-        }
-        let reply = adapter.outputs().ok()?;
+        let reply = self.adapter().ok()?.outputs().ok()?;
         let outputs = reply["outputs"].as_array()?;
         let mut names = Vec::new();
         for output in outputs {
@@ -313,9 +297,6 @@ pub(super) fn is_window_address(address: &str) -> bool {
 const DISPLAY_POLL: Duration = Duration::from_millis(250);
 
 pub(super) fn wait_for_a_display_on(adapter: &dyn Adapter, mut pause: impl FnMut()) -> Result<()> {
-    if !adapter.reports_outputs() {
-        return Ok(());
-    }
     let mut said = false;
     loop {
         match adapter.outputs() {

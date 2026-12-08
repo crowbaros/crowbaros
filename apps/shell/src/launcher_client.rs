@@ -7,7 +7,6 @@
 
 use anyhow::{Context, Result, bail};
 use crowbar_ipc::line::{LineError, line_exchange_with_timeouts};
-use crowbar_ipc::shell_control;
 pub(crate) use crowbar_protocol::launcher::PersonEntry;
 use crowbar_protocol::launcher::{
     self as wire, AGENT_SIGN_IN_DESKTOP, AudioReply, BluetoothReply, BrightnessReply, Done, LauncherEntries,
@@ -19,9 +18,9 @@ use serde_json::Value;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use crate::channel::Sender;
@@ -367,33 +366,12 @@ impl LauncherClient {
                 log::warn!("Launching: {e}");
             }
             let result = (|| -> Result<()> {
-                if let Some(socket) = client.socket.as_deref() {
-                    crowbar_actions::apps::launch_desktop_at(socket, &path, &args)
-                        .map_err(|e| anyhow::anyhow!("Launcher service: {}", e.message))?;
-                    return Ok(());
-                }
-                let mut child = launcher_command(&path, &args)
-                    .current_dir(std::env::var_os("HOME").context("HOME is required to launch applications")?)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
+                let socket = client
+                    .socket
+                    .as_deref()
                     .context("Could not start the desktop launcher")?;
-                let deadline = Instant::now() + Duration::from_secs(5);
-                loop {
-                    if let Some(s) = child.try_wait()? {
-                        if s.success() {
-                            return Ok(());
-                        }
-                        bail!("The application could not start. Try again or check its installation.")
-                    }
-                    if Instant::now() > deadline {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        bail!("The application did not respond. Try again.")
-                    }
-                    std::thread::sleep(Duration::from_millis(50));
-                }
+                crowbar_actions::apps::launch_desktop_at(socket, &path, &args)
+                    .map_err(|e| anyhow::anyhow!("Launcher service: {}", e.message))
             })();
             let _ = tx.send(wrap(result.map_err(|e| e.to_string())));
         });
@@ -429,32 +407,6 @@ impl LauncherClient {
     }
 }
 
-/// The command that starts the application behind a `.desktop` file when no
-/// Base launcher socket is configured.
-///
-/// The descriptors of the shell's channels to the compositor are
-/// close-on-exec, so the program cannot use them. The variables that name
-/// them are removed as well, so it does not mistake some other descriptor
-/// for one.
-fn launcher_command(path: &Path, args: &[String]) -> Command {
-    let mut command = Command::new("/usr/bin/systemd-run");
-    command
-        .args([
-            "--user",
-            "--scope",
-            "--collect",
-            "--quiet",
-            "--expand-environment=no",
-            "/usr/bin/gio",
-            "launch",
-        ])
-        .arg(path)
-        .args(args)
-        .env_remove(shell_control::FD_ENV)
-        .env_remove("WAYLAND_SOCKET");
-    command
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -462,19 +414,21 @@ mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
 
-    /// A program the shell starts must not learn where the shell's own
-    /// channels to the compositor are.
     #[test]
-    fn a_launched_program_is_not_given_the_shells_channels() {
-        let command = launcher_command(Path::new("/usr/share/applications/x.desktop"), &[]);
+    fn a_launch_with_no_launcher_service_is_refused() {
+        let (tx, mut rx) = crate::channel::channel();
 
-        let removed: Vec<_> = command
-            .get_envs()
-            .filter(|(_, value)| value.is_none())
-            .map(|(name, _)| name.to_string_lossy().into_owned())
-            .collect();
-        assert!(removed.contains(&shell_control::FD_ENV.to_string()), "{removed:?}");
-        assert!(removed.contains(&"WAYLAND_SOCKET".to_string()), "{removed:?}");
+        LauncherClient::default().launch(
+            PathBuf::from("/usr/share/applications/x.desktop"),
+            CompositorClient::disconnected(),
+            tx,
+        );
+
+        let event = futures::executor::block_on(futures::StreamExt::next(&mut rx));
+        assert!(
+            matches!(&event, Some(Event::Launch(Err(text))) if text == "Could not start the desktop launcher"),
+            "{event:?}"
+        );
     }
 
     #[test]

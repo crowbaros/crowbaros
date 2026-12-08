@@ -38,7 +38,6 @@ fn start_shell(compositor: &Compositor, binary: &str, log: &Path) -> Child {
         .env("CROWBAR_SHELL_CONTROL_FD", control.as_raw_fd().to_string())
         // GPUI picks its Wayland backend by WAYLAND_DISPLAY while connecting via WAYLAND_SOCKET.
         .env("WAYLAND_DISPLAY", "wayland-unused")
-        .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
         .env("RUST_LOG", "crowbaros_shell=info")
         .env("RUST_BACKTRACE", "1")
         .stdin(Stdio::null())

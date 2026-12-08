@@ -386,13 +386,12 @@ fn run() -> anyhow::Result<()> {
         }
         Some("--launcher") => return control_server::send("launcher"),
         Some("--quit") => return control_server::send("quit"),
-        Some("--start-session") => return control_server::start_session(),
         #[cfg(feature = "gallery")]
         Some("--drawer-gallery") => return gallery::run(std::env::args().skip(2).collect()),
         #[cfg(feature = "gallery")]
         Some("--bar-gallery") => return gallery::run_bar(std::env::args().skip(2).collect()),
         Some(_) => {
-            anyhow::bail!("Use --version, --list-apps, --launcher, --quit or --start-session")
+            anyhow::bail!("Use --version, --list-apps, --launcher or --quit")
         }
         None => {}
     }

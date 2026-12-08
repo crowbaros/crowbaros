@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: MIT
-//! Compositor control channel (Fulcrum) and Hyprland fallback behind an
-//! injectable `Adapter` trait and `CompositorClient` handle — no process-global
-//! `OnceLock` singletons.
+//! Compositor control channel (Fulcrum) behind an injectable `Adapter` trait
+//! and `CompositorClient` handle — no process-global `OnceLock` singletons.
 
 mod client;
 #[cfg(test)]
 mod contract;
 mod fulcrum;
-mod hyprland;
 mod protocol;
 #[cfg(test)]
 mod tests;

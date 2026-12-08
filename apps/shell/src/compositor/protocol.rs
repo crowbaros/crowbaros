@@ -6,14 +6,12 @@ use std::{io::Read, os::unix::net::UnixStream, time::Duration};
 
 use crate::channel::Sender;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct Workspace {
     pub(crate) id: i32,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct Client {
     pub(crate) address: String,
     pub(crate) class: String,
@@ -242,150 +240,79 @@ pub(crate) struct SharesGrantRequest<'a> {
 /// What the shell asks of the compositor it runs under: the windows and
 /// workspaces, focus, lock, clipboard history, outputs, and settings.
 pub(crate) trait Adapter: Send + Sync {
-    fn prepare_screenshot(&self) -> Result<Target> {
-        bail!("Screenshot needs Fulcrum")
-    }
-    fn clipboard_start(&self) -> Result<()> {
-        Ok(())
-    }
-    fn clipboard_history(&self, _clear: bool) -> Result<Vec<String>> {
-        bail!("Clipboard history needs Fulcrum")
-    }
-    fn set_theme(&self, _colors: &crowbar_theme::ThemeColors) -> Result<()> {
-        Ok(())
-    }
+    fn prepare_screenshot(&self) -> Result<Target>;
+    fn clipboard_start(&self) -> Result<()>;
+    fn clipboard_history(&self, clear: bool) -> Result<Vec<String>>;
+    fn set_theme(&self, colors: &crowbar_theme::ThemeColors) -> Result<()>;
     fn snapshot(&self) -> Result<Snapshot>;
     fn focus_workspace(&self, id: i32) -> Result<()>;
     fn focus_window(&self, address: &str) -> Result<()>;
     /// Shows a thread's Agent's workspace in place of the person's, on the
     /// display the pointer is on.
-    fn show_agent_workspace(&self, _thread: &str) -> Result<()> {
-        bail!("This compositor has no Agent's workspaces")
-    }
+    fn show_agent_workspace(&self, thread: &str) -> Result<()>;
     /// Moves a window to one of the person's workspaces, 1 to 9, without
     /// giving it the keyboard or changing the workspace that shows.
-    fn move_window(&self, _address: &str, _workspace: i32) -> Result<()> {
-        bail!("This compositor does not move windows for the shell")
-    }
+    fn move_window(&self, address: &str, workspace: i32) -> Result<()>;
     /// Asks a window to close, as its own close button would.
-    fn close_window(&self, _address: &str) -> Result<()> {
-        bail!("This compositor does not close windows for the shell")
-    }
+    fn close_window(&self, address: &str) -> Result<()>;
     /// Sends a thread's window back to its thread's Agent's workspace.
-    fn return_window(&self, _address: &str) -> Result<()> {
-        bail!("This compositor has no Agent's workspaces")
-    }
+    fn return_window(&self, address: &str) -> Result<()>;
     /// Says the person is launching an app, whose first window then takes
-    /// the keyboard. A compositor that does not ask for it is not told.
-    fn launching(&self) -> Result<()> {
-        Ok(())
-    }
+    /// the keyboard.
+    fn launching(&self) -> Result<()>;
     /// Reads the events the compositor sent while no request was waiting.
-    fn pump(&self) {}
+    fn pump(&self);
     /// Waits up to `timeout` for the compositor to send something.
-    fn wait(&self, timeout: Duration) {
-        std::thread::sleep(timeout);
-    }
+    fn wait(&self, timeout: Duration);
     /// The channel to the compositor is gone for good, and only a new
     /// connection, from a shell started again, would talk to it.
-    fn closed(&self) -> bool {
-        false
-    }
+    fn closed(&self) -> bool;
     /// Asks the compositor to lock the session, or to unlock it.
-    fn lock(&self, _locked: bool) -> Result<()> {
-        bail!("This compositor does not lock")
-    }
+    fn lock(&self, locked: bool) -> Result<()>;
     /// Asks the compositor to give the Agent's surface the keyboard, or to
     /// give it back to the window that had it.
-    fn agent_keyboard(&self, _to_surface: bool) -> Result<()> {
-        bail!("This compositor has no Agent's surface")
-    }
-    /// Whether `outputs` answers. A compositor that does not is taken to
-    /// have a display.
-    fn reports_outputs(&self) -> bool {
-        false
-    }
+    fn agent_keyboard(&self, to_surface: bool) -> Result<()>;
     /// Lists connected displays and their modes, positions, and scales.
-    fn outputs(&self) -> Result<serde_json::Value> {
-        bail!("This compositor does not report display outputs")
-    }
+    fn outputs(&self) -> Result<serde_json::Value>;
     /// Applies a display's mode, position, or scale.
-    fn configure_output(&self, _request: serde_json::Value) -> Result<()> {
-        bail!("This compositor does not configure display outputs")
-    }
+    fn configure_output(&self, request: serde_json::Value) -> Result<()>;
     /// Reads live input settings from the compositor.
-    fn input_config(&self) -> Result<serde_json::Value> {
-        bail!("This compositor does not report input settings")
-    }
+    fn input_config(&self) -> Result<serde_json::Value>;
     /// Applies keyboard/pointer input settings live to the compositor.
-    fn configure_input(&self, _request: serde_json::Value) -> Result<()> {
-        bail!("This compositor does not configure input settings")
-    }
+    fn configure_input(&self, request: serde_json::Value) -> Result<()>;
     /// Reads live idle lock/suspend timeouts from the compositor.
-    fn power_config(&self) -> Result<serde_json::Value> {
-        bail!("This compositor does not report power settings")
-    }
+    fn power_config(&self) -> Result<serde_json::Value>;
     /// Applies idle lock/suspend timeouts live to the compositor.
-    fn configure_power(&self, _request: serde_json::Value) -> Result<()> {
-        bail!("This compositor does not configure power settings")
-    }
+    fn configure_power(&self, request: serde_json::Value) -> Result<()>;
     /// Grants a human-verified Share (`once` or `allowance`) for a thread in Fulcrum.
     fn grant_share(
         &self,
-        _thread: &str,
-        _kind: &str,
-        _target: Option<&str>,
-        _scope: &str,
-        _token: Option<&str>,
-    ) -> Result<()> {
-        bail!("This compositor does not manage thread shares")
-    }
+        thread: &str,
+        kind: &str,
+        target: Option<&str>,
+        scope: &str,
+        token: Option<&str>,
+    ) -> Result<()>;
     /// Atomically grants clipboard, visual, and/or use Shares for one thread from a single human press.
-    fn grant_shares(&self, _thread: &str, _request: &SharesGrantRequest<'_>) -> Result<()> {
-        bail!("This compositor does not manage thread shares")
-    }
+    fn grant_shares(&self, thread: &str, request: &SharesGrantRequest<'_>) -> Result<()>;
     /// Revokes one or all Shares/Allowances for a thread in Fulcrum (or only a
     /// single one-shot grant when `token` is provided).
-    fn revoke_share(
-        &self,
-        _thread: &str,
-        _kind: Option<&str>,
-        _target: Option<&str>,
-        _token: Option<&str>,
-    ) -> Result<()> {
-        Ok(())
-    }
+    fn revoke_share(&self, thread: &str, kind: Option<&str>, target: Option<&str>, token: Option<&str>) -> Result<()>;
     /// Rebinds a new-thread pending share key to the real thread ID in Fulcrum.
-    fn bind_share(&self, _from: &str, _thread: &str) -> Result<()> {
-        Ok(())
-    }
+    fn bind_share(&self, from: &str, thread: &str) -> Result<()>;
     /// Lists all active thread Allowances and active window uses held by Fulcrum.
-    fn list_shares(&self) -> Result<SharesSnapshot> {
-        Ok(SharesSnapshot::default())
-    }
-    fn stop_agent(&self) -> Result<()> {
-        Ok(())
-    }
-    fn resume_agent(&self) -> Result<()> {
-        Ok(())
-    }
+    fn list_shares(&self) -> Result<SharesSnapshot>;
+    fn stop_agent(&self) -> Result<()>;
+    fn resume_agent(&self) -> Result<()>;
     /// Asks Fulcrum to raise its own ask to turn YOLO mode on, after the
     /// person's press on the Agent's surface.
-    fn ask_yolo_mode(&self) -> Result<()> {
-        bail!("This compositor has no YOLO mode")
-    }
+    fn ask_yolo_mode(&self) -> Result<()>;
     /// Turns YOLO mode off, with no ask.
-    fn yolo_mode_off(&self) -> Result<()> {
-        Ok(())
-    }
+    fn yolo_mode_off(&self) -> Result<()>;
     /// Asks Fulcrum to raise its own ask to give `thread` a root allowance.
-    fn ask_root_allowance(&self, _thread: &str) -> Result<()> {
-        bail!("This compositor gives no root allowance")
-    }
+    fn ask_root_allowance(&self, thread: &str) -> Result<()>;
     /// Ends `thread`'s root allowance, with no ask.
-    fn end_root_allowance(&self, _thread: &str) -> Result<()> {
-        Ok(())
-    }
+    fn end_root_allowance(&self, thread: &str) -> Result<()>;
 }
 
 /// One event the compositor sent, passed on to the interface.

@@ -16,7 +16,6 @@ use std::{
         net::{UnixListener, UnixStream},
     },
     path::PathBuf,
-    process::Command,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -341,29 +340,6 @@ pub(crate) fn start_display_bridge(compositor: CompositorClient, launcher: Launc
             }
         }
     });
-}
-
-pub(crate) fn start_session() -> Result<()> {
-    let status = Command::new("systemctl")
-        .args([
-            "--user",
-            "import-environment",
-            "WAYLAND_DISPLAY",
-            "HYPRLAND_INSTANCE_SIGNATURE",
-            "XDG_CURRENT_DESKTOP",
-            "XDG_SESSION_TYPE",
-        ])
-        .status()?;
-    if !status.success() {
-        bail!("Unable to import Wayland session")
-    };
-    let s = Command::new("systemctl")
-        .args(["--user", "restart", "crowbaros-shell.service"])
-        .status()?;
-    if !s.success() {
-        bail!("Unable to start CrowbarOS shell service")
-    };
-    Ok(())
 }
 
 #[cfg(test)]
