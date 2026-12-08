@@ -15,6 +15,10 @@ name = "crowbar-lever"
 path = "src/main.rs"
 
 [[bin]]
+name = "crowbar-tree-driver"
+path = "src/bin/tree_driver.rs"
+
+[[bin]]
 name = "crowbar-stub-harness"
 path = "src/bin/stub_harness.rs"
 

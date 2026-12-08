@@ -1,4 +1,4 @@
-//! `crowbar-lever tree-driver`: Lever's tree bridge alone, for the lab's
+//! `crowbar-tree-driver`: Lever's tree bridge alone, for the lab's
 //! compositor check (#530), as `crowbar-probe agent-driver` stands in for the
 //! rest of Lever there.
 //!
@@ -52,7 +52,7 @@ impl Driver {
         }
         for output in self.bridge.drain() {
             if let Err(error) = self.manager.send_tree_output(&output, Duration::from_millis(500)) {
-                eprintln!("crowbar-lever tree-driver: {error}");
+                eprintln!("crowbar-tree-driver: {error}");
                 if let Some(window_id) = output.window_id() {
                     self.bridge.send(Command::Resync {
                         window_id: window_id.to_string(),
