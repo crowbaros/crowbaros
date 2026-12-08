@@ -18,17 +18,10 @@ KEY = rootfs.WORK / "id_ed25519"
 # Account name and password hash kept outside git; see base/README.md ("The person's account").
 ACCOUNT_FILE = rootfs.HERE / "account.json"
 
-# Compositor keeps its own lockfile and target dir; the rest share the root Cargo workspace (ADR 0028, ADR 0031).
-PROJECTS = [
-    ("compositor", "compositor"), ("apps/shell", ""), ("apps/files", ""),
-    ("apps/editor", ""), ("apps/monitor", ""), ("apps/viewer", ""),
-    ("apps/calc", ""), ("apps/software", ""), ("apps/theme-studio", ""),
-    ("apps/studio-settings", ""), ("apps/lever-settings", ""), ("base/helpers", ""),
-    ("base/launcher", ""), ("lever", ""), ("base/portal", ""), ("base/notify", ""),
-    ("libs/crowbar-actions/cli", ""),
-]
+# Fulcrum keeps its own Cargo project, lockfile, and target dir; every other program is built from the root Cargo workspace (ADR 0028, ADR 0031).
+COMPOSITOR_PROJECT = "compositor"
 PROGRAMS = {
-    "crowbar-compositor": "compositor", "crowbar-probe": "compositor",
+    "crowbar-compositor": "compositor", "crowbar-probe": "compositor/probe",
     "crowbaros-shell": "apps/shell", "crowbaros-files": "apps/files",
     "crowbaros-editor": "apps/editor", "crowbaros-monitor": "apps/monitor",
     "crowbaros-viewer": "apps/viewer", "crowbaros-calc": "apps/calc",
@@ -38,7 +31,7 @@ PROGRAMS = {
     "crowbaros-lever-settings": "apps/lever-settings",
     "crowbar-helpers": "base/helpers", "crowbar-launcher": "base/launcher",
     "crowbar-lever": "lever",
-    "crowbar-agent": "lever",
+    "crowbar-agent": "lever/client",
     "crowbar-portal": "base/portal",
     "crowbar-notify": "base/notify",
     "crowbar": "libs/crowbar-actions/cli",
@@ -97,11 +90,26 @@ def appimage_runtime():
     return rootfs.pinned_file(rootfs.CFG["appimage_runtime_url"], rootfs.CFG["appimage_runtime_sha256"])
 
 
+def compositor_programs():
+    """The programs built from Fulcrum's own Cargo project. Each has a
+    `--bin` of its own in `build.sh`."""
+    return [name for name, manifest in PROGRAMS.items()
+            if Path(manifest).parts[0] == COMPOSITOR_PROJECT]
+
+
+def workspace_programs():
+    """The programs built from the root Cargo workspace, in the order
+    `build.sh` is handed them."""
+    own = compositor_programs()
+    return [name for name in PROGRAMS if name not in own]
+
+
 def binaries():
     """Every program the build makes, and where it leaves each. The build
     makes them all whichever image it is for."""
-    parts = dict(PROJECTS)
-    return {name: TARGET / parts[project] / "release" / name for name, project in PROGRAMS.items()}
+    own = compositor_programs()
+    return {name: TARGET / (COMPOSITOR_PROJECT if name in own else "") / "release" / name
+            for name in PROGRAMS}
 
 
 def image_binaries(lab_account):
@@ -174,9 +182,8 @@ def compile_desktop(force):
     # Both dirs must exist before bind-mounting in build.sh; Cargo only creates git/ for git dependencies.
     for cache in ("registry", "git"):
         (cargo_home / cache).mkdir(parents=True, exist_ok=True)
-    workspace_bins = [name for name, project in PROGRAMS.items() if project != "compositor"]
     env = dict(os.environ, B=str(BUILD_ROOT), SRC=str(rootfs.ROOT), TARGET=str(TARGET), RUST=str(toolchain),
-               WORKSPACE_BINS=" ".join(workspace_bins),
+               WORKSPACE_BINS=" ".join(workspace_programs()),
                CARGO_REGISTRY=str(cargo_home / "registry"), CARGO_GIT=str(cargo_home / "git"))
     rootfs.run(*rootfs.userns(), "--mount", "sh", rootfs.HERE / "host/build.sh", env=env)
 

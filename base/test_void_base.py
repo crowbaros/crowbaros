@@ -12,6 +12,7 @@ from pathlib import Path
 import subprocess
 import tarfile
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -563,6 +564,40 @@ class Desktop(BuildFixture):
         self.assertIn('mount --bind "$RUST" "$B/opt/rust"', script)
         self.assertIn('PATH=/opt/rust/bin:/usr/bin:/usr/sbin', script)
 
+    def test_the_build_step_is_handed_every_program_of_the_root_workspace_in_order(self):
+        image.compile_desktop(force=False)
+        build = next(env for command, env in zip(self.commands, self.envs)
+                     if any(str(arg).endswith('host/build.sh') for arg in command))
+        self.assertEqual(build['WORKSPACE_BINS'].split(), [
+            'crowbaros-shell', 'crowbaros-files', 'crowbaros-editor', 'crowbaros-monitor',
+            'crowbaros-viewer', 'crowbaros-calc', 'crowbaros-software', 'crowbaros-theme-studio',
+            'crowbaros-studio-settings', 'crowbaros-lever-settings', 'crowbar-helpers',
+            'crowbar-launcher', 'crowbar-lever', 'crowbar-agent', 'crowbar-portal', 'crowbar-notify',
+            'crowbar'])
+        self.assertEqual(build['WORKSPACE_BINS'], ' '.join(image.workspace_programs()))
+
+    def test_fulcrums_programs_are_left_in_its_own_target_dir_and_the_rest_in_the_workspaces(self):
+        self.assertEqual(image.compositor_programs(), ['crowbar-compositor', 'crowbar-probe'])
+        self.assertEqual(list(image.binaries()), image.compositor_programs() + image.workspace_programs())
+        script = (rootfs.HERE / 'host/build.sh').read_text()
+        self.assertIn(
+            'CARGO_TARGET_DIR=/target/compositor \\\n'
+            '      cargo build --release --locked --offline --manifest-path /src/compositor/Cargo.toml \\\n'
+            '        ' + ' '.join(f'--bin {name}' for name in image.compositor_programs()) + '\n', script)
+        for name, path in image.binaries().items():
+            target = 'compositor/release' if name in image.compositor_programs() else 'release'
+            self.assertEqual(path, image.TARGET / target / name)
+
+    def test_each_program_is_named_by_the_manifest_in_its_directory(self):
+        for name, directory in image.PROGRAMS.items():
+            manifest = tomllib.loads((rootfs.ROOT / directory / 'Cargo.toml').read_text())
+            built = [target['name'] for target in manifest.get('bin', [])] or [manifest['package']['name']]
+            self.assertIn(name, built, directory)
+            project = rootfs.ROOT / (image.COMPOSITOR_PROJECT if name in image.compositor_programs() else '')
+            members = tomllib.loads((project / 'Cargo.toml').read_text())['workspace']['members']
+            self.assertIn((rootfs.ROOT / directory).resolve(),
+                          [(project / member).resolve() for member in ['.', *members]], name)
+
     def test_no_image_is_written_when_the_image_kernel_lacks_nvidias_module(self):
         self.root(['6.18.9_1', '6.18.10_1'], nvidia=['6.18.9_1'])
         with self.assertRaises(SystemExit) as stopped:
@@ -678,11 +713,12 @@ class Desktop(BuildFixture):
         self.assertEqual(image.LAB_PROGRAMS, ('crowbar-probe',))
         self.assertEqual(list(image.binaries()), list(image.PROGRAMS))
         for name in image.LAB_PROGRAMS:
-            self.assertEqual(image.PROGRAMS[name], 'compositor')
+            self.assertEqual(image.PROGRAMS[name], 'compositor/probe')
+            self.assertIn(name, image.compositor_programs())
             self.assertIn(f'--bin {name}', (rootfs.HERE / 'host/build.sh').read_text())
 
     def test_calculator_and_shared_evaluator_are_built_with_the_desktop(self):
-        self.assertIn('apps/calc', dict(image.PROJECTS))
+        self.assertIn('crowbaros-calc', image.workspace_programs())
         self.assertEqual(image.PROGRAMS['crowbaros-calc'], 'apps/calc')
         entry = (rootfs.ROOT / 'apps/calc/packaging/com.crowbaros.Calc.desktop').read_text()
         self.assertIn('Exec=crowbaros-calc', entry)
@@ -690,11 +726,11 @@ class Desktop(BuildFixture):
                       (rootfs.HERE / 'host/image.sh').read_text())
 
     def test_files_is_built_with_the_desktop(self):
-        self.assertIn('apps/files', dict(image.PROJECTS))
+        self.assertIn('crowbaros-files', image.workspace_programs())
         self.assertEqual(image.PROGRAMS['crowbaros-files'], 'apps/files')
 
     def test_viewer_is_built_with_pdf_tools_and_installed_mime_handlers(self):
-        self.assertIn('apps/viewer', dict(image.PROJECTS))
+        self.assertIn('crowbaros-viewer', image.workspace_programs())
         self.assertEqual(image.PROGRAMS['crowbaros-viewer'], 'apps/viewer')
         self.assertIn('poppler', rootfs.CFG['packages'])
         self.assertIn('poppler', rootfs.CFG['build_packages'])
@@ -708,12 +744,13 @@ class Desktop(BuildFixture):
                       (rootfs.HERE / 'host/image.sh').read_text())
 
     def test_the_desktops_helpers_are_one_program_built_with_the_desktop(self):
-        self.assertIn('base/helpers', dict(image.PROJECTS))
+        self.assertEqual(image.PROGRAMS['crowbar-helpers'], 'base/helpers')
+        self.assertIn('crowbar-helpers', image.workspace_programs())
         self.assertEqual(image.binaries()['crowbar-helpers'].name, 'crowbar-helpers')
 
     def test_the_launcher_is_a_program_of_its_own_and_no_link_to_the_helpers(self):
         self.assertEqual(image.PROGRAMS['crowbar-launcher'], 'base/launcher')
-        self.assertIn('base/launcher', dict(image.PROJECTS))
+        self.assertIn('crowbar-launcher', image.workspace_programs())
         self.assertEqual(image.binaries()['crowbar-launcher'].name, 'crowbar-launcher')
         image_sh = (rootfs.HERE / 'host/image.sh').read_text()
         links = re.search(r'for helper in ([^;]+); do\n  ln -sfn crowbar-helpers ', image_sh)
@@ -788,8 +825,8 @@ class NoHarnessOrNode(BuildFixture):
     def test_build_downloads_no_node_bundles_nothing_and_ships_no_harness(self):
         self.assertFalse(hasattr(image, 'node'))
         self.assertFalse(hasattr(image, 'bundle_harness'))
-        self.assertNotIn('agent/client', dict(image.PROJECTS))
-        self.assertEqual(image.PROGRAMS['crowbar-agent'], 'lever')
+        self.assertNotIn('agent/client', image.PROGRAMS.values())
+        self.assertEqual(image.PROGRAMS['crowbar-agent'], 'lever/client')
         self.assertFalse((rootfs.HERE / 'desktop/agent-run').exists())
         image_script = (rootfs.HERE / 'host/image.sh').read_text()
         for retired in ('crowbar-agent', 'harness.mjs', '$NODE', '$HARNESS'):
@@ -1307,9 +1344,10 @@ class LeverChecks(unittest.TestCase):
     )
 
     def test_lever_is_built_and_wired_into_base(self):
-        self.assertIn('lever', dict(image.PROJECTS))
         self.assertEqual(image.PROGRAMS['crowbar-lever'], 'lever')
-        self.assertEqual(image.PROGRAMS['crowbar-agent'], 'lever')
+        self.assertEqual(image.PROGRAMS['crowbar-agent'], 'lever/client')
+        for name in ('crowbar-lever', 'crowbar-agent'):
+            self.assertIn(name, image.workspace_programs())
         self.assertEqual(image.binaries()['crowbar-lever'].name, 'crowbar-lever')
         self.assertEqual(image.binaries()['crowbar-agent'].name, 'crowbar-agent')
         lever_run = (rootfs.HERE / 'desktop/lever-run').read_text()
@@ -1929,7 +1967,7 @@ class PortalChecks(unittest.TestCase):
         packages = rootfs.CFG['packages']
         self.assertIn('xdg-desktop-portal', packages)
         self.assertIn('xdg-desktop-portal-gtk', packages)
-        self.assertIn(('base/portal', ''), image.PROJECTS)
+        self.assertEqual(image.binaries()['crowbar-portal'], image.TARGET / 'release/crowbar-portal')
         self.assertEqual(image.PROGRAMS['crowbar-portal'], 'base/portal')
         script = (rootfs.HERE / 'host/image.sh').read_text()
         for source, target in (
@@ -2237,7 +2275,7 @@ class NotificationChecks(unittest.TestCase):
 
     def test_the_image_installs_the_service_and_gives_the_shell_its_socket(self):
         self.assertEqual(image.PROGRAMS['crowbar-notify'], 'base/notify')
-        self.assertIn('base/notify', dict(image.PROJECTS))
+        self.assertIn('crowbar-notify', image.workspace_programs())
         self.assertIn('libnotify', rootfs.CFG['packages'])
         service = (rootfs.HERE / 'desktop/org.freedesktop.Notifications.service').read_text()
         self.assertIn('Name=org.freedesktop.Notifications\n', service)
@@ -2710,7 +2748,7 @@ class VendorAppsChecks(unittest.TestCase):
     def test_the_image_ships_the_program_and_the_recipes_as_root_s(self):
         self.assertEqual(image.PROGRAMS['crowbar'], 'libs/crowbar-actions/cli')
         self.assertNotIn('crowbar-install', image.PROGRAMS)
-        self.assertNotIn('libs/crowbar-vendor-apps', dict(image.PROJECTS))
+        self.assertNotIn('libs/crowbar-vendor-apps', image.PROGRAMS.values())
         self.assertTrue((rootfs.ROOT / 'libs/crowbar-actions/recipes/codex.toml').is_file())
         script = (rootfs.HERE / 'host/image.sh').read_text()
         self.assertIn('install -d "$R/usr/share/crowbaros/recipes"', script)
@@ -3291,11 +3329,12 @@ class CrowbarActionsChecks(unittest.TestCase):
         self.checks = {name: (command, ok, as_person) for name, command, ok, *as_person in boot_checks.CHECKS}
 
     def test_the_image_builds_and_ships_crowbar(self):
-        self.assertIn(('libs/crowbar-actions/cli', ''), image.PROJECTS)
+        self.assertEqual(image.binaries()['crowbar'], image.TARGET / 'release/crowbar')
         self.assertEqual(image.PROGRAMS['crowbar'], 'libs/crowbar-actions/cli')
 
     def test_the_image_builds_and_ships_lever_settings(self):
-        self.assertIn(('apps/lever-settings', ''), image.PROJECTS)
+        self.assertEqual(image.binaries()['crowbaros-lever-settings'],
+                         image.TARGET / 'release/crowbaros-lever-settings')
         self.assertEqual(image.PROGRAMS['crowbaros-lever-settings'], 'apps/lever-settings')
         desktop = rootfs.HERE.parent / 'apps/lever-settings/packaging/com.crowbaros.LeverSettings.desktop'
         text = desktop.read_text()
