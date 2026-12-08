@@ -105,7 +105,7 @@ pub fn check_repo(repo_root: &Path) -> Result<(), Vec<String>> {
     manifests::check_identical_workspace_lints(repo_root, &mut errors);
     modules::check_module_cycles(repo_root, &member_manifests, &mut errors);
     hygiene::check_unsafe_code(repo_root, &member_manifests, &mut errors);
-    hygiene::check_settings_file_names(repo_root, &member_manifests, &mut errors);
+    hygiene::check_names_with_one_owner(repo_root, &member_manifests, &mut errors);
 
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }

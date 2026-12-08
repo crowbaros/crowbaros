@@ -3,7 +3,7 @@
 //! it, and names and words that have one owner.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -115,7 +115,14 @@ const SETTINGS_FILE_OWNERS: &[(&str, &str)] = &[
 /// outside tests, is a second definition of what they mean.
 const PHRASE_OWNERS: &[(&str, &str)] = &[("at Fulcrum's ask", "libs/crowbar-ipc")];
 
-pub(crate) fn check_settings_file_names(repo_root: &Path, member_manifests: &[PathBuf], errors: &mut Vec<String>) {
+/// Runtime paths and environment names that two crates of the root
+/// workspace still spell, outside tests. Every other string that starts
+/// with `/run/crowbar`, or is a name of the form `CROWBAR_…`, is spelled in
+/// one crate, and the others take it from there. An entry that two crates
+/// no longer spell must leave the list, so it can only shrink.
+const RUNTIME_NAMES_SPELLED_TWICE: &[&str] = &[];
+
+pub(crate) fn check_names_with_one_owner(repo_root: &Path, member_manifests: &[PathBuf], errors: &mut Vec<String>) {
     let mut files = Vec::new();
     for manifest_path in member_manifests {
         if manifest_path.starts_with(repo_root.join("compositor")) || manifest_path.starts_with(repo_root.join("xtask"))
@@ -137,6 +144,55 @@ pub(crate) fn check_settings_file_names(repo_root: &Path, member_manifests: &[Pa
         .collect();
     errors.extend(settings_file_name_errors(&files, SETTINGS_FILE_OWNERS));
     errors.extend(phrase_errors(&files, PHRASE_OWNERS));
+    errors.extend(runtime_name_errors(&files, RUNTIME_NAMES_SPELLED_TWICE));
+}
+
+fn is_runtime_name(text: &str) -> bool {
+    text.starts_with("/run/crowbar")
+        || text.strip_prefix("CROWBAR_").is_some_and(|rest| {
+            !rest.is_empty()
+                && rest
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        })
+}
+
+fn runtime_name_errors(files: &[(String, String)], spelled_twice: &[&str]) -> Vec<String> {
+    let mut spelled: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    for file in read_code(files) {
+        if file.test_only {
+            continue;
+        }
+        let owner = file
+            .path
+            .split_once("/src/")
+            .map_or(file.path.as_str(), |(owner, _)| owner);
+        for token in file.code {
+            if let Token::Text(text) = token
+                && is_runtime_name(&text)
+            {
+                spelled.entry(text).or_default().insert(owner);
+            }
+        }
+    }
+    let mut errors = Vec::new();
+    for (name, owners) in &spelled {
+        if owners.len() > 1 && !spelled_twice.contains(&name.as_str()) {
+            let owners: Vec<String> = owners.iter().map(|owner| format!("`{owner}`")).collect();
+            errors.push(format!(
+                "`{name}` is spelled in {}: a runtime path or an environment name is spelled in one crate, and the others take it from there",
+                owners.join(" and ")
+            ));
+        }
+    }
+    for name in spelled_twice {
+        if spelled.get(*name).is_none_or(|owners| owners.len() < 2) {
+            errors.push(format!(
+                "RUNTIME_NAMES_SPELLED_TWICE lists `{name}`, but two crates no longer spell it: remove the entry"
+            ));
+        }
+    }
+    errors
 }
 
 fn phrase_errors(files: &[(String, String)], owners: &[(&str, &str)]) -> Vec<String> {
@@ -401,6 +457,91 @@ mod tests {
             errors[0].contains("`lever/src/sys`") && errors[0].contains("remove the entry"),
             "{errors:?}"
         );
+    }
+
+    #[test]
+    fn a_runtime_path_or_an_environment_name_is_spelled_in_one_crate() {
+        let files = [
+            (
+                "libs/crowbar-ipc/src/settings_bridge.rs".to_owned(),
+                concat!(
+                    "pub const SOCKET_ENV: &str = \"CROWBAR_DISPLAY_SOCKET\";\n",
+                    "pub const DEFAULT_SOCKET_PATH: &str = \"/run/crowbar-displays/socket\";\n",
+                    "pub const TOP: &str = \"/run/crowbar-storage/top\";\n",
+                    "const AGAIN: &str = \"CROWBAR_DISPLAY_SOCKET\";\n",
+                )
+                .to_owned(),
+            ),
+            (
+                "libs/crowbar-ipc/src/peer.rs".to_owned(),
+                "const SAME_CRATE: &str = \"/run/crowbar-displays/socket\";\n".to_owned(),
+            ),
+            (
+                "base/helpers/src/main.rs".to_owned(),
+                concat!(
+                    "mod displays;\n#[cfg(test)]\nmod checks;\n",
+                    "// reads CROWBAR_DISPLAY_SOCKET, by default /run/crowbar-displays/socket\n",
+                    "const HELP: &str = \"set CROWBAR_DISPLAY_SOCKET to the socket\";\n",
+                    "const OTHER: &str = \"/var/run/crowbar-displays/socket\";\n",
+                    "const LOWER: &str = \"CROWBAR_display\";\n",
+                    "const BARE: &str = \"CROWBAR_\";\n",
+                    "const OWN: &str = \"CROWBAR_HELPERS_LOG\";\n",
+                    "#[cfg(test)]\nmod tests { const ENV: &str = \"CROWBAR_DISPLAY_SOCKET\"; }\n",
+                )
+                .to_owned(),
+            ),
+            (
+                "base/helpers/src/checks.rs".to_owned(),
+                "const TOP: &str = \"/run/crowbar-storage/top\";\n".to_owned(),
+            ),
+        ];
+        assert_eq!(runtime_name_errors(&files, &[]), Vec::<String>::new());
+
+        let mut spelled_again = files.to_vec();
+        spelled_again.push((
+            "base/helpers/src/displays.rs".to_owned(),
+            "const ENV: &str = \"CROWBAR_DISPLAY_SOCKET\";\nconst TOP: &str = r\"/run/crowbar-storage/top\";\n"
+                .to_owned(),
+        ));
+        spelled_again.push((
+            "lever/client/src/main.rs".to_owned(),
+            "const ENV: &str = \"CROWBAR_DISPLAY_SOCKET\";\n".to_owned(),
+        ));
+        assert_eq!(
+            runtime_name_errors(&spelled_again, &[]),
+            [
+                "`/run/crowbar-storage/top` is spelled in `base/helpers` and `libs/crowbar-ipc`: a runtime path or an environment name is spelled in one crate, and the others take it from there",
+                "`CROWBAR_DISPLAY_SOCKET` is spelled in `base/helpers` and `lever/client` and `libs/crowbar-ipc`: a runtime path or an environment name is spelled in one crate, and the others take it from there",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_name_let_be_spelled_twice_leaves_the_list_once_one_crate_spells_it() {
+        let twice = [
+            (
+                "libs/crowbar-ipc/src/root_helper.rs".to_owned(),
+                "pub const ENV_THREAD_ID: &str = \"CROWBAR_THREAD_ID\";\n".to_owned(),
+            ),
+            (
+                "libs/crowbar-actions/src/windows.rs".to_owned(),
+                "const THREAD: &str = \"CROWBAR_THREAD_ID\";\n".to_owned(),
+            ),
+        ];
+        assert_eq!(
+            runtime_name_errors(&twice, &["CROWBAR_THREAD_ID"]),
+            Vec::<String>::new()
+        );
+        assert_eq!(runtime_name_errors(&twice, &[]).len(), 1);
+
+        for remaining in [&twice[..1], &[]] {
+            assert_eq!(
+                runtime_name_errors(remaining, &["CROWBAR_THREAD_ID"]),
+                [
+                    "RUNTIME_NAMES_SPELLED_TWICE lists `CROWBAR_THREAD_ID`, but two crates no longer spell it: remove the entry"
+                ]
+            );
+        }
     }
 
     #[test]
