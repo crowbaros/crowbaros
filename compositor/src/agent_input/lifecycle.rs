@@ -602,7 +602,6 @@ impl State {
     /// Cancels one pending Wayland `crowbar_agent_op_v1` object when destroyed by its client.
     pub(crate) fn cancel_wayland_op(&mut self, client_id: ClientId, object_id: u32) {
         let wanted = AgentOpReplyTarget::Wayland { client_id, object_id };
-        self.forget_queued_give_keyboard(|reply| *reply == wanted);
         let paced_ids: Vec<u64> = self
             .agent_input
             .pending_paced
@@ -634,9 +633,6 @@ impl State {
 
     /// Cancels all pending Wayland ops owned by `client_id` on client disconnect.
     pub(crate) fn cancel_wayland_ops_for_client(&mut self, client_id: ClientId) {
-        self.forget_queued_give_keyboard(
-            |reply| matches!(reply, AgentOpReplyTarget::Wayland { client_id: cid, .. } if *cid == client_id),
-        );
         let paced_ids: Vec<u64> = self
             .agent_input
             .pending_paced

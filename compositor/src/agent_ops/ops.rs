@@ -86,6 +86,8 @@ impl State {
     ) {
         match request {
             crowbar_agent_op_v1::Request::Destroy => {
+                let wanted = AgentOpReplyTarget::Wayland { client_id, object_id };
+                self.forget_queued_give_keyboard(|reply| *reply == wanted);
                 self.cancel_wayland_op(client_id, object_id);
             }
         }
@@ -102,6 +104,9 @@ impl State {
     /// in-flight `crowbar_agent_op_v1` state owned by `client_id` on disconnect.
     pub(crate) fn forget_client_agent_ops(&mut self, client_id: ClientId) {
         self.agent_ops.forget_client(client_id);
+        self.forget_queued_give_keyboard(
+            |reply| matches!(reply, AgentOpReplyTarget::Wayland { client_id: cid, .. } if *cid == client_id),
+        );
         self.cancel_wayland_ops_for_client(client_id);
     }
 }
