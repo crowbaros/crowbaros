@@ -75,6 +75,7 @@ impl State {
         };
         let output = self.outputs.remove(index);
         self.shares_display_removed(&output.name);
+        self.agent_input_display_removed();
         self.emit_outputs_changed();
         self.remove_global(output.global);
         // The frame it was showing never will be.

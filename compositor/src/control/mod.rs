@@ -46,6 +46,7 @@ use crate::{
 pub use crate::model::{control::MAX_PENDING, ids::window_id};
 
 mod requests;
+mod shares;
 
 /// The protocol version the control channel and the unlock authority's socket
 /// speak. A peer states it in its first frame, and is closed if it states

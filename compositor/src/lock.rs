@@ -57,6 +57,7 @@ impl State {
         self.clear_clipboard_history();
         self.screenshot_output = None;
         self.shares_on_lock();
+        self.agent_input_on_lock();
         self.arm_idle_timer();
         self.lock.shown_from_next_draw(&self.outputs);
         self.refresh_keyboard_focus();

@@ -17,10 +17,5 @@ use std::time::Duration;
 /// Duration of the brief accent outline drawn around a captured window or
 /// display on every take (ADR 0044).
 pub(crate) const CAPTURE_OUTLINE_DURATION: Duration = Duration::from_millis(1500);
-/// Maximum length of a thread identifier accepted on the share ops.
-const MAX_THREAD_ID_BYTES: usize = 128;
-/// Maximum length of an optional single-use share token.
-const MAX_SHARE_TOKEN_BYTES: usize = 128;
 
-mod control;
 mod outlines;

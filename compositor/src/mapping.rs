@@ -300,6 +300,8 @@ impl State {
             self.drop_focus_from(surface);
         }
         self.shares_window_closed(surface, was_shown);
+        self.agent_input_window_closed(surface, was_shown);
+        self.shares_agent_surface_check();
         self.update_outputs_of(surface);
         for output in outputs {
             self.queue_redraw(output);

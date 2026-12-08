@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use super::*;
 use crate::{
-    State,
+    State, log,
     model::{
         agent_input::{FocusHolder, HumanInput, ProcessKey},
         ids::{ClientId, SurfaceId},
@@ -756,5 +756,29 @@ impl State {
             self.release_window_ownership(surface);
         }
         self.cancel_pending_input_waits(|p| p.thread == thread, "not_shared", "turn ended");
+    }
+
+    /// Revokes all shares, allowances, and Agent input state for `thread`.
+    pub(crate) fn revoke_thread_shares_for_thread(&mut self, thread: &str) {
+        self.shares.revoke_thread(thread);
+        self.end_root_allowance(thread, true);
+        self.agent_input_thread_ended(thread);
+    }
+
+    /// Sets machine-wide YOLO mode in Fulcrum's memory (for Ask/YOLO wiring and tests).
+    /// Even when enabled, reads are always refused while the desktop is locked.
+    pub fn set_yolo_mode(&mut self, enabled: bool) {
+        let was_enabled = self.shares.set_yolo_mode(enabled);
+        if was_enabled && !enabled {
+            self.agent_input_yolo_disabled();
+        }
+    }
+
+    /// Turns YOLO mode off, with one act and no yes.
+    pub(crate) fn yolo_mode_off(&mut self) {
+        if self.shares.yolo_mode() {
+            log::info!("YOLO mode is off");
+        }
+        self.set_yolo_mode(false);
     }
 }

@@ -99,7 +99,7 @@ impl State {
         match own {
             OwnAsk::YoloMode => {
                 log::info!("YOLO mode is on");
-                self.set_yolo_mode(true);
+                self.shares.set_yolo_mode(true);
                 self.answer_waiting_asks(|_| true, "yolo-mode");
             }
             OwnAsk::RootAllowance { thread, session } => {
@@ -125,14 +125,6 @@ impl State {
                 self.close_root_helper(ask.conn_id);
             }
         }
-    }
-
-    /// Turns YOLO mode off, with one act and no yes.
-    pub(crate) fn yolo_mode_off(&mut self) {
-        if self.shares.yolo_mode() {
-            log::info!("YOLO mode is off");
-        }
-        self.set_yolo_mode(false);
     }
 
     /// Ends `thread`'s root allowance, with one act and no yes. Its open ask

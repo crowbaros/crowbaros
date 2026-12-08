@@ -6,6 +6,7 @@ use crate::{
     State,
     event_loop::TimerKey,
     identity::Identity,
+    json::quote,
     model::{
         ids::{ClientId, SurfaceId, window_id},
         shares::UseAuthorization,
@@ -164,5 +165,16 @@ impl State {
         if any_started && !self.agent_ops.has_hold_timer() {
             self.schedule_human_hold_timer();
         }
+    }
+
+    pub(crate) fn emit_share_take(&mut self, thread: &str, kind: &str, target: Option<&str>) {
+        let target_json = target.map_or_else(|| "null".to_string(), quote);
+        let fields = format!(
+            r#""thread":{},"kind":{},"target":{target_json}"#,
+            quote(thread),
+            quote(kind)
+        );
+        self.control_event_with("share_take", &fields);
+        self.notify_thread_share_take(thread, kind, target);
     }
 }

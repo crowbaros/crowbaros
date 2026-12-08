@@ -1,15 +1,19 @@
 use std::{collections::BTreeMap, time::Instant};
 
-use super::{MAX_SHARE_TOKEN_BYTES, MAX_THREAD_ID_BYTES};
 use crate::{
     State,
-    json::{Value, quote},
+    json::Value,
     log,
     model::{
         ids::parse_window_id,
         shares::{ShareGrant, ShareScope, ShareTarget},
     },
 };
+
+/// Maximum length of a thread identifier accepted on the share ops.
+const MAX_THREAD_ID_BYTES: usize = 128;
+/// Maximum length of an optional single-use share token.
+const MAX_SHARE_TOKEN_BYTES: usize = 128;
 
 impl State {
     /// Shell control op `grant_share`.
@@ -238,78 +242,6 @@ impl State {
         out
     }
 
-    /// Revokes all shares, allowances, and Agent input state for `thread`.
-    pub(crate) fn revoke_thread_shares_for_thread(&mut self, thread: &str) {
-        self.shares.revoke_thread(thread);
-        self.end_root_allowance(thread, true);
-        self.agent_input_thread_ended(thread);
-    }
-
-    /// Renders a capture scene into CPU pixels (for shared-memory capture
-    /// buffers), using the GPU backend when available and falling back to the
-    /// CPU renderer for non-GPU scenes.
-    pub(crate) fn render_capture(
-        &mut self,
-        scene: &crate::model::scene::Scene,
-    ) -> Result<crate::image::Image, &'static str> {
-        if let Some(mut backend) = self.backend.take() {
-            let gpu = backend.capture_scene_gpu(self, scene);
-            self.backend = Some(backend);
-            if let Some(image) = gpu {
-                self.captures.drew_to_shm();
-                self.captures.read_back_from_gpu();
-                return Ok(image);
-            }
-        }
-        if let Some(gles) = self.dmabufs.gpu_context() {
-            let mut renderer = self
-                .capture_renderer
-                .take()
-                .unwrap_or_else(|| crate::model::render::Renderer::new(gles));
-            let rendered = renderer.draw_to_image(self, scene);
-            self.capture_renderer = Some(renderer);
-            if let Ok(image) = rendered {
-                self.captures.drew_to_shm();
-                self.captures.read_back_from_gpu();
-                return Ok(image);
-            }
-        }
-        if self.scene_has_gpu_content(scene) {
-            return Err("GPU capture failed for a hardware-rendered surface");
-        }
-        self.captures.drew_to_shm();
-        Ok(self.draw_scene(scene))
-    }
-
-    /// Draws a capture scene straight into an already-prepared GPU dma-buf
-    /// render `target` inside `draw_damage`, with zero CPU pixel readback (ADR 0047).
-    pub(crate) fn render_capture_to_dmabuf_target(
-        &mut self,
-        target: &fulcrum_sys::gles::Target,
-        scene: &crate::model::scene::Scene,
-        draw_damage: &[crate::geometry::Rect],
-    ) -> Result<(), &'static str> {
-        let mut drew = false;
-        if let Some(mut backend) = self.backend.take() {
-            drew = backend.render_scene_to_target(self, scene, target, draw_damage);
-            self.backend = Some(backend);
-        }
-        if !drew && let Some(gles) = self.dmabufs.gpu_context() {
-            let mut renderer = self
-                .capture_renderer
-                .take()
-                .unwrap_or_else(|| crate::model::render::Renderer::new(gles));
-            renderer.draw(self, scene, target, draw_damage);
-            self.capture_renderer = Some(renderer);
-            drew = true;
-        }
-        if !drew {
-            return Err("no GPU renderer available for dma-buf capture");
-        }
-        self.captures.drew_to_dmabuf();
-        Ok(())
-    }
-
     fn parse_share_target(
         &self,
         kind: Option<&Value>,
@@ -369,17 +301,6 @@ impl State {
             }
             _ => Err(format!("unknown share kind {kind:?}")),
         }
-    }
-
-    pub(crate) fn emit_share_take(&mut self, thread: &str, kind: &str, target: Option<&str>) {
-        let target_json = target.map_or_else(|| "null".to_string(), quote);
-        let fields = format!(
-            r#""thread":{},"kind":{},"target":{target_json}"#,
-            quote(thread),
-            quote(kind)
-        );
-        self.control_event_with("share_take", &fields);
-        self.notify_thread_share_take(thread, kind, target);
     }
 }
 

@@ -443,4 +443,12 @@ impl State {
         self.render_active_ask_card(Instant::now());
         self.queue_redraw_all();
     }
+
+    /// Clears human-input verification when no visible Agent's surface remains.
+    pub(crate) fn shares_agent_surface_check(&mut self) {
+        if !self.is_agent_surface_visible() {
+            self.shares.clear_human_input();
+        }
+        self.ask_track_agent_surface();
+    }
 }

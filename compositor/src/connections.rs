@@ -216,7 +216,12 @@ impl State {
             }
             if identity == crate::identity::Identity::Lever {
                 self.close_thread_sockets_for_owner(id);
-                self.shares_lever_wayland_disconnected();
+                if self.shares_lever_wayland_disconnected() {
+                    // A root allowance ends when Lever restarts (ADR 0054).
+                    self.root_allowances_lever_gone();
+                    self.agent_input_all_disconnected();
+                    self.reconcile_capture_state();
+                }
             }
             log::debug!("client {id} disconnected");
         }

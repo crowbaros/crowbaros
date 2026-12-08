@@ -653,4 +653,11 @@ impl State {
             self.execute_capture_frame(client_id, frame_object, session_id, buffer_id, true);
         }
     }
+
+    /// Returns whether a capture outline is currently active (for tests),
+    /// either from a recent single capture or from a live capture stream.
+    #[doc(hidden)]
+    pub fn has_active_capture_outline(&self) -> bool {
+        self.shares.has_outlines() || self.has_open_capture_stream()
+    }
 }

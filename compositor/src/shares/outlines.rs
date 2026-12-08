@@ -11,15 +11,6 @@ use crate::{
 };
 
 impl State {
-    /// Sets machine-wide YOLO mode in Fulcrum's memory (for Ask/YOLO wiring and tests).
-    /// Even when enabled, reads are always refused while the desktop is locked.
-    pub fn set_yolo_mode(&mut self, enabled: bool) {
-        let was_enabled = self.shares.set_yolo_mode(enabled);
-        if was_enabled && !enabled {
-            self.agent_input_yolo_disabled();
-        }
-    }
-
     /// Whether the Agent's surface is mapped and visible on the current workspace.
     pub(crate) fn is_agent_surface_visible(&self) -> bool {
         let Some(agent) = self.agent_surface() else {
@@ -79,14 +70,6 @@ impl State {
         }
     }
 
-    /// Clears human-input verification when no visible Agent's surface remains.
-    pub(crate) fn shares_agent_surface_check(&mut self) {
-        if !self.is_agent_surface_visible() {
-            self.shares.clear_human_input();
-        }
-        self.ask_track_agent_surface();
-    }
-
     /// Authorizes Agent use of `surface` for `thread`.
     pub(crate) fn authorize_window_use(&self, thread: &str, surface: SurfaceId) -> UseAuthorization {
         if self.thread_owns_window(thread, surface) {
@@ -112,8 +95,6 @@ impl State {
             |o| matches!(o.target, CaptureOutlineTarget::Window(s) if s == surface),
             was_shown,
         );
-        self.agent_input_window_closed(surface, was_shown);
-        self.shares_agent_surface_check();
     }
 
     /// Ends any display-pinned shares/allowances when that output is removed.
@@ -122,14 +103,12 @@ impl State {
         let use_target = ShareTarget::UseDisplay(name.to_string());
         self.shares.target_gone(&target, &use_target);
         self.clear_capture_outlines(|o| matches!(&o.target, CaptureOutlineTarget::Display(n) if n == name));
-        self.agent_input_display_removed();
     }
 
-    /// Clears human-input verification and cancels Agent input waits on lock.
+    /// Clears human-input verification and every capture outline on lock.
     pub(crate) fn shares_on_lock(&mut self) {
         self.shares.clear_human_input();
         self.clear_capture_outlines(|_| true);
-        self.agent_input_on_lock();
     }
 
     fn outline_target_is_visible(&self, target: &CaptureOutlineTarget) -> bool {
@@ -181,23 +160,13 @@ impl State {
         }
     }
 
-    /// Returns whether a capture outline is currently active (for tests),
-    /// either from a recent single capture or from a live capture stream.
-    #[doc(hidden)]
-    pub fn has_active_capture_outline(&self) -> bool {
-        self.shares.has_outlines() || self.has_open_capture_stream()
-    }
-
     /// Clears shares and allowances when Lever's Wayland manager connection
-    /// ends or is replaced.
-    pub(crate) fn shares_lever_wayland_disconnected(&mut self) {
+    /// ends or is replaced. Says whether Lever has no connection left.
+    pub(crate) fn shares_lever_wayland_disconnected(&mut self) -> bool {
         if self.has_lever_wayland_client() {
-            return;
+            return false;
         }
         self.shares.agent_went();
-        // A root allowance ends when Lever restarts (ADR 0054).
-        self.root_allowances_lever_gone();
-        self.agent_input_all_disconnected();
-        self.reconcile_capture_state();
+        true
     }
 }
