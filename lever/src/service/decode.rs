@@ -84,9 +84,61 @@ impl From<SendRequest> for ClientRequest {
     }
 }
 
-/// Whether Lever refuses `op` while its settings file cannot be read: each
-/// is a request that would write that file.
-pub(super) fn writes_settings(op: &str) -> bool {
+/// Whether Lever refuses `request` while its settings file cannot be read:
+/// each such request would write that file.
+pub(super) fn writes_settings(request: &ClientRequest) -> bool {
+    match request {
+        ClientRequest::SetFreeModels { .. }
+        | ClientRequest::SetDefaultMode { .. }
+        | ClientRequest::SetTitleModel { .. }
+        | ClientRequest::AddInstance { .. }
+        | ClientRequest::UpdateInstance { .. }
+        | ClientRequest::RemoveInstance { .. }
+        | ClientRequest::ResetInstance { .. }
+        | ClientRequest::SetInstanceSecret { .. }
+        | ClientRequest::RemoveInstanceSecret { .. }
+        | ClientRequest::SetNewThread { .. } => true,
+        ClientRequest::Status
+        | ClientRequest::Watch
+        | ClientRequest::List { .. }
+        | ClientRequest::Resume { .. }
+        | ClientRequest::Send { .. }
+        | ClientRequest::Stop { .. }
+        | ClientRequest::StopAll
+        | ClientRequest::Answer { .. }
+        | ClientRequest::AnswerShare { .. }
+        | ClientRequest::Unqueue { .. }
+        | ClientRequest::Archive { .. }
+        | ClientRequest::Delete { .. }
+        | ClientRequest::Rename { .. }
+        | ClientRequest::RegenerateTitle { .. }
+        | ClientRequest::MarkUnread { .. }
+        | ClientRequest::Seen { .. }
+        | ClientRequest::Transcript { .. }
+        | ClientRequest::MakeProject { .. }
+        | ClientRequest::ListDirs { .. }
+        | ClientRequest::Models { .. }
+        | ClientRequest::SetModel { .. }
+        | ClientRequest::Efforts { .. }
+        | ClientRequest::SetEffort { .. }
+        | ClientRequest::Commands { .. }
+        | ClientRequest::SetMode { .. }
+        | ClientRequest::Instances
+        | ClientRequest::CheckInstances { .. }
+        | ClientRequest::SetLastPick { .. }
+        | ClientRequest::Waits { .. }
+        | ClientRequest::EndWait { .. }
+        | ClientRequest::Notified { .. }
+        | ClientRequest::TerminalText { .. }
+        | ClientRequest::McpListTools { .. }
+        | ClientRequest::McpCall { .. } => false,
+    }
+}
+
+/// [`writes_settings`] for a frame that is not the request its `op` names,
+/// which Lever refuses for its settings file before it says what is wrong
+/// with the frame.
+pub(super) fn unread_frame_writes_settings(op: &str) -> bool {
     matches!(
         op,
         "set-free-models"
@@ -613,7 +665,7 @@ fn send_shares(value: &Value) -> Decoded<Vec<SendShare>> {
 
 #[cfg(test)]
 mod tests {
-    use super::request;
+    use super::{request, unread_frame_writes_settings, writes_settings};
     use crowbar_protocol::lever::{
         AddedModel, ClientRequest, ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, LastPick,
         NewThreadStart, SecretValue, SendShare, TitleModel,
@@ -937,6 +989,42 @@ mod tests {
             ops_the_wire_defines(),
             "this test writes a request of every kind the wire defines"
         );
+    }
+
+    #[test]
+    fn the_requests_that_write_the_settings_file_are_these_ten_read_or_unread() {
+        let mut writers = BTreeSet::new();
+        let mut classified = BTreeSet::new();
+        for written in every_request_with_every_field_and_with_the_fewest() {
+            let frame = serde_json::to_value(&written).expect("a request is JSON");
+            let op = frame["op"].as_str().expect("a request names its op").to_string();
+            assert_eq!(
+                unread_frame_writes_settings(&op),
+                writes_settings(&written),
+                "{op} read and {op} unread must be refused alike"
+            );
+            if writes_settings(&written) {
+                writers.insert(op.clone());
+            }
+            classified.insert(op);
+        }
+        assert_eq!(classified, ops_the_wire_defines());
+        assert_eq!(
+            writers.iter().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "add-instance",
+                "remove-instance",
+                "remove-instance-secret",
+                "reset-instance",
+                "set-default-mode",
+                "set-free-models",
+                "set-instance-secret",
+                "set-new-thread",
+                "set-title-model",
+                "update-instance",
+            ]
+        );
+        assert!(!unread_frame_writes_settings("no-such-op"));
     }
 
     #[test]

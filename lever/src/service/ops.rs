@@ -163,14 +163,20 @@ impl Service {
             if matches!(op, "waits" | "end-wait") {
                 self.load_later_waits(log);
             }
-            if decode::writes_settings(op)
-                && let Some(outcome) = self.refuse_if_settings_error()
-            {
-                return outcome;
-            }
         }
 
-        let outcome = match decode::request(op, value) {
+        let request = decode::request(op, value);
+        let writes_settings = match &request {
+            Ok(request) => decode::writes_settings(request),
+            Err(_) => decode::unread_frame_writes_settings(op),
+        };
+        if !is_tool
+            && writes_settings
+            && let Some(outcome) = self.refuse_if_settings_error()
+        {
+            return outcome;
+        }
+        let outcome = match request {
             Ok(request) => self.handle(peer_id, is_person, request, value, log),
             Err(outcome) => outcome,
         };
