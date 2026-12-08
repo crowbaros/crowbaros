@@ -18,19 +18,17 @@ use crate::bluetooth::{BluetoothBackend, SystemBluetoothBackend};
 use crate::default_apps::DefaultAppsPaths;
 use crate::fulcrum::{FulcrumControl, SocketFulcrumControl};
 use crate::network::{NetworkBackend, SystemNetworkBackend};
-use crate::session;
 use crate::sound::{AudioBackend, SystemAudioBackend};
 use crate::storage::{self as storage_info, StorageReport};
 use crate::system_info::{self, SystemSummary};
 use crate::theme::Palette;
-use crowbar_actions::appearance::{AppearancePaths, Motion};
+use crowbar_actions::appearance::AppearancePaths;
 use crowbar_actions::fulcrum::{FulcrumBridge, SocketFulcrumBridge};
 use crowbar_actions::input::InputPaths;
 use crowbar_actions::power::PowerPaths;
 use gpui::{Context, Div, Window};
 use std::sync::Arc;
 
-pub(crate) type MotionConnector = Arc<dyn Fn() -> Result<Box<dyn Motion>, String> + Send + Sync>;
 pub(crate) type StorageCollector = Arc<dyn Fn() -> Result<StorageReport, String> + Send + Sync>;
 pub(crate) type SystemInfoCollector = Arc<dyn Fn() -> SystemSummary + Send + Sync>;
 
@@ -41,7 +39,6 @@ pub(crate) struct Backends {
     pub(crate) network: Arc<dyn NetworkBackend>,
     pub(crate) bluetooth: Arc<dyn BluetoothBackend>,
     pub(crate) audio: Arc<dyn AudioBackend>,
-    pub(crate) motion_connect: MotionConnector,
     pub(crate) collect_storage: StorageCollector,
     pub(crate) collect_system_info: SystemInfoCollector,
     pub(crate) default_apps_paths: DefaultAppsPaths,
@@ -55,7 +52,6 @@ impl Backends {
             network: Arc::new(SystemNetworkBackend),
             bluetooth: Arc::new(SystemBluetoothBackend),
             audio: Arc::new(SystemAudioBackend),
-            motion_connect: Arc::new(|| session::Session::connect().map(|s| Box::new(s) as Box<dyn Motion>)),
             collect_storage: Arc::new(storage_info::collect),
             collect_system_info: Arc::new(system_info::collect),
             default_apps_paths: DefaultAppsPaths::for_user(),
@@ -199,7 +195,7 @@ impl Pages {
         let input_paths = InputPaths::in_dir(paths.config_dir().to_path_buf());
         let power_paths = PowerPaths::in_dir(paths.config_dir().to_path_buf());
         Self {
-            appearance: appearance::AppearancePage::new(paths, backends.motion_connect, cx),
+            appearance: appearance::AppearancePage::new(paths, cx),
             displays: displays::DisplaysPage::new(backends.fulcrum, cx),
             network: network::NetworkPage::new(backends.network, window, cx),
             sound: sound::SoundPage::new(backends.audio, cx),

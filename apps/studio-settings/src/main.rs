@@ -7,7 +7,6 @@ mod displays;
 mod fulcrum;
 mod network;
 mod pages;
-mod session;
 mod sound;
 mod storage;
 mod system_info;
@@ -472,14 +471,8 @@ fn cli() -> Result<bool, String> {
                 .unwrap_or_default();
             println!("{}", serde_json::to_string_pretty(&prefs).map_err(|e| e.to_string())?);
         }
-        [arg] if arg == "--apply-session" => {
-            let paths = AppearancePaths::for_user().map_err(|e| e.message)?;
-            if let Some(p) = appearance::load_preferences(&paths).map_err(|e| e.message)? {
-                session::restore_motion(p.reduced_motion)?;
-            }
-        }
         _ => {
-            return Err("Usage: crowbaros-studio-settings [--version|--print-settings|--apply-session]".into());
+            return Err("Usage: crowbaros-studio-settings [--version|--print-settings]".into());
         }
     }
     Ok(true)

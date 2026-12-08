@@ -11,7 +11,7 @@ mod tests {
         mpsc::Sender,
     };
 
-    use crowbar_actions::appearance::{AppearancePaths, Motion};
+    use crowbar_actions::appearance::{AppearancePaths, NoAnimations};
     use crowbar_actions::fulcrum::{FulcrumBridge, FulcrumError};
     use crowbar_actions::input::InputSettings;
     use crowbar_actions::power::PowerSettings;
@@ -50,17 +50,6 @@ mod tests {
     impl Drop for TempDir {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    struct FakeMotion;
-    impl Motion for FakeMotion {
-        fn reduced(&self) -> Result<bool, String> {
-            Ok(false)
-        }
-
-        fn set_reduced(&self, _reduced: bool) -> Result<(), String> {
-            Ok(())
         }
     }
 
@@ -325,7 +314,7 @@ mod tests {
             &crowbar_actions::appearance::AppearancePreferences::default(),
             &None,
             false,
-            &FakeMotion,
+            &NoAnimations,
         )
         .expect("seed saved appearance preferences");
         let backends = Backends {
@@ -337,7 +326,6 @@ mod tests {
             network: Arc::new(FakeNetwork),
             bluetooth: Arc::new(FakeBluetooth),
             audio: Arc::new(FakeAudio),
-            motion_connect: Arc::new(|| Ok(Box::new(FakeMotion) as Box<dyn Motion>)),
             collect_storage: Arc::new(|| {
                 let vol: Volume = serde_json::from_value(serde_json::json!({
                     "target": "/",

@@ -3,11 +3,10 @@
 
 use crate::Settings;
 use crate::pages::common::{tab_focus, toggled};
-use crate::pages::{FooterMode, MotionConnector, SettingsPage};
-use crate::session;
+use crate::pages::{FooterMode, SettingsPage};
 use crate::theme::{self, Palette};
 use crowbar_actions::appearance::{
-    self, AppearancePaths, AppearancePreferences as Preferences, SaveResult, Theme, Wallpaper,
+    self, AppearancePaths, AppearancePreferences as Preferences, NoAnimations, SaveResult, Theme, Wallpaper,
 };
 use crowbar_actions::watch::AppearanceSnapshot;
 use crowbar_theme::ActiveTheme;
@@ -268,7 +267,6 @@ impl AppearanceState {
 
 pub(crate) struct AppearancePage {
     pub(crate) state: AppearanceState,
-    motion_connect: MotionConnector,
     wallpaper_paths: [Option<PathBuf>; 3],
     theme_handles: [FocusHandle; 3],
     wallpaper_handles: [FocusHandle; 3],
@@ -292,7 +290,7 @@ struct ToggleRowSpec<'a> {
 }
 
 impl AppearancePage {
-    pub(crate) fn new(paths: AppearancePaths, motion_connect: MotionConnector, cx: &mut Context<Settings>) -> Self {
+    pub(crate) fn new(paths: AppearancePaths, cx: &mut Context<Settings>) -> Self {
         let state = AppearanceState::load(paths);
         log::info!(
             "STUDIO event=opened theme={:?} studio={} reduced_motion={} wallpaper={:?}",
@@ -303,7 +301,6 @@ impl AppearancePage {
         );
         Self {
             state,
-            motion_connect,
             wallpaper_paths: Wallpaper::ALL.map(wallpaper_path),
             theme_handles: [tab_focus(cx), tab_focus(cx), tab_focus(cx)],
             wallpaper_handles: [tab_focus(cx), tab_focus(cx), tab_focus(cx)],
@@ -585,13 +582,10 @@ impl SettingsPage for AppearancePage {
         let Some((paths, expected, draft, builtin_wallpaper_selected)) = self.state.begin_save() else {
             return false;
         };
-        let motion_connect = self.motion_connect.clone();
         cx.notify();
         let task = cx.background_executor().spawn(async move {
-            let result = motion_connect().and_then(|motion| {
-                appearance::save_checked(&paths, &draft, &expected, builtin_wallpaper_selected, motion.as_ref())
-                    .map_err(|e| e.message)
-            });
+            let result = appearance::save_checked(&paths, &draft, &expected, builtin_wallpaper_selected, &NoAnimations)
+                .map_err(|e| e.message);
             (draft, result)
         });
         cx.spawn(async move |this, cx| {
@@ -774,16 +768,8 @@ impl SettingsPage for AppearancePage {
                             id: "toggle-reduced-motion",
                             handle: &self.reduced_motion_handle,
                             toggle: AppearanceToggle::ReducedMotion,
-                            title: if session::on_crowbaros() {
-                                "Reduced motion preference"
-                            } else {
-                                "Reduced motion"
-                            },
-                            description: if session::on_crowbaros() {
-                                "Saved for compatible desktops. This desktop has no animations."
-                            } else {
-                                "Turn off desktop window and workspace animations when you save."
-                            },
+                            title: "Reduced motion preference",
+                            description: "Saved for compatible desktops. This desktop has no animations.",
                             value: self.state.draft.reduced_motion,
                         },
                         p,
@@ -791,16 +777,9 @@ impl SettingsPage for AppearancePage {
                         cx,
                     )),
             )
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(rgb(p.muted))
-                    .child(if session::on_crowbaros() {
-                        "Saved appearance and wallpaper also apply to the shell. Other applications keep their own themes."
-                    } else {
-                        "Appearance currently styles Studio Settings. Reduced motion applies to your Hyprland desktop and is restored at login."
-                    }),
-            )
+            .child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(
+                "Saved appearance and wallpaper also apply to the shell. Other applications keep their own themes.",
+            ))
     }
 }
 
@@ -877,7 +856,7 @@ mod tests {
         assert!(state.busy);
         assert!(!state.select_theme(Theme::Light), "edits locked while saving");
 
-        let motion = session::Session::NoAnimations;
+        let motion = NoAnimations;
         let result =
             appearance::save_checked(&paths, &draft, &expected, builtin_selected, &motion).map_err(|e| e.message);
         assert!(state.finish_save(draft, result));
@@ -932,7 +911,7 @@ mod tests {
         assert!(state.select_wallpaper(Wallpaper::Nightwatch));
         assert!(state.toggle_reduced_motion());
         let (paths, expected, draft, builtin_selected) = state.begin_save().unwrap();
-        let motion = session::Session::NoAnimations;
+        let motion = NoAnimations;
         let res = appearance::save_checked(&paths, &draft, &expected, builtin_selected, &motion).map_err(|e| e.message);
         assert!(state.finish_save(draft, res));
 
@@ -967,7 +946,7 @@ mod tests {
         let mut state = AppearanceState::load(fx.paths.clone());
         assert!(state.select_theme(Theme::Light));
         let (paths, expected, draft, builtin_selected) = state.begin_save().unwrap();
-        let motion = session::Session::NoAnimations;
+        let motion = NoAnimations;
         let res = appearance::save_checked(&paths, &draft, &expected, builtin_selected, &motion).map_err(|e| e.message);
         assert!(state.finish_save(draft.clone(), res));
         assert_eq!(state.saved, Some(draft.clone()));
