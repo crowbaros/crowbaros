@@ -23,6 +23,8 @@ use std::{
 };
 
 use fulcrum_sys::{
+    drm::{FORMAT_ARGB8888, FORMAT_XRGB8888},
+    gbm::MODIFIER_LINEAR,
     gles::{self, DmabufPlane, Gles},
     shm::BufferFile,
 };
@@ -49,18 +51,9 @@ use crate::{
 /// The `zwp_linux_dmabuf_v1` version Fulcrum offers.
 pub(crate) const DMABUF_VERSION: u32 = 4;
 
-const fn fourcc(code: &[u8; 4]) -> u32 {
-    u32::from_le_bytes(*code)
-}
-
-pub(crate) const FOURCC_XRGB8888: u32 = fourcc(b"XR24");
-pub(crate) const FOURCC_ARGB8888: u32 = fourcc(b"AR24");
-/// Rows, with no tiling.
-pub(crate) const MODIFIER_LINEAR: u64 = 0;
-
 /// What the compositor takes with no GPU's import, first in the format
 /// table. The CPU copies them.
-pub(crate) const FORMATS: [(u32, u64); 2] = [(FOURCC_XRGB8888, MODIFIER_LINEAR), (FOURCC_ARGB8888, MODIFIER_LINEAR)];
+pub(crate) const FORMATS: [(u32, u64); 2] = [(FORMAT_XRGB8888, MODIFIER_LINEAR), (FORMAT_ARGB8888, MODIFIER_LINEAR)];
 
 /// The most entries the format table holds: a tranche names them by 16-bit
 /// index.
@@ -108,7 +101,7 @@ impl State {
             }
         }
         let mut capture_formats = Vec::new();
-        for fourcc in [FOURCC_ARGB8888, FOURCC_XRGB8888] {
+        for fourcc in [FORMAT_ARGB8888, FORMAT_XRGB8888] {
             let mut modifiers = Vec::new();
             for format in &queried {
                 if format.format == fourcc && !format.external_only && !modifiers.contains(&format.modifier) {
@@ -540,7 +533,7 @@ impl State {
     }
 
     fn add_dmabuf_buffer(&mut self, client_id: ClientId, object: u32, made: Made, size: (i32, i32), fourcc: u32) {
-        let format = if fourcc == FOURCC_ARGB8888 {
+        let format = if fourcc == FORMAT_ARGB8888 {
             format::ARGB8888
         } else {
             format::XRGB8888
@@ -598,4 +591,17 @@ fn format_table(formats: &[(u32, u64)]) -> std::io::Result<(OwnedFd, u32)> {
         SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE | SealFlags::SEAL,
     )?;
     Ok((fd, bytes.len() as u32))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FORMATS;
+
+    #[test]
+    fn the_formats_the_cpu_copies_are_xr24_and_ar24_laid_out_in_rows() {
+        assert_eq!(
+            FORMATS,
+            [(u32::from_le_bytes(*b"XR24"), 0), (u32::from_le_bytes(*b"AR24"), 0)]
+        );
+    }
 }
