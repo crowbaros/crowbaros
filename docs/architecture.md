@@ -128,9 +128,12 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   and its own contract and none of the desktop's contracts in
   `crowbar-protocol`; and it pins every crate Cargo resolves into
   `crowbar-helpers` when the whole workspace is built, so a feature another
-  crate turns on cannot add code to the root helper unseen. Lever's own suite
-  fails when one harness adapter names another's module, and when a request
-  its wire defines has no handler.
+  crate turns on cannot add code to the root helper unseen. Inside Lever and
+  the actions library, it reads the source outside tests and fails when the
+  top-level modules of either depend on each other in a cycle, printed as
+  `a -> b -> a`, unless `ALLOWED_MODULE_CYCLES` in `xtask` names that cycle
+  and why it stays. Lever's own suite fails when one harness adapter names
+  another's module, and when a request its wire defines has no handler.
 - **Acts go through actions**: the parity test in `crowbar-actions` scans the
   sources of every app in the workspace and of Base's launcher for a setting
   written or a system command run where an OS action exists. Each exception
