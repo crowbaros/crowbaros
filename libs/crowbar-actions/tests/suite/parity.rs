@@ -28,7 +28,7 @@
 //! [`every_exception_still_excuses_a_bypass`] fails once the bypass is gone.
 
 use crowbar_actions::ActionId;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -514,15 +514,20 @@ fn repo_root() -> PathBuf {
         .expect("resolve repository root")
 }
 
+/// Every Rust file at or under `path` that holds production code: every one
+/// but those that are test code alone ([`Declarations::is_test_only`]).
 fn collect_rs_files(path: &Path, out: &mut Vec<PathBuf>) {
-    let name = path.file_name().and_then(|s| s.to_str());
+    collect_production_files(path, &mut Declarations::default(), out);
+}
+
+fn collect_production_files(path: &Path, declarations: &mut Declarations, out: &mut Vec<PathBuf>) {
     if path.is_file() {
-        if path.extension().and_then(|s| s.to_str()) == Some("rs") && name != Some("tests.rs") {
+        if path.extension().and_then(|s| s.to_str()) == Some("rs") && !declarations.is_test_only(path) {
             out.push(path.to_path_buf());
         }
         return;
     }
-    if !path.is_dir() || name == Some("tests") {
+    if !path.is_dir() {
         return;
     }
     let mut entries: Vec<PathBuf> = fs::read_dir(path)
@@ -531,8 +536,104 @@ fn collect_rs_files(path: &Path, out: &mut Vec<PathBuf>) {
         .collect();
     entries.sort();
     for entry in entries {
-        collect_rs_files(&entry, out);
+        collect_production_files(&entry, declarations, out);
     }
+}
+
+/// What the files of one scan say of the modules they declare, each file read
+/// once.
+#[derive(Default)]
+struct Declarations {
+    /// A file's code with its test code, and its production code alone, both
+    /// without comments or the text of string literals. `None` for a file
+    /// that cannot be read.
+    code: HashMap<PathBuf, Option<(String, String)>>,
+    test_only: HashMap<PathBuf, bool>,
+}
+
+impl Declarations {
+    /// Whether `file` is test code alone: the `mod` that declares it is under
+    /// `#[cfg(test)]`, or is in a file that is itself test code alone. The
+    /// declaration is looked for where Rust looks for the file's parent
+    /// module: `mod.rs`, `lib.rs`, and `main.rs` beside it, and the file
+    /// named after its directory. A file no `mod` declares is production
+    /// code.
+    fn is_test_only(&mut self, file: &Path) -> bool {
+        if let Some(known) = self.test_only.get(file) {
+            return *known;
+        }
+        let test_only = self.declared_under_cfg_test_alone(file);
+        self.test_only.insert(file.to_path_buf(), test_only);
+        test_only
+    }
+
+    fn declared_under_cfg_test_alone(&mut self, file: &Path) -> bool {
+        let Some(stem) = file.file_stem().and_then(|s| s.to_str()) else {
+            return false;
+        };
+        let Some(beside) = file.parent() else {
+            return false;
+        };
+        let (dir, name) = match stem {
+            "lib" | "main" => return false,
+            "mod" => match (beside.parent(), beside.file_name().and_then(|s| s.to_str())) {
+                (Some(dir), Some(name)) => (dir, name),
+                _ => return false,
+            },
+            stem => (beside, stem),
+        };
+        let mut declared = false;
+        for parent in [
+            dir.join("mod.rs"),
+            dir.join("lib.rs"),
+            dir.join("main.rs"),
+            dir.with_extension("rs"),
+        ] {
+            let (anywhere, in_production) = self.declares(&parent, name);
+            if !anywhere {
+                continue;
+            }
+            declared = true;
+            if in_production && !self.is_test_only(&parent) {
+                return false;
+            }
+        }
+        declared
+    }
+
+    /// Whether `parent` declares the module `name` in a file of its own at
+    /// all, and whether it does in its production code.
+    fn declares(&mut self, parent: &Path, name: &str) -> (bool, bool) {
+        let code = self.code.entry(parent.to_path_buf()).or_insert_with(|| {
+            let source = fs::read_to_string(parent).ok()?;
+            Some((
+                without_string_literals(&without_comments(&source)),
+                without_string_literals(&production_source(&source)),
+            ))
+        });
+        match code {
+            Some((whole, production)) => (declares_module(whole, name), declares_module(production, name)),
+            None => (false, false),
+        }
+    }
+}
+
+/// Whether `code`, with its comments and the text of its string literals
+/// taken out, declares the module `name` in a file of its own: `mod name;`.
+fn declares_module(code: &str, name: &str) -> bool {
+    code.match_indices("mod").any(|(at, _)| {
+        let starts_a_word = !code[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|before| before.is_alphanumeric() || before == '_');
+        let after = &code[at + "mod".len()..];
+        starts_a_word
+            && after.starts_with(char::is_whitespace)
+            && after
+                .trim_start()
+                .strip_prefix(name)
+                .is_some_and(|rest| rest.trim_start().starts_with(';'))
+    })
 }
 
 /// Checks if `bytes[i..]` starts a Rust raw string (`r"..."`, `r#"..."#`, `br#"..."#`)
@@ -619,10 +720,180 @@ fn skip_block_comment(bytes: &[u8], start: usize) -> usize {
     k
 }
 
-/// Strips `#[cfg(test)] mod ... { ... }` blocks and comments from a Rust source
-/// file while preserving all production code and string literals (including
-/// code after `#[cfg(test)] use ...;` and out-of-line `#[cfg(test)] mod foo;`).
-fn production_source(source: &str) -> String {
+/// The end of a character literal that starts at `start`, or `None` when the
+/// `'` there starts a lifetime.
+fn char_literal_end(source: &str, start: usize) -> Option<usize> {
+    let rest = &source[start + 1..];
+    let mut chars = rest.char_indices();
+    let (_, first) = chars.next()?;
+    if first == '\\' {
+        let (_, escaped) = chars.next()?;
+        let closes = if escaped == 'u' || escaped == 'x' {
+            rest.find('\'')?
+        } else {
+            let (at, close) = chars.next()?;
+            if close != '\'' {
+                return None;
+            }
+            at
+        };
+        return Some(start + 1 + closes + 1);
+    }
+    if first == '\'' {
+        return None;
+    }
+    let (at, close) = chars.next()?;
+    (close == '\'').then_some(start + 1 + at + 1)
+}
+
+/// Where the item, field, arm, or statement an attribute is on ends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ends {
+    /// At its `;`: a `use`, a `static`, a `type`, a `let`, or a `const` that
+    /// is no function.
+    Semicolon,
+    /// At its `;` or the `}` that closes its body: a `fn`, a `mod`, an
+    /// `impl`, a type, or a macro.
+    Body,
+    /// At its `;`, the `}` that closes its body and a `,` straight after, or
+    /// its `,`: a field, a variant, a match arm, or a statement.
+    BodyOrComma,
+}
+
+/// How what starts at `head`, past its attributes and its visibility, ends.
+fn ends_of(head: &str) -> Ends {
+    let mut words = head
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|word| !word.is_empty());
+    match words.next() {
+        Some("use" | "static" | "type" | "let") => Ends::Semicolon,
+        Some("const") if !matches!(words.next(), Some("fn" | "unsafe" | "async" | "extern")) => Ends::Semicolon,
+        Some(
+            "const" | "fn" | "mod" | "impl" | "struct" | "enum" | "trait" | "union" | "unsafe" | "async" | "extern"
+            | "macro_rules",
+        ) => Ends::Body,
+        _ => Ends::BodyOrComma,
+    }
+}
+
+/// The index past the visibility that starts at `start`, as `pub` or
+/// `pub(crate)`, or `start` when none does.
+fn skip_visibility(source: &str, start: usize) -> usize {
+    let Some(after) = source[start..].strip_prefix("pub") else {
+        return start;
+    };
+    if after.starts_with(|c: char| c.is_alphanumeric() || c == '_') {
+        return start;
+    }
+    let scope = after.trim_start();
+    let past = if scope.starts_with('(') {
+        scope.find(')').map_or(scope.len(), |close| close + 1)
+    } else {
+        0
+    };
+    source.len() - scope.len() + past
+}
+
+/// The end of what the attribute that ends at `start` is on: the item, field,
+/// variant, match arm, or statement that follows it, with that one's other
+/// attributes. Angle brackets are not followed, so a field whose type has a
+/// `,` between them ends at that `,`.
+fn skip_attributed(source: &str, start: usize) -> usize {
+    let bytes = source.as_bytes();
+    let mut k = start;
+    loop {
+        while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+            k += 1;
+        }
+        if source[k..].starts_with("//") {
+            while k < bytes.len() && bytes[k] != b'\n' {
+                k += 1;
+            }
+        } else if source[k..].starts_with("/*") {
+            k = skip_block_comment(bytes, k);
+        } else if source[k..].starts_with("#[") {
+            let mut depth = 0usize;
+            while k < bytes.len() {
+                if let Some((quote, hashes)) = raw_string_start(bytes, k) {
+                    k = skip_raw_string(bytes, quote, hashes);
+                    continue;
+                }
+                if bytes[k] == b'"' {
+                    k = skip_normal_string(bytes, k);
+                    continue;
+                }
+                if bytes[k] == b'[' {
+                    depth += 1;
+                } else if bytes[k] == b']' {
+                    depth -= 1;
+                    if depth == 0 {
+                        k += 1;
+                        break;
+                    }
+                }
+                k += 1;
+            }
+        } else {
+            break;
+        }
+    }
+    k = skip_visibility(source, k);
+    let head_end = source[k..]
+        .find(['{', ';', '=', '(', '"'])
+        .map_or(source.len(), |at| k + at);
+    let ends = ends_of(&source[k..head_end]);
+    let mut depth = 0usize;
+    while k < bytes.len() {
+        if source[k..].starts_with("//") {
+            while k < bytes.len() && bytes[k] != b'\n' {
+                k += 1;
+            }
+            continue;
+        }
+        if source[k..].starts_with("/*") {
+            k = skip_block_comment(bytes, k);
+            continue;
+        }
+        if let Some((quote, hashes)) = raw_string_start(bytes, k) {
+            k = skip_raw_string(bytes, quote, hashes);
+            continue;
+        }
+        if bytes[k] == b'"' {
+            k = skip_normal_string(bytes, k);
+            continue;
+        }
+        if bytes[k] == b'\''
+            && let Some(end) = char_literal_end(source, k)
+        {
+            k = end;
+            continue;
+        }
+        match bytes[k] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                if depth == 0 {
+                    return k;
+                }
+                depth -= 1;
+                if bytes[k] == b'}' && depth == 0 && ends != Ends::Semicolon {
+                    let comma = ends == Ends::BodyOrComma && bytes.get(k + 1) == Some(&b',');
+                    return k + 1 + usize::from(comma);
+                }
+            }
+            b';' if depth == 0 => return k + 1,
+            b',' if depth == 0 && ends == Ends::BodyOrComma => return k + 1,
+            _ => {}
+        }
+        k += 1;
+    }
+    bytes.len()
+}
+
+/// A Rust source file with its comments taken out, and with everything under
+/// `#[cfg(test)]` taken out too unless `keep_test_code`. String and character
+/// literals stay as written, and a `"` in a character literal opens no
+/// string.
+fn stripped_source(source: &str, keep_test_code: bool) -> String {
     let mut out = String::with_capacity(source.len());
     let bytes = source.as_bytes();
     let mut i = 0;
@@ -651,50 +922,17 @@ fn production_source(source: &str) -> String {
             i = end;
             continue;
         }
-        if source[i..].starts_with("#[cfg(test)]") {
-            let mut j = i + "#[cfg(test)]".len();
-            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                j += 1;
-            }
-            if source[j..].starts_with("mod ")
-                && let Some(rel_open) = source[j..].find('{')
-                && !source[j..j + rel_open].contains(';')
-            {
-                let mut k = j + rel_open;
-                let mut depth: usize = 0;
-                while k < bytes.len() {
-                    if bytes[k] == b'/' && k + 1 < bytes.len() && bytes[k + 1] == b'/' {
-                        while k < bytes.len() && bytes[k] != b'\n' {
-                            k += 1;
-                        }
-                        continue;
-                    }
-                    if bytes[k] == b'/' && k + 1 < bytes.len() && bytes[k + 1] == b'*' {
-                        k = skip_block_comment(bytes, k);
-                        continue;
-                    }
-                    if let Some((q, h)) = raw_string_start(bytes, k) {
-                        k = skip_raw_string(bytes, q, h);
-                        continue;
-                    }
-                    if bytes[k] == b'"' {
-                        k = skip_normal_string(bytes, k);
-                        continue;
-                    }
-                    if bytes[k] == b'{' {
-                        depth += 1;
-                    } else if bytes[k] == b'}' {
-                        depth -= 1;
-                        if depth == 0 {
-                            k += 1;
-                            break;
-                        }
-                    }
-                    k += 1;
-                }
-                i = k;
-                continue;
-            }
+        if bytes[i] == b'\''
+            && let Some(end) = char_literal_end(source, i)
+        {
+            out.push_str(&source[i..end]);
+            i = end;
+            continue;
+        }
+        if !keep_test_code && source[i..].starts_with("#[cfg(test)]") {
+            i = skip_attributed(source, i + "#[cfg(test)]".len());
+            out.push(' ');
+            continue;
         }
         let ch = source[i..].chars().next().expect("valid utf-8");
         out.push(ch);
@@ -703,11 +941,24 @@ fn production_source(source: &str) -> String {
     out
 }
 
+/// A Rust source file's production code: its comments are taken out, and so
+/// is every item, field, variant, match arm, and statement under
+/// `#[cfg(test)]`, whatever it is. String literals stay as written.
+fn production_source(source: &str) -> String {
+    stripped_source(source, false)
+}
+
+/// A Rust source file with its comments taken out and nothing else.
+fn without_comments(source: &str) -> String {
+    stripped_source(source, true)
+}
+
 /// What `rule` finds wrong in the repository at `root`: the violations no
 /// exception can excuse, and each forbidden token it finds.
 fn rule_findings(root: &Path, rule: &ParityRule) -> (Vec<String>, Vec<Bypass>) {
     let mut violations = Vec::new();
     let mut bypasses = Vec::new();
+    let mut declarations = Declarations::default();
 
     for rel in rule.forbidden_files {
         let full = root.join(rel);
@@ -744,7 +995,7 @@ fn rule_findings(root: &Path, rule: &ParityRule) -> (Vec<String>, Vec<Bypass>) {
         };
         let mut files = Vec::new();
         for rel in &scan_paths {
-            collect_rs_files(&root.join(rel), &mut files);
+            collect_production_files(&root.join(rel), &mut declarations, &mut files);
         }
         if files.is_empty() {
             violations.push(format!(
@@ -1119,13 +1370,109 @@ fn a_test_module_in_a_file_of_its_own_is_not_scanned() {
     let root = std::env::temp_dir().join(format!("crowbar-parity-test-modules-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(root.join("state/tests")).unwrap();
-    fs::write(root.join("state/mod.rs"), "fn real() {}\n").unwrap();
-    fs::write(root.join("state/tests.rs"), "fn fixture() {}\n").unwrap();
+    fs::write(root.join("state/mod.rs"), "fn real() {}\n#[cfg(test)]\nmod tests;\n").unwrap();
+    fs::write(root.join("state/tests.rs"), "mod more;\nfn fixture() {}\n").unwrap();
     fs::write(root.join("state/tests/more.rs"), "fn fixture() {}\n").unwrap();
     let mut found = Vec::new();
     collect_rs_files(&root, &mut found);
     assert_eq!(found, vec![root.join("state/mod.rs")]);
     fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_file_is_test_code_when_the_mod_that_declares_it_is_under_cfg_test_whatever_its_name() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let id = SEQ.fetch_add(1, Ordering::Relaxed);
+    let fake_root = std::env::temp_dir().join(format!("cb-parity-declared-{}-{stamp}-{id}", std::process::id()));
+    write_fake_workspace(&fake_root);
+    for app in FAKE_APPS {
+        fs::write(fake_root.join(app).join("src/main.rs"), "fn main() {}\n").unwrap();
+    }
+    let src = fake_root.join("apps/shell/src");
+    fs::create_dir_all(src.join("agent/controller_tests")).unwrap();
+    fs::create_dir_all(src.join("agent/controller")).unwrap();
+    let rogue = "pub fn rogue(d: &D) { let _ = std::fs::write(d.join(crowbar_theme::wallpaper::FILE_NAME), []); }\n";
+    let quiet = "pub fn quiet() {}\n";
+    let main = "mod agent;\n#[cfg(test)]\nmod tree_tests;\nmod tests;\nfn main() {}\n";
+    let agent = "// mod contract;\n\
+        const NOTE: &str = \"mod contract; mod controller_tests;\";\n\
+        #[cfg(test)]\nmod controller_tests;\n\
+        mod controller;\n\
+        #[cfg(test)]\n#[expect(dead_code, reason = \"a fixture\")]\npub(crate) mod contract;\n";
+    fs::write(src.join("main.rs"), main).unwrap();
+    fs::write(src.join("tests.rs"), quiet).unwrap();
+    fs::write(src.join("tree_tests.rs"), rogue).unwrap();
+    fs::write(src.join("agent/mod.rs"), agent).unwrap();
+    fs::write(src.join("agent/contract.rs"), rogue).unwrap();
+    fs::write(src.join("agent/controller_tests.rs"), format!("mod cases;\n{rogue}")).unwrap();
+    fs::write(src.join("agent/controller_tests/cases.rs"), rogue).unwrap();
+    fs::write(
+        src.join("agent/controller.rs"),
+        "#[cfg(test)]\nmod probe;\npub fn quiet() {}\n",
+    )
+    .unwrap();
+    fs::write(src.join("agent/controller/probe.rs"), rogue).unwrap();
+    fs::write(src.join("agent/undeclared.rs"), quiet).unwrap();
+
+    let mut found = Vec::new();
+    collect_rs_files(&src, &mut found);
+    assert_eq!(
+        found,
+        [
+            "agent/controller.rs",
+            "agent/mod.rs",
+            "agent/undeclared.rs",
+            "main.rs",
+            "tests.rs"
+        ]
+        .map(|file| src.join(file))
+    );
+
+    let wallpaper_rule = ParityRule {
+        surface: "A rule over every desktop surface",
+        actions: &[],
+        required_calls: &[],
+        forbidden_writes: &[(Scan::EveryDesktopSurface, &["wallpaper::FILE_NAME"])],
+        forbidden_files: &[],
+        only_options: &[],
+    };
+    assert_eq!(check_rule_against(&fake_root, &wallpaper_rule), Vec::<String>::new());
+
+    for (file, declaring, production) in [
+        ("tests.rs", "main.rs", main.to_string()),
+        ("agent/undeclared.rs", "agent/mod.rs", agent.to_string()),
+        (
+            "tree_tests.rs",
+            "main.rs",
+            main.replace("#[cfg(test)]\nmod tree_tests;", "mod tree_tests;"),
+        ),
+        (
+            "agent/controller_tests.rs",
+            "agent/mod.rs",
+            agent.replace("#[cfg(test)]\nmod controller_tests;", "mod controller_tests;"),
+        ),
+    ] {
+        let was = fs::read_to_string(src.join(file)).unwrap();
+        let declared = fs::read_to_string(src.join(declaring)).unwrap();
+        fs::write(src.join(file), rogue).unwrap();
+        fs::write(src.join(declaring), production).unwrap();
+        let violations = check_rule_against(&fake_root, &wallpaper_rule);
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.contains(&format!("apps/shell/src/{file}:"))),
+            "{file} is production code and must be scanned: {violations:?}"
+        );
+        fs::write(src.join(file), was).unwrap();
+        fs::write(src.join(declaring), declared).unwrap();
+    }
+    assert_eq!(check_rule_against(&fake_root, &wallpaper_rule), Vec::<String>::new());
+
+    let _ = fs::remove_dir_all(&fake_root);
 }
 
 #[test]
@@ -1248,6 +1595,108 @@ mod tests {
         !prod.contains("\"power.json\""),
         "must strip #[cfg(test)] mod tests even with braces inside strings"
     );
+}
+
+#[test]
+fn a_quote_in_a_character_literal_opens_no_string() {
+    let sample = "pub fn bare<'a>(text: &'a str) -> &'a str { text.trim_matches('\"').trim_matches('\\'') }\n\
+        #[cfg(test)]\nmod tests { const FILE: &str = \"power.json\"; }\n\
+        pub const KEPT: &str = \"input.json\";\n";
+    let prod = production_source(sample);
+    assert!(!prod.contains("power.json"), "{prod}");
+    assert!(prod.contains("text.trim_matches('\"').trim_matches('\\'')"), "{prod}");
+    assert!(prod.contains("pub const KEPT: &str = \"input.json\";"), "{prod}");
+}
+
+#[test]
+fn production_source_strips_everything_under_cfg_test_and_nothing_after_it() {
+    let sample = r###"
+#[cfg(test)]
+fn probe<'a>(given: &'a str) -> &'a str { let _ = "fn.json"; given }
+#[cfg(test)]
+pub(crate) const PROBE: &str = "const.json";
+#[cfg(test)]
+const TABLE: [(&str, char); 3] = [("table.json", ';'), ("brace.json", '}'), ("quote.json", '\'')];
+#[cfg(test)]
+pub const fn built() -> Probe { Probe { name: "const-fn.json" } }
+#[cfg(test)]
+static NAMED: Probe = Probe { name: "static.json" };
+#[cfg(test)]
+use fixtures::{one, two};
+#[cfg(test)]
+#[expect(dead_code, reason = "]; attribute.json")]
+struct Fixture { name: &'static str }
+#[cfg(test)]
+struct Unit;
+#[cfg(test)]
+impl Fixture { fn name(&self) -> &'static str { "impl.json" } }
+#[cfg(test)]
+thread_local! { static PROBES: Cell<&'static str> = const { Cell::new("macro.json") }; }
+pub const KEPT_AFTER_ITEMS: &str = "stays-after-items.json";
+pub struct Real {
+    #[cfg(test)]
+    probe: Option<Probe>,
+    kept_field: u8,
+}
+pub enum Kind {
+    #[cfg(test)]
+    Probe { name: &'static str },
+    KeptVariant,
+}
+pub fn real_code(given: &str) -> &str {
+    #[cfg(test)]
+    PROBES.with(|probes| probes.set("statement.json"));
+    #[cfg(test)]
+    let _ = Probe { name: "let.json" };
+    let _ = "stays-in-body.json";
+    match given {
+        #[cfg(test)]
+        "arm.json" => { "arm-body.json" }
+        #[cfg(test)]
+        "short-arm.json" => given,
+        _ => "stays-in-match.json",
+    }
+}
+#[cfg(test)]
+"###;
+    let prod = production_source(sample);
+    for stripped in [
+        "fn.json",
+        "const.json",
+        "table.json",
+        "brace.json",
+        "quote.json",
+        "const-fn.json",
+        "static.json",
+        "fixtures",
+        "attribute.json",
+        "Fixture",
+        "Unit",
+        "impl.json",
+        "macro.json",
+        "probe",
+        "Probe",
+        "statement.json",
+        "let.json",
+        "arm.json",
+        "arm-body.json",
+        "short-arm.json",
+        "cfg(test)",
+    ] {
+        assert!(!prod.contains(stripped), "must strip {stripped}: {prod}");
+    }
+    for kept in [
+        "pub const KEPT_AFTER_ITEMS: &str = \"stays-after-items.json\";",
+        "kept_field: u8,",
+        "KeptVariant,",
+        "pub fn real_code(given: &str) -> &str {",
+        "let _ = \"stays-in-body.json\";",
+        "match given {",
+        "_ => \"stays-in-match.json\",",
+    ] {
+        assert!(prod.contains(kept), "must keep {kept}: {prod}");
+    }
+    assert_eq!(prod.matches('{').count(), prod.matches('}').count(), "{prod}");
 }
 
 #[test]
