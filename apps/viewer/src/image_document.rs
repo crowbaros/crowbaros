@@ -204,7 +204,7 @@ fn load_svg(bytes: &[u8]) -> Result<LoadedImage, String> {
     };
     options
         .fontdb_mut()
-        .load_font_data(include_bytes!("../../../libs/crowbar-ui/fonts/Manrope-Regular.ttf").to_vec());
+        .load_font_data(crowbar_ui::MANROPE_REGULAR_TTF.to_vec());
     options.font_family = "Manrope".into();
     let text = std::str::from_utf8(bytes).map_err(|_| "SVG must be UTF-8 text.")?;
     if text.contains("<!DOCTYPE") {

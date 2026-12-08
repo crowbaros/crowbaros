@@ -69,6 +69,10 @@ pub const TITLEBAR_HEIGHT: f32 = 48.0;
 /// Standard native sidebar width in logical pixels (`DESIGN.md`).
 pub const SIDEBAR_WIDTH: f32 = 176.0;
 
+/// The bundled Manrope Regular font as TrueType bytes, for a renderer that
+/// does not draw through the GPUI text system [`load_fonts`] fills.
+pub const MANROPE_REGULAR_TTF: &[u8] = include_bytes!("../fonts/Manrope-Regular.ttf");
+
 /// Load the bundled CrowbarOS static fonts (Manrope Regular/SemiBold/Bold and
 /// IBM Plex Mono Regular) into the GPUI text system.
 #[expect(
@@ -78,7 +82,7 @@ pub const SIDEBAR_WIDTH: f32 = 176.0;
 pub fn load_fonts(cx: &mut gpui::App) {
     cx.text_system()
         .add_fonts(vec![
-            Cow::Borrowed(include_bytes!("../fonts/Manrope-Regular.ttf")),
+            Cow::Borrowed(MANROPE_REGULAR_TTF),
             Cow::Borrowed(include_bytes!("../fonts/Manrope-SemiBold.ttf")),
             Cow::Borrowed(include_bytes!("../fonts/Manrope-Bold.ttf")),
             Cow::Borrowed(include_bytes!("../fonts/IBMPlexMono-Regular.ttf")),
