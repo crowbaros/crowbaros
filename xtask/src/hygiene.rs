@@ -138,7 +138,6 @@ const PHRASE_OWNERS: &[(&str, &str)] = &[
 const STILL_SPELLED: &[(&str, &str)] = &[
     ("apps/lever-settings/src/gallery.rs", "/usr/local/bin/opencode"),
     ("apps/shell/src/gallery/scenes.rs", "/usr/local/bin/opencode"),
-    ("lever/src/bin/stub_claude.rs", "CLAUDE_CONFIG_DIR"),
     ("lever/src/claude/mod.rs", "CLAUDE_CONFIG_DIR"),
     ("lever/src/claude/transport.rs", "CLAUDE_CONFIG_DIR"),
     ("lever/src/opencode/permissions.rs", "OPENCODE_CONFIG_DIR"),
