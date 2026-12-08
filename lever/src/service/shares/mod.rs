@@ -15,7 +15,7 @@ pub(super) use crate::fulcrum::normalize_window_id;
 
 use super::Service;
 use super::captures::{AnswerShareCtx, CaptureSite, PostInputOutcome, VisualCaptureRequest, ZoomRegion};
-use super::share_audit::{ShareActState, ShareAuditMatch};
+use super::share_audit_state::{ShareActState, ShareAuditMatch};
 use super::wire::{
     Broadcast, PeerReply, RequestOutcome, error_outcome_for_request, mcp_result, ok_reply, share_request_event,
 };

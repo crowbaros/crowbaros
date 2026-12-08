@@ -1,7 +1,7 @@
 //! Active turn state, dispatch, Stop handling, update routing, and activity tracking.
 
 use super::coords::CaptureCoords;
-use super::share_audit::{PendingShareAudit, ShareActState};
+use super::share_audit_state::{PendingShareAudit, ShareActState};
 use super::shares::{AttachedShareImage, AttachedSharePayload, WaitingShare};
 use super::wire::{
     ACTIVITY, Broadcast, Effects, NOT_SENT_MESSAGE, PeerReply, RequestOutcome, TurnEnd, UNSAVED_MESSAGE, error_outcome,

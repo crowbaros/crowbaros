@@ -20,6 +20,7 @@ mod queue;
 mod requests;
 mod root_asks;
 mod share_audit;
+mod share_audit_state;
 mod shares;
 mod slots;
 mod socket;
