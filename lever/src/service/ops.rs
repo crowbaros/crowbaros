@@ -21,6 +21,7 @@ use crate::version::LEVER_VERSION;
 use crowbar_protocol::lever::{
     ErrorCode, Event as WireEvent, QueuedState, Reply as WireReply, SendShare, SubagentState, ThreadSummary, TurnState,
 };
+use std::collections::HashSet;
 
 #[derive(Clone, Copy)]
 pub(super) struct SendOrigin {
@@ -174,6 +175,28 @@ impl Service {
                 message: queued_event(&thread_id, behind, &sent),
             });
             broadcasts.extend(outcome.broadcasts);
+        }
+        broadcasts
+    }
+
+    /// Looks at what every wait that outlasts its turn waits on, and starts
+    /// the turn of each that came, when its thread is free: the wait is
+    /// taken from the record, its message is sent, and the wait is told how
+    /// that went.
+    pub(super) fn run_later_waits(&mut self, log: &mut Log) -> Vec<Broadcast> {
+        let (mut broadcasts, due) = self.look_at_later_waits(log);
+        let mut started_threads = HashSet::new();
+        for id in due {
+            let Some(start) = self.take_later_turn(&id, &started_threads, &mut broadcasts, log) else {
+                continue;
+            };
+            let outcome = match SendRequest::to_thread(start.thread_id(), start.text()) {
+                Ok(request) => self.send_message(0, true, &request, true, log),
+                Err(outcome) => outcome,
+            };
+            if let Some(thread_id) = self.later_turn_sent(start, outcome, &mut broadcasts, log) {
+                started_threads.insert(thread_id);
+            }
         }
         broadcasts
     }

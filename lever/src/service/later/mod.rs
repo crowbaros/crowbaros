@@ -23,7 +23,6 @@
 
 mod schedule;
 
-use super::decode::SendRequest;
 pub(super) use schedule::LaterWaits;
 use schedule::{
     CLOCK_LOOK, FILES_RETRY, HELD_FOR_TOO_OFTEN, HELD_PASSED, Live, MAX_WAITS, MAX_WAITS_PER_THREAD, On, START_RETRY,
@@ -44,6 +43,26 @@ use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, Reply as WireReply,
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
+
+/// A wait that came and is taken from the record, with the message that
+/// starts its thread's turn.
+pub(super) struct LaterTurn {
+    id: String,
+    record: WaitRecord,
+    text: String,
+    ends: bool,
+    updated: Option<WaitRecord>,
+}
+
+impl LaterTurn {
+    pub(super) fn thread_id(&self) -> &str {
+        &self.record.thread_id
+    }
+
+    pub(super) fn text(&self) -> &str {
+        &self.text
+    }
+}
 
 impl Service {
     /// Reads the waits from the record once, after Lever starts.
@@ -235,13 +254,14 @@ impl Service {
         earliest
     }
 
-    /// Looks at what every wait waits on, and starts the turns of those that
-    /// came, when their threads are free.
-    pub(super) fn run_later_waits(&mut self, log: &mut Log) -> Vec<Broadcast> {
+    /// Looks at what every wait waits on, and keeps the event of each that
+    /// came. Gives what to tell who watches, and the waits whose turns are
+    /// to start, in the order they are tried.
+    pub(super) fn look_at_later_waits(&mut self, log: &mut Log) -> (Vec<Broadcast>, Vec<String>) {
         self.load_later_waits(log);
         if self.later.live.is_empty() {
             self.sync_machine_sources();
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
         let mut broadcasts = Vec::new();
         self.watch_later_windows();
@@ -254,8 +274,9 @@ impl Service {
             };
             broadcasts.extend(self.later_wait_has_event(&id, event, log));
         }
-        broadcasts.extend(self.start_later_turns(log));
-        broadcasts
+        let mut due: Vec<String> = self.later.pending.iter().cloned().collect();
+        due.sort();
+        (broadcasts, due)
     }
 
     /// Keeps a context watcher for each thread with a wait on a window.
@@ -449,166 +470,194 @@ impl Service {
             && !self.captures.has_work_for_thread(thread_id)
     }
 
-    fn start_later_turns(&mut self, log: &mut Log) -> Vec<Broadcast> {
-        let mut broadcasts = Vec::new();
-        let mut ids: Vec<String> = self.later.pending.iter().cloned().collect();
-        ids.sort();
-        let mut started_threads = HashSet::new();
-        for id in ids {
-            if self.later.start_retry.get(&id).is_some_and(|at| Instant::now() < *at) {
-                continue;
+    /// Takes from the record a wait whose event came, when its thread is
+    /// free for the turn and no wait began one on it in this pass. Gives
+    /// the message that starts the turn, or none when the wait starts no
+    /// turn now.
+    pub(super) fn take_later_turn(
+        &mut self,
+        id: &str,
+        started_threads: &HashSet<String>,
+        broadcasts: &mut Vec<Broadcast>,
+        log: &mut Log,
+    ) -> Option<LaterTurn> {
+        if self.later.start_retry.get(id).is_some_and(|at| Instant::now() < *at) {
+            return None;
+        }
+        let record = match self.store.wait(id) {
+            Ok(Some(record)) => record,
+            Ok(None) => {
+                self.later.pending.remove(id);
+                return None;
             }
-            let record = match self.store.wait(&id) {
-                Ok(Some(record)) => record,
-                Ok(None) => {
-                    self.later.pending.remove(&id);
-                    continue;
-                }
-                Err(err) => {
-                    store_failed(log, &err);
-                    continue;
-                }
-            };
-            let Some(event) = record.pending.clone() else {
-                self.later.pending.remove(&id);
-                continue;
-            };
-            if record.held.is_some() || self.later.stopped.contains(&record.thread_id) {
-                self.later.pending.remove(&id);
-                continue;
-            }
-            // End waits for archived threads (e.g. archived while Lever was stopped) instead of starting a turn.
-            match self.recorded().archived(&record.thread_id) {
-                Ok(true) => {
-                    broadcasts.extend(self.end_thread_waits(&record.thread_id, log));
-                    continue;
-                }
-                Ok(false) => {}
-                // On store read error, leave the wait intact and drop only from pending.
-                Err(err) => {
-                    store_failed(log, &err);
-                    self.later.pending.remove(&id);
-                    continue;
-                }
-            }
-            // Serialize one wait turn per thread and drop timer retry since freeing the thread wakes Lever.
-            if started_threads.contains(&record.thread_id) || !self.thread_free_for_wait(&record.thread_id) {
-                self.later.start_retry.remove(&id);
-                continue;
-            }
-            let now = unix_now();
-            let fired: Vec<i64> = record.fired.iter().copied().filter(|t| *t > now - 3600).collect();
-            if comes_too_often(&record.kind, &fired, now) {
-                self.later.pending.remove(&id);
-                match self.store.hold_wait(&id, HELD_FOR_TOO_OFTEN, now) {
-                    Ok(Some(held)) => broadcasts.push(wait_event(&held, "held", None)),
-                    Ok(None) => {}
-                    Err(err) => store_failed(log, &err),
-                }
-                let _ = log.write(
-                    crate::log::Event::Harness,
-                    &format!("held wait {id} of {}: it came too often", record.thread_id),
-                );
-                continue;
-            }
-            let ends = !record.repeat;
-            let text = format!(
-                "[A wait you set came: {}.]\n{}\n{}",
-                record.what,
-                event,
-                if ends {
-                    format!("The wait {id} has ended.")
-                } else {
-                    format!("The wait {id} waits again. End it with end_wait when it is no longer needed.")
-                }
-            );
-            let mut fired = fired;
-            fired.push(now);
-            let next_at = match (self.later.live.get(&id).map(|l| &l.on), record.next_at) {
-                (Some(On::Time { every: Some(every) }), Some(at)) => Some(next_after(at, *every, now)),
-                _ => None,
-            };
-            // Mark the wait consumed in SQLite before starting the turn so a crash never double-fires; restore on failure.
-            let taken = if ends {
-                self.store.delete_wait(&id).map(|_| None)
-            } else {
-                self.store.note_wait_started_turn(&id, &fired, next_at)
-            };
-            let updated = match taken {
-                Ok(updated) => updated,
-                Err(err) => {
-                    store_failed(log, &err);
-                    self.later.start_retry.insert(id.clone(), Instant::now() + START_RETRY);
-                    continue;
-                }
-            };
-            let outcome = match SendRequest::to_thread(&record.thread_id, &text) {
-                Ok(request) => self.send_message(0, true, &request, true, log),
-                Err(outcome) => outcome,
-            };
-            let Some(turn) = outcome.reply.as_ref().and_then(ReplyFrame::sent_turn) else {
-                let restored = if ends {
-                    self.store.insert_wait(&record)
-                } else {
-                    self.store.restore_wait(&record)
-                };
-                if let Err(err) = restored {
-                    store_failed(log, &err);
-                }
-                self.later.start_retry.insert(id.clone(), Instant::now() + START_RETRY);
-                broadcasts.extend(outcome.broadcasts);
-                continue;
-            };
-            started_threads.insert(record.thread_id.clone());
-            if let Some(live) = self.later.live.get_mut(&id) {
-                live.started_turn = Some(turn);
-            }
-            self.later.pending.remove(&id);
-            self.later.start_retry.remove(&id);
-            if let Err(err) = self.store.mark_turn_from_wait(&record.thread_id, turn) {
+            Err(err) => {
                 store_failed(log, &err);
+                return None;
             }
-            for b in outcome.broadcasts {
-                broadcasts.push(match b.message {
-                    EventFrame::Event(WireEvent::Message {
-                        thread,
-                        turn: of_turn,
-                        text,
-                        context,
-                        ..
-                    }) if of_turn == turn && thread == record.thread_id => Broadcast {
-                        thread_id: b.thread_id,
-                        message: EventFrame::WaitMessage(WaitMessage {
-                            thread,
-                            turn,
-                            text,
-                            context,
-                            origin: TurnOrigin::Wait,
-                            wait: id.clone(),
-                        }),
-                    },
-                    message => Broadcast {
-                        thread_id: b.thread_id,
-                        message,
-                    },
-                });
+        };
+        let Some(event) = record.pending.clone() else {
+            self.later.pending.remove(id);
+            return None;
+        };
+        if record.held.is_some() || self.later.stopped.contains(&record.thread_id) {
+            self.later.pending.remove(id);
+            return None;
+        }
+        // End waits for archived threads (e.g. archived while Lever was stopped) instead of starting a turn.
+        match self.recorded().archived(&record.thread_id) {
+            Ok(true) => {
+                broadcasts.extend(self.end_thread_waits(&record.thread_id, log));
+                return None;
             }
-            if ends {
-                self.later.live.remove(&id);
-                broadcasts.push(wait_event(
-                    &WaitRecord {
-                        turns: record.turns + 1,
-                        pending: None,
-                        ..record
-                    },
-                    "ended",
-                    Some("came"),
-                ));
-            } else if let Some(updated) = updated {
-                broadcasts.push(wait_event(&updated, "waiting", None));
+            Ok(false) => {}
+            // On store read error, leave the wait intact and drop only from pending.
+            Err(err) => {
+                store_failed(log, &err);
+                self.later.pending.remove(id);
+                return None;
             }
         }
-        broadcasts
+        // Serialize one wait turn per thread and drop timer retry since freeing the thread wakes Lever.
+        if started_threads.contains(&record.thread_id) || !self.thread_free_for_wait(&record.thread_id) {
+            self.later.start_retry.remove(id);
+            return None;
+        }
+        let now = unix_now();
+        let fired: Vec<i64> = record.fired.iter().copied().filter(|t| *t > now - 3600).collect();
+        if comes_too_often(&record.kind, &fired, now) {
+            self.later.pending.remove(id);
+            match self.store.hold_wait(id, HELD_FOR_TOO_OFTEN, now) {
+                Ok(Some(held)) => broadcasts.push(wait_event(&held, "held", None)),
+                Ok(None) => {}
+                Err(err) => store_failed(log, &err),
+            }
+            let _ = log.write(
+                crate::log::Event::Harness,
+                &format!("held wait {id} of {}: it came too often", record.thread_id),
+            );
+            return None;
+        }
+        let ends = !record.repeat;
+        let text = format!(
+            "[A wait you set came: {}.]\n{}\n{}",
+            record.what,
+            event,
+            if ends {
+                format!("The wait {id} has ended.")
+            } else {
+                format!("The wait {id} waits again. End it with end_wait when it is no longer needed.")
+            }
+        );
+        let mut fired = fired;
+        fired.push(now);
+        let next_at = match (self.later.live.get(id).map(|l| &l.on), record.next_at) {
+            (Some(On::Time { every: Some(every) }), Some(at)) => Some(next_after(at, *every, now)),
+            _ => None,
+        };
+        // Mark the wait consumed in SQLite before starting the turn so a crash never double-fires; restore on failure.
+        let taken = if ends {
+            self.store.delete_wait(id).map(|_| None)
+        } else {
+            self.store.note_wait_started_turn(id, &fired, next_at)
+        };
+        let updated = match taken {
+            Ok(updated) => updated,
+            Err(err) => {
+                store_failed(log, &err);
+                self.later
+                    .start_retry
+                    .insert(id.to_string(), Instant::now() + START_RETRY);
+                return None;
+            }
+        };
+        Some(LaterTurn {
+            id: id.to_string(),
+            record,
+            text,
+            ends,
+            updated,
+        })
+    }
+
+    /// The message of a wait that came was sent: the turn it began is
+    /// noted as the wait's, or the wait is put back in the record to be
+    /// tried again. Gives the thread a turn began on.
+    pub(super) fn later_turn_sent(
+        &mut self,
+        start: LaterTurn,
+        outcome: RequestOutcome,
+        broadcasts: &mut Vec<Broadcast>,
+        log: &mut Log,
+    ) -> Option<String> {
+        let LaterTurn {
+            id,
+            record,
+            ends,
+            updated,
+            ..
+        } = start;
+        let Some(turn) = outcome.reply.as_ref().and_then(ReplyFrame::sent_turn) else {
+            let restored = if ends {
+                self.store.insert_wait(&record)
+            } else {
+                self.store.restore_wait(&record)
+            };
+            if let Err(err) = restored {
+                store_failed(log, &err);
+            }
+            self.later.start_retry.insert(id.clone(), Instant::now() + START_RETRY);
+            broadcasts.extend(outcome.broadcasts);
+            return None;
+        };
+        let thread_id = record.thread_id.clone();
+        if let Some(live) = self.later.live.get_mut(&id) {
+            live.started_turn = Some(turn);
+        }
+        self.later.pending.remove(&id);
+        self.later.start_retry.remove(&id);
+        if let Err(err) = self.store.mark_turn_from_wait(&record.thread_id, turn) {
+            store_failed(log, &err);
+        }
+        for b in outcome.broadcasts {
+            broadcasts.push(match b.message {
+                EventFrame::Event(WireEvent::Message {
+                    thread,
+                    turn: of_turn,
+                    text,
+                    context,
+                    ..
+                }) if of_turn == turn && thread == record.thread_id => Broadcast {
+                    thread_id: b.thread_id,
+                    message: EventFrame::WaitMessage(WaitMessage {
+                        thread,
+                        turn,
+                        text,
+                        context,
+                        origin: TurnOrigin::Wait,
+                        wait: id.clone(),
+                    }),
+                },
+                message => Broadcast {
+                    thread_id: b.thread_id,
+                    message,
+                },
+            });
+        }
+        if ends {
+            self.later.live.remove(&id);
+            broadcasts.push(wait_event(
+                &WaitRecord {
+                    turns: record.turns + 1,
+                    pending: None,
+                    ..record
+                },
+                "ended",
+                Some("came"),
+            ));
+        } else if let Some(updated) = updated {
+            broadcasts.push(wait_event(&updated, "waiting", None));
+        }
+        Some(thread_id)
     }
 
     /// `set_wait`: keeps a wait that outlasts the turn.
