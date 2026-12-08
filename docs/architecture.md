@@ -137,12 +137,11 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   crate turns on cannot add code to the root helper unseen. Inside every
   crate of both workspaces, it reads the source outside tests and fails when
   the modules directly inside the crate root, or inside any module at any
-  depth, depend on each other in a cycle, printed as `a -> b -> a`. The two
-  exceptions are listed in `MODULE_KNOTS` in `xtask`: Fulcrum's top-level
-  modules that are sets of methods on its one `State`, and the modules of
-  Lever's `service` that are sets of methods on its one `Service`. A module
-  outside its directory's list may be on no cycle, and a module in a list
-  that leaves every cycle must leave the list, so a knot only shrinks. The
+  depth, depend on each other in a cycle, printed as `a -> b -> a`. The one
+  exception is listed in `MODULE_KNOTS` in `xtask`: Fulcrum's top-level
+  modules that are sets of methods on its one `State`. A module outside that
+  list may be on no cycle, and a module in it that leaves every cycle must
+  leave the list, so the knot only shrinks. The
   same test holds the apps to no `unsafe` code outside tests, except in the
   files `APP_UNSAFE_FILES` names with the reason each must. And it holds
   each file the person's settings are kept in (`appearance.json`,
