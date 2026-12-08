@@ -3,6 +3,8 @@
 //! (`CROWBAR_DISPLAY_SOCKET`) for Studio Settings, and saved preference restore.
 
 use anyhow::{Context, Result, bail};
+use crowbar_actions::input::INPUT_SCHEMA_VERSION;
+use crowbar_actions::power::POWER_SCHEMA_VERSION;
 use crowbar_ipc::line::read_bounded_line;
 use std::{
     fs::{self, File, OpenOptions},
@@ -222,15 +224,17 @@ fn handle_display_request(line: &str, adapter: &dyn Adapter) -> serde_json::Valu
     }
 }
 
-/// Restores a schema-1 preference through the same validation as a live
-/// settings request. The file cannot choose an operation or omit fields.
+/// Restores a preference saved at the actions library's schema version
+/// through the same validation as a live settings request. The file cannot
+/// choose an operation or omit fields.
 fn restore_preference(kind: &str, saved: serde_json::Value, adapter: &dyn Adapter) -> Result<()> {
     if saved.is_null() {
         return Ok(());
     }
-    let (op, fields): (&str, &[&str]) = match kind {
+    let (op, schema_version, fields): (&str, u32, &[&str]) = match kind {
         "input" => (
             "configure_input",
+            INPUT_SCHEMA_VERSION,
             &[
                 "layout",
                 "repeat_rate",
@@ -239,11 +243,15 @@ fn restore_preference(kind: &str, saved: serde_json::Value, adapter: &dyn Adapte
                 "natural_scroll",
             ],
         ),
-        "power" => ("configure_power", &["lock_after_secs", "suspend_after_secs"]),
+        "power" => (
+            "configure_power",
+            POWER_SCHEMA_VERSION,
+            &["lock_after_secs", "suspend_after_secs"],
+        ),
         _ => bail!("Unknown preference kind"),
     };
     let mut request = saved.as_object().context("Preferences must be an object")?.clone();
-    if request.remove("schema_version") != Some(serde_json::json!(1))
+    if request.remove("schema_version") != Some(serde_json::json!(schema_version))
         || request.len() != fields.len()
         || fields.iter().any(|field| !request.contains_key(*field))
     {

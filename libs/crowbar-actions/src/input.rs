@@ -15,6 +15,9 @@ use std::path::{Path, PathBuf};
 /// Schema version of `$XDG_CONFIG_HOME/crowbaros/input.json`.
 pub const INPUT_SCHEMA_VERSION: u32 = 1;
 
+/// Name of the saved input settings file in `$XDG_CONFIG_HOME/crowbaros`.
+pub const INPUT_FILE_NAME: &str = "input.json";
+
 const INPUT_SPEC: StoreSpec = StoreSpec {
     title: "Input settings",
     noun: "input settings",
@@ -315,7 +318,7 @@ impl InputPaths {
     }
 
     pub fn input_path(&self) -> PathBuf {
-        self.config_dir.join("input.json")
+        self.config_dir.join(INPUT_FILE_NAME)
     }
 
     pub fn lock_path(&self) -> PathBuf {

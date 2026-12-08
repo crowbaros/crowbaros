@@ -18,6 +18,9 @@ use std::path::{Path, PathBuf};
 /// Schema version of `$XDG_CONFIG_HOME/crowbaros/power.json`.
 pub const POWER_SCHEMA_VERSION: u32 = 1;
 
+/// Name of the saved power settings file in `$XDG_CONFIG_HOME/crowbaros`.
+pub const POWER_FILE_NAME: &str = "power.json";
+
 const POWER_SPEC: StoreSpec = StoreSpec {
     title: "Power settings",
     noun: "power settings",
@@ -220,7 +223,7 @@ impl PowerPaths {
     }
 
     pub fn power_path(&self) -> PathBuf {
-        self.config_dir.join("power.json")
+        self.config_dir.join(POWER_FILE_NAME)
     }
 
     pub fn lock_path(&self) -> PathBuf {

@@ -11,8 +11,8 @@ use rustix::pipe::PipeFlags;
 use super::inotify::DirFileWatcher;
 use crate::appearance::{self, Appearance, AppearancePaths, AppearancePreferences};
 use crate::error::ActionError;
-use crate::input::{self, InputPaths, InputSettings};
-use crate::power::{self, PowerPaths, PowerSettings};
+use crate::input::{self, INPUT_FILE_NAME, InputPaths, InputSettings};
+use crate::power::{self, POWER_FILE_NAME, PowerPaths, PowerSettings};
 
 /// Coalesce back-to-back atomic writes (for example `appearance.json` followed
 /// by `current-theme.json` in one action) into a single reload notification.
@@ -272,7 +272,7 @@ impl SnapshotWatcher for InputWatcher {
 
 impl InputWatcher {
     pub fn new(paths: InputPaths) -> Result<Self, ActionError> {
-        let watcher = DirFileWatcher::new(paths.config_dir().to_path_buf(), vec!["input.json".to_string()])
+        let watcher = DirFileWatcher::new(paths.config_dir().to_path_buf(), vec![INPUT_FILE_NAME.to_string()])
             .map_err(|e| ActionError::io(format!("Could not start input watcher: {e}")))?;
         let last = InputSnapshot::capture(&paths);
         Ok(Self { paths, watcher, last })
@@ -342,7 +342,7 @@ impl SnapshotWatcher for PowerWatcher {
 
 impl PowerWatcher {
     pub fn new(paths: PowerPaths) -> Result<Self, ActionError> {
-        let watcher = DirFileWatcher::new(paths.config_dir().to_path_buf(), vec!["power.json".to_string()])
+        let watcher = DirFileWatcher::new(paths.config_dir().to_path_buf(), vec![POWER_FILE_NAME.to_string()])
             .map_err(|e| ActionError::io(format!("Could not start power watcher: {e}")))?;
         let last = PowerSnapshot::capture(&paths);
         Ok(Self { paths, watcher, last })

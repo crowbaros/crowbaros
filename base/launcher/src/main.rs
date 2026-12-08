@@ -31,6 +31,8 @@ mod session_bus;
 #[expect(unsafe_code, reason = "POSIX credential, session, and parent-death syscalls")]
 mod sys;
 
+use crowbar_actions::input::INPUT_FILE_NAME;
+use crowbar_actions::power::POWER_FILE_NAME;
 use crowbar_ipc::request;
 use crowbar_person::account::PERSON_UID;
 use crowbar_protocol::launcher::{
@@ -137,10 +139,10 @@ fn dispatch(
         }
         Request::WallpaperData { revision } => person_state::wallpaper_data(&person.dir, person.uid, &revision),
         Request::InputPreferences {} => {
-            Ok(json!({"ok": true, "preferences": person_state::preferences(&person.dir, person.uid, "input.json")?}))
+            Ok(json!({"ok": true, "preferences": person_state::preferences(&person.dir, person.uid, INPUT_FILE_NAME)?}))
         }
         Request::PowerPreferences {} => {
-            Ok(json!({"ok": true, "preferences": person_state::preferences(&person.dir, person.uid, "power.json")?}))
+            Ok(json!({"ok": true, "preferences": person_state::preferences(&person.dir, person.uid, POWER_FILE_NAME)?}))
         }
         Request::DrawerPlace {} => {
             Ok(json!({"ok": true, "place": person_state::drawer_place(&person.dir, person.uid)?}))
