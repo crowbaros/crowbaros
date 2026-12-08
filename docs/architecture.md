@@ -94,7 +94,9 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   `std::process::ExitCode` from `main`), `std::process::abort`,
   `fontdb::Database::load_system_fonts` ([ADR 0055](adr/0055-fulcrum-shapes-ask-text-with-cosmic-text-and-root-owned-system-fonts.md)),
   `std::collections::LinkedList`, and `std::sync::Once` are disallowed, and
-  so are the `libc::inotify_*` calls outside `crowbar_fs::inotify`.
+  so are the `libc::inotify_*` calls outside `crowbar_fs::inotify`, and
+  `crowbar_theme::images::apply` and `cycle` outside the two functions in
+  `crowbar_actions::appearance` through which every program applies a theme.
 - **Formatting**: a single [`rustfmt.toml`](../rustfmt.toml) at the repository
   root governs both workspaces (note: if `compositor/` is ever split out via
   `git subtree split` per [ADR 0031](adr/0031-the-compositor-is-built-in-this-repository-again.md),
@@ -135,12 +137,13 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   is named in the test, and a stale one fails it.
 - **One owner for each shared contract**: the desktop's wire contracts are
   `crowbar-protocol`, where Lever's protocol is `crowbar_protocol::lever`,
-  the launcher's requests, sockets, and limits are
+  the launcher's requests, replies, sockets, and limits are
   `crowbar_protocol::launcher`, the notification link is
   `crowbar_protocol::notifications`, and the catalog `crowbar describe`
   prints is `crowbar_protocol::describe`; the root helper's contract is
   `crowbar_ipc::root_helper`; Base's service report is
-  `crowbar_protocol::service_report`. What crosses between the two Cargo
+  `crowbar_protocol::service_report`; the settings bridge's clients, for
+  displays, input, and power, are `crowbar_actions::{displays, fulcrum}`. What crosses between the two Cargo
   workspaces cannot share code, so each such channel is a directory of
   fixtures under `compositor/tests/fixtures/` that both ends are tested
   against: the settings bridge, the root helper's ask channel, the unlock

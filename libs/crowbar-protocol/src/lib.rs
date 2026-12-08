@@ -5,7 +5,8 @@
 //! - [`describe`]: the action catalog `crowbar describe` prints and Lever
 //!   reads, and its schema version (ADR 0049).
 //! - [`launcher`]: the wire contract of Base's launcher service: its sockets,
-//!   the requests each reads, and the limits both ends hold to.
+//!   the requests each reads, the replies it writes, and the limits both ends
+//!   hold to.
 //! - [`lever`]: strongly typed Lever wire contract and desktop context types.
 //! - [`notifications`]: the link between the notification service and the
 //!   shell, and the bounds both ends hold its text to.
