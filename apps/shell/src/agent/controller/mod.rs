@@ -21,6 +21,7 @@ mod shares;
 mod slash_menu;
 mod threads_in_hand;
 mod types;
+mod unfolded;
 
 use asks::{Asks, PendingQuestionState, QueuedAsk, active_ask_queue, active_structured_question};
 pub(crate) use composer::reconcile_draft_on_sent;
@@ -35,8 +36,9 @@ use slash_menu::SlashMenu;
 pub(crate) use slash_menu::list_for_key;
 use threads_in_hand::ThreadsInHand;
 pub(crate) use types::*;
+use unfolded::Unfolded;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use super::state::AgentState;
 use super::types::{AgentCommand, AgentEvent, DirListing};
@@ -49,11 +51,6 @@ pub(crate) struct AgentController {
     state: AgentState,
     drawer_up: bool,
     project: ProjectFormState,
-    expanded_acts: HashSet<String>,
-    whole_acts: HashSet<String>,
-    expanded_context: HashSet<u64>,
-    opened_turns: HashSet<u64>,
-    expanded_subagents: HashSet<String>,
     asks: Asks,
     composer: Composer,
     desktop: Desktop,
@@ -61,6 +58,7 @@ pub(crate) struct AgentController {
     fetches: CatalogFetches,
     in_hand: ThreadsInHand,
     slash_menu: SlashMenu,
+    unfolded: Unfolded,
     /// The person stopped the Agent's hands and Fulcrum has not yet reported
     /// `stopped: true`, so an earlier `stopped: false` still in flight must
     /// not clear the stop.
@@ -77,11 +75,6 @@ impl AgentController {
             state,
             drawer_up: false,
             project: ProjectFormState::default(),
-            expanded_acts: HashSet::new(),
-            whole_acts: HashSet::new(),
-            expanded_context: HashSet::new(),
-            opened_turns: HashSet::new(),
-            expanded_subagents: HashSet::new(),
             asks: Asks::new(),
             composer: Composer::new(),
             desktop: Desktop::new(),
@@ -89,6 +82,7 @@ impl AgentController {
             fetches: CatalogFetches::new(seen_catalog_epoch),
             in_hand: ThreadsInHand::new(),
             slash_menu: SlashMenu::new(),
+            unfolded: Unfolded::new(),
             stop_unconfirmed: false,
             was_choosing,
         }
@@ -191,11 +185,11 @@ impl AgentController {
             looked_at: self.in_hand.looked_at(&self.state).map(str::to_string),
             project: self.project.clone(),
             project_form_open: self.project_form_open(),
-            expanded_acts: self.expanded_acts.clone(),
-            whole_acts: self.whole_acts.clone(),
-            expanded_context: self.expanded_context.clone(),
-            opened_turns: self.opened_turns.clone(),
-            expanded_subagents: self.expanded_subagents.clone(),
+            expanded_acts: self.unfolded.expanded_acts.clone(),
+            whole_acts: self.unfolded.whole_acts.clone(),
+            expanded_context: self.unfolded.expanded_context.clone(),
+            opened_turns: self.unfolded.opened_turns.clone(),
+            expanded_subagents: self.unfolded.expanded_subagents.clone(),
             clipboard_share: self.current_clipboard_share(),
             visual_share: self.current_visual_share(),
             visual_allowances: self.active_visual_allowances(),
@@ -240,11 +234,7 @@ impl AgentController {
             browse_home: self.project.browse_home.take(),
             ..ProjectFormState::default()
         };
-        self.expanded_acts.clear();
-        self.whole_acts.clear();
-        self.expanded_context.clear();
-        self.opened_turns.clear();
-        self.expanded_subagents.clear();
+        self.unfolded.fold_all();
         self.slash_menu.drawer_reset();
         self.composer.said_of = None;
         self.fetches.drawer_reset(&self.state);

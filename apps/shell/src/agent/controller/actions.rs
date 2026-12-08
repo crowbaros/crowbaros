@@ -80,11 +80,7 @@ impl AgentController {
                     .unwrap_or_default();
                 self.set_composer_text(draft, effects);
                 self.sync_pending_question(effects);
-                self.expanded_acts.clear();
-                self.whole_acts.clear();
-                self.expanded_context.clear();
-                self.opened_turns.clear();
-                self.expanded_subagents.clear();
+                self.unfolded.fold_all();
                 self.fetches.forget_commands();
                 self.slash_menu.provider = None;
                 self.slash_menu.effort_after = None;
@@ -297,31 +293,11 @@ impl AgentController {
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::EndWait { wait }));
                 }
             }
-            ThreadAction::Act(id) => {
-                if !self.expanded_acts.remove(&id) {
-                    self.expanded_acts.insert(id);
-                }
-            }
-            ThreadAction::ActWhole(id) => {
-                if !self.whole_acts.remove(&id) {
-                    self.whole_acts.insert(id);
-                }
-            }
-            ThreadAction::Context(turn) => {
-                if !self.expanded_context.remove(&turn) {
-                    self.expanded_context.insert(turn);
-                }
-            }
-            ThreadAction::Acts(turn) => {
-                if !self.opened_turns.remove(&turn) {
-                    self.opened_turns.insert(turn);
-                }
-            }
-            ThreadAction::Subagent(id) => {
-                if !self.expanded_subagents.remove(&id) {
-                    self.expanded_subagents.insert(id);
-                }
-            }
+            ThreadAction::Act(id) => self.unfolded.toggle_act(id),
+            ThreadAction::ActWhole(id) => self.unfolded.toggle_whole_act(id),
+            ThreadAction::Context(turn) => self.unfolded.toggle_context(turn),
+            ThreadAction::Acts(turn) => self.unfolded.toggle_acts(turn),
+            ThreadAction::Subagent(id) => self.unfolded.toggle_subagent(id),
             ThreadAction::ChooseFreeModels(enabled) => {
                 if self.state.connected && !self.state.no_harness && self.state.configured {
                     self.state.error = None;
