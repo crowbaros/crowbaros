@@ -11,8 +11,8 @@ use super::wire::{
 use crate::harness::SessionHistory;
 use crate::log::{Event, Log};
 use crate::store::{
-    ActPatch, NewRequest, NewThread, QueuedRecord, Store, SubagentActPatch, SubagentPatch, SubagentRecord, ThreadMeta,
-    ThreadRecord, ThreadSummary, TitleBy,
+    ActPatch, NewQueuedTurn, NewRequest, NewThread, QueuedRecord, Store, SubagentActPatch, SubagentPatch,
+    SubagentRecord, ThreadMeta, ThreadRecord, ThreadSummary, TitleBy, WaitRecord,
 };
 use crowbar_protocol::lever::{Event as WireEvent, NoteWire, QueuedState, RequestState, SubagentState, TurnState};
 use std::collections::HashMap;
@@ -431,6 +431,54 @@ impl<'a> Recorder<'a> {
             .import_thread_history(thread_id, history, fallback_title, unix_now())
     }
 
+    /// Keeps a message to wait behind a turn, or one on its way into a
+    /// turn until the harness says whether it took it.
+    pub(super) fn queued(&mut self, message: NewQueuedTurn<'_>) -> Result<QueuedRecord, String> {
+        self.store.insert_queued(message)
+    }
+
+    /// A message on its way into a turn was not taken into it: it waits
+    /// behind the turn, or is dropped with it, as `to` says. Says whether
+    /// it was still on its way.
+    pub(super) fn steered_not_taken(
+        &mut self,
+        thread_id: &str,
+        queued_id: &str,
+        to: &QueuedState,
+    ) -> Result<bool, String> {
+        self.store
+            .set_queued_state(thread_id, queued_id, &QueuedState::Steering, to)
+    }
+
+    /// Forgets a message that waited, once it went as a turn of its own or
+    /// into one. The log says when the store does not.
+    pub(super) fn queued_forgotten(&mut self, queued_id: &str, log: &mut Log) {
+        if let Err(err) = self.store.forget_queued(queued_id) {
+            store_failed(log, &err);
+        }
+    }
+
+    /// Keeps a wait that outlasts its turn.
+    pub(super) fn wait_kept(&mut self, wait: &WaitRecord) -> Result<(), String> {
+        self.store.insert_wait(wait)
+    }
+
+    /// Ends a wait, and says whether the record still had it.
+    pub(super) fn wait_ended(&mut self, wait_id: &str) -> Result<bool, String> {
+        self.store.delete_wait(wait_id)
+    }
+
+    /// Holds a wait for `reason`, and gives it as it is held when the
+    /// record has it.
+    pub(super) fn wait_held(&mut self, wait_id: &str, reason: &str, now: i64) -> Result<Option<WaitRecord>, String> {
+        self.store.hold_wait(wait_id, reason, now)
+    }
+
+    /// Keeps when a wait on the clock next comes.
+    pub(super) fn wait_comes_next(&mut self, wait_id: &str, next_at: Option<i64>) -> Result<(), String> {
+        self.store.set_wait_next_at(wait_id, next_at)
+    }
+
     /// Marks a message that waits as going, before it is sent as a turn of
     /// its own, and says whether it still waited.
     pub(super) fn queued_goes(&mut self, thread_id: &str, queued_id: &str) -> Result<bool, String> {
@@ -458,9 +506,7 @@ impl<'a> Recorder<'a> {
     pub(super) fn queued_went(&mut self, thread_id: &str, queued_id: &str, log: &mut Log) {
         self.turns.drain_done(thread_id);
         self.turns.clear_drain_stuck(thread_id);
-        if let Err(err) = self.store.forget_queued(queued_id) {
-            store_failed(log, &err);
-        }
+        self.queued_forgotten(queued_id, log);
     }
 
     /// Marks a thread read or unread, and says whether that changed it.

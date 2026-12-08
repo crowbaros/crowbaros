@@ -110,7 +110,7 @@ impl Service {
         // Persist steering reservation before RPC so store errors never dispatch; drain recomputes ambient context via from_surface.
         let has_explicit_shares =
             attached.prompt.is_some() || !attached.images.is_empty() || !attached.audits.is_empty();
-        let queued = match self.store.insert_queued(crate::store::NewQueuedTurn {
+        let queued = match self.record().queued(crate::store::NewQueuedTurn {
             thread_id,
             turn_number: turn,
             text,
@@ -300,10 +300,7 @@ impl Service {
         if !share_images.is_empty() {
             self.drop_thread_capture_sessions(&thread_id);
         }
-        if let Err(err) = self
-            .store
-            .set_queued_state(&thread_id, &queued.id, &QueuedState::Steering, &to)
-        {
+        if let Err(err) = self.record().steered_not_taken(&thread_id, &queued.id, &to) {
             store_failed(log, &err);
             return Effects {
                 broadcasts: Vec::new(),
@@ -373,7 +370,7 @@ impl Service {
         if attached_shares.as_ref().is_some_and(|a| !a.images.is_empty()) {
             self.drop_thread_capture_sessions(thread_id);
         }
-        let queued = match self.store.insert_queued(crate::store::NewQueuedTurn {
+        let queued = match self.record().queued(crate::store::NewQueuedTurn {
             thread_id,
             turn_number: turn,
             text,
@@ -518,9 +515,7 @@ impl Service {
         if taken.is_err() {
             return self.queue_untaken(pending, log);
         }
-        if let Err(err) = self.store.forget_queued(&pending.queued.id) {
-            store_failed(log, &err);
-        }
+        self.record().queued_forgotten(&pending.queued.id, log);
         let thread_id = pending.thread_id;
         if let Some((seq, snapshot)) = pending.ambient_snapshot {
             self.turns

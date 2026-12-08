@@ -437,11 +437,11 @@ impl Service {
             // Held/stopped waits drop events, except repeating schedules still advance next_at.
             if let (Some(On::Time { every: Some(every) }), Some(at)) =
                 (self.later.live.get(id).map(|l| &l.on), record.next_at)
-                && let Err(err) = self
-                    .store
-                    .set_wait_next_at(id, Some(next_after(at, *every, unix_now())))
             {
-                store_failed(log, &err);
+                let next = next_after(at, *every, unix_now());
+                if let Err(err) = self.record().wait_comes_next(id, Some(next)) {
+                    store_failed(log, &err);
+                }
             }
             return Vec::new();
         }
@@ -526,7 +526,7 @@ impl Service {
         let fired: Vec<i64> = record.fired.iter().copied().filter(|t| *t > now - 3600).collect();
         if comes_too_often(&record.kind, &fired, now) {
             self.later.pending.remove(id);
-            match self.store.hold_wait(id, HELD_FOR_TOO_OFTEN, now) {
+            match self.record().wait_held(id, HELD_FOR_TOO_OFTEN, now) {
                 Ok(Some(held)) => broadcasts.push(wait_event(&held, "held", None)),
                 Ok(None) => {}
                 Err(err) => store_failed(log, &err),
@@ -556,7 +556,7 @@ impl Service {
         };
         // Mark the wait consumed in SQLite before starting the turn so a crash never double-fires; restore on failure.
         let taken = if ends {
-            self.store.delete_wait(id).map(|_| None)
+            self.record().wait_ended(id).map(|_| None)
         } else {
             self.store.note_wait_started_turn(id, &fired, next_at)
         };
@@ -598,7 +598,7 @@ impl Service {
         } = start;
         let Some(turn) = outcome.reply.as_ref().and_then(ReplyFrame::sent_turn) else {
             let restored = if ends {
-                self.store.insert_wait(&record)
+                self.record().wait_kept(&record)
             } else {
                 self.store.restore_wait(&record)
             };
@@ -759,7 +759,7 @@ impl Service {
             turns: 0,
             created_at: now,
         };
-        if let Err(err) = self.store.insert_wait(&record) {
+        if let Err(err) = self.record().wait_kept(&record) {
             store_failed(log, &err);
             return fail(format!("Lever could not keep the wait: {err}"));
         }
@@ -767,7 +767,7 @@ impl Service {
         if let On::Process { .. } = on
             && self.later.live.get(&record.id).is_some_and(|l| l.pidfd.is_none())
         {
-            let _ = self.store.delete_wait(&record.id);
+            let _ = self.record().wait_ended(&record.id);
             self.later.live.remove(&record.id);
             return fail("Lever could not watch that process. It may have ended already.".to_string());
         }
@@ -845,8 +845,8 @@ impl Service {
     /// the record has let it go.
     fn end_later_wait(&mut self, record: WaitRecord, why: &str, log: &mut Log) -> Result<Vec<Broadcast>, String> {
         let ended = self
-            .store
-            .delete_wait(&record.id)
+            .record()
+            .wait_ended(&record.id)
             .inspect_err(|err| store_failed(log, err))?;
         self.later.live.remove(&record.id);
         self.later.pending.remove(&record.id);
@@ -927,7 +927,7 @@ impl Service {
             };
             if gone {
                 if record.held.as_deref() != Some(HELD_PASSED) {
-                    match self.store.hold_wait(&record.id, HELD_PASSED, now) {
+                    match self.record().wait_held(&record.id, HELD_PASSED, now) {
                         Ok(Some(passed)) => broadcasts.push(wait_event(&passed, "held", None)),
                         Ok(None) => {}
                         Err(err) => store_failed(log, &err),
@@ -937,11 +937,11 @@ impl Service {
             }
             if let (Some(On::Time { every: Some(every) }), Some(at)) = (on, record.next_at)
                 && at <= now
-                && let Err(err) = self
-                    .store
-                    .set_wait_next_at(&record.id, Some(next_after(at, *every, now)))
             {
-                store_failed(log, &err);
+                let next = next_after(at, *every, now);
+                if let Err(err) = self.record().wait_comes_next(&record.id, Some(next)) {
+                    store_failed(log, &err);
+                }
             }
         }
         // Drain events emitted while held before advancing seen_seq so held waits ignore them.
