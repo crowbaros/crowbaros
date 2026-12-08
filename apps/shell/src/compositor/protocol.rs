@@ -84,6 +84,25 @@ pub(crate) struct Target {
     pub(crate) windows: Vec<[i32; 4]>,
 }
 
+/// A reply of Fulcrum's, read for whether it refuses the request. `message`
+/// is why, as Fulcrum wrote it.
+#[derive(Deserialize)]
+#[serde(tag = "reply", rename_all = "snake_case")]
+pub(super) enum Verdict {
+    Error {
+        #[serde(default)]
+        message: serde_json::Value,
+    },
+    #[serde(other)]
+    Taken,
+}
+
+/// The clipboard history as its reply carries it, newest first.
+#[derive(Deserialize)]
+pub(super) struct ClipboardHistory {
+    pub(super) items: Vec<String>,
+}
+
 /// A request to the compositor for an Agent's workspace.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Request {

@@ -3,11 +3,12 @@ use anyhow::{Context, Result, bail};
 use crowbar_ipc::shell_control::AdoptError;
 use crowbar_protocol::settings_bridge;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use serde::Deserialize;
 use std::{io::Write, os::unix::net::UnixStream, sync::Mutex, time::Duration};
 
 use super::protocol::{
-    Adapter, CONTROL_VERSION, ControlRequest, Event, Frames, SharesGrantRequest, SharesSnapshot, Snapshot, Target,
-    deliver_compositor_event, frame, parse_shares_message, snapshot_from,
+    Adapter, CONTROL_VERSION, ClipboardHistory, ControlRequest, Event, Frames, SharesGrantRequest, SharesSnapshot,
+    Snapshot, Target, Verdict, deliver_compositor_event, frame, parse_shares_message, snapshot_from,
 };
 use crate::channel::Sender;
 
@@ -117,9 +118,9 @@ impl Compositor {
                 return Err(error);
             }
         };
-        match message["reply"].as_str() {
-            Some("error") => bail!("The compositor refused: {}", message["message"]),
-            _ => Ok(message),
+        match Verdict::deserialize(&message) {
+            Ok(Verdict::Error { message: why }) => bail!("The compositor refused: {why}"),
+            Ok(Verdict::Taken) | Err(_) => Ok(message),
         }
     }
 }
@@ -173,7 +174,7 @@ impl Adapter for Compositor {
             self.request(&ControlRequest::ClipboardClear)?;
         }
         let reply = self.request(&ControlRequest::ClipboardHistory)?;
-        Ok(serde_json::from_value(reply["items"].clone())?)
+        Ok(serde_json::from_value::<ClipboardHistory>(reply)?.items)
     }
 
     fn set_theme(&self, colors: &crowbar_theme::ThemeColors) -> Result<()> {
