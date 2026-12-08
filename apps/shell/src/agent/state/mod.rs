@@ -6,6 +6,8 @@ use serde::Serialize;
 mod events;
 mod models;
 mod shares;
+#[cfg(test)]
+mod snapshot_tests;
 
 use super::types::{
     CommandInfo, EffortInfo, LastPick, Mark, ModeInfo, ModelInfo, NewThreadStart, Offer, RequestView, ResumedThread,
