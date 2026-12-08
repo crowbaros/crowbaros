@@ -30,6 +30,7 @@ path = "src/bin/stub_claude.rs"
 # The tree's vocabulary (ADR 0047): roles and acts by AccessKit's names.
 accesskit = { version = "0.25", default-features = false }
 agent-client-protocol-schema = { version = "=1.22.0", default-features = false }
+base64 = { workspace = true }
 crowbar-fs = { path = "../libs/crowbar-fs" }
 crowbar-ipc = { path = "../libs/crowbar-ipc" }
 crowbar-protocol = { path = "../libs/crowbar-protocol" }
