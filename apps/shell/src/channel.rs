@@ -81,4 +81,42 @@ mod tests {
         assert_eq!(whole.send(Whole::Own), Err(Closed));
         assert_eq!(part.send(1), Err(Closed));
     }
+
+    #[test]
+    fn the_receiver_takes_what_was_sent_and_then_ends_once_every_sender_has_gone() {
+        let (whole, mut rx) = channel::<Whole>();
+        let part = whole.carrying::<u8>();
+        assert!(rx.try_recv().is_err_and(|err| err.is_empty()));
+        whole.send(Whole::Own).unwrap();
+        part.send(1).unwrap();
+        drop(whole);
+        part.send(2).unwrap();
+        drop(part);
+        assert_eq!(wait(&mut rx), Some(Whole::Own));
+        assert_eq!(rx.try_recv().unwrap(), Whole::Part(1));
+        assert_eq!(wait(&mut rx), Some(Whole::Part(2)));
+        assert!(rx.try_recv().is_err_and(|err| !err.is_empty()));
+        assert_eq!(wait(&mut rx), None);
+    }
+
+    #[test]
+    fn a_value_sent_from_another_thread_wakes_the_receiver_that_waits_for_it() {
+        let (whole, mut rx) = channel::<Whole>();
+        let sender = std::thread::spawn(move || {
+            for part in 0..100u8 {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                whole.send(Whole::Part(part)).unwrap();
+            }
+        });
+        let mut taken = Vec::new();
+        while let Some(value) = wait(&mut rx) {
+            taken.push(value);
+        }
+        sender.join().unwrap();
+        assert_eq!(taken, (0..100u8).map(Whole::Part).collect::<Vec<_>>());
+    }
+
+    fn wait(rx: &mut super::Receiver<Whole>) -> Option<Whole> {
+        futures::executor::block_on(futures::StreamExt::next(rx))
+    }
 }
