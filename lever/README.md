@@ -21,11 +21,11 @@ and stops after at most 30 seconds idle.
 
 This workspace also holds:
 
-- `crowbar-stub-harness` (`src/bin/stub_harness.rs`): a scripted ACP v1 stub
-  harness in Rust for Lever's and `crowbar-agent`'s tests.
-- `crowbar-stub-claude` (`src/bin/stub_claude.rs`): a scripted Claude Code
-  `stream-json` stdio stub binary for `lever`'s Claude Code integration tests
-  (`tests/claude_code.rs`).
+- `crowbar-stub-harness` (`examples/crowbar-stub-harness/`): a scripted ACP v1
+  stub harness in Rust for Lever's and `crowbar-agent`'s tests.
+- `crowbar-stub-claude` (`examples/crowbar-stub-claude.rs`): a scripted Claude
+  Code `stream-json` stdio stub for `lever`'s Claude Code integration tests
+  (`tests/suite/claude_code.rs`).
 - `crowbar-tree-driver` (`src/bin/tree_driver.rs`): Lever's tree bridge alone,
   for the lab's compositor check. Only an image built with the lab account
   holds it.
@@ -40,6 +40,17 @@ From this directory (builds and tests `crowbar-lever`, and the terminal client a
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+```
+
+The two stubs and `terminal-client` are Cargo examples of this package, so no
+build of Lever's programs makes them. `cargo test` builds them into
+`target/<profile>/examples/`, where the tests start them. A run of one test
+target alone (`cargo test --test suite`) does not rebuild them, and a test
+that finds one older than its source stops and names this command, which
+rebuilds all three:
+
+```sh
+cargo build --locked -p crowbar-lever --examples
 ```
 
 ## Invocation
