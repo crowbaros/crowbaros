@@ -40,25 +40,30 @@ pub(crate) struct SourceFile<'a, P> {
     pub(crate) code: Vec<Token>,
     /// Whether the whole file is test code, as [`test_only_files`] decides.
     pub(crate) test_only: bool,
+    /// The modules it declares with a file of their own, tests included.
+    pub(crate) declares: Vec<DeclaredModule>,
 }
 
 /// Reads each file's tokens and decides which are test code: the one
 /// definition every check of the sources uses.
 pub(crate) fn read_code<P: AsRef<Path>>(files: &[(P, String)]) -> Vec<SourceFile<'_, P>> {
     let tokens: Vec<Vec<Token>> = files.iter().map(|(_, source)| code_tokens(source)).collect();
-    let listed: Vec<(&Path, &[Token])> = files
+    let declared: Vec<(&Path, Vec<DeclaredModule>)> = files
         .iter()
         .zip(&tokens)
-        .map(|((path, _), tokens)| (path.as_ref(), tokens.as_slice()))
+        .map(|((path, _), tokens)| (path.as_ref(), declared_modules(tokens)))
         .collect();
+    let test_only = test_only_files(&declared);
     files
         .iter()
         .zip(&tokens)
-        .zip(test_only_files(&listed))
-        .map(|(((path, _), tokens), test_only)| SourceFile {
+        .zip(declared)
+        .zip(test_only)
+        .map(|((((path, _), tokens), (_, declares)), test_only)| SourceFile {
             path,
             code: without_test_items(tokens),
             test_only,
+            declares,
         })
         .collect()
 }
@@ -67,18 +72,15 @@ pub(crate) fn read_code<P: AsRef<Path>>(files: &[(P, String)]) -> Vec<SourceFile
 /// it is under `#[cfg(test)]`, or it is inside such a module. What a file is
 /// called decides nothing. The paths share one base, and each crate's
 /// sources are under a directory named `src` or at that base.
-pub(crate) fn test_only_files(files: &[(&Path, &[Token])]) -> Vec<bool> {
+pub(crate) fn test_only_files(files: &[(&Path, Vec<DeclaredModule>)]) -> Vec<bool> {
     let mut named = BTreeSet::new();
     let mut inside = Vec::new();
-    for &(path, tokens) in files {
+    for (path, declares) in files {
         let beside = path.parent().unwrap_or(Path::new(""));
         let own = module_folder(path);
-        for module in declared_modules(tokens) {
-            if !module.test_only {
-                continue;
-            }
+        for module in declares.iter().filter(|module| module.test_only) {
             let within = module.inside.iter().fold(own.clone(), |folder, name| folder.join(name));
-            match module.file {
+            match &module.file {
                 Some(file) if module.inside.is_empty() => {
                     named.insert(beside.join(file));
                 }
@@ -87,14 +89,14 @@ pub(crate) fn test_only_files(files: &[(&Path, &[Token])]) -> Vec<bool> {
                 }
                 None => {
                     named.insert(within.join(format!("{}.rs", module.name)));
-                    inside.push(within.join(module.name));
+                    inside.push(within.join(&module.name));
                 }
             }
         }
     }
     files
         .iter()
-        .map(|&(path, _)| named.contains(path) || inside.iter().any(|folder| path.starts_with(folder)))
+        .map(|(path, _)| named.contains(*path) || inside.iter().any(|folder| path.starts_with(folder)))
         .collect()
 }
 
@@ -122,16 +124,17 @@ pub(crate) fn is_binary_root(path: &Path) -> bool {
     })
 }
 
-struct DeclaredModule {
-    inside: Vec<String>,
-    name: String,
-    file: Option<String>,
-    test_only: bool,
+/// A module declared with a file of its own: `mod name;`.
+pub(crate) struct DeclaredModule {
+    /// The modules written around the declaration in the same file.
+    pub(crate) inside: Vec<String>,
+    pub(crate) name: String,
+    /// The file a `#[path]` gives it.
+    pub(crate) file: Option<String>,
+    /// Whether it, or a module around it, is under `#[cfg(test)]`.
+    pub(crate) test_only: bool,
 }
 
-/// Every module the tokens declare with a file of its own, with the modules
-/// written around it, the file a `#[path]` gives it, and whether it or a
-/// module around it is under `#[cfg(test)]`.
 fn declared_modules(tokens: &[Token]) -> Vec<DeclaredModule> {
     let mut declared = Vec::new();
     let mut open: Vec<(usize, String, bool)> = Vec::new();
@@ -400,11 +403,9 @@ mod tests {
     use super::*;
 
     fn test_only(files: &[(&str, &str)]) -> Vec<&'static str> {
-        let tokens: Vec<Vec<Token>> = files.iter().map(|&(_, source)| code_tokens(source)).collect();
-        let listed: Vec<(&Path, &[Token])> = files
+        let listed: Vec<(&Path, Vec<DeclaredModule>)> = files
             .iter()
-            .zip(&tokens)
-            .map(|(&(path, _), tokens)| (Path::new(path), tokens.as_slice()))
+            .map(|&(path, source)| (Path::new(path), declared_modules(&code_tokens(source))))
             .collect();
         let paths: Vec<&'static str> = files
             .iter()
