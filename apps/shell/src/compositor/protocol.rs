@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use anyhow::{Result, bail};
 pub(crate) use crowbar_protocol::lever::AGENT_WORKSPACE;
+use crowbar_protocol::settings_bridge;
 use serde::{Deserialize, Serialize};
 use std::{io::Read, os::unix::net::UnixStream, time::Duration};
 
@@ -223,18 +224,117 @@ pub(crate) struct ShareTake {
     pub(crate) target: Option<String>,
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize)]
 pub(crate) struct SharesGrantRequest<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) clipboard_scope: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) clipboard_token: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) visual_kind: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) visual_target: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) visual_scope: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) visual_token: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) use_kind: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) use_target: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) use_scope: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) use_token: Option<&'a str>,
+}
+
+/// One request of the shell's control channel, as Fulcrum reads it: `op`
+/// names it, and its fields follow in the order the contract writes them
+/// (`compositor/tests/fixtures/shell-control/`). A field that is `None` is
+/// left out.
+#[derive(Serialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub(super) enum ControlRequest<'a> {
+    Snapshot,
+    PrepareScreenshot,
+    FocusWorkspace {
+        id: i32,
+    },
+    FocusWindow {
+        id: &'a str,
+    },
+    MoveWindow {
+        id: &'a str,
+        workspace: i32,
+    },
+    CloseWindow {
+        id: &'a str,
+    },
+    ShowAgentWorkspace {
+        thread: &'a str,
+    },
+    ReturnWindow {
+        id: &'a str,
+    },
+    Launching,
+    SetTheme {
+        focused: String,
+        unfocused: String,
+        background: String,
+    },
+    Lock,
+    Unlock,
+    FocusAgent,
+    UnfocusAgent,
+    ClipboardStart,
+    ClipboardHistory,
+    ClipboardClear,
+    GrantShare {
+        thread: &'a str,
+        kind: &'a str,
+        scope: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        target: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        token: Option<&'a str>,
+    },
+    GrantShares {
+        thread: &'a str,
+        #[serde(flatten)]
+        shares: &'a SharesGrantRequest<'a>,
+    },
+    RevokeShare {
+        thread: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        kind: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        target: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        token: Option<&'a str>,
+    },
+    BindShare {
+        from: &'a str,
+        thread: &'a str,
+    },
+    ListShares,
+    StopAgent,
+    ResumeAgent,
+    AskYoloMode,
+    YoloModeOff,
+    AskRootAllowance {
+        thread: &'a str,
+    },
+    EndRootAllowance {
+        thread: &'a str,
+    },
+    /// A request of the settings bridge, which this channel carries under
+    /// the names `crowbar_protocol::settings_bridge` gives it.
+    #[serde(untagged)]
+    Settings(settings_bridge::Request),
+    /// A `configure_*` request of the settings bridge that the settings
+    /// bridge's server has checked and built, passed on as it is.
+    #[serde(untagged)]
+    Configure(serde_json::Value),
 }
 
 /// What the shell asks of the compositor it runs under: the windows and
@@ -448,7 +548,7 @@ pub(super) const CONTROL_VERSION: u32 = crowbar_ipc::frames::VERSION_1;
 /// One message as the compositor's control channel frames it: its length in
 /// four bytes, the most significant first, and then the JSON
 /// (`compositor/README.md`, "The control channel").
-pub(super) fn frame(message: &serde_json::Value) -> Vec<u8> {
+pub(super) fn frame<T: Serialize + ?Sized>(message: &T) -> Vec<u8> {
     crowbar_ipc::frames::encode_frame(message)
 }
 

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 use anyhow::{Context, Result, bail};
 use crowbar_ipc::shell_control::AdoptError;
-use crowbar_protocol::settings_bridge::Op;
+use crowbar_protocol::settings_bridge;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::{io::Write, os::unix::net::UnixStream, sync::Mutex, time::Duration};
 
 use super::protocol::{
-    Adapter, CONTROL_VERSION, Event, Frames, SharesGrantRequest, SharesSnapshot, Snapshot, Target,
+    Adapter, CONTROL_VERSION, ControlRequest, Event, Frames, SharesGrantRequest, SharesSnapshot, Snapshot, Target,
     deliver_compositor_event, frame, parse_shares_message, snapshot_from,
 };
 use crate::channel::Sender;
@@ -96,7 +96,7 @@ impl Compositor {
 
     /// Sends one request and returns its reply. Events that arrive first are
     /// delivered and skipped.
-    fn request(&self, request: serde_json::Value) -> Result<serde_json::Value> {
+    fn request(&self, request: &ControlRequest<'_>) -> Result<serde_json::Value> {
         let mut guard = self
             .channel
             .lock()
@@ -127,12 +127,12 @@ impl Compositor {
 impl Channel {
     fn exchange(
         &mut self,
-        request: serde_json::Value,
+        request: &ControlRequest<'_>,
         events: Option<&Sender<Event>>,
     ) -> Result<serde_json::Value, Failure> {
         // A write that fails may have sent part of the frame.
         self.writer
-            .write_all(&frame(&request))
+            .write_all(&frame(request))
             .map_err(|error| Failure::Broken(error.into()))?;
         loop {
             let text = self.reader.next().map_err(|error| {
@@ -165,102 +165,104 @@ impl Channel {
 
 impl Adapter for Compositor {
     fn clipboard_start(&self) -> Result<()> {
-        self.request(serde_json::json!({"op":"clipboard_start"})).map(drop)
+        self.request(&ControlRequest::ClipboardStart).map(drop)
     }
 
     fn clipboard_history(&self, clear: bool) -> Result<Vec<String>> {
         if clear {
-            self.request(serde_json::json!({"op":"clipboard_clear"}))?;
+            self.request(&ControlRequest::ClipboardClear)?;
         }
-        let reply = self.request(serde_json::json!({"op":"clipboard_history"}))?;
+        let reply = self.request(&ControlRequest::ClipboardHistory)?;
         Ok(serde_json::from_value(reply["items"].clone())?)
     }
 
     fn set_theme(&self, colors: &crowbar_theme::ThemeColors) -> Result<()> {
-        self.request(serde_json::json!({
-            "op": "set_theme",
-            "focused": crowbar_theme::hex(colors.focus),
-            "unfocused": crowbar_theme::hex(colors.line),
-            "background": crowbar_theme::hex(colors.canvas),
-        }))
+        self.request(&ControlRequest::SetTheme {
+            focused: crowbar_theme::hex(colors.focus),
+            unfocused: crowbar_theme::hex(colors.line),
+            background: crowbar_theme::hex(colors.canvas),
+        })
         .map(drop)
     }
 
     fn snapshot(&self) -> Result<Snapshot> {
-        snapshot_from(self.request(serde_json::json!({"op": "snapshot"}))?)
+        snapshot_from(self.request(&ControlRequest::Snapshot)?)
     }
 
     fn focus_workspace(&self, id: i32) -> Result<()> {
-        self.request(serde_json::json!({"op": "focus_workspace", "id": id}))
-            .map(drop)
+        self.request(&ControlRequest::FocusWorkspace { id }).map(drop)
     }
 
     fn focus_window(&self, address: &str) -> Result<()> {
-        self.request(serde_json::json!({"op": "focus_window", "id": address}))
-            .map(drop)
+        self.request(&ControlRequest::FocusWindow { id: address }).map(drop)
     }
 
     fn show_agent_workspace(&self, thread: &str) -> Result<()> {
-        self.request(serde_json::json!({"op": "show_agent_workspace", "thread": thread}))
-            .map(drop)
+        self.request(&ControlRequest::ShowAgentWorkspace { thread }).map(drop)
     }
 
     fn move_window(&self, address: &str, workspace: i32) -> Result<()> {
-        self.request(serde_json::json!({"op": "move_window", "id": address, "workspace": workspace}))
+        self.request(&ControlRequest::MoveWindow { id: address, workspace })
             .map(drop)
     }
 
     fn return_window(&self, address: &str) -> Result<()> {
-        self.request(serde_json::json!({"op": "return_window", "id": address}))
-            .map(drop)
+        self.request(&ControlRequest::ReturnWindow { id: address }).map(drop)
     }
 
     fn close_window(&self, address: &str) -> Result<()> {
-        self.request(serde_json::json!({"op": "close_window", "id": address}))
-            .map(drop)
+        self.request(&ControlRequest::CloseWindow { id: address }).map(drop)
     }
 
     fn prepare_screenshot(&self) -> Result<Target> {
         Ok(serde_json::from_value(
-            self.request(serde_json::json!({"op":"prepare_screenshot"}))?,
+            self.request(&ControlRequest::PrepareScreenshot)?,
         )?)
     }
     fn launching(&self) -> Result<()> {
-        self.request(serde_json::json!({"op": "launching"})).map(drop)
+        self.request(&ControlRequest::Launching).map(drop)
     }
 
     fn lock(&self, locked: bool) -> Result<()> {
-        let op = if locked { "lock" } else { "unlock" };
-        self.request(serde_json::json!({ "op": op })).map(drop)
+        let request = if locked {
+            ControlRequest::Lock
+        } else {
+            ControlRequest::Unlock
+        };
+        self.request(&request).map(drop)
     }
 
     fn agent_keyboard(&self, to_surface: bool) -> Result<()> {
-        let op = if to_surface { "focus_agent" } else { "unfocus_agent" };
-        self.request(serde_json::json!({ "op": op })).map(drop)
+        let request = if to_surface {
+            ControlRequest::FocusAgent
+        } else {
+            ControlRequest::UnfocusAgent
+        };
+        self.request(&request).map(drop)
     }
 
     fn outputs(&self) -> Result<serde_json::Value> {
-        self.request(serde_json::json!({ "op": Op::Outputs.name() }))
+        self.request(&ControlRequest::Settings(settings_bridge::Request::Outputs))
     }
 
     fn configure_output(&self, request: serde_json::Value) -> Result<()> {
-        self.request(request).map(drop)
+        self.request(&ControlRequest::Configure(request)).map(drop)
     }
 
     fn input_config(&self) -> Result<serde_json::Value> {
-        self.request(serde_json::json!({ "op": Op::InputConfig.name() }))
+        self.request(&ControlRequest::Settings(settings_bridge::Request::InputConfig))
     }
 
     fn configure_input(&self, request: serde_json::Value) -> Result<()> {
-        self.request(request).map(drop)
+        self.request(&ControlRequest::Configure(request)).map(drop)
     }
 
     fn power_config(&self) -> Result<serde_json::Value> {
-        self.request(serde_json::json!({ "op": Op::PowerConfig.name() }))
+        self.request(&ControlRequest::Settings(settings_bridge::Request::PowerConfig))
     }
 
     fn configure_power(&self, request: serde_json::Value) -> Result<()> {
-        self.request(request).map(drop)
+        self.request(&ControlRequest::Configure(request)).map(drop)
     }
 
     fn grant_share(
@@ -271,114 +273,65 @@ impl Adapter for Compositor {
         scope: &str,
         token: Option<&str>,
     ) -> Result<()> {
-        let mut req = serde_json::json!({
-            "op": "grant_share",
-            "thread": thread,
-            "kind": kind,
-            "scope": scope,
-        });
-        if let Some(target) = target {
-            req["target"] = serde_json::Value::String(target.to_string());
-        }
-        if let Some(token) = token {
-            req["token"] = serde_json::Value::String(token.to_string());
-        }
-        self.request(req).map(drop)
-    }
-
-    fn grant_shares(&self, thread: &str, request: &SharesGrantRequest<'_>) -> Result<()> {
-        let mut req = serde_json::json!({
-            "op": "grant_shares",
-            "thread": thread,
-        });
-        if let Some(scope) = request.clipboard_scope {
-            req["clipboard_scope"] = serde_json::Value::String(scope.to_string());
-        }
-        if let Some(token) = request.clipboard_token {
-            req["clipboard_token"] = serde_json::Value::String(token.to_string());
-        }
-        if let Some(kind) = request.visual_kind {
-            req["visual_kind"] = serde_json::Value::String(kind.to_string());
-        }
-        if let Some(target) = request.visual_target {
-            req["visual_target"] = serde_json::Value::String(target.to_string());
-        }
-        if let Some(scope) = request.visual_scope {
-            req["visual_scope"] = serde_json::Value::String(scope.to_string());
-        }
-        if let Some(token) = request.visual_token {
-            req["visual_token"] = serde_json::Value::String(token.to_string());
-        }
-        if let Some(kind) = request.use_kind {
-            req["use_kind"] = serde_json::Value::String(kind.to_string());
-        }
-        if let Some(target) = request.use_target {
-            req["use_target"] = serde_json::Value::String(target.to_string());
-        }
-        if let Some(scope) = request.use_scope {
-            req["use_scope"] = serde_json::Value::String(scope.to_string());
-        }
-        if let Some(token) = request.use_token {
-            req["use_token"] = serde_json::Value::String(token.to_string());
-        }
-        self.request(req).map(drop)
-    }
-
-    fn revoke_share(&self, thread: &str, kind: Option<&str>, target: Option<&str>, token: Option<&str>) -> Result<()> {
-        let mut req = serde_json::json!({
-            "op": "revoke_share",
-            "thread": thread,
-        });
-        if let Some(kind) = kind {
-            req["kind"] = serde_json::Value::String(kind.to_string());
-        }
-        if let Some(target) = target {
-            req["target"] = serde_json::Value::String(target.to_string());
-        }
-        if let Some(token) = token {
-            req["token"] = serde_json::Value::String(token.to_string());
-        }
-        self.request(req).map(drop)
-    }
-
-    fn bind_share(&self, from: &str, thread: &str) -> Result<()> {
-        self.request(serde_json::json!({
-            "op": "bind_share",
-            "from": from,
-            "thread": thread,
-        }))
+        self.request(&ControlRequest::GrantShare {
+            thread,
+            kind,
+            scope,
+            target,
+            token,
+        })
         .map(drop)
     }
 
+    fn grant_shares(&self, thread: &str, request: &SharesGrantRequest<'_>) -> Result<()> {
+        self.request(&ControlRequest::GrantShares {
+            thread,
+            shares: request,
+        })
+        .map(drop)
+    }
+
+    fn revoke_share(&self, thread: &str, kind: Option<&str>, target: Option<&str>, token: Option<&str>) -> Result<()> {
+        self.request(&ControlRequest::RevokeShare {
+            thread,
+            kind,
+            target,
+            token,
+        })
+        .map(drop)
+    }
+
+    fn bind_share(&self, from: &str, thread: &str) -> Result<()> {
+        self.request(&ControlRequest::BindShare { from, thread }).map(drop)
+    }
+
     fn list_shares(&self) -> Result<SharesSnapshot> {
-        let reply = self.request(serde_json::json!({ "op": "list_shares" }))?;
+        let reply = self.request(&ControlRequest::ListShares)?;
         Ok(parse_shares_message(&reply)?)
     }
 
     fn stop_agent(&self) -> Result<()> {
-        self.request(serde_json::json!({ "op": "stop_agent" })).map(drop)
+        self.request(&ControlRequest::StopAgent).map(drop)
     }
 
     fn resume_agent(&self) -> Result<()> {
-        self.request(serde_json::json!({ "op": "resume_agent" })).map(drop)
+        self.request(&ControlRequest::ResumeAgent).map(drop)
     }
 
     fn ask_yolo_mode(&self) -> Result<()> {
-        self.request(serde_json::json!({ "op": "ask_yolo_mode" })).map(drop)
+        self.request(&ControlRequest::AskYoloMode).map(drop)
     }
 
     fn yolo_mode_off(&self) -> Result<()> {
-        self.request(serde_json::json!({ "op": "yolo_mode_off" })).map(drop)
+        self.request(&ControlRequest::YoloModeOff).map(drop)
     }
 
     fn ask_root_allowance(&self, thread: &str) -> Result<()> {
-        self.request(serde_json::json!({ "op": "ask_root_allowance", "thread": thread }))
-            .map(drop)
+        self.request(&ControlRequest::AskRootAllowance { thread }).map(drop)
     }
 
     fn end_root_allowance(&self, thread: &str) -> Result<()> {
-        self.request(serde_json::json!({ "op": "end_root_allowance", "thread": thread }))
-            .map(drop)
+        self.request(&ControlRequest::EndRootAllowance { thread }).map(drop)
     }
 
     fn pump(&self) {
