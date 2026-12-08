@@ -93,9 +93,11 @@ const UNSAFE_FILES: &[(&str, &str)] = &[
     ),
 ];
 
-/// The files and folders the person's settings and the system's themes are
+/// The files and folders the person's settings and what the system ships are
 /// kept in, each with the one crate that names it. Every other crate takes
-/// the name from that crate, so each has one definition of where it is.
+/// the name from that crate, so each has one definition of where it is. A
+/// name is spelled wherever a string holds it as whole path segments: at the
+/// string's start or after a `/`, and at its end or before a `/`.
 const SETTINGS_FILE_OWNERS: &[(&str, &str)] = &[
     ("appearance.json", "libs/crowbar-theme"),
     ("current-theme.json", "libs/crowbar-theme"),
@@ -108,12 +110,42 @@ const SETTINGS_FILE_OWNERS: &[(&str, &str)] = &[
     ("files.json", "apps/files"),
     (".config/crowbaros", "libs/crowbar-fs"),
     ("/usr/share/crowbaros/themes", "libs/crowbar-theme"),
+    ("/usr/share/crowbaros-shell", "libs/crowbar-theme"),
+    ("/usr/share/crowbaros/recipes", "libs/crowbar-actions"),
 ];
 
 /// Words that carry a meaning between programs, each with the one crate
 /// that writes and reads them. Text that holds such words anywhere else,
 /// outside tests, is a second definition of what they mean.
 const PHRASE_OWNERS: &[(&str, &str)] = &[("at Fulcrum's ask", "libs/crowbar-ipc")];
+
+/// Strings outside an owner's crate that still spell a name of
+/// [`SETTINGS_FILE_OWNERS`] or words of [`PHRASE_OWNERS`], each as its file
+/// and the string as the source has it. No other string may, and an entry
+/// its file no longer holds must leave the list, so it can only shrink.
+const STILL_SPELLED: &[(&str, &str)] = &[
+    (
+        "apps/lever-settings/src/gallery.rs",
+        "/home/crowbar/.config/crowbaros/{}",
+    ),
+    (
+        "apps/lever-settings/src/gallery.rs",
+        "/usr/share/crowbaros/recipes/{recipe}.toml",
+    ),
+    (
+        "apps/lever-settings/src/gallery.rs",
+        "~/.config/crowbaros/harnesses/opencode-work",
+    ),
+    ("lever/src/settings.rs", "~/.config/crowbaros/harnesses/{}"),
+    (
+        "libs/crowbar-actions/src/describe/vendor_apps.rs",
+        "List every vendor-app recipe CrowbarOS ships ({}) or the person created (~/.config/crowbaros/recipes) — such as antigravity-cli, claude-code, codex, google-chrome, and t3-code — along with whether each is installed and its reported version. Runs as the person with no root and no ask. Check this before installing a vendor app; if no recipe exists yet, create one with vendor-apps save.",
+    ),
+    (
+        "libs/crowbar-actions/src/describe/vendor_apps.rs",
+        "Validate and save a vendor-app recipe in ~/.config/crowbaros/recipes/<name>.toml so vendor-apps install, update, remove, and Packages can manage the app. Pass either a structured 'recipe' object (matching the schema below) or raw 'toml' text, never both. Set check_release=true to verify the upstream release, asset for this machine, and its checksum (a SHA-256, or the SHA-512 a release manifest gives) against the vendor's origin before saving. A person's recipe takes precedence over a shipped recipe of the same name. Runs as the person with no root and no ask.",
+    ),
+];
 
 /// Runtime paths and environment names that two crates of the root
 /// workspace still spell, outside tests. Every other string that starts
@@ -142,8 +174,9 @@ pub(crate) fn check_names_with_one_owner(repo_root: &Path, member_manifests: &[P
         .into_iter()
         .map(|(path, source)| (path.to_string_lossy().replace('\\', "/"), source))
         .collect();
-    errors.extend(settings_file_name_errors(&files, SETTINGS_FILE_OWNERS));
-    errors.extend(phrase_errors(&files, PHRASE_OWNERS));
+    let mut spelled = names_spelled_outside_their_owner(&files, SETTINGS_FILE_OWNERS);
+    spelled.extend(phrases_spelled_outside_their_owner(&files, PHRASE_OWNERS));
+    errors.extend(still_spelled_errors(&spelled, STILL_SPELLED));
     errors.extend(runtime_name_errors(&files, RUNTIME_NAMES_SPELLED_TWICE));
 }
 
@@ -195,8 +228,38 @@ fn runtime_name_errors(files: &[(String, String)], spelled_twice: &[&str]) -> Ve
     errors
 }
 
-fn phrase_errors(files: &[(String, String)], owners: &[(&str, &str)]) -> Vec<String> {
-    let mut errors = BTreeSet::new();
+/// A string outside an owner's crate that spells what the owner alone may.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Spelled {
+    path: String,
+    literal: String,
+    error: String,
+}
+
+/// The errors for each string of `spelled` that `still` does not excuse, and
+/// for each entry of `still` that excuses none.
+fn still_spelled_errors(spelled: &BTreeSet<Spelled>, still: &[(&str, &str)]) -> Vec<String> {
+    let excused = |found: &Spelled| still.contains(&(found.path.as_str(), found.literal.as_str()));
+    let mut errors: Vec<String> = spelled
+        .iter()
+        .filter(|found| !excused(found))
+        .map(|found| format!("{}: {}: {:?}", found.path, found.error, found.literal))
+        .collect();
+    for (path, literal) in still {
+        if !spelled
+            .iter()
+            .any(|found| found.path == *path && found.literal == *literal)
+        {
+            errors.push(format!(
+                "STILL_SPELLED lists {literal:?} in `{path}`, but the file no longer spells a name or words with one owner there: remove the entry"
+            ));
+        }
+    }
+    errors
+}
+
+fn phrases_spelled_outside_their_owner(files: &[(String, String)], owners: &[(&str, &str)]) -> BTreeSet<Spelled> {
+    let mut spelled = BTreeSet::new();
     for file in read_code(files) {
         if file.test_only {
             continue;
@@ -208,18 +271,33 @@ fn phrase_errors(files: &[(String, String)], owners: &[(&str, &str)]) -> Vec<Str
             };
             for (phrase, owner) in owners {
                 if text.contains(phrase) && !path.starts_with(&format!("{owner}/src/")) {
-                    errors.insert(format!(
-                        "{path}: the words `{phrase}` are written and read by `{owner}`; ask it what a message means and do not match its text"
-                    ));
+                    spelled.insert(Spelled {
+                        path: path.clone(),
+                        literal: text.clone(),
+                        error: format!(
+                            "the words `{phrase}` are written and read by `{owner}`; ask it what a message means and do not match its text"
+                        ),
+                    });
                 }
             }
         }
     }
-    errors.into_iter().collect()
+    spelled
 }
 
-fn settings_file_name_errors(files: &[(String, String)], owners: &[(&str, &str)]) -> Vec<String> {
-    let mut errors = BTreeSet::new();
+/// Whether `text` holds `name` as whole path segments: at its start or
+/// after a `/`, and at its end or before a `/`. A name that starts with a
+/// `/` brings that one with it.
+fn names_as_path_segments(text: &str, name: &str) -> bool {
+    text.match_indices(name).any(|(start, found)| {
+        let (before, after) = (&text[..start], &text[start + found.len()..]);
+        (before.is_empty() || before.ends_with('/') || name.starts_with('/'))
+            && (after.is_empty() || after.starts_with('/'))
+    })
+}
+
+fn names_spelled_outside_their_owner(files: &[(String, String)], owners: &[(&str, &str)]) -> BTreeSet<Spelled> {
+    let mut spelled = BTreeSet::new();
     for file in read_code(files) {
         if file.test_only {
             continue;
@@ -229,20 +307,20 @@ fn settings_file_name_errors(files: &[(String, String)], owners: &[(&str, &str)]
             let Token::Text(text) = token else {
                 continue;
             };
-            let names = |name: &str| {
-                text.strip_suffix(name)
-                    .is_some_and(|before| before.is_empty() || before.ends_with('/'))
-            };
-            if let Some((name, owner)) = owners.iter().find(|(name, _)| names(name))
-                && !path.starts_with(&format!("{owner}/src/"))
-            {
-                errors.insert(format!(
-                    "{path}: `{name}` is named by `{owner}`; take the name from there and do not spell it again"
-                ));
+            for (name, owner) in owners {
+                if names_as_path_segments(&text, name) && !path.starts_with(&format!("{owner}/src/")) {
+                    spelled.insert(Spelled {
+                        path: path.clone(),
+                        literal: text.clone(),
+                        error: format!(
+                            "`{name}` is named by `{owner}`; take the name from there and do not spell it again"
+                        ),
+                    });
+                }
             }
         }
     }
-    errors.into_iter().collect()
+    spelled
 }
 
 pub(crate) fn check_unsafe_code(repo_root: &Path, member_manifests: &[PathBuf], errors: &mut Vec<String>) {
@@ -301,6 +379,146 @@ fn unsafe_code_errors(files: &[(String, String)], allowed: &[(&str, &str)]) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn settings_file_name_errors(files: &[(String, String)], owners: &[(&str, &str)]) -> Vec<String> {
+        still_spelled_errors(&names_spelled_outside_their_owner(files, owners), &[])
+    }
+
+    fn phrase_errors(files: &[(String, String)], owners: &[(&str, &str)]) -> Vec<String> {
+        still_spelled_errors(&phrases_spelled_outside_their_owner(files, owners), &[])
+    }
+
+    #[test]
+    fn a_name_with_one_owner_is_matched_as_whole_path_segments() {
+        let name = ".config/crowbaros";
+        for spells_it in [
+            ".config/crowbaros",
+            "~/.config/crowbaros",
+            ".config/crowbaros/recipes",
+            "~/.config/crowbaros/harnesses/{slug}",
+            "{home}/.config/crowbaros/",
+        ] {
+            assert!(names_as_path_segments(spells_it, name), "{spells_it}");
+        }
+        for spells_another in [
+            ".config/crowbaros-shell",
+            ".config/crowbaros.d/recipes",
+            "my.config/crowbaros",
+            "~/.config/crowbarosd/x and ~/x.config/crowbaros",
+            "kept in .config/crowbaros, by default",
+            ".config",
+            "",
+        ] {
+            assert!(!names_as_path_segments(spells_another, name), "{spells_another}");
+        }
+        assert!(names_as_path_segments(
+            "~/.config/crowbaros-shell and ~/.config/crowbaros/themes",
+            name
+        ));
+
+        let rooted = "/usr/share/crowbaros/recipes";
+        assert!(names_as_path_segments(
+            "/usr/share/crowbaros/recipes/{recipe}.toml",
+            rooted
+        ));
+        assert!(names_as_path_segments("{root}/usr/share/crowbaros/recipes", rooted));
+        assert!(!names_as_path_segments("/usr/share/crowbaros/recipes.d", rooted));
+        assert!(!names_as_path_segments("/usr/share/crowbaros", rooted));
+    }
+
+    #[test]
+    fn a_folder_with_one_owner_is_not_spelled_with_more_path_after_it() {
+        let owners = [
+            (".config/crowbaros", "libs/crowbar-fs"),
+            ("appearance.json", "libs/crowbar-theme"),
+            ("/usr/share/crowbaros-shell", "libs/crowbar-theme"),
+        ];
+        let files = [
+            (
+                "libs/crowbar-fs/src/paths.rs".to_owned(),
+                "pub const CONFIG_DIR: &str = \".config/crowbaros\";\n".to_owned(),
+            ),
+            (
+                "libs/crowbar-theme/src/store.rs".to_owned(),
+                concat!(
+                    "pub const SHELL_ASSETS_DIR: &str = \"/usr/share/crowbaros-shell\";\n",
+                    "const SAVED: &str = \".config/crowbaros/appearance.json\";\n",
+                )
+                .to_owned(),
+            ),
+            (
+                "libs/crowbar-vendor-apps/src/store.rs".to_owned(),
+                concat!(
+                    "const RECIPES: &str = \".config/crowbaros/recipes\";\n",
+                    "const AGAIN: &str = \".config/crowbaros/recipes\";\n",
+                    "const OTHER: &str = \".config/crowbaros-recipes\";\n",
+                    "const ICONS: &str = \"/usr/share/crowbaros-shell/icons\";\n",
+                    "const SHELLS: &str = \"/usr/share/crowbaros-shells\";\n",
+                )
+                .to_owned(),
+            ),
+        ];
+        assert_eq!(
+            settings_file_name_errors(&files, &owners),
+            [
+                "libs/crowbar-theme/src/store.rs: `.config/crowbaros` is named by `libs/crowbar-fs`; take the name from there and do not spell it again: \".config/crowbaros/appearance.json\"",
+                "libs/crowbar-vendor-apps/src/store.rs: `.config/crowbaros` is named by `libs/crowbar-fs`; take the name from there and do not spell it again: \".config/crowbaros/recipes\"",
+                "libs/crowbar-vendor-apps/src/store.rs: `/usr/share/crowbaros-shell` is named by `libs/crowbar-theme`; take the name from there and do not spell it again: \"/usr/share/crowbaros-shell/icons\"",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_string_still_to_be_fixed_is_let_be_until_its_file_no_longer_holds_it() {
+        let names = [(".config/crowbaros", "libs/crowbar-fs")];
+        let phrases = [("mcp__crowbar__", "libs/crowbar-protocol")];
+        let files = [
+            (
+                "apps/lever-settings/src/state/wizard.rs".to_owned(),
+                "const HOME: &str = \"~/.config/crowbaros/harnesses/{slug}\";\nconst SAID: &str = \"kept in \\\"~/.config/crowbaros/\\\"\";\n".to_owned(),
+            ),
+            (
+                "lever/src/mcp.rs".to_owned(),
+                "fn full(name: &str) -> String { format!(\"mcp__crowbar__{name}\") }\n".to_owned(),
+            ),
+        ];
+        let spelled = |files: &[(String, String)]| {
+            let mut spelled = names_spelled_outside_their_owner(files, &names);
+            spelled.extend(phrases_spelled_outside_their_owner(files, &phrases));
+            spelled
+        };
+        let still = [
+            (
+                "apps/lever-settings/src/state/wizard.rs",
+                "~/.config/crowbaros/harnesses/{slug}",
+            ),
+            (
+                "apps/lever-settings/src/state/wizard.rs",
+                "kept in \\\"~/.config/crowbaros/\\\"",
+            ),
+            ("lever/src/mcp.rs", "mcp__crowbar__{name}"),
+        ];
+        assert_eq!(still_spelled_errors(&spelled(&files), &still), Vec::<String>::new());
+
+        assert_eq!(
+            still_spelled_errors(&spelled(&files), &still[..1]),
+            [
+                "apps/lever-settings/src/state/wizard.rs: `.config/crowbaros` is named by `libs/crowbar-fs`; take the name from there and do not spell it again: \"kept in \\\\\\\"~/.config/crowbaros/\\\\\\\"\"",
+                "lever/src/mcp.rs: the words `mcp__crowbar__` are written and read by `libs/crowbar-protocol`; ask it what a message means and do not match its text: \"mcp__crowbar__{name}\"",
+            ]
+        );
+
+        assert_eq!(
+            still_spelled_errors(&spelled(&files[..1]), &still),
+            [
+                "STILL_SPELLED lists \"mcp__crowbar__{name}\" in `lever/src/mcp.rs`, but the file no longer spells a name or words with one owner there: remove the entry"
+            ]
+        );
+        let elsewhere = [("lever/src/mcp.rs", "~/.config/crowbaros/harnesses/{slug}")];
+        let errors = still_spelled_errors(&spelled(&files[..1]), &elsewhere);
+        assert_eq!(errors.len(), 3, "{errors:?}");
+        assert!(errors[2].starts_with("STILL_SPELLED lists "), "{errors:?}");
+    }
 
     #[test]
     fn a_settings_file_is_named_in_one_crate_and_nowhere_else() {
