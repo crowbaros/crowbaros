@@ -271,8 +271,8 @@ impl State {
             self.drop_focus_from(surface);
             self.shares_agent_surface_check();
         } else if focus_changed {
-            if !takes_keys && self.seat.desktop_keyboard_focus == Some(surface) {
-                self.seat.desktop_keyboard_focus = None;
+            if !takes_keys && self.desktop_keyboard_focus() == Some(surface) {
+                self.forget_desktop_keyboard_focus();
             }
             self.refresh_keyboard_focus();
         }

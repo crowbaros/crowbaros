@@ -112,7 +112,7 @@ impl State {
         }
         self.agent.wants_keyboard = false;
         let before = self.agent.keyboard_before.take();
-        let focus = self.seat.desktop_keyboard_focus;
+        let focus = self.desktop_keyboard_focus();
         if focus.is_some() && focus != self.agent_surface() {
             return Ok(());
         }
@@ -126,7 +126,7 @@ impl State {
     /// the keyboard goes anywhere else.
     pub(crate) fn note_focus_for_agent(&mut self, next: Option<SurfaceId>) {
         let agent = self.agent_surface();
-        let current = self.seat.desktop_keyboard_focus;
+        let current = self.desktop_keyboard_focus();
         if next.is_none() || next != agent {
             self.agent.keyboard_before = None;
         } else if current != agent {
@@ -184,9 +184,9 @@ impl State {
     fn agent_has_keyboard(&self) -> bool {
         // A thread's ask over the surface borrows keyboard focus while the surface still holds it.
         let focus = if self.ask_is_threads() && self.ask_takes_keyboard() {
-            self.seat.desktop_keyboard_focus
+            self.desktop_keyboard_focus()
         } else {
-            self.seat.keyboard_focus
+            self.keyboard_focus_surface()
         };
         let focus = focus.map(|focus| self.root_of(focus));
         focus.is_some() && focus == self.agent_surface()
@@ -198,7 +198,7 @@ impl State {
         let focus = if self.agent_has_keyboard() {
             self.agent.keyboard_before
         } else {
-            self.seat.keyboard_focus
+            self.keyboard_focus_surface()
         };
         focus.map(|focus| self.root_of(focus)).filter(|root| {
             self.window_stack()

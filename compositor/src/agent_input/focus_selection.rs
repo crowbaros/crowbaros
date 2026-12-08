@@ -574,7 +574,7 @@ impl State {
     }
 
     pub(super) fn ensure_agent_keyboard(&mut self, thread: &str) -> Option<&mut Keyboard> {
-        let layout = self.seat.input.layout.clone();
+        let layout = self.input_config().layout.clone();
         let entry = self.agent_input.threads.entry(thread.to_string()).or_default();
         if entry.keyboard.is_none() {
             let names = KeymapNames {

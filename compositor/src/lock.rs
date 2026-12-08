@@ -51,7 +51,7 @@ impl State {
         log::info!("session locked by={by}");
         self.grab = None;
         self.cancel_drag();
-        self.seat.drag_press = None;
+        self.forget_drag_press();
         self.lock.engage();
         self.ask_on_lock();
         self.clear_clipboard_history();
@@ -60,8 +60,8 @@ impl State {
         self.arm_idle_timer();
         self.lock.shown_from_next_draw(&self.outputs);
         self.refresh_keyboard_focus();
-        self.seat.pointer_focus = None;
-        self.seat.cursor = None;
+        self.forget_pointer_focus();
+        self.set_client_cursor(None);
         self.refresh_pointer_focus();
         self.control_event("locked");
         self.queue_redraw_all();
@@ -79,8 +79,7 @@ impl State {
         self.agent_input_on_unlock();
         self.ask_on_unlock();
         let before = self
-            .seat
-            .desktop_keyboard_focus
+            .desktop_keyboard_focus()
             .map(|focus| self.root_of(focus))
             .filter(|focus| self.agent_surface() == Some(*focus) || self.window_is_shown(*focus));
         self.set_keyboard_focus(before);

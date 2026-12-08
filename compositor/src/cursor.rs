@@ -39,7 +39,7 @@ impl State {
         if self.drag_icon().is_some() {
             return PointerImage::Composited;
         }
-        let shape = match self.seat.cursor {
+        let shape = match self.client_cursor() {
             None => crate::xcursor::DEFAULT_SHAPE,
             Some(Cursor::Shape(shape)) => shape,
             Some(Cursor::Hidden) => return PointerImage::None,
@@ -65,7 +65,7 @@ impl State {
     /// The client's cursor surface lost the pointer, or is gone: the
     /// compositor's own image is shown.
     pub(crate) fn reset_cursor(&mut self) {
-        if self.seat.cursor.take().is_some() {
+        if self.take_client_cursor().is_some() {
             self.queue_redraw_all();
         }
     }

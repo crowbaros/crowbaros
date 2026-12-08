@@ -121,14 +121,14 @@ impl State {
     pub(crate) fn workspace_changed(&mut self) {
         self.note_workspaces_changed();
         self.agent_input_workspace_changed();
-        if let Some(focus) = self.seat.desktop_keyboard_focus {
+        if let Some(focus) = self.desktop_keyboard_focus() {
             let root = self.root_of(focus);
             let hidden = self.window_stack().iter().any(|window| window.surface == root) && !self.window_is_shown(root);
             let popup_of_hidden = self.toplevel_of(root).is_some_and(|toplevel| {
                 self.window_stack().iter().any(|window| window.surface == toplevel) && !self.window_is_shown(toplevel)
             });
             if hidden || popup_of_hidden {
-                self.seat.desktop_keyboard_focus = None;
+                self.forget_desktop_keyboard_focus();
                 self.refresh_keyboard_focus();
             }
         }

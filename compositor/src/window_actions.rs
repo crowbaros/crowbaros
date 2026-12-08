@@ -204,7 +204,7 @@ impl State {
 
     /// The window that has the person's keyboard, or whose popup has it.
     fn keyboard_window(&self) -> Option<SurfaceId> {
-        self.window_of_focus(self.seat.keyboard_focus?)
+        self.window_of_focus(self.keyboard_focus_surface()?)
     }
 
     /// The windows the person's keys go to: the one that has the keyboard
@@ -214,8 +214,8 @@ impl State {
     /// has gone; Fulcrum forgets it once the keyboard goes anywhere else.
     fn keyboard_windows(&self) -> Vec<SurfaceId> {
         [
-            self.seat.keyboard_focus,
-            self.seat.desktop_keyboard_focus,
+            self.keyboard_focus_surface(),
+            self.desktop_keyboard_focus(),
             self.agent_keyboard_before(),
         ]
         .into_iter()
@@ -253,7 +253,7 @@ impl State {
             Action::Move(window, workspace) => {
                 keyboard.contains(&window) && self.workspace_of(window) != Some(workspace)
             }
-            Action::Focus(window) => self.seat.keyboard_focus.map(|focus| self.root_of(focus)) != Some(window),
+            Action::Focus(window) => self.keyboard_focus_surface().map(|focus| self.root_of(focus)) != Some(window),
             // Count Close as moving keyboard because apps may open a prompt (e.g. "Save changes?") that takes focus.
             Action::Close(_) => true,
         }

@@ -878,7 +878,7 @@ impl State {
                 self.leave_client_keyboard(client_id);
                 // Reset any virtual keymap back to the person's.
                 self.ensure_client_keymap(client_id, None);
-                if let Some(human_focus) = self.seat.keyboard_focus
+                if let Some(human_focus) = self.keyboard_focus_surface()
                     && self.surface(human_focus).is_some_and(|s| s.client == client_id)
                 {
                     self.ensure_human_keyboard_focus(human_focus);

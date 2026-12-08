@@ -323,7 +323,7 @@ impl State {
                     return false;
                 }
                 let agent = self.agent_surface();
-                agent.is_some() && self.seat.desktop_keyboard_focus.map(|focus| self.root_of(focus)) == agent
+                agent.is_some() && self.desktop_keyboard_focus().map(|focus| self.root_of(focus)) == agent
             }
             Some(_) => true,
             None => false,
@@ -346,7 +346,7 @@ impl State {
                 );
                 let (px, py) = (self.pointer_at().0.floor() as i32, self.pointer_at().1.floor() as i32);
                 // Let an in-progress grab, drag, or button press keep the pointer until it ends.
-                let busy = self.grab.is_some() || self.dragging() || !self.seat.buttons.is_empty();
+                let busy = self.grab.is_some() || self.dragging() || self.any_button_held();
                 active.pressed.is_some() || active.dragging_scrollbar || (rect_contains(region, px, py) && !busy)
             }
             Some(_) => true,
@@ -360,7 +360,7 @@ impl State {
         let Some(agent) = self.agent_surface() else {
             return;
         };
-        if self.seat.desktop_keyboard_focus.map(|focus| self.root_of(focus)) == Some(agent) {
+        if self.desktop_keyboard_focus().map(|focus| self.root_of(focus)) == Some(agent) {
             return;
         }
         if self.is_agent_window(agent) {

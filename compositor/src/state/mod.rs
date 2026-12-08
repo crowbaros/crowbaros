@@ -25,6 +25,7 @@ use crate::{
 mod events;
 mod placement;
 mod questions;
+mod seat;
 
 /// What became of one request to draw an output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

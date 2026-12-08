@@ -223,7 +223,7 @@ impl State {
         }
         self.window_shown(surface);
         // Mark unfocused human windows as needing attention, but not thread windows (shown in their agent workspace).
-        let focused = self.seat.keyboard_focus.map(|focus| self.root_of(focus)) == Some(surface);
+        let focused = self.keyboard_focus_surface().map(|focus| self.root_of(focus)) == Some(surface);
         if let Some(window) = self.window_mut(surface) {
             window.attention = !focused && window.thread.is_none();
         }
@@ -366,8 +366,7 @@ impl State {
             // Protect ongoing typing after `starting_app` by leaving newly mapped windows beneath the active window (ADR 0057).
             None if self.holds_keyboard_for_a_starting_app() => {
                 if let Some(typed_in) = self
-                    .seat
-                    .desktop_keyboard_focus
+                    .desktop_keyboard_focus()
                     .and_then(|focus| self.window_of_focus(focus))
                 {
                     crate::log::info!(
@@ -379,8 +378,7 @@ impl State {
             }
             None => true,
             Some(parent) => self
-                .seat
-                .desktop_keyboard_focus
+                .desktop_keyboard_focus()
                 .map(|focus| self.root_of(focus))
                 .is_some_and(|root| root == parent || self.toplevel_of(root) == Some(parent)),
         };

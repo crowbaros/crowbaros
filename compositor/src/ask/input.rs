@@ -228,7 +228,7 @@ impl State {
         if !self.ask_live() || vertical == 0.0 {
             return;
         }
-        let sign = if self.seat.input.natural_scroll { -1.0 } else { 1.0 };
+        let sign = if self.input_config().natural_scroll { -1.0 } else { 1.0 };
         let pixels = (vertical * sign * 3.0).round() as i32;
         let step = if pixels == 0 {
             if vertical * sign > 0.0 {

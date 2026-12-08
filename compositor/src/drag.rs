@@ -366,11 +366,10 @@ impl State {
 
     pub(crate) fn drag_surface_unmapped(&mut self, surface: SurfaceId) {
         if self
-            .seat
-            .drag_press
+            .drag_press()
             .is_some_and(|(origin, _)| self.in_drag_subtree(origin, surface))
         {
-            self.seat.drag_press = None;
+            self.forget_drag_press();
         }
         let clear_press_threads: Vec<String> = self
             .agent_input

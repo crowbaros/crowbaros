@@ -28,8 +28,7 @@ use crate::{
 impl State {
     /// The client whose surface has the keyboard.
     pub(crate) fn keyboard_client(&self) -> Option<ClientId> {
-        self.seat
-            .keyboard_focus
+        self.keyboard_focus_surface()
             .and_then(|focus| self.surface(focus))
             .map(|surface| surface.client)
     }

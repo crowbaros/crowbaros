@@ -1,11 +1,6 @@
 use crate::{State, model::ids::SurfaceId};
 
 impl State {
-    /// The surface that has the keyboard.
-    pub(crate) fn keyboard_focus_surface(&self) -> Option<SurfaceId> {
-        self.seat.keyboard_focus
-    }
-
     /// Changes the desktop's focus. While locked, only a lock screen may
     /// take focus, without changing the desktop's focus underneath it.
     pub(crate) fn set_keyboard_focus(&mut self, surface: Option<SurfaceId>) {

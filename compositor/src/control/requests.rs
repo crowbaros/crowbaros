@@ -278,8 +278,7 @@ impl State {
     /// The snapshot's fields, as the reply and the event carry them.
     pub(super) fn snapshot_fields(&self) -> String {
         let active = self
-            .seat
-            .keyboard_focus
+            .keyboard_focus_surface()
             .map(|focus| self.root_of(focus))
             .filter(|root| {
                 self.window_stack()
@@ -403,7 +402,7 @@ impl State {
     }
 
     fn input_config_reply(&self) -> String {
-        let cfg = &self.seat.input;
+        let cfg = self.input_config();
         format!(
             "{{\"reply\":\"input_config\",\"layout\":{},\"repeat_rate\":{},\"repeat_delay\":{},\"pointer_speed\":{},\"natural_scroll\":{}}}",
             quote(&cfg.layout),
@@ -415,7 +414,7 @@ impl State {
     }
 
     fn configure_input(&mut self, request: &BTreeMap<String, Value>) -> Result<(), String> {
-        let mut next = self.seat.input.clone();
+        let mut next = self.input_config().clone();
         if let Some(value) = request.get("layout") {
             let Value::String(layout) = value else {
                 return Err("layout must be a string".into());

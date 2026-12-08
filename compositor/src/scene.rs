@@ -108,7 +108,7 @@ impl State {
             .unwrap_or(showing.len());
         let output_logical = output.logical_size();
         let output_bounds = Rect::new(0, 0, output_logical.0, output_logical.1);
-        let focused = self.seat.keyboard_focus.map(|focus| self.root_of(focus));
+        let focused = self.keyboard_focus_surface().map(|focus| self.root_of(focus));
         let windows = |windows: &[&Window], elements: &mut Vec<Element>| {
             for window in windows {
                 self.push_window(window, focused, origin, output_bounds, true, elements);
@@ -338,7 +338,7 @@ impl State {
             .unwrap_or(showing.len());
         let output_logical = output.logical_size();
         let output_bounds = Rect::new(0, 0, output_logical.0, output_logical.1);
-        let focused = self.seat.keyboard_focus.map(|focus| self.root_of(focus));
+        let focused = self.keyboard_focus_surface().map(|focus| self.root_of(focus));
         let windows = |windows: &[&Window], elements: &mut Vec<Element>| {
             for window in windows {
                 self.push_window(window, focused, origin, output_bounds, false, elements);
@@ -710,7 +710,7 @@ impl State {
                 &mut elements,
             );
         }
-        let own_shape = match self.seat.cursor {
+        let own_shape = match self.client_cursor() {
             None => Some(crate::xcursor::DEFAULT_SHAPE),
             Some(Cursor::Shape(shape)) => Some(shape),
             Some(Cursor::Hidden) => None,
@@ -788,7 +788,7 @@ impl State {
                 &mut elements,
             );
         }
-        let own_shape = match self.seat.cursor {
+        let own_shape = match self.client_cursor() {
             None => Some(crate::xcursor::DEFAULT_SHAPE),
             Some(Cursor::Shape(shape)) => Some(shape),
             Some(Cursor::Hidden) => None,

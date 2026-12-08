@@ -82,7 +82,7 @@ impl State {
             return Ok(());
         }
         self.cursor_theme.load(shape);
-        self.seat.cursor = Some(Cursor::Shape(shape));
+        self.set_client_cursor(Some(Cursor::Shape(shape)));
         self.queue_redraw_all();
         Ok(())
     }
