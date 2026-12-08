@@ -9,6 +9,8 @@ mod fulcrum;
 mod protocol;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wire_requests;
 
 pub(crate) use client::CompositorClient;
 #[cfg(test)]
