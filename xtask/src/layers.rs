@@ -51,6 +51,11 @@ const INSTALLER: &str = "crowbar-vendor-apps";
 const INSTALLING_APPS: &[&str] = &["crowbaros-lever-settings", "crowbaros-software"];
 const INSTALLER_ONLY_CRATES: &[&str] = &["ureq", "backhand", "liblzma", "ruzstd"];
 
+/// The `crowbar` command, which installs through [`INSTALLER`] and may name
+/// one of [`INSTALLER_ONLY_CRATES`] for its tests alone: they pack the
+/// releases they install from.
+const COMMAND: &str = "crowbar-cli";
+
 /// Every crate Cargo resolves into `crowbar-helpers` outside tests when the
 /// whole workspace is built, as Base builds it: all the code the process
 /// that acts as root is built from, with the features other crates turn on.
@@ -218,6 +223,17 @@ pub fn validate_graph(graph: &CrateGraph) -> Result<(), Vec<String>> {
             if dep.kind != DepKind::Dev && !allowed.contains(&dep.name.as_str()) {
                 errors.push(format!(
                     "`{name}` is linked into the root helper and may depend only on {allowed:?}, not `{}`",
+                    dep.name
+                ));
+            }
+        }
+    }
+
+    if let Some(node) = graph.crates.get(COMMAND) {
+        for dep in &node.deps {
+            if dep.kind != DepKind::Dev && INSTALLER_ONLY_CRATES.contains(&dep.name.as_str()) {
+                errors.push(format!(
+                    "`{COMMAND}` may name `{}` under `[dev-dependencies]` alone: its tests pack the releases they install from, and the command itself installs through `{INSTALLER}`",
                     dep.name
                 ));
             }
@@ -799,6 +815,34 @@ mod tests {
         assert_edge_rejected("crowbar-cli", "crowbar-person", DepKind::Normal);
         assert_edge_rejected("crowbaros-software", "crowbar-cli", DepKind::Normal);
         assert_edge_rejected("crowbar-launcher", "crowbar-cli", DepKind::Normal);
+    }
+
+    #[test]
+    fn the_crowbar_command_names_the_installers_crates_for_its_tests_alone() {
+        let with = |kind: DepKind| {
+            let mut graph = valid_baseline_graph();
+            let command = graph.crates.get_mut(COMMAND).unwrap();
+            for &name in INSTALLER_ONLY_CRATES {
+                command.deps.push(DepEdge {
+                    name: name.to_owned(),
+                    kind,
+                });
+            }
+            validate_graph(&graph)
+        };
+        with(DepKind::Dev).unwrap();
+        for kind in [DepKind::Normal, DepKind::Build] {
+            let errors = with(kind).unwrap_err();
+            assert_eq!(errors.len(), INSTALLER_ONLY_CRATES.len(), "{errors:?}");
+            for (error, name) in errors.iter().zip(INSTALLER_ONLY_CRATES) {
+                assert!(
+                    error.starts_with(&format!(
+                        "`crowbar-cli` may name `{name}` under `[dev-dependencies]` alone"
+                    )),
+                    "{errors:?}"
+                );
+            }
+        }
     }
 
     #[test]
