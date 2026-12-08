@@ -1607,6 +1607,7 @@ dependencies = [
  "flate2",
  "libc",
  "liblzma",
+ "rustix",
  "ruzstd",
  "serde",
  "serde_json",

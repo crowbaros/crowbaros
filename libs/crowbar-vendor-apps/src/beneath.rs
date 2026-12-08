@@ -4,11 +4,25 @@
 //! that other people or programs share; a file of the same name there is
 //! not the app's, so a link in the way is refused, never followed.
 
-use std::ffi::{CString, OsStr};
+use std::ffi::{CStr, CString, OsStr};
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
+
+use rustix::fs::{AtFlags, FileType, Mode, OFlags};
+
+const OPEN_HOME: OFlags = OFlags::RDONLY.union(OFlags::DIRECTORY).union(OFlags::CLOEXEC);
+const OPEN_FOLDER: OFlags = OPEN_HOME.union(OFlags::NOFOLLOW);
+const CREATE_FILE: OFlags = OFlags::WRONLY
+    .union(OFlags::CREATE)
+    .union(OFlags::EXCL)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+const OPEN_OR_CREATE_FILE: OFlags = OFlags::RDWR
+    .union(OFlags::CREATE)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
 
 /// A folder beneath the home, open, reached with no link followed.
 pub(crate) struct Dir {
@@ -40,28 +54,8 @@ fn plain_parts(relative: &Path) -> Result<Vec<&OsStr>, String> {
         .collect()
 }
 
-fn open_dir_at(dir: i32, name: &CString) -> io::Result<OwnedFd> {
-    // SAFETY: openat(2) with a valid dir fd and NUL-ended name; returns a newly owned fd.
-    let fd = unsafe {
-        libc::openat(
-            dir,
-            name.as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )
-    };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: fd is a new descriptor that nothing else owns.
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
-}
-
-fn check(result: libc::c_int) -> io::Result<()> {
-    if result < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
+fn open_dir_at(dir: &OwnedFd, name: &CStr) -> io::Result<OwnedFd> {
+    Ok(rustix::fs::openat(dir, name, OPEN_FOLDER, Mode::empty())?)
 }
 
 /// The folder `relative` names beneath `home`, each part opened with no
@@ -70,29 +64,22 @@ fn check(result: libc::c_int) -> io::Result<()> {
 pub(crate) fn dir(home: &Path, relative: &Path, create: bool) -> Result<Option<Dir>, String> {
     let home_c = c_name(home.as_os_str())?;
     // The home itself may be reached through a link, as /home sometimes is.
-    // SAFETY: open(2) with a NUL-ended path; the descriptor is owned below.
-    let fd = unsafe { libc::open(home_c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
-    if fd < 0 {
-        return Err(format!(
-            "cannot open {}: {}",
-            home.display(),
-            io::Error::last_os_error()
-        ));
-    }
-    // SAFETY: fd is a new descriptor that nothing else owns.
+    let fd = rustix::fs::openat(rustix::fs::CWD, home_c.as_c_str(), OPEN_HOME, Mode::empty())
+        .map_err(|e| format!("cannot open {}: {}", home.display(), io::Error::from(e)))?;
     let mut current = Dir {
-        fd: unsafe { OwnedFd::from_raw_fd(fd) },
+        fd,
         path: home.to_path_buf(),
     };
     for part in plain_parts(relative)? {
         let name = c_name(part)?;
         let path = current.path.join(part);
-        let opened = match open_dir_at(current.fd.as_raw_fd(), &name) {
+        let opened = match open_dir_at(&current.fd, &name) {
             Err(e) if e.kind() == io::ErrorKind::NotFound && create => {
-                // SAFETY: mkdirat(2) with a valid descriptor and NUL-ended name.
-                match check(unsafe { libc::mkdirat(current.fd.as_raw_fd(), name.as_ptr(), 0o755) }) {
-                    Ok(()) => open_dir_at(current.fd.as_raw_fd(), &name),
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => open_dir_at(current.fd.as_raw_fd(), &name),
+                match rustix::fs::mkdirat(&current.fd, name.as_c_str(), Mode::from_bits_retain(0o755))
+                    .map_err(io::Error::from)
+                {
+                    Ok(()) => open_dir_at(&current.fd, &name),
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => open_dir_at(&current.fd, &name),
                     Err(e) => Err(e),
                 }
             }
@@ -122,17 +109,11 @@ impl Dir {
     /// What is at `name` here, not following a link; None when nothing is.
     pub(crate) fn kind(&self, name: &OsStr) -> Option<Kind> {
         let name = c_name(name).ok()?;
-        // SAFETY: an all-zero stat is a valid value to be filled in.
-        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: fstatat(2) with a valid descriptor, NUL-ended name, and a stat to fill.
-        let result = unsafe { libc::fstatat(self.fd.as_raw_fd(), name.as_ptr(), &mut stat, libc::AT_SYMLINK_NOFOLLOW) };
-        if result != 0 {
-            return None;
-        }
-        Some(match stat.st_mode & libc::S_IFMT {
-            libc::S_IFREG => Kind::File,
-            libc::S_IFDIR => Kind::Dir,
-            libc::S_IFLNK => Kind::Link,
+        let stat = rustix::fs::statat(&self.fd, name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW).ok()?;
+        Some(match FileType::from_raw_mode(stat.st_mode) {
+            FileType::RegularFile => Kind::File,
+            FileType::Directory => Kind::Dir,
+            FileType::Symlink => Kind::Link,
             _ => Kind::Other,
         })
     }
@@ -141,19 +122,8 @@ impl Dir {
     pub(crate) fn read_link(&self, name: &OsStr) -> Option<PathBuf> {
         let name = c_name(name).ok()?;
         let mut buffer = vec![0u8; libc::PATH_MAX as usize];
-        // SAFETY: readlinkat(2) with a valid descriptor, name, and buffer of that length.
-        let n = unsafe {
-            libc::readlinkat(
-                self.fd.as_raw_fd(),
-                name.as_ptr(),
-                buffer.as_mut_ptr().cast(),
-                buffer.len(),
-            )
-        };
-        if n < 0 {
-            return None;
-        }
-        buffer.truncate(n as usize);
+        let n = rustix::fs::readlinkat_raw(&self.fd, name.as_c_str(), buffer.as_mut_slice()).ok()?;
+        buffer.truncate(n);
         Some(PathBuf::from(OsStr::from_bytes(&buffer)))
     }
 
@@ -166,9 +136,13 @@ impl Dir {
             Some(_) => {}
         }
         let c = c_name(name)?;
-        // SAFETY: unlinkat(2) with a valid descriptor and NUL-ended name.
-        check(unsafe { libc::unlinkat(self.fd.as_raw_fd(), c.as_ptr(), 0) })
-            .map_err(|e| format!("cannot remove {}: {e}", self.path.join(name).display()))?;
+        rustix::fs::unlinkat(&self.fd, c.as_c_str(), AtFlags::empty()).map_err(|e| {
+            format!(
+                "cannot remove {}: {}",
+                self.path.join(name).display(),
+                io::Error::from(e)
+            )
+        })?;
         Ok(true)
     }
 
@@ -194,33 +168,21 @@ impl Dir {
         use std::io::Write;
         let shown = self.path.join(name);
         let temporary = c_name(&temporary_name(name))?;
-        // SAFETY: unlinkat(2) with a valid descriptor and NUL-ended name.
-        let _ = unsafe { libc::unlinkat(self.fd.as_raw_fd(), temporary.as_ptr(), 0) };
-        // SAFETY: openat(2) with a valid descriptor, NUL-ended name, and a mode.
-        let fd = unsafe {
-            libc::openat(
-                self.fd.as_raw_fd(),
-                temporary.as_ptr(),
-                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                mode as libc::c_uint,
-            )
-        };
-        if fd < 0 {
-            return Err(format!(
-                "cannot write {}: {}",
-                shown.display(),
-                io::Error::last_os_error()
-            ));
-        }
-        // SAFETY: fd is a new descriptor that nothing else owns.
-        let mut file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+        let _ = rustix::fs::unlinkat(&self.fd, temporary.as_c_str(), AtFlags::empty());
+        let fd = rustix::fs::openat(
+            &self.fd,
+            temporary.as_c_str(),
+            CREATE_FILE,
+            Mode::from_bits_retain(mode),
+        )
+        .map_err(|e| format!("cannot write {}: {}", shown.display(), io::Error::from(e)))?;
+        let mut file = std::fs::File::from(fd);
         let written = file.write_all(bytes).and_then(|()| file.sync_all());
         drop(file);
         written
             .and_then(|()| self.rename_temporary(&temporary, name))
             .map_err(|e| {
-                // SAFETY: as above.
-                let _ = unsafe { libc::unlinkat(self.fd.as_raw_fd(), temporary.as_ptr(), 0) };
+                let _ = rustix::fs::unlinkat(&self.fd, temporary.as_c_str(), AtFlags::empty());
                 format!("cannot write {}: {e}", shown.display())
             })
     }
@@ -230,13 +192,12 @@ impl Dir {
         let shown = self.path.join(name);
         let temporary = c_name(&temporary_name(name))?;
         let target = c_name(target.as_os_str())?;
-        // SAFETY: unlinkat(2) and symlinkat(2) with a valid descriptor and NUL-ended strings.
-        let _ = unsafe { libc::unlinkat(self.fd.as_raw_fd(), temporary.as_ptr(), 0) };
-        check(unsafe { libc::symlinkat(target.as_ptr(), self.fd.as_raw_fd(), temporary.as_ptr()) })
+        let _ = rustix::fs::unlinkat(&self.fd, temporary.as_c_str(), AtFlags::empty());
+        rustix::fs::symlinkat(target.as_c_str(), &self.fd, temporary.as_c_str())
+            .map_err(io::Error::from)
             .and_then(|()| self.rename_temporary(&temporary, name))
             .map_err(|e| {
-                // SAFETY: as above.
-                let _ = unsafe { libc::unlinkat(self.fd.as_raw_fd(), temporary.as_ptr(), 0) };
+                let _ = rustix::fs::unlinkat(&self.fd, temporary.as_c_str(), AtFlags::empty());
                 format!("cannot link {}: {e}", shown.display())
             })
     }
@@ -249,9 +210,8 @@ impl Dir {
         self.remove_file(name)?;
         let name_c = c_name(name)?;
         let target_c = c_name(target.as_os_str())?;
-        // SAFETY: symlinkat(2) with a valid descriptor and NUL-ended strings.
-        check(unsafe { libc::symlinkat(target_c.as_ptr(), self.fd.as_raw_fd(), name_c.as_ptr()) })
-            .map_err(|e| format!("cannot link {}: {e}", shown.display()))
+        rustix::fs::symlinkat(target_c.as_c_str(), &self.fd, name_c.as_c_str())
+            .map_err(|e| format!("cannot link {}: {}", shown.display(), io::Error::from(e)))
     }
 
     /// Creates a new regular file `name` here, replacing any non-folder
@@ -261,33 +221,17 @@ impl Dir {
         let shown = self.path.join(name);
         self.remove_file(name)?;
         let c = c_name(name)?;
-        // SAFETY: openat(2) with a valid descriptor, NUL-ended name, and a mode.
-        let fd = unsafe {
-            libc::openat(
-                self.fd.as_raw_fd(),
-                c.as_ptr(),
-                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                0o600 as libc::c_uint,
-            )
-        };
-        if fd < 0 {
-            return Err(format!(
-                "cannot create {}: {}",
-                shown.display(),
-                io::Error::last_os_error()
-            ));
-        }
-        // SAFETY: fd is a new descriptor that nothing else owns.
-        Ok(std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) }))
+        rustix::fs::openat(&self.fd, c.as_c_str(), CREATE_FILE, Mode::from_bits_retain(0o600))
+            .map(std::fs::File::from)
+            .map_err(|e| format!("cannot create {}: {}", shown.display(), io::Error::from(e)))
     }
 
     /// Sets `file`'s mode via `fchmod(2)`, stripping special and group/other
     /// write bits.
     pub(crate) fn finish_file_mode(file: &std::fs::File, mode: u32, shown: &str) -> Result<(), String> {
         let safe_mode = mode & 0o755;
-        // SAFETY: fchmod(2) on an open file descriptor owned by the caller.
-        check(unsafe { libc::fchmod(file.as_raw_fd(), safe_mode as libc::mode_t) })
-            .map_err(|e| format!("cannot set the mode of {shown}: {e}"))
+        rustix::fs::fchmod(file, Mode::from_bits_retain(safe_mode))
+            .map_err(|e| format!("cannot set the mode of {shown}: {}", io::Error::from(e)))
     }
 
     /// Makes `name` a hard link to the regular file `target_name` in
@@ -307,26 +251,20 @@ impl Dir {
         }
         self.remove_file(name)?;
         let (target_c, name_c) = (c_name(target_name)?, c_name(name)?);
-        // SAFETY: linkat(2) with valid fds, NUL-ended names, and flags 0 (no symlink follow).
-        check(unsafe {
-            libc::linkat(
-                target_dir.fd.as_raw_fd(),
-                target_c.as_ptr(),
-                self.fd.as_raw_fd(),
-                name_c.as_ptr(),
-                0,
-            )
-        })
-        .map_err(|e| format!("cannot hard-link {}: {e}", shown.display()))
+        rustix::fs::linkat(
+            &target_dir.fd,
+            target_c.as_c_str(),
+            &self.fd,
+            name_c.as_c_str(),
+            AtFlags::empty(),
+        )
+        .map_err(|e| format!("cannot hard-link {}: {}", shown.display(), io::Error::from(e)))
     }
 
     fn same_dir(&self, other: &Dir) -> bool {
-        // SAFETY: zeroed stat filled by fstat(2) on valid owned descriptors.
-        let mut a: libc::stat = unsafe { std::mem::zeroed() };
-        let mut b: libc::stat = unsafe { std::mem::zeroed() };
-        let ok_a = unsafe { libc::fstat(self.fd.as_raw_fd(), &mut a) } == 0;
-        let ok_b = unsafe { libc::fstat(other.fd.as_raw_fd(), &mut b) } == 0;
-        ok_a && ok_b && a.st_dev == b.st_dev && a.st_ino == b.st_ino
+        let a = rustix::fs::fstat(&self.fd);
+        let b = rustix::fs::fstat(&other.fd);
+        matches!((a, b), (Ok(a), Ok(b)) if a.st_dev == b.st_dev && a.st_ino == b.st_ino)
     }
 
     /// The names of entries directly inside this open folder, read through
@@ -347,24 +285,22 @@ impl Dir {
 
     /// Sets this folder's mode, on the folder opened, never through a path.
     pub(crate) fn set_mode(&self, mode: u32) -> Result<(), String> {
-        // SAFETY: fchmod(2) on a descriptor this folder owns.
-        check(unsafe { libc::fchmod(self.fd.as_raw_fd(), mode as libc::mode_t) })
-            .map_err(|e| format!("cannot set the mode of {}: {e}", self.path.display()))
+        rustix::fs::fchmod(&self.fd, Mode::from_bits_retain(mode))
+            .map_err(|e| format!("cannot set the mode of {}: {}", self.path.display(), io::Error::from(e)))
     }
 
     /// Renames `from` to `to` in this folder, in one step, in place of
     /// what is at `to`.
     pub(crate) fn rename(&self, from: &OsStr, to: &OsStr) -> Result<(), String> {
         let (from_c, to_c) = (c_name(from)?, c_name(to)?);
-        // SAFETY: renameat(2) within one folder, by its descriptor, with NUL-ended names.
-        check(unsafe { libc::renameat(self.fd.as_raw_fd(), from_c.as_ptr(), self.fd.as_raw_fd(), to_c.as_ptr()) })
-            .map_err(|e| {
-                format!(
-                    "cannot move {} to {}: {e}",
-                    self.path.join(from).display(),
-                    self.path.join(to).display()
-                )
-            })
+        rustix::fs::renameat(&self.fd, from_c.as_c_str(), &self.fd, to_c.as_c_str()).map_err(|e| {
+            format!(
+                "cannot move {} to {}: {}",
+                self.path.join(from).display(),
+                self.path.join(to).display(),
+                io::Error::from(e)
+            )
+        })
     }
 
     /// Opens the regular file `name` here for reading and writing, made if
@@ -372,41 +308,23 @@ impl Dir {
     pub(crate) fn open_file(&self, name: &OsStr) -> Result<std::fs::File, String> {
         let shown = self.path.join(name);
         let c = c_name(name)?;
-        // SAFETY: openat(2) with a valid descriptor, NUL-ended name, and a mode.
-        let fd = unsafe {
-            libc::openat(
-                self.fd.as_raw_fd(),
-                c.as_ptr(),
-                libc::O_RDWR | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                0o644 as libc::c_uint,
-            )
-        };
-        if fd < 0 {
-            return Err(format!(
-                "cannot open {}: {}",
-                shown.display(),
-                io::Error::last_os_error()
-            ));
-        }
-        // SAFETY: fd is a new descriptor that nothing else owns.
-        let file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+        let fd = rustix::fs::openat(
+            &self.fd,
+            c.as_c_str(),
+            OPEN_OR_CREATE_FILE,
+            Mode::from_bits_retain(0o644),
+        )
+        .map_err(|e| format!("cannot open {}: {}", shown.display(), io::Error::from(e)))?;
+        let file = std::fs::File::from(fd);
         match file.metadata() {
             Ok(metadata) if metadata.is_file() => Ok(file),
             _ => Err(format!("{} is not a regular file", shown.display())),
         }
     }
 
-    fn rename_temporary(&self, temporary: &CString, name: &OsStr) -> io::Result<()> {
+    fn rename_temporary(&self, temporary: &CStr, name: &OsStr) -> io::Result<()> {
         let name = CString::new(name.as_bytes()).map_err(io::Error::other)?;
-        // SAFETY: renameat(2) within one folder, by its descriptor, with NUL-ended names.
-        check(unsafe {
-            libc::renameat(
-                self.fd.as_raw_fd(),
-                temporary.as_ptr(),
-                self.fd.as_raw_fd(),
-                name.as_ptr(),
-            )
-        })
+        Ok(rustix::fs::renameat(&self.fd, temporary, &self.fd, name.as_c_str())?)
     }
 }
 
@@ -422,6 +340,30 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::TempDir;
+
+    #[test]
+    fn each_open_passes_the_flags_it_names_and_no_other() {
+        let bits = |flags: libc::c_int| OFlags::from_bits_retain(flags as _);
+        assert_eq!(OPEN_HOME, bits(libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC));
+        assert_eq!(
+            OPEN_FOLDER,
+            bits(libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        );
+        assert_eq!(
+            CREATE_FILE,
+            bits(libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        );
+        assert_eq!(
+            OPEN_OR_CREATE_FILE,
+            bits(libc::O_RDWR | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        );
+        assert_eq!(
+            AtFlags::SYMLINK_NOFOLLOW,
+            AtFlags::from_bits_retain(libc::AT_SYMLINK_NOFOLLOW as _)
+        );
+        assert_eq!(AtFlags::empty().bits(), 0);
+        assert_eq!(Mode::from_bits_retain(0o4755).bits(), 0o4755);
+    }
 
     #[test]
     fn a_folder_is_reached_and_made_with_no_link_followed() {
