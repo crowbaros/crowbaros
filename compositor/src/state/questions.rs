@@ -268,4 +268,12 @@ impl State {
             .get_mut(&id)
             .expect("a surface lives as long as its object")
     }
+
+    /// Keep the focused lock screen, or use the first mapped one.
+    pub(crate) fn lock_screen(&self) -> Option<SurfaceId> {
+        self.mapped_layers()
+            .filter(|layer| self.is_lock_screen(layer.surface))
+            .min_by_key(|layer| self.seat.keyboard_focus != Some(layer.surface))
+            .map(|layer| layer.surface)
+    }
 }

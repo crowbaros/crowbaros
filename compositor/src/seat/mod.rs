@@ -34,38 +34,38 @@ pub(crate) const SEAT_VERSION: u32 = 7;
 
 /// The keyboard and pointer, and who has them.
 /// The Super keys, as evdev codes: left and right.
-const SUPER: [u32; 2] = [125, 126];
-const SHIFT: [u32; 2] = [42, 54];
-const CTRL: [u32; 2] = [29, 97];
-const ALT: [u32; 2] = [56, 100];
+pub(crate) const SUPER: [u32; 2] = [125, 126];
+pub(crate) const SHIFT: [u32; 2] = [42, 54];
+pub(crate) const CTRL: [u32; 2] = [29, 97];
+pub(crate) const ALT: [u32; 2] = [56, 100];
 /// Enter, and the keypad's Enter.
-const ENTER: [u32; 2] = [28, 96];
+pub(crate) const ENTER: [u32; 2] = [28, 96];
 /// Super, Shift, Ctrl, and Alt, each side: held as part of a chord, never
 /// its key.
-const MODIFIERS: [u32; 8] = [125, 126, 42, 54, 29, 97, 56, 100];
+pub(crate) const MODIFIERS: [u32; 8] = [125, 126, 42, 54, 29, 97, 56, 100];
 /// The keys 1 and 9 of the top row, and Escape.
-const KEY_ESC: u32 = 1;
-const KEY_1: u32 = 2;
-const KEY_9: u32 = 10;
-const KEY_0: u32 = 11;
-const KEY_S: u32 = 31;
-const KEY_PRINT: u32 = 99;
-const KEY_W: u32 = 17;
-const KEY_F: u32 = 33;
-const KEY_L: u32 = 38;
-const KEY_SPACE: u32 = 57;
-const KEY_UP: u32 = 103;
-const KEY_LEFT: u32 = 105;
-const KEY_RIGHT: u32 = 106;
-const KEY_DOWN: u32 = 108;
-const KEY_MUTE: u32 = 113;
-const KEY_VOLUMEDOWN: u32 = 114;
-const KEY_VOLUMEUP: u32 = 115;
-const KEY_BRIGHTNESSDOWN: u32 = 224;
-const KEY_BRIGHTNESSUP: u32 = 225;
-const KEY_MICMUTE: u32 = 248;
-const BTN_LEFT: u32 = 0x110;
-const BTN_RIGHT: u32 = 0x111;
+pub(crate) const KEY_ESC: u32 = 1;
+pub(crate) const KEY_1: u32 = 2;
+pub(crate) const KEY_9: u32 = 10;
+pub(crate) const KEY_0: u32 = 11;
+pub(crate) const KEY_S: u32 = 31;
+pub(crate) const KEY_PRINT: u32 = 99;
+pub(crate) const KEY_W: u32 = 17;
+pub(crate) const KEY_F: u32 = 33;
+pub(crate) const KEY_L: u32 = 38;
+pub(crate) const KEY_SPACE: u32 = 57;
+pub(crate) const KEY_UP: u32 = 103;
+pub(crate) const KEY_LEFT: u32 = 105;
+pub(crate) const KEY_RIGHT: u32 = 106;
+pub(crate) const KEY_DOWN: u32 = 108;
+pub(crate) const KEY_MUTE: u32 = 113;
+pub(crate) const KEY_VOLUMEDOWN: u32 = 114;
+pub(crate) const KEY_VOLUMEUP: u32 = 115;
+pub(crate) const KEY_BRIGHTNESSDOWN: u32 = 224;
+pub(crate) const KEY_BRIGHTNESSUP: u32 = 225;
+pub(crate) const KEY_MICMUTE: u32 = 248;
+pub(crate) const BTN_LEFT: u32 = 0x110;
+pub(crate) const BTN_RIGHT: u32 = 0x111;
 
 pub(crate) fn pointer_speed_multiplier(speed: i32) -> f64 {
     let clamped = speed.clamp(-10, 10) as f64;
@@ -305,7 +305,7 @@ mod hit;
 mod keyboard;
 mod pointer;
 
-fn media_key_event(key: u32) -> Option<&'static str> {
+pub(crate) fn media_key_event(key: u32) -> Option<&'static str> {
     match key {
         KEY_VOLUMEUP => Some("volume_up"),
         KEY_VOLUMEDOWN => Some("volume_down"),

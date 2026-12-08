@@ -31,7 +31,7 @@
 use std::time::Duration;
 
 pub use crate::model::lock::LOCK_NAMESPACE;
-use crate::{State, log, model::ids::SurfaceId};
+use crate::{State, log};
 
 /// What a locked display shows where no lock screen is: Nightwatch Void ground
 /// (`#030B13`), matching the lock screen's wallpaper edge.
@@ -101,14 +101,6 @@ impl State {
     /// The outputs that do not yet show the session locked, by name.
     pub(crate) fn lock_not_shown_on(&self) -> Vec<String> {
         self.lock.not_shown_on(&self.outputs)
-    }
-
-    /// Keep the focused lock screen, or use the first mapped one.
-    pub(crate) fn lock_screen(&self) -> Option<SurfaceId> {
-        self.mapped_layers()
-            .filter(|layer| self.is_lock_screen(layer.surface))
-            .min_by_key(|layer| self.seat.keyboard_focus != Some(layer.surface))
-            .map(|layer| layer.surface)
     }
 
     /// Locks the session after this long without input, or never. The idle

@@ -278,22 +278,6 @@ impl State {
         }
     }
 
-    /// A held commit's acquire point was signalled: it is applied now.
-    pub(crate) fn release_held(&mut self, id: SurfaceId) {
-        let Some(held) = self.explicit_sync.held.remove(&id) else {
-            return;
-        };
-        self.event_loop.remove(held.event.as_fd());
-        let Some(client) = self.surfaces.get(&id).map(|surface| surface.client) else {
-            return;
-        };
-        if let Err(error) = self.apply_commit(id, held.state)
-            && let Some(client) = self.clients.get_mut(&client)
-        {
-            client.post_error(error);
-        }
-    }
-
     /// The compositor is done with a buffer: its release point is signalled.
     pub(crate) fn signal_release(release: Option<Point>) {
         if let Some(release) = release

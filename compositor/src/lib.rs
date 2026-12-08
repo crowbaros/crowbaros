@@ -44,6 +44,7 @@ mod grabs;
 pub mod identity;
 mod idle_inhibit;
 pub mod image;
+mod input;
 mod json;
 mod layer;
 mod layout;
