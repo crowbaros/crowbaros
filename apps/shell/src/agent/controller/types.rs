@@ -695,3 +695,20 @@ pub(super) struct UnsentAttach {
     pub(super) visual: Option<VisualShareTarget>,
     pub(super) use_target: Option<VisualShareTarget>,
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    #[test]
+    fn the_agents_window_has_the_app_id_fulcrum_knows_it_by() {
+        let known: BTreeMap<String, String> = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../compositor/tests/fixtures/app-ids/app-ids.json"
+        )))
+        .unwrap();
+        assert_eq!(WINDOW_APP_ID, known["agent"]);
+    }
+}

@@ -1378,4 +1378,17 @@ mod tests {
             .collect();
         assert!(differences.is_empty(), "\n{}", differences.join("\n"));
     }
+
+    #[test]
+    fn lever_settings_is_launched_from_the_desktop_entry_named_after_the_app_id_fulcrum_knows_it_by() {
+        let known: std::collections::BTreeMap<String, String> = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../compositor/tests/fixtures/app-ids/app-ids.json"
+        )))
+        .unwrap();
+        assert_eq!(
+            LEVER_SETTINGS_DESKTOP,
+            format!("/usr/share/applications/{}.desktop", known["lever-settings"])
+        );
+    }
 }
