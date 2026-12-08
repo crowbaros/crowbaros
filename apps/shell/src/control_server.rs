@@ -3,7 +3,7 @@
 //! (`CROWBAR_DISPLAY_SOCKET`) for Studio Settings, and saved preference restore.
 
 use anyhow::{Context, Result, bail};
-use crowbar_actions::fulcrum::{configure_input_request, configure_power_request};
+use crowbar_actions::fulcrum::{SOCKET_ENV, configure_input_request, configure_power_request};
 use crowbar_actions::input::{INPUT_SCHEMA_VERSION, InputSettings};
 use crowbar_actions::power::{POWER_SCHEMA_VERSION, PowerSettings};
 use crowbar_ipc::line::read_bounded_line;
@@ -290,7 +290,7 @@ fn restore_saved_preferences(compositor: &CompositorClient, launcher: &LauncherC
 /// Studio Settings inspect and configure settings via Fulcrum without giving
 /// any app access to the shell's control channel.
 pub(crate) fn start_display_bridge(compositor: CompositorClient, launcher: LauncherClient) {
-    let Some(path) = std::env::var_os("CROWBAR_DISPLAY_SOCKET").map(PathBuf::from) else {
+    let Some(path) = std::env::var_os(SOCKET_ENV).map(PathBuf::from) else {
         return;
     };
     let allowed_uid = std::env::var("CROWBAR_DISPLAY_UID")
