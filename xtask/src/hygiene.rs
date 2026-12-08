@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! What a crate's sources may hold: `unsafe` code in the files named for
-//! it, and names and words that have one owner.
+//! it, and names, words, and code that have one owner.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::source::{Token, read_code, read_rust_sources};
+use crate::source::{Token, code_tokens, read_code, read_rust_sources};
 
 /// Every file of both workspaces' crates that holds `unsafe` code outside
 /// tests, and why each must: a file under a crate's `src`, or the build
@@ -92,10 +92,11 @@ const UNSAFE_FILES: &[(&str, &str)] = &[
 ];
 
 /// The files and folders the person's settings and what the system ships are
-/// kept in, each with the one crate that names it. Every other crate takes
-/// the name from that crate, so each has one definition of where it is. A
-/// name is spelled wherever a string holds it as whole path segments: at the
-/// string's start or after a `/`, and at its end or before a `/`.
+/// kept in, and the place of a program the system runs, each with the one
+/// crate that names it. Every other crate takes the name from that crate,
+/// so each has one definition of where it is. A name is spelled wherever a
+/// string holds it as whole path segments: at the string's start or after a
+/// `/`, and at its end or before a `/`.
 const SETTINGS_FILE_OWNERS: &[(&str, &str)] = &[
     ("appearance.json", "libs/crowbar-theme"),
     ("current-theme.json", "libs/crowbar-theme"),
@@ -110,6 +111,15 @@ const SETTINGS_FILE_OWNERS: &[(&str, &str)] = &[
     ("/usr/share/crowbaros/themes", "libs/crowbar-theme"),
     ("/usr/share/crowbaros-shell", "libs/crowbar-theme"),
     ("/usr/share/crowbaros/recipes", "libs/crowbar-actions"),
+    ("/usr/local/bin/opencode", "libs/crowbar-protocol"),
+];
+
+/// Names in the environment that carry a meaning between programs, each
+/// with the one crate that names it. A name is spelled wherever a string
+/// holds it as a whole word, with no letter, digit, or `_` on either side.
+const ENVIRONMENT_NAME_OWNERS: &[(&str, &str)] = &[
+    ("CLAUDE_CONFIG_DIR", "libs/crowbar-protocol"),
+    ("OPENCODE_CONFIG_DIR", "libs/crowbar-protocol"),
 ];
 
 /// Words that carry a meaning between programs, each with the one crate
@@ -121,10 +131,41 @@ const PHRASE_OWNERS: &[(&str, &str)] = &[
 ];
 
 /// Strings outside an owner's crate that still spell a name of
-/// [`SETTINGS_FILE_OWNERS`] or words of [`PHRASE_OWNERS`], each as its file
-/// and the string as the source has it. No other string may, and an entry
-/// its file no longer holds must leave the list, so it can only shrink.
-const STILL_SPELLED: &[(&str, &str)] = &[];
+/// [`SETTINGS_FILE_OWNERS`] or [`ENVIRONMENT_NAME_OWNERS`], or words of
+/// [`PHRASE_OWNERS`], each as its file and the string as the source has it.
+/// No other string may, and an entry its file no longer holds must leave the
+/// list, so it can only shrink.
+const STILL_SPELLED: &[(&str, &str)] = &[
+    ("apps/lever-settings/src/gallery.rs", "/usr/local/bin/opencode"),
+    ("apps/shell/src/gallery/scenes.rs", "/usr/local/bin/opencode"),
+    ("lever/src/bin/stub_claude.rs", "CLAUDE_CONFIG_DIR"),
+    ("lever/src/claude/mod.rs", "CLAUDE_CONFIG_DIR"),
+    ("lever/src/claude/transport.rs", "CLAUDE_CONFIG_DIR"),
+    ("lever/src/opencode/permissions.rs", "OPENCODE_CONFIG_DIR"),
+    ("lever/src/probe.rs", "CLAUDE_CONFIG_DIR"),
+];
+
+/// Code that some crates alone write, outside tests: the code as it is
+/// spelled, the crates that write it, and what any other crate does
+/// instead. It is found among a file's tokens, so a comment or a string
+/// that holds its text is not it.
+const CODE_OWNERS: &[(&str, &[&str], &str)] = &[(
+    "ServerMessage::Reply(",
+    &["libs/crowbar-protocol", "lever"],
+    "Lever writes its replies and `crowbar-protocol` tells them from its events; ask `crowbar-protocol` for the reply a request waits for",
+)];
+
+/// Files outside its owners' crates that still write code of
+/// [`CODE_OWNERS`], each with the code as that list spells it. No other file
+/// may, and an entry whose file no longer writes it must leave the list, so
+/// it can only shrink.
+const STILL_WRITTEN: &[(&str, &str)] = &[
+    ("apps/lever-settings/src/backend.rs", "ServerMessage::Reply("),
+    ("apps/shell/src/agent/transport.rs", "ServerMessage::Reply("),
+    ("apps/shell/src/agent/wire.rs", "ServerMessage::Reply("),
+    ("lever/client/src/connection.rs", "ServerMessage::Reply("),
+    ("lever/client/src/talk.rs", "ServerMessage::Reply("),
+];
 
 /// Runtime paths and environment names that two crates of the root
 /// workspace still spell, outside tests. Every other string that starts
@@ -154,8 +195,13 @@ pub(crate) fn check_names_with_one_owner(repo_root: &Path, member_manifests: &[P
         .map(|(path, source)| (path.to_string_lossy().replace('\\', "/"), source))
         .collect();
     let mut spelled = names_spelled_outside_their_owner(&files, SETTINGS_FILE_OWNERS);
+    spelled.extend(environment_names_spelled_outside_their_owner(
+        &files,
+        ENVIRONMENT_NAME_OWNERS,
+    ));
     spelled.extend(phrases_spelled_outside_their_owner(&files, PHRASE_OWNERS));
     errors.extend(still_spelled_errors(&spelled, STILL_SPELLED));
+    errors.extend(code_owner_errors(&files, CODE_OWNERS, STILL_WRITTEN));
     errors.extend(runtime_name_errors(&files, RUNTIME_NAMES_SPELLED_TWICE));
 }
 
@@ -237,7 +283,15 @@ fn still_spelled_errors(spelled: &BTreeSet<Spelled>, still: &[(&str, &str)]) -> 
     errors
 }
 
-fn phrases_spelled_outside_their_owner(files: &[(String, String)], owners: &[(&str, &str)]) -> BTreeSet<Spelled> {
+/// Each string outside tests that `spells` holds to spell something of
+/// `owners` in a file outside its owner's crate, with what `error` says of
+/// it.
+fn spelled_outside_their_owner(
+    files: &[(String, String)],
+    owners: &[(&str, &str)],
+    spells: fn(&str, &str) -> bool,
+    error: fn(&str, &str) -> String,
+) -> BTreeSet<Spelled> {
     let mut spelled = BTreeSet::new();
     for file in read_code(files) {
         if file.test_only {
@@ -248,20 +302,31 @@ fn phrases_spelled_outside_their_owner(files: &[(String, String)], owners: &[(&s
             let Token::Text(text) = token else {
                 continue;
             };
-            for (phrase, owner) in owners {
-                if text.contains(phrase) && !path.starts_with(&format!("{owner}/src/")) {
+            for (owned, owner) in owners {
+                if spells(&text, owned) && !path.starts_with(&format!("{owner}/src/")) {
                     spelled.insert(Spelled {
                         path: path.clone(),
                         literal: text.clone(),
-                        error: format!(
-                            "the words `{phrase}` are written and read by `{owner}`; ask it what a message means and do not match its text"
-                        ),
+                        error: error(owned, owner),
                     });
                 }
             }
         }
     }
     spelled
+}
+
+fn phrases_spelled_outside_their_owner(files: &[(String, String)], owners: &[(&str, &str)]) -> BTreeSet<Spelled> {
+    spelled_outside_their_owner(
+        files,
+        owners,
+        |text, phrase| text.contains(phrase),
+        |phrase, owner| {
+            format!(
+                "the words `{phrase}` are written and read by `{owner}`; ask it what a message means and do not match its text"
+            )
+        },
+    )
 }
 
 /// Whether `text` holds `name` as whole path segments: at its start or
@@ -275,31 +340,75 @@ fn names_as_path_segments(text: &str, name: &str) -> bool {
     })
 }
 
+fn named_by(name: &str, owner: &str) -> String {
+    format!("`{name}` is named by `{owner}`; take the name from there and do not spell it again")
+}
+
 fn names_spelled_outside_their_owner(files: &[(String, String)], owners: &[(&str, &str)]) -> BTreeSet<Spelled> {
-    let mut spelled = BTreeSet::new();
+    spelled_outside_their_owner(files, owners, names_as_path_segments, named_by)
+}
+
+/// Whether `text` holds `name` as a whole word: with no letter, digit, or
+/// `_` before it or after it.
+fn names_as_a_whole_word(text: &str, name: &str) -> bool {
+    let part_of_a_word = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(name).any(|(start, found)| {
+        !text[..start].ends_with(part_of_a_word) && !text[start + found.len()..].starts_with(part_of_a_word)
+    })
+}
+
+fn environment_names_spelled_outside_their_owner(
+    files: &[(String, String)],
+    owners: &[(&str, &str)],
+) -> BTreeSet<Spelled> {
+    spelled_outside_their_owner(files, owners, names_as_a_whole_word, named_by)
+}
+
+/// The errors for each file outside tests that writes code of `owners`
+/// outside the crates that may and that `still` does not excuse, and for
+/// each entry of `still` that excuses none.
+fn code_owner_errors(
+    files: &[(String, String)],
+    owners: &[(&str, &[&str], &str)],
+    still: &[(&str, &str)],
+) -> Vec<String> {
+    let spelled: Vec<Vec<Token>> = owners.iter().map(|(code, ..)| code_tokens(code)).collect();
+    let mut written = BTreeSet::new();
+    let mut errors = Vec::new();
     for file in read_code(files) {
         if file.test_only {
             continue;
         }
-        let path = file.path;
-        for token in file.code {
-            let Token::Text(text) = token else {
+        for (&(code, crates, instead), tokens) in owners.iter().zip(&spelled) {
+            let writes_it = !tokens.is_empty() && file.code.windows(tokens.len()).any(|window| window == tokens);
+            if !writes_it
+                || crates
+                    .iter()
+                    .any(|owner| file.path.starts_with(&format!("{owner}/src/")))
+            {
                 continue;
-            };
-            for (name, owner) in owners {
-                if names_as_path_segments(&text, name) && !path.starts_with(&format!("{owner}/src/")) {
-                    spelled.insert(Spelled {
-                        path: path.clone(),
-                        literal: text.clone(),
-                        error: format!(
-                            "`{name}` is named by `{owner}`; take the name from there and do not spell it again"
-                        ),
-                    });
-                }
+            }
+            written.insert((file.path.as_str(), code));
+            if !still.contains(&(file.path.as_str(), code)) {
+                let crates: Vec<String> = crates.iter().map(|owner| format!("`{owner}`")).collect();
+                errors.push(format!(
+                    "{}: `{code}` is written by {} alone: {instead}",
+                    file.path,
+                    crates.join(" and ")
+                ));
             }
         }
     }
-    spelled
+    errors.sort();
+    for entry in still {
+        if !written.contains(entry) {
+            let (path, code) = entry;
+            errors.push(format!(
+                "STILL_WRITTEN lists `{path}` for `{code}`, but the file no longer writes it: remove the entry"
+            ));
+        }
+    }
+    errors
 }
 
 /// Reads what Cargo compiles of the crate at `manifest_path` outside its
@@ -600,6 +709,177 @@ mod tests {
         assert!(
             errors[0].starts_with("lever/src/service/root_asks.rs: the words `at Fulcrum's ask`"),
             "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn an_environment_name_with_one_owner_is_matched_as_a_whole_word() {
+        let name = "CLAUDE_CONFIG_DIR";
+        for spells_it in [
+            "CLAUDE_CONFIG_DIR",
+            "CLAUDE_CONFIG_DIR={dir}",
+            "set CLAUDE_CONFIG_DIR, then run it",
+            "$CLAUDE_CONFIG_DIR/settings.json",
+            "MY_CLAUDE_CONFIG_DIR or CLAUDE_CONFIG_DIR",
+        ] {
+            assert!(names_as_a_whole_word(spells_it, name), "{spells_it}");
+        }
+        for spells_another in [
+            "MY_CLAUDE_CONFIG_DIR",
+            "CLAUDE_CONFIG_DIR_OLD",
+            "CLAUDE_CONFIG_DIRS",
+            "XCLAUDE_CONFIG_DIR2",
+            "claude_config_dir",
+            "CLAUDE_CONFIG",
+            "",
+        ] {
+            assert!(!names_as_a_whole_word(spells_another, name), "{spells_another}");
+        }
+    }
+
+    #[test]
+    fn a_harness_program_and_its_environment_names_are_named_in_one_crate() {
+        let programs = [("/usr/local/bin/opencode", "libs/crowbar-protocol")];
+        let environment = [
+            ("CLAUDE_CONFIG_DIR", "libs/crowbar-protocol"),
+            ("OPENCODE_CONFIG_DIR", "libs/crowbar-protocol"),
+        ];
+        let errors = |files: &[(String, String)]| {
+            let mut spelled = names_spelled_outside_their_owner(files, &programs);
+            spelled.extend(environment_names_spelled_outside_their_owner(files, &environment));
+            still_spelled_errors(&spelled, &[])
+        };
+        let taken_from_the_owner = [
+            (
+                "libs/crowbar-protocol/src/lever/harness.rs".to_owned(),
+                concat!(
+                    "pub const DEFAULT_OPENCODE_PROGRAM: &str = \"/usr/local/bin/opencode\";\n",
+                    "pub const CLAUDE_CONFIG_DIR_ENV: &str = \"CLAUDE_CONFIG_DIR\";\n",
+                    "pub const OPENCODE_CONFIG_DIR_ENV: &str = \"OPENCODE_CONFIG_DIR\";\n",
+                )
+                .to_owned(),
+            ),
+            (
+                "lever/src/factory.rs".to_owned(),
+                concat!(
+                    "// by default /usr/local/bin/opencode, with CLAUDE_CONFIG_DIR set\n",
+                    "fn program() -> String { DEFAULT_OPENCODE_PROGRAM.into() }\n",
+                    "const NEXT: &str = \"/usr/local/bin/opencode-next\";\n",
+                    "const OURS: &str = \"CROWBAR_CLAUDE_CONFIG_DIR\";\n",
+                    "#[cfg(test)]\nmod tests {\n",
+                    "    const PROGRAM: &str = \"/usr/local/bin/opencode\";\n",
+                    "    const HOME: &str = \"OPENCODE_CONFIG_DIR\";\n",
+                    "}\n",
+                )
+                .to_owned(),
+            ),
+        ];
+        assert_eq!(errors(&taken_from_the_owner), Vec::<String>::new());
+
+        let spelled_again = [(
+            "lever/client/src/onboarding.rs".to_owned(),
+            concat!(
+                "fn program() -> String { \"/usr/local/bin/opencode\".into() }\n",
+                "fn home(dir: &str) -> String { format!(\"OPENCODE_CONFIG_DIR={dir}\") }\n",
+                "fn set() -> bool { std::env::var_os(\"CLAUDE_CONFIG_DIR\").is_some() }\n",
+            )
+            .to_owned(),
+        )];
+        assert_eq!(
+            errors(&spelled_again),
+            [
+                "lever/client/src/onboarding.rs: `/usr/local/bin/opencode` is named by `libs/crowbar-protocol`; take the name from there and do not spell it again: \"/usr/local/bin/opencode\"",
+                "lever/client/src/onboarding.rs: `CLAUDE_CONFIG_DIR` is named by `libs/crowbar-protocol`; take the name from there and do not spell it again: \"CLAUDE_CONFIG_DIR\"",
+                "lever/client/src/onboarding.rs: `OPENCODE_CONFIG_DIR` is named by `libs/crowbar-protocol`; take the name from there and do not spell it again: \"OPENCODE_CONFIG_DIR={dir}\"",
+            ]
+        );
+    }
+
+    #[test]
+    fn code_with_owners_is_written_in_their_crates_and_nowhere_else() {
+        let owners: [(&str, &[&str], &str); 1] = [(
+            "ServerMessage::Reply(",
+            &["libs/crowbar-protocol", "lever"],
+            "ask `crowbar-protocol` for the reply",
+        )];
+        let files = [
+            (
+                "libs/crowbar-protocol/src/lever/read.rs".to_owned(),
+                "fn reply(message: ServerMessage) -> Option<Reply> { match message { ServerMessage::Reply(reply) => Some(reply), _ => None } }\n"
+                    .to_owned(),
+            ),
+            (
+                "lever/src/service/socket.rs".to_owned(),
+                "fn frame(reply: Reply) -> Vec<u8> { encode_frame(&ServerMessage::Reply(reply)) }\n".to_owned(),
+            ),
+            (
+                "apps/shell/src/agent/transport.rs".to_owned(),
+                concat!(
+                    "// matches ServerMessage::Reply(reply)\n",
+                    "const NOTE: &str = \"ServerMessage::Reply(\";\n",
+                    "fn status(stream: &mut Stream) -> Status { read_reply(stream).into() }\n",
+                    "fn is_event(message: &ServerMessage) -> bool { matches!(message, ServerMessage::Event(_)) }\n",
+                    "fn other(message: Message) -> bool { matches!(message, Message::Reply(_) | ServerMessage::Replied(_)) }\n",
+                    "#[cfg(test)]\nmod tests {\n    fn canned() -> ServerMessage { ServerMessage::Reply(Reply::Ok) }\n}\n",
+                )
+                .to_owned(),
+            ),
+            (
+                "apps/shell/src/main.rs".to_owned(),
+                "mod agent;\n#[cfg(test)]\nmod checks;\n".to_owned(),
+            ),
+            (
+                "apps/shell/src/checks.rs".to_owned(),
+                "fn canned() -> ServerMessage { ServerMessage::Reply(Reply::Ok) }\n".to_owned(),
+            ),
+        ];
+        assert_eq!(code_owner_errors(&files, &owners, &[]), Vec::<String>::new());
+
+        let mut sorted_by_hand = files.to_vec();
+        sorted_by_hand.push((
+            "lever/client/src/connection.rs".to_owned(),
+            "fn wait(&mut self) -> Reply { loop { if let ServerMessage::Reply(reply) = self.read() { return reply; } } }\n"
+                .to_owned(),
+        ));
+        sorted_by_hand.push((
+            "apps/lever-settings/src/backend.rs".to_owned(),
+            "fn sorted(message: lever::ServerMessage) {\n    if let lever::ServerMessage :: Reply (reply) = message { keep(reply); }\n}\n"
+                .to_owned(),
+        ));
+        assert_eq!(
+            code_owner_errors(&sorted_by_hand, &owners, &[]),
+            [
+                "apps/lever-settings/src/backend.rs: `ServerMessage::Reply(` is written by `libs/crowbar-protocol` and `lever` alone: ask `crowbar-protocol` for the reply",
+                "lever/client/src/connection.rs: `ServerMessage::Reply(` is written by `libs/crowbar-protocol` and `lever` alone: ask `crowbar-protocol` for the reply",
+            ]
+        );
+
+        let still = [
+            ("apps/lever-settings/src/backend.rs", "ServerMessage::Reply("),
+            ("lever/client/src/connection.rs", "ServerMessage::Reply("),
+        ];
+        assert_eq!(
+            code_owner_errors(&sorted_by_hand, &owners, &still),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            code_owner_errors(&sorted_by_hand, &owners, &still[..1]),
+            [
+                "lever/client/src/connection.rs: `ServerMessage::Reply(` is written by `libs/crowbar-protocol` and `lever` alone: ask `crowbar-protocol` for the reply"
+            ]
+        );
+        assert_eq!(
+            code_owner_errors(&sorted_by_hand[..6], &owners, &still),
+            [
+                "STILL_WRITTEN lists `apps/lever-settings/src/backend.rs` for `ServerMessage::Reply(`, but the file no longer writes it: remove the entry"
+            ]
+        );
+        let moved = [still[1], ("lever/src/service/socket.rs", "ServerMessage::Reply(")];
+        assert_eq!(
+            code_owner_errors(&sorted_by_hand[..6], &owners, &moved),
+            [
+                "STILL_WRITTEN lists `lever/src/service/socket.rs` for `ServerMessage::Reply(`, but the file no longer writes it: remove the entry"
+            ]
         );
     }
 
