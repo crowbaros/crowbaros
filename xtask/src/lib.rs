@@ -218,6 +218,19 @@ const APP_UNSAFE_FILES: &[(&str, &str)] = &[(
     "the limits on the program that reads a PDF are set in that child before it runs, which only `pre_exec` can do",
 )];
 
+/// The files the person's settings are kept in, each with the one crate
+/// that names it. Every other crate takes the name from that crate, so a
+/// file has one definition of where it is and what it holds.
+const SETTINGS_FILE_OWNERS: &[(&str, &str)] = &[
+    ("appearance.json", "libs/crowbar-theme"),
+    ("current-theme.json", "libs/crowbar-theme"),
+    ("wallpaper.rgba", "libs/crowbar-theme"),
+    ("input.json", "libs/crowbar-actions"),
+    ("power.json", "libs/crowbar-actions"),
+    ("drawer.json", "libs/crowbar-protocol"),
+    ("dock.json", "base/launcher"),
+];
+
 /// Resolves the repository root from the `xtask` manifest directory.
 pub fn repo_root() -> Option<PathBuf> {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().map(Path::to_path_buf)
@@ -456,6 +469,7 @@ pub fn check_repo(repo_root: &Path) -> Result<(), Vec<String>> {
     check_identical_workspace_lints(repo_root, &mut errors);
     check_module_cycles(repo_root, &member_manifests, &mut errors);
     check_app_unsafe(repo_root, &member_manifests, &mut errors);
+    check_settings_file_names(repo_root, &member_manifests, &mut errors);
 
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
@@ -1059,6 +1073,7 @@ enum Token {
     Ident(String),
     PathSep,
     Punct(char),
+    Text(String),
 }
 
 fn check_module_cycles(repo_root: &Path, member_manifests: &[PathBuf], errors: &mut Vec<String>) {
@@ -1098,6 +1113,51 @@ fn check_module_cycles(repo_root: &Path, member_manifests: &[PathBuf], errors: &
             ));
         }
     }
+}
+
+fn check_settings_file_names(repo_root: &Path, member_manifests: &[PathBuf], errors: &mut Vec<String>) {
+    let mut files = Vec::new();
+    for manifest_path in member_manifests {
+        if manifest_path.starts_with(repo_root.join("compositor")) || manifest_path.starts_with(repo_root.join("xtask"))
+        {
+            continue;
+        }
+        let Some(src) = manifest_path.parent().map(|dir| dir.join("src")) else {
+            continue;
+        };
+        if src.is_dir()
+            && let Err(err) = read_rust_sources(repo_root, &src, &mut files)
+        {
+            errors.push(err);
+        }
+    }
+    let files: Vec<(String, String)> = files
+        .into_iter()
+        .map(|(path, source)| (path.to_string_lossy().replace('\\', "/"), source))
+        .collect();
+    errors.extend(settings_file_name_errors(&files, SETTINGS_FILE_OWNERS));
+}
+
+fn settings_file_name_errors(files: &[(String, String)], owners: &[(&str, &str)]) -> Vec<String> {
+    let mut errors = BTreeSet::new();
+    for (path, source) in files {
+        if path.ends_with("/tests.rs") || path.contains("/tests/") {
+            continue;
+        }
+        for token in without_test_items(&code_tokens(source)).0 {
+            let Token::Text(text) = token else {
+                continue;
+            };
+            if let Some((name, owner)) = owners.iter().find(|(name, _)| *name == text)
+                && !path.starts_with(&format!("{owner}/src/"))
+            {
+                errors.insert(format!(
+                    "{path}: `{name}` is named by `{owner}`; take the name from there and do not spell it again"
+                ));
+            }
+        }
+    }
+    errors.into_iter().collect()
 }
 
 fn check_app_unsafe(repo_root: &Path, member_manifests: &[PathBuf], errors: &mut Vec<String>) {
@@ -1347,7 +1407,13 @@ fn code_tokens(source: &str) -> Vec<Token> {
                     }
                 }
             }
-            '"' => i = string_end(&chars, i + 1),
+            '"' => {
+                let end = string_end(&chars, i + 1);
+                tokens.push(Token::Text(
+                    chars[i + 1..end.saturating_sub(1).max(i + 1)].iter().collect(),
+                ));
+                i = end;
+            }
             '\'' => {
                 i = match (at(i + 1), at(i + 2)) {
                     (Some('\\'), _) => {
@@ -1373,7 +1439,12 @@ fn code_tokens(source: &str) -> Vec<Token> {
                 let word: String = chars[start..i].iter().collect();
                 let hashes = chars[i..].iter().take_while(|&&c| c == '#').count();
                 if matches!(word.as_str(), "r" | "br" | "cr") && at(i + hashes) == Some('"') {
-                    i = raw_string_end(&chars, i + hashes + 1, hashes);
+                    let start = i + hashes + 1;
+                    let end = raw_string_end(&chars, start, hashes);
+                    tokens.push(Token::Text(
+                        chars[start..end.saturating_sub(hashes + 1).max(start)].iter().collect(),
+                    ));
+                    i = end;
                 } else {
                     tokens.push(Token::Ident(word));
                 }
@@ -1415,6 +1486,7 @@ fn spells(tokens: &[Token], spelling: &[&str]) -> bool {
             Token::Ident(word) => word == text,
             Token::PathSep => text == "::",
             Token::Punct(c) => text.chars().eq([*c]),
+            Token::Text(_) => false,
         })
 }
 
@@ -1654,7 +1726,7 @@ fn use_branch_imports(tokens: &[Token], prefix: &[String], imports: &mut Vec<(Ve
                 use_tree_imports(&tokens[index + 1..end], &path, imports);
                 return;
             }
-            Token::Punct(_) => return,
+            Token::Punct(_) | Token::Text(_) => return,
             Token::PathSep => {}
             Token::Ident(word) if word == "as" => {
                 if let Some(Token::Ident(name)) = tokens.get(index + 1) {
@@ -2233,6 +2305,44 @@ mod tests {
         ];
         assert_eq!(cycles_in(&files), Vec::<String>::new());
         assert_eq!(cycles_at(&["a"], &files), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_settings_file_is_named_in_one_crate_and_nowhere_else() {
+        let owners = [("appearance.json", "libs/crowbar-theme")];
+        let files = [
+            (
+                "libs/crowbar-theme/src/store.rs".to_owned(),
+                "pub const APPEARANCE_FILE_NAME: &str = \"appearance.json\";\n".to_owned(),
+            ),
+            (
+                "apps/shell/src/theme.rs".to_owned(),
+                concat!(
+                    "// reads appearance.json\n",
+                    "fn path() -> PathBuf { config(crowbar_theme::APPEARANCE_FILE_NAME) }\n",
+                    "const NOTE: &str = \"saved in appearance.json, beside the theme\";\n",
+                    "#[cfg(test)]\nmod tests { const FILE: &str = \"appearance.json\"; }\n",
+                )
+                .to_owned(),
+            ),
+            (
+                "apps/shell/src/tests.rs".to_owned(),
+                "const FILE: &str = \"appearance.json\";\n".to_owned(),
+            ),
+        ];
+        assert_eq!(settings_file_name_errors(&files, &owners), Vec::<String>::new());
+
+        let spelled_again = [(
+            "base/portal/src/appearance.rs".to_owned(),
+            "fn path(dir: &Path) -> PathBuf { dir.join(\"appearance.json\") }\nconst RAW: &str = r#\"appearance.json\"#;\n"
+                .to_owned(),
+        )];
+        let errors = settings_file_name_errors(&spelled_again, &owners);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0].starts_with("base/portal/src/appearance.rs: `appearance.json` is named by `libs/crowbar-theme`"),
+            "{errors:?}"
+        );
     }
 
     #[test]
