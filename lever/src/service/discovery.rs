@@ -4,18 +4,16 @@
 
 use super::decode::SendRequest;
 use super::instances::InstanceCoordinator;
-use super::wire::{
-    Effects, PeerReply, ReplyFrame, ThreadChange, error_reply, initial_title, store_failed, thread_updated, unix_now,
-};
+use super::wire::{Effects, PeerReply, ReplyFrame, ThreadChange, error_reply, store_failed, thread_updated, unix_now};
 use super::{HarnessKey, Service};
 use crate::discovery::{self, DiscoveryRunner, DiscoverySchedule, KnownSessions, PassEnd, SessionDiscoverer};
 use crate::factory;
-use crate::harness::{ExternalSession, ModelCatalog, SessionHistory};
+use crate::harness::ExternalSession;
 use crate::log::{Event, Log};
 use crate::settings;
 use crate::sys;
 use crate::watcher::StoreWatcher;
-use crowbar_protocol::lever::{ErrorCode, HarnessInstanceConfig, Reply as WireReply};
+use crowbar_protocol::lever::{ErrorCode, HarnessInstanceConfig};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::fd::RawFd;
 use std::time::{Duration, Instant};
@@ -261,6 +259,11 @@ impl DiscoveryCoordinator {
 }
 
 impl DiscoveryCoordinator {
+    /// A thread's history is no longer being read from its harness.
+    pub(super) fn history_load_ended(&mut self, thread_id: &str) {
+        self.dispatched_history.remove(thread_id);
+    }
+
     /// Reconciles per-instance discovery watchers/runners against the current
     /// settings file.
     pub(super) fn reconcile(&mut self, instances: &InstanceCoordinator) {
@@ -954,130 +957,13 @@ impl Service {
         }
     }
 
-    pub(super) fn finish_history_loaded(
-        &mut self,
-        thread_id: &str,
-        history: SessionHistory,
-        catalog: Option<ModelCatalog>,
-        log: &mut Log,
-    ) -> Effects {
-        self.discovery.loading_history.remove(thread_id);
-        self.discovery.dispatched_history.remove(thread_id);
-        let mut effects = Effects::default();
-        if let Some(cat) = catalog
-            && let Some(instance_id) = self.slot_instance_id(&HarnessKey::Thread(thread_id.to_string()))
-        {
-            self.apply_model_catalog(&instance_id, cat, false, log, &mut effects);
-        }
-        let fallback_title = history
-            .turns
-            .first()
-            .map(|t| initial_title(&t.message))
-            .filter(|s| !s.is_empty());
-        let chosen_effort = self
-            .recorded()
-            .meta(thread_id)
-            .ok()
-            .flatten()
-            .and_then(|meta| meta.effort);
-        if let Err(err) = self
-            .store
-            .import_thread_history(thread_id, &history, fallback_title.as_deref(), unix_now())
-        {
-            store_failed(log, &err);
-            if let Some(h) = self.thread_harness_mut(thread_id) {
-                h.forget_session(thread_id);
-            }
-            effects.extend(self.fail_history_waiters(thread_id, ErrorCode::StorageError, &err));
-            return effects;
-        }
-        if chosen_effort.is_none() {
-            effects.broadcasts.extend(self.mirror_effort(thread_id, log));
-        } else {
-            self.note_session_efforts(thread_id);
-        }
-
-        let resumed_outcome = self.resume_from_store(thread_id);
-        let resumed_reply = resumed_outcome
-            .reply
-            .unwrap_or_else(|| error_reply(ErrorCode::StorageError, "Could not read imported thread."));
-        let resumed = match resumed_reply.as_reply() {
-            Some(WireReply::Resumed(resumed)) => Some(resumed),
-            _ => None,
-        };
-        let is_resumed = resumed.is_some();
-
-        if let Some(resumed) = resumed {
-            effects.broadcasts.push(thread_updated(
-                thread_id,
-                ThreadChange {
-                    title: Some(resumed.title.clone()),
-                    model: resumed.model.clone(),
-                    ..ThreadChange::default()
-                },
-            ));
-        }
-
-        let mut remaining_resumes = Vec::new();
-        for (peer_id, tid) in std::mem::take(&mut self.discovery.pending_resumes) {
-            if tid == thread_id {
-                effects.replies.push(PeerReply {
-                    peer_id,
-                    message: resumed_reply.clone(),
-                    subscribe: is_resumed.then(|| thread_id.to_string()),
-                });
-            } else {
-                remaining_resumes.push((peer_id, tid));
-            }
-        }
-        self.discovery.pending_resumes = remaining_resumes;
-
-        let mut remaining_sends = Vec::new();
-        let mut ready_sends = Vec::new();
-        for item in std::mem::take(&mut self.discovery.pending_sends) {
-            if item.thread_id == thread_id {
-                ready_sends.push(item);
-            } else {
-                remaining_sends.push(item);
-            }
-        }
-        self.discovery.pending_sends = remaining_sends;
-        for item in ready_sends {
-            if item.stopped {
-                effects.replies.push(PeerReply {
-                    peer_id: item.peer_id,
-                    message: error_reply(
-                        ErrorCode::Working,
-                        "The thread was stopped before this message was sent. Send it again.",
-                    ),
-                    subscribe: None,
-                });
-                continue;
-            }
-            let mut outcome = self.send_message(item.peer_id, item.is_person, &item.request, false, log);
-            if !item.from_thread {
-                outcome = self.lift_holds_on_message(outcome, log);
-            }
-            effects.broadcasts.extend(outcome.broadcasts);
-            if let Some(reply) = outcome.reply {
-                effects.replies.push(PeerReply {
-                    peer_id: item.peer_id,
-                    message: reply,
-                    subscribe: outcome.subscribe,
-                });
-            }
-        }
-
-        effects
-    }
-
     pub(super) fn fail_history_load(&mut self, thread_id: &str, message: &str) -> Effects {
         self.discovery.loading_history.remove(thread_id);
         self.discovery.dispatched_history.remove(thread_id);
         self.fail_history_waiters(thread_id, ErrorCode::HarnessError, message)
     }
 
-    fn fail_history_waiters(&mut self, thread_id: &str, code: ErrorCode, message: &str) -> Effects {
+    pub(super) fn fail_history_waiters(&mut self, thread_id: &str, code: ErrorCode, message: &str) -> Effects {
         let mut replies = Vec::new();
         let mut remaining_resumes = Vec::new();
         for (peer_id, tid) in std::mem::take(&mut self.discovery.pending_resumes) {

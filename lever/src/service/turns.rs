@@ -10,7 +10,7 @@ use super::wire::{
     error_reply, ok_reply, refusal_about, store_failed, to_wire, turn_ended, turn_failed, turn_shares_event, unix_now,
 };
 use super::{HarnessKey, Service};
-use crate::fulcrum::DesktopContext;
+use crate::fulcrum::{self, DesktopContext};
 use crate::log::Log;
 use crate::store::{QueuedRecord, RequestRecord, StreamingPngRedactor, ThreadMeta};
 use crowbar_protocol::lever::{
@@ -18,6 +18,17 @@ use crowbar_protocol::lever::{
 };
 use std::collections::{HashMap, HashSet, VecDeque, hash_map, hash_set};
 use std::time::{Duration, Instant};
+
+/// Computed ambient desktop context for one surface turn or steer.
+#[derive(Default)]
+pub(super) struct AmbientContext {
+    /// The record kept and sent on the wire (`None` when unchanged or omitted).
+    pub(super) record: Option<fulcrum::DesktopContext>,
+    /// Fenced `<desktop-context>` prompt block (`None` when unchanged or omitted).
+    pub(super) prompt: Option<String>,
+    /// Sequenced snapshot to cache in `last_sent_desktop_context` once dispatched/taken.
+    pub(super) snapshot: Option<(u64, fulcrum::DesktopContext)>,
+}
 
 pub(super) enum TurnDispatch {
     WaitingForInit,
@@ -1933,6 +1944,50 @@ impl Service {
         self.drop_thread_capture_sessions(thread_id);
         self.mcp.forget_thread(thread_id);
         true
+    }
+
+    /// Computes the ambient desktop context to push on a turn or steer from the
+    /// Agent's surface: a lean baseline on the first turn of a harness session
+    /// (or after a session reset, project handoff, harness restart, or Lever
+    /// restart), a compact delta when workspace/active/windows changed, or
+    /// empty when nothing changed, for terminal (`is_person`) clients, or when
+    /// Fulcrum is away.
+    pub(super) fn ambient_desktop_context(
+        &mut self,
+        is_person: bool,
+        thread_id: &str,
+        session_id: Option<&str>,
+    ) -> AmbientContext {
+        if is_person {
+            return AmbientContext::default();
+        }
+        let Some(snapshot) = self.fetch_fulcrum_snapshot() else {
+            return AmbientContext::default();
+        };
+        if let Some(sid) = session_id
+            && let Some(prev) = self.turns.last_desktop_context(thread_id, sid)
+        {
+            let delta = fulcrum::compute_delta(prev, &snapshot);
+            if delta.is_empty() {
+                return AmbientContext::default();
+            }
+            let prompt = fulcrum::format_desktop_context_delta(&snapshot, &delta, Some(thread_id));
+            let record = fulcrum::delta_context_record(&snapshot, delta);
+            let seq = self.turns.next_desktop_context_seq();
+            return AmbientContext {
+                record: Some(record),
+                prompt: Some(prompt),
+                snapshot: Some((seq, snapshot)),
+            };
+        }
+        let prompt = fulcrum::format_desktop_context(&snapshot, Some(thread_id));
+        let record = snapshot.lean_baseline();
+        let seq = self.turns.next_desktop_context_seq();
+        AmbientContext {
+            record: Some(record),
+            prompt: Some(prompt),
+            snapshot: Some((seq, snapshot)),
+        }
     }
 
     pub(super) fn turn_for_update(&self, thread_id: &str) -> Option<u64> {

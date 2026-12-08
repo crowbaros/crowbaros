@@ -1,15 +1,14 @@
 //! Active-turn steering and queued-message drain (ADR 0037).
 
 use super::Service;
-use super::decode::SendRequest;
 use super::ops::PendingTurnInput;
 use super::shares::AttachedSharePayload;
 use super::turns::{PendingSteer, TurnDispatch};
 use super::wire::{
-    Broadcast, Effects, PeerReply, ReplyFrame, RequestOutcome, STEER_CHANGES_MESSAGE, error_outcome, error_reply,
-    ok_reply, queued_event, store_failed, to_wire, unix_now,
+    Broadcast, Effects, PeerReply, RequestOutcome, STEER_CHANGES_MESSAGE, error_outcome, error_reply, ok_reply,
+    queued_event, store_failed, to_wire, unix_now,
 };
-use crate::log::{Event, Log};
+use crate::log::Log;
 use crate::store::QueuedRecord;
 use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, QueuedState, Reply as WireReply, SteerWire};
 
@@ -487,103 +486,6 @@ impl Service {
                 message: queued_event(thread_id, turn, &queued),
             }],
         }
-    }
-
-    /// Sends the next message that waits on each thread that may go on, as
-    /// its own turn: one whose turn ended done or failed, or to which the
-    /// person sent another message, once nothing of the thread holds it. One
-    /// Lever cannot begin now is tried again at the next pass.
-    pub(super) fn drain_queues(&mut self, log: &mut Log) -> Vec<Broadcast> {
-        let mut broadcasts = Vec::new();
-        let wanted: Vec<String> = self.turns.threads_wanting_drain().cloned().collect();
-        for thread_id in wanted {
-            if self.turns.has_working_turn(&thread_id) {
-                self.turns.drain_done(&thread_id);
-                continue;
-            }
-            // Stop draining archived threads so we never respawn their ended harness.
-            if self.recorded().archived(&thread_id).unwrap_or(false) {
-                self.turns.drain_done(&thread_id);
-                continue;
-            }
-            if self.session_change_pending(&thread_id)
-                || self.turns.has_pending_steer(&thread_id)
-                || self.turns.has_waiting_subagent_request(&thread_id)
-            {
-                continue;
-            }
-            let next = match self.store.queued_of(&thread_id, false) {
-                Ok(waiting) => waiting.into_iter().next(),
-                Err(err) => {
-                    store_failed(log, &err);
-                    continue;
-                }
-            };
-            let Some((behind, queued)) = next else {
-                self.turns.drain_done(&thread_id);
-                continue;
-            };
-            // Mark "going" before sending so a later store failure cannot replay the message.
-            match self
-                .store
-                .set_queued_state(&thread_id, &queued.id, &QueuedState::Queued, &QueuedState::Going)
-            {
-                Ok(true) => {}
-                Ok(false) => continue,
-                Err(err) => {
-                    store_failed(log, &err);
-                    continue;
-                }
-            }
-            let is_person = !(queued.from_surface || queued.context.is_some());
-            let queued_share = self.turns.take_queued_share(&queued.id);
-            let effective_share = match queued_share.clone() {
-                Some(share) => Some(share),
-                None if queued.had_shares => Some(AttachedSharePayload {
-                    thread_id: thread_id.clone(),
-                    prompt: Some(
-                        "[Note: the share attached when this message was queued was cleared when Lever restarted and was not delivered. Ask the person or use a share tool if you still need it.]"
-                            .to_string(),
-                    ),
-                    images: Vec::new(),
-                    audits: Vec::new(),
-                    pending_alias: None,
-                }),
-                None => None,
-            };
-            let outcome = match SendRequest::to_thread(&thread_id, &queued.text) {
-                Ok(request) => self.send_message_with_shares(0, is_person, &request, true, effective_share, log),
-                Err(outcome) => outcome,
-            };
-            if outcome.reply.as_ref().and_then(ReplyFrame::sent_turn).is_none() {
-                if let Some(share) = queued_share {
-                    self.turns.keep_queued_share(queued.id.clone(), share);
-                }
-                if let Err(err) =
-                    self.store
-                        .set_queued_state(&thread_id, &queued.id, &QueuedState::Going, &QueuedState::Queued)
-                {
-                    store_failed(log, &err);
-                }
-                if self.turns.mark_drain_stuck(thread_id.clone()) {
-                    let _ = log.write(Event::Error, "a queued message could not begin its turn yet");
-                }
-                continue;
-            }
-            self.turns.drain_done(&thread_id);
-            self.turns.clear_drain_stuck(&thread_id);
-            if let Err(err) = self.store.forget_queued(&queued.id) {
-                store_failed(log, &err);
-            }
-            let mut sent = queued.clone();
-            sent.state = QueuedState::Sent;
-            broadcasts.push(Broadcast {
-                thread_id: thread_id.clone(),
-                message: queued_event(&thread_id, behind, &sent),
-            });
-            broadcasts.extend(outcome.broadcasts);
-        }
-        broadcasts
     }
 
     /// The harness answered a message steered into a turn. One it took is

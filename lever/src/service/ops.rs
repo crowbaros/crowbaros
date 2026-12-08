@@ -6,19 +6,20 @@ use super::discovery::PendingSend;
 use super::shares::AttachedSharePayload;
 use super::turns::{TurnDispatch, Wanted, WorkingTurn};
 use super::wire::{
-    Broadcast, EventFrame, NO_MODEL_MESSAGE, ReplyFrame, RequestOutcome, THREAD_LIST_SUBSCRIPTION, ThreadChange,
-    default_cwd, error_outcome, initial_title, resumed_reply, store_failed, thread_summary_wire, thread_updated,
-    unix_now,
+    Broadcast, Effects, EventFrame, NO_MODEL_MESSAGE, PeerReply, ReplyFrame, RequestOutcome, THREAD_LIST_SUBSCRIPTION,
+    ThreadChange, default_cwd, error_outcome, error_reply, initial_title, queued_event, resumed_reply, store_failed,
+    thread_summary_wire, thread_updated, unix_now,
 };
 use super::{HarnessKey, Service};
 use crate::fulcrum;
 use crate::handoff;
-use crate::log::Log;
+use crate::harness::{ModelCatalog, SessionHistory};
+use crate::log::{Event, Log};
 use crate::store::{NewThread, ThreadMeta};
 use crate::sys;
 use crate::version::LEVER_VERSION;
 use crowbar_protocol::lever::{
-    ErrorCode, Event as WireEvent, Reply as WireReply, SendShare, SubagentState, ThreadSummary, TurnState,
+    ErrorCode, Event as WireEvent, QueuedState, Reply as WireReply, SendShare, SubagentState, ThreadSummary, TurnState,
 };
 
 #[derive(Clone, Copy)]
@@ -36,17 +37,6 @@ pub(super) struct PendingTurnInput<'a> {
     pub(super) shares: &'a [SendShare],
     pub(super) pre_attached: Option<AttachedSharePayload>,
     pub(super) wanted: Wanted<'a>,
-}
-
-/// Computed ambient desktop context for one surface turn or steer.
-#[derive(Default)]
-pub(super) struct AmbientContext {
-    /// The record kept and sent on the wire (`None` when unchanged or omitted).
-    pub(super) record: Option<fulcrum::DesktopContext>,
-    /// Fenced `<desktop-context>` prompt block (`None` when unchanged or omitted).
-    pub(super) prompt: Option<String>,
-    /// Sequenced snapshot to cache in `last_sent_desktop_context` once dispatched/taken.
-    pub(super) snapshot: Option<(u64, fulcrum::DesktopContext)>,
 }
 
 /// Validated fields from a `send` request.
@@ -94,14 +84,218 @@ struct SendTarget {
 }
 
 impl Service {
-    /// Whether the request in hand came from inside a thread's control group:
-    /// from the Agent, not the person.
-    pub(super) fn request_from_thread(&self) -> bool {
-        self.request_peer.is_some_and(|peer| {
-            sender_is_a_thread(peer.start_time, crate::sys::start_time(peer.pid), || {
-                self.cgroups.thread_id_for_pid(peer.pid).is_some()
-            })
-        })
+    /// Sends the next message that waits on each thread that may go on, as
+    /// its own turn: one whose turn ended done or failed, or to which the
+    /// person sent another message, once nothing of the thread holds it. One
+    /// Lever cannot begin now is tried again at the next pass.
+    pub(super) fn drain_queues(&mut self, log: &mut Log) -> Vec<Broadcast> {
+        let mut broadcasts = Vec::new();
+        let wanted: Vec<String> = self.turns.threads_wanting_drain().cloned().collect();
+        for thread_id in wanted {
+            if self.turns.has_working_turn(&thread_id) {
+                self.turns.drain_done(&thread_id);
+                continue;
+            }
+            // Stop draining archived threads so we never respawn their ended harness.
+            if self.recorded().archived(&thread_id).unwrap_or(false) {
+                self.turns.drain_done(&thread_id);
+                continue;
+            }
+            if self.session_change_pending(&thread_id)
+                || self.turns.has_pending_steer(&thread_id)
+                || self.turns.has_waiting_subagent_request(&thread_id)
+            {
+                continue;
+            }
+            let next = match self.store.queued_of(&thread_id, false) {
+                Ok(waiting) => waiting.into_iter().next(),
+                Err(err) => {
+                    store_failed(log, &err);
+                    continue;
+                }
+            };
+            let Some((behind, queued)) = next else {
+                self.turns.drain_done(&thread_id);
+                continue;
+            };
+            // Mark "going" before sending so a later store failure cannot replay the message.
+            match self
+                .store
+                .set_queued_state(&thread_id, &queued.id, &QueuedState::Queued, &QueuedState::Going)
+            {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(err) => {
+                    store_failed(log, &err);
+                    continue;
+                }
+            }
+            let is_person = !(queued.from_surface || queued.context.is_some());
+            let queued_share = self.turns.take_queued_share(&queued.id);
+            let effective_share = match queued_share.clone() {
+                Some(share) => Some(share),
+                None if queued.had_shares => Some(AttachedSharePayload {
+                    thread_id: thread_id.clone(),
+                    prompt: Some(
+                        "[Note: the share attached when this message was queued was cleared when Lever restarted and was not delivered. Ask the person or use a share tool if you still need it.]"
+                            .to_string(),
+                    ),
+                    images: Vec::new(),
+                    audits: Vec::new(),
+                    pending_alias: None,
+                }),
+                None => None,
+            };
+            let outcome = match SendRequest::to_thread(&thread_id, &queued.text) {
+                Ok(request) => self.send_message_with_shares(0, is_person, &request, true, effective_share, log),
+                Err(outcome) => outcome,
+            };
+            if outcome.reply.as_ref().and_then(ReplyFrame::sent_turn).is_none() {
+                if let Some(share) = queued_share {
+                    self.turns.keep_queued_share(queued.id.clone(), share);
+                }
+                if let Err(err) =
+                    self.store
+                        .set_queued_state(&thread_id, &queued.id, &QueuedState::Going, &QueuedState::Queued)
+                {
+                    store_failed(log, &err);
+                }
+                if self.turns.mark_drain_stuck(thread_id.clone()) {
+                    let _ = log.write(Event::Error, "a queued message could not begin its turn yet");
+                }
+                continue;
+            }
+            self.turns.drain_done(&thread_id);
+            self.turns.clear_drain_stuck(&thread_id);
+            if let Err(err) = self.store.forget_queued(&queued.id) {
+                store_failed(log, &err);
+            }
+            let mut sent = queued.clone();
+            sent.state = QueuedState::Sent;
+            broadcasts.push(Broadcast {
+                thread_id: thread_id.clone(),
+                message: queued_event(&thread_id, behind, &sent),
+            });
+            broadcasts.extend(outcome.broadcasts);
+        }
+        broadcasts
+    }
+
+    pub(super) fn finish_history_loaded(
+        &mut self,
+        thread_id: &str,
+        history: SessionHistory,
+        catalog: Option<ModelCatalog>,
+        log: &mut Log,
+    ) -> Effects {
+        self.discovery.loading_history.remove(thread_id);
+        self.discovery.history_load_ended(thread_id);
+        let mut effects = Effects::default();
+        if let Some(cat) = catalog
+            && let Some(instance_id) = self.slot_instance_id(&HarnessKey::Thread(thread_id.to_string()))
+        {
+            self.apply_model_catalog(&instance_id, cat, false, log, &mut effects);
+        }
+        let fallback_title = history
+            .turns
+            .first()
+            .map(|t| initial_title(&t.message))
+            .filter(|s| !s.is_empty());
+        let chosen_effort = self
+            .recorded()
+            .meta(thread_id)
+            .ok()
+            .flatten()
+            .and_then(|meta| meta.effort);
+        if let Err(err) = self
+            .store
+            .import_thread_history(thread_id, &history, fallback_title.as_deref(), unix_now())
+        {
+            store_failed(log, &err);
+            if let Some(h) = self.thread_harness_mut(thread_id) {
+                h.forget_session(thread_id);
+            }
+            effects.extend(self.fail_history_waiters(thread_id, ErrorCode::StorageError, &err));
+            return effects;
+        }
+        if chosen_effort.is_none() {
+            effects.broadcasts.extend(self.mirror_effort(thread_id, log));
+        } else {
+            self.note_session_efforts(thread_id);
+        }
+
+        let resumed_outcome = self.resume_from_store(thread_id);
+        let resumed_reply = resumed_outcome
+            .reply
+            .unwrap_or_else(|| error_reply(ErrorCode::StorageError, "Could not read imported thread."));
+        let resumed = match resumed_reply.as_reply() {
+            Some(WireReply::Resumed(resumed)) => Some(resumed),
+            _ => None,
+        };
+        let is_resumed = resumed.is_some();
+
+        if let Some(resumed) = resumed {
+            effects.broadcasts.push(thread_updated(
+                thread_id,
+                ThreadChange {
+                    title: Some(resumed.title.clone()),
+                    model: resumed.model.clone(),
+                    ..ThreadChange::default()
+                },
+            ));
+        }
+
+        let mut remaining_resumes = Vec::new();
+        for (peer_id, tid) in std::mem::take(&mut self.discovery.pending_resumes) {
+            if tid == thread_id {
+                effects.replies.push(PeerReply {
+                    peer_id,
+                    message: resumed_reply.clone(),
+                    subscribe: is_resumed.then(|| thread_id.to_string()),
+                });
+            } else {
+                remaining_resumes.push((peer_id, tid));
+            }
+        }
+        self.discovery.pending_resumes = remaining_resumes;
+
+        let mut remaining_sends = Vec::new();
+        let mut ready_sends = Vec::new();
+        for item in std::mem::take(&mut self.discovery.pending_sends) {
+            if item.thread_id == thread_id {
+                ready_sends.push(item);
+            } else {
+                remaining_sends.push(item);
+            }
+        }
+        self.discovery.pending_sends = remaining_sends;
+        for item in ready_sends {
+            if item.stopped {
+                effects.replies.push(PeerReply {
+                    peer_id: item.peer_id,
+                    message: error_reply(
+                        ErrorCode::Working,
+                        "The thread was stopped before this message was sent. Send it again.",
+                    ),
+                    subscribe: None,
+                });
+                continue;
+            }
+            let mut outcome = self.send_message(item.peer_id, item.is_person, &item.request, false, log);
+            if !item.from_thread {
+                outcome = self.lift_holds_on_message(outcome, log);
+            }
+            effects.broadcasts.extend(outcome.broadcasts);
+            if let Some(reply) = outcome.reply {
+                effects.replies.push(PeerReply {
+                    peer_id: item.peer_id,
+                    message: reply,
+                    subscribe: outcome.subscribe,
+                });
+            }
+        }
+
+        effects
     }
 
     /// Lifts the hold on the waits of the thread a message went to, once
@@ -815,78 +1009,5 @@ impl Service {
             subscribe: Some(target.thread_id),
             broadcasts,
         }
-    }
-
-    /// Computes the ambient desktop context to push on a turn or steer from the
-    /// Agent's surface: a lean baseline on the first turn of a harness session
-    /// (or after a session reset, project handoff, harness restart, or Lever
-    /// restart), a compact delta when workspace/active/windows changed, or
-    /// empty when nothing changed, for terminal (`is_person`) clients, or when
-    /// Fulcrum is away.
-    pub(super) fn ambient_desktop_context(
-        &mut self,
-        is_person: bool,
-        thread_id: &str,
-        session_id: Option<&str>,
-    ) -> AmbientContext {
-        if is_person {
-            return AmbientContext::default();
-        }
-        let Some(snapshot) = self.fetch_fulcrum_snapshot() else {
-            return AmbientContext::default();
-        };
-        if let Some(sid) = session_id
-            && let Some(prev) = self.turns.last_desktop_context(thread_id, sid)
-        {
-            let delta = fulcrum::compute_delta(prev, &snapshot);
-            if delta.is_empty() {
-                return AmbientContext::default();
-            }
-            let prompt = fulcrum::format_desktop_context_delta(&snapshot, &delta, Some(thread_id));
-            let record = fulcrum::delta_context_record(&snapshot, delta);
-            let seq = self.turns.next_desktop_context_seq();
-            return AmbientContext {
-                record: Some(record),
-                prompt: Some(prompt),
-                snapshot: Some((seq, snapshot)),
-            };
-        }
-        let prompt = fulcrum::format_desktop_context(&snapshot, Some(thread_id));
-        let record = snapshot.lean_baseline();
-        let seq = self.turns.next_desktop_context_seq();
-        AmbientContext {
-            record: Some(record),
-            prompt: Some(prompt),
-            snapshot: Some((seq, snapshot)),
-        }
-    }
-}
-
-/// Whether a message's sender counts as a thread's, not the person's: it is
-/// in a thread's control group, or it is not the process that connected any
-/// more (it is gone, or its ID is another's now), and so cannot be told from
-/// a thread's. Such a sender lifts no hold (ADR 0058).
-fn sender_is_a_thread(
-    started_at_connect: Option<u64>,
-    started_now: Option<u64>,
-    in_thread: impl FnOnce() -> bool,
-) -> bool {
-    match (started_at_connect, started_now) {
-        (Some(then), Some(now)) if then == now => in_thread(),
-        _ => true,
-    }
-}
-
-#[cfg(test)]
-mod sender_tests {
-    use super::sender_is_a_thread;
-
-    #[test]
-    fn only_the_process_that_connected_and_is_in_no_thread_counts_as_the_person() {
-        assert!(!sender_is_a_thread(Some(7), Some(7), || false));
-        assert!(sender_is_a_thread(Some(7), Some(7), || true));
-        assert!(sender_is_a_thread(Some(7), None, || false));
-        assert!(sender_is_a_thread(Some(7), Some(9), || false));
-        assert!(sender_is_a_thread(None, Some(7), || false));
     }
 }
