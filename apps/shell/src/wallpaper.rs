@@ -5,7 +5,7 @@
 use anyhow::{Result, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use crowbar_theme::wallpaper::{self, Info};
-use std::{io::Read, os::unix::fs::MetadataExt, time::Duration};
+use std::time::Duration;
 
 use crate::channel::Sender;
 use crate::launcher_client::LauncherClient;
@@ -61,55 +61,6 @@ fn fetch(
     })))
 }
 
-fn read_local_wallpaper(expected_revision: Option<&str>) -> Result<Option<(Info, Option<String>)>> {
-    // Development sessions use the same preference in their own account.
-    let store = crowbar_theme::ThemeStore::for_user().map_err(anyhow::Error::msg)?;
-    let path = store.config_dir().join(wallpaper::FILE_NAME);
-    let (file, metadata) =
-        match crowbar_fs::open_regular_nofollow_nonblock(&path, Some(wallpaper::MAX_FILE_BYTES as u64)) {
-            Ok(opened) => opened,
-            Err(crowbar_fs::ReadError::NotFound(_)) => return Ok(None),
-            Err(crowbar_fs::ReadError::NotRegularFile | crowbar_fs::ReadError::TooLarge { .. }) => {
-                bail!("Invalid wallpaper file");
-            }
-            Err(e) => return Err(e.into()),
-        };
-    if metadata.nlink() != 1 || metadata.uid() != crowbar_ipc::peer::current_euid() {
-        bail!("Invalid wallpaper file");
-    }
-    let mut file = file.take(wallpaper::MAX_FILE_BYTES as u64 + 1);
-    let mut header = [0; wallpaper::HEADER_LEN];
-    file.read_exact(&mut header)?;
-    let info = wallpaper::read_header(&header, metadata.len()).map_err(anyhow::Error::msg)?;
-    let Some(revision) = expected_revision else {
-        return Ok(Some((info, None)));
-    };
-    if revision != info.revision {
-        bail!("Wallpaper changed during transfer");
-    }
-    let mut bytes = header.to_vec();
-    file.read_to_end(&mut bytes)?;
-    wallpaper::decode(&bytes).map_err(anyhow::Error::msg)?;
-    Ok(Some((info, Some(STANDARD.encode(bytes)))))
-}
-
-fn fetch_info(launcher: &LauncherClient) -> Result<Option<Info>> {
-    if launcher.is_configured() {
-        return launcher.wallpaper_info();
-    }
-    Ok(read_local_wallpaper(None)?.map(|(info, _)| info))
-}
-
-fn fetch_data(launcher: &LauncherClient, revision: &str) -> Result<String> {
-    if launcher.is_configured() {
-        return launcher.wallpaper_data(revision);
-    }
-    match read_local_wallpaper(Some(revision))? {
-        Some((_, Some(data))) => Ok(data),
-        _ => bail!("Wallpaper changed during transfer"),
-    }
-}
-
 pub(crate) fn watch(sender: Sender<Option<CustomWallpaper>>, launcher: LauncherClient) {
     std::thread::spawn(move || {
         let mut revision = None;
@@ -117,8 +68,8 @@ pub(crate) fn watch(sender: Sender<Option<CustomWallpaper>>, launcher: LauncherC
         loop {
             match fetch(
                 revision.as_deref(),
-                || fetch_info(&launcher),
-                |rev| fetch_data(&launcher, rev),
+                || launcher.wallpaper_info(),
+                |rev| launcher.wallpaper_data(rev),
             ) {
                 Ok(Update::Changed(wallpaper)) => {
                     revision = wallpaper.as_ref().map(|w| w.info.revision.clone());
@@ -198,6 +149,15 @@ mod tests {
         for encoded in [STANDARD.encode(changed), STANDARD.encode(b"not pixels")] {
             assert!(fetch(None, || Ok(Some(info.clone())), |_| Ok(encoded.clone()),).is_err());
         }
+    }
+
+    #[test]
+    fn with_no_launcher_service_no_custom_wallpaper_is_read() {
+        let launcher = LauncherClient::default();
+        let error = fetch(None, || launcher.wallpaper_info(), |_| unreachable!())
+            .err()
+            .map(|error| error.to_string());
+        assert_eq!(error.as_deref(), Some("No launcher service"));
     }
 
     #[test]
