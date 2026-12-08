@@ -194,11 +194,7 @@ pub(super) fn agent_event(msg: ServerMessage) -> Option<AgentEvent> {
             } => None,
             WireReply::Error {
                 code, message, request, ..
-            } => Some(AgentEvent::Error {
-                code: code.into(),
-                message,
-                request,
-            }),
+            } => Some(AgentEvent::Error { code, message, request }),
             WireReply::Waits { waits } => Some(AgentEvent::Waits(waits)),
             WireReply::Transcript { thread, markdown } => Some(AgentEvent::Transcript { thread, markdown }),
             WireReply::ThreadRefused { thread, message, .. } => Some(AgentEvent::RowRefused { thread, message }),
@@ -539,7 +535,10 @@ mod tests {
         let other = br#"{"reply":"error","code":"no-thread","message":"This thread no longer exists."}"#;
         assert!(matches!(
             decode_agent_event(other).unwrap(),
-            Some(AgentEvent::Error { code, .. }) if ErrorCode::from(code.as_str()) == ErrorCode::NoThread
+            Some(AgentEvent::Error {
+                code: ErrorCode::NoThread,
+                ..
+            })
         ));
     }
 }

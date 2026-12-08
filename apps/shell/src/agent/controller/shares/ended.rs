@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
+use crate::agent::types::ErrorCode;
 
 impl Shares {
     pub(in crate::agent::controller) fn disconnected(&mut self, state: &AgentState, effects: &mut Vec<AgentEffect>) {
@@ -39,13 +40,13 @@ impl Shares {
         &mut self,
         state: &AgentState,
         error_request: &Option<String>,
-        error_code: &Option<String>,
+        error_code: Option<&ErrorCode>,
         effects: &mut Vec<AgentEffect>,
     ) {
         if let Some(req_id) = error_request.as_deref() {
             // Correlate request-scoped errors to their share card rather than revoking unsent composer shares.
             if let Some((key, is_allowance)) = self.pending_share_answers.remove(req_id) {
-                let should_cleanup = error_code.as_deref() != Some("not-shared");
+                let should_cleanup = !matches!(error_code, Some(ErrorCode::NotShared));
                 self.release_failed_share_card(&key, req_id, is_allowance, should_cleanup, effects);
             }
         } else {

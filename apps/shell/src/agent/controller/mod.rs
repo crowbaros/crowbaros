@@ -336,7 +336,7 @@ impl AgentController {
 
         if is_error {
             self.shares
-                .lever_refused(&self.state, &error_request, &error_code, &mut effects);
+                .lever_refused(&self.state, &error_request, error_code.as_ref(), &mut effects);
         }
         if is_sent {
             self.shares.sent(&self.state, &mut effects);

@@ -444,9 +444,10 @@ pub(super) fn start_with_stream_clone(
                                         }
                                         save_active_thread(state_path.as_deref(), Some(r.thread.as_str()));
                                     }
-                                    AgentEvent::Error { code, .. }
-                                        if ErrorCode::from(code.as_str()) == ErrorCode::Working =>
-                                    {
+                                    AgentEvent::Error {
+                                        code: ErrorCode::Working,
+                                        ..
+                                    } => {
                                         if let Some(thread) = retry_resume.take()
                                             && let Ok(active) = active_thread.lock()
                                             && active.as_deref() == Some(thread.as_str())
@@ -465,9 +466,10 @@ pub(super) fn start_with_stream_clone(
                                             }
                                         }
                                     }
-                                    AgentEvent::Error { code, .. }
-                                        if ErrorCode::from(code.as_str()) == ErrorCode::NoThread =>
-                                    {
+                                    AgentEvent::Error {
+                                        code: ErrorCode::NoThread,
+                                        ..
+                                    } => {
                                         if let Ok(mut guard) = active_thread.lock() {
                                             *guard = None;
                                         }

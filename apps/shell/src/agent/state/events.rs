@@ -17,7 +17,7 @@ impl AgentState {
             AgentEvent::EndRefused { thread, code, message } => {
                 if self.thread.as_deref() == Some(thread.as_str()) {
                     AgentEvent::Error {
-                        code: code.into(),
+                        code,
                         message,
                         request: None,
                     }
@@ -948,7 +948,6 @@ impl AgentState {
                 self.apply(placed, drawer_up)
             }
             AgentEvent::Error { code, message, request } => {
-                let code = ErrorCode::from(code);
                 // Request-scoped `answer-share` errors return early so unrelated loading/sending state stays intact.
                 if let Some(req_id) = request.as_deref() {
                     let card_error = if code == ErrorCode::NoRequest {

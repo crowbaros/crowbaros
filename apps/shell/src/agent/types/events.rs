@@ -259,11 +259,9 @@ pub(crate) enum AgentEvent {
         code: ErrorCode,
         message: String,
     },
-    /// Lever refused a request, or the shell could not reach Lever. `code`
-    /// is the refusal's word as it came: read it with
-    /// [`ErrorCode::from`].
+    /// Lever refused a request, or the shell could not reach Lever.
     Error {
-        code: String,
+        code: ErrorCode,
         message: String,
         request: Option<String>,
     },
