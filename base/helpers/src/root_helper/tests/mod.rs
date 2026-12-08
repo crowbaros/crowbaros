@@ -1,6 +1,7 @@
 mod auth;
 mod commands;
 mod fulcrum_batch;
+mod fulcrum_contract;
 mod password;
 
 use super::acts::ResolvedAct;

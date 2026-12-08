@@ -194,32 +194,43 @@ class Changes(unittest.TestCase):
         head = self.commit({'base/launcher/README.md': 'text\n'})
         self.assertNotIn('crowbar-actions', self.needs(base=before, head=head)['rust_packages'].split())
 
-    def test_the_settings_bridge_contract_runs_every_crate_that_reads_it(self):
+    def test_each_contract_runs_every_crate_that_reads_it(self):
         mod = load_classify()
-        contract = mod.SETTINGS_BRIDGE_CONTRACT.decode()
-        dir_to_pkg, _, _ = mod.load_workspace_graph(REPO_ROOT)
+        contracts = sorted(
+            f'{mod.CONTRACTS.decode()}{entry.name}/'
+            for entry in (REPO_ROOT / mod.CONTRACTS.decode()).iterdir() if entry.is_dir()
+        )
+        self.assertEqual(sorted(contract.decode() for contract in mod.CONTRACT_READERS), contracts)
+
+        dir_to_pkg, _, gpui_pkgs = mod.load_workspace_graph(REPO_ROOT)
         members = sorted(dir_to_pkg, key=len, reverse=True)
-        readers = set()
+        readers = {contract: set() for contract in contracts}
         for member in members:
             for source in (REPO_ROOT / member).rglob('*.rs'):
                 relative = source.relative_to(REPO_ROOT).as_posix()
                 if 'target' in Path(relative).parts or next(m for m in members if relative.startswith(f'{m}/')) != member:
                     continue
-                if contract in source.read_text():
-                    readers.add(dir_to_pkg[member])
-        self.assertEqual(sorted(mod.SETTINGS_BRIDGE_CONTRACT_READERS), sorted(readers))
-        self.assertTrue((REPO_ROOT / contract).is_dir())
+                text = source.read_text()
+                for contract in contracts:
+                    if contract in text:
+                        readers[contract].add(dir_to_pkg[member])
 
-        head = self.commit({f'{contract}configure_input.request.json': '{"op":"configure_input"}\n'})
-        needs = self.needs(base=self.first, head=head)
-        self.assertEqual(needs['code'], 'true')
-        self.assertEqual(needs['lab_scripts'], 'false')
-        self.assertEqual(needs['compositor'], 'true')
-        self.assertEqual(needs['boot'], 'true')
-        self.assertEqual(needs['rust_packages'].split(), ['crowbar-actions'])
-        self.assertEqual(needs['interface_packages'].split(), ['crowbaros-shell', 'crowbaros-studio-settings'])
+        head = self.first
+        for contract in contracts:
+            with self.subTest(contract=contract):
+                self.assertEqual(sorted(mod.CONTRACT_READERS[contract.encode()]), sorted(readers[contract]))
+                before, head = head, self.commit({f'{contract}changed': 'changed\n'})
+                needs = self.needs(base=before, head=head)
+                self.assertEqual(needs['code'], 'true')
+                self.assertEqual(needs['lab_scripts'], 'false')
+                self.assertEqual(needs['compositor'], 'true')
+                self.assertEqual(needs['boot'], 'true')
+                self.assertEqual(needs['rust_packages'].split(), sorted(readers[contract] - gpui_pkgs))
+                self.assertEqual(needs['interface_packages'].split(), sorted(readers[contract] & gpui_pkgs))
 
-        elsewhere = self.commit({'compositor/tests/fixtures/other/message.json': '{}\n'})
+        self.assertEqual(readers[f'{mod.CONTRACTS.decode()}settings-bridge/'],
+                         {'crowbar-actions', 'crowbaros-shell', 'crowbaros-studio-settings'})
+        elsewhere = self.commit({f'{mod.CONTRACTS.decode()}other/message.json': '{}\n'})
         needs = self.needs(base=head, head=elsewhere)
         self.assertEqual(needs['compositor'], 'true')
         self.assertEqual(needs['rust_packages'], '')

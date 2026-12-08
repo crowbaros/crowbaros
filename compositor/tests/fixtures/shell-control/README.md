@@ -104,17 +104,19 @@ word.
 
 ## The tests that read them
 
-The channel has two ends, and each end has a test that reads these files. A
+The channel has two ends, and each end has tests that read these files. A
 test compares parsed JSON, so the spacing here means nothing.
 
 | End | Where | What its test holds |
 | --- | --- | --- |
 | Fulcrum | `fulcrum_takes_and_answers_every_message_of_the_shells_control_channel`, in [`tests/suite/contract_shell.rs`](../../suite/contract_shell.rs) | On the desk, each request is taken and does what it names, each reply is what Fulcrum sends, and each event is what Fulcrum sends when what it tells of happens |
-| The shell | `Compositor`, in [`apps/shell/src/compositor/fulcrum.rs`](../../../../apps/shell/src/compositor/fulcrum.rs), and `shell_event`, `snapshot_from`, and `parse_shares_message`, in [`apps/shell/src/compositor/protocol.rs`](../../../../apps/shell/src/compositor/protocol.rs) | Each request is what the shell sends, and each reply and event is read as what it says |
+| The shell | `the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_reply` and `the_shell_reads_each_event_of_fulcrums_control_contract_as_what_it_tells_of`, in [`apps/shell/src/compositor/contract.rs`](../../../../apps/shell/src/compositor/contract.rs) | `Compositor` sends each request, and reads the desk, the screenshot's display, the clipboard history, the shares, and the refusal from their replies. `shell_event` reads each event as what it tells of |
 
 An op, an event, or a field renamed at one end fails that end's test. Renamed
-here to match, it fails the test at the other end. Fulcrum's test also fails
-when a file is here that it does not read.
+here to match, it fails the tests at the other end. The tests at each end
+also fail when a file is here that they do not read.
 
 The shell is built in the root Cargo workspace, which does not build Fulcrum,
 so Cargo does not count these files among what its crates depend on.
+CI's [`classify.py`](../../../../.github/workflows/classify.py) runs its tests
+when a file here changes.

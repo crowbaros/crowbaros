@@ -31,7 +31,12 @@ The framing has two ends, and each end has a test that reads these files.
 | End | Where | What its test holds |
 | --- | --- | --- |
 | Fulcrum | `frames::tests`, in [`src/frames.rs`](../../../src/frames.rs) | `frame` and `version` write exactly these bytes, and `Unread` and `stated_version` read them back, a byte at a time and one frame after the other |
-| Every peer | `encode_frame`, `FrameDecoder`, and `states_version`, in [`libs/crowbar-ipc/src/frames/`](../../../../libs/crowbar-ipc/src/frames/) | The same of the framing the shell, the unlock helper, and the root helper use |
+| Every peer | `the_frame_that_states_the_version_is_the_bytes_of_fulcrums_contract` and `a_message_is_framed_as_the_bytes_of_fulcrums_contract_and_read_back_from_them`, in [`libs/crowbar-ipc/src/frames/tests.rs`](../../../../libs/crowbar-ipc/src/frames/tests.rs) | The framing the shell, the unlock helper, and the root helper use: `encode_frame` and `state_version` write exactly these bytes, and `FrameDecoder`, `read_frame`, and `states_version` read them back |
+
+Each end also has a test that fails when a file is here that the tests do not
+read.
 
 `crowbar-ipc` is built in the root Cargo workspace, which does not build
 Fulcrum, so Cargo does not count these files among what its crates depend on.
+CI's [`classify.py`](../../../../.github/workflows/classify.py) runs its tests
+when a file here changes.

@@ -776,4 +776,127 @@ mod tests {
             assert!(!is_valid_snapshot_label(bad), "{bad:?} should be rejected");
         }
     }
+
+    macro_rules! ask_contract {
+        ($message:literal) => {
+            (
+                concat!($message, ".json"),
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../compositor/tests/fixtures/root-helper-ask/",
+                    $message,
+                    ".json"
+                )),
+            )
+        };
+    }
+
+    #[test]
+    fn fulcrum_ask_requests_and_replies_are_those_of_fulcrums_ask_contract() {
+        const PERSONS_ASK: &str = "rh-4242-1";
+        const THREADS_ASK: &str = "rh-4242-2";
+        const PERSONS_ACT: &str = "action: software install\npackages: tree\ncommand: /usr/bin/xbps-install -y -- tree";
+        const THREADS_ACT: &str =
+            "action: software install\npackages: ripgrep\ncommand: /usr/bin/xbps-install -y -- ripgrep";
+        let thread = CallerIdentity::Thread {
+            thread_id: "t-0123456789ab".into(),
+        };
+        let answer = |id: &str, decision, reason: Option<&str>, act: &str| FulcrumAskReply::Ask {
+            id: id.into(),
+            decision,
+            reason: reason.map(str::to_string),
+            act: act.into(),
+        };
+        let mut read = std::collections::BTreeSet::new();
+
+        for ((file, written), request) in [
+            (
+                ask_contract!("ask.person.request"),
+                FulcrumAskRequest::ask_for(PERSONS_ASK.into(), &CallerIdentity::Person, PERSONS_ACT.into()),
+            ),
+            (
+                ask_contract!("ask.thread.request"),
+                FulcrumAskRequest::ask_for(THREADS_ASK.into(), &thread, THREADS_ACT.into()),
+            ),
+            (
+                ask_contract!("cancel.request"),
+                FulcrumAskRequest::Cancel { id: PERSONS_ASK.into() },
+            ),
+        ] {
+            assert_eq!(
+                serde_json::to_value(&request).unwrap(),
+                serde_json::from_str::<Value>(written).unwrap(),
+                "{file}"
+            );
+            read.insert(file);
+        }
+
+        let (refusal, refused) = ask_contract!("error.reply");
+        let refused_because = serde_json::from_str::<Value>(refused).unwrap()["message"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        for ((file, written), reply) in [
+            (
+                ask_contract!("ask.yes.reply"),
+                answer(PERSONS_ASK, FulcrumAskDecision::Yes, None, PERSONS_ACT),
+            ),
+            (
+                ask_contract!("ask.no.refused.reply"),
+                answer(PERSONS_ASK, FulcrumAskDecision::No, Some("refused"), PERSONS_ACT),
+            ),
+            (
+                ask_contract!("ask.no.stopped.reply"),
+                answer(THREADS_ASK, FulcrumAskDecision::No, Some("stopped"), THREADS_ACT),
+            ),
+            (
+                ask_contract!("ask.no.no-trusted-fonts.reply"),
+                answer(
+                    PERSONS_ASK,
+                    FulcrumAskDecision::No,
+                    Some("no-trusted-fonts"),
+                    PERSONS_ACT,
+                ),
+            ),
+            (
+                ask_contract!("ask.yes.yolo-mode.reply"),
+                answer(PERSONS_ASK, FulcrumAskDecision::Yes, Some("yolo-mode"), PERSONS_ACT),
+            ),
+            (
+                ask_contract!("ask.yes.root-allowance.reply"),
+                answer(
+                    THREADS_ASK,
+                    FulcrumAskDecision::Yes,
+                    Some("root-allowance"),
+                    THREADS_ACT,
+                ),
+            ),
+            (ask_contract!("cancel.reply"), FulcrumAskReply::Ok),
+            (
+                (refusal, refused),
+                FulcrumAskReply::Error {
+                    message: refused_because,
+                },
+            ),
+        ] {
+            assert_eq!(
+                serde_json::from_str::<FulcrumAskReply>(written).unwrap(),
+                reply,
+                "{file}"
+            );
+            read.insert(file);
+        }
+
+        let unread: Vec<String> = std::fs::read_dir(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../compositor/tests/fixtures/root-helper-ask/"
+        ))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|file| file != "README.md" && !read.contains(file.as_str()))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+        assert_eq!(unread, ["update.reply.json", "update.request.json"]);
+    }
 }

@@ -4,6 +4,8 @@
 //! `OnceLock` singletons.
 
 mod client;
+#[cfg(test)]
+mod contract;
 mod fulcrum;
 mod hyprland;
 mod protocol;

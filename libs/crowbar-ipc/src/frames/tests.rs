@@ -267,3 +267,78 @@ fn framed_stream_exposes_borrowed_and_raw_fd() {
     assert_eq!(client.as_raw_fd(), expected);
     assert_eq!(client.raw_fd(), expected);
 }
+
+macro_rules! frame_contract {
+    ($frame:literal) => {
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../compositor/tests/fixtures/frames/",
+            $frame,
+            ".hex"
+        ))
+        .split_whitespace()
+        .map(|byte| u8::from_str_radix(byte, 16).unwrap())
+        .collect::<Vec<u8>>()
+    };
+}
+
+const CONTRACT_MESSAGE: &str = "no op \"café\"";
+
+#[test]
+fn the_frame_that_states_the_version_is_the_bytes_of_fulcrums_contract() {
+    let written = frame_contract!("version");
+
+    assert_eq!(encode_frame(&json!({ "version": VERSION_1 })), written);
+
+    let payload = read_frame_bytes(&mut written.as_slice(), 64).unwrap();
+    assert!(states_version(&payload, VERSION_1));
+
+    let (mut ours, mut fulcrums) = UnixStream::pair().unwrap();
+    fulcrums.write_all(&written).unwrap();
+    state_version(&mut ours, VERSION_1, 64).unwrap();
+    let mut stated = vec![0u8; written.len()];
+    io::Read::read_exact(&mut fulcrums, &mut stated).unwrap();
+    assert_eq!(stated, written);
+}
+
+#[test]
+fn a_message_is_framed_as_the_bytes_of_fulcrums_contract_and_read_back_from_them() {
+    let written = frame_contract!("message");
+    let message = crate::root_helper::FulcrumAskReply::Error {
+        message: CONTRACT_MESSAGE.into(),
+    };
+
+    assert_eq!(encode_frame(&message), written);
+
+    let mut decoder = FrameDecoder::new(64);
+    let (last, rest) = written.split_last().unwrap();
+    for byte in rest {
+        decoder.push(&[*byte]);
+        assert_eq!(decoder.next_frame(), Ok(None));
+    }
+    decoder.push(&[*last]);
+    let payload = decoder.next_frame().unwrap().unwrap();
+    assert!(decoder.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<crate::root_helper::FulcrumAskReply>(&payload).unwrap(),
+        message
+    );
+    assert!(!states_version(&payload, VERSION_1));
+    assert_eq!(
+        read_frame::<Value>(&mut written.as_slice(), 64).unwrap(),
+        json!({ "reply": "error", "message": CONTRACT_MESSAGE })
+    );
+}
+
+#[test]
+fn fulcrums_contract_holds_the_frames_the_tests_read_and_no_other() {
+    let mut held: Vec<String> = std::fs::read_dir(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../compositor/tests/fixtures/frames/"
+    ))
+    .unwrap()
+    .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+    .collect();
+    held.sort();
+    assert_eq!(held, ["README.md", "message.hex", "version.hex"]);
+}

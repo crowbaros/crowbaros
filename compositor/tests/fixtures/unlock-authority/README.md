@@ -31,11 +31,13 @@ test compares parsed JSON, so the spacing here means nothing.
 | End | Where | What its test holds |
 | --- | --- | --- |
 | Fulcrum | `fulcrum_takes_and_answers_every_message_of_the_unlock_authoritys_channel`, in [`tests/suite/contract_unlock.rs`](../../suite/contract_unlock.rs) | Each request is taken and locks or unlocks the desktop, and each reply is what Fulcrum sends |
-| The unlock helper | `tell_compositor`, in [`base/helpers/src/unlock.rs`](../../../../base/helpers/src/unlock.rs) | The requests are what the helper sends, `ok` is read as done, and a refusal's `message` is the helper's error |
+| The unlock helper | `the_helper_sends_and_reads_the_messages_of_fulcrums_unlock_authority_contract`, in [`base/helpers/src/unlock.rs`](../../../../base/helpers/src/unlock.rs) | `tell_compositor` sends each request, reads `ok` as done, and gives a refusal's `message` as its own error |
 
 An op renamed at one end fails that end's test. Renamed here to match, it
-fails the test at the other end. Fulcrum's test also fails when a file is
-here that it does not read.
+fails the test at the other end. Each test also fails when a file is here
+that it does not read.
 
 The unlock helper is built in the root Cargo workspace, which does not build
 Fulcrum, so Cargo does not count these files among what its crates depend on.
+CI's [`classify.py`](../../../../.github/workflows/classify.py) runs its tests
+when a file here changes.

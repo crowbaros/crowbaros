@@ -63,12 +63,19 @@ SAFE_LOG_RE = re.compile(rb"[^A-Za-z0-9._/-]")
 # libs/crowbar-actions/tests/suite/parity.rs scans the sources of every apps/* member and of Base's launcher, so a change to one must trigger crowbar-actions without its unrelated dependents.
 PARITY_SCANNED_PREFIXES = (b"apps/", b"base/launcher/")
 
-SETTINGS_BRIDGE_CONTRACT = b"compositor/tests/fixtures/settings-bridge/"
-SETTINGS_BRIDGE_CONTRACT_READERS = (
-    "crowbar-actions",
-    "crowbaros-shell",
-    "crowbaros-studio-settings",
-)
+CONTRACTS = b"compositor/tests/fixtures/"
+CONTRACT_READERS = {
+    b"compositor/tests/fixtures/frames/": ("crowbar-ipc",),
+    b"compositor/tests/fixtures/root-helper-ask/": ("crowbar-helpers", "crowbar-ipc"),
+    b"compositor/tests/fixtures/settings-bridge/": (
+        "crowbar-actions",
+        "crowbaros-shell",
+        "crowbaros-studio-settings",
+    ),
+    b"compositor/tests/fixtures/shell-control/": ("crowbaros-shell",),
+    b"compositor/tests/fixtures/thread-cgroup/": ("crowbar-ipc",),
+    b"compositor/tests/fixtures/unlock-authority/": ("crowbar-helpers",),
+}
 
 
 def sanitize(path_bytes):
@@ -222,7 +229,7 @@ def classify(repo_root, env):
     compositor = False
     boot = False
     parity_touched = False
-    contract_touched = False
+    contract_readers = set()
     seed_pkgs = set()
     logs = []
 
@@ -263,8 +270,9 @@ def classify(repo_root, env):
             boot = True
             if f.startswith(b"compositor/wire/") or f.startswith(b"compositor/protocols/"):
                 seed_pkgs.add("fulcrum-wire")
-            if f.startswith(SETTINGS_BRIDGE_CONTRACT):
-                contract_touched = True
+            for contract, readers in CONTRACT_READERS.items():
+                if f.startswith(contract):
+                    contract_readers.update(readers)
             matched = True
 
         if any(f.startswith(prefix) for prefix in GPUI_PATCH_PREFIXES):
@@ -307,8 +315,7 @@ def classify(repo_root, env):
     affected = transitive_dependents(seed_pkgs, rev_deps)
     if parity_touched and "crowbar-actions" in all_pkgs:
         affected.add("crowbar-actions")
-    if contract_touched:
-        affected |= all_pkgs.intersection(SETTINGS_BRIDGE_CONTRACT_READERS)
+    affected |= all_pkgs.intersection(contract_readers)
     rust_pkgs = sorted(affected - gpui_pkgs)
     iface_pkgs = sorted(affected & gpui_pkgs)
 

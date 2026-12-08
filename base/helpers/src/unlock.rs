@@ -689,4 +689,96 @@ mod tests {
         }
         assert!(fake.told.is_empty());
     }
+
+    macro_rules! authority_contract {
+        ($message:literal) => {
+            (
+                concat!($message, ".json"),
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../compositor/tests/fixtures/unlock-authority/",
+                    $message,
+                    ".json"
+                )),
+            )
+        };
+    }
+
+    fn frame(message: &str) -> Vec<u8> {
+        let mut frame = u32::try_from(message.len()).unwrap().to_be_bytes().to_vec();
+        frame.extend_from_slice(message.as_bytes());
+        frame
+    }
+
+    fn read_frame(stream: &mut UnixStream) -> Value {
+        let mut length = [0u8; 4];
+        stream.read_exact(&mut length).unwrap();
+        let mut message = vec![0u8; u32::from_be_bytes(length) as usize];
+        stream.read_exact(&mut message).unwrap();
+        serde_json::from_slice(&message).unwrap()
+    }
+
+    fn compositor_answering(reply: &'static str) -> (crate::sys::tests::TempDir, std::thread::JoinHandle<Value>) {
+        let dir = crate::sys::tests::TempDir::new();
+        let listener = UnixListener::bind(dir.0.join("compositor")).unwrap();
+        let served = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            assert_eq!(read_frame(&mut stream), json!({"version": 1}));
+            stream.write_all(VERSION).unwrap();
+            let request = read_frame(&mut stream);
+            stream.write_all(&frame(reply)).unwrap();
+            request
+        });
+        (dir, served)
+    }
+
+    #[test]
+    fn the_helper_sends_and_reads_the_messages_of_fulcrums_unlock_authority_contract() {
+        let (refusal, refused) = authority_contract!("error.reply");
+        let refused_because = serde_json::from_str::<Value>(refused).unwrap()["message"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let mut read = std::collections::BTreeSet::new();
+
+        for (op, (request_file, request), (reply_file, reply), told) in [
+            (
+                "lock",
+                authority_contract!("lock.request"),
+                authority_contract!("lock.reply"),
+                Ok(()),
+            ),
+            (
+                "unlock",
+                authority_contract!("unlock.request"),
+                authority_contract!("unlock.reply"),
+                Ok(()),
+            ),
+            (
+                "unlock",
+                authority_contract!("unlock.request"),
+                (refusal, refused),
+                Err(refused_because),
+            ),
+        ] {
+            let (dir, served) = compositor_answering(reply);
+            assert_eq!(tell_compositor(&dir.0.join("compositor"), op), told, "{reply_file}");
+            assert_eq!(
+                served.join().unwrap(),
+                serde_json::from_str::<Value>(request).unwrap(),
+                "{request_file}"
+            );
+            read.extend([request_file, reply_file]);
+        }
+
+        let held: std::collections::BTreeSet<String> = std::fs::read_dir(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../compositor/tests/fixtures/unlock-authority/"
+        ))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|file| file != "README.md")
+        .collect();
+        assert_eq!(held, read.into_iter().map(str::to_string).collect());
+    }
 }

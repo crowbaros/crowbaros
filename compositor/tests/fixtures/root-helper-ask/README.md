@@ -38,17 +38,21 @@ helper numbers them: `rh-`, its process ID, and a count. The thread is
 
 ## The tests that read them
 
-The channel has two ends, and each end has a test that reads these files. A
+The channel has two ends, and each end has tests that read these files. A
 test compares parsed JSON, so the spacing here means nothing.
 
 | End | Where | What its test holds |
 | --- | --- | --- |
 | Fulcrum | `fulcrum_takes_and_answers_every_message_of_the_root_helpers_ask_channel`, in [`tests/suite/contract_ask.rs`](../../suite/contract_ask.rs) | Each request is taken and does what it names, and each reply is what Fulcrum sends when the case in the tables above comes about |
-| The root helper | `FulcrumAskRequest` and `FulcrumAskReply`, in [`libs/crowbar-ipc/src/root_helper.rs`](../../../../libs/crowbar-ipc/src/root_helper.rs), which [`base/helpers/src/root_helper/fulcrum.rs`](../../../../base/helpers/src/root_helper/fulcrum.rs) sends and reads | The `ask` and `cancel` requests are what the root helper sends, and each reply is read as the answer it is |
+| The root helper's messages | `fulcrum_ask_requests_and_replies_are_those_of_fulcrums_ask_contract`, in [`libs/crowbar-ipc/src/root_helper.rs`](../../../../libs/crowbar-ipc/src/root_helper.rs) | `FulcrumAskRequest` writes the `ask` and `cancel` requests, and `FulcrumAskReply` reads each reply as the answer it is. The `update` files are the only ones it leaves unread |
+| The root helper | `each_answer_of_fulcrums_ask_contract_is_the_outcome_it_stands_for` and `an_ask_whose_caller_went_is_cancelled_as_fulcrums_ask_contract_writes`, in [`base/helpers/src/root_helper/tests/fulcrum_contract.rs`](../../../../base/helpers/src/root_helper/tests/fulcrum_contract.rs) | `ask_fulcrum_on_socket` sends each `ask` and the `cancel`, under the ID it numbers them by, and takes each answer, with that ID, as the outcome it stands for |
 
 A field renamed at one end fails that end's test. Renamed here to match, it
-fails the test at the other end. Fulcrum's test also fails when a file is
-here that it does not read.
+fails the tests at the other end. Fulcrum's test fails when a file is here
+that it does not read, and the root helper's when one is that is not
+`update`'s.
 
 The root helper is built in the root Cargo workspace, which does not build
 Fulcrum, so Cargo does not count these files among what its crates depend on.
+CI's [`classify.py`](../../../../.github/workflows/classify.py) runs their tests
+when a file here changes.

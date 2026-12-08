@@ -37,10 +37,12 @@ Each end has a test that reads these files.
 | End | Where | What its test holds |
 | --- | --- | --- |
 | Fulcrum | `each_control_group_file_names_the_thread_the_contract_gives_it`, in [`tests/suite/contract_cgroup.rs`](../../suite/contract_cgroup.rs) | `thread_of_cgroup`, in [`src/window_actions.rs`](../../../src/window_actions.rs), given `/crowbar-lever/threads`, names the thread `threads.json` gives each file |
-| The root helper and Lever | `caller_from_proc_cgroup_bytes_under`, which the root helper reads a caller with, and `thread_id_from_proc_cgroup_under`, which Lever does, in [`libs/crowbar-ipc/src/cgroup.rs`](../../../../libs/crowbar-ipc/src/cgroup.rs) | Given `/crowbar-lever`, each names the thread `threads.json` gives a file, and no thread where it gives none |
+| The root helper and Lever | `each_control_group_file_names_the_thread_fulcrums_contract_gives_it`, in [`libs/crowbar-ipc/src/cgroup.rs`](../../../../libs/crowbar-ipc/src/cgroup.rs) | Given `/crowbar-lever`, `caller_from_proc_cgroup_bytes_under`, which the root helper reads a caller with, and `thread_id_from_proc_cgroup_under`, which Lever does, each name the thread `threads.json` gives a file, and no thread where it gives none |
 
-Fulcrum's test also fails when a `.cgroup` file is here that `threads.json`
-does not name.
+Each test also fails when a `.cgroup` file is here that `threads.json` does
+not name.
 
 `crowbar-ipc` is built in the root Cargo workspace, which does not build
 Fulcrum, so Cargo does not count these files among what its crates depend on.
+CI's [`classify.py`](../../../../.github/workflows/classify.py) runs its tests
+when a file here changes.

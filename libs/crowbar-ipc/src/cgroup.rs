@@ -771,4 +771,36 @@ mod tests {
             io::ErrorKind::InvalidInput
         );
     }
+
+    #[test]
+    fn each_control_group_file_names_the_thread_fulcrums_contract_gives_it() {
+        let dir = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../compositor/tests/fixtures/thread-cgroup/"
+        ));
+        let threads: std::collections::BTreeMap<String, Option<String>> =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("threads.json")).unwrap()).unwrap();
+        assert!(!threads.is_empty());
+
+        for (file, thread) in &threads {
+            let content = std::fs::read(dir.join(file)).unwrap();
+            assert_eq!(
+                thread_id_from_proc_cgroup_under(std::str::from_utf8(&content).unwrap(), DEFAULT_LEVER_CGROUP_PATH),
+                *thread,
+                "{file}"
+            );
+            let caller = caller_from_proc_cgroup_bytes_under(&content, DEFAULT_LEVER_CGROUP_PATH);
+            match thread {
+                Some(thread) => assert_eq!(caller, CgroupCaller::Thread(thread.clone()), "{file}"),
+                None => assert!(!matches!(caller, CgroupCaller::Thread(_)), "{file}: {caller:?}"),
+            }
+        }
+
+        let held: std::collections::BTreeSet<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|file| file != "README.md" && file != "threads.json")
+            .collect();
+        assert_eq!(held, threads.into_keys().collect());
+    }
 }
