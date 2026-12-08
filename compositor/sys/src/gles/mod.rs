@@ -16,9 +16,9 @@ mod ffi;
 mod frame;
 mod resources;
 
-pub use context::Gles;
+pub use context::{DmabufFormat, Gles};
 pub use frame::{Frame, Rect};
-pub use resources::{Dmabuf, DmabufFormat, DmabufPlane, Target, Texture};
+pub use resources::{Dmabuf, DmabufPlane, Target, Texture};
 
 #[cfg(test)]
 mod tests {

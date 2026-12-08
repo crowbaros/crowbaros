@@ -36,15 +36,6 @@ pub struct Dmabuf {
     pub planes: Vec<DmabufPlane>,
 }
 
-/// A format and modifier EGL can import.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct DmabufFormat {
-    pub format: u32,
-    pub modifier: u64,
-    /// Sampled only as an external texture: it can be shown, not drawn into.
-    pub external_only: bool,
-}
-
 /// A texture the renderer can draw.
 pub struct Texture {
     gles: Rc<Inner>,

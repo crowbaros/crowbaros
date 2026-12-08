@@ -8,17 +8,23 @@ use std::{
     rc::Rc,
 };
 
-use super::{
-    ffi::{
-        Context, Display, EGL_CONTEXT_CLIENT_VERSION, EGL_DEVICE_EXT, EGL_DRM_DEVICE_FILE_EXT,
-        EGL_DRM_RENDER_NODE_FILE_EXT, EGL_EXTENSIONS, EGL_NONE, EGL_OPENGL_ES_API, EGL_PLATFORM_GBM_KHR,
-        EGL_PLATFORM_SURFACELESS_MESA, EGL_TRUE, EglDeviceQueries, EglDmabufQueries, EglExtensions, EglFunctions,
-        GL_COMPILE_STATUS, GL_EXTENSIONS, GL_FRAGMENT_SHADER, GL_LINK_STATUS, GL_RENDERER, GL_VERTEX_SHADER,
-        GlFunctions, GlImageFunctions, libraries,
-    },
-    resources::DmabufFormat,
+use super::ffi::{
+    Context, Display, EGL_CONTEXT_CLIENT_VERSION, EGL_DEVICE_EXT, EGL_DRM_DEVICE_FILE_EXT,
+    EGL_DRM_RENDER_NODE_FILE_EXT, EGL_EXTENSIONS, EGL_NONE, EGL_OPENGL_ES_API, EGL_PLATFORM_GBM_KHR,
+    EGL_PLATFORM_SURFACELESS_MESA, EGL_TRUE, EglDeviceQueries, EglDmabufQueries, EglExtensions, EglFunctions,
+    GL_COMPILE_STATUS, GL_EXTENSIONS, GL_FRAGMENT_SHADER, GL_LINK_STATUS, GL_RENDERER, GL_VERTEX_SHADER, GlFunctions,
+    GlImageFunctions, libraries,
 };
 use crate::gbm;
+
+/// A format and modifier EGL can import.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DmabufFormat {
+    pub format: u32,
+    pub modifier: u64,
+    /// Sampled only as an external texture: it can be shown, not drawn into.
+    pub external_only: bool,
+}
 
 const VERTEX_SHADER: &str = "
 attribute vec2 position;
