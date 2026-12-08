@@ -1,0 +1,399 @@
+// SPDX-License-Identifier: MIT
+//! The manifests and configuration files of both workspaces: lints, shared
+//! dependencies, and the files that must be one or the same.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+};
+
+const EXCLUDED_DIRS: &[&str] = &[".git", "target", ".lab", "gpui-source"];
+
+const RUSTFMT_CONFIG_NAMES: &[&str] = &["rustfmt.toml", ".rustfmt.toml"];
+
+pub(crate) fn read_toml(path: &Path) -> Result<toml::Table, String> {
+    let text = fs::read_to_string(path).map_err(|err| format!("failed to read {}: {err}", path.display()))?;
+    toml::from_str::<toml::Table>(&text).map_err(|err| format!("invalid TOML in {}: {err}", path.display()))
+}
+
+pub(crate) fn check_member_manifests(repo_root: &Path, manifests: &[PathBuf], errors: &mut Vec<String>) {
+    for manifest_path in manifests {
+        let table = match read_toml(manifest_path) {
+            Ok(table) => table,
+            Err(err) => {
+                errors.push(err);
+                continue;
+            }
+        };
+        let opted_in = table
+            .get("lints")
+            .and_then(toml::Value::as_table)
+            .and_then(|lints| lints.get("workspace"))
+            .and_then(toml::Value::as_bool)
+            == Some(true);
+        if !opted_in {
+            let rel = manifest_path.strip_prefix(repo_root).unwrap_or(manifest_path);
+            errors.push(format!("{} must set `[lints] workspace = true`", rel.display()));
+        }
+
+        check_gpui_dev_deps(repo_root, manifest_path, &table, errors);
+    }
+}
+
+/// The workspace each member manifest belongs to, as the directory of the
+/// manifest that holds its `[workspace.dependencies]`.
+fn workspace_dir(repo_root: &Path, manifest_path: &Path) -> PathBuf {
+    let compositor = repo_root.join("compositor");
+    if manifest_path.starts_with(&compositor) {
+        compositor
+    } else {
+        repo_root.to_path_buf()
+    }
+}
+
+/// The crate a dependency entry names: its `package`, or its key.
+fn package_name<'a>(key: &'a str, spec: &'a toml::Value) -> &'a str {
+    spec.as_table()
+        .and_then(|spec| spec.get("package"))
+        .and_then(toml::Value::as_str)
+        .unwrap_or(key)
+}
+
+fn dependency_tables(manifest: &toml::Table) -> Vec<&toml::Table> {
+    const SECTIONS: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
+    let targets = manifest
+        .get("target")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flat_map(|targets| targets.values().filter_map(toml::Value::as_table));
+    std::iter::once(manifest)
+        .chain(targets)
+        .flat_map(|table| {
+            SECTIONS
+                .iter()
+                .filter_map(|section| table.get(*section).and_then(toml::Value::as_table))
+        })
+        .collect()
+}
+
+/// Holds each crate from outside a workspace to one version and one set of
+/// base features: a crate `[workspace.dependencies]` names is taken from
+/// there by every member, and a crate two members ask for is named there.
+pub(crate) fn check_workspace_dependencies(repo_root: &Path, manifests: &[PathBuf], errors: &mut Vec<String>) {
+    let mut shared: BTreeMap<PathBuf, toml::Table> = BTreeMap::new();
+    let mut own: BTreeMap<(PathBuf, String), BTreeSet<String>> = BTreeMap::new();
+    for manifest_path in manifests {
+        let Ok(manifest) = read_toml(manifest_path) else {
+            continue;
+        };
+        let workspace = workspace_dir(repo_root, manifest_path);
+        if !shared.contains_key(&workspace) {
+            let table = read_toml(&workspace.join("Cargo.toml"))
+                .ok()
+                .and_then(|root| {
+                    root.get("workspace")?
+                        .as_table()?
+                        .get("dependencies")?
+                        .as_table()
+                        .cloned()
+                })
+                .unwrap_or_default();
+            shared.insert(workspace.clone(), table);
+        }
+        let rel = manifest_path
+            .strip_prefix(repo_root)
+            .unwrap_or(manifest_path)
+            .display()
+            .to_string();
+        let pinned: BTreeSet<&str> = shared
+            .get(&workspace)
+            .into_iter()
+            .flatten()
+            .map(|(name, spec)| package_name(name, spec))
+            .collect();
+        for table in dependency_tables(&manifest) {
+            for (name, spec) in table {
+                if spec
+                    .as_table()
+                    .is_some_and(|spec| spec.contains_key("path") || spec.contains_key("workspace"))
+                {
+                    continue;
+                }
+                let package = package_name(name, spec);
+                if pinned.contains(package) {
+                    errors.push(format!(
+                        "{rel}: `{package}` is pinned in `[workspace.dependencies]` and must be taken with `workspace = true`"
+                    ));
+                } else {
+                    own.entry((workspace.clone(), package.to_owned()))
+                        .or_default()
+                        .insert(rel.clone());
+                }
+            }
+        }
+    }
+    for ((_, name), manifests) in own {
+        if manifests.len() > 1 {
+            errors.push(format!(
+                "`{name}` is declared with a version of its own in {manifests:?}: name it once in `[workspace.dependencies]`"
+            ));
+        }
+    }
+    for (workspace, table) in shared {
+        for (name, spec) in &table {
+            let package = package_name(name, spec);
+            let no_defaults = spec
+                .as_table()
+                .and_then(|spec| spec.get("default-features"))
+                .and_then(toml::Value::as_bool)
+                == Some(false);
+            if package == "gpui-pre" && !no_defaults {
+                errors.push(format!(
+                    "{}: `[workspace.dependencies]` `{name}` on `gpui-pre` must set `default-features = false`",
+                    workspace
+                        .join("Cargo.toml")
+                        .strip_prefix(repo_root)
+                        .unwrap_or(&workspace)
+                        .display()
+                ));
+            }
+        }
+    }
+}
+
+fn check_gpui_dev_deps(repo_root: &Path, manifest_path: &Path, table: &toml::Table, errors: &mut Vec<String>) {
+    if let Some(dev_deps) = table.get("dev-dependencies").and_then(toml::Value::as_table) {
+        check_gpui_table(repo_root, manifest_path, dev_deps, errors);
+    }
+    if let Some(targets) = table.get("target").and_then(toml::Value::as_table) {
+        for target_val in targets.values() {
+            if let Some(dev_deps) = target_val
+                .as_table()
+                .and_then(|t| t.get("dev-dependencies"))
+                .and_then(toml::Value::as_table)
+            {
+                check_gpui_table(repo_root, manifest_path, dev_deps, errors);
+            }
+        }
+    }
+}
+
+fn check_gpui_table(repo_root: &Path, manifest_path: &Path, dev_deps: &toml::Table, errors: &mut Vec<String>) {
+    for (dep_key, spec) in dev_deps {
+        let Some(spec_table) = spec.as_table() else {
+            if dep_key == "gpui-pre" {
+                let rel = manifest_path.strip_prefix(repo_root).unwrap_or(manifest_path);
+                errors.push(format!(
+                    "{}: dev-dependency on `gpui-pre` must set `default-features = false`",
+                    rel.display()
+                ));
+            }
+            continue;
+        };
+        let pkg_name = spec_table
+            .get("package")
+            .and_then(toml::Value::as_str)
+            .unwrap_or(dep_key.as_str());
+        if pkg_name == "gpui-pre" && spec_table.get("default-features").and_then(toml::Value::as_bool) != Some(false) {
+            let rel = manifest_path.strip_prefix(repo_root).unwrap_or(manifest_path);
+            errors.push(format!(
+                "{}: dev-dependency `{dep_key}` on `gpui-pre` must set `default-features = false`",
+                rel.display()
+            ));
+        }
+    }
+}
+
+pub(crate) fn check_single_rustfmt(repo_root: &Path, errors: &mut Vec<String>) {
+    let root_rustfmt = repo_root.join("rustfmt.toml");
+    if !root_rustfmt.is_file() {
+        errors.push("missing root `rustfmt.toml`".to_owned());
+    }
+
+    let mut found = Vec::new();
+    collect_named_files(repo_root, RUSTFMT_CONFIG_NAMES, &mut found, errors);
+    for path in found {
+        if path != root_rustfmt {
+            let rel = path.strip_prefix(repo_root).unwrap_or(&path);
+            errors.push(format!(
+                "per-crate `{}` is forbidden; use root rustfmt.toml",
+                rel.display()
+            ));
+        }
+    }
+}
+
+fn collect_named_files(dir: &Path, target_names: &[&str], found: &mut Vec<PathBuf>, errors: &mut Vec<String>) {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) => {
+            errors.push(format!("failed to read directory {}: {err}", dir.display()));
+            return;
+        }
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) => {
+                errors.push(format!("failed to inspect entry in {}: {err}", dir.display()));
+                continue;
+            }
+        };
+        let file_type = match entry.file_type() {
+            Ok(ft) => ft,
+            Err(err) => {
+                errors.push(format!("failed to inspect file type {}: {err}", entry.path().display()));
+                continue;
+            }
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name();
+        if file_type.is_dir() {
+            if EXCLUDED_DIRS.iter().any(|&skip| name == skip) {
+                continue;
+            }
+            collect_named_files(&entry.path(), target_names, found, errors);
+        } else if file_type.is_file() && target_names.iter().any(|&target| name == target) {
+            found.push(entry.path());
+        }
+    }
+}
+
+pub(crate) fn check_identical_clippy_configs(repo_root: &Path, errors: &mut Vec<String>) {
+    let root_clippy = repo_root.join("clippy.toml");
+    let compositor_clippy = repo_root.join("compositor/clippy.toml");
+    match (fs::read(&root_clippy), fs::read(&compositor_clippy)) {
+        (Ok(root_bytes), Ok(comp_bytes)) => {
+            if root_bytes != comp_bytes {
+                errors.push("`compositor/clippy.toml` must stay byte-identical to `clippy.toml`".to_owned());
+            }
+        }
+        (Err(err), _) => errors.push(format!("failed to read `clippy.toml`: {err}")),
+        (_, Err(err)) => errors.push(format!("failed to read `compositor/clippy.toml`: {err}")),
+    }
+}
+
+pub(crate) fn check_root_excludes(repo_root: &Path, errors: &mut Vec<String>) {
+    let table = match read_toml(&repo_root.join("Cargo.toml")) {
+        Ok(table) => table,
+        Err(err) => {
+            errors.push(err);
+            return;
+        }
+    };
+    let excludes: Vec<&str> = table
+        .get("workspace")
+        .and_then(toml::Value::as_table)
+        .and_then(|ws| ws.get("exclude"))
+        .and_then(toml::Value::as_array)
+        .map(|arr| arr.iter().filter_map(toml::Value::as_str).collect())
+        .unwrap_or_default();
+    if !excludes.contains(&"compositor") {
+        errors.push("root Cargo.toml `workspace.exclude` must contain `compositor`".to_owned());
+    }
+}
+
+pub(crate) fn check_identical_workspace_lints(repo_root: &Path, errors: &mut Vec<String>) {
+    let tables = (
+        read_toml(&repo_root.join("Cargo.toml")),
+        read_toml(&repo_root.join("compositor/Cargo.toml")),
+    );
+    let (root_table, compositor_table) = match tables {
+        (Ok(root_table), Ok(compositor_table)) => (root_table, compositor_table),
+        (root_table, compositor_table) => {
+            errors.extend(root_table.err());
+            errors.extend(compositor_table.err());
+            return;
+        }
+    };
+    if !workspace_lints_match(&root_table, &compositor_table) {
+        errors.push(
+            "compositor/Cargo.toml `[workspace.lints]` must match root Cargo.toml `[workspace.lints]`".to_owned(),
+        );
+    }
+}
+
+fn workspace_lints_match(root_table: &toml::Table, compositor_table: &toml::Table) -> bool {
+    let lints = |table: &toml::Table| {
+        table
+            .get("workspace")
+            .and_then(toml::Value::as_table)
+            .and_then(|ws| ws.get("lints"))
+            .cloned()
+    };
+    let root_lints = lints(root_table);
+    root_lints.is_some() && root_lints == lints(compositor_table)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_lints_must_match_across_both_workspaces() {
+        let root: toml::Table = toml::from_str("[workspace.lints.clippy]\ntodo = \"deny\"\n").unwrap();
+        let same = root.clone();
+        let drifted: toml::Table = toml::from_str("[workspace.lints.clippy]\ntodo = \"warn\"\n").unwrap();
+        let none: toml::Table = toml::from_str("[workspace]\n").unwrap();
+        assert!(workspace_lints_match(&root, &same));
+        assert!(!workspace_lints_match(&root, &drifted));
+        assert!(!workspace_lints_match(&root, &none));
+        assert!(!workspace_lints_match(&none, &none));
+    }
+
+    #[test]
+    fn a_crate_from_outside_is_pinned_once_for_every_member_that_uses_it() {
+        let root = std::env::temp_dir().join(format!("xtask-workspace-dependencies-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let write = |path: &str, text: &str| -> PathBuf {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, text).unwrap();
+            path
+        };
+        write(
+            "Cargo.toml",
+            "[workspace.dependencies]\nserde = \"1\"\ngpui = { package = \"gpui-pre\", version = \"=0.3.15\" }\n",
+        );
+        let manifests = [
+            write(
+                "a/Cargo.toml",
+                "[dependencies]\nserde = { workspace = true }\nb = { path = \"../b\" }\nlog = \"0.4\"\n",
+            ),
+            write(
+                "b/Cargo.toml",
+                "[dev-dependencies]\nserde = \"1\"\nanyhow = \"1\"\nui = { package = \"gpui-pre\", version = \"=0.3.15\" }\n",
+            ),
+            write(
+                "c/Cargo.toml",
+                "[target.'cfg(unix)'.dependencies]\nlogging = { package = \"log\", version = \"0.4\" }\n",
+            ),
+        ];
+        let mut errors = Vec::new();
+        check_workspace_dependencies(&root, &manifests, &mut errors);
+        let _ = fs::remove_dir_all(&root);
+        errors.sort();
+
+        assert_eq!(errors.len(), 4, "{errors:?}");
+        assert!(
+            errors[0].contains("`[workspace.dependencies]` `gpui` on `gpui-pre` must set `default-features = false`"),
+            "{errors:?}"
+        );
+        assert!(
+            errors[1].starts_with("`log` is declared with a version of its own"),
+            "{errors:?}"
+        );
+        assert!(
+            errors[1].contains("a/Cargo.toml") && errors[1].contains("c/Cargo.toml"),
+            "{errors:?}"
+        );
+        assert!(
+            errors[2].starts_with("b/Cargo.toml: `gpui-pre` is pinned"),
+            "{errors:?}"
+        );
+        assert!(errors[3].starts_with("b/Cargo.toml: `serde` is pinned"), "{errors:?}");
+    }
+}

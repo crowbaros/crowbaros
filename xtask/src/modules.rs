@@ -1,0 +1,755 @@
+// SPDX-License-Identifier: MIT
+//! Cycles among the modules directly inside each module of every crate.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    path::{Path, PathBuf},
+};
+
+use crate::source::{Token, code_tokens, group_end, read_rust_sources, spells, without_test_items};
+
+/// Modules directly inside one module directory that are let depend on each
+/// other in cycles, and why. None is: in every crate of both workspaces, at
+/// the crate root and inside every module, no module may be on a cycle. An
+/// entry here would excuse the modules it names and no other, and a module
+/// named that has left every cycle must leave the list, so a knot could only
+/// shrink.
+struct ModuleKnot {
+    src_dir: &'static str,
+    modules: &'static [&'static str],
+    reason: &'static str,
+}
+
+const MODULE_KNOTS: &[ModuleKnot] = &[];
+
+type ModuleGraph = BTreeMap<String, BTreeSet<String>>;
+
+pub(crate) fn check_module_cycles(repo_root: &Path, member_manifests: &[PathBuf], errors: &mut Vec<String>) {
+    let mut src_dirs = BTreeSet::new();
+    for manifest_path in member_manifests {
+        let Some(src) = manifest_path.parent().map(|dir| dir.join("src")) else {
+            continue;
+        };
+        if !src.is_dir() {
+            continue;
+        }
+        let src_dir = src
+            .strip_prefix(repo_root)
+            .unwrap_or(&src)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let mut files = Vec::new();
+        match read_rust_sources(&src, &src, &mut files) {
+            Ok(()) => {
+                for (scope, graph) in module_graphs(&files) {
+                    let dir = std::iter::once(src_dir.clone())
+                        .chain(scope)
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    errors.extend(module_cycle_errors(&dir, &graph, MODULE_KNOTS));
+                    src_dirs.insert(dir);
+                }
+            }
+            Err(err) => errors.push(err),
+        }
+    }
+    for knot in MODULE_KNOTS {
+        if !src_dirs.contains(knot.src_dir) {
+            errors.push(format!(
+                "MODULE_KNOTS names `{}`, which is not a module directory of a workspace crate: remove the entry",
+                knot.src_dir
+            ));
+        }
+    }
+}
+
+fn module_cycle_errors(src_dir: &str, graph: &ModuleGraph, knots: &[ModuleKnot]) -> Vec<String> {
+    let cycles = module_cycles(graph);
+    let cyclic: BTreeSet<&str> = cycles.iter().flatten().map(String::as_str).collect();
+    let knot = knots.iter().find(|knot| knot.src_dir == src_dir);
+    let known: BTreeSet<&str> = knot
+        .map(|knot| knot.modules.iter().copied().collect())
+        .unwrap_or_default();
+
+    let mut errors: Vec<String> = cycles
+        .iter()
+        .filter(|cycle| cycle.iter().any(|module| !known.contains(module.as_str())))
+        .map(|cycle| {
+            format!(
+                "{src_dir}: modules depend on each other in a cycle: {}",
+                cycle_text(cycle)
+            )
+        })
+        .collect();
+    if let Some(knot) = knot {
+        for module in known.difference(&cyclic) {
+            errors.push(format!(
+                "{src_dir}: MODULE_KNOTS lists `{module}`, in the knot kept because \"{}\", but it is on no cycle now: remove it from the list",
+                knot.reason
+            ));
+        }
+    }
+    errors
+}
+
+fn cycle_text(cycle: &[String]) -> String {
+    let mut text = cycle.join(" -> ");
+    if let Some(first) = cycle.first() {
+        text.push_str(" -> ");
+        text.push_str(first);
+    }
+    text
+}
+
+/// For the crate root and for every module that has modules of its own, the
+/// graph of the modules directly inside it: an edge from one to another when
+/// code outside tests anywhere under the first names something under the
+/// second. The key is the module's path from the crate root.
+fn module_graphs(files: &[(PathBuf, String)]) -> BTreeMap<Vec<String>, ModuleGraph> {
+    let segments = |path: &Path| -> Vec<String> {
+        module_path(path)
+            .components()
+            .filter_map(|part| part.as_os_str().to_str().map(str::to_owned))
+            .collect()
+    };
+    let is_module_file = |path: &Path| {
+        path.file_stem()
+            .is_some_and(|stem| stem == "mod" || stem == "lib" || stem == "main")
+    };
+
+    let mut modules: BTreeSet<Vec<String>> = BTreeSet::new();
+    let mut test_only = Vec::new();
+    let mut parsed = Vec::new();
+    for (path, source) in files {
+        let (tokens, test_modules) = without_test_items(&code_tokens(source));
+        let module = module_path(path);
+        for name in test_modules {
+            test_only.push(module.join(format!("{name}.rs")));
+            test_only.push(module.join(name));
+        }
+        let module = segments(path);
+        if !module.is_empty() {
+            modules.insert(module.clone());
+        }
+        let (inline, references) = absolute_references(&tokens, &module);
+        modules.extend(inline);
+        parsed.push((path, module, tokens, references));
+    }
+    let is_scope = |scope: &[String]| scope.is_empty() || modules.contains(scope);
+    let is_child = |scope: &[String], name: &str| {
+        let mut child = scope.to_vec();
+        child.push(name.to_owned());
+        is_scope(scope) && modules.contains(&child)
+    };
+
+    let mut graphs: BTreeMap<Vec<String>, ModuleGraph> = BTreeMap::new();
+    for module in &modules {
+        if let Some((name, scope)) = module.split_last()
+            && is_scope(scope)
+        {
+            graphs
+                .entry(scope.to_vec())
+                .or_default()
+                .insert(name.clone(), BTreeSet::new());
+        }
+    }
+
+    let mut reexports: BTreeMap<Vec<String>, BTreeMap<String, String>> = BTreeMap::new();
+    for (path, module, tokens, _) in &parsed {
+        let own_file = is_module_file(path)
+            || modules
+                .iter()
+                .any(|other| other.len() > module.len() && other.starts_with(module));
+        if !own_file {
+            continue;
+        }
+        for (target, name) in reexported_names(tokens, module, &|name| is_child(module, name)) {
+            reexports.entry(module.clone()).or_default().insert(name, target);
+        }
+    }
+
+    for (path, _, _, references) in &parsed {
+        let is_test_only = path.file_name().is_some_and(|name| name == "tests.rs")
+            || path.components().any(|part| part.as_os_str() == "tests")
+            || test_only.iter().any(|skipped| path.starts_with(skipped));
+        if is_test_only {
+            continue;
+        }
+        for (module, reference) in references {
+            let shared = module
+                .iter()
+                .zip(reference)
+                .take_while(|(ours, theirs)| ours == theirs)
+                .count();
+            let (Some(from), Some(named)) = (module.get(shared), reference.get(shared)) else {
+                continue;
+            };
+            let scope = &module[..shared];
+            let to = if is_child(scope, named) {
+                Some(named)
+            } else {
+                reexports.get(scope).and_then(|names| names.get(named))
+            };
+            if let Some(to) = to
+                && to != from
+                && let Some(edges) = graphs.get_mut(scope).and_then(|graph| graph.get_mut(from))
+            {
+                edges.insert(to.clone());
+            }
+        }
+    }
+    graphs
+}
+
+fn module_path(path: &Path) -> PathBuf {
+    let stem = path.with_extension("");
+    let is_root_file = stem
+        .file_name()
+        .is_some_and(|name| name == "mod" || name == "lib" || name == "main");
+    match stem.parent() {
+        Some(parent) if is_root_file => parent.to_path_buf(),
+        _ => stem,
+    }
+}
+
+type ModulePath = Vec<String>;
+
+/// The modules the tokens declare with a body, and every path the code names
+/// from the crate root, from itself, or from a module above it: each as the
+/// module that names it and the path written out from the crate root.
+/// `module` is the path of the module the tokens are the file of.
+fn absolute_references(
+    tokens: &[Token],
+    module: &[String],
+) -> (BTreeSet<ModulePath>, BTreeSet<(ModulePath, ModulePath)>) {
+    let mut declared = BTreeSet::new();
+    let mut found = BTreeSet::new();
+    let root_names: BTreeSet<&str> = tokens
+        .windows(5)
+        .filter_map(|window| match window {
+            [first, second, third, Token::Ident(name), Token::Punct(';')]
+                if spells(&[first.clone(), second.clone(), third.clone()], &["use", "crate", "as"])
+                    || spells(
+                        &[first.clone(), second.clone(), third.clone()],
+                        &["crate", "self", "as"],
+                    ) =>
+            {
+                Some(name.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    let mut braces = 0_usize;
+    let mut inline_modules: Vec<(usize, String)> = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        match token {
+            Token::Punct('{') => {
+                if index >= 2
+                    && spells(&tokens[index - 2..], &["mod"])
+                    && let Token::Ident(name) = &tokens[index - 1]
+                {
+                    inline_modules.push((braces, name.clone()));
+                    let mut path = module.to_vec();
+                    path.extend(inline_modules.iter().map(|(_, name)| name.clone()));
+                    declared.insert(path);
+                }
+                braces += 1;
+            }
+            Token::Punct('}') => {
+                braces = braces.saturating_sub(1);
+                if inline_modules.last().is_some_and(|(depth, _)| *depth == braces) {
+                    inline_modules.pop();
+                }
+            }
+            Token::Ident(word)
+                if (matches!(word.as_str(), "crate" | "super" | "self") || root_names.contains(word.as_str()))
+                    && !(index > 0 && tokens[index - 1] == Token::PathSep)
+                    && tokens.get(index + 1) == Some(&Token::PathSep) =>
+            {
+                let mut here: Vec<String> = module.to_vec();
+                here.extend(inline_modules.iter().map(|(_, name)| name.clone()));
+                let mut supers = 0;
+                while spells(&tokens[index + 2 * supers..], &["super", "::"]) {
+                    supers += 1;
+                }
+                let (base, rest) = match word.as_str() {
+                    "crate" => (Vec::new(), index + 2),
+                    name if root_names.contains(name) => (Vec::new(), index + 2),
+                    "self" => (here.clone(), index + 2),
+                    _ if supers <= here.len() => (here[..here.len() - supers].to_vec(), index + 2 * supers),
+                    _ => continue,
+                };
+                let mut paths = Vec::new();
+                use_tree_imports(&tokens[rest..path_end(tokens, rest)], &[], &mut paths);
+                for (path, _) in paths {
+                    let mut absolute = base.clone();
+                    absolute.extend(path);
+                    found.insert((here.clone(), absolute));
+                }
+            }
+            _ => {}
+        }
+    }
+    (declared, found)
+}
+
+/// Where the path that starts at `start` ends: after its last segment, or
+/// after the group of a `use` tree.
+fn path_end(tokens: &[Token], start: usize) -> usize {
+    let mut index = start;
+    loop {
+        match tokens.get(index) {
+            Some(Token::Ident(_)) => index += 1,
+            Some(Token::Punct('{')) => return group_end(tokens, index),
+            _ => return index,
+        }
+        match tokens.get(index) {
+            Some(Token::PathSep) => index += 1,
+            Some(Token::Ident(word)) if word == "as" => return (index + 2).min(tokens.len()),
+            _ => return index,
+        }
+    }
+}
+
+/// The names a module's own file brings in from the modules directly inside
+/// it, each with the module it comes from: another module that names one of
+/// them through this module depends on that one.
+fn reexported_names(tokens: &[Token], module: &[String], is_child: &dyn Fn(&str) -> bool) -> Vec<(String, String)> {
+    let mut reexports = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        if !spells(&tokens[i..], &["use"]) {
+            i += 1;
+            continue;
+        }
+        let end = tokens[i..]
+            .iter()
+            .position(|token| *token == Token::Punct(';'))
+            .map_or(tokens.len(), |offset| i + offset);
+        let mut imports = Vec::new();
+        use_tree_imports(&tokens[i + 1..end], &[], &mut imports);
+        for (path, name) in imports {
+            let path = match path.first().map(String::as_str) {
+                Some("self") => &path[1..],
+                Some("crate") if path.len() > module.len() && path[1..=module.len()] == *module => {
+                    &path[module.len() + 1..]
+                }
+                Some("crate" | "super") => continue,
+                _ => &path[..],
+            };
+            if let [child, _, ..] = path
+                && is_child(child)
+            {
+                reexports.push((child.clone(), name));
+            }
+        }
+        i = end + 1;
+    }
+    reexports
+}
+
+/// Every name a `use` tree brings into scope, each with the full path it stands for.
+fn use_tree_imports(tokens: &[Token], prefix: &[String], imports: &mut Vec<(Vec<String>, String)>) {
+    let mut start = 0;
+    let mut depth = 0_usize;
+    for index in 0..=tokens.len() {
+        match tokens.get(index) {
+            Some(Token::Punct('{')) => depth += 1,
+            Some(Token::Punct('}')) => depth = depth.saturating_sub(1),
+            Some(Token::Punct(',')) | None if depth == 0 => {
+                use_branch_imports(&tokens[start..index], prefix, imports);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+}
+
+fn use_branch_imports(tokens: &[Token], prefix: &[String], imports: &mut Vec<(Vec<String>, String)>) {
+    let mut path = prefix.to_vec();
+    let mut alias = None;
+    for (index, token) in tokens.iter().enumerate() {
+        match token {
+            Token::Punct('{') => {
+                let end = group_end(tokens, index).saturating_sub(1).max(index + 1);
+                use_tree_imports(&tokens[index + 1..end], &path, imports);
+                return;
+            }
+            Token::Punct(_) | Token::Text(_) => return,
+            Token::PathSep => {}
+            Token::Ident(word) if word == "as" => {
+                if let Some(Token::Ident(name)) = tokens.get(index + 1) {
+                    alias = Some(name.clone());
+                }
+                break;
+            }
+            Token::Ident(word) if word == "self" && !path.is_empty() => {}
+            Token::Ident(word) => path.push(word.clone()),
+        }
+    }
+    if let Some(name) = alias.or_else(|| path.last().cloned()) {
+        imports.push((path, name));
+    }
+}
+
+fn module_cycles(graph: &ModuleGraph) -> BTreeSet<Vec<String>> {
+    let mut cycles = BTreeSet::new();
+    for (from, targets) in graph {
+        for to in targets {
+            if let Some(cycle) = shortest_path(graph, to, from) {
+                cycles.insert(from_first_by_name(cycle));
+            }
+        }
+    }
+    cycles
+}
+
+fn from_first_by_name(mut cycle: Vec<String>) -> Vec<String> {
+    let first = cycle
+        .iter()
+        .enumerate()
+        .min_by_key(|&(_, name)| name)
+        .map_or(0, |(index, _)| index);
+    cycle.rotate_left(first);
+    cycle
+}
+
+fn shortest_path(graph: &ModuleGraph, from: &str, to: &str) -> Option<Vec<String>> {
+    let mut previous: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut queue = VecDeque::from([from]);
+    while let Some(node) = queue.pop_front() {
+        if node == to {
+            let mut path = vec![node.to_owned()];
+            let mut at = node;
+            while let Some(&before) = previous.get(at) {
+                path.push(before.to_owned());
+                at = before;
+            }
+            path.reverse();
+            return Some(path);
+        }
+        for next in graph.get(node).into_iter().flatten() {
+            if next != from && !previous.contains_key(next.as_str()) {
+                previous.insert(next, node);
+                queue.push_back(next);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cycles_in(files: &[(&str, &str)]) -> Vec<String> {
+        let files: Vec<(PathBuf, String)> = files
+            .iter()
+            .map(|&(path, source)| (PathBuf::from(path), source.to_owned()))
+            .collect();
+        module_cycles(&module_graphs(&files).remove(&Vec::new()).unwrap_or_default())
+            .iter()
+            .map(|cycle| cycle_text(cycle))
+            .collect()
+    }
+
+    fn cycles_at(scope: &[&str], files: &[(&str, &str)]) -> Vec<String> {
+        let files: Vec<(PathBuf, String)> = files
+            .iter()
+            .map(|&(path, source)| (PathBuf::from(path), source.to_owned()))
+            .collect();
+        let scope: Vec<String> = scope.iter().map(|&name| name.to_owned()).collect();
+        module_cycles(&module_graphs(&files).remove(&scope).unwrap_or_default())
+            .iter()
+            .map(|cycle| cycle_text(cycle))
+            .collect()
+    }
+
+    #[test]
+    fn modules_inside_a_module_may_not_depend_on_each_other_either() {
+        let files = [
+            ("lib.rs", "pub mod service;\npub mod store;\n"),
+            (
+                "service/mod.rs",
+                "mod ops;\nmod queue;\nmod turns;\npub use turns::Turn;\n",
+            ),
+            (
+                "service/ops.rs",
+                "use super::queue::Queue;\nfn run() { crate::store::open(); }\n",
+            ),
+            (
+                "service/queue.rs",
+                "use crate::service::{ops::run, Turn};\npub struct Queue;\n",
+            ),
+            (
+                "service/turns.rs",
+                "pub struct Turn;\nfn next() { super::queue::Queue; }\n",
+            ),
+            ("store.rs", "pub fn open() {}\n"),
+        ];
+        assert_eq!(cycles_in(&files), Vec::<String>::new());
+        assert_eq!(
+            cycles_at(&["service"], &files),
+            ["ops -> queue -> ops", "queue -> turns -> queue"]
+        );
+    }
+
+    #[test]
+    fn a_module_and_the_modules_inside_it_are_not_a_cycle() {
+        let files = [
+            (
+                "a.rs",
+                "mod inner;\nmod other;\npub struct Shared;\nfn run() { inner::start(); self::other::stop(); }\n",
+            ),
+            (
+                "a/inner.rs",
+                "use super::Shared;\npub(super) fn start() { super::other::stop(); }\n",
+            ),
+            ("a/other.rs", "use crate::a::Shared;\npub(super) fn stop() {}\n"),
+        ];
+        assert_eq!(cycles_in(&files), Vec::<String>::new());
+        assert_eq!(cycles_at(&["a"], &files), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_crate_root_under_another_name_is_still_the_crate_root() {
+        let cycles = cycles_in(&[
+            (
+                "lib.rs",
+                "extern crate self as this;\npub mod a;\npub mod b;\npub mod c;\n",
+            ),
+            ("a.rs", "use crate as root;\nfn run() { root::b::go(); }\n"),
+            ("b.rs", "pub fn go() { crate::a::run(); }\n"),
+            ("c.rs", "fn run() { root::a::run(); }\n"),
+        ]);
+        assert_eq!(cycles, ["a -> b -> a"]);
+    }
+
+    #[test]
+    fn a_module_written_inside_a_file_is_a_module_too() {
+        let files = [
+            (
+                "lib.rs",
+                "pub mod a;\nmod b {\n    pub fn run() { crate::a::start(); }\n}\n",
+            ),
+            (
+                "a.rs",
+                "pub fn start() { crate::b::run(); }\nmod x { fn f() { super::y::g(); } }\nmod y { fn g() { super::x::f(); } }\n",
+            ),
+        ];
+        assert_eq!(cycles_in(&files), ["a -> b -> a"]);
+        assert_eq!(cycles_at(&["a"], &files), ["x -> y -> x"]);
+    }
+
+    #[test]
+    fn a_cycle_two_levels_down_is_found_where_it_is() {
+        let files = [
+            ("a/mod.rs", "mod b;\n"),
+            ("a/b/mod.rs", "mod x;\nmod y;\n"),
+            ("a/b/x.rs", "use super::y::Y;\n"),
+            ("a/b/y/mod.rs", "mod deep;\npub struct Y;\n"),
+            ("a/b/y/deep.rs", "fn f() { super::super::x::run(); }\n"),
+        ];
+        assert_eq!(cycles_at(&["a"], &files), Vec::<String>::new());
+        assert_eq!(cycles_at(&["a", "b"], &files), ["x -> y -> x"]);
+    }
+
+    #[test]
+    fn two_modules_that_use_each_other_are_a_cycle() {
+        let cycles = cycles_in(&[
+            ("lib.rs", "pub mod a;\npub mod b;\n"),
+            ("a.rs", "use crate::b::Thing;\n"),
+            ("b.rs", "pub struct Thing;\nfn run() { crate::a::start(); }\n"),
+        ]);
+        assert_eq!(cycles, ["a -> b -> a"]);
+    }
+
+    #[test]
+    fn a_cycle_through_three_modules_is_found_in_their_submodules() {
+        let cycles = cycles_in(&[
+            ("a/mod.rs", "mod inner;\n"),
+            ("a/inner.rs", "pub(crate) fn start() { crate::b::run(); }\n"),
+            ("b.rs", "use crate::c::Thing;\n"),
+            ("c/mod.rs", "mod deep;\n"),
+            ("c/deep/mod.rs", "use crate::a;\n"),
+            ("d.rs", "use crate::{a, b, c};\n"),
+        ]);
+        assert_eq!(cycles, ["a -> b -> c -> a"]);
+    }
+
+    #[test]
+    fn a_grouped_import_names_every_module_in_it() {
+        let cycles = cycles_in(&[
+            (
+                "a.rs",
+                "use crate::{\n    b::{Thing, other::Deep},\n    c,\n    d::self,\n};\n",
+            ),
+            ("b.rs", "use crate::a::One;\n"),
+            ("c.rs", "use crate::a::Two;\n"),
+            ("d.rs", "use crate::{a::Three};\n"),
+            ("other.rs", "use crate::a;\n"),
+        ]);
+        assert_eq!(cycles, ["a -> b -> a", "a -> c -> a", "a -> d -> a"]);
+    }
+
+    #[test]
+    fn a_reference_in_a_comment_or_a_string_is_not_an_edge() {
+        let cycles = cycles_in(&[
+            (
+                "a.rs",
+                concat!(
+                    "//! Works with [`crate::b`].\n",
+                    "// use crate::b;\n",
+                    "/* crate::b /* crate::b */ crate::b */\n",
+                    "/// See [`crate::b::Thing`].\n",
+                    "const NOTE: &str = \"crate::b // \";\n",
+                    "const RAW: &str = r#\"use crate::b; \"quoted\" /* \"#;\n",
+                    "const QUOTE: char = '\"';\n",
+                    "fn first<'a>(text: &'a str) -> &'a str { text }\n",
+                ),
+            ),
+            ("b.rs", "use crate::a::first;\n"),
+        ]);
+        assert_eq!(cycles, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_reference_in_test_code_is_not_an_edge() {
+        let cycles = cycles_in(&[
+            (
+                "a/mod.rs",
+                concat!(
+                    "#[cfg(test)]\nuse crate::b::fixture;\n",
+                    "#[cfg(test)]\npub(crate) fn seeded<A, B>() -> crate::b::Thing { crate::b::Thing }\n",
+                    "#[cfg(test)]\nmod fixtures;\n",
+                    "#[cfg(test)]\nmod tests;\n",
+                    "#[cfg(test)]\n#[path = \"elsewhere.rs\"]\nmod inline {\n    use crate::b::Thing;\n    fn check() { if true { crate::b::run(); } }\n}\n",
+                    "pub struct One;\n",
+                ),
+            ),
+            ("a/fixtures.rs", "use crate::b::Thing;\n"),
+            ("a/tests.rs", "use crate::b::Thing;\n"),
+            ("a/tests/deep.rs", "use crate::b::Thing;\n"),
+            ("b.rs", "use crate::a::One;\n"),
+        ]);
+        assert_eq!(cycles, Vec::<String>::new());
+    }
+
+    #[test]
+    fn code_after_a_test_item_still_counts() {
+        let cycles = cycles_in(&[
+            (
+                "a.rs",
+                "#[cfg(test)]\nconst SEED: [u8; 2] = [1, 2];\n#[cfg(test)]\nmod tests { fn t() {} }\nuse crate::b::Thing;\n",
+            ),
+            ("b.rs", "use crate::a::One;\n"),
+        ]);
+        assert_eq!(cycles, ["a -> b -> a"]);
+    }
+
+    #[test]
+    fn super_is_an_edge_only_where_it_reaches_the_crate_root() {
+        let to_a = ("b.rs", "use crate::a::One;\n");
+        assert_eq!(
+            cycles_in(&[("a/mod.rs", "use super::b::Thing;\n"), to_a]),
+            ["a -> b -> a"]
+        );
+        assert_eq!(cycles_in(&[("a.rs", "use super::{b, c};\n"), to_a]), ["a -> b -> a"]);
+        assert_eq!(
+            cycles_in(&[("a.rs", "mod b;\n"), ("a/inner.rs", "use super::super::b;\n"), to_a]),
+            ["a -> b -> a"]
+        );
+        assert_eq!(
+            cycles_in(&[("a.rs", "mod b;\n"), ("a/inner.rs", "use super::b::Thing;\n"), to_a]),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            cycles_in(&[("a.rs", "mod b {}\nmod inner {\n    use super::b;\n}\n"), to_a]),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            cycles_in(&[
+                ("a.rs", "mod inner {\n    fn f() { super::super::b::run(); }\n}\n"),
+                to_a
+            ]),
+            ["a -> b -> a"]
+        );
+    }
+
+    #[test]
+    fn a_name_the_crate_root_imports_stands_for_its_module() {
+        let cycles = cycles_in(&[
+            (
+                "lib.rs",
+                "pub mod a;\npub mod b;\npub use b::{Thing, deep::Other as Renamed};\n",
+            ),
+            ("a.rs", "use crate::Renamed;\n"),
+            ("b.rs", "use crate::a::One;\n"),
+        ]);
+        assert_eq!(cycles, ["a -> b -> a"]);
+    }
+
+    #[test]
+    fn a_directory_of_binaries_is_not_a_module() {
+        let cycles = cycles_in(&[
+            ("main.rs", "use crate::a;\n"),
+            ("bin/tool.rs", "use crate::a;\n"),
+            ("bin/tool/part.rs", "use crate::b;\n"),
+            ("a.rs", "use crate::bin;\n"),
+            ("b.rs", "use crate::a::One;\n"),
+        ]);
+        assert_eq!(cycles, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_name_the_crate_root_imports_in_a_group_stands_for_its_module() {
+        let cycles = cycles_in(&[
+            (
+                "lib.rs",
+                "pub mod a;\npub mod b;\npub mod c;\npub use crate::{b::Thing as Renamed, c::{self, deep::Other}};\n",
+            ),
+            ("a.rs", "use crate::{Renamed, Other};\n"),
+            ("b.rs", "use crate::a::One;\n"),
+            ("c.rs", "use crate::a::Two;\n"),
+        ]);
+        assert_eq!(cycles, ["a -> b -> a", "a -> c -> a"]);
+    }
+
+    #[test]
+    fn a_knot_passes_until_a_module_leaves_it_and_takes_in_no_other() {
+        let graph = |edges: &[(&str, &[&str])]| -> ModuleGraph {
+            edges
+                .iter()
+                .map(|&(name, targets)| {
+                    (
+                        name.to_owned(),
+                        targets.iter().map(|&target| target.to_owned()).collect(),
+                    )
+                })
+                .collect()
+        };
+        let knots = [ModuleKnot {
+            src_dir: "some/src",
+            modules: &["a", "b", "c"],
+            reason: "the three share one state",
+        }];
+        let knotted = graph(&[("a", &["b"]), ("b", &["a", "c"]), ("c", &["b"]), ("d", &["a"])]);
+        assert_eq!(module_cycle_errors("some/src", &knotted, &knots), Vec::<String>::new());
+
+        let errors = module_cycle_errors("other/src", &knotted, &knots);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+
+        let joined = graph(&[("a", &["b"]), ("b", &["a", "c"]), ("c", &["b", "d"]), ("d", &["c"])]);
+        assert_eq!(
+            module_cycle_errors("some/src", &joined, &knots),
+            ["some/src: modules depend on each other in a cycle: c -> d -> c"]
+        );
+
+        let left = graph(&[("a", &["b"]), ("b", &["a"]), ("c", &["b"])]);
+        let errors = module_cycle_errors("some/src", &left, &knots);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("lists `c`"), "{errors:?}");
+        assert!(errors[0].contains("the three share one state"), "{errors:?}");
+        assert!(errors[0].contains("remove it from the list"), "{errors:?}");
+    }
+}
