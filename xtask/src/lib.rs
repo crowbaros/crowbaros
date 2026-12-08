@@ -202,9 +202,9 @@ const APP_UNSAFE_FILES: &[(&str, &str)] = &[(
     "the limits on the program that reads a PDF are set in that child before it runs, which only `pre_exec` can do",
 )];
 
-/// The files the person's settings are kept in, each with the one crate
-/// that names it. Every other crate takes the name from that crate, so a
-/// file has one definition of where it is and what it holds.
+/// The files and folders the person's settings and the system's themes are
+/// kept in, each with the one crate that names it. Every other crate takes
+/// the name from that crate, so each has one definition of where it is.
 const SETTINGS_FILE_OWNERS: &[(&str, &str)] = &[
     ("appearance.json", "libs/crowbar-theme"),
     ("current-theme.json", "libs/crowbar-theme"),
@@ -215,7 +215,14 @@ const SETTINGS_FILE_OWNERS: &[(&str, &str)] = &[
     ("lever.json", "libs/crowbar-protocol"),
     ("dock.json", "base/launcher"),
     ("files.json", "apps/files"),
+    (".config/crowbaros", "libs/crowbar-fs"),
+    ("/usr/share/crowbaros/themes", "libs/crowbar-theme"),
 ];
+
+/// Words that carry a meaning between programs, each with the one crate
+/// that writes and reads them. Text that holds such words anywhere else,
+/// outside tests, is a second definition of what they mean.
+const PHRASE_OWNERS: &[(&str, &str)] = &[("at Fulcrum's ask", "libs/crowbar-ipc")];
 
 /// Resolves the repository root from the `xtask` manifest directory.
 pub fn repo_root() -> Option<PathBuf> {
@@ -1132,6 +1139,29 @@ fn check_settings_file_names(repo_root: &Path, member_manifests: &[PathBuf], err
         .map(|(path, source)| (path.to_string_lossy().replace('\\', "/"), source))
         .collect();
     errors.extend(settings_file_name_errors(&files, SETTINGS_FILE_OWNERS));
+    errors.extend(phrase_errors(&files, PHRASE_OWNERS));
+}
+
+fn phrase_errors(files: &[(String, String)], owners: &[(&str, &str)]) -> Vec<String> {
+    let mut errors = BTreeSet::new();
+    for (path, source) in files {
+        if path.ends_with("/tests.rs") || path.contains("/tests/") {
+            continue;
+        }
+        for token in without_test_items(&code_tokens(source)).0 {
+            let Token::Text(text) = token else {
+                continue;
+            };
+            for (phrase, owner) in owners {
+                if text.contains(phrase) && !path.starts_with(&format!("{owner}/src/")) {
+                    errors.insert(format!(
+                        "{path}: the words `{phrase}` are written and read by `{owner}`; ask it what a message means and do not match its text"
+                    ));
+                }
+            }
+        }
+    }
+    errors.into_iter().collect()
 }
 
 fn settings_file_name_errors(files: &[(String, String)], owners: &[(&str, &str)]) -> Vec<String> {
@@ -2368,6 +2398,34 @@ mod tests {
         )];
         let errors = settings_file_name_errors(&under_a_folder, &owners);
         assert_eq!(errors.len(), 1, "{errors:?}");
+    }
+
+    #[test]
+    fn words_that_carry_a_meaning_between_programs_are_written_in_one_crate() {
+        let owners = [("at Fulcrum's ask", "libs/crowbar-ipc")];
+        let files = [
+            (
+                "libs/crowbar-ipc/src/root_helper/ask.rs".to_owned(),
+                "const REFUSED: &str = \"Refused at Fulcrum's ask\";\n".to_owned(),
+            ),
+            (
+                "apps/monitor/src/services.rs".to_owned(),
+                "/// Waits for the person's yes at Fulcrum's ask.\nfn run() {}\n#[cfg(test)]\nmod tests { const NO: &str = \"Refused at Fulcrum's ask.\"; }\n"
+                    .to_owned(),
+            ),
+        ];
+        assert_eq!(phrase_errors(&files, &owners), Vec::<String>::new());
+
+        let matched_by_hand = [(
+            "lever/src/service/root_asks.rs".to_owned(),
+            "fn refused(message: &str) -> bool { message.starts_with(\"Refused at Fulcrum's ask\") }\n".to_owned(),
+        )];
+        let errors = phrase_errors(&matched_by_hand, &owners);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0].starts_with("lever/src/service/root_asks.rs: the words `at Fulcrum's ask`"),
+            "{errors:?}"
+        );
     }
 
     #[test]
