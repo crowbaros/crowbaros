@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! Repository-wide parity test (Milestone 4 spec #548, Testing Decision 3; ADR 0049).
 //!
-//! Fails when Studio Settings, Software, Monitor, the shell, or Base's launcher
-//! writes a setting or runs a system command with code of its own where an OS
-//! action, or a function of an action's module, exists in `crowbar-actions`.
+//! Fails when an app, the shell, or Base's launcher writes a setting or runs a
+//! system command with code of its own where an OS action, or a function of
+//! an action's module, exists in `crowbar-actions`. The apps are the `apps/*`
+//! members of the root workspace, read from its manifest, so a new app is
+//! covered from the day it joins ([`desktop_surfaces`]).
 //!
 //! ## Extending this test for a new slice (#580-#584, Software, Monitor, shell)
 //!
@@ -11,13 +13,17 @@
 //! 1. `surface`: the page or app covered;
 //! 2. `actions`: the [`ActionId`] variants covering it;
 //! 3. `required_calls`: the production file(s) that must call `crowbar_actions`;
-//! 4. `forbidden_writes`: `(repo_relative_scan_paths, forbidden_tokens)` pairs
-//!    catching direct file writes, bridge ops, or shell commands in production
-//!    Rust source (non-`#[cfg(test)]`);
+//! 4. `forbidden_writes`: `(scan, forbidden_tokens)` pairs catching direct file
+//!    writes, bridge ops, or shell commands in production Rust source
+//!    (non-`#[cfg(test)]`), across every desktop surface or in named paths;
 //! 5. `forbidden_files`: deleted legacy modules that must not reappear.
 //!
 //! [`every_action_id_is_covered_by_a_parity_rule`] enforces that every variant
 //! in [`ActionId::ALL`] appears in [`COVERED_SURFACES`].
+//!
+//! A bypass that stays for now is an [`Exception`] in [`EXCEPTIONS`], which
+//! names the app, the rule, the file, the token, and what the file does itself.
+//! [`every_exception_still_excuses_a_bypass`] fails once the bypass is gone.
 
 use crowbar_actions::ActionId;
 use std::collections::HashSet;
@@ -34,21 +40,121 @@ struct ParityRule {
     /// `(repo_relative_file, required_substrings)` proving the surface delegates
     /// to `crowbar-actions` in production code.
     required_calls: &'static [(&'static str, &'static [&'static str])],
-    /// `(repo_relative_scan_paths, forbidden_tokens)` pairs scanned across
-    /// production (non-`#[cfg(test)]`) Rust source.
-    forbidden_writes: &'static [(&'static [&'static str], &'static [&'static str])],
+    /// `(scan, forbidden_tokens)` pairs scanned across production
+    /// (non-`#[cfg(test)]`) Rust source.
+    forbidden_writes: &'static [(Scan, &'static [&'static str])],
     /// Legacy files deleted when the surface moved onto actions.
     forbidden_files: &'static [&'static str],
 }
 
-/// All desktop app crates checked by the parity suite for direct setting writes
-/// where a `crowbar-actions` setting action exists.
-const ALL_DESKTOP_SURFACES: &[&str] = &[
-    "apps/studio-settings/src",
-    "apps/software/src",
-    "apps/monitor/src",
-    "apps/shell/src",
+/// Where a rule looks for its forbidden tokens.
+enum Scan {
+    /// Every app's source and the launcher's: [`desktop_surfaces`].
+    EveryDesktopSurface,
+    /// These files or directories alone, relative to the repository.
+    Only(&'static [&'static str]),
+}
+
+/// The source of Base's launcher, which acts for the shell.
+const LAUNCHER_SOURCE: &str = "base/launcher/src";
+
+/// The `src` directory of every `apps/*` member of the workspace at `root`,
+/// as its manifest lists them, and of Base's launcher.
+fn desktop_surfaces(root: &Path) -> Vec<String> {
+    let manifest = fs::read_to_string(root.join("Cargo.toml")).expect("read the workspace manifest");
+    let manifest: toml::Table = toml::from_str(&manifest).expect("parse the workspace manifest");
+    let members = manifest
+        .get("workspace")
+        .and_then(|workspace| workspace.get("members"))
+        .and_then(toml::Value::as_array)
+        .expect("the workspace manifest lists its members");
+    let mut surfaces: Vec<String> = members
+        .iter()
+        .map(|member| member.as_str().expect("a workspace member is a path"))
+        .filter(|member| member.starts_with("apps/"))
+        .map(|member| format!("{member}/src"))
+        .collect();
+    assert!(!surfaces.is_empty(), "the workspace manifest lists no apps/* member");
+    surfaces.push(LAUNCHER_SOURCE.to_string());
+    surfaces
+}
+
+/// A bypass that stays for now: one file of one app that trips one rule. The
+/// rule holds every other file to it.
+struct Exception {
+    /// The app that bypasses.
+    surface: &'static str,
+    /// The `surface` of the [`ParityRule`] it trips.
+    rule: &'static str,
+    /// The file that holds the bypass, relative to the repository.
+    file: &'static str,
+    /// The forbidden token found there.
+    token: &'static str,
+    /// What the file does with code of its own.
+    bypasses: &'static str,
+}
+
+impl Exception {
+    fn excuses(&self, bypass: &Bypass) -> bool {
+        self.rule == bypass.rule && self.file == bypass.file && self.token == bypass.token
+    }
+}
+
+/// Every bypass that stays for now.
+const EXCEPTIONS: &[Exception] = &[
+    Exception {
+        surface: "Theme Studio",
+        rule: "The shell's theme switcher",
+        file: "apps/theme-studio/src/lib.rs",
+        token: "images::apply",
+        bypasses: "Its `--apply-theme` command applies a theme through crowbar-theme, not `crowbar_actions::appearance::apply_theme`.",
+    },
+    Exception {
+        surface: "Theme Studio",
+        rule: "The shell's theme switcher",
+        file: "apps/theme-studio/src/lib.rs",
+        token: "images::cycle",
+        bypasses: "Its `--cycle-background` command moves to the next background through crowbar-theme, not `crowbar_actions::appearance::cycle_background`.",
+    },
+    Exception {
+        surface: "Theme Studio",
+        rule: "The shell's theme switcher",
+        file: "apps/theme-studio/src/ui.rs",
+        token: "images::apply",
+        bypasses: "Its window applies a theme the person picks, saves, or deletes through crowbar-theme, not `crowbar_actions::appearance::apply_theme`.",
+    },
+    Exception {
+        surface: "Lever Settings",
+        rule: "Software — Vendor apps",
+        file: "apps/lever-settings/src/gallery.rs",
+        token: "/usr/share/crowbaros/recipes",
+        bypasses: "Its gallery's fixture spells a shipped recipe's path as `vendor-apps show` reports it, and reads no recipe.",
+    },
+    Exception {
+        surface: "Lever Settings",
+        rule: "Software — Vendor apps",
+        file: "apps/lever-settings/src/state/tests.rs",
+        token: "/usr/share/crowbaros/recipes",
+        bypasses: "Its unit tests' fixture spells a shipped recipe's path as `vendor-apps show` reports it, and reads no recipe.",
+    },
 ];
+
+/// A forbidden token found in the production source of a file a rule scans.
+struct Bypass {
+    rule: &'static str,
+    file: String,
+    token: &'static str,
+}
+
+impl std::fmt::Display for Bypass {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "[{}] {}: contains forbidden direct-write/command token '{}'",
+            self.rule, self.file, self.token
+        )
+    }
+}
 
 /// Single source of truth listing every page or app covered by OS actions.
 ///
@@ -68,7 +174,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
         ],
         forbidden_writes: &[
             (
-                ALL_DESKTOP_SURFACES,
+                Scan::EveryDesktopSurface,
                 &[
                     "appearance_path(",
                     "AppearancePaths::appearance_path",
@@ -77,7 +183,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
                 ],
             ),
             (
-                &["apps/studio-settings/src"],
+                Scan::Only(&["apps/studio-settings/src"]),
                 &[
                     "appearance.json",
                     "appearance.lock",
@@ -104,7 +210,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
         ],
         forbidden_writes: &[
             (
-                ALL_DESKTOP_SURFACES,
+                Scan::EveryDesktopSurface,
                 &[
                     "input.json",
                     "input.lock",
@@ -115,7 +221,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
                 ],
             ),
             (
-                &["apps/studio-settings/src"],
+                Scan::Only(&["apps/studio-settings/src"]),
                 &[
                     "\"input_config\"",
                     "\"configure_input\"",
@@ -135,7 +241,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
         ],
         forbidden_writes: &[
             (
-                ALL_DESKTOP_SURFACES,
+                Scan::EveryDesktopSurface,
                 &[
                     "power.json",
                     "power.lock",
@@ -146,7 +252,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
                 ],
             ),
             (
-                &["apps/studio-settings/src"],
+                Scan::Only(&["apps/studio-settings/src"]),
                 &[
                     "\"power_config\"",
                     "\"configure_power\"",
@@ -168,7 +274,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
             ),
         ],
         forbidden_writes: &[(
-            &["apps/shell/src"],
+            Scan::Only(&["apps/shell/src"]),
             &["[Desktop Entry]", "TryExec", "\"op\": \"launch\"", "\"op\":\"launch\""],
         )],
         forbidden_files: &[],
@@ -180,7 +286,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
             "apps/studio-settings/src/storage.rs",
             &["crowbar_actions::snapshots::list"],
         )],
-        forbidden_writes: &[(&["apps/studio-settings/src/storage.rs"], &["\"-n\""])],
+        forbidden_writes: &[(Scan::Only(&["apps/studio-settings/src/storage.rs"]), &["\"-n\""])],
         forbidden_files: &[],
     },
     ParityRule {
@@ -194,7 +300,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
             ],
         )],
         forbidden_writes: &[(
-            &["apps/studio-settings/src"],
+            Scan::Only(&["apps/studio-settings/src"]),
             &["/usr/bin/sudo", "/usr/bin/foot", "\"sudo\"", "crowbar-snapshots"],
         )],
         forbidden_files: &[],
@@ -208,7 +314,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
             &["crowbar_actions::power::run_act("],
         )],
         forbidden_writes: &[(
-            &["apps/shell/src", "base/launcher/src"],
+            Scan::Only(&["apps/shell/src", "base/launcher/src"]),
             &[
                 "/usr/bin/sudo",
                 "\"sudo\"",
@@ -241,7 +347,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
         )],
         forbidden_writes: &[
             (
-                &["apps/software/src"],
+                Scan::Only(&["apps/software/src"]),
                 &[
                     "/usr/bin/sudo",
                     "/usr/bin/foot",
@@ -255,11 +361,11 @@ const COVERED_SURFACES: &[ParityRule] = &[
             ),
             // `apps/software/src/lib.rs` still queries `-l`/`-m` for the installed inventory (no action yet).
             (
-                &[
+                Scan::Only(&[
                     "apps/software/src/transactions.rs",
                     "apps/software/src/workflow.rs",
                     "apps/software/src/main.rs",
-                ],
+                ]),
                 &["xbps-query"],
             ),
         ],
@@ -286,7 +392,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
             ],
         )],
         forbidden_writes: &[(
-            ALL_DESKTOP_SURFACES,
+            Scan::EveryDesktopSurface,
             &[
                 "/usr/local/bin/crowbar-install",
                 "\"crowbar-install\"",
@@ -314,7 +420,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
         )],
         forbidden_writes: &[
             (
-                ALL_DESKTOP_SURFACES,
+                Scan::EveryDesktopSurface,
                 &[
                     "/run/crowbar-monitor/services",
                     "/var/service",
@@ -323,7 +429,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
                 ],
             ),
             (
-                &["apps/monitor/src"],
+                Scan::Only(&["apps/monitor/src"]),
                 &["\"sv\"", "/usr/bin/sudo", "\"sudo\"", "/usr/bin/foot"],
             ),
         ],
@@ -339,10 +445,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
                 "crowbar_actions::appearance::cycle_background(",
             ],
         )],
-        forbidden_writes: &[
-            (ALL_DESKTOP_SURFACES, THEME_APPLY_TOKENS),
-            (&["base/launcher/src"], THEME_APPLY_TOKENS),
-        ],
+        forbidden_writes: &[(Scan::EveryDesktopSurface, THEME_APPLY_TOKENS)],
         forbidden_files: &[],
     },
     ParityRule {
@@ -356,7 +459,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
         ],
         // ADR 0057 keeps the shell on its own control channel (`required_calls: &[]`), only banning direct protocol clients.
         required_calls: &[],
-        forbidden_writes: &[(ALL_DESKTOP_SURFACES, WINDOWS_PROTOCOL_TOKENS)],
+        forbidden_writes: &[(Scan::EveryDesktopSurface, WINDOWS_PROTOCOL_TOKENS)],
         forbidden_files: &[],
     },
 ];
@@ -569,8 +672,11 @@ fn production_source(source: &str) -> String {
     out
 }
 
-fn check_rule_against(root: &Path, rule: &ParityRule) -> Vec<String> {
+/// What `rule` finds wrong in the repository at `root`: the violations no
+/// exception can excuse, and each forbidden token it finds.
+fn rule_findings(root: &Path, rule: &ParityRule) -> (Vec<String>, Vec<Bypass>) {
     let mut violations = Vec::new();
+    let mut bypasses = Vec::new();
 
     for rel in rule.forbidden_files {
         let full = root.join(rel);
@@ -599,9 +705,13 @@ fn check_rule_against(root: &Path, rule: &ParityRule) -> Vec<String> {
         }
     }
 
-    for (scan_paths, forbidden_tokens) in rule.forbidden_writes {
+    for (scan, forbidden_tokens) in rule.forbidden_writes {
+        let scan_paths: Vec<String> = match scan {
+            Scan::EveryDesktopSurface => desktop_surfaces(root),
+            Scan::Only(paths) => paths.iter().map(ToString::to_string).collect(),
+        };
         let mut files = Vec::new();
-        for rel in *scan_paths {
+        for rel in &scan_paths {
             collect_rs_files(&root.join(rel), &mut files);
         }
         if files.is_empty() {
@@ -617,17 +727,48 @@ fn check_rule_against(root: &Path, rule: &ParityRule) -> Vec<String> {
             for needle in *forbidden_tokens {
                 if prod.contains(needle) {
                     let display = path.strip_prefix(root).unwrap_or(&path);
-                    violations.push(format!(
-                        "[{}] {}: contains forbidden direct-write/command token '{needle}'",
-                        rule.surface,
-                        display.display()
-                    ));
+                    bypasses.push(Bypass {
+                        rule: rule.surface,
+                        file: display.display().to_string(),
+                        token: needle,
+                    });
                 }
             }
         }
     }
 
+    (violations, bypasses)
+}
+
+/// Every violation of `rule` in the repository at `root`, with no exception
+/// applied.
+fn check_rule_against(root: &Path, rule: &ParityRule) -> Vec<String> {
+    let (mut violations, bypasses) = rule_findings(root, rule);
+    violations.extend(bypasses.iter().map(ToString::to_string));
     violations
+}
+
+/// The apps a fake repository's workspace manifest lists.
+const FAKE_APPS: &[&str] = &["apps/studio-settings", "apps/software", "apps/monitor", "apps/shell"];
+
+/// Makes `root` a repository whose workspace lists [`FAKE_APPS`] and a
+/// library, with an empty `src` directory for each app and the launcher.
+fn write_fake_workspace(root: &Path) {
+    fs::create_dir_all(root).unwrap();
+    let members: Vec<String> = FAKE_APPS
+        .iter()
+        .chain(&["libs/crowbar-actions"])
+        .map(|member| format!("\"{member}\""))
+        .collect();
+    fs::write(
+        root.join("Cargo.toml"),
+        format!("[workspace]\nmembers = [{}]\n", members.join(", ")),
+    )
+    .unwrap();
+    for member in FAKE_APPS {
+        fs::create_dir_all(root.join(member).join("src")).unwrap();
+    }
+    fs::create_dir_all(root.join(LAUNCHER_SOURCE)).unwrap();
 }
 
 #[test]
@@ -639,9 +780,9 @@ fn parity_checker_fails_when_a_surface_speaks_the_windows_protocol_itself() {
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     let id = SEQ.fetch_add(1, Ordering::Relaxed);
     let fake_root = std::env::temp_dir().join(format!("cb-parity-win-{}-{stamp}-{id}", std::process::id()));
-    for dir in ALL_DESKTOP_SURFACES {
-        fs::create_dir_all(fake_root.join(dir)).unwrap();
-        fs::write(fake_root.join(dir).join("main.rs"), "fn main() {}\n").unwrap();
+    write_fake_workspace(&fake_root);
+    for app in FAKE_APPS {
+        fs::write(fake_root.join(app).join("src/main.rs"), "fn main() {}\n").unwrap();
     }
     let rule = COVERED_SURFACES
         .iter()
@@ -692,12 +833,11 @@ fn parity_checker_fails_when_the_launcher_applies_a_theme_with_code_of_its_own()
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     let id = SEQ.fetch_add(1, Ordering::Relaxed);
     let fake_root = std::env::temp_dir().join(format!("cb-parity-theme-{}-{stamp}-{id}", std::process::id()));
-    for dir in ALL_DESKTOP_SURFACES {
-        fs::create_dir_all(fake_root.join(dir)).unwrap();
-        fs::write(fake_root.join(dir).join("main.rs"), "fn main() {}\n").unwrap();
+    write_fake_workspace(&fake_root);
+    for app in FAKE_APPS {
+        fs::write(fake_root.join(app).join("src/main.rs"), "fn main() {}\n").unwrap();
     }
-    let launcher = fake_root.join("base/launcher/src");
-    fs::create_dir_all(&launcher).unwrap();
+    let launcher = fake_root.join(LAUNCHER_SOURCE);
     let delegating = "pub fn apply(p: &P) { let _ = crowbar_actions::appearance::apply_theme(p, \"nord\", None); }\n\
                       pub fn cycle(p: &P) { let _ = crowbar_actions::appearance::cycle_background(p); }\n";
     fs::write(launcher.join("person_state.rs"), delegating).unwrap();
@@ -771,13 +911,104 @@ fn desktop_surfaces_delegate_all_covered_settings_and_acts_to_crowbar_actions() 
     let root = repo_root();
     let mut violations = Vec::new();
     for rule in COVERED_SURFACES {
-        violations.extend(check_rule_against(&root, rule));
+        let (unexcusable, bypasses) = rule_findings(&root, rule);
+        violations.extend(unexcusable);
+        violations.extend(
+            bypasses
+                .iter()
+                .filter(|bypass| !EXCEPTIONS.iter().any(|exception| exception.excuses(bypass)))
+                .map(ToString::to_string),
+        );
     }
     assert!(
         violations.is_empty(),
         "Parity violations detected (ADR 0049 — surfaces must call crowbar-actions instead of writing settings or running commands with code of their own):\n{}",
         violations.join("\n")
     );
+}
+
+#[test]
+fn every_exception_still_excuses_a_bypass() {
+    let root = repo_root();
+    let bypasses: Vec<Bypass> = COVERED_SURFACES
+        .iter()
+        .flat_map(|rule| rule_findings(&root, rule).1)
+        .collect();
+    for exception in EXCEPTIONS {
+        assert!(
+            !exception.surface.is_empty() && !exception.bypasses.is_empty(),
+            "the exception for {} must name its app and say what the file does itself",
+            exception.file
+        );
+        assert!(
+            bypasses.iter().any(|bypass| exception.excuses(bypass)),
+            "{} no longer trips [{}] with '{}' in {} ({}): remove its exception from EXCEPTIONS",
+            exception.surface,
+            exception.rule,
+            exception.token,
+            exception.file,
+            exception.bypasses
+        );
+    }
+}
+
+#[test]
+fn every_app_the_workspace_lists_is_scanned_and_nothing_else() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let listed = desktop_surfaces(&repo_root());
+    for surface in [
+        "apps/studio-settings/src",
+        "apps/theme-studio/src",
+        "apps/shell/src",
+        LAUNCHER_SOURCE,
+    ] {
+        assert!(
+            listed.iter().any(|s| s == surface),
+            "{surface} is not scanned: {listed:?}"
+        );
+    }
+    assert!(
+        listed.iter().all(|s| s.starts_with("apps/") || s == LAUNCHER_SOURCE),
+        "more than the apps and the launcher is scanned: {listed:?}"
+    );
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let id = SEQ.fetch_add(1, Ordering::Relaxed);
+    let fake_root = std::env::temp_dir().join(format!("cb-parity-apps-{}-{stamp}-{id}", std::process::id()));
+    write_fake_workspace(&fake_root);
+    for app in FAKE_APPS {
+        fs::write(fake_root.join(app).join("src/main.rs"), "fn main() {}\n").unwrap();
+    }
+    let rogue = "pub fn rogue(s: &S) { let _ = crowbar_theme::images::apply(s, \"nord\", None); }\n";
+    for unlisted in ["apps/new-app/src", "libs/crowbar-actions/src"] {
+        fs::create_dir_all(fake_root.join(unlisted)).unwrap();
+        fs::write(fake_root.join(unlisted).join("lib.rs"), rogue).unwrap();
+    }
+    let theme_rule = ParityRule {
+        surface: "A rule over every desktop surface",
+        actions: &[],
+        required_calls: &[],
+        forbidden_writes: &[(Scan::EveryDesktopSurface, THEME_APPLY_TOKENS)],
+        forbidden_files: &[],
+    };
+    assert_eq!(check_rule_against(&fake_root, &theme_rule), Vec::<String>::new());
+
+    fs::write(
+        fake_root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"apps/shell\", \"apps/new-app\", \"libs/crowbar-actions\"]\n",
+    )
+    .unwrap();
+    let violations = check_rule_against(&fake_root, &theme_rule);
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert!(
+        violations[0].contains("apps/new-app/src/lib.rs") && violations[0].contains("images::apply"),
+        "{violations:?}"
+    );
+
+    let _ = fs::remove_dir_all(&fake_root);
 }
 
 #[test]
@@ -827,9 +1058,7 @@ fn parity_checker_fails_when_input_or_power_page_writes_its_own_file_again() {
     let id = SEQ.fetch_add(1, Ordering::Relaxed);
     let fake_root = std::env::temp_dir().join(format!("cb-parity-neg-{}-{stamp}-{id}", std::process::id()));
 
-    for dir in ALL_DESKTOP_SURFACES {
-        fs::create_dir_all(fake_root.join(dir)).unwrap();
-    }
+    write_fake_workspace(&fake_root);
     fs::create_dir_all(fake_root.join("apps/studio-settings/src/pages")).unwrap();
     fs::write(
         fake_root.join("apps/studio-settings/src/main.rs"),

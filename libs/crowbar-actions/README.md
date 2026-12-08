@@ -516,8 +516,10 @@ format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
 ## Parity test (extending for new pages and apps)
 
 [`tests/suite/parity.rs`](tests/suite/parity.rs) enforces [ADR 0049](../../docs/adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md)
-across Studio Settings (`apps/studio-settings`), Software (`apps/software`),
-Monitor (`apps/monitor`), and the shell (`apps/shell`): no covered surface may
+across every app and Base's launcher: the `src` directory of each `apps/*`
+member of the root workspace, read from the root `Cargo.toml`, and
+`base/launcher/src`. A new app is scanned from the day it joins the
+workspace. No covered surface may
 write a setting file or run a system command with code of its own where an
 action exists. Monitor lists and changes services only through
 `crowbar_actions::services`, and no surface reads Base's service report, runs
@@ -541,12 +543,21 @@ or software):
    - `actions`: the new `ActionId` slice;
    - `required_calls`: the production source file(s) and `crowbar_actions::...`
      call/watcher token(s) that must remain present;
-   - `forbidden_writes`: `(scan_paths, forbidden_tokens)` pairs naming the
+   - `forbidden_writes`: `(scan, forbidden_tokens)` pairs naming the
      setting filenames, lockfiles, bridge op names, or external commands that
      must not appear in production Rust code (`#[cfg(test)]` modules and
-     comments are stripped automatically);
+     comments are stripped automatically), with `Scan::EveryDesktopSurface`
+     for every app and the launcher or `Scan::Only` for named paths;
    - `forbidden_files`: any deleted legacy module paths that must not return.
 3. Run `cargo test --locked --test suite parity` in `libs/crowbar-actions/`.
+
+A bypass that stays for now is an entry in `EXCEPTIONS`, which names the app,
+the rule it trips, the file, the token, and what the file does with code of
+its own. Theme Studio applies a theme and cycles a background through
+`crowbar-theme` itself, and Lever Settings' fixtures spell a shipped recipe's
+path. `every_exception_still_excuses_a_bypass` fails when an exception no
+longer matches anything, so a bypass that is fixed takes its exception with
+it.
 
 ## Appearance files and reduced motion
 
