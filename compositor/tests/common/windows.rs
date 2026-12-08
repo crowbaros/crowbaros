@@ -80,7 +80,7 @@ impl WindowsClient {
     pub(crate) fn globals_at(path: &Path) -> Result<Vec<String>, WireFailure> {
         let mut raw = RawWayland::connect(path)?;
         Self::sync(&mut raw)?;
-        Ok(raw.globals.iter().map(|global| global.interface.clone()).collect())
+        Ok(raw.globals().iter().map(|global| global.interface.clone()).collect())
     }
 
     fn sync(raw: &mut RawWayland) -> Result<(), WireFailure> {

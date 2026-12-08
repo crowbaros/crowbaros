@@ -5,13 +5,15 @@
 
 use std::{
     collections::BTreeMap,
-    os::{fd::OwnedFd, unix::net::UnixStream},
+    os::fd::OwnedFd,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
+pub(crate) use fulcrum_wire::client::Global;
 use fulcrum_wire::{
-    ArgReader, ArgWriter, Connection, ConnectionError, DynamicNewId, Encode, Incoming, NewId, ObjectId,
+    ArgReader, ConnectionError, Encode, Incoming, NewId, ObjectId,
+    client::{self, Connect, DISPLAY_ID, Received, SendError, Session},
     protocol::{
         crowbar_agent_v1::{
             crowbar_agent_context_v1, crowbar_agent_manager_v1, crowbar_agent_tree_bridge_v1,
@@ -25,24 +27,17 @@ use fulcrum_wire::{
         ext_image_copy_capture_v1::{
             ext_image_copy_capture_frame_v1, ext_image_copy_capture_manager_v1, ext_image_copy_capture_session_v1,
         },
-        wayland::{wl_buffer, wl_callback, wl_display, wl_output, wl_registry, wl_shm, wl_shm_pool},
+        wayland::{wl_buffer, wl_callback, wl_display, wl_output, wl_shm, wl_shm_pool},
     },
 };
 use rustix::{
-    event::{PollFd, PollFlags, Timespec, poll},
     fs::{MemfdFlags, ftruncate, memfd_create},
     io::pread,
 };
 
-const DISPLAY_ID: u32 = 1;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
-
-#[derive(Debug, Clone)]
-pub(crate) struct Global {
-    pub name: u32,
-    pub interface: String,
-    pub version: u32,
-}
+const FLUSH_SLICE: Duration = Duration::from_millis(50);
+const READ_SLICE: Duration = Duration::from_millis(25);
 
 #[derive(Debug)]
 pub(crate) enum WireFailure {
@@ -58,157 +53,90 @@ impl From<ConnectionError> for WireFailure {
     }
 }
 
+fn unsent(error: SendError) -> WireFailure {
+    match error {
+        SendError::TooLong(error) => panic!("encode wayland message: {error:?}"),
+        SendError::Connection(error) => WireFailure::Connection(error),
+    }
+}
+
 /// Low-level Wayland client connection using `fulcrum-wire`.
 pub(crate) struct RawWayland {
-    conn: Connection,
-    next_id: u32,
-    registry_id: u32,
-    pub globals: Vec<Global>,
+    session: Session,
 }
 
 impl RawWayland {
     pub(crate) fn connect(path: &Path) -> Result<Self, WireFailure> {
-        let stream = UnixStream::connect(path).map_err(|e| WireFailure::Connection(ConnectionError::Io(e)))?;
-        let conn = Connection::new(stream).map_err(|e| WireFailure::Connection(ConnectionError::Io(e)))?;
-        let mut raw = Self {
-            conn,
-            next_id: 2,
-            registry_id: 0,
-            globals: Vec::new(),
-        };
-        let registry_id = raw.alloc_id();
-        raw.registry_id = registry_id;
-        raw.send(
-            DISPLAY_ID,
-            wl_display::Request::GetRegistry {
-                registry: NewId(registry_id),
-            },
-        )?;
+        let stream =
+            client::connect(path, Connect::Blocking).map_err(|e| WireFailure::Connection(ConnectionError::Io(e)))?;
+        let session = Session::new(stream).map_err(|e| WireFailure::Connection(ConnectionError::Io(e)))?;
+        let mut raw = Self { session };
+        raw.session.get_registry().map_err(unsent)?;
+        raw.flush_blocking()?;
         Ok(raw)
     }
 
     pub(crate) fn alloc_id(&mut self) -> u32 {
-        let id = self.next_id;
-        self.next_id += 1;
-        id
+        self.session.alloc_id()
+    }
+
+    pub(crate) fn globals(&self) -> &[Global] {
+        self.session.globals()
     }
 
     pub(crate) fn send(&mut self, object_id: u32, message: impl Encode) -> Result<(), WireFailure> {
-        let mut writer = ArgWriter::default();
-        let opcode = message.opcode();
-        message.encode(&mut writer);
-        let (bytes, fds) = writer.finish(object_id, opcode).expect("encode wayland message");
-        self.conn.queue(bytes, fds)?;
+        self.session.queue(object_id, message).map_err(unsent)?;
         self.flush_blocking()
     }
 
     pub(crate) fn flush_blocking(&mut self) -> Result<(), WireFailure> {
-        let deadline = Instant::now() + DEFAULT_TIMEOUT;
-        while !self.conn.flush()? {
-            let now = Instant::now();
-            if now >= deadline {
-                return Err(WireFailure::Timeout("flush"));
-            }
-            let wait = (deadline - now).min(Duration::from_millis(50));
-            let mut fds = [PollFd::new(self.conn.stream(), PollFlags::OUT)];
-            let ts = Timespec {
-                tv_sec: wait.as_secs() as i64,
-                tv_nsec: wait.subsec_nanos() as i64,
-            };
-            let _ = poll(&mut fds, Some(&ts));
+        if self
+            .session
+            .flush_before(Instant::now() + DEFAULT_TIMEOUT, FLUSH_SLICE)?
+        {
+            Ok(())
+        } else {
+            Err(WireFailure::Timeout("flush"))
         }
-        Ok(())
     }
 
     pub(crate) fn next_event(&mut self, timeout: Duration) -> Result<Option<Incoming>, WireFailure> {
         let deadline = Instant::now() + timeout;
         loop {
-            if let Some(msg) = self.conn.next_message().map_err(ConnectionError::Decode)? {
-                if msg.header.object == DISPLAY_ID {
-                    let mut reader = ArgReader::new(&msg.body, self.conn.fds());
-                    if let Ok(event) = wl_display::Event::decode(msg.header.opcode, &mut reader) {
-                        match event {
-                            wl_display::Event::Error {
-                                object_id,
-                                code,
-                                message,
-                            } => {
-                                return Err(WireFailure::ProtocolError {
-                                    object_id: object_id.0,
-                                    code,
-                                    message,
-                                });
-                            }
-                            wl_display::Event::DeleteId { .. } => continue,
-                        }
-                    }
-                }
-                if msg.header.object == self.registry_id {
-                    let mut reader = ArgReader::new(&msg.body, self.conn.fds());
-                    if let Ok(event) = wl_registry::Event::decode(msg.header.opcode, &mut reader) {
-                        match event {
-                            wl_registry::Event::Global {
-                                name,
-                                interface,
-                                version,
-                            } => {
-                                self.globals.push(Global {
-                                    name,
-                                    interface,
-                                    version,
-                                });
-                            }
-                            wl_registry::Event::GlobalRemove { name } => {
-                                self.globals.retain(|g| g.name != name);
-                            }
-                        }
-                        continue;
-                    }
-                }
-                return Ok(Some(msg));
-            }
-            if self.conn.fill()? > 0 {
-                continue;
-            }
-            let now = Instant::now();
-            if now >= deadline {
+            let Some(msg) = self.session.next_before(deadline, READ_SLICE)? else {
                 return Ok(None);
-            }
-            let wait = (deadline - now).min(Duration::from_millis(25));
-            let mut fds = [PollFd::new(self.conn.stream(), PollFlags::IN)];
-            let ts = Timespec {
-                tv_sec: wait.as_secs() as i64,
-                tv_nsec: wait.subsec_nanos() as i64,
             };
-            let _ = poll(&mut fds, Some(&ts));
+            match self.session.sort(msg) {
+                Received::Error(error) => {
+                    return Err(WireFailure::ProtocolError {
+                        object_id: error.object,
+                        code: error.code,
+                        message: error.message,
+                    });
+                }
+                Received::Handled => {}
+                Received::Unreadable(msg, _) | Received::Event(msg) => return Ok(Some(msg)),
+            }
         }
     }
 
     pub(crate) fn bind_global(&mut self, interface: &'static str, max_version: u32) -> Result<u32, WireFailure> {
         let global = self
-            .globals
-            .iter()
-            .find(|g| g.interface == interface)
-            .cloned()
+            .session
+            .global(interface)
             .ok_or(WireFailure::MissingGlobal(interface))?;
-        let id = self.alloc_id();
-        let version = global.version.min(max_version);
-        self.send(
-            self.registry_id,
-            wl_registry::Request::Bind {
-                name: global.name,
-                id: DynamicNewId {
-                    interface: global.interface,
-                    version,
-                    id,
-                },
-            },
-        )?;
+        let (name, version) = (global.name, global.version.min(max_version));
+        self.bind(name, interface, version)
+    }
+
+    fn bind(&mut self, name: u32, interface: &'static str, version: u32) -> Result<u32, WireFailure> {
+        let id = self.session.bind(name, interface, version).map_err(unsent)?;
+        self.flush_blocking()?;
         Ok(id)
     }
 
     pub(crate) fn fds(&mut self) -> &mut std::collections::VecDeque<OwnedFd> {
-        self.conn.fds()
+        self.session.fds()
     }
 }
 
@@ -451,7 +379,7 @@ impl LeverWayland {
     }
 
     pub(crate) fn globals(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.raw.globals.iter().map(|g| g.interface.clone()).collect();
+        let mut names: Vec<String> = self.raw.globals().iter().map(|g| g.interface.clone()).collect();
         names.sort();
         names
     }
@@ -678,25 +606,14 @@ impl ThreadWayland {
         let capture_mgr_id = raw.bind_global(ext_image_copy_capture_manager_v1::NAME, 1)?;
 
         let output_globals: Vec<Global> = raw
-            .globals
+            .globals()
             .iter()
             .filter(|g| g.interface == wl_output::NAME)
             .cloned()
             .collect();
         let mut outputs = BTreeMap::new();
         for g in output_globals {
-            let id = raw.alloc_id();
-            raw.send(
-                raw.registry_id,
-                wl_registry::Request::Bind {
-                    name: g.name,
-                    id: DynamicNewId {
-                        interface: g.interface,
-                        version: g.version.min(4),
-                        id,
-                    },
-                },
-            )?;
+            let id = raw.bind(g.name, wl_output::NAME, g.version.min(4))?;
             outputs.insert(id, String::new());
         }
 
@@ -716,7 +633,7 @@ impl ThreadWayland {
     }
 
     pub(crate) fn globals(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.raw.globals.iter().map(|g| g.interface.clone()).collect();
+        let mut names: Vec<String> = self.raw.globals().iter().map(|g| g.interface.clone()).collect();
         names.sort();
         names
     }
@@ -724,25 +641,14 @@ impl ThreadWayland {
     pub(crate) fn bind_new_outputs(&mut self) -> Result<(), WireFailure> {
         let output_globals: Vec<Global> = self
             .raw
-            .globals
+            .globals()
             .iter()
             .filter(|g| g.interface == wl_output::NAME)
             .cloned()
             .collect();
         if output_globals.len() > self.outputs.len() {
             for g in output_globals.into_iter().skip(self.outputs.len()) {
-                let id = self.raw.alloc_id();
-                self.raw.send(
-                    self.raw.registry_id,
-                    wl_registry::Request::Bind {
-                        name: g.name,
-                        id: DynamicNewId {
-                            interface: g.interface,
-                            version: g.version.min(4),
-                            id,
-                        },
-                    },
-                )?;
+                let id = self.raw.bind(g.name, wl_output::NAME, g.version.min(4))?;
                 self.outputs.insert(id, String::new());
             }
             self.roundtrip()?;
