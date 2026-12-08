@@ -609,12 +609,6 @@ impl ServerMessage {
         }
     }
 
-    /// Parses a [`serde_json::Value`] into a typed [`ServerMessage`], returning
-    /// `None` for malformed messages.
-    pub fn from_value(value: &Value) -> Option<Self> {
-        Self::try_from_value(value).ok()
-    }
-
     /// Returns `true` if this message had an unrecognized `reply` or `event` tag.
     pub fn is_unknown(&self) -> bool {
         matches!(self, Self::Reply(Reply::Unknown) | Self::Event(Event::Unknown))
