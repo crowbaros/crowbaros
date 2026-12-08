@@ -482,7 +482,7 @@ impl Render for Launcher {
 /// Whether an entry is an app the dock can keep: not one of the launcher's
 /// own actions, and named as the launcher service keeps a pin.
 fn pinnable(app: &AppEntry) -> bool {
-    crate::dock::is_desktop_id(&app.id)
+    crowbar_ipc::launcher::is_dock_pin_id(&app.id)
 }
 
 impl Launcher {

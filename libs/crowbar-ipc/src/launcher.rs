@@ -84,6 +84,20 @@ pub const LAUNCH_TIMEOUT: Duration = Duration::from_secs(8);
 /// The most apps [`Request::SaveDockPins`] saves.
 pub const MAX_DOCK_PINS: usize = 32;
 
+/// The longest launcher entry ID a dock pin may name, in bytes: a file name's.
+pub const MAX_DOCK_PIN_ID_BYTES: usize = 255;
+
+/// Whether `id` is a launcher entry's ID as [`Request::SaveDockPins`] takes
+/// one: a `.desktop` file name that does not start with a `.`, of at most
+/// [`MAX_DOCK_PIN_ID_BYTES`], with no `/` and no control character.
+pub fn is_dock_pin_id(id: &str) -> bool {
+    id.len() <= MAX_DOCK_PIN_ID_BYTES
+        && id.len() > ".desktop".len()
+        && id.ends_with(".desktop")
+        && !id.starts_with('.')
+        && !id.chars().any(|c| c == '/' || c.is_control())
+}
+
 fn deserialize_non_null_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
 where
     D: serde::Deserializer<'de>,

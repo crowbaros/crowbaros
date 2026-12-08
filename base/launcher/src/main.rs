@@ -32,8 +32,7 @@ mod session_bus;
 mod sys;
 
 use crowbar_ipc::launcher::{
-    MAX_DOCK_PINS, MAX_PERSON_REQUEST_BYTES, MAX_SHELL_REQUEST_BYTES, PersonRequest, PowerAction, Request,
-    SHELL_SOCKET, person_socket,
+    MAX_PERSON_REQUEST_BYTES, MAX_SHELL_REQUEST_BYTES, PersonRequest, PowerAction, Request, SHELL_SOCKET, person_socket,
 };
 use crowbar_ipc::request;
 use crowbar_person::account::PERSON_UID;
@@ -48,7 +47,6 @@ use std::time::Duration;
 use sys::Account;
 
 const SHELL: &str = "crowbar-shell";
-const _: () = assert!(person_state::MAX_PINS == MAX_DOCK_PINS);
 
 /// How long the launcher waits for a bus to answer, how often it asks a
 /// running one whether it still does, and how long it pauses after one ends
@@ -862,7 +860,9 @@ mod tests {
         let (read, _) = ask(b"{\"op\":\"dock_pins\"}\n", SHELL_UID, &person);
         assert_eq!(read["pins"], json!({"pins": []}));
 
-        let too_many: Vec<String> = (0..=person_state::MAX_PINS).map(|n| format!("a{n}.desktop")).collect();
+        let too_many: Vec<String> = (0..=crowbar_ipc::launcher::MAX_DOCK_PINS)
+            .map(|n| format!("a{n}.desktop"))
+            .collect();
         for (peer, request) in [
             (SHELL_UID + 1, json!({"op":"save_dock_pins","pins":["foot.desktop"]})),
             (SHELL_UID + 1, json!({"op":"dock_pins"})),

@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 
-use crowbar_ipc::launcher::{MAX_DOCK_PINS, MAX_SHELL_REQUEST_BYTES, Request};
+use crowbar_ipc::launcher::{MAX_DOCK_PINS, MAX_SHELL_REQUEST_BYTES, Request, is_dock_pin_id};
 
 use crate::{
     catalog::AppEntry,
@@ -26,17 +26,6 @@ pub(crate) const BASE_PINS: [&str; 4] = [
 
 /// The most apps the dock keeps pinned, as the launcher service bounds it.
 pub(crate) const MAX_PINS: usize = MAX_DOCK_PINS;
-
-/// A launcher entry's ID the launcher service keeps as a pin: a `.desktop`
-/// file name that does not start with a `.`, of at most 255 bytes, with no
-/// `/` and no control character.
-pub(crate) fn is_desktop_id(id: &str) -> bool {
-    id.len() <= 255
-        && id.len() > ".desktop".len()
-        && id.ends_with(".desktop")
-        && !id.starts_with('.')
-        && !id.chars().any(|c| c == '/' || c.is_control())
-}
 
 /// Whether the launcher service takes these pins in one request.
 fn fits(pins: &[String]) -> bool {
@@ -109,7 +98,7 @@ impl Dock {
     /// Whether the dock can keep one more app, as the launcher service
     /// would take it.
     pub(crate) fn can_pin(&self, id: &str) -> bool {
-        is_desktop_id(id) && !self.is_pinned(id) && fits(&[self.pins.as_slice(), &[id.to_string()]].concat())
+        is_dock_pin_id(id) && !self.is_pinned(id) && fits(&[self.pins.as_slice(), &[id.to_string()]].concat())
     }
 
     /// Keeps an app in the dock, after the last pinned app it shows. False
@@ -223,7 +212,7 @@ pub(crate) fn pins_from(value: &serde_json::Value) -> Option<Vec<String>> {
     let list = value.get("pins")?.as_array()?;
     let mut pins: Vec<String> = Vec::new();
     for pin in list.iter().filter_map(serde_json::Value::as_str) {
-        if is_desktop_id(pin) && !pins.iter().any(|p| p == pin) {
+        if is_dock_pin_id(pin) && !pins.iter().any(|p| p == pin) {
             pins.push(pin.to_string());
         }
     }

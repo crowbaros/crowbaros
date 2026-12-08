@@ -5,6 +5,7 @@ use crate::sys::Account;
 use base64::Engine;
 use crowbar_actions::appearance::AppearancePaths;
 use crowbar_fs::{ReadError, open_dir_beneath_nofollow, open_regular_beneath_nofollow};
+use crowbar_ipc::launcher::{MAX_DOCK_PINS, is_dock_pin_id};
 use crowbar_ipc::protocol::DrawerPlace;
 use crowbar_theme::wallpaper;
 use serde_json::{Value, json};
@@ -64,10 +65,6 @@ pub(super) fn save_drawer_place(person: &Account, fraction: Option<f64>, popped:
 
 /// The name the person's dock pins are saved under.
 const DOCK_PINS: &str = "dock.json";
-/// The most apps the dock keeps pinned.
-pub(super) const MAX_PINS: usize = 32;
-/// The longest launcher entry ID a pin may name, in bytes: a file name's.
-const MAX_PIN_ID: usize = 255;
 
 /// The apps the person keeps in the dock, by their launcher entries' IDs, in
 /// order, for the shell. None when none are saved, and the dock keeps Base's.
@@ -77,14 +74,14 @@ pub(super) fn dock_pins(home: &Path, uid: u32) -> Result<Option<Value>, String> 
 
 /// Saves the apps the person keeps in the dock, in the person's own folder
 /// under a fixed name. The shell says only a list of launcher entry IDs, at
-/// most [`MAX_PINS`], each a plain `.desktop` file name, none twice: nothing
+/// most [`MAX_DOCK_PINS`], each a plain `.desktop` file name, none twice: nothing
 /// it says names a path. No symbolic link is followed on the way.
 pub(super) fn save_dock_pins(person: &Account, pins: &[String]) -> Result<Value, String> {
-    if pins.len() > MAX_PINS {
-        return Err(format!("The dock keeps at most {MAX_PINS} apps"));
+    if pins.len() > MAX_DOCK_PINS {
+        return Err(format!("The dock keeps at most {MAX_DOCK_PINS} apps"));
     }
     for (at, pin) in pins.iter().enumerate() {
-        if !is_desktop_id(pin) {
+        if !is_dock_pin_id(pin) {
             return Err("Each pin is a launcher entry's ID".into());
         }
         if pins[..at].contains(pin) {
@@ -92,17 +89,6 @@ pub(super) fn save_dock_pins(person: &Account, pins: &[String]) -> Result<Value,
         }
     }
     save(person, DOCK_PINS, &json!({"pins": pins}))
-}
-
-/// A launcher entry's ID as the launcher lists one: a `.desktop` file name
-/// that does not start with a `.`, of at most 255 bytes, with no `/` and no
-/// control character.
-fn is_desktop_id(id: &str) -> bool {
-    id.len() <= MAX_PIN_ID
-        && id.len() > ".desktop".len()
-        && id.ends_with(".desktop")
-        && !id.starts_with('.')
-        && !id.chars().any(|c| c == '/' || c.is_control())
 }
 
 /// Writes one of the person's settings files, `filename` fixed by the caller
