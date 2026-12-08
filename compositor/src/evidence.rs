@@ -22,17 +22,14 @@ use std::time::{Duration, Instant};
 
 use crate::{
     State, log,
-    model::ids::{SurfaceId, window_id},
+    model::{
+        evidence::WorkspacesChanged,
+        ids::{SurfaceId, window_id},
+    },
 };
 
 /// The least time between two reports.
 pub(crate) const EVERY: Duration = Duration::from_secs(5);
-
-/// The last change to the workspaces, and the layers that drew since.
-pub(crate) struct WorkspacesChanged {
-    at: Instant,
-    drawn: Vec<(String, Duration)>,
-}
 
 impl State {
     /// A window's or a layer surface's root committed.

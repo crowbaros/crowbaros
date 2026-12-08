@@ -4,8 +4,10 @@ use super::{error_reply, ok_reply};
 use crate::{
     State,
     json::{Value, parse_object, quote},
-    model::ids::{SurfaceId, parse_window_id, window_id},
-    workspaces::WORKSPACES,
+    model::{
+        ids::{SurfaceId, parse_window_id, window_id},
+        workspaces::WORKSPACES,
+    },
 };
 
 impl State {

@@ -108,45 +108,45 @@ pub struct State {
     /// Output reserved for the shell's next screenshot overlay.
     pub(crate) screenshot_output: Option<u64>,
     /// What is kept for the Agent's surface (see `agent.rs`).
-    pub(crate) agent: crate::agent::Agent,
+    pub(crate) agent: crate::model::agent::Agent,
     /// The workspace showing.
     pub(crate) workspace: u32,
     /// Each thread's Agent's workspace, and the one the person is looking
     /// at (`agent_workspaces.rs`).
-    pub(crate) agent_workspaces: crate::agent_workspaces::AgentWorkspaces,
+    pub(crate) agent_workspaces: crate::model::agent_workspaces::AgentWorkspaces,
     pub(crate) controls: crate::control::Controls,
     pub(crate) theme_colors: [u32; 3],
     pub(crate) explicit_sync: crate::explicit_sync::ExplicitSync,
     /// Each monitor's mode, place, and scale, as the person chose them.
     pub(crate) layout: crate::layout::Layout,
-    pub(crate) primary: crate::primary_selection::PrimarySelections,
-    pub(crate) lock: crate::lock::Lock,
-    pub(crate) idle_inhibitors: crate::idle_inhibit::IdleInhibitors,
+    pub(crate) primary: crate::model::primary_selection::PrimarySelections,
+    pub(crate) lock: crate::model::lock::Lock,
+    pub(crate) idle_inhibitors: crate::model::idle_inhibit::IdleInhibitors,
     /// Windows exported to other clients, and their imports.
-    pub(crate) foreign: crate::xdg_foreign::Foreign,
+    pub(crate) foreign: crate::model::xdg_foreign::Foreign,
     /// The system's cursor images, for named shapes and the compositor's
     /// own pointer.
     pub(crate) cursor_theme: crate::xcursor::CursorTheme,
     /// What the pointer is doing to a window, if anything.
-    pub(crate) grab: Option<crate::grabs::Grab>,
+    pub(crate) grab: Option<crate::model::grabs::Grab>,
     /// Commits by window and layer, and when they were last reported.
     pub(crate) commit_counts: std::collections::BTreeMap<String, u64>,
     pub(crate) last_report: Option<std::time::Instant>,
     /// When the workspaces last changed, and the layers that drew since.
-    pub(crate) workspaces_changed: Option<crate::evidence::WorkspacesChanged>,
-    pub(crate) clipboard: crate::clipboard::Clipboard,
+    pub(crate) workspaces_changed: Option<crate::model::evidence::WorkspacesChanged>,
+    pub(crate) clipboard: crate::model::clipboard::Clipboard,
     pub(crate) shares: crate::shares::Shares,
     pub(crate) agent_input: crate::agent_input::AgentInput,
     pub(crate) agent_ops: crate::agent_ops::AgentOpsState,
-    pub(crate) window_actions: crate::window_actions::WindowActionsState,
-    pub(crate) thread_sockets: crate::thread_sockets::ThreadSockets,
+    pub(crate) window_actions: crate::model::window_actions::WindowActionsState,
+    pub(crate) thread_sockets: crate::model::thread_sockets::ThreadSockets,
     pub(crate) captures: crate::capture::Captures,
     pub(crate) virtual_input: crate::virtual_input::VirtualInput,
-    pub(crate) wlr_toplevels: crate::wlr_toplevels::WlrToplevels,
+    pub(crate) wlr_toplevels: crate::model::wlr_toplevels::WlrToplevels,
     /// Each watched window's tree of controls, its readers, and Lever's bridge (#530).
     pub(crate) trees: crate::trees::Trees,
     pub(crate) data: crate::data_device::DataDevices,
-    pub(crate) dmabufs: crate::dmabuf::Dmabufs,
+    pub(crate) dmabufs: crate::model::dmabuf::Dmabufs,
     pub(crate) asks: crate::ask::Asks,
     /// Lazy GLES renderer used for offscreen/dma-buf captures when the active
     /// backend (such as `Headless` in GPU tests) does not own one.
@@ -203,9 +203,9 @@ impl State {
             usable: HashMap::new(),
             seat: crate::seat::Seat::new(),
             screenshot_output: None,
-            agent: crate::agent::Agent::default(),
+            agent: crate::model::agent::Agent::default(),
             workspace: 1,
-            agent_workspaces: crate::agent_workspaces::AgentWorkspaces::default(),
+            agent_workspaces: crate::model::agent_workspaces::AgentWorkspaces::default(),
             controls: crate::control::Controls::default(),
             theme_colors: [
                 crate::scene::FRAME_FOCUSED,
@@ -214,10 +214,10 @@ impl State {
             ],
             explicit_sync: crate::explicit_sync::ExplicitSync::default(),
             layout: crate::layout::Layout::default(),
-            primary: crate::primary_selection::PrimarySelections::default(),
-            lock: crate::lock::Lock::default(),
-            idle_inhibitors: crate::idle_inhibit::IdleInhibitors::default(),
-            foreign: crate::xdg_foreign::Foreign::default(),
+            primary: crate::model::primary_selection::PrimarySelections::default(),
+            lock: crate::model::lock::Lock::default(),
+            idle_inhibitors: crate::model::idle_inhibit::IdleInhibitors::default(),
+            foreign: crate::model::xdg_foreign::Foreign::default(),
             cursor_theme: crate::xcursor::CursorTheme::none(),
             grab: None,
             commit_counts: std::collections::BTreeMap::new(),
@@ -234,7 +234,7 @@ impl State {
             wlr_toplevels: Default::default(),
             trees: Default::default(),
             data: crate::data_device::DataDevices::default(),
-            dmabufs: crate::dmabuf::Dmabufs::default(),
+            dmabufs: crate::model::dmabuf::Dmabufs::default(),
             asks: crate::ask::Asks::default(),
             capture_renderer: None,
         };

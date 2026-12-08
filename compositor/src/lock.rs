@@ -44,33 +44,6 @@ pub const LOCKED_BACKGROUND: u32 = 0xff03_0b13;
 /// does not hold it longer.
 pub const LOCK_SHOWN_WITHIN: Duration = Duration::from_secs(1);
 
-#[derive(Debug)]
-pub(crate) struct Lock {
-    pub locked: bool,
-    /// For each output there was when the session locked, the first draw
-    /// that shows it locked.
-    locked_from: Vec<(u64, u64)>,
-    /// How long without input before the session locks itself.
-    idle_after: Option<Duration>,
-    /// Optional suspend timeout in seconds (emits `idle_suspend` to the shell).
-    suspend_after: Option<Duration>,
-    last_input: Instant,
-    timer: Option<crate::event_loop::TimerId>,
-}
-
-impl Default for Lock {
-    fn default() -> Self {
-        Lock {
-            locked: false,
-            locked_from: Vec::new(),
-            idle_after: None,
-            suspend_after: None,
-            last_input: Instant::now(),
-            timer: None,
-        }
-    }
-}
-
 impl State {
     /// Whether the session is locked.
     pub fn locked(&self) -> bool {

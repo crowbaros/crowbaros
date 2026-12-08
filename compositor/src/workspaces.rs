@@ -13,11 +13,8 @@
 
 use crate::{
     State, log,
-    model::{ids::SurfaceId, xdg::XdgRole},
+    model::{ids::SurfaceId, workspaces::WORKSPACES, xdg::XdgRole},
 };
-
-/// How many workspaces there are.
-pub(crate) const WORKSPACES: u32 = 9;
 
 impl State {
     /// The workspace showing, from 1 to [`WORKSPACES`].

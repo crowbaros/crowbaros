@@ -8,7 +8,7 @@
 //! [`State::idle_inhibited`] then. The table offers it to every client
 //! (ADR 0032).
 
-use std::{borrow::Cow, collections::HashMap};
+use std::borrow::Cow;
 
 use fulcrum_wire::protocol::idle_inhibit_unstable_v1::{zwp_idle_inhibit_manager_v1, zwp_idle_inhibitor_v1};
 
@@ -21,12 +21,6 @@ use crate::{
 
 /// The `zwp_idle_inhibit_manager_v1` version Fulcrum offers.
 pub(crate) const IDLE_INHIBIT_VERSION: u32 = 1;
-
-/// Each inhibitor, and the surface it is for.
-#[derive(Default)]
-pub(crate) struct IdleInhibitors {
-    surfaces: HashMap<InhibitorId, SurfaceId>,
-}
 
 impl State {
     pub(crate) fn idle_inhibit_manager_request(

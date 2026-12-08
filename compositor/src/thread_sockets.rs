@@ -13,7 +13,6 @@
 
 use std::{
     borrow::Cow,
-    collections::HashMap,
     fs, io,
     os::{
         fd::AsFd,
@@ -33,30 +32,11 @@ use crate::{
     identity::Identity,
     limits::MAX_THREAD_SOCKETS,
     log,
-    model::ids::ClientId,
+    model::{ids::ClientId, thread_sockets::ThreadSocket},
 };
 
 pub(crate) const AGENT_MANAGER_VERSION: u32 = 1;
 const MAX_THREAD_ID_BYTES: usize = 128;
-
-pub(crate) struct ThreadSocket {
-    pub id: u64,
-    pub thread_id: String,
-    pub owner_client: ClientId,
-    pub owner_object: u32,
-    pub path: PathBuf,
-    pub listener: UnixListener,
-}
-
-#[derive(Default)]
-pub(crate) struct ThreadSockets {
-    /// Directory where per-thread sockets are created (typically `<agent-dir>/threads`).
-    pub dir: Option<PathBuf>,
-    /// Allowed peer UID for per-thread sockets (`--apps-uid`).
-    pub uid: u32,
-    pub next_id: u64,
-    pub sockets: HashMap<u64, ThreadSocket>,
-}
 
 fn validate_thread_id(thread_id: &str) -> Result<(), &'static str> {
     if thread_id.is_empty() || thread_id.len() > MAX_THREAD_ID_BYTES {

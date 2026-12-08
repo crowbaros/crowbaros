@@ -29,52 +29,13 @@ use crate::{
     capture::WindowVisMeta,
     client::{ObjectKind, ProtocolError},
     limits::CLIENT_TOPLEVEL_LISTS,
-    model::ids::{ClientId, SurfaceId, WlrHandleId, WlrManagerId, window_id},
+    model::{
+        ids::{ClientId, SurfaceId, WlrHandleId, WlrManagerId, window_id},
+        wlr_toplevels::{Handle, Manager},
+    },
 };
 
 pub(crate) const WLR_TOPLEVEL_MANAGER_VERSION: u32 = 3;
-
-struct Manager {
-    client: ClientId,
-    object: u32,
-    version: u32,
-    thread_socket: u64,
-    /// The handle for each window this manager lists. `None` remembers that
-    /// the client destroyed a live handle while its window stayed in sight,
-    /// so the window is not announced again until it leaves and comes back,
-    /// as for `ext_foreign_toplevel_list_v1`.
-    handles: HashMap<SurfaceId, Option<WlrHandleId>>,
-}
-
-struct Handle {
-    manager: WlrManagerId,
-    client: ClientId,
-    object: u32,
-    thread_socket: u64,
-    surface: SurfaceId,
-    closed: bool,
-    title: String,
-    app_id: String,
-    activated: bool,
-}
-
-#[derive(Default)]
-pub(crate) struct WlrToplevels {
-    managers: HashMap<WlrManagerId, Manager>,
-    handles: HashMap<WlrHandleId, Handle>,
-    next_id: u64,
-}
-
-impl WlrToplevels {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.managers.is_empty() && self.handles.values().all(|h| h.closed)
-    }
-
-    fn next(&mut self) -> u64 {
-        self.next_id += 1;
-        self.next_id
-    }
-}
 
 impl State {
     /// Checks the client's limit before a manager is bound.

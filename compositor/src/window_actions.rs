@@ -45,56 +45,17 @@ use crate::{
     client::{ObjectKind, ProtocolError},
     identity::Identity,
     log,
-    model::ids::{ClientId, SurfaceId, parse_window_id, window_id},
-    workspaces::WORKSPACES,
+    model::{
+        ids::{ClientId, SurfaceId, parse_window_id, window_id},
+        workspaces::WORKSPACES,
+    },
 };
 
 /// The version of `crowbar_windows_v1` Fulcrum speaks.
 pub(crate) const WINDOWS_VERSION: u32 = 2;
 
-/// How long after the person's last key they still count as typing.
-pub(crate) const TYPING_QUIET: Duration = Duration::from_secs(5);
-
-/// How long after a thread says it is starting an app a window of the
-/// person's apps that maps while they type does not take their keyboard.
-pub(crate) const STARTING_APP_HOLD: Duration = Duration::from_secs(20);
-
 /// The most bytes of an app ID or a title a list gives.
 const MAX_LABEL_BYTES: usize = 512;
-
-/// What Fulcrum keeps for the actions on windows and workspaces.
-pub(crate) struct WindowActionsState {
-    /// The control group of Lever's threads, as `/proc/<pid>/cgroup` names
-    /// it (on Base, `/crowbar-lever/threads`). A caller on the person's
-    /// actions socket whose control group is under it is that thread.
-    pub(crate) thread_cgroups: Option<String>,
-    /// Keys from the person's own keyboard that went to a window or a shell
-    /// layer and are still down.
-    typing_keys: Vec<u32>,
-    /// When the last of those keys went down or up.
-    last_typed: Option<Instant>,
-    /// How long the person counts as typing after their last key.
-    typing_quiet: Duration,
-    /// Until when a window of the person's apps that maps while they type
-    /// does not take their keyboard, after a thread said it was starting an
-    /// app.
-    starting_app_until: Option<Instant>,
-    /// How long a thread's `starting_app` holds.
-    starting_app_hold: Duration,
-}
-
-impl Default for WindowActionsState {
-    fn default() -> Self {
-        Self {
-            thread_cgroups: None,
-            typing_keys: Vec::new(),
-            last_typed: None,
-            typing_quiet: TYPING_QUIET,
-            starting_app_until: None,
-            starting_app_hold: STARTING_APP_HOLD,
-        }
-    }
-}
 
 /// Why an action was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -7,7 +7,7 @@
 //! keyboard is offered it, as it gains the keyboard and when the selection
 //! changes.
 
-use std::{borrow::Cow, collections::HashMap};
+use std::borrow::Cow;
 
 use fulcrum_wire::{
     NewId, ObjectId,
@@ -21,28 +21,14 @@ use crate::{
     State,
     client::{ObjectKind, ProtocolError},
     data_device::{CLIENT_MIME_BYTES, CLIENT_OFFERS, SOURCE_MIME_TYPES},
-    model::ids::{ClientId, PrimaryOfferId, PrimarySourceId},
+    model::{
+        ids::{ClientId, PrimaryOfferId, PrimarySourceId},
+        primary_selection::PrimarySource,
+    },
 };
 
 /// The `zwp_primary_selection_device_manager_v1` version Fulcrum offers.
 pub(crate) const PRIMARY_SELECTION_VERSION: u32 = 1;
-
-#[derive(Debug)]
-pub(crate) struct PrimarySource {
-    pub(crate) client: ClientId,
-    pub(crate) object: u32,
-    pub(crate) mime_types: Vec<String>,
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct PrimarySelections {
-    pub(crate) sources: HashMap<PrimarySourceId, PrimarySource>,
-    /// The primary selection.
-    pub(crate) selection: Option<PrimarySourceId>,
-    /// Each offer, and the source it offers.
-    offers: HashMap<PrimaryOfferId, (ClientId, PrimarySourceId)>,
-    next: u64,
-}
 
 impl State {
     pub(crate) fn primary_manager_request(

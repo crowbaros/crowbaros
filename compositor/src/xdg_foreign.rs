@@ -16,7 +16,7 @@
 //! hold [`crate::limits::CLIENT_EXPORTS`] exports. The table offers both
 //! globals to every client (ADR 0032).
 
-use std::{borrow::Cow, collections::HashMap};
+use std::borrow::Cow;
 
 use fulcrum_wire::protocol::{
     wayland::wl_display,
@@ -26,7 +26,10 @@ use fulcrum_wire::protocol::{
 use crate::{
     State,
     client::{ObjectKind, ProtocolError},
-    model::ids::{ClientId, ExportId, ImportId, SurfaceId},
+    model::{
+        ids::{ClientId, ExportId, ImportId, SurfaceId},
+        xdg_foreign::{Export, Import},
+    },
 };
 
 /// The `zxdg_exporter_v2` and `zxdg_importer_v2` version Fulcrum offers.
@@ -34,56 +37,6 @@ pub(crate) const XDG_FOREIGN_VERSION: u32 = 1;
 
 /// Random bytes in a handle: 128 bits, written as hex.
 const HANDLE_BYTES: usize = 16;
-
-/// One exported toplevel.
-struct Export {
-    client: ClientId,
-    surface: SurfaceId,
-    handle: String,
-}
-
-/// One import of a handle.
-struct Import {
-    client: ClientId,
-    object: u32,
-    /// The export it names, while that export lasts.
-    export: Option<ExportId>,
-}
-
-#[derive(Default)]
-pub(crate) struct Foreign {
-    exports: HashMap<ExportId, Export>,
-    handles: HashMap<String, ExportId>,
-    imports: HashMap<ImportId, Import>,
-    /// For each toplevel whose parent an import gave, the imports that
-    /// still hold that parent. A parent set or changed any other way is
-    /// held by no import, and the toplevel is not here.
-    given: HashMap<SurfaceId, Vec<ImportId>>,
-}
-
-impl Foreign {
-    /// The window an import names, while its export lasts.
-    fn parent_given_by(&self, import: &Import) -> Option<SurfaceId> {
-        import
-            .export
-            .and_then(|export| self.exports.get(&export))
-            .map(|export| export.surface)
-    }
-
-    /// A toplevel's parent was set or changed by something other than an
-    /// import: no import holds it any longer.
-    pub(crate) fn parent_changed(&mut self, child: SurfaceId) {
-        self.given.remove(&child);
-    }
-
-    /// How many exports a client holds.
-    pub(crate) fn exports_held(&self, client_id: ClientId) -> usize {
-        self.exports
-            .values()
-            .filter(|export| export.client == client_id)
-            .count()
-    }
-}
 
 impl State {
     pub(crate) fn exporter_request(
