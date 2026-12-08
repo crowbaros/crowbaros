@@ -147,23 +147,23 @@ impl State {
                 }
             }
             if let Some(timer) = cancel_pace {
-                state.event_loop.cancel_timer(timer);
+                state.cancel_timer(timer);
             }
             if let Some(timer) = cancel_park {
-                state.event_loop.cancel_timer(timer);
+                state.cancel_timer(timer);
             }
             if arm_idle {
-                let timer = state.event_loop.set_timer(
+                let timer = state.set_timer(
                     Instant::now() + STREAM_IDLE_TIMEOUT,
                     TimerKey::CaptureStreamIdle(session_id),
                 );
                 if let Some(session) = state.captures.sessions.get_mut(&session_id) {
                     session.stream_idle_timer = Some(timer);
                 } else {
-                    state.event_loop.cancel_timer(timer);
+                    state.cancel_timer(timer);
                 }
             }
-            if let Some(client) = state.clients.get_mut(&client_id) {
+            if let Some(client) = state.client_mut(client_id) {
                 client.send(frame_object, ext_image_copy_capture_frame_v1::Event::Failed { reason });
             }
         };
