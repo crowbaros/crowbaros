@@ -450,8 +450,8 @@ fn trailing_magic_prefix_len(s: &str) -> usize {
 }
 
 pub struct Store {
-    pub(super) path: PathBuf,
-    pub(super) conn: Connection,
+    path: PathBuf,
+    conn: Connection,
 }
 
 impl Store {
