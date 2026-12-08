@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: MIT
+use std::collections::HashSet;
+
+use super::*;
+use crate::agent::types::ListSnapshot;
+
+/// Narrow read-only projection of [`AgentController`] for one `AgentSurface`
+/// render pass, omitting saved drafts, in-flight submission tracking, and
+/// slash-menu fetch guards.
+#[derive(Clone, Debug)]
+pub(crate) struct AgentRenderSnapshot {
+    pub(crate) state: AgentState,
+    pub(crate) draft: String,
+    pub(crate) menu: Option<Menu>,
+    pub(crate) list_snapshot: Option<ListSnapshot>,
+    pub(crate) highlight: usize,
+    pub(crate) confirm_delete: bool,
+    /// The thread the delete question is about, when it is not the one in
+    /// front.
+    pub(crate) delete_target: Option<String>,
+    /// The thread the person is looking at: the one in front, once Lever
+    /// has given it, unless they marked it unread while it was in front. Its
+    /// row shows it read whatever the list says.
+    pub(crate) looked_at: Option<String>,
+    pub(crate) project: ProjectFormState,
+    pub(crate) project_form_open: bool,
+    pub(crate) expanded_acts: HashSet<String>,
+    pub(crate) whole_acts: HashSet<String>,
+    pub(crate) expanded_context: HashSet<u64>,
+    pub(crate) opened_turns: HashSet<u64>,
+    pub(crate) expanded_subagents: HashSet<String>,
+    pub(crate) clipboard_share: ClipboardShareMode,
+    pub(crate) visual_share: VisualShareMode,
+    /// All active visual (`window` or `display`) Allowances held by the current
+    /// thread (including any in-flight composer grant before `SharesChanged`).
+    pub(crate) visual_allowances: Vec<VisualShareTarget>,
+    /// Staged or active use (`use_window` or `use_display`) share for the current thread.
+    pub(crate) use_share: VisualShareMode,
+    /// All active use (`use_window` or `use_display`) Allowances held by the current
+    /// thread (including any in-flight composer grant before `SharesChanged`).
+    pub(crate) use_allowances: Vec<VisualShareTarget>,
+    /// All live turn-scoped (`once`) use shares held in Fulcrum for the current thread.
+    pub(crate) live_turn_uses: Vec<VisualShareTarget>,
+    /// Unsent staged `Once` use share for the next message, visible even when
+    /// the thread already holds a use Allowance on another target.
+    pub(crate) staged_once_use: Option<VisualShareTarget>,
+    pub(crate) share_menu: Option<ShareMenuKind>,
+    pub(crate) visual_picker_target: Option<VisualShareTarget>,
+    pub(crate) shareable_windows: Vec<ShareableWindow>,
+    pub(crate) shareable_displays: Vec<String>,
+    pub(crate) active_window_id: Option<String>,
+    pub(crate) active_workspace: i32,
+    pub(crate) pending_question: Option<PendingQuestionSnapshot>,
+    pub(crate) pending_ask: Option<PendingAskSnapshot>,
+}
+
+impl AgentController {
+    /// Builds a narrow read-only snapshot for a single `AgentSurface::render`
+    /// frame without cloning saved drafts, submission tracking, or fetch guards.
+    pub(crate) fn render_snapshot(&self) -> AgentRenderSnapshot {
+        let menu = self.menu();
+        let list_snapshot = self.slash_menu.list_snapshot(menu.as_ref());
+        let pending_question = self.asks.pending_question_snapshot(&self.state);
+        let pending_ask = self.asks.pending_ask_snapshot(&self.state, pending_question.as_ref());
+        AgentRenderSnapshot {
+            state: self.state.clone(),
+            draft: self.composer.current_draft.clone(),
+            menu,
+            list_snapshot,
+            highlight: self.slash_menu.highlight,
+            confirm_delete: self.in_hand.confirm_delete(),
+            delete_target: self.in_hand.delete_target().cloned(),
+            looked_at: self.in_hand.looked_at(&self.state).map(str::to_string),
+            project: self.project.clone(),
+            project_form_open: self.project_form_open(),
+            expanded_acts: self.unfolded.expanded_acts.clone(),
+            whole_acts: self.unfolded.whole_acts.clone(),
+            expanded_context: self.unfolded.expanded_context.clone(),
+            opened_turns: self.unfolded.opened_turns.clone(),
+            expanded_subagents: self.unfolded.expanded_subagents.clone(),
+            clipboard_share: self.current_clipboard_share(),
+            visual_share: self.current_visual_share(),
+            visual_allowances: self.active_visual_allowances(),
+            use_share: self.current_use_share(),
+            use_allowances: self.active_use_allowances(),
+            live_turn_uses: self.active_live_turn_uses(),
+            staged_once_use: self.staged_once_use(),
+            share_menu: self.shares.share_menu(),
+            visual_picker_target: self.shares.effective_visual_picker_target(&self.state, &self.desktop),
+            shareable_windows: self.desktop.shareable_windows().to_vec(),
+            shareable_displays: self.desktop.shareable_displays().to_vec(),
+            active_window_id: self.desktop.last_active_window().cloned(),
+            active_workspace: self.desktop.active_workspace(),
+            pending_question,
+            pending_ask,
+        }
+    }
+}

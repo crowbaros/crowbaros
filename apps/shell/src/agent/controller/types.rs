@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: MIT
-use std::collections::HashSet;
-
-use super::super::state::AgentState;
-use super::super::types::{AgentCommand, ListSnapshot, Mark, Request, RequestQuestion, ShareRequest, human_app_name};
-use super::project::ProjectFormState;
-use crate::agent::slash::{Menu, Run};
+use super::super::types::{AgentCommand, Mark, Request, RequestQuestion, ShareRequest, human_app_name};
+use crate::agent::slash::Run;
 use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance, Snapshot};
 pub(crate) use crate::compositor::{ShareKind, ShareScope};
 
@@ -486,56 +482,6 @@ pub(crate) enum AgentEffect {
     NotifyDrawer,
     NotifyMarkOverlay,
     RefreshWindows,
-}
-
-/// Narrow read-only projection of [`AgentController`] for one `AgentSurface`
-/// render pass, omitting saved drafts, in-flight submission tracking, and
-/// slash-menu fetch guards.
-#[derive(Clone, Debug)]
-pub(crate) struct AgentRenderSnapshot {
-    pub(crate) state: AgentState,
-    pub(crate) draft: String,
-    pub(crate) menu: Option<Menu>,
-    pub(crate) list_snapshot: Option<ListSnapshot>,
-    pub(crate) highlight: usize,
-    pub(crate) confirm_delete: bool,
-    /// The thread the delete question is about, when it is not the one in
-    /// front.
-    pub(crate) delete_target: Option<String>,
-    /// The thread the person is looking at: the one in front, once Lever
-    /// has given it, unless they marked it unread while it was in front. Its
-    /// row shows it read whatever the list says.
-    pub(crate) looked_at: Option<String>,
-    pub(crate) project: ProjectFormState,
-    pub(crate) project_form_open: bool,
-    pub(crate) expanded_acts: HashSet<String>,
-    pub(crate) whole_acts: HashSet<String>,
-    pub(crate) expanded_context: HashSet<u64>,
-    pub(crate) opened_turns: HashSet<u64>,
-    pub(crate) expanded_subagents: HashSet<String>,
-    pub(crate) clipboard_share: ClipboardShareMode,
-    pub(crate) visual_share: VisualShareMode,
-    /// All active visual (`window` or `display`) Allowances held by the current
-    /// thread (including any in-flight composer grant before `SharesChanged`).
-    pub(crate) visual_allowances: Vec<VisualShareTarget>,
-    /// Staged or active use (`use_window` or `use_display`) share for the current thread.
-    pub(crate) use_share: VisualShareMode,
-    /// All active use (`use_window` or `use_display`) Allowances held by the current
-    /// thread (including any in-flight composer grant before `SharesChanged`).
-    pub(crate) use_allowances: Vec<VisualShareTarget>,
-    /// All live turn-scoped (`once`) use shares held in Fulcrum for the current thread.
-    pub(crate) live_turn_uses: Vec<VisualShareTarget>,
-    /// Unsent staged `Once` use share for the next message, visible even when
-    /// the thread already holds a use Allowance on another target.
-    pub(crate) staged_once_use: Option<VisualShareTarget>,
-    pub(crate) share_menu: Option<ShareMenuKind>,
-    pub(crate) visual_picker_target: Option<VisualShareTarget>,
-    pub(crate) shareable_windows: Vec<ShareableWindow>,
-    pub(crate) shareable_displays: Vec<String>,
-    pub(crate) active_window_id: Option<String>,
-    pub(crate) active_workspace: i32,
-    pub(crate) pending_question: Option<PendingQuestionSnapshot>,
-    pub(crate) pending_ask: Option<PendingAskSnapshot>,
 }
 
 #[cfg(test)]

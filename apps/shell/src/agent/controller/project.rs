@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+use super::types::AgentEffect;
+use crate::agent::state::AgentState;
 use crate::agent::types::{DirEntry, DirListing};
 
 /// State of the inline "Make this a project" form inside the drawer.
@@ -49,6 +51,39 @@ impl ProjectFormState {
         self.browse_entries.clear();
         self.error = None;
         was_open
+    }
+
+    pub(super) fn name_changed(&mut self, state: &mut AgentState, name: String, effects: &mut Vec<AgentEffect>) {
+        let changed = name != self.name;
+        self.name = name.clone();
+        if changed {
+            self.error = None;
+            state.error = None;
+        }
+        if let Some(place) = self.place.clone() {
+            let offered = join_project_place(&place, &name);
+            if self.folder != offered {
+                self.folder = offered.clone();
+                effects.push(AgentEffect::SetProjectFolderText(offered));
+            }
+        }
+        effects.push(AgentEffect::NotifyDrawer);
+    }
+
+    pub(super) fn folder_changed(&mut self, state: &mut AgentState, folder: String, effects: &mut Vec<AgentEffect>) {
+        let changed = folder != self.folder;
+        self.folder = folder.clone();
+        if changed {
+            self.error = None;
+            state.error = None;
+        }
+        if let Some(place) = self.place.as_deref() {
+            let offered = join_project_place(place, &self.name);
+            if folder != offered {
+                self.place = None;
+            }
+        }
+        effects.push(AgentEffect::NotifyDrawer);
     }
 
     pub(super) fn on_dirs_listed(&mut self, listing: DirListing) -> bool {

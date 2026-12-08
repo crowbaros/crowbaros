@@ -17,9 +17,11 @@ mod fetches;
 mod fulcrum;
 mod project;
 mod questions;
+mod reconcile;
 mod send;
 mod shares;
 mod slash_menu;
+mod snapshot;
 mod threads_in_hand;
 mod types;
 mod unfolded;
@@ -38,6 +40,7 @@ use shares::Shares;
 use slash_menu::SlashMenu;
 #[cfg(test)]
 pub(crate) use slash_menu::list_for_key;
+pub(crate) use snapshot::AgentRenderSnapshot;
 use threads_in_hand::ThreadsInHand;
 pub(crate) use types::*;
 use unfolded::Unfolded;
@@ -46,8 +49,7 @@ use std::collections::BTreeMap;
 
 use super::state::AgentState;
 use super::types::{AgentCommand, AgentEvent};
-use crate::agent::slash::{self, Menu, MenuKind};
-use crate::compositor::Snapshot;
+use crate::agent::slash::{self, Menu};
 
 /// Deep in-process MVU controller owning all Agent domain and drawer UI state.
 #[derive(Debug)]
@@ -169,47 +171,6 @@ impl AgentController {
     #[cfg(test)]
     pub(crate) fn default_visual_target(&self) -> Option<VisualShareTarget> {
         self.desktop.default_visual_target()
-    }
-
-    /// Builds a narrow read-only snapshot for a single `AgentSurface::render`
-    /// frame without cloning saved drafts, submission tracking, or fetch guards.
-    pub(crate) fn render_snapshot(&self) -> AgentRenderSnapshot {
-        let menu = self.menu();
-        let list_snapshot = self.slash_menu.list_snapshot(menu.as_ref());
-        let pending_question = self.asks.pending_question_snapshot(&self.state);
-        let pending_ask = self.asks.pending_ask_snapshot(&self.state, pending_question.as_ref());
-        AgentRenderSnapshot {
-            state: self.state.clone(),
-            draft: self.composer.current_draft.clone(),
-            menu,
-            list_snapshot,
-            highlight: self.slash_menu.highlight,
-            confirm_delete: self.in_hand.confirm_delete(),
-            delete_target: self.in_hand.delete_target().cloned(),
-            looked_at: self.in_hand.looked_at(&self.state).map(str::to_string),
-            project: self.project.clone(),
-            project_form_open: self.project_form_open(),
-            expanded_acts: self.unfolded.expanded_acts.clone(),
-            whole_acts: self.unfolded.whole_acts.clone(),
-            expanded_context: self.unfolded.expanded_context.clone(),
-            opened_turns: self.unfolded.opened_turns.clone(),
-            expanded_subagents: self.unfolded.expanded_subagents.clone(),
-            clipboard_share: self.current_clipboard_share(),
-            visual_share: self.current_visual_share(),
-            visual_allowances: self.active_visual_allowances(),
-            use_share: self.current_use_share(),
-            use_allowances: self.active_use_allowances(),
-            live_turn_uses: self.active_live_turn_uses(),
-            staged_once_use: self.staged_once_use(),
-            share_menu: self.shares.share_menu(),
-            visual_picker_target: self.shares.effective_visual_picker_target(&self.state, &self.desktop),
-            shareable_windows: self.desktop.shareable_windows().to_vec(),
-            shareable_displays: self.desktop.shareable_displays().to_vec(),
-            active_window_id: self.desktop.last_active_window().cloned(),
-            active_workspace: self.desktop.active_workspace(),
-            pending_question,
-            pending_ask,
-        }
     }
 
     pub(crate) fn composer_placeholder(&self) -> String {
@@ -524,36 +485,9 @@ impl AgentController {
                 self.reconcile_ui(&mut effects);
                 effects.push(AgentEffect::NotifyDrawer);
             }
-            AgentIntent::ProjectNameChanged(name) => {
-                let changed = name != self.project.name;
-                self.project.name = name.clone();
-                if changed {
-                    self.project.error = None;
-                    self.state.error = None;
-                }
-                if let Some(place) = self.project.place.clone() {
-                    let offered = join_project_place(&place, &name);
-                    if self.project.folder != offered {
-                        self.project.folder = offered.clone();
-                        effects.push(AgentEffect::SetProjectFolderText(offered));
-                    }
-                }
-                effects.push(AgentEffect::NotifyDrawer);
-            }
+            AgentIntent::ProjectNameChanged(name) => self.project.name_changed(&mut self.state, name, &mut effects),
             AgentIntent::ProjectFolderChanged(folder) => {
-                let changed = folder != self.project.folder;
-                self.project.folder = folder.clone();
-                if changed {
-                    self.project.error = None;
-                    self.state.error = None;
-                }
-                if let Some(place) = self.project.place.as_deref() {
-                    let offered = join_project_place(place, &self.project.name);
-                    if folder != offered {
-                        self.project.place = None;
-                    }
-                }
-                effects.push(AgentEffect::NotifyDrawer);
+                self.project.folder_changed(&mut self.state, folder, &mut effects);
             }
             AgentIntent::Enter => {
                 self.enter(&mut effects);
@@ -809,117 +743,8 @@ impl AgentController {
         effects
     }
 
-    fn end_thread(&mut self, thread: String, delete: bool, effects: &mut Vec<AgentEffect>) {
-        let in_front = self.state.thread.as_deref() == Some(thread.as_str());
-        if !self.state.configured || (delete && in_front && self.state.can_stop()) {
-            return;
-        }
-        // Only the thread in front waits on Lever's answer to be shown.
-        if in_front {
-            self.state.loading = true;
-        }
-        self.state.error = None;
-        effects.push(AgentEffect::SendLeverCommand(AgentCommand::Lifecycle {
-            thread,
-            delete,
-        }));
-    }
-
     fn forget_ended_thread(&mut self, thread: &str, effects: &mut Vec<AgentEffect>) {
         self.composer.drafts.remove(thread);
         self.shares.forget_ended_thread(thread, effects);
-    }
-
-    fn set_composer_text(&mut self, text: impl Into<String>, effects: &mut Vec<AgentEffect>) {
-        let text = text.into();
-        self.composer.current_draft = text.clone();
-        self.slash_menu.forget_dismissal_unless_for(&text);
-        if !self.state.list_view {
-            let key = draft_key(&self.state);
-            if text.trim().is_empty() || slash::is_drawer_command(&text) {
-                self.composer.drafts.remove(&key);
-            } else {
-                self.composer.drafts.insert(key, text.clone());
-            }
-        }
-        if let Some(prev) = effects
-            .iter_mut()
-            .rev()
-            .find(|e| matches!(e, AgentEffect::SetComposerText(_)))
-        {
-            *prev = AgentEffect::SetComposerText(text);
-        } else {
-            effects.push(AgentEffect::SetComposerText(text));
-        }
-    }
-
-    fn reconcile_ui(&mut self, effects: &mut Vec<AgentEffect>) {
-        let needs_choice = self.state.needs_first_run_card();
-        if self.was_choosing && !needs_choice {
-            self.was_choosing = false;
-            if !self.state.list_view {
-                effects.push(AgentEffect::Focus(FocusTarget::Composer));
-            }
-            effects.push(AgentEffect::AgentKeyboard(true));
-        } else if !self.was_choosing && needs_choice {
-            self.was_choosing = true;
-            effects.push(AgentEffect::Focus(FocusTarget::Surface));
-        }
-
-        if let Some(model) = self.slash_menu.effort_after.clone() {
-            if self.state.error.is_some() {
-                self.slash_menu.effort_after = None;
-            } else if self.state.shown_model().as_deref() == Some(model.as_str())
-                && let Some(levels) = self.state.efforts.get(&model)
-            {
-                let has_levels = !levels.is_empty();
-                self.slash_menu.effort_after = None;
-                if has_levels && self.composer.current_draft.is_empty() && !self.state.mode_locked() {
-                    self.set_composer_text("/effort ", effects);
-                }
-            }
-        }
-
-        self.fetches.catalog_changed(&self.state);
-
-        self.fetches.ask_where_home_is(&self.state, &self.project, effects);
-
-        let menu = self.menu();
-        let menu_kind = menu.as_ref().map(|m| m.kind);
-        if self.slash_menu.last_menu_kind != menu_kind {
-            if self.slash_menu.last_menu_kind == Some(MenuKind::Models) {
-                self.slash_menu.provider = None;
-            }
-            self.fetches.menu_closed(self.slash_menu.last_menu_kind, &self.state);
-            self.slash_menu.last_menu_kind = menu_kind;
-        }
-
-        self.slash_menu.highlight_start_of(&menu, &self.composer.current_draft);
-
-        self.fetches.prefetch_offer(&mut self.state, effects);
-
-        self.fetches.ask_for_open_picker(&mut self.state, effects);
-
-        self.fetches.ask_for_menu(&mut self.state, &menu, effects);
-
-        let list_open = menu.is_some();
-        let rail_open = menu.as_ref().is_some_and(|m| !m.rail.is_empty());
-        effects.push(AgentEffect::SyncComposerMenu { list_open, rail_open });
-    }
-
-    fn apply_desktop_snapshot(&mut self, snapshot: Snapshot, displays: Vec<String>) -> bool {
-        let mut changed = self.desktop.apply_desktop_snapshot(snapshot, displays);
-        if self.shares.prune_stale_visual_targets(&self.desktop) {
-            changed = true;
-        }
-        changed
-    }
-
-    fn apply_authoritative_displays(&mut self, displays: Vec<String>) -> bool {
-        let mut changed = self.desktop.apply_authoritative_displays(displays);
-        if self.shares.prune_stale_visual_targets(&self.desktop) {
-            changed = true;
-        }
-        changed
     }
 }

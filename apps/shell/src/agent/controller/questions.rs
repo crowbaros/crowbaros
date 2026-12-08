@@ -230,4 +230,38 @@ impl AgentController {
         effects.push(AgentEffect::SyncAgentView);
         effects.push(AgentEffect::NotifyDrawer);
     }
+
+    pub(super) fn answer_waiting(&mut self, place: usize, effects: &mut Vec<AgentEffect>) {
+        if self.in_hand.confirm_delete() || self.project_form_open() {
+            return;
+        }
+        let Some(head) = active_ask_queue(&self.state).into_iter().next() else {
+            return;
+        };
+        match head {
+            QueuedAsk::Request { request, sending, .. } => {
+                if sending.is_some() || (request.kind == "question" && !request.questions.is_empty()) {
+                    return;
+                }
+                if let Some(choice) = request.answers.get(place) {
+                    let req_id = request.id.clone();
+                    let answer = choice.answer.clone();
+                    self.answer_request(req_id, answer, effects);
+                    self.sync_pending_question(effects);
+                }
+            }
+            QueuedAsk::Share { request, sending } => {
+                if sending.is_some() {
+                    return;
+                }
+                const SHARE_ANSWERS: [&str; 3] = ["once", "allowance", "no"];
+                if let Some(&answer) = SHARE_ANSWERS.get(place) {
+                    let req_id = request.id.clone();
+                    self.shares
+                        .answer_share(&mut self.state, req_id, answer.to_string(), effects);
+                    self.sync_pending_question(effects);
+                }
+            }
+        }
+    }
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance};
+use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance, Snapshot};
 
 impl AgentController {
     pub(super) fn apply_shares_state(
@@ -41,40 +41,6 @@ impl AgentController {
         }
     }
 
-    pub(super) fn answer_waiting(&mut self, place: usize, effects: &mut Vec<AgentEffect>) {
-        if self.in_hand.confirm_delete() || self.project_form_open() {
-            return;
-        }
-        let Some(head) = active_ask_queue(&self.state).into_iter().next() else {
-            return;
-        };
-        match head {
-            QueuedAsk::Request { request, sending, .. } => {
-                if sending.is_some() || (request.kind == "question" && !request.questions.is_empty()) {
-                    return;
-                }
-                if let Some(choice) = request.answers.get(place) {
-                    let req_id = request.id.clone();
-                    let answer = choice.answer.clone();
-                    self.answer_request(req_id, answer, effects);
-                    self.sync_pending_question(effects);
-                }
-            }
-            QueuedAsk::Share { request, sending } => {
-                if sending.is_some() {
-                    return;
-                }
-                const SHARE_ANSWERS: [&str; 3] = ["once", "allowance", "no"];
-                if let Some(&answer) = SHARE_ANSWERS.get(place) {
-                    let req_id = request.id.clone();
-                    self.shares
-                        .answer_share(&mut self.state, req_id, answer.to_string(), effects);
-                    self.sync_pending_question(effects);
-                }
-            }
-        }
-    }
-
     pub(super) fn stop_all_hands(&mut self, effects: &mut Vec<AgentEffect>) {
         self.state.hands_stopped = true;
         self.stop_unconfirmed = true;
@@ -83,5 +49,21 @@ impl AgentController {
         effects.push(AgentEffect::SyncMarkOverlay);
         effects.push(AgentEffect::NotifyMarkOverlay);
         effects.push(AgentEffect::RefreshWindows);
+    }
+
+    pub(super) fn apply_desktop_snapshot(&mut self, snapshot: Snapshot, displays: Vec<String>) -> bool {
+        let mut changed = self.desktop.apply_desktop_snapshot(snapshot, displays);
+        if self.shares.prune_stale_visual_targets(&self.desktop) {
+            changed = true;
+        }
+        changed
+    }
+
+    pub(super) fn apply_authoritative_displays(&mut self, displays: Vec<String>) -> bool {
+        let mut changed = self.desktop.apply_authoritative_displays(displays);
+        if self.shares.prune_stale_visual_targets(&self.desktop) {
+            changed = true;
+        }
+        changed
     }
 }

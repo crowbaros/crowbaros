@@ -352,4 +352,20 @@ impl AgentController {
         effects.push(AgentEffect::NotifyDrawer);
         true
     }
+
+    fn end_thread(&mut self, thread: String, delete: bool, effects: &mut Vec<AgentEffect>) {
+        let in_front = self.state.thread.as_deref() == Some(thread.as_str());
+        if !self.state.configured || (delete && in_front && self.state.can_stop()) {
+            return;
+        }
+        // Only the thread in front waits on Lever's answer to be shown.
+        if in_front {
+            self.state.loading = true;
+        }
+        self.state.error = None;
+        effects.push(AgentEffect::SendLeverCommand(AgentCommand::Lifecycle {
+            thread,
+            delete,
+        }));
+    }
 }
