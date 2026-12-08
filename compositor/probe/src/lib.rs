@@ -93,11 +93,6 @@ pub struct Event {
     pub args: Vec<Arg>,
 }
 
-/// Connects to a socket by its path.
-pub fn connect(path: &Path) -> io::Result<UnixStream> {
-    client::connect(path, Connect::Blocking)
-}
-
 /// The socket `WAYLAND_DISPLAY` names: a path, or a name in
 /// `XDG_RUNTIME_DIR`.
 pub fn display_path() -> Result<PathBuf, Error> {
@@ -168,7 +163,8 @@ impl Client {
     /// Connects to the socket at `path`. A socket that nothing accepts on
     /// refuses the connection.
     pub fn connect(path: &Path) -> Result<Self, Error> {
-        let stream = connect(path).map_err(|error| format!("could not connect to {}: {error}", path.display()))?;
+        let stream = client::connect(path, Connect::Blocking)
+            .map_err(|error| format!("could not connect to {}: {error}", path.display()))?;
         Self::new(stream)
     }
 
