@@ -307,7 +307,7 @@ impl State {
             return;
         }
         active.progress_timer = None;
-        if active.ready || active.dwell_started.is_none() || self.lock.locked || self.asks.covered {
+        if active.ready || active.dwell_started.is_none() || self.lock.locked() || self.asks.covered {
             return;
         }
         if let Some(start) = active.dwell_started {

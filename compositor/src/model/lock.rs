@@ -1,17 +1,22 @@
 use std::time::{Duration, Instant};
 
+use crate::{
+    event_loop::{EventLoop, TimerKey},
+    model::output::Output,
+};
+
 #[derive(Debug)]
 pub(crate) struct Lock {
-    pub locked: bool,
+    locked: bool,
     /// For each output there was when the session locked, the first draw
     /// that shows it locked.
-    pub(crate) locked_from: Vec<(u64, u64)>,
+    locked_from: Vec<(u64, u64)>,
     /// How long without input before the session locks itself.
-    pub(crate) idle_after: Option<Duration>,
+    idle_after: Option<Duration>,
     /// Optional suspend timeout in seconds (emits `idle_suspend` to the shell).
-    pub(crate) suspend_after: Option<Duration>,
-    pub(crate) last_input: Instant,
-    pub(crate) timer: Option<crate::event_loop::TimerId>,
+    suspend_after: Option<Duration>,
+    last_input: Instant,
+    timer: Option<crate::event_loop::TimerId>,
 }
 
 impl Default for Lock {
@@ -24,5 +29,88 @@ impl Default for Lock {
             last_input: Instant::now(),
             timer: None,
         }
+    }
+}
+
+impl Lock {
+    /// Whether the session is locked.
+    pub(crate) fn locked(&self) -> bool {
+        self.locked
+    }
+
+    /// The session is locked from now.
+    pub(crate) fn engage(&mut self) {
+        self.locked = true;
+    }
+
+    /// Every draw of `outputs` from the next on shows the session locked.
+    pub(crate) fn shown_from_next_draw(&mut self, outputs: &[Output]) {
+        self.locked_from = outputs.iter().map(|output| (output.number, output.draws + 1)).collect();
+    }
+
+    /// The session is locked no longer.
+    pub(crate) fn release(&mut self) {
+        self.locked = false;
+        self.locked_from.clear();
+    }
+
+    /// The outputs that do not yet show the session locked, by name.
+    pub(crate) fn not_shown_on(&self, outputs: &[Output]) -> Vec<String> {
+        self.locked_from
+            .iter()
+            .filter_map(|(number, draw)| {
+                outputs
+                    .iter()
+                    .find(|output| output.number == *number && output.presented < *draw)
+                    .map(|output| output.name.clone())
+            })
+            .collect()
+    }
+
+    /// Locks the session after this long without input, or never, counting
+    /// from now.
+    pub(crate) fn lock_after_idle(&mut self, after: Option<Duration>) {
+        self.idle_after = after;
+        self.last_input = Instant::now();
+    }
+
+    pub(crate) fn power_timeouts(&self) -> (u32, u32) {
+        let lock_secs = self.idle_after.map_or(0, |d| d.as_secs().min(u32::MAX as u64) as u32);
+        let suspend_secs = self
+            .suspend_after
+            .map_or(0, |d| d.as_secs().min(u32::MAX as u64) as u32);
+        (lock_secs, suspend_secs)
+    }
+
+    pub(crate) fn configure_power(&mut self, lock_after_secs: u32, suspend_after_secs: u32) {
+        self.idle_after = (lock_after_secs > 0).then(|| Duration::from_secs(u64::from(lock_after_secs)));
+        self.suspend_after = (suspend_after_secs > 0).then(|| Duration::from_secs(u64::from(suspend_after_secs)));
+        self.last_input = Instant::now();
+    }
+
+    /// The person did something: the idle timer starts again.
+    pub(crate) fn input_seen(&mut self) {
+        self.last_input = Instant::now();
+    }
+
+    /// Sets the idle timer in place of the one there was, or none while the
+    /// session is locked: there is nothing left for it to do until unlock.
+    pub(crate) fn arm_idle_timer(&mut self, event_loop: &mut EventLoop) {
+        if let Some(timer) = self.timer.take() {
+            event_loop.cancel_timer(timer);
+        }
+        if self.locked {
+            return;
+        }
+        if let Some(after) = self.idle_after {
+            let deadline = self.last_input + after;
+            self.timer = Some(event_loop.set_timer(deadline, TimerKey::IdleLock));
+        }
+    }
+
+    /// Whether the time without input has run out, or `None` when the
+    /// session never locks itself.
+    pub(crate) fn idle_ran_out(&self) -> Option<bool> {
+        self.idle_after.map(|after| self.last_input.elapsed() >= after)
     }
 }
