@@ -16,6 +16,7 @@ pub use crate::settings_model::power::{
     validate_suspend_after_secs,
 };
 use crate::settings_store::{self, StoreSpec};
+pub use crowbar_ipc::root_helper::PowerActResult;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -292,14 +293,6 @@ impl PowerAct {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PowerActArgs {}
-
-/// Answer after a power act's command ran as root.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PowerActResult {
-    pub action: String,
-    pub exit_code: i32,
-}
 
 /// Restarts, powers off, or sleeps the machine through Base's root helper,
 /// behind Fulcrum's ask. Returns once the person has answered and the act's

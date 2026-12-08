@@ -40,6 +40,14 @@ pub struct ServiceActResult {
     pub exit_code: i32,
 }
 
+/// Answer after a power act's command ran as root.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PowerActResult {
+    pub action: String,
+    pub exit_code: i32,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,5 +139,19 @@ mod tests {
             serde_json::from_str::<ServiceActResult>(r#"{"action":"stop","service":"sshd","exit_code":0,"pid":9}"#)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_power_acts_answer_is_written_as_the_root_helper_sends_it() {
+        for action in ["restart", "off", "sleep"] {
+            let result = PowerActResult {
+                action: action.into(),
+                exit_code: 0,
+            };
+            let written = format!(r#"{{"action":"{action}","exit_code":0}}"#);
+            assert_eq!(serde_json::to_string(&result).unwrap(), written);
+            assert_eq!(serde_json::from_str::<PowerActResult>(&written).unwrap(), result);
+        }
+        assert!(serde_json::from_str::<PowerActResult>(r#"{"action":"off","exit_code":0,"packages":[]}"#).is_err());
     }
 }

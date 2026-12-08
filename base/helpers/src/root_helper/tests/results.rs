@@ -1,4 +1,4 @@
-use super::super::acts::{ResolvedAct, ServiceVerb, SnapshotAct};
+use super::super::acts::{PowerAct, ResolvedAct, ServiceVerb, SnapshotAct};
 use super::super::exec::ran_result;
 use serde_json::Value;
 
@@ -44,5 +44,16 @@ fn a_service_act_answers_with_its_word_the_service_and_svs_exit_code() {
             name: "sshd".into(),
         };
         assert_eq!(ran_result(&act).unwrap(), written(text));
+    }
+}
+
+#[test]
+fn a_power_act_answers_with_its_word_and_its_commands_exit_code() {
+    for (act, text) in [
+        (PowerAct::Restart, r#"{"action":"restart","exit_code":0}"#),
+        (PowerAct::Off, r#"{"action":"off","exit_code":0}"#),
+        (PowerAct::Sleep, r#"{"action":"sleep","exit_code":0}"#),
+    ] {
+        assert_eq!(ran_result(&ResolvedAct::Power(act)).unwrap(), written(text));
     }
 }

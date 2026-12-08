@@ -1,7 +1,7 @@
 use super::Backend;
 use super::acts::{PowerAct, ResolvedAct, ResolvedPlan, SoftwareAct};
 use crate::sys;
-use crowbar_ipc::root_helper::{OutputStream, RootErrorCode, RootReply, ServiceActResult};
+use crowbar_ipc::root_helper::{OutputStream, PowerActResult, RootErrorCode, RootReply, ServiceActResult};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::io::{self, Read};
@@ -337,9 +337,14 @@ pub(super) fn ran_result(act: &ResolvedAct) -> Result<Value, (RootErrorCode, Str
             Ok(json!({ "action": "remove", "packages": packages, "exit_code": 0 }))
         }
         ResolvedAct::Software(SoftwareAct::Update) => Ok(json!({ "action": "update", "exit_code": 0 })),
-        ResolvedAct::Power(PowerAct::Restart) => Ok(json!({ "action": "restart", "exit_code": 0 })),
-        ResolvedAct::Power(PowerAct::Off) => Ok(json!({ "action": "off", "exit_code": 0 })),
-        ResolvedAct::Power(PowerAct::Sleep) => Ok(json!({ "action": "sleep", "exit_code": 0 })),
+        ResolvedAct::Power(act) => result_value(&PowerActResult {
+            action: match act {
+                PowerAct::Restart => "restart".into(),
+                PowerAct::Off => "off".into(),
+                PowerAct::Sleep => "sleep".into(),
+            },
+            exit_code: 0,
+        }),
         ResolvedAct::Service { verb, name } => result_value(&ServiceActResult {
             action: verb.as_str().into(),
             service: name.clone(),
