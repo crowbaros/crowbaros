@@ -103,7 +103,7 @@ conventions:
        and atomically writes a person's recipe to
        `~/.config/crowbaros/recipes/<name>.toml` from a typed `recipe` object
        or raw `toml`, with optional `check_release = true` to verify the live
-       upstream release, asset, and SHA-256 before saving.
+       upstream release, asset, and checksum before saving.
      - `vendor-apps install` (`mutates: true`, `needs_root: false`) — carries
        out a recipe as the person; if the recipe declares `[root]` acts, sends
        the whole ordered list to Base's root helper behind one Fulcrum ask
@@ -475,10 +475,12 @@ actions socket with code of its own.
 
 Vendor app recipes ([ADR 0040](../../docs/adr/0040-a-recipe-installs-a-vendor-app-from-its-vendors-own-release.md),
 [ADR 0042](../../docs/adr/0042-crowbar-install-takes-a-deb-from-its-vendors-apt-repository.md),
-[ADR 0065](../../docs/adr/0065-vendor-app-recipes-become-actions-and-may-declare-root-acts-behind-the-ask.md))
-live in `src/vendor_apps/`, with CrowbarOS's four shipped recipes in
-[`recipes/`](recipes/) (`claude-code.toml`, `codex.toml`, `google-chrome.toml`,
-and `t3-code.toml`, installed to `/usr/share/crowbaros/recipes/`). See
+[ADR 0065](../../docs/adr/0065-vendor-app-recipes-become-actions-and-may-declare-root-acts-behind-the-ask.md),
+[ADR 0068](../../docs/adr/0068-a-recipe-may-take-a-release-from-its-vendors-release-manifests-checked-by-their-sha-512.md))
+live in `src/vendor_apps/`, with CrowbarOS's five shipped recipes in
+[`recipes/`](recipes/) (`antigravity-cli.toml`, `claude-code.toml`,
+`codex.toml`, `google-chrome.toml`, and `t3-code.toml`, installed to
+`/usr/share/crowbaros/recipes/`). See
 [`recipes/README.md`](recipes/README.md) for the complete recipe key reference,
 format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
 
@@ -490,11 +492,11 @@ format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
 - **Creating recipes from Lever or the CLI.** `vendor-apps save` publishes the
   complete recipe schema through `crowbar describe` so Lever and any Model can
   author and validate a new recipe (`recipe` object or raw `toml`, with
-  optional `check_release: true` to verify the live release, asset, and SHA-256
-  before saving) into `~/.config/crowbaros/recipes/<name>.toml` without
+  optional `check_release: true` to verify the live release, asset, and
+  checksum before saving) into `~/.config/crowbaros/recipes/<name>.toml` without
   guessing paths or TOML keys.
 - **Root acts behind one ask.** What a recipe does as the person runs as the
-  person with no root and no ask (all four shipped recipes need no root). A
+  person with no root and no ask (all five shipped recipes need no root). A
   recipe may declare an optional `[root]` table (`packages = [...]` for Void
   XBPS prerequisites and `[[root.install]]` / `[[root.remove]]` explicit
   `argv` + `cwd` commands, never shell strings). Before downloading or changing

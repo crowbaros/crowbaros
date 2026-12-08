@@ -12,10 +12,7 @@ pub fn expected(asset: &Asset) -> Result<Expected, String> {
         .strip_prefix("sha256:")
         .and_then(sha256_hex)
         .ok_or_else(|| format!("GitHub's digest for {} is not a SHA-256: {digest:?}", asset.name))?;
-    Ok(Expected {
-        sha256,
-        source: "GitHub's digest of the file".into(),
-    })
+    Ok(Expected::sha256(sha256, "GitHub's digest of the file".into()))
 }
 
 #[cfg(test)]
@@ -35,7 +32,7 @@ mod tests {
     fn a_sha256_digest_is_taken() {
         let hex = "A".repeat(64);
         assert_eq!(
-            expected(&asset(Some(&format!("sha256:{hex}")))).unwrap().sha256,
+            expected(&asset(Some(&format!("sha256:{hex}")))).unwrap().hex,
             "a".repeat(64)
         );
     }

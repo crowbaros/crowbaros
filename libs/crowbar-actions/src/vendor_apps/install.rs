@@ -8,6 +8,7 @@ use crowbar_ipc::root_helper::RootAct;
 
 use crate::error::ActionError;
 use crate::root_helper;
+use crate::vendor_apps::checksum::Algorithm;
 use crate::vendor_apps::format::appimage::{self, AppImage};
 use crate::vendor_apps::journal::Journal;
 use crate::vendor_apps::origin::{self, Release};
@@ -274,7 +275,8 @@ pub fn save_recipe(cx: &Context, args: &VendorAppSaveArgs) -> Result<VendorAppSa
             origin: release.origin,
             release: release.tag,
             asset: matched_asset,
-            sha256: expected.sha256,
+            sha256: (expected.algorithm == Algorithm::Sha256).then(|| expected.hex.clone()),
+            sha512: (expected.algorithm == Algorithm::Sha512).then_some(expected.hex),
             checksum_source: expected.source,
         })
     } else {
@@ -514,7 +516,12 @@ fn put_in_place(
     emit_out_line(&recipe.description);
     emit_out_line(&format!("  Origin:  {}, release {}", release.origin, release.tag));
     emit_out_line(&format!("  File:    {}", asset.name));
-    emit_out_line(&format!("  SHA-256: {} ({})", expected.sha256, expected.source));
+    emit_out_line(&format!(
+        "  {}: {} ({})",
+        expected.algorithm.name(),
+        expected.hex,
+        expected.source
+    ));
     if let Some(step) = &recipe.install {
         let run: Vec<String> = step.run.iter().map(|arg| with_version(arg, &release.tag)).collect();
         let creates: Vec<String> = step.creates.iter().map(|path| format!("~/{path}")).collect();
@@ -537,13 +544,15 @@ fn put_in_place(
     let download = staging.path.join("download");
     emit_out_line(&format!("Downloading {}", asset.url));
     let got = fetch::download(&asset.url, &download)?;
-    if got != expected.sha256 {
+    let kind = expected.algorithm.name();
+    if !expected.matches(&got) {
         return Err(format!(
-            "the download does not match its SHA-256, so it is refused and deleted.\n  Expected: {}\n  Got:      {got}",
-            expected.sha256
+            "the download does not match its {kind}, so it is refused and deleted.\n  Expected: {}\n  Got:      {}",
+            expected.hex,
+            got.of(expected.algorithm)
         ));
     }
-    emit_out_line("The download matches its SHA-256.");
+    emit_out_line(&format!("The download matches its {kind}."));
     if recipe.signature.is_some() {
         emit_out_line("No signature was checked: the recipe names one, and crowbar-install checks none yet.");
     } else {
@@ -622,7 +631,8 @@ fn put_in_place(
         recipe: found.path.clone(),
         origin: release.origin.clone(),
         asset: asset.name.clone(),
-        sha256: expected.sha256.clone(),
+        sha256: got.sha256.clone(),
+        sha512: Some(got.sha512.clone()),
         links: links.clone(),
         version: recipe.version.clone(),
         creates: recipe
@@ -717,7 +727,8 @@ fn put_in_place(
         origin: release.origin.clone(),
         release: release.tag.clone(),
         asset: asset.name.clone(),
-        sha256: expected.sha256,
+        sha256: got.sha256,
+        sha512: got.sha512,
         installed_path: installed_folder.display().to_string(),
         version: reported,
         links: linked.iter().map(|p| p.display().to_string()).collect(),
@@ -894,7 +905,7 @@ fn update_one(
         let asset = release.asset(&asset_name).map_err(ActionError::unavailable)?;
         let expected =
             checksum::expected(&found.recipe.checksum, &release, asset, &machine).map_err(ActionError::unavailable)?;
-        if asset.name == record.asset && expected.sha256 == record.sha256 {
+        if record.is_file(&asset.name, &expected) {
             let msg = match &reported {
                 Ok(line) => format!("{name} is up to date: {line}"),
                 Err(_) => format!(
@@ -953,12 +964,9 @@ fn update_one(
             .asset_of(&machine, &release.tag)
             .map_err(ActionError::invalid_input)?;
         let asset = release.asset(&asset_name).map_err(ActionError::unavailable)?;
-        if asset.name == record.asset
-            && checksum::expected(&found.recipe.checksum, &release, asset, &machine)
-                .map_err(ActionError::unavailable)?
-                .sha256
-                == record.sha256
-        {
+        let expected =
+            checksum::expected(&found.recipe.checksum, &release, asset, &machine).map_err(ActionError::unavailable)?;
+        if record.is_file(&asset.name, &expected) {
             let msg = format!(
                 "{name} is up to date: the release {} is the one installed.",
                 release.tag

@@ -1,9 +1,10 @@
 //! Where a recipe's releases come from: the release to take, and the files
-//! it holds: a release on GitHub, on a vendor's own site, or in a vendor's
-//! apt repository.
+//! it holds: a release on GitHub, on a vendor's own site, in a vendor's
+//! apt repository, or named by a vendor's release manifests.
 
 pub mod apt;
 pub mod github;
+pub mod manifests;
 pub mod url;
 
 use crate::vendor_apps::recipe::Recipe;
@@ -23,10 +24,12 @@ pub struct Release {
 pub struct Asset {
     pub name: String,
     /// What the recipe's `assets` names the file by, where that is not its
-    /// name: in an apt repository, the package's Debian architecture.
+    /// name: in an apt repository, the package's Debian architecture; for
+    /// release manifests, the machine's manifest.
     pub key: Option<String>,
     pub url: String,
-    /// The origin's own SHA-256 of the file, as `sha256:<hex>`, if it gives one.
+    /// The origin's own checksum of the file, as `sha256:<hex>`, or as
+    /// `sha512:<hex>` from a release manifest, if it gives one.
     pub digest: Option<String>,
 }
 
@@ -48,6 +51,9 @@ pub fn release(recipe: &Recipe, machine: &str) -> Result<Release, String> {
         (Some(repository), _, _) => github::release(origin.api.as_deref(), repository, origin.tag.as_deref()),
         (None, Some(site), _) => url::release(recipe, site),
         (None, None, Some(_)) => apt::release(recipe, machine),
-        (None, None, None) => Err("the recipe names no origin".into()),
+        (None, None, None) => match &origin.manifests {
+            Some(folder) => manifests::release(recipe, folder, machine),
+            None => Err("the recipe names no origin".into()),
+        },
     }
 }

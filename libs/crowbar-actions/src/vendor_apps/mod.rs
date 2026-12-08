@@ -138,7 +138,12 @@ pub struct CheckedRelease {
     pub origin: String,
     pub release: String,
     pub asset: String,
-    pub sha256: String,
+    /// The checksum the release gives the file: a SHA-256, or a SHA-512
+    /// where that is what its origin publishes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha512: Option<String>,
     pub checksum_source: String,
 }
 
@@ -164,6 +169,7 @@ pub struct VendorAppInstallResult {
     pub release: String,
     pub asset: String,
     pub sha256: String,
+    pub sha512: String,
     pub installed_path: String,
     pub version: Option<String>,
     pub links: Vec<String>,

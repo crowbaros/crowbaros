@@ -745,11 +745,15 @@ fn format_vendor_app_save(saved: &VendorAppSaveResult) -> String {
         lines.push("This recipe takes the place of CrowbarOS's shipped recipe of the same name.".to_string());
     }
     if let Some(rel) = &saved.checked_release {
+        let checksum = match (&rel.sha512, &rel.sha256) {
+            (Some(hex), _) => format!("sha512 {}", printable(hex)),
+            (None, Some(hex)) => format!("sha256 {}", printable(hex)),
+            (None, None) => "no checksum".to_string(),
+        };
         lines.push(format!(
-            "Verified release {} ({}, sha256 {}).",
+            "Verified release {} ({}, {checksum}).",
             printable(&rel.release),
             printable(&rel.asset),
-            printable(&rel.sha256)
         ));
     }
     lines.join("\n")

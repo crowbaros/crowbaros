@@ -43,6 +43,10 @@ _Avoid_: Third-party app, external app
 The file that describes one vendor app: where its releases come from, which file to take, how the download is checked, and any optional root acts to run through Base's root helper behind one ask.
 _Avoid_: Manifest, formula, package
 
+**Release manifest**:
+A vendor's small JSON file, one for each machine, that names its latest release, the address of the release's file, and the file's checksum. A recipe may name a folder of them as its origin.
+_Avoid_: Update manifest, latest.json
+
 **Desktop**:
 The compositor, the shell, and the apps running on Base: what the person sees and works in.
 _Avoid_: Alpha desktop, session

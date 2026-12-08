@@ -115,6 +115,11 @@ pub struct Origin {
     /// The package to take from the apt repository.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package: Option<String>,
+    /// A vendor's folder of release manifests, one for each machine, each
+    /// a JSON object that gives the latest version, its file's address,
+    /// and the file's checksum. `assets` names each machine's manifest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifests: Option<String>,
     /// The file on a vendor's site that holds the latest version, a path
     /// under `url`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -139,6 +144,9 @@ pub enum Checksum {
     Manifest { file: String, field: Field },
     /// The SHA-256 an apt repository's index gives the package.
     Apt {},
+    /// The SHA-512, or SHA-256, the machine's release manifest gives the
+    /// file, from `origin.manifests`.
+    Manifests {},
 }
 
 /// Where in a JSON manifest the SHA-256 is: keys joined by `.`, the same
@@ -484,7 +492,23 @@ impl Recipe {
         {
             return Err(format!("`origin.{key}` is for an apt repository (`origin.apt`)"));
         }
+        let manifests = origin.manifests.is_some();
+        if manifests && (origin.github.is_some() || origin.url.is_some() || origin.apt.is_some()) {
+            return Err("`origin` must name one of `github`, `url`, `apt`, and `manifests`".into());
+        }
         match (&origin.github, &origin.url, &origin.apt) {
+            (None, None, None) => {
+                let Some(folder) = &origin.manifests else {
+                    return Err("`origin` must name one of `github`, `url`, `apt`, and `manifests`".into());
+                };
+                check_site(folder).map_err(|e| e.replace("`origin.url`", "`origin.manifests`"))?;
+                if origin.api.is_some() || origin.latest.is_some() {
+                    return Err("`origin.api` and `origin.latest` are not for release manifests".into());
+                }
+                if origin.tag.is_some() {
+                    return Err("`origin.tag` is not for release manifests, which name only the latest release".into());
+                }
+            }
             (None, None, Some(apt)) => {
                 check_site(apt).map_err(|e| e.replace("`origin.url`", "`origin.apt`"))?;
                 for (key, value) in apt_keys {
@@ -511,7 +535,7 @@ impl Recipe {
                     None => {}
                 }
             }
-            _ => return Err("`origin` must name one of `github`, `url`, and `apt`".into()),
+            _ => return Err("`origin` must name one of `github`, `url`, `apt`, and `manifests`".into()),
         }
         // A `.deb` comes from an apt repository, and is checked against its
         // index, and nothing else is.
@@ -525,6 +549,11 @@ impl Recipe {
         if apt != (self.checksum == Checksum::Apt {}) {
             return Err(
                 "an apt repository's package is checked against its index (`checksum.source = \"apt\"`), and only such a package is".into(),
+            );
+        }
+        if manifests != (self.checksum == Checksum::Manifests {}) {
+            return Err(
+                "a file named by release manifests is checked against the manifest (`checksum.source = \"manifests\"`), and only such a file is".into(),
             );
         }
         if self.format == Format::Deb && self.updates_itself {
@@ -543,10 +572,12 @@ impl Recipe {
         }
         // On GitHub a release's file is named; on a vendor's site it is a
         // path under the site; in an apt repository it is the package's
-        // Debian architecture.
+        // Debian architecture; in a folder of release manifests it is the
+        // machine's manifest, a path under the folder.
         let check_file = |file: &str| match (&origin.url, apt) {
             (_, true) => check_apt_word(file),
             (Some(_), false) => check_site_path(file),
+            (None, false) if manifests => check_site_path(file),
             (None, false) => check_file_name(file),
         };
         if self.assets.is_empty() {
@@ -563,7 +594,7 @@ impl Recipe {
             check_file(file).map_err(|e| format!("`assets.{machine}`: {e}"))?;
         }
         match &self.checksum {
-            Checksum::GithubDigest {} | Checksum::Apt {} => {}
+            Checksum::GithubDigest {} | Checksum::Apt {} | Checksum::Manifests {} => {}
             Checksum::Sums { file } => check_file(file).map_err(|e| format!("`checksum.file`: {e}"))?,
             Checksum::Manifest { file, field } => {
                 check_file(file).map_err(|e| format!("`checksum.file`: {e}"))?;
@@ -666,6 +697,8 @@ impl Recipe {
             format!("github:{repo}")
         } else if let Some(url) = &self.origin.url {
             url.clone()
+        } else if let Some(folder) = &self.origin.manifests {
+            folder.clone()
         } else if let Some(apt) = &self.origin.apt {
             let pkg = self.origin.package.as_deref().unwrap_or("");
             if pkg.is_empty() {
@@ -708,6 +741,9 @@ impl Recipe {
         if let Some(v) = &self.origin.package {
             out.push_str(&format!("package = {}\n", toml_str(v)));
         }
+        if let Some(v) = &self.origin.manifests {
+            out.push_str(&format!("manifests = {}\n", toml_str(v)));
+        }
         if let Some(v) = &self.origin.latest {
             out.push_str(&format!("latest = {}\n", toml_str(v)));
         }
@@ -727,6 +763,7 @@ impl Recipe {
         match &self.checksum {
             Checksum::GithubDigest {} => out.push_str("source = \"github-digest\"\n"),
             Checksum::Apt {} => out.push_str("source = \"apt\"\n"),
+            Checksum::Manifests {} => out.push_str("source = \"manifests\"\n"),
             Checksum::Sums { file } => {
                 out.push_str("source = \"sums\"\n");
                 out.push_str(&format!("file = {}\n", toml_str(file)));
@@ -1139,6 +1176,81 @@ mod tests {
 
     pub const CLAUDE_CODE: &str = include_str!("../../recipes/claude-code.toml");
     pub const GOOGLE_CHROME: &str = include_str!("../../recipes/google-chrome.toml");
+    pub const ANTIGRAVITY_CLI: &str = include_str!("../../recipes/antigravity-cli.toml");
+
+    const MANIFESTS: &str =
+        "manifests = \"https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests\"";
+
+    #[test]
+    fn the_shipped_antigravity_cli_recipe_reads_and_is_supported() {
+        let recipe = parse(ANTIGRAVITY_CLI).unwrap();
+        recipe.check_supported().unwrap();
+        assert_eq!(recipe.format, Format::Tarball);
+        assert_eq!(recipe.checksum, Checksum::Manifests {});
+        assert!(recipe.updates_itself);
+        assert!(recipe.install.is_none());
+        assert_eq!(recipe.machine("x86_64", false).unwrap(), "x86_64");
+        assert_eq!(recipe.machine("aarch64", true).unwrap(), "aarch64-musl");
+        assert_eq!(recipe.asset("x86_64").unwrap(), "linux_amd64.json");
+        assert_eq!(recipe.asset("x86_64-musl").unwrap(), "linux_amd64_musl.json");
+        assert_eq!(recipe.links_for("x86_64")["agy"], "antigravity");
+        assert_eq!(
+            recipe.origin_summary(),
+            "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests"
+        );
+        assert_eq!(parse(&recipe.to_toml()).unwrap(), recipe);
+    }
+
+    #[test]
+    fn release_manifests_are_checked_against_themselves_and_name_only_the_latest() {
+        for (from, to, what) in [
+            (
+                "source = \"manifests\"",
+                "source = \"github-digest\"",
+                "checked against the manifest",
+            ),
+            (MANIFESTS, "manifests = \"ftp://example.org\"", "`origin.manifests`"),
+            (
+                MANIFESTS,
+                "manifests = \"https://example.org/m?x=1\"",
+                "`origin.manifests`",
+            ),
+            (
+                MANIFESTS,
+                "manifests = \"https://example.org\"\nurl = \"https://example.org\"",
+                "one of `github`, `url`, `apt`, and `manifests`",
+            ),
+            (
+                MANIFESTS,
+                "manifests = \"https://example.org\"\ntag = \"1.5.25\"",
+                "`origin.tag` is not for release manifests",
+            ),
+            (
+                MANIFESTS,
+                "manifests = \"https://example.org\"\nlatest = \"latest\"",
+                "not for release manifests",
+            ),
+            (
+                "x86_64 = \"linux_amd64.json\"",
+                "x86_64 = \"../linux_amd64.json\"",
+                "`assets.x86_64`",
+            ),
+            (
+                "x86_64 = \"linux_amd64.json\"",
+                "x86_64 = \"linux_amd64.json?x=1\"",
+                "`assets.x86_64`",
+            ),
+        ] {
+            assert!(ANTIGRAVITY_CLI.contains(from), "{from}");
+            let error = parse(&ANTIGRAVITY_CLI.replace(from, to)).unwrap_err();
+            assert!(error.contains(what), "{to}: {error}");
+        }
+        // Only a file from release manifests is checked against one.
+        let codex = CODEX.replace("source = \"github-digest\"", "source = \"manifests\"");
+        assert!(parse(&codex).unwrap_err().contains("checked against the manifest"));
+        // A manifest's folder may hold each machine's manifest in a folder of its own.
+        parse(&ANTIGRAVITY_CLI.replace("\"linux_amd64.json\"", "\"linux/amd64.json\"")).unwrap();
+    }
 
     #[test]
     fn the_shipped_google_chrome_recipe_reads_and_is_supported() {
