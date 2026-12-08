@@ -252,15 +252,6 @@ jobs:
           if [ "$EVENT" != pull_request ] && [ "$CACHE_HIT" != true ]; then
             pkgs="$RUST_PACKAGES_ALL"
           fi
-          # crowbar-agent's integration tests invoke the crowbar-lever binaries.
-          case " $pkgs " in
-            *" crowbar-agent "*)
-              case " $pkgs " in
-                *" crowbar-lever "*) ;;
-                *) cargo build --locked --bins -p crowbar-lever ;;
-              esac
-              ;;
-          esac
           args=""
           for p in $pkgs; do args="$args -p $p"; done
           # shellcheck disable=SC2086

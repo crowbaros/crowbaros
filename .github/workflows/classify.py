@@ -189,10 +189,6 @@ def load_workspace_graph(repo_root):
                 elif rel == "compositor/wire":
                     rev_deps["fulcrum-wire"].add(pkg)
 
-    # crowbar-agent integration tests spawn crowbar-lever and crowbar-stub-harness binaries.
-    if "crowbar-lever" in rev_deps and "crowbar-agent" in rev_deps:
-        rev_deps["crowbar-lever"].add("crowbar-agent")
-
     gpui_pkgs = set()
     queue = deque(direct_gpui)
     while queue:

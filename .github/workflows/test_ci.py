@@ -147,7 +147,7 @@ class Changes(unittest.TestCase):
                 self.assertEqual(needs['compositor'], 'true')
                 self.assertEqual(needs['boot'], 'true')
                 self.assertIn('crowbar-lever', needs['rust_packages'].split())
-                self.assertIn('crowbar-agent', needs['rust_packages'].split())
+                self.assertNotIn('crowbar-agent', needs['rust_packages'].split())
                 self.assertIn('crowbar-actions', needs['rust_packages'].split())
                 self.assertIn('crowbaros-shell', needs['interface_packages'].split())
 
@@ -383,8 +383,29 @@ class Changes(unittest.TestCase):
         for dependent in rev_deps['fulcrum-wire']:
             self.assertIn(dependent, needs['rust_packages'].split() + needs['interface_packages'].split())
 
-    def test_lever_runs_lever_and_agent_without_gpui_apps(self):
+    def test_lever_runs_lever_alone_without_its_client_or_gpui_apps(self):
         head = self.commit({'lever/src/main.rs': 'fn main() { loop {} }\n'})
+        needs = self.needs(base=self.first, head=head)
+        self.assertEqual(needs['code'], 'true')
+        self.assertEqual(needs['lab_scripts'], 'false')
+        self.assertEqual(needs['compositor'], 'false')
+        self.assertEqual(needs['boot'], 'true')
+        self.assertEqual(needs['rust_packages'].split(), ['crowbar-lever'])
+        self.assertEqual(needs['interface_packages'], '')
+
+    def test_levers_client_runs_itself_and_lever_whose_tests_start_it(self):
+        lever = tomllib.loads((REPO_ROOT / 'lever/Cargo.toml').read_text())
+        self.assertEqual(lever['dev-dependencies']['crowbar-agent'], {'path': 'client'})
+        self.assertNotIn('crowbar-agent', lever['dependencies'])
+        client = tomllib.loads((REPO_ROOT / 'lever/client/Cargo.toml').read_text())
+        for section in ('dependencies', 'dev-dependencies', 'build-dependencies'):
+            self.assertNotIn('crowbar-lever', client.get(section, {}))
+        mod = load_classify()
+        _, rev_deps, _ = mod.load_workspace_graph(REPO_ROOT)
+        self.assertEqual(rev_deps['crowbar-agent'], {'crowbar-lever'})
+        self.assertEqual(rev_deps['crowbar-lever'], set())
+
+        head = self.commit({'lever/client/src/lib.rs': 'pub fn run() {}\n'})
         needs = self.needs(base=self.first, head=head)
         self.assertEqual(needs['code'], 'true')
         self.assertEqual(needs['lab_scripts'], 'false')
@@ -392,6 +413,11 @@ class Changes(unittest.TestCase):
         self.assertEqual(needs['boot'], 'true')
         self.assertEqual(needs['rust_packages'].split(), ['crowbar-agent', 'crowbar-lever'])
         self.assertEqual(needs['interface_packages'], '')
+
+    def test_the_rust_jobs_test_step_builds_only_what_cargo_test_builds(self):
+        script = step_script('Test')
+        self.assertIn('cargo test --locked --all-features $args', script)
+        self.assertEqual([line for line in script.splitlines() if 'cargo ' in line and 'cargo test' not in line], [])
 
     def test_shared_libs_propagate_to_their_dependents(self):
         head = self.commit({'libs/crowbar-theme/src/lib.rs': 'pub fn ok() {}\n'})
