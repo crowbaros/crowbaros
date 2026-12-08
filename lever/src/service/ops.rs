@@ -29,6 +29,18 @@ pub(super) struct SendOrigin {
     pub(super) from_queue: bool,
 }
 
+/// A message that waited on the captures it carries, once each of them
+/// came or one of them failed.
+pub(super) struct CapturedSend {
+    pub(super) origin: SendOrigin,
+    pub(super) request: SendRequest,
+    pub(super) thread_id: String,
+    pub(super) lifts_hold: bool,
+    pub(super) attached: AttachedSharePayload,
+    /// What to answer in place of sending, when a capture failed.
+    pub(super) refused: Option<RequestOutcome>,
+}
+
 pub(super) struct PendingTurnInput<'a> {
     pub(super) request: &'a SendRequest,
     pub(super) thread_id: &'a str,
@@ -296,6 +308,53 @@ impl Service {
         }
 
         effects
+    }
+
+    /// Finishes what waited on the captures that came: tool calls, inline
+    /// Shares, and `send` requests, each of which goes with its captures.
+    pub(super) fn capture_ready(&mut self, log: &mut Log) -> Effects {
+        self.finish_captures(|service, send, effects| service.send_captured(send, effects, log))
+    }
+
+    /// Sends a message whose captures came, or answers that one of them did
+    /// not, and adds what follows to `effects`.
+    fn send_captured(&mut self, send: CapturedSend, effects: &mut Effects, log: &mut Log) {
+        let CapturedSend {
+            origin,
+            request,
+            thread_id,
+            lifts_hold,
+            attached,
+            refused,
+        } = send;
+        let outcome = if let Some(err_outcome) = refused {
+            // Drop baselines cached earlier in this batch because the message was never sent.
+            self.drop_thread_capture_sessions(&thread_id);
+            err_outcome
+        } else {
+            let mut out = self.send_message_with_shares_and_thread(
+                origin,
+                &request,
+                Some(attached),
+                Some(thread_id.clone()),
+                log,
+            );
+            if out.reply.as_ref().is_some_and(ReplyFrame::is_error) {
+                self.drop_thread_capture_sessions(&thread_id);
+            }
+            if lifts_hold {
+                out = self.lift_holds_on_message(out, log);
+            }
+            out
+        };
+        effects.broadcasts.extend(outcome.broadcasts);
+        if let Some(reply) = outcome.reply {
+            effects.replies.push(PeerReply {
+                peer_id: origin.peer_id,
+                message: reply,
+                subscribe: outcome.subscribe,
+            });
+        }
     }
 
     /// Lifts the hold on the waits of the thread a message went to, once

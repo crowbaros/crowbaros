@@ -1,19 +1,18 @@
 use super::super::Service;
-use super::super::ops::SendOrigin;
+use super::super::ops::{CapturedSend, SendOrigin};
 use super::super::shares::{
     AnswerShareCtx, AttachedShareImage, CaptureSite, PendingInputOp, PostInputOutcome, WaitingShare, ZoomRegion,
     act_failed_text, format_input_refusal, format_mcp_capture, format_mcp_unchanged, share_kind_noun,
     share_locked_message, share_unavailable_message,
 };
 use super::super::wire::{
-    Broadcast, Effects, PeerReply, ReplyFrame, RequestOutcome, error_outcome, error_reply, error_reply_for_request,
-    mcp_result, ok_reply, share_request_event, unix_now,
+    Broadcast, Effects, PeerReply, RequestOutcome, error_outcome, error_reply, error_reply_for_request, mcp_result,
+    ok_reply, share_request_event, unix_now,
 };
 use super::ShareCaptureTarget;
 use super::coordinator::PendingCaptureKind;
 use crate::fulcrum::FulcrumError;
 use crate::harness::PromptImage;
-use crate::log::Log;
 use crate::sys;
 use crate::wayland::{CaptureOutcome, CaptureTarget};
 use crowbar_protocol::lever::{ErrorCode, ShareAudit, ShareRequestState, ShareRequestWire};
@@ -21,9 +20,13 @@ use std::time::Instant;
 
 impl Service {
     /// Drains completed off-loop Wayland captures from [`CaptureWorker`] and
-    /// finishes the waiting MCP tool calls, inline Share resolutions, or
-    /// `send` requests.
-    pub(in super::super) fn capture_ready(&mut self, log: &mut Log) -> Effects {
+    /// finishes the waiting MCP tool calls and inline Share resolutions. A
+    /// `send` request whose captures came is handed to `send`, with them
+    /// attached.
+    pub(in super::super) fn finish_captures(
+        &mut self,
+        mut send: impl FnMut(&mut Self, CapturedSend, &mut Effects),
+    ) -> Effects {
         let completions = match self.captures.worker.as_ref() {
             Some(worker) => worker.drain(),
             None => return Effects::default(),
@@ -223,38 +226,22 @@ impl Service {
                             }
                         }
                     }
-                    let outcome = if let Some(err_outcome) = failed_outcome {
-                        // Drop baselines cached earlier in this batch because the message was never sent.
-                        self.drop_thread_capture_sessions(&thread_id);
-                        err_outcome
-                    } else {
-                        let mut out = self.send_message_with_shares_and_thread(
-                            SendOrigin {
+                    send(
+                        self,
+                        CapturedSend {
+                            origin: SendOrigin {
                                 peer_id,
                                 is_person,
                                 from_queue,
                             },
-                            &request,
-                            Some(pre_attached),
-                            Some(thread_id.clone()),
-                            log,
-                        );
-                        if out.reply.as_ref().is_some_and(ReplyFrame::is_error) {
-                            self.drop_thread_capture_sessions(&thread_id);
-                        }
-                        if lifts_hold {
-                            out = self.lift_holds_on_message(out, log);
-                        }
-                        out
-                    };
-                    effects.broadcasts.extend(outcome.broadcasts);
-                    if let Some(reply) = outcome.reply {
-                        effects.replies.push(PeerReply {
-                            peer_id,
-                            message: reply,
-                            subscribe: outcome.subscribe,
-                        });
-                    }
+                            request,
+                            thread_id,
+                            lifts_hold,
+                            attached: pre_attached,
+                            refused: failed_outcome,
+                        },
+                        &mut effects,
+                    );
                 }
             }
         }
