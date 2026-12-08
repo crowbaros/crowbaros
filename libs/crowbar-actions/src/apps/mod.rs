@@ -41,8 +41,8 @@ pub use catalog::{
     system_application_dirs,
 };
 pub use desktop_entry::{
-    MAX_DESKTOP_ENTRY_BYTES, is_executable, parse_desktop_entry, parse_desktop_entry_with, try_exec_runs,
-    try_exec_runs_with_lstat, validate_args_for_desktop_file,
+    MAX_DESKTOP_ENTRY_BYTES, is_executable, main_group_pairs, parse_desktop_entry, parse_desktop_entry_with,
+    try_exec_runs, try_exec_runs_with_lstat, validate_args_for_desktop_file,
 };
 #[cfg(test)]
 pub(crate) use launch::start_with;

@@ -130,13 +130,6 @@ const EXCEPTIONS: &[Exception] = &[
         bypasses: "It lists the installed packages, and the ones installed by hand, with `xbps-query -l` and `xbps-query -m`. No action lists what is installed. The rule lets the file spell those two options and no other.",
     },
     Exception {
-        surface: "Base's launcher",
-        rule: "Launcher entries",
-        file: "base/launcher/src/entries/mod.rs",
-        token: "[Desktop Entry]",
-        bypasses: "It decides which of the person's entries it lists for the shell, and finds the icon each of the system's names, with a reader of its own. `parse_desktop_entry_with` answers otherwise: it leaves out an entry whose `OnlyShowIn` lacks CrowbarOS or whose `NotShowIn` names it, takes the entry's name from `Name` in the reader's locale, which the launcher is not told, and gives no `Icon` for an entry it leaves out.",
-    },
-    Exception {
         surface: "Studio Settings",
         rule: "Launcher entries",
         file: "apps/studio-settings/src/default_apps.rs",

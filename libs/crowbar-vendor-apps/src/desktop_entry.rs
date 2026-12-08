@@ -2,7 +2,7 @@
 //! the entry a vendor ships, made to start the app from where the command
 //! keeps it, and named for the icons the command writes beside it.
 
-use crowbar_actions::apps::MAX_DESKTOP_ENTRY_BYTES;
+use crowbar_actions::apps::{MAX_DESKTOP_ENTRY_BYTES, main_group_pairs};
 use std::path::Path;
 
 /// The largest entry the command takes from an app: the largest the
@@ -41,19 +41,7 @@ pub(crate) fn exec_argument(path: &Path) -> Result<String, String> {
 
 /// The value of `key` in the entry's `[Desktop Entry]` group, as written.
 pub(crate) fn value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
-    let mut main = false;
-    for line in text.lines().map(str::trim) {
-        if line.starts_with('[') {
-            main = line == MAIN;
-        } else if main
-            && !line.starts_with('#')
-            && let Some((k, v)) = line.split_once('=')
-            && k.trim() == key
-        {
-            return Some(v.trim());
-        }
-    }
-    None
+    main_group_pairs(text).find(|(k, _)| *k == key).map(|(_, v)| v)
 }
 
 /// The vendor's entry, made to start the app's program at `kept`, an
@@ -320,5 +308,113 @@ Categories=Development;
                     [Desktop Action a]\nName=Other\n";
         assert_eq!(value(text, "X-AppImage-Version"), Some("0.1.13"));
         assert_eq!(value(text, "Name"), None);
+    }
+
+    #[test]
+    fn a_value_is_the_first_the_main_group_gives_its_key() {
+        let awkward_files = [
+            (
+                "a repeated key",
+                "[Desktop Entry]\nExec=a %u\nExec=b\nName=One\nName=Two\n",
+                Some("One"),
+                Some("a %u"),
+            ),
+            (
+                "keys before the group",
+                "Name=Before\nExec=x %u\n[Desktop Entry]\nName=A\n",
+                Some("A"),
+                None,
+            ),
+            (
+                "a second group",
+                "[Desktop Entry]\nName=A\n[Desktop Action n]\nName=B\nExec=b %U\n",
+                Some("A"),
+                None,
+            ),
+            (
+                "the group opened twice",
+                "[Desktop Entry]\nName=A\n[Other]\nName=B\n[Desktop Entry]\nExec=c %u\n",
+                Some("A"),
+                Some("c %u"),
+            ),
+            (
+                "comments",
+                "[Desktop Entry]\n#Name=No\n  # Exec=no %u\nName=A\n",
+                Some("A"),
+                None,
+            ),
+            ("blank lines", "\n\n[Desktop Entry]\n\n   \nName=A\n\n", Some("A"), None),
+            (
+                "lines that end in a carriage return",
+                "[Desktop Entry]\r\nName=A\r\nExec=a %U\r\n",
+                Some("A"),
+                Some("a %U"),
+            ),
+            (
+                "space around the group, a key, and a value",
+                "  [Desktop Entry]  \n\tName\t=\tA B\t\n Exec = a  %u \n",
+                Some("A B"),
+                Some("a  %u"),
+            ),
+            (
+                "a line with no equals sign",
+                "[Desktop Entry]\nName\nExec=a\n",
+                None,
+                Some("a"),
+            ),
+            (
+                "a bracket that is never closed",
+                "[Desktop Entry]\nName=A\n[oops\nExec=a %u\n",
+                Some("A"),
+                None,
+            ),
+            (
+                "an unclosed bracket that holds a key",
+                "[Desktop Entry]\n[Exec=a %u\nName=A\n",
+                None,
+                None,
+            ),
+            (
+                "text after the group's name",
+                "[Desktop Entry] again\nName=A\nExec=a %u\n",
+                None,
+                None,
+            ),
+            (
+                "empty values and an empty key",
+                "[Desktop Entry]\nName=\nExec=\n=x\n",
+                Some(""),
+                Some(""),
+            ),
+            (
+                "a name in another language",
+                "[Desktop Entry]\nName[fr]=Un\nName=A\nName[en_US]=B\n",
+                Some("A"),
+                None,
+            ),
+            (
+                "an equals sign in a value",
+                "[Desktop Entry]\nExec=env A=b app %u\n",
+                None,
+                Some("env A=b app %u"),
+            ),
+            (
+                "a repeated key with space around it",
+                "[Desktop Entry]\nDBusActivatable=false\nDBusActivatable = true \n",
+                None,
+                None,
+            ),
+            ("no newline at the end", "[Desktop Entry]\nName=A", Some("A"), None),
+            ("an empty file", "", None, None),
+        ];
+        for (class, text, name, exec) in awkward_files {
+            assert_eq!(value(text, "Name"), name, "{class}: {text:?}");
+            assert_eq!(value(text, "Exec"), exec, "{class}: {text:?}");
+        }
+        let long = "x".repeat(100_000);
+        let text = format!("[Desktop Entry]\nName={long}\nExec=a %u\n");
+        assert_eq!(value(&text, "Name"), Some(long.as_str()));
+        assert_eq!(value(&text, "Exec"), Some("a %u"));
+        assert_eq!(value("[Desktop Entry]\n=x\n", ""), Some("x"));
     }
 }

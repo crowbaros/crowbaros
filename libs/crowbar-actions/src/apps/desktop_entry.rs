@@ -175,26 +175,37 @@ pub fn is_executable(value: &str) -> bool {
     try_exec_runs(value, &path, personal_home_dir().as_deref())
 }
 
+/// The `key=value` pairs of a `.desktop` file's `[Desktop Entry]` group, in
+/// file order, the key and the value each without the space around it.
+///
+/// A line that starts with `[` opens a group, and `[Desktop Entry]` alone
+/// opens this one. In the group, a line that starts with `#` or has no `=`
+/// gives no pair, and a key that is repeated comes once for each of its lines.
+pub fn main_group_pairs(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    let mut main = false;
+    text.lines().map(str::trim).filter_map(move |line| {
+        if line.starts_with('[') {
+            main = line == "[Desktop Entry]";
+            return None;
+        }
+        if !main || line.starts_with('#') {
+            return None;
+        }
+        let (key, value) = line.split_once('=')?;
+        Some((key.trim(), value.trim()))
+    })
+}
+
 /// Whether a `.desktop` file's `[Desktop Entry]` group takes links: its
 /// `Exec=` has a `%u` or `%U` field code, or it is `DBusActivatable=true`.
 fn accepts_links(text: &str) -> bool {
-    let mut main = false;
     let mut exec = "";
     let mut dbus_activatable = false;
-    for line in text.lines().map(str::trim) {
-        if line.starts_with('[') {
-            main = line == "[Desktop Entry]";
-            continue;
-        }
-        if main
-            && !line.starts_with('#')
-            && let Some((key, value)) = line.split_once('=')
-        {
-            match key.trim() {
-                "Exec" => exec = value.trim(),
-                "DBusActivatable" => dbus_activatable = value.trim() == "true",
-                _ => {}
-            }
+    for (key, value) in main_group_pairs(text) {
+        match key {
+            "Exec" => exec = value,
+            "DBusActivatable" => dbus_activatable = value == "true",
+            _ => {}
         }
     }
     if dbus_activatable {
@@ -246,20 +257,7 @@ pub fn parse_desktop_entry_with(
     locale: &str,
     runs_try_exec: impl Fn(&str) -> bool,
 ) -> Option<DesktopEntry> {
-    let mut main = false;
-    let mut fields = BTreeMap::new();
-    for line in text.lines().map(str::trim) {
-        if line.starts_with('[') {
-            main = line == "[Desktop Entry]";
-            continue;
-        }
-        if main
-            && !line.starts_with('#')
-            && let Some((key, value)) = line.split_once('=')
-        {
-            fields.insert(key.trim(), value.trim());
-        }
-    }
+    let fields: BTreeMap<&str, &str> = main_group_pairs(text).collect();
     let get = |key: &str| fields.get(key).copied().unwrap_or("");
     if get("Type") != "Application" || get("Hidden") == "true" || get("NoDisplay") == "true" {
         return None;
@@ -310,4 +308,144 @@ pub fn parse_desktop_entry_with(
 /// Parses a single `.desktop` entry using [`is_executable`] for `TryExec`.
 pub fn parse_desktop_entry(id: String, path: PathBuf, text: &str, locale: &str) -> Option<DesktopEntry> {
     parse_desktop_entry_with(id, path, text, locale, is_executable)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type Pairs = &'static [(&'static str, &'static str)];
+
+    const AWKWARD_FILES: &[(&str, &str, Pairs, bool)] = &[
+        (
+            "a repeated key",
+            "[Desktop Entry]\nExec=a %u\nExec=b\nName=One\nName=Two\n",
+            &[("Exec", "a %u"), ("Exec", "b"), ("Name", "One"), ("Name", "Two")],
+            false,
+        ),
+        (
+            "keys before the group",
+            "Name=Before\nExec=x %u\n[Desktop Entry]\nName=A\n",
+            &[("Name", "A")],
+            false,
+        ),
+        (
+            "a second group",
+            "[Desktop Entry]\nName=A\n[Desktop Action n]\nName=B\nExec=b %U\n",
+            &[("Name", "A")],
+            false,
+        ),
+        (
+            "the group opened twice",
+            "[Desktop Entry]\nName=A\n[Other]\nName=B\n[Desktop Entry]\nExec=c %u\n",
+            &[("Name", "A"), ("Exec", "c %u")],
+            true,
+        ),
+        (
+            "comments",
+            "[Desktop Entry]\n#Name=No\n  # Exec=no %u\nName=A\n",
+            &[("Name", "A")],
+            false,
+        ),
+        (
+            "blank lines",
+            "\n\n[Desktop Entry]\n\n   \nName=A\n\n",
+            &[("Name", "A")],
+            false,
+        ),
+        (
+            "lines that end in a carriage return",
+            "[Desktop Entry]\r\nName=A\r\nExec=a %U\r\n",
+            &[("Name", "A"), ("Exec", "a %U")],
+            true,
+        ),
+        (
+            "space around the group, a key, and a value",
+            "  [Desktop Entry]  \n\tName\t=\tA B\t\n Exec = a  %u \n",
+            &[("Name", "A B"), ("Exec", "a  %u")],
+            true,
+        ),
+        (
+            "a line with no equals sign",
+            "[Desktop Entry]\nName\nExec=a\n",
+            &[("Exec", "a")],
+            false,
+        ),
+        (
+            "a bracket that is never closed",
+            "[Desktop Entry]\nName=A\n[oops\nExec=a %u\n",
+            &[("Name", "A")],
+            false,
+        ),
+        (
+            "an unclosed bracket that holds a key",
+            "[Desktop Entry]\n[Exec=a %u\nName=A\n",
+            &[],
+            false,
+        ),
+        (
+            "text after the group's name",
+            "[Desktop Entry] again\nName=A\nExec=a %u\n",
+            &[],
+            false,
+        ),
+        (
+            "empty values and an empty key",
+            "[Desktop Entry]\nName=\nExec=\n=x\n",
+            &[("Name", ""), ("Exec", ""), ("", "x")],
+            false,
+        ),
+        (
+            "a name in another language",
+            "[Desktop Entry]\nName[fr]=Un\nName=A\nName[en_US]=B\n",
+            &[("Name[fr]", "Un"), ("Name", "A"), ("Name[en_US]", "B")],
+            false,
+        ),
+        (
+            "an equals sign in a value",
+            "[Desktop Entry]\nExec=env A=b app %u\n",
+            &[("Exec", "env A=b app %u")],
+            true,
+        ),
+        (
+            "a repeated key with space around it",
+            "[Desktop Entry]\nDBusActivatable=false\nDBusActivatable = true \n",
+            &[("DBusActivatable", "false"), ("DBusActivatable", "true")],
+            true,
+        ),
+        (
+            "no newline at the end",
+            "[Desktop Entry]\nName=A",
+            &[("Name", "A")],
+            false,
+        ),
+        ("an empty file", "", &[], false),
+    ];
+
+    #[test]
+    fn the_main_group_gives_its_pairs_in_file_order_and_links_are_taken_by_the_last_of_a_repeated_key() {
+        for (class, text, pairs, takes_links) in AWKWARD_FILES {
+            assert_eq!(main_group_pairs(text).collect::<Vec<_>>(), *pairs, "{class}: {text:?}");
+            assert_eq!(accepts_links(text), *takes_links, "{class}: {text:?}");
+        }
+    }
+
+    #[test]
+    fn a_very_long_line_is_one_pair() {
+        let long = "x".repeat(100_000);
+        let text = format!("[Desktop Entry]\nName={long}\nExec=a %u\n");
+        assert_eq!(
+            main_group_pairs(&text).collect::<Vec<_>>(),
+            [("Name", long.as_str()), ("Exec", "a %u")]
+        );
+        assert!(accepts_links(&text));
+    }
+
+    #[test]
+    fn an_entry_is_parsed_from_the_last_of_each_repeated_key() {
+        let text = "[Desktop Entry]\nType=Link\nType=Application\nName=One\nName=Two\nExec=a\nIcon=x\nIcon=y\n\
+                    [Other]\nName=Three\nIcon=z\n";
+        let entry = parse_desktop_entry_with("a.desktop".into(), "/a.desktop".into(), text, "en_US", |_| true).unwrap();
+        assert_eq!((entry.name.as_str(), entry.icon_name.as_str()), ("Two", "y"));
+    }
 }

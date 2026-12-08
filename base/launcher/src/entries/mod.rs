@@ -249,17 +249,9 @@ impl Keys<'_> {
 
 fn desktop_keys(text: &str) -> Keys<'_> {
     let mut keys = Keys::default();
-    let mut main = false;
-    for line in text.lines().map(str::trim) {
-        if line.starts_with('[') {
-            main = line == "[Desktop Entry]";
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=').filter(|_| main && !line.starts_with('#')) else {
-            continue;
-        };
-        let value = Some(value.trim()).filter(|v| !v.is_empty());
-        match key.trim() {
+    for (key, value) in actions_apps::main_group_pairs(text) {
+        let value = Some(value).filter(|v| !v.is_empty());
+        match key {
             "Type" => keys.kind = value,
             "Name" => keys.name = value,
             "Exec" => keys.exec = value,
@@ -382,4 +374,158 @@ fn system_icon_names(places: &Places) -> BTreeSet<String> {
         }
     }
     names
+}
+
+#[cfg(test)]
+mod desktop_keys_tests {
+    use super::*;
+
+    #[test]
+    fn the_last_of_a_repeated_key_in_the_main_group_counts_and_an_empty_value_is_none() {
+        let awkward_files = [
+            (
+                "a repeated key",
+                "[Desktop Entry]\nExec=a %u\nExec=b\nName=One\nName=Two\n",
+                Keys {
+                    name: Some("Two"),
+                    exec: Some("b"),
+                    ..Keys::default()
+                },
+            ),
+            (
+                "keys before the group",
+                "Name=Before\nExec=x %u\n[Desktop Entry]\nName=A\n",
+                Keys {
+                    name: Some("A"),
+                    ..Keys::default()
+                },
+            ),
+            (
+                "a second group",
+                "[Desktop Entry]\nName=A\n[Desktop Action n]\nName=B\nExec=b %U\n",
+                Keys {
+                    name: Some("A"),
+                    ..Keys::default()
+                },
+            ),
+            (
+                "the group opened twice",
+                "[Desktop Entry]\nName=A\n[Other]\nName=B\n[Desktop Entry]\nExec=c %u\n",
+                Keys {
+                    name: Some("A"),
+                    exec: Some("c %u"),
+                    ..Keys::default()
+                },
+            ),
+            (
+                "comments",
+                "[Desktop Entry]\n#Name=No\n  # Exec=no %u\nName=A\n",
+                Keys {
+                    name: Some("A"),
+                    ..Keys::default()
+                },
+            ),
+            (
+                "blank lines",
+                "\n\n[Desktop Entry]\n\n   \nName=A\n\n",
+                Keys {
+                    name: Some("A"),
+                    ..Keys::default()
+                },
+            ),
+            (
+                "lines that end in a carriage return",
+                "[Desktop Entry]\r\nName=A\r\nExec=a %U\r\n",
+                Keys {
+                    name: Some("A"),
+                    exec: Some("a %U"),
+                    ..Keys::default()
+                },
+            ),
+            (
+                "space around the group, a key, and a value",
+                "  [Desktop Entry]  \n\tName\t=\tA B\t\n Exec = a  %u \n",
+                Keys {
+                    name: Some("A B"),
+                    exec: Some("a  %u"),
+                    ..Keys::default()
+                },
+            ),
+            (
+                "a line with no equals sign",
+                "[Desktop Entry]\nName\nExec=a\n",
+                Keys {
+                    exec: Some("a"),
+                    ..Keys::default()
+                },
+            ),
+            (
+                "a bracket that is never closed",
+                "[Desktop Entry]\nName=A\n[oops\nExec=a %u\n",
+                Keys {
+                    name: Some("A"),
+                    ..Keys::default()
+                },
+            ),
+            (
+                "an unclosed bracket that holds a key",
+                "[Desktop Entry]\n[Exec=a %u\nName=A\n",
+                Keys::default(),
+            ),
+            (
+                "text after the group's name",
+                "[Desktop Entry] again\nName=A\nExec=a %u\n",
+                Keys::default(),
+            ),
+            (
+                "empty values and an empty key",
+                "[Desktop Entry]\nName=\nExec=\n=x\n",
+                Keys::default(),
+            ),
+            (
+                "a name in another language",
+                "[Desktop Entry]\nName[fr]=Un\nName=A\nName[en_US]=B\n",
+                Keys {
+                    name: Some("A"),
+                    ..Keys::default()
+                },
+            ),
+            (
+                "an equals sign in a value",
+                "[Desktop Entry]\nExec=env A=b app %u\n",
+                Keys {
+                    exec: Some("env A=b app %u"),
+                    ..Keys::default()
+                },
+            ),
+            (
+                "a repeated key with space around it",
+                "[Desktop Entry]\nDBusActivatable=false\nDBusActivatable = true \n",
+                Keys {
+                    dbus_activatable: true,
+                    ..Keys::default()
+                },
+            ),
+            (
+                "no newline at the end",
+                "[Desktop Entry]\nName=A",
+                Keys {
+                    name: Some("A"),
+                    ..Keys::default()
+                },
+            ),
+            ("an empty file", "", Keys::default()),
+        ];
+        for (class, text, keys) in awkward_files {
+            assert_eq!(desktop_keys(text), keys, "{class}: {text:?}");
+        }
+        let long = "x".repeat(100_000);
+        let text = format!("[Desktop Entry]\nName={long}\nExec=a %u\n");
+        let keys = Keys {
+            name: Some(&long),
+            exec: Some("a %u"),
+            ..Keys::default()
+        };
+        assert_eq!(desktop_keys(&text), keys);
+    }
 }
