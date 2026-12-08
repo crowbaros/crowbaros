@@ -21,14 +21,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::model::ids::{
-    CaptureFrameId, CaptureSessionId, CaptureSourceId, CursorSessionId, ToplevelHandleId, ToplevelListId,
-};
 use crate::{
     damage::DamageTracker,
     event_loop::TimerId,
     geometry::Rect,
-    model::ids::{BufferId, ClientId, SurfaceId},
+    model::ids::{
+        BufferId, CaptureFrameId, CaptureSessionId, CaptureSourceId, ClientId, CursorSessionId, SurfaceId,
+        ToplevelHandleId, ToplevelListId,
+    },
 };
 
 pub(crate) const FOREIGN_TOPLEVEL_LIST_VERSION: u32 = 1;

@@ -16,12 +16,11 @@ use std::{borrow::Cow, collections::VecDeque, rc::Rc};
 
 use fulcrum_sys::gles::Texture;
 
-use crate::model::ids::{RegionId, SurfaceId};
 use crate::{
     State,
     geometry::{Rect, Region},
     image::Image,
-    model::ids::{BufferId, ClientId},
+    model::ids::{BufferId, ClientId, RegionId, SurfaceId},
 };
 
 mod commit;

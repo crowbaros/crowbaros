@@ -17,12 +17,11 @@ use fulcrum_sys::{
 };
 use fulcrum_wire::protocol::wayland::{wl_buffer, wl_shm, wl_shm_pool};
 
-use crate::model::ids::{BufferId, PoolId};
 use crate::{
     State,
     client::{ObjectKind, ProtocolError},
     image::{Image, format},
-    model::ids::ClientId,
+    model::ids::{BufferId, ClientId, PoolId},
     surface::{Content, GpuContent},
 };
 

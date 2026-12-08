@@ -103,7 +103,7 @@ impl State {
             if self
                 .xdg
                 .get(&changed)
-                .is_some_and(|xdg| xdg.mapped && matches!(xdg.role, crate::xdg::XdgRole::Toplevel { .. }))
+                .is_some_and(|xdg| xdg.mapped && matches!(xdg.role, crate::model::xdg::XdgRole::Toplevel { .. }))
             {
                 self.configure(changed);
                 self.queue_redraw_for(changed);

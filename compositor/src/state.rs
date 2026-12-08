@@ -34,12 +34,14 @@ use crate::{
     globals::{GlobalKind, Globals},
     layer::LayerSurface,
     log,
-    model::ids::{BufferId, ClientId, PoolId, PositionerId, RegionId, SurfaceId},
+    model::{
+        ids::{BufferId, ClientId, PoolId, PositionerId, RegionId, SurfaceId},
+        xdg::{Positioner, XdgSurface},
+    },
     output::Output,
     shm::{Buffer, Pool},
     surface::Surface,
     windows::Window,
-    xdg::{Positioner, XdgSurface},
 };
 
 /// How many times one client's socket is read in one turn of the loop,

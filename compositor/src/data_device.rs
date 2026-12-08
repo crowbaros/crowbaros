@@ -16,12 +16,11 @@ use fulcrum_wire::{
 
 use fulcrum_wire::protocol::wayland::wl_data_offer;
 
-use crate::model::ids::{OfferId, SourceId};
 use crate::{
     State,
     client::{ObjectKind, ProtocolError},
     drag::{Drag, DragOffer, DragStart},
-    model::ids::ClientId,
+    model::ids::{ClientId, OfferId, SourceId},
 };
 
 /// Offers one client may hold at once. Past them it is offered nothing more

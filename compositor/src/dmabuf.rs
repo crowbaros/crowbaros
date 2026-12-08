@@ -35,13 +35,12 @@ use fulcrum_wire::{
     },
 };
 
-use crate::model::ids::ParamsId;
 use crate::{
     State,
     client::{ObjectKind, ProtocolError},
     globals::GlobalKind,
     image::format,
-    model::ids::ClientId,
+    model::ids::{ClientId, ParamsId},
     shm::{Buffer, Source},
 };
 

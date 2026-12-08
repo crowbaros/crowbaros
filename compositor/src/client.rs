@@ -16,8 +16,7 @@ use fulcrum_wire::{
     protocol::wayland::{wl_display, wl_registry},
 };
 
-use crate::model::ids::ClientId;
-use crate::{identity::Identity, log};
+use crate::{identity::Identity, log, model::ids::ClientId};
 
 /// The most objects one client may hold at once.
 pub(crate) const MAX_OBJECTS: usize = 16 * 1024;

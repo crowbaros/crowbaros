@@ -28,14 +28,13 @@ use fulcrum_wire::protocol::linux_drm_syncobj_v1::{
     wp_linux_drm_syncobj_manager_v1, wp_linux_drm_syncobj_surface_v1, wp_linux_drm_syncobj_timeline_v1,
 };
 
-use crate::model::ids::TimelineId;
 use crate::{
     State,
     client::{ObjectKind, ProtocolError},
     event_loop::Token,
     globals::GlobalKind,
     log,
-    model::ids::{ClientId, SurfaceId},
+    model::ids::{ClientId, SurfaceId, TimelineId},
     shm::Source,
     surface::Pending,
 };

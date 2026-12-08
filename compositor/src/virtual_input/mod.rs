@@ -32,11 +32,11 @@ use std::{
 
 use fulcrum_sys::xkb::Modifiers;
 
-use crate::model::ids::VirtualDeviceId;
 use crate::{
     agent_input::{SealedKeymap, VIRTUAL_KEY_PACE, VirtualKey},
     agent_ops::AgentOpReplyTarget,
     event_loop::TimerId,
+    model::ids::VirtualDeviceId,
 };
 
 pub(crate) const VIRTUAL_KEYBOARD_MANAGER_VERSION: u32 = 1;

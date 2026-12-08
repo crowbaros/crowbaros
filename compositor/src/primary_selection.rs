@@ -17,12 +17,11 @@ use fulcrum_wire::{
     },
 };
 
-use crate::model::ids::{PrimaryOfferId, PrimarySourceId};
 use crate::{
     State,
     client::{ObjectKind, ProtocolError},
     data_device::{CLIENT_MIME_BYTES, CLIENT_OFFERS, SOURCE_MIME_TYPES},
-    model::ids::ClientId,
+    model::ids::{ClientId, PrimaryOfferId, PrimarySourceId},
 };
 
 /// The `zwp_primary_selection_device_manager_v1` version Fulcrum offers.

@@ -24,13 +24,12 @@ use fulcrum_wire::{
     },
 };
 
-use crate::model::ids::{WlrHandleId, WlrManagerId};
 use crate::{
     State,
     capture::WindowVisMeta,
     client::{ObjectKind, ProtocolError},
     limits::CLIENT_TOPLEVEL_LISTS,
-    model::ids::{ClientId, SurfaceId, window_id},
+    model::ids::{ClientId, SurfaceId, WlrHandleId, WlrManagerId, window_id},
 };
 
 pub(crate) const WLR_TOPLEVEL_MANAGER_VERSION: u32 = 3;

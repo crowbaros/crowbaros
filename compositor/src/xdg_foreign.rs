@@ -23,11 +23,10 @@ use fulcrum_wire::protocol::{
     xdg_foreign_unstable_v2::{zxdg_exported_v2, zxdg_exporter_v2, zxdg_imported_v2, zxdg_importer_v2},
 };
 
-use crate::model::ids::{ExportId, ImportId};
 use crate::{
     State,
     client::{ObjectKind, ProtocolError},
-    model::ids::{ClientId, SurfaceId},
+    model::ids::{ClientId, ExportId, ImportId, SurfaceId},
 };
 
 /// The `zxdg_exporter_v2` and `zxdg_importer_v2` version Fulcrum offers.

@@ -12,11 +12,10 @@ use std::{borrow::Cow, collections::HashMap};
 
 use fulcrum_wire::protocol::idle_inhibit_unstable_v1::{zwp_idle_inhibit_manager_v1, zwp_idle_inhibitor_v1};
 
-use crate::model::ids::InhibitorId;
 use crate::{
     State,
     client::{ObjectKind, ProtocolError},
-    model::ids::{ClientId, SurfaceId},
+    model::ids::{ClientId, InhibitorId, SurfaceId},
     scene::Element,
 };
 
