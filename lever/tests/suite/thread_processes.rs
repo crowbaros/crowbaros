@@ -772,10 +772,9 @@ fn real_cgroup_v2_isolates_each_threads_process_tree_and_kills_it_on_archive_or_
     );
 
     let mut lever = start_lever_in_cgroup(&dir.0, &cg, &script);
-    assert!(
-        cg.root.join("threads").is_dir(),
-        "Lever must create threads/ under its delegated cgroup root"
-    );
+    wait_until("Lever to create threads/ under its delegated cgroup root", || {
+        cg.root.join("threads").is_dir()
+    });
 
     let mut peer = handshake(&lever.person);
     let (thread_a, _) = send(&mut peer, None, "thread-a");
