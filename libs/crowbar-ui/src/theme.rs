@@ -107,11 +107,6 @@ pub fn load_user_active_theme() -> ActiveTheme {
         .unwrap_or_else(|_| ActiveTheme::fallback())
 }
 
-/// Load the person's active [`UiPalette`], falling back to Nullkeel Dark.
-pub fn load_user_palette() -> UiPalette {
-    UiPalette::from_active(&load_user_active_theme())
-}
-
 /// Lightweight change detector around [`ThemeStore`] using [`ThemeStore::active_fingerprint`].
 #[derive(Clone, Debug)]
 pub struct ThemeWatcher {

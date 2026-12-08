@@ -28,7 +28,7 @@ pub use focus::FocusPool;
 pub use text_buffer::{OverflowPolicy, TextBuffer, TextBufferMode};
 pub use text_input::{TextInput, TextInputEvent, TextInputState, TextInputStyle, bind_text_input_keys};
 pub use theme::{
-    DEFAULT_WATCH_INTERVAL, ThemeWatcher, UiPalette, load_user_active_theme, load_user_palette, spawn_theme_watcher,
+    DEFAULT_WATCH_INTERVAL, ThemeWatcher, UiPalette, load_user_active_theme, spawn_theme_watcher,
     spawn_theme_watcher_with, watch_user_palette, watch_user_theme,
 };
 #[cfg(feature = "gpui-component")]
