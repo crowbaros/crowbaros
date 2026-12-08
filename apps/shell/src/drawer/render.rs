@@ -8568,7 +8568,8 @@ impl Render for AgentSurface {
 mod tests {
     use super::{
         View, WaitTone, act_outcomes, acts_folded, bar_offers_new_thread, code_spans, context_label, instance_trouble,
-        model_matches, offers_send_again, table_cells, title_adds_to_path, wait_came_line, wait_icon, wait_line, wait_title,
+        model_matches, offers_send_again, table_cells, title_adds_to_path, wait_came_line, wait_icon, wait_line,
+        wait_title,
     };
     use crate::agent;
     use crate::agent::types::{Act, ActState, DesktopContext, Request, RequestAnswer, RequestState, Turn, TurnState};
