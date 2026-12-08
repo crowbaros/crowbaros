@@ -19,7 +19,7 @@ const REQUEST: &[u8] = b"ctrl-alt-del\n";
 
 /// Whether a peer with this user ID, saying what `stream` holds, is the
 /// compositor saying `ctrl-alt-del`. Only the compositor's is read.
-pub fn heard(peer: u32, compositor_uid: u32, stream: &mut impl Read) -> bool {
+fn heard(peer: u32, compositor_uid: u32, stream: &mut impl Read) -> bool {
     if peer != compositor_uid {
         return false;
     }
@@ -28,7 +28,7 @@ pub fn heard(peer: u32, compositor_uid: u32, stream: &mut impl Read) -> bool {
 }
 
 /// Answers one connection, and reboots if the compositor asked.
-pub fn serve_one(listener: &UnixListener, compositor_uid: u32, reboot: &mut impl FnMut()) {
+fn serve_one(listener: &UnixListener, compositor_uid: u32, reboot: &mut impl FnMut()) {
     let Ok((mut connection, _)) = listener.accept() else {
         return;
     };
@@ -44,7 +44,7 @@ pub fn serve_one(listener: &UnixListener, compositor_uid: u32, reboot: &mut impl
 }
 
 /// `crowbar-ctrl-alt-del`, as runit starts it.
-pub fn main(args: &[String]) -> Result<(), String> {
+pub(crate) fn main(args: &[String]) -> Result<(), String> {
     if !args.is_empty() {
         return Err("usage: crowbar-ctrl-alt-del".into());
     }

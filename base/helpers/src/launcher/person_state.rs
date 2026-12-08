@@ -1,12 +1,13 @@
 //! Person-owned state served to the shell: fixed preference files, bounded
 //! wallpaper transfer, and ADR 0038 theme catalog operations.
 
-use crate::sys::{self, Account};
+use crate::sys::Account;
 use base64::Engine;
+use crowbar_fs::{ReadError, open_dir_beneath_nofollow, open_regular_beneath_nofollow};
 use crowbar_theme::wallpaper;
 use serde_json::{Value, json};
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -16,7 +17,7 @@ const MAX_PREFERENCES: usize = 64 << 10;
 /// The person's saved appearance, ~/.config/crowbaros/appearance.json, or
 /// None when there is none. No symbolic link is followed on the way, and the
 /// file must be a regular one, the person's alone, of at most 64 KiB.
-pub fn appearance(home: &Path, uid: u32) -> Result<Option<Value>, String> {
+pub(super) fn appearance(home: &Path, uid: u32) -> Result<Option<Value>, String> {
     preferences(home, uid, "appearance.json")
 }
 
@@ -92,7 +93,7 @@ pub(super) fn save_dock_pins(person: &Account, pins: &[String]) -> Result<Value,
 /// A launcher entry's ID as the launcher lists one: a `.desktop` file name
 /// that does not start with a `.`, of at most 255 bytes, with no `/` and no
 /// control character.
-pub(super) fn is_desktop_id(id: &str) -> bool {
+fn is_desktop_id(id: &str) -> bool {
     id.len() <= MAX_PIN_ID
         && id.len() > ".desktop".len()
         && id.ends_with(".desktop")
@@ -105,7 +106,7 @@ pub(super) fn is_desktop_id(id: &str) -> bool {
 /// lands in the folder that was opened and no other.
 fn save(person: &Account, filename: &str, body: &Value) -> Result<Value, String> {
     std::fs::create_dir_all(person.dir.join(".config/crowbaros")).map_err(|e| e.to_string())?;
-    let folder = person_folder(&person.dir).map_err(|e| e.to_string())?;
+    let folder = open_dir_beneath_nofollow(&person.dir, Path::new(".config/crowbaros")).map_err(|e| e.to_string())?;
     let path = PathBuf::from(format!("/proc/self/fd/{}/{filename}", folder.as_raw_fd()));
     let options = crowbar_fs::WriteOptions {
         refuse_symlink_ancestors: false,
@@ -115,32 +116,17 @@ fn save(person: &Account, filename: &str, body: &Value) -> Result<Value, String>
     Ok(json!({"ok": true}))
 }
 
-/// The person's folder for CrowbarOS's settings, opened through directory
-/// descriptors, following no symlinks from the home down.
-fn person_folder(home: &Path) -> io::Result<std::os::fd::OwnedFd> {
-    let home = home.to_str().ok_or_else(|| io::Error::other("The home is not UTF-8"))?;
-    let mut directory = sys::open_at(libc::AT_FDCWD, home, libc::O_RDONLY | libc::O_DIRECTORY)?;
-    for name in [".config", "crowbaros"] {
-        directory = sys::open_at(directory.as_raw_fd(), name, libc::O_RDONLY | libc::O_DIRECTORY)?;
-    }
-    Ok(directory)
-}
-
 /// Opens a fixed file through directory descriptors, following no symlinks.
 /// A request never chooses this filename. O_NONBLOCK lets us reject a FIFO
 /// without waiting for its writer.
 fn person_file(home: &Path, uid: u32, filename: &str) -> Result<Option<File>, String> {
-    let found = (|| -> io::Result<File> {
-        let directory = person_folder(home)?;
-        let file = sys::open_at(directory.as_raw_fd(), filename, libc::O_RDONLY | libc::O_NONBLOCK)?;
-        Ok(File::from(file))
-    })();
-    let file = match found {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        found => found.map_err(|e| e.to_string())?,
+    let relative = Path::new(".config/crowbaros").join(filename);
+    let (file, info) = match open_regular_beneath_nofollow(home, &relative, None) {
+        Ok(found) => found,
+        Err(ReadError::NotFound(_)) => return Ok(None),
+        Err(err) => return Err(err.to_string()),
     };
-    let info = file.metadata().map_err(|e| e.to_string())?;
-    if !info.file_type().is_file() || info.uid() != uid || info.nlink() != 1 {
+    if info.uid() != uid || info.nlink() != 1 {
         return Err("The saved file must be a regular file owned only by the person".into());
     }
     Ok(Some(file))
@@ -227,4 +213,169 @@ pub(super) fn apply_theme(person: &Account, id: &str, background: Option<&str>) 
 pub(super) fn cycle_background(person: &Account) -> Result<Value, String> {
     crowbar_theme::images::cycle(&theme_store(person))?;
     Ok(json!({"ok": true}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sys::tests::TempDir;
+
+    struct Home {
+        dir: TempDir,
+    }
+
+    impl Home {
+        fn new() -> Self {
+            let dir = TempDir::new();
+            std::fs::create_dir_all(dir.0.join(".config/crowbaros")).unwrap();
+            Self { dir }
+        }
+
+        fn path(&self) -> &Path {
+            &self.dir.0
+        }
+
+        fn folder(&self) -> PathBuf {
+            self.dir.0.join(".config/crowbaros")
+        }
+
+        fn read(&self, uid: u32) -> Result<Option<Value>, String> {
+            appearance(self.path(), uid)
+        }
+    }
+
+    fn save_wallpaper(home: &Home, revision: [u8; 16]) -> Vec<u8> {
+        let bytes = wallpaper::encode(2, 1, revision, &[255, 0, 0, 255, 0, 255, 0, 128]).unwrap();
+        std::fs::write(home.folder().join(wallpaper::FILE_NAME), &bytes).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn absent_and_regular_preferences() {
+        let home = Home::new();
+        assert_eq!(home.read(crate::sys::uid()), Ok(None));
+        std::fs::write(home.folder().join("appearance.json"), r#"{"theme":"light"}"#).unwrap();
+        assert_eq!(home.read(crate::sys::uid()), Ok(Some(json!({"theme": "light"}))));
+    }
+
+    #[test]
+    fn a_replaced_or_removed_wallpaper_is_not_returned_under_an_old_revision() {
+        let home = Home::new();
+        let original = save_wallpaper(&home, [0xab; 16]);
+        let (old, _) = wallpaper::decode(&original).unwrap();
+        save_wallpaper(&home, [0xcd; 16]);
+        assert!(wallpaper_data(home.path(), crate::sys::uid(), &old.revision).is_err());
+        std::fs::remove_file(home.folder().join(wallpaper::FILE_NAME)).unwrap();
+        assert!(wallpaper_data(home.path(), crate::sys::uid(), &old.revision).is_err());
+    }
+
+    #[test]
+    fn wallpaper_rejects_symlinks_in_the_file_and_both_config_directories() {
+        let home = Home::new();
+        let file = home.folder().join(wallpaper::FILE_NAME);
+        let outside = home.path().join("unrelated.rgba");
+        std::fs::write(&outside, wallpaper::encode(1, 1, [0; 16], &[0; 4]).unwrap()).unwrap();
+        std::os::unix::fs::symlink(&outside, &file).unwrap();
+        assert!(wallpaper_info(home.path(), crate::sys::uid()).is_err());
+        assert!(wallpaper_data(home.path(), crate::sys::uid(), &"00".repeat(16)).is_err());
+        std::fs::remove_file(&file).unwrap();
+        for directory in [home.folder(), home.path().join(".config")] {
+            let moved = home.path().join("moved");
+            std::fs::rename(&directory, &moved).unwrap();
+            std::os::unix::fs::symlink(&moved, &directory).unwrap();
+            assert!(wallpaper_info(home.path(), crate::sys::uid()).is_err());
+            std::fs::remove_file(&directory).unwrap();
+            std::fs::rename(&moved, &directory).unwrap();
+        }
+    }
+
+    #[test]
+    fn wallpaper_rejects_special_files_wrong_owners_and_hard_links() {
+        let home = Home::new();
+        let file = home.folder().join(wallpaper::FILE_NAME);
+        crate::sys::tests::mkfifo(&file);
+        assert!(wallpaper_info(home.path(), crate::sys::uid()).is_err());
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(wallpaper_info(home.path(), crate::sys::uid()).is_err());
+        std::fs::remove_dir(&file).unwrap();
+        save_wallpaper(&home, [0; 16]);
+        assert!(wallpaper_info(home.path(), crate::sys::uid() + 1).is_err());
+        std::fs::hard_link(&file, home.path().join("second.rgba")).unwrap();
+        assert!(wallpaper_info(home.path(), crate::sys::uid()).is_err());
+    }
+
+    #[test]
+    fn wallpaper_rejects_malformed_and_oversized_files_before_returning_pixels() {
+        let home = Home::new();
+        let file = home.folder().join(wallpaper::FILE_NAME);
+        let bytes = save_wallpaper(&home, [0; 16]);
+        for bad in [
+            bytes[..31].to_vec(),
+            bytes[..bytes.len() - 1].to_vec(),
+            [bytes.clone(), vec![0]].concat(),
+            vec![0; bytes.len()],
+        ] {
+            std::fs::write(&file, bad).unwrap();
+            assert!(wallpaper_info(home.path(), crate::sys::uid()).is_err());
+            assert!(wallpaper_data(home.path(), crate::sys::uid(), &"00".repeat(16)).is_err());
+        }
+        File::create(&file)
+            .unwrap()
+            .set_len(wallpaper::MAX_FILE_BYTES as u64 + 1)
+            .unwrap();
+        assert!(wallpaper_info(home.path(), crate::sys::uid()).is_err());
+        assert!(wallpaper_data(home.path(), crate::sys::uid(), &"00".repeat(16)).is_err());
+    }
+
+    #[test]
+    fn the_largest_wallpaper_fits_the_separate_data_reply_bound() {
+        let home = Home::new();
+        let bytes = wallpaper::encode(2048, 2048, [0; 16], &vec![0; wallpaper::MAX_PIXELS as usize * 4]).unwrap();
+        std::fs::write(home.folder().join(wallpaper::FILE_NAME), bytes).unwrap();
+        let reply = wallpaper_data(home.path(), crate::sys::uid(), &"00".repeat(16)).unwrap();
+        assert_eq!(reply["data"].as_str().unwrap().len(), wallpaper::MAX_BASE64_BYTES);
+        assert!(reply.to_string().len() + 1 < wallpaper::MAX_DATA_REPLY_BYTES);
+    }
+
+    #[test]
+    fn a_file_symlink_cannot_make_the_launcher_read_another_file() {
+        let home = Home::new();
+        let secret = home.path().join("unrelated.json");
+        std::fs::write(&secret, r#"{"secret":"must not escape"}"#).unwrap();
+        std::os::unix::fs::symlink(&secret, home.folder().join("appearance.json")).unwrap();
+        assert!(home.read(crate::sys::uid()).is_err());
+    }
+
+    #[test]
+    fn a_directory_symlink_cannot_escape_the_preferences_directory() {
+        let home = Home::new();
+        std::fs::remove_dir(home.folder()).unwrap();
+        let outside = home.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("appearance.json"), "{}").unwrap();
+        std::os::unix::fs::symlink(&outside, home.folder()).unwrap();
+        assert!(home.read(crate::sys::uid()).is_err());
+    }
+
+    #[test]
+    fn a_fifo_or_an_oversized_file_is_refused_without_blocking() {
+        let home = Home::new();
+        let file = home.folder().join("appearance.json");
+        crate::sys::tests::mkfifo(&file);
+        assert!(home.read(crate::sys::uid()).is_err());
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(&file, " ".repeat(65537)).unwrap();
+        assert!(home.read(crate::sys::uid()).is_err());
+    }
+
+    #[test]
+    fn preferences_cannot_be_a_different_owners_file_or_a_hard_link() {
+        let home = Home::new();
+        let file = home.folder().join("appearance.json");
+        std::fs::write(&file, "{}").unwrap();
+        assert!(home.read(crate::sys::uid() + 1).is_err());
+        std::fs::hard_link(&file, home.path().join("second-link.json")).unwrap();
+        assert!(home.read(crate::sys::uid()).is_err());
+    }
 }

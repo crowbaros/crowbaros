@@ -14,7 +14,7 @@
 //! An app reads from its environment whether to offer a tree: see
 //! [`ENVIRONMENT`].
 
-use super::{app, session_bus};
+use super::{BusTiming, app, session_bus};
 use crate::sys::{self, Account};
 use std::io;
 use std::os::unix::net::UnixStream;
@@ -23,9 +23,9 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// AT-SPI's bus launcher, from `at-spi2-core`.
-pub const LAUNCHER: &str = "/usr/libexec/at-spi-bus-launcher";
+const LAUNCHER: &str = "/usr/libexec/at-spi-bus-launcher";
 /// GLib's D-Bus CLI, used to set `org.a11y.Status.IsEnabled` on the session bus.
-pub const GDBUS: &str = "/usr/bin/gdbus";
+const GDBUS: &str = "/usr/bin/gdbus";
 
 /// What GTK, Qt, and Chromium read to offer the tree of their controls on
 /// the accessibility bus, as found on Base with GTK 4.22, Qt 6.11, and Chromium 158:
@@ -43,36 +43,21 @@ pub const GDBUS: &str = "/usr/bin/gdbus";
 /// - AccessKit on Linux (`accesskit_unix`, which GPUI uses) wakes only while
 ///   `org.a11y.Status.IsEnabled` on the session bus is true. Setting
 ///   `IsEnabled` alone leaves `ScreenReaderEnabled` false.
-pub const ENVIRONMENT: [(&str, &str); 2] = [
+pub(super) const ENVIRONMENT: [(&str, &str); 2] = [
     ("QT_LINUX_ACCESSIBILITY_ALWAYS_ON", "1"),
     ("ACCESSIBILITY_ENABLED", "1"),
 ];
 
-/// How long the launcher waits for a bus to answer, how often it asks
-/// whether one still does, and how long it pauses after one ends.
-#[derive(Clone, Copy, Debug)]
-pub struct Timing {
-    pub answer: Duration,
-    pub check: Duration,
-    pub pause: Duration,
-}
-
-pub const TIMING: Timing = Timing {
-    answer: Duration::from_secs(10),
-    check: Duration::from_secs(2),
-    pause: Duration::from_secs(1),
-};
-
 /// The accessibility bus's socket, in the person's runtime directory, where
 /// AT-SPI's configuration puts it.
-pub fn socket(uid: u32) -> PathBuf {
+pub(super) fn socket(uid: u32) -> PathBuf {
     PathBuf::from(format!("/run/user/{uid}/at-spi/bus"))
 }
 
 /// `at-spi-bus-launcher --launch-immediately`, in the apps' environment and
 /// the person's home, so it finds the session bus. It ends when the thread
 /// that starts it does, so when the launcher does.
-pub fn launcher_command(person: &Account, locale: &str) -> Command {
+pub(super) fn launcher_command(person: &Account, locale: &str) -> Command {
     let mut command = app::app_command(LAUNCHER, person, locale);
     command
         .arg("--launch-immediately")
@@ -85,7 +70,7 @@ pub fn launcher_command(person: &Account, locale: &str) -> Command {
 /// Sets `org.a11y.Status.IsEnabled` to true on the person's session bus so
 /// AccessKit apps (including GPUI) wake and publish their trees, without
 /// turning `ScreenReaderEnabled` on.
-pub fn enable_command(person: &Account, locale: &str) -> Command {
+fn enable_command(person: &Account, locale: &str) -> Command {
     let mut command = app::app_command(GDBUS, person, locale);
     command
         .args([
@@ -110,7 +95,7 @@ pub fn enable_command(person: &Account, locale: &str) -> Command {
 }
 
 /// Runs [`enable_command`] and reports any failure from `gdbus`.
-pub fn enable_status(person: &Account, locale: &str) -> Result<(), String> {
+pub(super) fn enable_status(person: &Account, locale: &str) -> Result<(), String> {
     let output = enable_command(person, locale)
         .output()
         .map_err(|error| error.to_string())?;
@@ -178,11 +163,11 @@ fn try_enable(
 /// then watches it until it ends, as it does when the session bus it is on
 /// ends. Whenever a bus comes up, `enable` sets `org.a11y.Status.IsEnabled`
 /// so AccessKit apps wake.
-pub fn keep_running(
+pub(super) fn keep_running(
     spawn: &mut dyn FnMut() -> io::Result<Child>,
     enable: &mut dyn FnMut() -> Result<(), String>,
     socket: &Path,
-    timing: Timing,
+    timing: BusTiming,
     log: &mut dyn FnMut(&str),
     rounds: Option<usize>,
 ) {
@@ -231,7 +216,6 @@ pub fn keep_running(
                     if !enabled {
                         enabled = try_enable(enable, &mut last_error, log);
                     }
-                    continue;
                 }
                 Err(error) => {
                     let _ = child.kill();
@@ -252,7 +236,7 @@ mod tests {
     use crate::sys::tests::TempDir;
     use std::os::unix::net::UnixListener;
 
-    const QUICK: Timing = Timing {
+    const QUICK: BusTiming = BusTiming {
         answer: Duration::from_secs(5),
         check: Duration::from_millis(20),
         pause: Duration::from_millis(10),

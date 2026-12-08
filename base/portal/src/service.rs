@@ -15,17 +15,17 @@ use zvariant::{OwnedValue, Value};
 
 /// The name `crowbar.portal` gives the portal, and the object path every
 /// portal backend serves.
-pub const NAME: &str = "org.freedesktop.impl.portal.desktop.crowbar";
-pub const PATH: &str = "/org/freedesktop/portal/desktop";
-pub const INTERFACE: &str = "org.freedesktop.impl.portal.Settings";
+pub(crate) const NAME: &str = "org.freedesktop.impl.portal.desktop.crowbar";
+const PATH: &str = "/org/freedesktop/portal/desktop";
+const INTERFACE: &str = "org.freedesktop.impl.portal.Settings";
 
 /// How often the saved appearance is looked at, as the desktop's own apps
 /// look at it.
-pub const INTERVAL: Duration = Duration::from_millis(600);
+pub(crate) const INTERVAL: Duration = Duration::from_millis(600);
 
 #[derive(zbus::DBusError, Debug)]
 #[zbus(prefix = "org.freedesktop.portal.Error")]
-pub enum PortalError {
+enum PortalError {
     #[zbus(error)]
     ZBus(zbus::Error),
     NotFound(String),
@@ -64,7 +64,12 @@ impl Settings {
 /// Serves the backend on `connection` under `name`, and follows the saved
 /// appearance, until the bus closes the connection or the name is lost.
 /// A name another backend holds is an error.
-pub fn serve(connection: Connection, name: &str, mut watcher: Watcher, interval: Duration) -> Result<(), String> {
+pub(crate) fn serve(
+    connection: Connection,
+    name: &str,
+    mut watcher: Watcher,
+    interval: Duration,
+) -> Result<(), String> {
     let scheme = Arc::new(AtomicU32::new(watcher.scheme()));
     connection
         .object_server()

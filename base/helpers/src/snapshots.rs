@@ -183,7 +183,8 @@ fn collect_inventory(store: &Path, pending: Option<&str>) -> Result<serde_json::
 /// Uses a shared flock so concurrent readers (such as Studio Settings and a
 /// thread calling `crowbar snapshots list`) do not conflict with one another,
 /// while still conflicting with exclusive `create`/`rollback` operations.
-pub fn list_inventory() -> std::result::Result<serde_json::Value, (crowbar_ipc::root_helper::RootErrorCode, String)> {
+pub(crate) fn list_inventory()
+-> std::result::Result<serde_json::Value, (crowbar_ipc::root_helper::RootErrorCode, String)> {
     use crowbar_ipc::root_helper::RootErrorCode;
 
     let (store, running) = layout().map_err(|e| (RootErrorCode::Unavailable, e.to_string()))?;
@@ -197,12 +198,6 @@ pub fn list_inventory() -> std::result::Result<serde_json::Value, (crowbar_ipc::
     let boot = selected(&store).map_err(|e| (RootErrorCode::CorruptState, e.to_string()))?;
     let pending = boot.as_deref().filter(|s| *s != running);
     collect_inventory(&store, pending).map_err(|e| (RootErrorCode::IoError, e.to_string()))
-}
-
-fn inventory(store: &Path, pending: Option<&str>) -> Result<()> {
-    let out = collect_inventory(store, pending)?;
-    println!("{out}");
-    Ok(())
 }
 
 fn confirm(op: Change, name: &str) -> Result<()> {
@@ -289,7 +284,7 @@ fn stage(store: &Path, p: &Path, name: &str) -> Result<()> {
 /// A change to Base's snapshot store: making a read-only snapshot of the
 /// running system, or staging one to restore at the next boot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Change {
+pub(crate) enum Change {
     Create,
     Restore,
 }
@@ -299,7 +294,7 @@ type ChangeError = (crowbar_ipc::root_helper::RootErrorCode, String);
 /// Makes the change, already confirmed, holding the store's exclusive lock.
 /// The root helper calls this on Fulcrum's yes; the command line calls it
 /// once the person types `yes` at the terminal.
-pub fn change(op: Change, name: &str) -> std::result::Result<(), ChangeError> {
+pub(crate) fn change(op: Change, name: &str) -> std::result::Result<(), ChangeError> {
     use crowbar_ipc::root_helper::RootErrorCode;
     let io = |e: Box<dyn Error>| (RootErrorCode::IoError, e.to_string());
     let conflict = |m: &str| (RootErrorCode::Conflict, m.to_string());
@@ -340,13 +335,9 @@ pub fn change(op: Change, name: &str) -> std::result::Result<(), ChangeError> {
 fn run(args: &[String]) -> Result<()> {
     let (op, name) = match args {
         [op] if op == "list" => {
-            let (store, running) = layout()?;
-            let lock = File::open(&store)?;
-            lock.try_lock_shared()
-                .map_err(|_| "Another snapshot operation is in progress")?;
-            let boot = selected(&store)?;
-            let pending = boot.as_deref().filter(|s| *s != running);
-            return inventory(&store, pending);
+            let out = list_inventory().map_err(|(_, message)| message)?;
+            println!("{out}");
+            return Ok(());
         }
         [op, name] if op == "create" && label(name) => (Change::Create, name.as_str()),
         [op, name] if op == "rollback" && label(name) => (Change::Restore, name.as_str()),
@@ -356,7 +347,7 @@ fn run(args: &[String]) -> Result<()> {
     change(op, name).map_err(|(_, message)| message.into())
 }
 
-pub fn main(args: &[String]) -> std::result::Result<(), String> {
+pub(crate) fn main(args: &[String]) -> std::result::Result<(), String> {
     run(args).map_err(|e| e.to_string())
 }
 

@@ -3,7 +3,7 @@
 
 use std::ffi::{CStr, CString, c_char};
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -11,46 +11,23 @@ use std::process::Command;
 
 /// An account, as /etc/passwd lists it.
 #[derive(Clone, Debug)]
-pub struct Account {
-    pub name: String,
-    pub uid: u32,
-    pub gid: u32,
-    pub dir: PathBuf,
-    pub shell: String,
+pub(crate) struct Account {
+    pub(crate) name: String,
+    pub(crate) uid: u32,
+    pub(crate) gid: u32,
+    pub(crate) dir: PathBuf,
+    pub(crate) shell: String,
 }
 
 /// This process's real user ID.
-pub fn uid() -> u32 {
+pub(crate) fn uid() -> u32 {
     // SAFETY: getuid cannot fail.
     unsafe { libc::getuid() }
 }
 
 /// The user ID of the process at the other end of a Unix socket, as the
 /// kernel recorded it when the connection was made.
-pub use crowbar_ipc::peer_uid;
-
-/// The process ID at the other end of a Unix socket, as the kernel recorded
-/// it: for a connection to a listening socket, the process that began to
-/// listen.
-pub fn peer_pid(socket: &impl AsRawFd) -> io::Result<u32> {
-    // SAFETY: an all-zero ucred is valid; getsockopt fills it in.
-    let mut credentials: libc::ucred = unsafe { std::mem::zeroed() };
-    let mut size = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: the buffer and its size describe `credentials`.
-    let result = unsafe {
-        libc::getsockopt(
-            socket.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&mut credentials as *mut libc::ucred).cast(),
-            &mut size,
-        )
-    };
-    if result != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(credentials.pid as u32)
-}
+pub(crate) use crowbar_ipc::peer_uid;
 
 /// Looks an account up with `getpwnam_r` or `getpwuid_r`, given as `call`.
 fn lookup(
@@ -83,19 +60,19 @@ fn lookup(
     }
 }
 
-pub fn account_by_name(name: &str) -> io::Result<Option<Account>> {
+pub(crate) fn account_by_name(name: &str) -> io::Result<Option<Account>> {
     let Ok(name) = CString::new(name) else { return Ok(None) };
     // SAFETY: the name ends in NUL, and the buffers are as large as we say.
     lookup(|entry, buffer, size, found| unsafe { libc::getpwnam_r(name.as_ptr(), entry, buffer, size, found) })
 }
 
-pub fn account_by_uid(uid: u32) -> io::Result<Option<Account>> {
+pub(crate) fn account_by_uid(uid: u32) -> io::Result<Option<Account>> {
     // SAFETY: the buffers are as large as we say.
     lookup(|entry, buffer, size, found| unsafe { libc::getpwuid_r(uid, entry, buffer, size, found) })
 }
 
 /// The account, or an error that names it.
-pub fn require(account: io::Result<Option<Account>>, what: &str) -> Result<Account, String> {
+pub(crate) fn require(account: io::Result<Option<Account>>, what: &str) -> Result<Account, String> {
     account
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("no account {what}"))
@@ -103,7 +80,7 @@ pub fn require(account: io::Result<Option<Account>>, what: &str) -> Result<Accou
 
 /// A listening socket at `path`, in place of anything there before, owned by
 /// `owner` and `gid`, which only they may use.
-pub fn listen_as(path: &Path, owner: u32, gid: u32) -> io::Result<UnixListener> {
+pub(crate) fn listen_as(path: &Path, owner: u32, gid: u32) -> io::Result<UnixListener> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
         _ => {}
@@ -149,7 +126,7 @@ fn take_account(uid: libc::uid_t, gid: libc::gid_t, groups: &[libc::gid_t]) -> i
 
 /// Has the command run as this account, with its groups, while this process
 /// stays as it is.
-pub fn run_as(command: &mut Command, account: &Account) -> io::Result<()> {
+pub(crate) fn run_as(command: &mut Command, account: &Account) -> io::Result<()> {
     let groups = groups_of(account)?;
     let (uid, gid) = (account.uid, account.gid);
     // SAFETY: take_account makes only system calls, as pre_exec requires.
@@ -160,7 +137,7 @@ pub fn run_as(command: &mut Command, account: &Account) -> io::Result<()> {
 }
 
 /// Drops root for this account and its groups, for good.
-pub fn become_account(account: &Account) -> io::Result<()> {
+pub(crate) fn become_account(account: &Account) -> io::Result<()> {
     take_account(account.uid, account.gid, &groups_of(account)?)?;
     let check = |rc: libc::c_int| {
         if rc == 0 {
@@ -184,21 +161,8 @@ pub fn become_account(account: &Account) -> io::Result<()> {
     Ok(())
 }
 
-/// Opens `name` in the directory `at` (or the working directory, for
-/// `AT_FDCWD`), following no symbolic link.
-pub fn open_at(at: RawFd, name: &str, flags: libc::c_int) -> io::Result<OwnedFd> {
-    let name = CString::new(name)?;
-    // SAFETY: a NUL-ended name, and a descriptor we hold or AT_FDCWD.
-    let fd = unsafe { libc::openat(at, name.as_ptr(), flags | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: openat just gave us this descriptor.
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
-}
-
 /// Has the command start in a session of its own, as a login's would.
-pub fn new_session(command: &mut Command) {
+pub(crate) fn new_session(command: &mut Command) {
     // SAFETY: setsid is async-signal-safe, as pre_exec requires.
     unsafe {
         command.pre_exec(|| {
@@ -214,7 +178,7 @@ pub fn new_session(command: &mut Command) {
 /// Has the command's process sent SIGTERM when the thread that starts it
 /// ends, as it does when the process ends. If this process has ended before
 /// the command runs, the command does not run.
-pub fn end_with_parent(command: &mut Command) {
+pub(crate) fn end_with_parent(command: &mut Command) {
     // SAFETY: a plain system call, before the fork.
     let parent = unsafe { libc::getpid() };
     // SAFETY: prctl and getppid are async-signal-safe, as pre_exec requires.
@@ -233,13 +197,13 @@ pub fn end_with_parent(command: &mut Command) {
 }
 
 /// Sends init SIGINT, as the kernel does for Ctrl+Alt+Del on a console.
-pub fn ctrl_alt_del_to_init() {
+pub(crate) fn ctrl_alt_del_to_init() {
     // SAFETY: a plain system call.
     unsafe { libc::kill(1, libc::SIGINT) };
 }
 
 /// Kills every process in the process group `leader` leads.
-pub fn kill_process_group(leader: u32) {
+pub(crate) fn kill_process_group(leader: u32) {
     let Ok(pgid) = i32::try_from(leader) else {
         return;
     };
@@ -251,7 +215,7 @@ pub fn kill_process_group(leader: u32) {
 }
 
 /// Lets a descriptor pass to the program this process becomes.
-pub fn keep_across_exec(fd: &impl AsRawFd) -> io::Result<()> {
+pub(crate) fn keep_across_exec(fd: &impl AsRawFd) -> io::Result<()> {
     // SAFETY: F_SETFD on a descriptor we hold.
     if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, 0) } != 0 {
         return Err(io::Error::last_os_error());
@@ -260,16 +224,16 @@ pub fn keep_across_exec(fd: &impl AsRawFd) -> io::Result<()> {
 }
 
 #[cfg(test)]
-pub mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::os::unix::net::UnixStream;
 
     /// A fresh, empty directory under the system's temporary one, removed
     /// when dropped.
-    pub struct TempDir(pub std::path::PathBuf);
+    pub(crate) struct TempDir(pub(crate) std::path::PathBuf);
 
     impl TempDir {
-        pub fn new() -> TempDir {
+        pub(crate) fn new() -> TempDir {
             static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let path = std::env::temp_dir().join(format!("crowbar-helpers-{}-{n}", std::process::id()));
@@ -286,7 +250,7 @@ pub mod tests {
     }
 
     /// Makes a named pipe at `path`.
-    pub fn mkfifo(path: &Path) {
+    pub(crate) fn mkfifo(path: &Path) {
         let path = CString::new(path.to_str().unwrap()).unwrap();
         // SAFETY: a NUL-ended path.
         assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);

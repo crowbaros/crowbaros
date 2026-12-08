@@ -21,7 +21,7 @@ const SHELL_PROGRAM: &str = "/usr/local/bin/crowbaros-shell";
 /// A connection to the socket at `path`, served by `compositor_uid`. While
 /// the compositor is not yet listening, it tries again, `attempts` times in
 /// all, `delay` apart.
-pub fn connect(path: &Path, compositor_uid: u32, attempts: u32, delay: Duration) -> io::Result<UnixStream> {
+fn connect(path: &Path, compositor_uid: u32, attempts: u32, delay: Duration) -> io::Result<UnixStream> {
     for _ in 0..attempts {
         match UnixStream::connect(path) {
             Ok(channel) => {
@@ -46,7 +46,7 @@ pub fn connect(path: &Path, compositor_uid: u32, attempts: u32, delay: Duration)
 }
 
 /// `crowbar-shell-connect`, as the shell's runit service starts it.
-pub fn main(args: &[String]) -> Result<(), String> {
+pub(crate) fn main(args: &[String]) -> Result<(), String> {
     if !args.is_empty() {
         return Err("usage: crowbar-shell-connect".into());
     }

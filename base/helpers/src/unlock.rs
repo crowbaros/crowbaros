@@ -37,10 +37,10 @@ const COMPOSITOR: &str = "/run/crowbar-trusted/unlock/compositor";
 const SHELL: &str = "crowbar-shell";
 const WRONG_PAUSE: Duration = Duration::from_secs(2);
 
-pub const MAX_PASSWORD: usize = 1024;
+const MAX_PASSWORD: usize = 1024;
 
 /// What the helper asks of the system, so a test can stand in for it.
-pub trait Authority {
+trait Authority {
     /// The person's password hash from /etc/shadow, or None when there is no
     /// person's account.
     fn stored_hash(&self) -> Option<Vec<u8>>;
@@ -55,14 +55,14 @@ pub trait Authority {
 }
 
 /// Unlocks the person's keyring with a password, on a thread of its own.
-pub type Keyring = Arc<dyn Fn(&Password) -> Result<(), String> + Send + Sync>;
+type Keyring = Arc<dyn Fn(&Password) -> Result<(), String> + Send + Sync>;
 
 /// A password the shell sent, cleared from memory when dropped.
-pub struct Password(String);
+struct Password(String);
 
 impl Password {
     /// The password, to check or to hand on.
-    pub fn as_str(&self) -> &str {
+    fn as_str(&self) -> &str {
         &self.0
     }
 }
@@ -72,28 +72,6 @@ impl Drop for Password {
         let mut bytes = std::mem::take(&mut self.0).into_bytes();
         zeroize_bytes(&mut bytes);
     }
-}
-
-/// Whether the password matches the stored hash. A locked or empty field
-/// matches nothing: `!`, `*`, or nothing at all.
-pub fn password_matches(password: &[u8], stored: Option<&[u8]>) -> bool {
-    match stored {
-        Some(stored) if !stored.is_empty() && !stored.starts_with(b"!") && !stored.starts_with(b"*") => {
-            crypt::matches(password, stored)
-        }
-        _ => false,
-    }
-}
-
-/// The hash /etc/shadow's contents hold for this account.
-pub fn shadow_hash(shadow: &[u8], account: &str) -> Option<Vec<u8>> {
-    shadow.split(|&b| b == b'\n').find_map(|line| {
-        let mut fields = line.split(|&b| b == b':');
-        (fields.next()? == account.as_bytes())
-            .then(|| fields.next())
-            .flatten()
-            .map(<[u8]>::to_vec)
-    })
 }
 
 /// The password in one request line, which is cleared once read.
@@ -115,7 +93,7 @@ fn read_password(stream: &mut impl Read) -> Result<Password, String> {
 /// The reply to one connection from a peer with this user ID, and the
 /// password, when it matched and the desktop unlocked. Only the shell's is
 /// read.
-pub fn answer(
+fn answer(
     peer: u32,
     shell_uid: u32,
     stream: &mut impl Read,
@@ -129,7 +107,7 @@ pub fn answer(
         Err(error) => return (request::refusal(error), None),
     };
     if password.as_str().chars().count() > MAX_PASSWORD
-        || !password_matches(password.as_str().as_bytes(), authority.stored_hash().as_deref())
+        || !crypt::password_matches(password.as_str().as_bytes(), authority.stored_hash().as_deref())
     {
         authority.pause();
         return (request::refusal("Wrong password"), None);
@@ -144,7 +122,7 @@ pub fn answer(
 /// Unlocks the person's keyring with the password that matched, and logs
 /// whether it did, never the password. A keyring that stays locked, as one
 /// whose password is no longer the login's does, leaves the desktop as it is.
-pub fn unlock_keyring_and_log(keyring: &Keyring, password: Password) {
+fn unlock_keyring_and_log(keyring: &Keyring, password: Password) {
     match keyring(&password) {
         Ok(()) => println!("KEYRING unlocked"),
         Err(error) => println!("KEYRING stayed locked: {error}"),
@@ -156,7 +134,7 @@ pub fn unlock_keyring_and_log(keyring: &Keyring, password: Password) {
 /// when the bus or the daemon hangs, and the shell waits for its answer
 /// less than that, so the next unlock of the desktop must not wait for it.
 #[derive(Default)]
-pub struct KeyringOpener {
+struct KeyringOpener {
     busy: Arc<AtomicBool>,
 }
 
@@ -175,7 +153,7 @@ impl KeyringOpener {
     /// this one is skipped and its password cleared at once: the one running
     /// has the same person's password, and a second daemon started beside it
     /// would only race it. The skip is logged.
-    pub fn open(&self, keyring: Keyring, password: Password) -> Option<JoinHandle<()>> {
+    fn open(&self, keyring: Keyring, password: Password) -> Option<JoinHandle<()>> {
         if self.busy.swap(true, Ordering::AcqRel) {
             println!("KEYRING skipped: an unlock before this one is still unlocking it");
             return None;
@@ -197,7 +175,7 @@ impl KeyringOpener {
 
 /// Answers one connection on the helper's socket, logs whether it unlocked,
 /// and returns the thread that unlocks the keyring, if one started.
-pub fn serve_one(
+fn serve_one(
     listener: &UnixListener,
     shell_uid: u32,
     authority: &mut impl Authority,
@@ -226,7 +204,7 @@ struct System;
 impl Authority for System {
     fn stored_hash(&self) -> Option<Vec<u8>> {
         let person = sys::account_by_uid(crate::PERSON_UID).ok()??;
-        shadow_hash(&std::fs::read("/etc/shadow").ok()?, &person.name)
+        crypt::shadow_hash(&std::fs::read("/etc/shadow").ok()?, &person.name)
     }
     fn tell_compositor(&mut self, op: &str) -> Result<(), String> {
         tell_compositor(Path::new(COMPOSITOR), op)
@@ -257,7 +235,7 @@ const MAX_COMPOSITOR_MESSAGE: usize = 4096;
 
 /// Sends `lock` or `unlock` to the compositor at `path`, and returns its
 /// refusal, if any.
-pub fn tell_compositor(path: &Path, op: &str) -> Result<(), String> {
+fn tell_compositor(path: &Path, op: &str) -> Result<(), String> {
     let reply = (|| -> std::io::Result<Value> {
         let mut connection = UnixStream::connect(path)?;
         connection.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -278,7 +256,7 @@ pub fn tell_compositor(path: &Path, op: &str) -> Result<(), String> {
 }
 
 /// `crowbar-unlock [lock | hash PASSWORD]`.
-pub fn main(args: &[String]) -> Result<(), String> {
+pub(crate) fn main(args: &[String]) -> Result<(), String> {
     match args {
         [] => {
             let shell = sys::require(sys::account_by_name(SHELL), SHELL)?;
@@ -525,16 +503,6 @@ mod tests {
     }
 
     #[test]
-    fn a_locked_or_empty_account_matches_nothing() {
-        let stored = crypt::hash(b"crowbar").unwrap();
-        let locked = [b"!".as_slice(), &stored].concat();
-        for stored in [Some(locked), Some(b"*".to_vec()), Some(vec![]), None] {
-            assert!(!password_matches(b"crowbar", stored.as_deref()), "{stored:?}");
-            assert!(!password_matches(b"", stored.as_deref()), "{stored:?}");
-        }
-    }
-
-    #[test]
     fn an_account_from_the_account_file_does_not_take_the_lab_password() {
         let mut fake = Fake::new("their own");
         assert_eq!(
@@ -589,15 +557,6 @@ mod tests {
             assert_eq!(reply, json!({"ok": false, "error": "Only the shell may ask to unlock"}));
         }
         assert!(fake.told.is_empty());
-    }
-
-    #[test]
-    fn the_persons_hash_is_found_by_name_in_shadow() {
-        let shadow = b"root:!:19000::::::\njim:$6$salt$hash:19000:0:99999:7:::\njimmy:*:1::::::\n";
-        assert_eq!(shadow_hash(shadow, "jim").as_deref(), Some(b"$6$salt$hash".as_slice()));
-        assert_eq!(shadow_hash(shadow, "jimmy").as_deref(), Some(b"*".as_slice()));
-        assert_eq!(shadow_hash(shadow, "ji"), None);
-        assert_eq!(shadow_hash(shadow, "alex"), None);
     }
 
     /// Asks a helper serving at `path` with one password, as the shell does.

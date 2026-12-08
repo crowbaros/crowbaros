@@ -22,15 +22,16 @@
 
 mod accessibility_bus;
 pub(crate) mod app;
-pub(crate) mod launcher_entries;
+mod entries;
 mod person_state;
+mod protocol;
 mod quick_controls;
 mod session_bus;
 
 use crate::request;
 use crate::sys::{self, Account};
-pub use quick_controls::PowerAction;
-use serde::Deserialize;
+use protocol::{PersonRequest, Request};
+use quick_controls::PowerAction;
 use serde_json::{Value, json};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -45,23 +46,39 @@ const SHELL: &str = "crowbar-shell";
 /// Longest request line accepted on the person's launch socket, newline included.
 const MAX_PERSON_REQUEST: usize = crowbar_ipc::line::MAX_LAUNCH_REQUEST_BYTES;
 
+/// How long the launcher waits for a bus to answer, how often it asks a
+/// running one whether it still does, and how long it pauses after one ends
+/// before it starts the next.
+#[derive(Clone, Copy, Debug)]
+struct BusTiming {
+    answer: Duration,
+    check: Duration,
+    pause: Duration,
+}
+
+const BUS_TIMING: BusTiming = BusTiming {
+    answer: Duration::from_secs(10),
+    check: Duration::from_secs(2),
+    pause: Duration::from_secs(1),
+};
+
 /// Where the person's own programs (such as `crowbar apps start`) reach the
 /// launcher service, inside the person's private runtime directory.
-pub fn person_socket(uid: u32) -> PathBuf {
+fn person_socket(uid: u32) -> PathBuf {
     PathBuf::from(format!("/run/user/{uid}/crowbar-launcher/socket"))
 }
 
 /// Captured result of running a short-lived tool command (`wpctl`, `dbus-send`).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CommandOutput {
-    pub success: bool,
-    pub stdout: Vec<u8>,
-    pub stderr: Vec<u8>,
+struct CommandOutput {
+    pub(super) success: bool,
+    pub(super) stdout: Vec<u8>,
+    pub(super) stderr: Vec<u8>,
 }
 
 /// Port for external commands executed by the launcher service so every
 /// operation in `answer()` is testable in-process.
-pub trait CommandRunner {
+trait CommandRunner {
     /// Launches a detached command in its own session (`gio launch`).
     fn launch(&mut self, command: &mut Command) -> Result<(), String>;
     /// Runs a short-lived tool command and returns its captured output.
@@ -90,88 +107,6 @@ impl CommandRunner for SystemRunner {
     fn power(&mut self, action: PowerAction) -> Result<(), String> {
         quick_controls::ask_root_helper(action)
     }
-}
-
-fn deserialize_non_null_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    String::deserialize(deserializer).map(Some)
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-enum Request {
-    Themes {},
-    ApplyTheme {
-        id: String,
-        #[serde(default, deserialize_with = "deserialize_non_null_string")]
-        background: Option<String>,
-    },
-    CycleBackground {},
-    Appearance {},
-    WallpaperInfo {},
-    WallpaperData {
-        revision: String,
-    },
-    InputPreferences {},
-    PowerPreferences {},
-    DrawerPlace {},
-    SaveDrawerPlace {
-        fraction: Option<f64>,
-        popped: bool,
-    },
-    DockPins {},
-    SaveDockPins {
-        pins: Vec<String>,
-    },
-    LauncherEntries {},
-    Launch {
-        desktop: String,
-        #[serde(default)]
-        args: Vec<String>,
-    },
-    SaveScreenshot {
-        stamp: String,
-        bytes: u64,
-    },
-    OpenScreenshot {
-        name: String,
-    },
-    QuickStatus {},
-    SetVolume {
-        percent: u64,
-    },
-    StepVolume {
-        delta: i64,
-    },
-    ToggleMute {},
-    ToggleMicMute {},
-    SetBrightness {
-        percent: u64,
-    },
-    StepBrightness {
-        delta: i64,
-    },
-    SetWifiPower {
-        powered: bool,
-    },
-    SetBluetoothPower {
-        powered: bool,
-    },
-    Power {
-        action: PowerAction,
-    },
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-enum PersonRequest {
-    Launch {
-        desktop: String,
-        #[serde(default)]
-        args: Vec<String>,
-    },
 }
 
 fn run_launch_request(
@@ -217,9 +152,10 @@ fn dispatch(
         Request::SaveDrawerPlace { fraction, popped } => person_state::save_drawer_place(person, fraction, popped),
         Request::DockPins {} => Ok(json!({"ok": true, "pins": person_state::dock_pins(&person.dir, person.uid)?})),
         Request::SaveDockPins { pins } => person_state::save_dock_pins(person, &pins),
-        Request::LauncherEntries {} => {
-            launcher_entries::reply(&launcher_entries::Places::for_person(person), &app::app_path(person))
-        }
+        Request::LauncherEntries {} => Ok(entries::reply(
+            &entries::Places::for_person(person),
+            &app::app_path(person),
+        )),
         Request::Launch { desktop, args } => run_launch_request(&desktop, &args, person, runner),
         Request::SaveScreenshot { stamp, bytes } => {
             let name = crowbar_fs::screenshot::save(&person.dir, &stamp, bytes, payload).map_err(|e| e.to_string())?;
@@ -258,7 +194,7 @@ fn dispatch(
 
 /// The reply to one connection from a peer with this user ID. Only the
 /// shell's is read.
-pub fn answer(
+fn answer(
     peer: u32,
     shell_uid: u32,
     stream: &mut impl Read,
@@ -284,7 +220,7 @@ pub fn answer(
 
 /// The reply to one connection on the person's launch socket. Only the
 /// person's account is served, and only `launch` requests are accepted.
-pub fn answer_person(peer: u32, stream: &mut impl Read, person: &Account, runner: &mut dyn CommandRunner) -> Value {
+fn answer_person(peer: u32, stream: &mut impl Read, person: &Account, runner: &mut dyn CommandRunner) -> Value {
     let reply = (|| {
         if peer != person.uid {
             return Err("Only the person's account may make a request".to_string());
@@ -303,7 +239,7 @@ pub fn answer_person(peer: u32, stream: &mut impl Read, person: &Account, runner
 }
 
 /// Answers one connection on the launcher's shell socket.
-pub fn serve_one(
+fn serve_one(
     listener: &UnixListener,
     shell_uid: u32,
     person: &Account,
@@ -323,7 +259,7 @@ pub fn serve_one(
 }
 
 /// Answers one connection on the launcher's person socket.
-pub fn serve_one_person(listener: &UnixListener, person: &Account, runner: &mut dyn CommandRunner) {
+fn serve_one_person(listener: &UnixListener, person: &Account, runner: &mut dyn CommandRunner) {
     let Ok((mut connection, _)) = listener.accept() else {
         return;
     };
@@ -353,7 +289,7 @@ fn listen_person(path: &Path) -> io::Result<UnixListener> {
 
 /// `crowbar-launcher`, as runit starts it, or `crowbar-launcher as-app`, as
 /// the Harness's service does.
-pub fn main(args: &[String]) -> Result<(), String> {
+pub(crate) fn main(args: &[String]) -> Result<(), String> {
     let uid = crate::PERSON_UID;
     if let Some(("as-app", command)) = args.split_first().map(|(first, rest)| (first.as_str(), rest)) {
         let person = sys::require(sys::account_by_uid(uid), &format!("with user ID {uid}"))?;
@@ -404,19 +340,17 @@ fn start_session_bus(person: &Account) {
         move || session_bus::daemon_command(&socket, &person, &locale).spawn()
     };
     let mut log = |line: &str| eprintln!("crowbar-launcher: {line}");
-    let first = session_bus::start(&mut spawn, &socket, session_bus::TIMING)
+    let first = session_bus::start(&mut spawn, &socket, BUS_TIMING)
         .inspect(|bus| {
             log(&format!(
                 "The session bus answers at {}, as process {}",
                 socket.display(),
                 bus.id()
-            ))
+            ));
         })
         .inspect_err(|error| log(error))
         .ok();
-    std::thread::spawn(move || {
-        session_bus::keep_running(first, &mut spawn, &socket, session_bus::TIMING, &mut log, None)
-    });
+    std::thread::spawn(move || session_bus::keep_running(first, &mut spawn, &socket, BUS_TIMING, &mut log, None));
 }
 
 /// Keeps the person's accessibility bus running, from a thread of its own,
@@ -429,32 +363,22 @@ fn start_accessibility_bus(person: &Account) {
         let mut spawn = || accessibility_bus::launcher_command(&person, &locale).spawn();
         let mut enable = || accessibility_bus::enable_status(&person, &locale);
         let mut log = |line: &str| eprintln!("crowbar-launcher: {line}");
-        accessibility_bus::keep_running(
-            &mut spawn,
-            &mut enable,
-            &socket,
-            accessibility_bus::TIMING,
-            &mut log,
-            None,
-        )
+        accessibility_bus::keep_running(&mut spawn, &mut enable, &socket, BUS_TIMING, &mut log, None);
     });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::launcher::app::{app_environment, as_app, desktop_path, system_locale};
-    use crate::launcher::person_state::appearance;
     use crate::sys::tests::TempDir;
     use base64::Engine;
     use crowbar_actions::power::PowerAct;
     use crowbar_theme::wallpaper;
     use serde_json::json;
     use std::collections::VecDeque;
-    use std::fs::File;
     use std::path::PathBuf;
 
-    type OutputHandler = Box<dyn FnMut(&RecordedCommand) -> Result<CommandOutput, String>>;
+    type OutputHandler = Box<dyn FnMut(&RecordedCommand) -> CommandOutput>;
 
     const SHELL_UID: u32 = 1001;
 
@@ -510,32 +434,28 @@ mod tests {
                 powered: Vec::new(),
                 outputs_ran: Vec::new(),
                 launch_result: Ok(()),
-                output_handler: Box::new(|_| {
-                    Ok(CommandOutput {
-                        success: false,
-                        stdout: Vec::new(),
-                        stderr: Vec::new(),
-                    })
+                output_handler: Box::new(|_| CommandOutput {
+                    success: false,
+                    stdout: Vec::new(),
+                    stderr: Vec::new(),
                 }),
             }
         }
 
-        fn with_outputs(mut responses: VecDeque<Result<CommandOutput, String>>) -> Self {
+        fn with_outputs(mut responses: VecDeque<CommandOutput>) -> Self {
             Self {
                 output_handler: Box::new(move |_| {
-                    responses.pop_front().unwrap_or_else(|| {
-                        Ok(CommandOutput {
-                            success: false,
-                            stdout: Vec::new(),
-                            stderr: Vec::new(),
-                        })
+                    responses.pop_front().unwrap_or_else(|| CommandOutput {
+                        success: false,
+                        stdout: Vec::new(),
+                        stderr: Vec::new(),
                     })
                 }),
                 ..Self::new()
             }
         }
 
-        fn with_handler(handler: impl FnMut(&RecordedCommand) -> Result<CommandOutput, String> + 'static) -> Self {
+        fn with_handler(handler: impl FnMut(&RecordedCommand) -> CommandOutput + 'static) -> Self {
             Self {
                 output_handler: Box::new(handler),
                 ..Self::new()
@@ -553,7 +473,7 @@ mod tests {
             let recorded = RecordedCommand::from_command(command);
             let res = (self.output_handler)(&recorded);
             self.outputs_ran.push(recorded);
-            res
+            Ok(res)
         }
 
         fn power(&mut self, action: PowerAction) -> Result<(), String> {
@@ -562,20 +482,20 @@ mod tests {
         }
     }
 
-    fn ok_out(stdout: &str) -> Result<CommandOutput, String> {
-        Ok(CommandOutput {
+    fn ok_out(stdout: &str) -> CommandOutput {
+        CommandOutput {
             success: true,
             stdout: stdout.as_bytes().to_vec(),
             stderr: Vec::new(),
-        })
+        }
     }
 
-    fn fail_out(stderr: &str) -> Result<CommandOutput, String> {
-        Ok(CommandOutput {
+    fn fail_out(stderr: &str) -> CommandOutput {
+        CommandOutput {
             success: false,
             stdout: Vec::new(),
             stderr: stderr.as_bytes().to_vec(),
-        })
+        }
     }
 
     /// The reply to `line` from `peer`, and every command recorded (both launched and output).
@@ -603,9 +523,6 @@ mod tests {
         }
         fn folder(&self) -> PathBuf {
             self.dir.0.join(".config/crowbaros")
-        }
-        fn read(&self, uid: u32) -> Result<Option<serde_json::Value>, String> {
-            appearance(self.path(), uid)
         }
     }
 
@@ -709,7 +626,7 @@ mod tests {
         assert_eq!(reply["ok"], true, "{reply}");
         assert_eq!(reply["entries"][0]["id"], "mine.desktop");
         assert_eq!(reply["entries"][0]["path"], entry.to_str().unwrap());
-        assert!(reply.to_string().len() < launcher_entries::MAX_REPLY_BYTES);
+        assert!(reply.to_string().len() < entries::MAX_REPLY_BYTES);
         assert!(ran.is_empty());
         for (line, peer) in [
             (json!({"op": "launcher_entries"}), SHELL_UID + 1),
@@ -802,113 +719,6 @@ mod tests {
             );
             assert!(ran.is_empty());
         }
-    }
-
-    #[test]
-    fn zero_arg_requests_use_struct_variants_and_reject_extra_fields() {
-        for op in [
-            "themes",
-            "cycle_background",
-            "appearance",
-            "wallpaper_info",
-            "input_preferences",
-            "power_preferences",
-            "drawer_place",
-            "dock_pins",
-            "launcher_entries",
-            "quick_status",
-            "toggle_mute",
-            "toggle_mic_mute",
-        ] {
-            let err = serde_json::from_value::<Request>(json!({ "op": op, "extra": true }));
-            assert!(err.is_err(), "{op} must reject unknown fields");
-        }
-
-        let src = include_str!("mod.rs");
-        for enum_head in ["enum Request {", "enum PersonRequest {"] {
-            let body = src.split_once(enum_head).unwrap().1;
-            let mut depth = 1usize;
-            let mut prev_non_ws = '{';
-            let mut chars = body.chars().peekable();
-            while let Some(c) = chars.next() {
-                if c == '/' && chars.peek() == Some(&'/') {
-                    for nc in chars.by_ref() {
-                        if nc == '\n' {
-                            break;
-                        }
-                    }
-                    continue;
-                }
-                if c == '"' {
-                    while let Some(sc) = chars.next() {
-                        if sc == '\\' {
-                            let _ = chars.next();
-                        } else if sc == '"' {
-                            break;
-                        }
-                    }
-                    prev_non_ws = '"';
-                    continue;
-                }
-                if c == '#' && chars.peek() == Some(&'[') {
-                    chars.next();
-                    let mut bracket = 1usize;
-                    while let Some(ac) = chars.next() {
-                        if ac == '"' {
-                            while let Some(sc) = chars.next() {
-                                if sc == '\\' {
-                                    let _ = chars.next();
-                                } else if sc == '"' {
-                                    break;
-                                }
-                            }
-                        } else if ac == '[' {
-                            bracket += 1;
-                        } else if ac == ']' {
-                            bracket -= 1;
-                            if bracket == 0 {
-                                break;
-                            }
-                        }
-                    }
-                    continue;
-                }
-                match c {
-                    '{' => {
-                        depth += 1;
-                        prev_non_ws = '{';
-                    }
-                    '}' => {
-                        if depth == 1 && prev_non_ws != '{' && prev_non_ws != ',' && prev_non_ws != '}' {
-                            panic!("{enum_head} contains a non-struct variant");
-                        }
-                        depth -= 1;
-                        if depth == 0 {
-                            break;
-                        }
-                        prev_non_ws = '}';
-                    }
-                    ',' if depth == 1 => {
-                        assert_eq!(
-                            prev_non_ws, '}',
-                            "{enum_head} variants must use struct syntax `{{}}` so serde deny_unknown_fields applies"
-                        );
-                        prev_non_ws = ',';
-                    }
-                    c if !c.is_whitespace() => prev_non_ws = c,
-                    _ => {}
-                }
-            }
-            assert_eq!(depth, 0);
-        }
-    }
-
-    #[test]
-    fn absent_and_regular_preferences() {
-        let home = Home::new();
-        assert_eq!(home.read(crate::sys::uid()), Ok(None));
-        std::fs::write(home.folder().join("appearance.json"), r#"{"theme":"light"}"#).unwrap();
-        assert_eq!(home.read(crate::sys::uid()), Ok(Some(json!({"theme": "light"}))));
     }
 
     fn save_wallpaper(home: &Home, revision: [u8; 16]) -> Vec<u8> {
@@ -1160,251 +970,6 @@ mod tests {
     }
 
     #[test]
-    fn a_replaced_or_removed_wallpaper_is_not_returned_under_an_old_revision() {
-        let home = Home::new();
-        let original = save_wallpaper(&home, [0xab; 16]);
-        let (old, _) = wallpaper::decode(&original).unwrap();
-        save_wallpaper(&home, [0xcd; 16]);
-        assert!(person_state::wallpaper_data(home.path(), sys::uid(), &old.revision).is_err());
-        std::fs::remove_file(home.folder().join(wallpaper::FILE_NAME)).unwrap();
-        assert!(person_state::wallpaper_data(home.path(), sys::uid(), &old.revision).is_err());
-    }
-
-    #[test]
-    fn wallpaper_rejects_symlinks_in_the_file_and_both_config_directories() {
-        let home = Home::new();
-        let file = home.folder().join(wallpaper::FILE_NAME);
-        let outside = home.path().join("unrelated.rgba");
-        std::fs::write(&outside, wallpaper::encode(1, 1, [0; 16], &[0; 4]).unwrap()).unwrap();
-        std::os::unix::fs::symlink(&outside, &file).unwrap();
-        assert!(person_state::wallpaper_info(home.path(), sys::uid()).is_err());
-        assert!(person_state::wallpaper_data(home.path(), sys::uid(), &"00".repeat(16)).is_err());
-        std::fs::remove_file(&file).unwrap();
-        for directory in [home.folder(), home.path().join(".config")] {
-            let moved = home.path().join("moved");
-            std::fs::rename(&directory, &moved).unwrap();
-            std::os::unix::fs::symlink(&moved, &directory).unwrap();
-            assert!(person_state::wallpaper_info(home.path(), sys::uid()).is_err());
-            std::fs::remove_file(&directory).unwrap();
-            std::fs::rename(&moved, &directory).unwrap();
-        }
-    }
-
-    #[test]
-    fn wallpaper_rejects_special_files_wrong_owners_and_hard_links() {
-        let home = Home::new();
-        let file = home.folder().join(wallpaper::FILE_NAME);
-        crate::sys::tests::mkfifo(&file);
-        assert!(person_state::wallpaper_info(home.path(), sys::uid()).is_err());
-        std::fs::remove_file(&file).unwrap();
-        std::fs::create_dir(&file).unwrap();
-        assert!(person_state::wallpaper_info(home.path(), sys::uid()).is_err());
-        std::fs::remove_dir(&file).unwrap();
-        save_wallpaper(&home, [0; 16]);
-        assert!(person_state::wallpaper_info(home.path(), sys::uid() + 1).is_err());
-        std::fs::hard_link(&file, home.path().join("second.rgba")).unwrap();
-        assert!(person_state::wallpaper_info(home.path(), sys::uid()).is_err());
-    }
-
-    #[test]
-    fn wallpaper_rejects_malformed_and_oversized_files_before_returning_pixels() {
-        let home = Home::new();
-        let file = home.folder().join(wallpaper::FILE_NAME);
-        let bytes = save_wallpaper(&home, [0; 16]);
-        for bad in [
-            bytes[..31].to_vec(),
-            bytes[..bytes.len() - 1].to_vec(),
-            [bytes.clone(), vec![0]].concat(),
-            vec![0; bytes.len()],
-        ] {
-            std::fs::write(&file, bad).unwrap();
-            assert!(person_state::wallpaper_info(home.path(), sys::uid()).is_err());
-            assert!(person_state::wallpaper_data(home.path(), sys::uid(), &"00".repeat(16)).is_err());
-        }
-        File::create(&file)
-            .unwrap()
-            .set_len(wallpaper::MAX_FILE_BYTES as u64 + 1)
-            .unwrap();
-        assert!(person_state::wallpaper_info(home.path(), sys::uid()).is_err());
-        assert!(person_state::wallpaper_data(home.path(), sys::uid(), &"00".repeat(16)).is_err());
-    }
-
-    #[test]
-    fn the_largest_wallpaper_fits_the_separate_data_reply_bound() {
-        let home = Home::new();
-        let bytes = wallpaper::encode(2048, 2048, [0; 16], &vec![0; wallpaper::MAX_PIXELS as usize * 4]).unwrap();
-        std::fs::write(home.folder().join(wallpaper::FILE_NAME), bytes).unwrap();
-        let reply = person_state::wallpaper_data(home.path(), sys::uid(), &"00".repeat(16)).unwrap();
-        assert_eq!(reply["data"].as_str().unwrap().len(), wallpaper::MAX_BASE64_BYTES);
-        assert!(reply.to_string().len() + 1 < wallpaper::MAX_DATA_REPLY_BYTES);
-    }
-
-    #[test]
-    fn a_file_symlink_cannot_make_the_launcher_read_another_file() {
-        let home = Home::new();
-        let secret = home.path().join("unrelated.json");
-        std::fs::write(&secret, r#"{"secret":"must not escape"}"#).unwrap();
-        std::os::unix::fs::symlink(&secret, home.folder().join("appearance.json")).unwrap();
-        assert!(home.read(crate::sys::uid()).is_err());
-    }
-
-    #[test]
-    fn a_directory_symlink_cannot_escape_the_preferences_directory() {
-        let home = Home::new();
-        std::fs::remove_dir(home.folder()).unwrap();
-        let outside = home.path().join("outside");
-        std::fs::create_dir(&outside).unwrap();
-        std::fs::write(outside.join("appearance.json"), "{}").unwrap();
-        std::os::unix::fs::symlink(&outside, home.folder()).unwrap();
-        assert!(home.read(crate::sys::uid()).is_err());
-    }
-
-    #[test]
-    fn a_fifo_or_an_oversized_file_is_refused_without_blocking() {
-        let home = Home::new();
-        let file = home.folder().join("appearance.json");
-        crate::sys::tests::mkfifo(&file);
-        assert!(home.read(crate::sys::uid()).is_err());
-        std::fs::remove_file(&file).unwrap();
-        std::fs::write(&file, " ".repeat(65537)).unwrap();
-        assert!(home.read(crate::sys::uid()).is_err());
-    }
-
-    #[test]
-    fn preferences_cannot_be_a_different_owners_file_or_a_hard_link() {
-        let home = Home::new();
-        let file = home.folder().join("appearance.json");
-        std::fs::write(&file, "{}").unwrap();
-        assert!(home.read(crate::sys::uid() + 1).is_err());
-        std::fs::hard_link(&file, home.path().join("second-link.json")).unwrap();
-        assert!(home.read(crate::sys::uid()).is_err());
-    }
-
-    #[test]
-    fn any_desktop_entry_launches_by_its_full_path() {
-        let home = Home::new();
-        let entry = home.path().join(".local/share/applications/mine.desktop");
-        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
-        std::fs::write(&entry, "[Desktop Entry]\n").unwrap();
-        assert_eq!(desktop_path(entry.to_str().unwrap()), Ok(entry.clone()));
-        let script = home.path().join("script.sh");
-        std::fs::write(&script, "").unwrap();
-        for path in [
-            "mine.desktop",
-            script.to_str().unwrap(),
-            entry.parent().unwrap().to_str().unwrap(),
-        ] {
-            assert!(desktop_path(path).is_err(), "{path}");
-        }
-        let folder = home.path().join("x.desktop");
-        std::fs::rename(entry.parent().unwrap(), &folder).unwrap();
-        assert!(desktop_path(folder.to_str().unwrap()).is_err());
-    }
-
-    fn environment(person: &Account) -> std::collections::HashMap<String, String> {
-        app_environment(person, "en_GB.UTF-8").into_iter().collect()
-    }
-
-    #[test]
-    fn an_app_gets_the_cursor_theme_and_size() {
-        let env = environment(&person(Path::new("/home/alex")));
-        assert_eq!(env["XCURSOR_THEME"], "Vanilla-DMZ");
-        assert_eq!(env["XCURSOR_SIZE"], "24");
-    }
-
-    #[test]
-    fn an_app_opens_links_in_the_persons_default_browser_not_one_named_for_it() {
-        let env = environment(&person(Path::new("/home/alex")));
-        assert!(!env.contains_key("BROWSER"), "{:?}", env.get("BROWSER"));
-    }
-
-    #[test]
-    fn an_app_learns_it_is_on_crowbaros_desktop() {
-        let env = environment(&person(Path::new("/home/alex")));
-        assert_eq!(env["XDG_CURRENT_DESKTOP"], "CrowbarOS");
-        assert_eq!(env["CROWBAR_SESSION"], "crowbaros");
-    }
-
-    #[test]
-    fn an_app_is_the_person_at_the_ordinary_wayland_socket() {
-        let mut alex = person(Path::new("/home/alex"));
-        alex.uid = 1003;
-        let env = environment(&alex);
-        assert_eq!(
-            [&env["HOME"], &env["USER"], &env["LOGNAME"], &env["SHELL"]],
-            ["/home/alex", "alex", "alex", "/bin/bash"]
-        );
-        assert_eq!(
-            [&env["XDG_RUNTIME_DIR"], &env["WAYLAND_DISPLAY"]],
-            ["/run/user/1003", "wayland-0"]
-        );
-        assert_eq!(env["DBUS_SESSION_BUS_ADDRESS"], "unix:path=/run/user/1003/bus");
-        assert!(env["PATH"].starts_with("/home/alex/.local/bin:"));
-        assert_eq!(env["LANG"], "en_GB.UTF-8");
-        alex.shell = String::new();
-        assert_eq!(environment(&alex)["SHELL"], "/bin/sh");
-    }
-
-    #[test]
-    fn a_program_run_as_an_app_gets_the_apps_environment_alone_and_starts_in_the_persons_home() {
-        let home = TempDir::new();
-        let alex = person(&home.0);
-        let run = |program: &str| {
-            let command = [program.to_string()];
-            let out = as_app(&command, alex.uid, &alex, "en_GB.UTF-8")
-                .unwrap()
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{program}: {out:?}");
-            String::from_utf8(out.stdout).unwrap()
-        };
-        let mut got: Vec<String> = run("/usr/bin/env").lines().map(str::to_string).collect();
-        let mut app: Vec<String> = app_environment(&alex, "en_GB.UTF-8")
-            .into_iter()
-            .map(|(name, value)| format!("{name}={value}"))
-            .collect();
-        got.sort();
-        app.sort();
-        assert_eq!(got, app);
-        assert!(got.contains(&"CROWBAR_SESSION=crowbaros".to_string()));
-        assert!(got.contains(&format!(
-            "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{}/bus",
-            alex.uid
-        )));
-        assert_eq!(Path::new(run("/bin/pwd").trim_end()), home.0.canonicalize().unwrap());
-    }
-
-    #[test]
-    fn a_program_run_as_an_app_is_given_its_arguments() {
-        let home = TempDir::new();
-        let alex = person(&home.0);
-        let command = ["/bin/echo", "--state", "a b"].map(str::to_string);
-        let out = as_app(&command, alex.uid, &alex, "C.UTF-8").unwrap().output().unwrap();
-        assert_eq!(String::from_utf8(out.stdout).unwrap(), "--state a b\n");
-    }
-
-    #[test]
-    fn only_the_person_runs_a_program_as_an_app_and_only_a_program() {
-        // Override person() UID so the uid=0 rejection check works even when tests run as root.
-        let mut alex = person(Path::new("/home/alex"));
-        alex.uid = 1003;
-        let env = ["/usr/bin/env".to_string()];
-        assert!(as_app(&env, 1003, &alex, "C.UTF-8").is_ok());
-        assert!(as_app(&env, 1001, &alex, "C.UTF-8").is_err());
-        assert!(as_app(&env, 0, &alex, "C.UTF-8").is_err());
-        assert!(as_app(&[], 1003, &alex, "C.UTF-8").is_err());
-    }
-
-    #[test]
-    fn an_app_gets_the_systems_locale() {
-        let dir = TempDir::new();
-        let conf = dir.0.join("locale.conf");
-        std::fs::write(&conf, "# comment\nLANG=\"en_GB.UTF-8\"\n").unwrap();
-        assert_eq!(system_locale(&conf), "en_GB.UTF-8");
-        assert_eq!(system_locale(&dir.0.join("missing")), "C.UTF-8");
-    }
-
-    #[test]
     fn over_its_socket_the_launcher_refuses_anyone_but_the_shell() {
         let home = Home::new();
         let backlight = TempDir::new();
@@ -1430,35 +995,6 @@ mod tests {
         }
         assert!(runner.launched.is_empty());
         assert!(runner.outputs_ran.is_empty());
-    }
-
-    #[test]
-    fn quick_settings_parsers_and_backlight_helpers() {
-        assert_eq!(quick_controls::parse_wpctl_volume("Volume: 0.65\n"), Some((65, false)));
-        assert_eq!(
-            quick_controls::parse_wpctl_volume("Volume: 0.40 [MUTED]\n"),
-            Some((40, true))
-        );
-        assert_eq!(quick_controls::parse_wpctl_volume("bad"), None);
-
-        let status = "Audio\n ├─ Sinks:\n │  *   32. Dummy Output [vol: 1.00]\n ├─ Sources:\n";
-        assert_eq!(
-            quick_controls::parse_default_sink_name(status).as_deref(),
-            Some("Dummy Output")
-        );
-
-        let dir = TempDir::new();
-        assert_eq!(quick_controls::query_brightness_in(&dir.0)["available"], false);
-        let bl = dir.0.join("intel_backlight");
-        std::fs::create_dir_all(&bl).unwrap();
-        std::fs::write(bl.join("max_brightness"), "200\n").unwrap();
-        std::fs::write(bl.join("brightness"), "100\n").unwrap();
-        let state = quick_controls::query_brightness_in(&dir.0);
-        assert_eq!(state["available"], true);
-        assert_eq!(state["percent"], 50);
-        let updated = quick_controls::set_brightness_in(&dir.0, 75).unwrap();
-        assert_eq!(updated["percent"], 75);
-        assert_eq!(std::fs::read_to_string(bl.join("brightness")).unwrap().trim(), "150");
     }
 
     #[test]
@@ -2007,40 +1543,5 @@ mod tests {
         assert_eq!(client.join().unwrap(), json!({"ok": true}));
         assert_eq!(runner.launched.len(), 1);
         let _ = std::fs::remove_dir_all(&sock_dir);
-    }
-
-    #[test]
-    fn failed_launch_includes_bounded_diagnostic_from_log() {
-        let dir = TempDir::new();
-        let log = dir.0.join("apps.log");
-        std::fs::write(&log, "earlier unrelated line\n").unwrap();
-
-        let mut cmd = Command::new("/bin/sh");
-        cmd.args([
-            "-c",
-            "echo 'noise line'; echo 'gio: Failed to execute child process (No such file or directory)' >&2; exit 1",
-        ]);
-        let err = app::run_launch_with_log(&mut cmd, &log).unwrap_err();
-        assert_eq!(
-            err,
-            "The application failed to launch: gio: Failed to execute child process (No such file or directory)"
-        );
-
-        let mut quiet_cmd = Command::new("/bin/sh");
-        quiet_cmd.args(["-c", "echo 'an app said this' >&2; exit 1"]);
-        assert_eq!(
-            app::run_launch_with_log(&mut quiet_cmd, &log).unwrap_err(),
-            "The application failed to launch"
-        );
-
-        let long_msg = format!("gio: {}", "x".repeat(600));
-        let mut long_cmd = Command::new("/bin/sh");
-        long_cmd.args(["-c", "printf '%s\\n' \"$1\" >&2; exit 1", "_", &long_msg]);
-        let bounded = app::run_launch_with_log(&mut long_cmd, &log).unwrap_err();
-        assert!(
-            bounded.starts_with("The application failed to launch: gio: "),
-            "{bounded}"
-        );
-        assert!(bounded.len() <= "The application failed to launch: ".len() + 256);
     }
 }

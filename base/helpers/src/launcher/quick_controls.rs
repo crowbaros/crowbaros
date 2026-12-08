@@ -18,7 +18,7 @@ pub(super) const BACKLIGHT_ROOT: &str = "/sys/class/backlight";
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-pub enum PowerAction {
+pub(super) enum PowerAction {
     Suspend,
     Reboot,
     Poweroff,
@@ -26,7 +26,7 @@ pub enum PowerAction {
 
 impl PowerAction {
     /// The OS action the shell's word names.
-    pub fn act(self) -> PowerAct {
+    pub(super) fn act(self) -> PowerAct {
         match self {
             PowerAction::Suspend => PowerAct::Sleep,
             PowerAction::Reboot => PowerAct::Restart,
@@ -459,4 +459,33 @@ pub(super) fn ask_root_helper(action: PowerAction) -> Result<(), String> {
         })
         .map(drop)
         .map_err(|e| format!("Could not ask for power {}: {e}", act.name()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sys::tests::TempDir;
+
+    #[test]
+    fn quick_settings_parsers_and_backlight_helpers() {
+        assert_eq!(parse_wpctl_volume("Volume: 0.65\n"), Some((65, false)));
+        assert_eq!(parse_wpctl_volume("Volume: 0.40 [MUTED]\n"), Some((40, true)));
+        assert_eq!(parse_wpctl_volume("bad"), None);
+
+        let status = "Audio\n ├─ Sinks:\n │  *   32. Dummy Output [vol: 1.00]\n ├─ Sources:\n";
+        assert_eq!(parse_default_sink_name(status).as_deref(), Some("Dummy Output"));
+
+        let dir = TempDir::new();
+        assert_eq!(query_brightness_in(&dir.0)["available"], false);
+        let bl = dir.0.join("intel_backlight");
+        std::fs::create_dir_all(&bl).unwrap();
+        std::fs::write(bl.join("max_brightness"), "200\n").unwrap();
+        std::fs::write(bl.join("brightness"), "100\n").unwrap();
+        let state = query_brightness_in(&dir.0);
+        assert_eq!(state["available"], true);
+        assert_eq!(state["percent"], 50);
+        let updated = set_brightness_in(&dir.0, 75).unwrap();
+        assert_eq!(updated["percent"], 75);
+        assert_eq!(std::fs::read_to_string(bl.join("brightness")).unwrap().trim(), "150");
+    }
 }

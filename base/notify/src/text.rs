@@ -10,22 +10,22 @@ use crowbar_ipc::notifications::{MAX_APP_NAME, MAX_BODY, MAX_SUMMARY, clean_text
 const MAX_ENTITY: usize = 12;
 
 /// An app's name, a summary, and a body, as a card may show them.
-pub fn app_name(text: &str) -> String {
+pub(crate) fn app_name(text: &str) -> String {
     clean_text(&strip_markup(text), MAX_APP_NAME, false)
 }
 
-pub fn summary(text: &str) -> String {
+pub(crate) fn summary(text: &str) -> String {
     clean_text(&strip_markup(text), MAX_SUMMARY, false)
 }
 
-pub fn body(text: &str) -> String {
+pub(crate) fn body(text: &str) -> String {
     clean_text(&strip_markup(text), MAX_BODY, true)
 }
 
 /// `text` with every tag removed and entities read. `<br>` and the end of a
 /// paragraph become line breaks. A `<` that starts no tag, or a tag left
 /// open, is kept as text, as is an `&` that starts no entity.
-pub fn strip_markup(text: &str) -> String {
+fn strip_markup(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     // Track whether a '>' remains ahead so unclosed '<' runs stay O(n) without rescanning.

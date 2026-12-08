@@ -8,7 +8,7 @@
 //! configuration, Void's `session.conf`, takes only the person's user ID
 //! (EXTERNAL), and the runtime directory is the person's alone.
 
-use super::app;
+use super::{BusTiming, app};
 use crate::sys::{self, Account};
 use std::io;
 use std::os::unix::net::UnixStream;
@@ -17,43 +17,27 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// Void's D-Bus daemon.
-pub const DAEMON: &str = "/usr/bin/dbus-daemon";
-
-/// How long the launcher waits for a bus to answer, how often it asks a
-/// running one whether it still does, and how long it pauses after one ends
-/// before it starts the next.
-#[derive(Clone, Copy, Debug)]
-pub struct Timing {
-    pub answer: Duration,
-    pub check: Duration,
-    pub pause: Duration,
-}
-
-pub const TIMING: Timing = Timing {
-    answer: Duration::from_secs(10),
-    check: Duration::from_secs(2),
-    pause: Duration::from_secs(1),
-};
+const DAEMON: &str = "/usr/bin/dbus-daemon";
 
 /// The bus's socket, in the person's runtime directory.
-pub fn socket(uid: u32) -> PathBuf {
+pub(super) fn socket(uid: u32) -> PathBuf {
     PathBuf::from(format!("/run/user/{uid}/bus"))
 }
 
 /// The address of a bus at this socket.
-pub fn address_at(socket: &Path) -> String {
+fn address_at(socket: &Path) -> String {
     format!("unix:path={}", socket.display())
 }
 
 /// The address every app and login is given.
-pub fn address(uid: u32) -> String {
+pub(super) fn address(uid: u32) -> String {
     address_at(&socket(uid))
 }
 
 /// `dbus-daemon --session` at `socket`, in the apps' environment and the
 /// person's home. It ends when the thread that starts it does, so when the
 /// launcher does.
-pub fn daemon_command(socket: &Path, person: &Account, locale: &str) -> Command {
+pub(super) fn daemon_command(socket: &Path, person: &Account, locale: &str) -> Command {
     let mut command = app::app_command(DAEMON, person, locale);
     command
         .args(["--session", "--nofork", "--nopidfile"])
@@ -67,12 +51,12 @@ pub fn daemon_command(socket: &Path, person: &Account, locale: &str) -> Command 
 /// that listens there is `pid`, not an older bus that has not gone yet.
 fn answers(socket: &Path, pid: u32) -> bool {
     UnixStream::connect(socket)
-        .and_then(|stream| sys::peer_pid(&stream))
+        .and_then(|stream| crowbar_ipc::peer_cred(&stream).map(|cred| cred.pid))
         .is_ok_and(|listener| listener == pid)
 }
 
 /// Waits until `child` answers at `socket`, while it still runs.
-pub fn wait_until_it_answers(child: &mut Child, socket: &Path, timeout: Duration) -> Result<(), String> {
+fn wait_until_it_answers(child: &mut Child, socket: &Path, timeout: Duration) -> Result<(), String> {
     let deadline = Instant::now() + timeout;
     let pid = child.id();
     loop {
@@ -111,7 +95,11 @@ fn wait_for_an_older_bus_to_go(socket: &Path, timeout: Duration) {
 
 /// Starts a bus with `spawn`, once an older one has gone, and waits until it
 /// answers. One that does not is stopped.
-pub fn start(spawn: &mut dyn FnMut() -> io::Result<Child>, socket: &Path, timing: Timing) -> Result<Child, String> {
+pub(super) fn start(
+    spawn: &mut dyn FnMut() -> io::Result<Child>,
+    socket: &Path,
+    timing: BusTiming,
+) -> Result<Child, String> {
     wait_for_an_older_bus_to_go(socket, timing.answer);
     let mut child = spawn().map_err(|e| format!("The session bus could not start: {e}"))?;
     if let Err(error) = wait_until_it_answers(&mut child, socket, timing.answer) {
@@ -126,13 +114,13 @@ pub fn start(spawn: &mut dyn FnMut() -> io::Result<Child>, socket: &Path, timing
 /// stops it, and says which. A bus whose socket was taken from it, as an
 /// older bus that is shutting down deletes its own, would otherwise run on
 /// where no app can reach it.
-fn watch(child: &mut Child, socket: &Path, timing: Timing) -> String {
+fn watch(child: &mut Child, socket: &Path, timing: BusTiming) -> String {
     let pid = child.id();
     loop {
         std::thread::sleep(timing.check);
         match child.try_wait() {
             Ok(Some(status)) => return format!("The session bus, process {pid}, exited: {status}"),
-            Ok(None) if answers(socket, pid) => continue,
+            Ok(None) if answers(socket, pid) => {}
             Ok(None) => {
                 let _ = child.kill();
                 let status = child.wait().map_or_else(|e| e.to_string(), |s| s.to_string());
@@ -153,11 +141,11 @@ fn watch(child: &mut Child, socket: &Path, timing: Timing) -> String {
 /// Keeps a bus running: watches `current` until it ends, says so, and starts
 /// the next, `restarts` times, or for good when that is None. Gives back the
 /// bus that is running when it stops.
-pub fn keep_running(
+pub(super) fn keep_running(
     mut current: Option<Child>,
     spawn: &mut dyn FnMut() -> io::Result<Child>,
     socket: &Path,
-    timing: Timing,
+    timing: BusTiming,
     log: &mut dyn FnMut(&str),
     restarts: Option<usize>,
 ) -> Option<Child> {
@@ -185,7 +173,7 @@ mod tests {
     use crate::sys::tests::TempDir;
     use std::os::unix::net::UnixListener;
 
-    const QUICK: Timing = Timing {
+    const QUICK: BusTiming = BusTiming {
         answer: Duration::from_secs(5),
         check: Duration::from_millis(20),
         pause: Duration::from_millis(10),
@@ -360,7 +348,7 @@ mod tests {
         let path = dir.0.join("bus");
         let exits = start(&mut || Command::new("/bin/false").spawn(), &path, QUICK).unwrap_err();
         assert!(exits.contains("exited before it answered"), "{exits}");
-        let silent = Timing {
+        let silent = BusTiming {
             answer: Duration::from_millis(200),
             ..QUICK
         };

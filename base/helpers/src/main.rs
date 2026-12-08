@@ -5,7 +5,7 @@
 //! `unsafe` code lives in `sys` and in `crypt`, libcrypt's binding, alone.
 #![deny(unsafe_code)]
 
-#[allow(unsafe_code)]
+#[expect(unsafe_code, reason = "libcrypt FFI bindings and crypt_rn calls")]
 mod crypt;
 mod ctrl_alt_del;
 mod keyring;
@@ -15,7 +15,7 @@ mod root_helper;
 mod root_password;
 mod shell_connect;
 mod snapshots;
-#[allow(unsafe_code)]
+#[expect(unsafe_code, reason = "POSIX account, credential, process-group, and fd syscalls")]
 mod sys;
 mod unlock;
 
@@ -92,7 +92,7 @@ mod tests {
     use super::*;
 
     fn strings(args: &[&str]) -> Vec<String> {
-        args.iter().map(|s| s.to_string()).collect()
+        args.iter().map(ToString::to_string).collect()
     }
 
     #[test]

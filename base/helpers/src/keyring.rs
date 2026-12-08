@@ -135,7 +135,7 @@ fn login(as_person: &dyn Fn(&str) -> Result<Command, String>) -> Result<Login, S
 /// Unlocks the person's login keyring with `password`, or makes it with that
 /// password if there is none. `as_person` gives a command for a program, to
 /// run as the person, in their environment.
-pub fn unlock(as_person: &dyn Fn(&str) -> Result<Command, String>, password: &[u8]) -> Result<(), String> {
+pub(crate) fn unlock(as_person: &dyn Fn(&str) -> Result<Command, String>, password: &[u8]) -> Result<(), String> {
     if login(as_person)? == Login::Unlocked {
         return Ok(());
     }

@@ -4,13 +4,13 @@
 use std::collections::HashMap;
 use zvariant::OwnedValue;
 
-pub const APPEARANCE: &str = "org.freedesktop.appearance";
-pub const COLOR_SCHEME: &str = "color-scheme";
+pub(crate) const APPEARANCE: &str = "org.freedesktop.appearance";
+pub(crate) const COLOR_SCHEME: &str = "color-scheme";
 
 /// Whether `namespace` is asked for by `patterns`, as `ReadAll` takes them:
 /// none, or an empty one, asks for every namespace, and one that ends in
 /// `.*` for every namespace below it.
-pub fn asked_for(patterns: &[String], namespace: &str) -> bool {
+fn asked_for(patterns: &[String], namespace: &str) -> bool {
     patterns.is_empty()
         || patterns.iter().any(|pattern| {
             pattern.is_empty()
@@ -22,7 +22,7 @@ pub fn asked_for(patterns: &[String], namespace: &str) -> bool {
 }
 
 /// Every namespace `patterns` asks for, with its keys and values.
-pub fn read_all(patterns: &[String], scheme: u32) -> HashMap<String, HashMap<String, OwnedValue>> {
+pub(crate) fn read_all(patterns: &[String], scheme: u32) -> HashMap<String, HashMap<String, OwnedValue>> {
     let mut all = HashMap::new();
     if asked_for(patterns, APPEARANCE) {
         all.insert(
@@ -34,7 +34,7 @@ pub fn read_all(patterns: &[String], scheme: u32) -> HashMap<String, HashMap<Str
 }
 
 /// One key's value, or None for a key this backend does not have.
-pub fn read(namespace: &str, key: &str, scheme: u32) -> Option<OwnedValue> {
+pub(crate) fn read(namespace: &str, key: &str, scheme: u32) -> Option<OwnedValue> {
     (namespace == APPEARANCE && key == COLOR_SCHEME).then(|| OwnedValue::from(scheme))
 }
 
@@ -43,7 +43,7 @@ mod tests {
     use super::*;
 
     fn patterns(list: &[&str]) -> Vec<String> {
-        list.iter().map(|p| p.to_string()).collect()
+        list.iter().map(ToString::to_string).collect()
     }
 
     #[test]

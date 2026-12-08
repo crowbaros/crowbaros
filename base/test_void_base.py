@@ -3311,8 +3311,8 @@ class CrowbarActionsChecks(unittest.TestCase):
         self.assertFalse(ok(good.replace('unknown-rc 2', 'unknown-rc 0')))
 
     def test_root_helper_max_fulcrum_act_bytes_matches_compositor_ask(self):
-        helper_src = (rootfs.HERE / 'helpers/src/root_helper.rs').read_text()
-        ask_src = (rootfs.ROOT / 'compositor/src/ask.rs').read_text()
+        helper_src = (rootfs.HERE / 'helpers/src/root_helper/mod.rs').read_text()
+        ask_src = (rootfs.ROOT / 'compositor/src/ask/mod.rs').read_text()
         helper_match = re.search(r'const MAX_FULCRUM_ACT_BYTES:\s*usize\s*=\s*([^;]+);', helper_src)
         ask_match = re.search(r'const MAX_ACT_BYTES:\s*usize\s*=\s*([^;]+);', ask_src)
         self.assertIsNotNone(helper_match)

@@ -6,6 +6,8 @@
 //! back, and passes it to the shell, which draws it. It offers no actions,
 //! no markup, no links, no icons, and keeps nothing.
 
+#![forbid(unsafe_code)]
+
 mod limits;
 mod link;
 mod text;
@@ -112,24 +114,28 @@ fn urgency_hint(hints: &HashMap<String, OwnedValue>) -> Option<i64> {
 
 #[zbus::interface(name = "org.freedesktop.Notifications")]
 impl Notifications {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "org.freedesktop.Notifications.Notify D-Bus method signature"
+    )]
     fn notify(
         &self,
         app_name: String,
         replaces_id: u32,
-        _app_icon: String,
+        app_icon: String,
         summary: String,
         body: String,
-        _actions: Vec<String>,
+        actions: Vec<String>,
         hints: HashMap<String, OwnedValue>,
         expire_timeout: i32,
     ) -> u32 {
+        let _ = (app_icon, actions);
         let urgency = Urgency::from_hint(urgency_hint(&hints));
         // The flood limits count by the name the card would show.
         let app = text::app_name(&app_name);
         let now = Instant::now();
         let (id, allowed, log_held) = {
-            let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let allowed = state.limits.allow(&app, now);
             let log_held = !allowed && state.log_held(now);
             (state.id_for(replaces_id), allowed, log_held)
@@ -154,7 +160,7 @@ impl Notifications {
     }
 
     fn get_capabilities(&self) -> Vec<String> {
-        CAPABILITIES.iter().map(|c| c.to_string()).collect()
+        CAPABILITIES.iter().map(ToString::to_string).collect()
     }
 
     #[zbus(out_args("name", "vendor", "version", "spec_version"))]
@@ -213,7 +219,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let closed: link::OnClosed = Arc::new(move |id, reason| {
         let _ = closed.try_send((id, reason, Instant::now() + SIGNAL_DELAY));
     });
-    let link = Link::start(socket, closed.clone());
+    let link = Link::start(socket, closed.clone())?;
     // Wait briefly for the shell before owning the bus name so D-Bus activation holds the first Notify.
     if !link.wait_connected(FIRST_SHELL) {
         log::info!("NOTIFY the shell is not there yet: serving, and dropping until it is");
@@ -263,7 +269,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("crowbar-notify-absent-{}.sock", std::process::id()));
         let service = Notifications {
             state: Mutex::new(State::new(Instant::now())),
-            link: Link::start(path, closed.clone()),
+            link: Link::start(path, closed.clone()).unwrap(),
             closed,
         };
         (service, seen)

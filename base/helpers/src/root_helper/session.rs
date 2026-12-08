@@ -1,0 +1,625 @@
+use super::acts::{ResolvedAct, ResolvedPlan, check_service_is_there, refused_before_ask, sanitize_token};
+use super::exec::run_approved_plan;
+use super::fulcrum::{AskOutcome, ask_fulcrum_waiting_for_thread, is_protocol_refusal};
+use super::{
+    AtomicSlot, AuditEvent, Backend, MAX_BATCH_ACTS, MAX_FULCRUM_ACT_BYTES, MAX_THREAD_ACTS, REPLY_TIMEOUT,
+    REQUEST_TIMEOUT,
+};
+use crate::root_password::{self, PasswordWord, Taken, Taking};
+use crowbar_ipc::cgroup::{CgroupCaller, is_valid_thread_cgroup_name};
+use crowbar_ipc::frames::{self, FrameError, FramedStream};
+use crowbar_ipc::peer::PeerCred;
+#[cfg(test)]
+use crowbar_ipc::peer::peer_cred;
+use crowbar_ipc::root_helper::{
+    CallerIdentity, MAX_PASSWORD_FRAME, MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootErrorCode,
+    RootReply, RootRequest, password_from_frame,
+};
+use serde_json::Value;
+use std::cell::RefCell;
+use std::io;
+#[cfg(test)]
+use std::os::unix::net::UnixListener;
+use std::os::unix::net::UnixStream;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// Attributes a request to a Lever thread or the person's own program per
+/// ADR 0050, ADR 0054, and `libs/crowbar-actions/README.md` §4:
+///
+/// 1. **Control group first:** a peer in `<cgroup-dir>/threads/<thread_id>` is
+///    always attributed to that `<thread_id>`, even if `tagged_thread_id` is
+///    absent or differs.
+/// 2. **Fallback tag:** a non-empty `tagged_thread_id` is honored only when the
+///    peer is in Lever's own `<cgroup-dir>/lever` leaf or when
+///    `<cgroup-dir>/threads` does not exist (thread cgroups unavailable).
+/// 3. **Person's own program:** any caller outside Lever's control groups while
+///    `<cgroup-dir>/threads` exists, or with no thread cgroup and no tag, is
+///    attributed to the person.
+fn attribute_caller(
+    cgroup: &CgroupCaller,
+    threads_dir_exists: bool,
+    tagged_thread_id: Option<&str>,
+) -> Result<CallerIdentity, String> {
+    let parse_tag = || -> Result<Option<&str>, String> {
+        match tagged_thread_id {
+            None | Some("") => Ok(None),
+            Some(tid) if is_valid_thread_cgroup_name(tid) => Ok(Some(tid)),
+            Some(_) => Err("Invalid thread_id in root helper request.".into()),
+        }
+    };
+
+    match cgroup {
+        CgroupCaller::Thread(tid) => Ok(CallerIdentity::Thread { thread_id: tid.clone() }),
+        CgroupCaller::Lever => Ok(match parse_tag()? {
+            Some(tid) => CallerIdentity::Thread {
+                thread_id: tid.to_string(),
+            },
+            None => CallerIdentity::Person,
+        }),
+        CgroupCaller::Other | CgroupCaller::UnderLever => {
+            if !threads_dir_exists && let Some(tid) = parse_tag()? {
+                return Ok(CallerIdentity::Thread {
+                    thread_id: tid.to_string(),
+                });
+            }
+            Ok(CallerIdentity::Person)
+        }
+    }
+}
+
+/// What the root helper knows of a caller beyond who it is, and how it takes
+/// the person's password from it off the desktop.
+struct CallerLink<'a> {
+    /// Whether the caller came from a login, a text console or SSH.
+    off_desktop: bool,
+    /// Whether the caller is outside Lever's control group subtree
+    /// altogether. Only such a caller is ever asked for the person's
+    /// password: one inside it is the Agent's side, whatever it is
+    /// attributed to.
+    outside_lever: bool,
+    /// Sends the caller [`RootReply::Password`] for this exact act, saying
+    /// whether the last password was wrong, and takes its answer.
+    take_password: &'a mut dyn FnMut(&str, bool) -> Taken,
+}
+
+/// Handles one parsed, authenticated, and attributed request, streaming any
+/// intermediate [`RootReply::Output`] frames directly via `emit_output`.
+///
+/// Returns `(terminal_reply, audit_op, audit_outcome)`.
+fn handle_request(
+    request: RootRequest,
+    caller: CallerIdentity,
+    caller_closed: &dyn Fn() -> bool,
+    backend: &dyn Backend,
+    emit_output: &mut dyn FnMut(Option<OutputStream>, &str),
+    link: &mut CallerLink,
+) -> (RootReply, String, String) {
+    match request {
+        RootRequest::Status { .. } => (
+            RootReply::Status {
+                version: PROTOCOL_VERSION,
+                caller,
+            },
+            "status".to_string(),
+            "ok".to_string(),
+        ),
+        RootRequest::Act { act, .. } => match act {
+            RootAct::Action { thing, act, args } if thing == "snapshots" && act == "list" => {
+                let valid_args = match &args {
+                    Value::Null => true,
+                    Value::Object(map) => map.is_empty(),
+                    _ => false,
+                };
+                if !valid_args {
+                    return (
+                        RootReply::Error {
+                            code: RootErrorCode::InvalidInput,
+                            message: "Action 'snapshots list' takes no arguments.".into(),
+                        },
+                        "act:snapshots.list".to_string(),
+                        "error:invalid-input".to_string(),
+                    );
+                }
+                match backend.list_snapshots() {
+                    Ok(result) => (
+                        RootReply::Ok { result },
+                        "act:snapshots.list".to_string(),
+                        "ok".to_string(),
+                    ),
+                    Err((code, message)) => (
+                        RootReply::Error { code, message },
+                        "act:snapshots.list".to_string(),
+                        format!("error:{}", code.as_str()),
+                    ),
+                }
+            }
+            other => {
+                let label = match &other {
+                    RootAct::Action { thing, act, .. } => {
+                        format!("act:{}.{}", sanitize_token(thing), sanitize_token(act))
+                    }
+                    RootAct::Command { .. } => "act:command".to_string(),
+                };
+                let resolved = match ResolvedAct::resolve(&other, &|| backend.needs_xbps_index())
+                    .and_then(|resolved| check_service_is_there(&resolved, backend).map(|()| resolved))
+                {
+                    Ok(resolved) => resolved,
+                    Err((code, message)) => {
+                        let outcome = refused_before_ask(&other, code, "refused:mutating_or_unsupported");
+                        return (RootReply::Error { code, message }, label, outcome);
+                    }
+                };
+                execute_plan_behind_ask(
+                    ResolvedPlan::Single(resolved),
+                    &caller,
+                    caller_closed,
+                    backend,
+                    emit_output,
+                    link,
+                )
+            }
+        },
+        RootRequest::Batch { acts, .. } => {
+            let label = format!("batch:{}", acts.len());
+            if acts.is_empty() || acts.len() > MAX_BATCH_ACTS {
+                return (
+                    RootReply::Error {
+                        code: RootErrorCode::InvalidInput,
+                        message: format!("A batch takes between 1 and {MAX_BATCH_ACTS} acts."),
+                    },
+                    label,
+                    "error:invalid-input".to_string(),
+                );
+            }
+            let mut resolved = Vec::with_capacity(acts.len());
+            let cached_needs_index = std::cell::OnceCell::new();
+            let needs_index = || *cached_needs_index.get_or_init(|| backend.needs_xbps_index());
+            for act in &acts {
+                match ResolvedAct::resolve(act, &needs_index)
+                    .and_then(|r| check_service_is_there(&r, backend).map(|()| r))
+                {
+                    Ok(r) => resolved.push(r),
+                    Err((code, message)) => {
+                        let outcome = refused_before_ask(act, code, "refused:batch_unsupported_act");
+                        return (RootReply::Error { code, message }, label, outcome);
+                    }
+                }
+            }
+            execute_plan_behind_ask(
+                ResolvedPlan::Batch(resolved),
+                &caller,
+                caller_closed,
+                backend,
+                emit_output,
+                link,
+            )
+        }
+    }
+}
+
+/// How the word for an act came: Fulcrum's answer, or the person's password.
+enum Word {
+    Fulcrum(AskOutcome),
+    Password(Taking),
+}
+
+/// Takes the person's password from the caller for `canonical`, checked
+/// against `/etc/shadow`, a few tries at most.
+fn take_password_word(canonical: &str, backend: &dyn Backend, link: &mut CallerLink) -> Taking {
+    let take = &mut *link.take_password;
+    root_password::take_word(
+        &mut |wrong| take(canonical, wrong),
+        &|password| backend.person_password_matches(password),
+        &|| backend.wrong_password_pause(),
+    )
+}
+
+/// The word for `canonical`. A thread's comes from Fulcrum alone, waiting
+/// through its restart, and never from a password. The person's comes from
+/// their password when they act from a login, a text console or SSH, and
+/// from Fulcrum's ask on the desktop, or from their password when Fulcrum is
+/// not there to ask (ADR 0054).
+fn word_for(
+    canonical: &str,
+    op: &str,
+    caller: &CallerIdentity,
+    caller_closed: &dyn Fn() -> bool,
+    backend: &dyn Backend,
+    link: &mut CallerLink,
+) -> Word {
+    // Never prompt for a password inside Lever's cgroup subtree, even if attributed as Person.
+    let person = matches!(caller, CallerIdentity::Person) && link.outside_lever;
+    if person && link.off_desktop {
+        return Word::Password(take_password_word(canonical, backend, link));
+    }
+    let ask_once = || backend.ask_fulcrum(caller_closed, canonical, caller);
+    let on_retry = |detail: &str| {
+        // Once a second at most, so a long wait leaves a trace and no flood.
+        static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+        let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if last.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
+            *last = Some(Instant::now());
+            println!(
+                "ROOT_HELPER caller={} op={op} waiting=fulcrum detail={}",
+                caller.audit_label(),
+                sanitize_token(detail)
+            );
+        }
+    };
+    match ask_fulcrum_waiting_for_thread(&ask_once, caller_closed, caller, on_retry) {
+        AskOutcome::FulcrumUnavailable(detail) if person && !is_protocol_refusal(&detail) => {
+            Word::Password(take_password_word(canonical, backend, link))
+        }
+        outcome => Word::Fulcrum(outcome),
+    }
+}
+
+fn execute_plan_behind_ask(
+    plan: ResolvedPlan,
+    caller: &CallerIdentity,
+    caller_closed: &dyn Fn() -> bool,
+    backend: &dyn Backend,
+    emit_output: &mut dyn FnMut(Option<OutputStream>, &str),
+    link: &mut CallerLink,
+) -> (RootReply, String, String) {
+    let op = plan.audit_op();
+    let canonical = plan.canonical_act_text();
+    if canonical.len() > MAX_FULCRUM_ACT_BYTES {
+        return (
+            RootReply::Error {
+                code: RootErrorCode::InvalidInput,
+                message: format!(
+                    "Canonical act ({} bytes) exceeds the {MAX_FULCRUM_ACT_BYTES}-byte ask limit.",
+                    canonical.len()
+                ),
+            },
+            op,
+            "error:act_too_long".to_string(),
+        );
+    }
+    let word = word_for(&canonical, &op, caller, caller_closed, backend, link);
+    let taking = match &word {
+        Word::Password(taking) => Some(*taking),
+        Word::Fulcrum(_) => None,
+    };
+    let (code, message, outcome) = match word {
+        Word::Fulcrum(AskOutcome::Approved)
+        | Word::Password(Taking {
+            word: PasswordWord::Right,
+            ..
+        }) => {
+            let (reply, op, outcome) = run_approved_plan(plan, op, caller_closed, backend, emit_output);
+            // Record password auth and wrong-try count in the audit outcome even when the act fails.
+            let outcome = match taking {
+                Some(taking) if outcome == "ok" => taking.outcome(true),
+                Some(taking) if taking.wrong > 0 => format!("{outcome}:password:wrong={}", taking.wrong),
+                Some(_) => format!("{outcome}:password"),
+                None => outcome,
+            };
+            return (reply, op, outcome);
+        }
+        Word::Password(
+            taking @ Taking {
+                word: PasswordWord::Wrong,
+                ..
+            },
+        ) => (
+            RootErrorCode::PermissionDenied,
+            format!(
+                "Wrong password, {} times. Nothing ran.",
+                crowbar_ipc::root_helper::PASSWORD_TRIES
+            ),
+            taking.outcome(false),
+        ),
+        Word::Password(
+            taking @ Taking {
+                word: PasswordWord::Gone,
+                ..
+            },
+        ) => (
+            RootErrorCode::Unavailable,
+            "Caller disconnected before giving the password; nothing ran.".to_string(),
+            taking.outcome(false),
+        ),
+        Word::Password(
+            taking @ Taking {
+                word: PasswordWord::TimedOut,
+                ..
+            },
+        ) => (
+            RootErrorCode::Unavailable,
+            format!(
+                "No password came within {} minutes; nothing ran.",
+                root_password::PASSWORD_TIMEOUT.as_secs() / 60
+            ),
+            taking.outcome(false),
+        ),
+        Word::Password(
+            taking @ Taking {
+                word: PasswordWord::Malformed,
+                ..
+            },
+        ) => (
+            RootErrorCode::InvalidInput,
+            "The caller answered with something other than a password frame; nothing ran.".to_string(),
+            taking.outcome(false),
+        ),
+        Word::Fulcrum(AskOutcome::Refused) => (
+            RootErrorCode::PermissionDenied,
+            "Refused at Fulcrum's ask.".to_string(),
+            "refused:person_no".to_string(),
+        ),
+        Word::Fulcrum(AskOutcome::Stopped) => (
+            RootErrorCode::PermissionDenied,
+            "Stopped at Fulcrum's ask: the person stopped the Agent.".to_string(),
+            "refused:stopped".to_string(),
+        ),
+        Word::Fulcrum(AskOutcome::CallerDisconnected) => (
+            RootErrorCode::Unavailable,
+            "Caller disconnected before confirmation.".to_string(),
+            "cancelled:caller_disconnected".to_string(),
+        ),
+        Word::Fulcrum(AskOutcome::MismatchedAct) => (
+            RootErrorCode::PermissionDenied,
+            "Refused: Fulcrum's confirmation did not match the exact requested act.".to_string(),
+            "refused:act_mismatch".to_string(),
+        ),
+        Word::Fulcrum(AskOutcome::FulcrumUnavailable(detail)) => (
+            RootErrorCode::Unavailable,
+            format!("Could not confirm act with Fulcrum: {detail}"),
+            "refused:fulcrum_unavailable".to_string(),
+        ),
+    };
+    (RootReply::Error { code, message }, op, outcome)
+}
+
+/// Serves one already-accepted connection using caller-supplied `PeerCred`
+/// (allowing unit tests to verify UID refusal for arbitrary UIDs such as
+/// `crowbar-shell` or another account without needing root).
+pub(super) fn serve_connection(stream: UnixStream, cred: PeerCred, expected_uid: u32, backend: &dyn Backend) {
+    if cred.uid != expected_uid {
+        backend.record(AuditEvent {
+            uid: cred.uid,
+            pid: cred.pid,
+            caller: None,
+            op: "connect".to_string(),
+            outcome: "refused:wrong_uid".to_string(),
+        });
+        return;
+    }
+
+    let Ok(cgroup) = backend.peer_cgroup(&stream, cred.pid) else {
+        backend.record(AuditEvent {
+            uid: cred.uid,
+            pid: cred.pid,
+            caller: None,
+            op: "connect".to_string(),
+            outcome: "refused:cgroup_unreadable".to_string(),
+        });
+        return;
+    };
+    let Ok(off_desktop) = backend.peer_logged_in(&stream, cred.pid) else {
+        backend.record(AuditEvent {
+            uid: cred.uid,
+            pid: cred.pid,
+            caller: None,
+            op: "connect".to_string(),
+            outcome: "refused:login_unreadable".to_string(),
+        });
+        return;
+    };
+
+    let deadline = Instant::now() + REQUEST_TIMEOUT;
+    let probe_stream = stream.try_clone().ok().map(|s| FramedStream::from_stream(s, 1));
+    let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
+
+    let hello = match framed.read_frame_bytes_before(deadline) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            backend.record(AuditEvent {
+                uid: cred.uid,
+                pid: cred.pid,
+                caller: None,
+                op: "handshake".to_string(),
+                outcome: format!("refused:{}", frame_err_label(&err)),
+            });
+            return;
+        }
+    };
+    if !frames::states_version(&hello, PROTOCOL_VERSION) {
+        backend.record(AuditEvent {
+            uid: cred.uid,
+            pid: cred.pid,
+            caller: None,
+            op: "handshake".to_string(),
+            outcome: "refused:version_mismatch".to_string(),
+        });
+        return;
+    }
+    if framed
+        .write_frame_before(&serde_json::json!({ "version": PROTOCOL_VERSION }), deadline)
+        .is_err()
+    {
+        return;
+    }
+
+    let raw_request = match framed.read_frame_bytes_before(deadline) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            backend.record(AuditEvent {
+                uid: cred.uid,
+                pid: cred.pid,
+                caller: None,
+                op: "read".to_string(),
+                outcome: format!("error:{}", frame_err_label(&err)),
+            });
+            return;
+        }
+    };
+
+    let request: RootRequest = match serde_json::from_slice(&raw_request) {
+        Ok(req) => req,
+        Err(err) => {
+            let reply = RootReply::Error {
+                code: RootErrorCode::InvalidInput,
+                message: format!("Invalid root helper request: {err}"),
+            };
+            backend.record(AuditEvent {
+                uid: cred.uid,
+                pid: cred.pid,
+                caller: None,
+                op: "parse".to_string(),
+                outcome: "error:invalid-input".to_string(),
+            });
+            let _ = framed.write_frame_before(&reply, Instant::now() + REPLY_TIMEOUT);
+            return;
+        }
+    };
+
+    let caller = match attribute_caller(&cgroup, backend.threads_dir_exists(), request.thread_id()) {
+        Ok(caller) => caller,
+        Err(message) => {
+            let reply = RootReply::Error {
+                code: RootErrorCode::InvalidInput,
+                message,
+            };
+            backend.record(AuditEvent {
+                uid: cred.uid,
+                pid: cred.pid,
+                caller: None,
+                op: "attribute".to_string(),
+                outcome: "error:invalid_thread_id".to_string(),
+            });
+            let _ = framed.write_frame_before(&reply, Instant::now() + REPLY_TIMEOUT);
+            return;
+        }
+    };
+
+    // Cap thread acts at half the connection slots so waiting thread asks cannot starve the person.
+    let _thread_act = if matches!(caller, CallerIdentity::Thread { .. })
+        && matches!(request, RootRequest::Act { .. } | RootRequest::Batch { .. })
+    {
+        match AtomicSlot::try_acquire(backend.thread_acts(), MAX_THREAD_ACTS) {
+            Some(slot) => Some(slot),
+            None => {
+                backend.record(AuditEvent {
+                    uid: cred.uid,
+                    pid: cred.pid,
+                    caller: Some(caller),
+                    op: "act".to_string(),
+                    outcome: "refused:too_many_thread_acts".to_string(),
+                });
+                let reply = RootReply::Error {
+                    code: RootErrorCode::Unavailable,
+                    message: format!(
+                        "{MAX_THREAD_ACTS} of the Agent's acts as root are under way already. Wait for the person's answers first."
+                    ),
+                };
+                let _ = framed.write_frame_before(&reply, Instant::now() + REPLY_TIMEOUT);
+                return;
+            }
+        }
+    } else {
+        None
+    };
+
+    let caller_closed = || probe_stream.as_ref().is_some_and(FramedStream::is_peer_closed);
+    let framed = RefCell::new(framed);
+    let mut client_broken = false;
+    let mut emit_output = |stream: Option<OutputStream>, text: &str| {
+        if client_broken {
+            return;
+        }
+        let frame = match stream {
+            None => RootReply::Running,
+            Some(_) if text.is_empty() => return,
+            Some(stream) => RootReply::Output {
+                stream,
+                text: text.to_string(),
+            },
+        };
+        if framed
+            .borrow_mut()
+            .write_frame_before(&frame, Instant::now() + REPLY_TIMEOUT)
+            .is_err()
+        {
+            // Latch write failures so a stalled caller neither corrupts stream framing nor stalls XBPS per chunk.
+            client_broken = true;
+        }
+    };
+    let account = backend.person_account();
+    let mut take_password = |act: &str, wrong: bool| -> Taken {
+        let mut framed = framed.borrow_mut();
+        let ask = RootReply::Password {
+            act: act.to_string(),
+            account: account.clone(),
+            wrong,
+        };
+        if framed.write_frame_before(&ask, Instant::now() + REPLY_TIMEOUT).is_err() {
+            return Taken::Gone;
+        }
+        match framed.read_secret_frame_before(MAX_PASSWORD_FRAME, Instant::now() + root_password::PASSWORD_TIMEOUT) {
+            Ok(frame) => password_from_frame(frame.as_bytes()).map_or(Taken::Malformed, Taken::Password),
+            Err(FrameError::TimedOut) => Taken::TimedOut,
+            Err(FrameError::TooLong { .. }) => Taken::Malformed,
+            Err(FrameError::Io(e)) if e.kind() == io::ErrorKind::InvalidData => Taken::Malformed,
+            Err(_) => Taken::Gone,
+        }
+    };
+    let mut link = CallerLink {
+        off_desktop,
+        outside_lever: matches!(cgroup, CgroupCaller::Other),
+        take_password: &mut take_password,
+    };
+    let (reply, op, outcome) = handle_request(
+        request,
+        caller.clone(),
+        &caller_closed,
+        backend,
+        &mut emit_output,
+        &mut link,
+    );
+    backend.record(AuditEvent {
+        uid: cred.uid,
+        pid: cred.pid,
+        caller: Some(caller),
+        op,
+        outcome,
+    });
+    if !client_broken {
+        let _ = framed
+            .borrow_mut()
+            .write_frame_before(&reply, Instant::now() + REPLY_TIMEOUT);
+    }
+}
+
+fn frame_err_label(err: &FrameError) -> &'static str {
+    match err {
+        FrameError::TooLong { .. } => "frame_too_long",
+        FrameError::TimedOut => "timed_out",
+        FrameError::Closed => "closed",
+        FrameError::VersionMismatch { .. } => "version_mismatch",
+        FrameError::Json(_) => "invalid_json",
+        FrameError::Io(_) => "io_error",
+    }
+}
+
+/// Accepts and serves one connection synchronously using real `SO_PEERCRED`.
+#[cfg(test)]
+pub(super) fn serve_one(listener: &UnixListener, expected_uid: u32, backend: &dyn Backend) {
+    let Ok((stream, _)) = listener.accept() else {
+        return;
+    };
+    let Ok(cred) = peer_cred(&stream) else {
+        backend.record(AuditEvent {
+            uid: u32::MAX,
+            pid: 0,
+            caller: None,
+            op: "connect".to_string(),
+            outcome: "refused:peercred_failed".to_string(),
+        });
+        return;
+    };
+    serve_connection(stream, cred, expected_uid, backend);
+}
