@@ -79,7 +79,7 @@ pub use crate::model::limits::{
 use crate::{
     State,
     identity::Identity,
-    model::{ids::ClientId, shm::Source},
+    model::{ids::ClientId, shm::Source, virtual_input::VirtualEvent},
 };
 
 /// Raises this process's soft descriptor limit to its hard limit. The
@@ -107,7 +107,7 @@ impl State {
     pub fn descriptors_held(&self) -> usize {
         // The event loop's epoll and its waker.
         let own = 2;
-        let listeners = self.listeners.len() + self.thread_socket_count();
+        let listeners = self.listeners.len() + self.thread_sockets.count();
         let connections: usize = self
             .clients
             .values()
@@ -122,7 +122,7 @@ impl State {
                 .dmabufs
                 .params
                 .keys()
-                .map(|params| self.params_descriptors(*params))
+                .map(|params| self.dmabufs.params_descriptors(*params))
                 .sum::<usize>();
         let held_commits = self.explicit_sync.held.len();
         own + listeners + connections + self.pools.len() + dmabufs + held_commits + self.virtual_keymap_descriptors()
@@ -234,5 +234,25 @@ impl State {
             return Err(OverBudget::Exports);
         }
         Ok(())
+    }
+
+    /// The descriptors the virtual keyboards' keymaps hold, each counted once.
+    pub(crate) fn virtual_keymap_descriptors(&self) -> usize {
+        let mut ids: Vec<u64> = self
+            .virtual_input
+            .keyboards
+            .values()
+            .filter_map(|k| k.keymap.as_ref().map(|keymap| keymap.id))
+            .chain(self.agent_input.client_keymap.values().map(|keymap| keymap.id))
+            .chain(self.virtual_input.queues.values().flat_map(|q| {
+                q.events.iter().filter_map(|event| match event {
+                    VirtualEvent::Key(key) => Some(key.keymap.id),
+                    _ => None,
+                })
+            }))
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids.len()
     }
 }

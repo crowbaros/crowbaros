@@ -430,26 +430,6 @@ impl State {
         }
     }
 
-    /// The descriptors the virtual keyboards' keymaps hold, each counted once.
-    pub(crate) fn virtual_keymap_descriptors(&self) -> usize {
-        let mut ids: Vec<u64> = self
-            .virtual_input
-            .keyboards
-            .values()
-            .filter_map(|k| k.keymap.as_ref().map(|keymap| keymap.id))
-            .chain(self.agent_input.client_keymap.values().map(|keymap| keymap.id))
-            .chain(self.virtual_input.queues.values().flat_map(|q| {
-                q.events.iter().filter_map(|event| match event {
-                    VirtualEvent::Key(key) => Some(key.keymap.id),
-                    _ => None,
-                })
-            }))
-            .collect();
-        ids.sort_unstable();
-        ids.dedup();
-        ids.len()
-    }
-
     fn virtual_dropped(&mut self, code: &str, message: &str) -> Ran {
         self.virtual_input.dropped += 1;
         log::debug!("a virtual input event was dropped: {code}: {message}");

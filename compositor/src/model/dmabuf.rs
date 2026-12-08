@@ -40,6 +40,13 @@ pub(crate) struct Dmabufs {
 }
 
 impl Dmabufs {
+    /// Descriptors a client's params hold.
+    pub(crate) fn params_descriptors(&self, params: ParamsId) -> usize {
+        self.params
+            .get(&params)
+            .map_or(0, |params| params.planes.iter().filter(|plane| plane.is_some()).count())
+    }
+
     pub(crate) fn gpu_context(&self) -> Option<Gles> {
         self.gpu.clone()
     }

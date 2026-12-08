@@ -31,11 +31,6 @@ use crate::{
 pub const MAX_POOL_SIZE: usize = 1024 * 1024 * 1024;
 
 impl State {
-    pub(crate) fn next_resource(&mut self) -> u64 {
-        self.next_resource += 1;
-        self.next_resource
-    }
-
     /// A client bound `wl_shm`: tells it the formats.
     pub(crate) fn shm_bound(&mut self, client_id: ClientId, object: u32) {
         if let Some(client) = self.clients.get_mut(&client_id) {

@@ -30,12 +30,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+use fulcrum_wire::protocol::crowbar_agent_v1::crowbar_thread_socket_v1;
+
 use crate::{
     State,
+    client::ObjectKind,
     event_loop::{TimerKey, Token},
     identity::Identity,
     log,
-    model::connections::PathListener,
+    model::{connections::PathListener, ids::ClientId},
 };
 
 /// How long a socket is left alone after it could not accept. The
@@ -78,7 +81,7 @@ impl State {
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."))
             .join("threads");
-        self.configure_thread_sockets_dir(threads_dir, uid)?;
+        self.thread_sockets.configure_dir(threads_dir, uid)?;
         self.listen_for(
             &TrustedPart {
                 socket: socket.to_path_buf(),
@@ -204,6 +207,114 @@ impl State {
         }
         log::debug!("client {id} connected as {:?}", client.identity);
         self.clients.insert(id, client);
+    }
+
+    pub(crate) fn disconnect(&mut self, id: ClientId) {
+        self.agent_input_client_disconnected(id);
+        self.forget_client_agent_ops(id);
+        self.forget_client_captures(id);
+        self.forget_client_trees(id);
+        if let Some(client) = self.clients.remove(&id) {
+            let identity = client.identity;
+            self.event_loop.remove(client.conn.stream().as_fd());
+            for object in client.objects.values() {
+                self.forget(&object.kind);
+            }
+            if identity == crate::identity::Identity::Lever {
+                self.close_thread_sockets_for_owner(id);
+                self.shares_lever_wayland_disconnected();
+            }
+            log::debug!("client {id} disconnected");
+        }
+    }
+
+    /// Lets go of what an object held in the compositor, when its client is
+    /// gone.
+    pub(crate) fn forget(&mut self, kind: &ObjectKind) {
+        match kind {
+            ObjectKind::Surface(surface) => self.destroy_surface(*surface, false),
+            ObjectKind::Region(region) => {
+                self.regions.remove(region);
+            }
+            ObjectKind::Pool(pool) => self.forget_pool(*pool),
+            ObjectKind::Buffer(buffer) => self.forget_buffer(*buffer),
+            ObjectKind::Positioner(positioner) => {
+                self.positioners.remove(positioner);
+            }
+            ObjectKind::XdgSurface(surface) => self.forget_xdg(*surface),
+            ObjectKind::Layer(surface) => self.forget_layer(*surface),
+            ObjectKind::DataSource(source) => self.forget_source(*source),
+            ObjectKind::DataOffer(offer) => self.forget_offer(*offer),
+            ObjectKind::PrimarySource(source) => self.forget_primary_source(*source),
+            ObjectKind::PrimaryOffer(offer) => self.forget_primary_offer(*offer),
+            ObjectKind::BufferParams(params) => {
+                self.dmabufs.params.remove(params);
+            }
+            ObjectKind::SyncobjTimeline(timeline) => self.forget_timeline(*timeline),
+            ObjectKind::IdleInhibitor(inhibitor) => self.forget_inhibitor(*inhibitor),
+            ObjectKind::Exported(export) => self.forget_export(*export),
+            ObjectKind::Imported(import) => self.forget_import(*import),
+            ObjectKind::ThreadSocket(Some(sock_id)) => self.close_thread_socket(*sock_id, false),
+            ObjectKind::ForeignToplevelList(list_id) => {
+                self.captures.toplevel_lists.remove(list_id);
+            }
+            ObjectKind::ForeignToplevelHandle(handle_id) => self.forget_toplevel_handle(*handle_id),
+            ObjectKind::VirtualKeyboard(device) => self.forget_virtual_keyboard(*device),
+            ObjectKind::VirtualPointer(device) => self.forget_virtual_pointer(*device),
+            ObjectKind::WlrToplevelManager(manager) => self.forget_wlr_toplevel_manager(*manager),
+            ObjectKind::WlrToplevelHandle(handle) => self.forget_wlr_toplevel_handle(*handle),
+            ObjectKind::CaptureSource(source_id) => {
+                self.captures.sources.remove(source_id);
+            }
+            ObjectKind::CaptureSession(session_id) => self.forget_capture_session_object(*session_id),
+            ObjectKind::CaptureFrame(frame_id) => self.forget_capture_frame(*frame_id),
+            ObjectKind::CaptureCursorSession(cursor_id) => {
+                self.captures.cursor_sessions.remove(cursor_id);
+            }
+            _ => {}
+        }
+    }
+
+    /// Closes a per-thread socket, unlinks its path, and disconnects every
+    /// client connected through it.
+    pub(crate) fn close_thread_socket(&mut self, sock_id: u64, notify_owner: bool) {
+        if !self.thread_sockets.contains(sock_id) {
+            return;
+        }
+        self.virtual_input_socket_closing(sock_id);
+        let Some(sock) = self.thread_sockets.take(sock_id) else {
+            return;
+        };
+        self.event_loop.remove(sock.listener.as_fd());
+        drop(sock.listener);
+        let _ = fs::remove_file(&sock.path);
+        log::info!("thread socket closed id={} thread={}", sock.id, sock.thread_id);
+        if notify_owner
+            && let Some(owner) = self.clients.get_mut(&sock.owner_client)
+            && owner.objects.contains_key(&sock.owner_object)
+        {
+            owner.send(sock.owner_object, crowbar_thread_socket_v1::Event::Closed);
+            if let Some(obj) = owner.objects.get_mut(&sock.owner_object) {
+                obj.kind = ObjectKind::ThreadSocket(None);
+            }
+        }
+        let attached: Vec<ClientId> = self
+            .clients
+            .iter()
+            .filter(|(_, client)| client.identity == Identity::Thread(sock_id))
+            .map(|(id, _)| *id)
+            .collect();
+        for client_id in attached {
+            self.disconnect(client_id);
+        }
+    }
+
+    /// Closes every per-thread socket created by `owner_client` (called when
+    /// Lever's manager connection disconnects or is replaced).
+    pub(crate) fn close_thread_sockets_for_owner(&mut self, owner_client: ClientId) {
+        for sock_id in self.thread_sockets.owned_by(owner_client) {
+            self.close_thread_socket(sock_id, false);
+        }
     }
 }
 

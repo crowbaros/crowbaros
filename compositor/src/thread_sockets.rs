@@ -11,7 +11,7 @@
 //! connection, closes the listening socket, unlinks its socket file, and
 //! disconnects any clients connected through it.
 
-use std::{borrow::Cow, fs, io, os::fd::AsFd, path::PathBuf, time::Instant};
+use std::{borrow::Cow, io, os::fd::AsFd, path::PathBuf, time::Instant};
 
 use fulcrum_wire::protocol::crowbar_agent_v1::{crowbar_agent_manager_v1, crowbar_thread_socket_v1};
 
@@ -40,23 +40,11 @@ fn validate_thread_id(thread_id: &str) -> Result<(), &'static str> {
 }
 
 impl State {
-    /// Configures the directory where per-thread Wayland sockets are created
-    /// and the user ID allowed to connect to them. Removes any stale `thread-*`
-    /// sockets left behind by a previous compositor instance.
-    pub(crate) fn configure_thread_sockets_dir(&mut self, dir: PathBuf, uid: u32) -> io::Result<()> {
-        self.thread_sockets.configure_dir(dir, uid)
-    }
-
     /// Whether a live Lever Wayland manager connection exists.
     pub(crate) fn has_lever_wayland_client(&self) -> bool {
         self.clients
             .values()
             .any(|client| !client.doomed && client.identity == Identity::Lever)
-    }
-
-    /// Returns the thread ID for a thread socket ID.
-    pub(crate) fn thread_id_for_socket(&self, sock_id: u64) -> Option<&str> {
-        self.thread_sockets.thread_id_for(sock_id)
     }
 
     /// Handles requests on `crowbar_agent_manager_v1`.
@@ -200,53 +188,6 @@ impl State {
         {
             log::warning!("could not listen again on thread socket {sock_id}: {error}");
         }
-    }
-
-    /// Closes a per-thread socket, unlinks its path, and disconnects every
-    /// client connected through it.
-    pub(crate) fn close_thread_socket(&mut self, sock_id: u64, notify_owner: bool) {
-        if !self.thread_sockets.contains(sock_id) {
-            return;
-        }
-        self.virtual_input_socket_closing(sock_id);
-        let Some(sock) = self.thread_sockets.take(sock_id) else {
-            return;
-        };
-        self.event_loop.remove(sock.listener.as_fd());
-        drop(sock.listener);
-        let _ = fs::remove_file(&sock.path);
-        log::info!("thread socket closed id={} thread={}", sock.id, sock.thread_id);
-        if notify_owner
-            && let Some(owner) = self.clients.get_mut(&sock.owner_client)
-            && owner.objects.contains_key(&sock.owner_object)
-        {
-            owner.send(sock.owner_object, crowbar_thread_socket_v1::Event::Closed);
-            if let Some(obj) = owner.objects.get_mut(&sock.owner_object) {
-                obj.kind = ObjectKind::ThreadSocket(None);
-            }
-        }
-        let attached: Vec<ClientId> = self
-            .clients
-            .iter()
-            .filter(|(_, client)| client.identity == Identity::Thread(sock_id))
-            .map(|(id, _)| *id)
-            .collect();
-        for client_id in attached {
-            self.disconnect(client_id);
-        }
-    }
-
-    /// Closes every per-thread socket created by `owner_client` (called when
-    /// Lever's manager connection disconnects or is replaced).
-    pub(crate) fn close_thread_sockets_for_owner(&mut self, owner_client: ClientId) {
-        for sock_id in self.thread_sockets.owned_by(owner_client) {
-            self.close_thread_socket(sock_id, false);
-        }
-    }
-
-    /// Returns the number of active per-thread Wayland sockets (for limits/tests).
-    pub(crate) fn thread_socket_count(&self) -> usize {
-        self.thread_sockets.count()
     }
 
     /// Whether one more per-thread socket may be created without exceeding

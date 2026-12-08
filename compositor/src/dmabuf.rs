@@ -551,14 +551,6 @@ impl State {
             ),
         );
     }
-
-    /// Descriptors a client's params hold.
-    pub(crate) fn params_descriptors(&self, params: ParamsId) -> usize {
-        self.dmabufs
-            .params
-            .get(&params)
-            .map_or(0, |params| params.planes.iter().filter(|plane| plane.is_some()).count())
-    }
 }
 
 /// A file's size, as `lseek` to its end says: a dma-buf's size.

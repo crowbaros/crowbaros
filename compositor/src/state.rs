@@ -1,13 +1,12 @@
 //! The compositor: everything it keeps, and the backend it draws through.
 
-use std::{collections::HashMap, io, os::fd::AsFd};
+use std::{collections::HashMap, io};
 
 use crate::{
-    client::{Client, ObjectKind},
+    client::Client,
     event_loop::{EventLoop, Remote, Token},
     geometry::{Rect, Region},
     image::Image,
-    log,
     model::{
         connections::PathListener,
         globals::Globals,
@@ -333,70 +332,14 @@ impl State {
         self.failed_accepts
     }
 
-    pub(crate) fn disconnect(&mut self, id: ClientId) {
-        self.agent_input_client_disconnected(id);
-        self.forget_client_agent_ops(id);
-        self.forget_client_captures(id);
-        self.forget_client_trees(id);
-        if let Some(client) = self.clients.remove(&id) {
-            let identity = client.identity;
-            self.event_loop.remove(client.conn.stream().as_fd());
-            for object in client.objects.values() {
-                self.forget(&object.kind);
-            }
-            if identity == crate::identity::Identity::Lever {
-                self.close_thread_sockets_for_owner(id);
-                self.shares_lever_wayland_disconnected();
-            }
-            log::debug!("client {id} disconnected");
-        }
+    /// Returns the thread ID for a thread socket ID.
+    pub(crate) fn thread_id_for_socket(&self, sock_id: u64) -> Option<&str> {
+        self.thread_sockets.thread_id_for(sock_id)
     }
 
-    /// Lets go of what an object held in the compositor, when its client is
-    /// gone.
-    fn forget(&mut self, kind: &ObjectKind) {
-        match kind {
-            ObjectKind::Surface(surface) => self.destroy_surface(*surface, false),
-            ObjectKind::Region(region) => {
-                self.regions.remove(region);
-            }
-            ObjectKind::Pool(pool) => self.forget_pool(*pool),
-            ObjectKind::Buffer(buffer) => self.forget_buffer(*buffer),
-            ObjectKind::Positioner(positioner) => {
-                self.positioners.remove(positioner);
-            }
-            ObjectKind::XdgSurface(surface) => self.forget_xdg(*surface),
-            ObjectKind::Layer(surface) => self.forget_layer(*surface),
-            ObjectKind::DataSource(source) => self.forget_source(*source),
-            ObjectKind::DataOffer(offer) => self.forget_offer(*offer),
-            ObjectKind::PrimarySource(source) => self.forget_primary_source(*source),
-            ObjectKind::PrimaryOffer(offer) => self.forget_primary_offer(*offer),
-            ObjectKind::BufferParams(params) => {
-                self.dmabufs.params.remove(params);
-            }
-            ObjectKind::SyncobjTimeline(timeline) => self.forget_timeline(*timeline),
-            ObjectKind::IdleInhibitor(inhibitor) => self.forget_inhibitor(*inhibitor),
-            ObjectKind::Exported(export) => self.forget_export(*export),
-            ObjectKind::Imported(import) => self.forget_import(*import),
-            ObjectKind::ThreadSocket(Some(sock_id)) => self.close_thread_socket(*sock_id, false),
-            ObjectKind::ForeignToplevelList(list_id) => {
-                self.captures.toplevel_lists.remove(list_id);
-            }
-            ObjectKind::ForeignToplevelHandle(handle_id) => self.forget_toplevel_handle(*handle_id),
-            ObjectKind::VirtualKeyboard(device) => self.forget_virtual_keyboard(*device),
-            ObjectKind::VirtualPointer(device) => self.forget_virtual_pointer(*device),
-            ObjectKind::WlrToplevelManager(manager) => self.forget_wlr_toplevel_manager(*manager),
-            ObjectKind::WlrToplevelHandle(handle) => self.forget_wlr_toplevel_handle(*handle),
-            ObjectKind::CaptureSource(source_id) => {
-                self.captures.sources.remove(source_id);
-            }
-            ObjectKind::CaptureSession(session_id) => self.forget_capture_session_object(*session_id),
-            ObjectKind::CaptureFrame(frame_id) => self.forget_capture_frame(*frame_id),
-            ObjectKind::CaptureCursorSession(cursor_id) => {
-                self.captures.cursor_sessions.remove(cursor_id);
-            }
-            _ => {}
-        }
+    pub(crate) fn next_resource(&mut self) -> u64 {
+        self.next_resource += 1;
+        self.next_resource
     }
 }
 
@@ -410,7 +353,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::identity::Identity;
+    use crate::{client::ObjectKind, identity::Identity};
 
     /// Runs with no DRM device: the timeline has no syncobj behind it, and
     /// the request is handed to the dispatch as a client's bytes would be.
