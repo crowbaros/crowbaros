@@ -144,6 +144,20 @@ wire_word! {
 }
 
 wire_word! {
+    /// Where a subagent is: the `state` of a subagent in a turn and of a
+    /// `subagent` event.
+    SubagentState {
+        Working => "working",
+        Done => "done",
+        Failed => "failed",
+        /// The person stopped its thread.
+        Stopped => "stopped",
+        /// Lever or its harness went away while it worked.
+        Interrupted => "interrupted",
+    }
+}
+
+wire_word! {
     /// Where a thread is, in the thread list: `working` while a turn or a
     /// subagent of it works, and otherwise where its newest turn is.
     ThreadState {

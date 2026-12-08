@@ -2,10 +2,10 @@
 
 use super::desktop::{DesktopContext, ShareAudit, ShareRequestWire};
 use super::serde_helpers::{
-    default_act_title, default_done, default_idle, default_other, default_pending, default_subagent_title,
+    default_act_title, default_idle, default_other, default_pending, default_subagent_done, default_subagent_title,
     default_turn_done, default_waiting, deserialize_lenient_context, deserialize_lenient_vec, is_false,
 };
-use super::words::{ThreadState, TurnOrigin, TurnState};
+use super::words::{SubagentState, ThreadState, TurnOrigin, TurnState};
 use serde::{Deserialize, Serialize};
 
 /// One thread summary entry in a `list` reply or `threads` event.
@@ -177,8 +177,8 @@ pub struct SubagentWire {
     pub id: String,
     #[serde(default = "default_subagent_title")]
     pub title: String,
-    #[serde(default = "default_done")]
-    pub state: String,
+    #[serde(default = "default_subagent_done")]
+    pub state: SubagentState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -199,8 +199,8 @@ pub struct SubagentEventWire {
     pub id: String,
     #[serde(default = "default_subagent_title")]
     pub title: String,
-    #[serde(default = "default_done")]
-    pub state: String,
+    #[serde(default = "default_subagent_done")]
+    pub state: SubagentState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

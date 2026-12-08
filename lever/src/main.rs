@@ -21,6 +21,7 @@ use crowbar_lever::store::Store;
 use crowbar_lever::sys::{self, SignalPipe};
 use crowbar_lever::version::LEVER_VERSION;
 use crowbar_protocol::lever::Event as WireEvent;
+use crowbar_protocol::lever::SubagentState;
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write};
 use std::os::fd::AsRawFd;
@@ -261,7 +262,10 @@ fn finishes_work(message: &EventFrame) -> bool {
             | WireEvent::Interrupted { .. },
         ) => true,
         EventFrame::Event(WireEvent::Subagent { subagent, .. }) => {
-            matches!(subagent.state.as_str(), "done" | "stopped" | "failed" | "interrupted")
+            matches!(
+                subagent.state,
+                SubagentState::Done | SubagentState::Stopped | SubagentState::Failed | SubagentState::Interrupted
+            )
         }
         _ => false,
     }

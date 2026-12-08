@@ -5,8 +5,8 @@
 
 use crate::connection::plain;
 use crowbar_protocol::lever::{
-    ActWire, ErrorCode, Event, NoteWire, QueuedWire, Reply, RequestWire, SubagentEventWire, SubagentWire, TurnOrigin,
-    TurnWire, canonical_mode_name, steer_offset,
+    ActWire, ErrorCode, Event, NoteWire, QueuedWire, Reply, RequestWire, SubagentEventWire, SubagentState,
+    SubagentWire, TurnOrigin, TurnWire, canonical_mode_name, steer_offset,
 };
 use std::collections::HashMap;
 use std::io::{IsTerminal, Result, Write, stderr};
@@ -120,7 +120,7 @@ impl Subagents {
                 if !title.is_empty() {
                     self.titles.insert(id.clone(), title.clone());
                 }
-                if subagent.state == "working" {
+                if subagent.state == SubagentState::Working {
                     let is_new = self.working.insert(id, thread.clone()).is_none();
                     if is_new {
                         show_subagent_event(answer, subagent)?;
@@ -193,10 +193,10 @@ pub(crate) fn show_subagent(answer: &mut Answer, subagent: &SubagentWire) -> Res
     show_subagent_fields(answer, &subagent.title, &subagent.state, subagent.error.as_deref())
 }
 
-fn show_subagent_fields(answer: &mut Answer, title: &str, state: &str, error: Option<&str>) -> Result<()> {
+fn show_subagent_fields(answer: &mut Answer, title: &str, state: &SubagentState, error: Option<&str>) -> Result<()> {
     answer.make_way()?;
     let title = plain(title);
-    let state = plain(state);
+    let state = plain(state.as_str());
     let error = error.map(plain).unwrap_or_default();
     if error.is_empty() {
         eprintln!("[subagent] {title} ({state})");

@@ -4,6 +4,7 @@ use super::Store;
 use super::records::*;
 use super::turns::ANSWER_BREAK;
 use crate::sys;
+use crowbar_protocol::lever::SubagentState;
 use rusqlite::{OptionalExtension, params};
 
 /// A subagent's act as the record has it: its ID, its kind, title, state,
@@ -59,12 +60,12 @@ impl Store {
         &self,
         thread_id: &str,
         harness_session_id: &str,
-    ) -> Result<Option<(String, String, Option<String>)>, String> {
+    ) -> Result<Option<(String, SubagentState, Option<String>)>, String> {
         self.conn
             .query_row(
                 "SELECT title, state, error FROM subagents WHERE thread_id = ?1 AND harness_session_id = ?2",
                 params![thread_id, harness_session_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, SubagentState::from(r.get::<_, String>(1)?), r.get(2)?)),
             )
             .optional()
             .map_err(|e| format!("could not query subagent: {e}"))
@@ -87,7 +88,7 @@ impl Store {
     }
 
     fn upsert_subagent_unguarded(&self, patch: &SubagentPatch<'_>, now: i64) -> Result<(u64, SubagentRecord), String> {
-        type Row = (String, u64, String, String, Option<String>, i64, Option<i64>);
+        type Row = (String, u64, String, SubagentState, Option<String>, i64, Option<i64>);
         let existing: Option<Row> = self
             .conn
             .query_row(
@@ -99,7 +100,7 @@ impl Store {
                         r.get(0)?,
                         r.get::<_, i64>(1)? as u64,
                         r.get(2)?,
-                        r.get(3)?,
+                        SubagentState::from(r.get::<_, String>(3)?),
                         r.get(4)?,
                         r.get(5)?,
                         r.get(6)?,
@@ -125,8 +126,8 @@ impl Store {
                 .filter(|s| !s.is_empty())
                 .map(|t| super::strip_base64_png_payloads(t).into_owned())
                 .unwrap_or(cur_title);
-            let new_state = patch.state.map(str::to_string).unwrap_or(cur_state);
-            let new_error = if new_state == "working" {
+            let new_state = patch.state.clone().unwrap_or(cur_state);
+            let new_error = if new_state == SubagentState::Working {
                 None
             } else {
                 patch
@@ -134,7 +135,7 @@ impl Store {
                     .map(|e| super::strip_base64_png_payloads(e).into_owned())
                     .or(cur_error)
             };
-            let new_ended = if new_state == "working" {
+            let new_ended = if new_state == SubagentState::Working {
                 None
             } else if patch.state.is_some() {
                 Some(cur_ended.unwrap_or(now))
@@ -144,7 +145,7 @@ impl Store {
             self.conn
                 .execute(
                     "UPDATE subagents SET title = ?1, state = ?2, error = ?3, ended_at = ?4 WHERE id = ?5",
-                    params![new_title, new_state, new_error, new_ended, id],
+                    params![new_title, new_state.as_str(), new_error, new_ended, id],
                 )
                 .map_err(|e| format!("could not update subagent: {e}"))?;
             (
@@ -176,9 +177,9 @@ impl Store {
                 .filter(|s| !s.is_empty())
                 .map(|t| super::strip_base64_png_payloads(t).into_owned())
                 .unwrap_or_else(|| "Subagent".to_string());
-            let state = patch.state.unwrap_or("working").to_string();
+            let state = patch.state.clone().unwrap_or(SubagentState::Working);
             let error = patch.error.map(|e| super::strip_base64_png_payloads(e).into_owned());
-            let ended = (state != "working").then_some(now);
+            let ended = (state != SubagentState::Working).then_some(now);
             self.conn
                     .execute(
                         "INSERT INTO subagents (id, thread_id, turn_number, harness_session_id, title, state, error, created_at, ended_at, seq) \
@@ -189,7 +190,7 @@ impl Store {
                             patch.turn_number as i64,
                             patch.harness_session_id,
                             title,
-                            state,
+                            state.as_str(),
                             error,
                             now,
                             ended,
@@ -221,7 +222,7 @@ impl Store {
         &self,
         thread_id: &str,
         subagent_id: &str,
-        state: &str,
+        state: &SubagentState,
         error: Option<&str>,
         now: i64,
     ) -> Result<(), String> {
@@ -234,7 +235,7 @@ impl Store {
         &self,
         thread_id: &str,
         subagent_id: &str,
-        state: &str,
+        state: &SubagentState,
         error: Option<&str>,
         now: i64,
     ) -> Result<(), String> {
@@ -243,7 +244,7 @@ impl Store {
             .execute(
                 "UPDATE subagents SET state = ?1, error = COALESCE(?2, error), ended_at = COALESCE(ended_at, ?3) \
                  WHERE id = ?4",
-                params![state, safe_error.as_deref(), now, subagent_id],
+                params![state.as_str(), safe_error.as_deref(), now, subagent_id],
             )
             .map_err(|e| format!("could not finish subagent: {e}"))?;
         self.touch_thread(thread_id, now)?;

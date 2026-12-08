@@ -6,7 +6,7 @@ use super::{HarnessKey, ManagedHarness, Service, session_owned_by_other_in};
 use crate::harness::{Harness, HarnessConfig, HarnessLaunchOptions, HarnessSpawnError};
 use crate::log::{Event, Log};
 use crate::store::SubagentRecord;
-use crowbar_protocol::lever::TurnState;
+use crowbar_protocol::lever::{SubagentState, TurnState};
 use std::time::{Duration, Instant};
 
 /// Maximum idle time for the short-lived probe harness used for non-thread
@@ -486,15 +486,15 @@ impl Service {
         ended_subs.sort_by(|a, b| a.thread_id.cmp(&b.thread_id).then(a.subagent_id.cmp(&b.subagent_id)));
         for sub in ended_subs {
             let state = if sub.stop_asked.is_some() {
-                "stopped"
+                SubagentState::Stopped
             } else {
-                "interrupted"
+                SubagentState::Interrupted
             };
-            broadcasts.extend(self.end_subagent(&sub.thread_id, sub.turn, &sub.subagent_id, state, None, log));
+            broadcasts.extend(self.end_subagent(&sub.thread_id, sub.turn, &sub.subagent_id, state.clone(), None, log));
             let record = SubagentRecord {
                 id: sub.subagent_id,
                 title: sub.title,
-                state: state.to_string(),
+                state,
                 error: None,
                 started: sub.started,
                 ended: Some(now),

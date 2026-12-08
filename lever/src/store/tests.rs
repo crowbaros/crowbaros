@@ -1,6 +1,6 @@
 use super::*;
 use crate::harness::{STARTING_MODE, SessionHistory};
-use crowbar_protocol::lever::{TurnOrigin, TurnState};
+use crowbar_protocol::lever::{SubagentState, TurnOrigin, TurnState};
 
 #[test]
 fn opens_and_migrates_v2_database_without_threads_model_column() {
@@ -259,7 +259,7 @@ fn a_v6_database_takes_subagents_and_harness_turns_and_keeps_no_half_subagent() 
         turn_number: 1,
         harness_session_id: "ses-child",
         title: Some("Look around"),
-        state: Some("working"),
+        state: Some(SubagentState::Working),
         error: None,
     };
     let (turn, sub) = store.upsert_subagent(&patch, 102).unwrap();
@@ -865,7 +865,7 @@ fn sqlite_redacts_json_escaped_wrapped_pngs_in_notes_and_harness_titles() {
                 turn_number: turn,
                 harness_session_id: "hs-1",
                 title: Some(&format!("sub {png_wrapped}")),
-                state: Some("done"),
+                state: Some(SubagentState::Done),
                 error: Some(&format!("err {png_wrapped}")),
             },
             103,
@@ -1407,7 +1407,7 @@ fn a_subagents_act_is_kept_where_its_answer_stood_and_its_words_after_begin_a_pa
                 turn_number: turn,
                 harness_session_id: "ses-child",
                 title: Some("Look around"),
-                state: Some("working"),
+                state: Some(SubagentState::Working),
                 error: None,
             },
             11,

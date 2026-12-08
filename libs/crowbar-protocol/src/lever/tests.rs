@@ -1194,3 +1194,23 @@ fn every_thread_state_keeps_its_word_and_an_unknown_one_is_carried_through() {
     }
     assert_eq!(ThreadState::from(&TurnState::from("later")), ThreadState::from("later"));
 }
+
+#[test]
+fn every_subagent_state_keeps_its_word_and_an_unknown_one_is_carried_through() {
+    let words = ["working", "done", "failed", "stopped", "interrupted"];
+    words_keep_their_wire_form(SubagentState::KNOWN, &words);
+    for state in words.into_iter().chain(["a-word-of-a-later-build"]) {
+        frame_is_written_as_it_was_read::<SubagentWire>(&format!(
+            r#"{{"subagent":"sub-1","title":"Look","state":"{state}","messages":[],"acts":[]}}"#
+        ));
+        frame_is_written_as_it_was_read::<Event>(&format!(
+            r#"{{"event":"subagent","thread":"t-1","turn":1,"subagent":"sub-1","title":"Look","state":"{state}"}}"#
+        ));
+        let recorded: SubagentWire = serde_json::from_value(json!({ "subagent": "sub-1", "state": state })).unwrap();
+        assert_eq!(recorded.state, SubagentState::from(state));
+    }
+    let stateless: SubagentWire = serde_json::from_value(json!({ "subagent": "sub-1" })).unwrap();
+    assert_eq!(stateless.state, SubagentState::Done);
+    let stateless: SubagentEventWire = serde_json::from_value(json!({ "subagent": "sub-1" })).unwrap();
+    assert_eq!(stateless.state, SubagentState::Done);
+}

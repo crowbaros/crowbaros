@@ -5,7 +5,8 @@ use anyhow::Result;
 use crowbar_ipc::frames::{self, FrameError};
 use crowbar_protocol::lever::{
     ActWire, Event as WireEvent, NoteWire, QueuedWire, Reply as WireReply, RequestWire, ResumedWire, ServerMessage,
-    ShareRequestWire, SteerWire, SubagentEventWire, SubagentWire, TurnOrigin, TurnState as WireTurnState, TurnWire,
+    ShareRequestWire, SteerWire, SubagentEventWire, SubagentState as WireSubagentState, SubagentWire, TurnOrigin,
+    TurnState as WireTurnState, TurnWire,
 };
 use std::os::unix::net::UnixStream;
 
@@ -423,18 +424,18 @@ fn share_request_from_wire(r: ShareRequestWire) -> ShareRequest {
     }
 }
 
-fn subagent_state_from_wire(state: &str, error: Option<&str>) -> SubagentState {
+fn subagent_state_from_wire(state: WireSubagentState, error: Option<&str>) -> SubagentState {
     match state {
-        "working" => SubagentState::Working,
-        "stopped" => SubagentState::Stopped,
-        "interrupted" => SubagentState::Interrupted,
-        "failed" => SubagentState::Failed(calm_turn_error(error.unwrap_or("The subagent failed."))),
-        _ => SubagentState::Done,
+        WireSubagentState::Working => SubagentState::Working,
+        WireSubagentState::Stopped => SubagentState::Stopped,
+        WireSubagentState::Interrupted => SubagentState::Interrupted,
+        WireSubagentState::Failed => SubagentState::Failed(calm_turn_error(error.unwrap_or("The subagent failed."))),
+        WireSubagentState::Done | WireSubagentState::Other(_) => SubagentState::Done,
     }
 }
 
 fn subagent_from_wire(s: SubagentWire) -> Subagent {
-    let state = subagent_state_from_wire(&s.state, s.error.as_deref());
+    let state = subagent_state_from_wire(s.state, s.error.as_deref());
     Subagent {
         id: s.id,
         title: s.title,
@@ -447,7 +448,7 @@ fn subagent_from_wire(s: SubagentWire) -> Subagent {
 }
 
 fn subagent_from_event_wire(s: SubagentEventWire) -> Subagent {
-    let state = subagent_state_from_wire(&s.state, s.error.as_deref());
+    let state = subagent_state_from_wire(s.state, s.error.as_deref());
     Subagent {
         id: s.id,
         title: s.title,

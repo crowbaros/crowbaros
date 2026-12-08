@@ -8,7 +8,7 @@ use super::wire::{
 };
 use crate::log::Log;
 use crate::store::{ActPatch, NewRequest, SubagentActPatch};
-use crowbar_protocol::lever::{ErrorCode, RequestQuestion};
+use crowbar_protocol::lever::{ErrorCode, RequestQuestion, SubagentState};
 use std::collections::BTreeMap;
 
 pub(super) struct RecordedRequest<'a> {
@@ -227,7 +227,7 @@ impl Service {
                 return effects;
             };
             // Cancel if ensure_subagent created/found it already stopped or ended.
-            if sub.state != "working"
+            if sub.state != SubagentState::Working
                 || self
                     .turns
                     .working_subagents

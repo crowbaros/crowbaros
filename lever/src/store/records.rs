@@ -1,6 +1,8 @@
 //! Record and patch DTOs persisted in Lever's SQLite store.
 
-use crowbar_protocol::lever::{RequestQuestion, ShareAudit, ShareRequestWire, ThreadState, TurnOrigin, TurnState};
+use crowbar_protocol::lever::{
+    RequestQuestion, ShareAudit, ShareRequestWire, SubagentState, ThreadState, TurnOrigin, TurnState,
+};
 
 #[derive(Debug, Clone)]
 pub struct ThreadSummary {
@@ -181,7 +183,7 @@ pub struct SubagentMessageRecord {
 pub struct SubagentRecord {
     pub id: String,
     pub title: String,
-    pub state: String,
+    pub state: SubagentState,
     pub error: Option<String>,
     pub started: i64,
     pub ended: Option<i64>,
@@ -196,7 +198,7 @@ pub struct SubagentPatch<'a> {
     pub turn_number: u64,
     pub harness_session_id: &'a str,
     pub title: Option<&'a str>,
-    pub state: Option<&'a str>,
+    pub state: Option<SubagentState>,
     pub error: Option<&'a str>,
 }
 

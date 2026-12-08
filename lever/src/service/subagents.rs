@@ -7,12 +7,12 @@ use super::wire::{
 use super::{HarnessKey, Service};
 use crate::log::Log;
 use crate::store::{SubagentPatch, SubagentRecord};
-use crowbar_protocol::lever::TurnState;
+use crowbar_protocol::lever::{SubagentState, TurnState};
 use std::time::Instant;
 
 pub(super) struct SubagentUpdate<'a> {
     pub(super) title: Option<&'a str>,
-    pub(super) state: Option<&'a str>,
+    pub(super) state: Option<SubagentState>,
     pub(super) error: Option<&'a str>,
     pub(super) from_launcher: bool,
 }
@@ -119,7 +119,7 @@ impl Service {
             }
         };
         self.journal.overlay_subagent(&mut record);
-        if record.state == "working" {
+        if record.state == SubagentState::Working {
             let prev_stop = self
                 .turns
                 .working_subagents
@@ -159,13 +159,14 @@ impl Service {
             .flatten();
         // Mark pre-restart subagents resumed only via launcher as failed (UNFOLLOWED_MESSAGE) since Lever gets no events.
         let first_heard = self.turns.insert_harness_child(thread_id, harness_subagent_id);
-        let (state, error) = if from_launcher && first_heard && before.is_some() && state == Some("working") {
-            // Keep thread marked in subagent_threads so a late parent wake from this subagent is still accepted.
-            self.turns.subagent_threads.insert(thread_id.to_string());
-            (Some("failed"), Some(UNFOLLOWED_MESSAGE))
-        } else {
-            (state, error)
-        };
+        let (state, error) =
+            if from_launcher && first_heard && before.is_some() && state == Some(SubagentState::Working) {
+                // Keep thread marked in subagent_threads so a late parent wake from this subagent is still accepted.
+                self.turns.subagent_threads.insert(thread_id.to_string());
+                (Some(SubagentState::Failed), Some(UNFOLLOWED_MESSAGE))
+            } else {
+                (state, error)
+            };
         let Some(turn) = self.turn_for_subagent(thread_id, harness_subagent_id) else {
             return Effects::default();
         };
@@ -184,7 +185,7 @@ impl Service {
             None => self.stop_for_new_subagent(thread_id, harness_subagent_id, turn),
         };
         let effective_state = match state {
-            Some("interrupted") if stop_asked.is_some() => Some("stopped"),
+            Some(SubagentState::Interrupted) if stop_asked.is_some() => Some(SubagentState::Stopped),
             other => other,
         };
         let now = unix_now();
@@ -193,7 +194,7 @@ impl Service {
             turn_number: turn,
             harness_session_id: harness_subagent_id,
             title,
-            state: effective_state,
+            state: effective_state.clone(),
             error,
         };
         let mut broadcasts = Vec::new();
@@ -202,16 +203,24 @@ impl Service {
             Err(err) => {
                 self.could_not_save(thread_id, &err, log);
                 if existing_id.is_none()
-                    && !matches!(effective_state, Some("done" | "stopped" | "interrupted" | "failed"))
+                    && !matches!(
+                        effective_state,
+                        Some(
+                            SubagentState::Done
+                                | SubagentState::Stopped
+                                | SubagentState::Interrupted
+                                | SubagentState::Failed
+                        )
+                    )
                 {
                     self.stop_untracked_subagent(thread_id, harness_subagent_id, turn);
                 }
                 // Release terminal subagents and queue their ending in journal on store error so the thread never wedges.
                 if let Some(terminal) = match effective_state {
-                    Some("done") => Some("done"),
-                    Some("stopped") => Some("stopped"),
-                    Some("interrupted") => Some("interrupted"),
-                    Some("failed") => Some("failed"),
+                    Some(SubagentState::Done) => Some(SubagentState::Done),
+                    Some(SubagentState::Stopped) => Some(SubagentState::Stopped),
+                    Some(SubagentState::Interrupted) => Some(SubagentState::Interrupted),
+                    Some(SubagentState::Failed) => Some(SubagentState::Failed),
                     _ => None,
                 } && let Some(sub_id) = existing_id
                     && let Some(active) = self.turns.working_subagents.remove(&sub_id)
@@ -220,7 +229,7 @@ impl Service {
                     self.journal.push_subagent_ending(
                         &active.thread_id,
                         &active.subagent_id,
-                        terminal,
+                        terminal.clone(),
                         err_owned.clone(),
                     );
                     broadcasts.extend(self.withdraw_requests(
@@ -237,7 +246,7 @@ impl Service {
                             .filter(|s| !s.is_empty())
                             .map(str::to_string)
                             .unwrap_or(active.title),
-                        state: terminal.to_string(),
+                        state: terminal,
                         error: err_owned,
                         started: active.started,
                         ended: Some(now),
@@ -266,7 +275,7 @@ impl Service {
         } else {
             before
         };
-        let tracked_changed = if record.state == "working" {
+        let tracked_changed = if record.state == SubagentState::Working {
             self.track_working_subagent(thread_id, recorded_turn, harness_subagent_id, &record, stop_asked)
         } else {
             let was_working = self.turns.working_subagents.remove(&record.id).is_some();
@@ -384,14 +393,14 @@ impl Service {
         thread_id: &str,
         turn: u64,
         subagent_id: &str,
-        state: &'static str,
+        state: SubagentState,
         error: Option<&str>,
         log: &mut Log,
     ) -> Vec<Broadcast> {
         let broadcasts = self.flush_subagent_redactors(thread_id, turn, subagent_id, None, log);
         if let Err(err) = self
             .store
-            .finish_subagent(thread_id, subagent_id, state, error, unix_now())
+            .finish_subagent(thread_id, subagent_id, &state, error, unix_now())
         {
             store_failed(log, &err);
             self.journal

@@ -9,7 +9,8 @@ use crate::render::{
     show_subagent, show_subagent_act, show_subagent_answer, write_answer,
 };
 use crowbar_protocol::lever::{
-    ClientRequest, ErrorCode, Event, Reply, RequestQuestion, RequestWire, ServerMessage, TurnOrigin, TurnState,
+    ClientRequest, ErrorCode, Event, Reply, RequestQuestion, RequestWire, ServerMessage, SubagentState, TurnOrigin,
+    TurnState,
 };
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{ErrorKind, IsTerminal, Result, Write, stderr};
@@ -680,7 +681,7 @@ fn resume(lever: &mut Connection, thread: &str) -> Result<Option<Resumed>> {
             if !sid.is_empty() && !title.is_empty() {
                 subagent_titles.insert(sid.clone(), title);
             }
-            if !sid.is_empty() && sub.state == "working" {
+            if !sid.is_empty() && sub.state == SubagentState::Working {
                 working_subagents.insert(sid);
             }
         }

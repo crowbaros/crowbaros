@@ -12,7 +12,7 @@ use super::{HarnessKey, Service};
 use crate::harness::{EffortOption, HarnessCommand, HarnessEvent, ModelCatalog, TurnOutcome};
 use crate::log::{Event, Log};
 use crate::store::{ActPatch, SubagentActPatch};
-use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, Reply as WireReply, TurnState};
+use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, Reply as WireReply, SubagentState, TurnState};
 
 impl Service {
     pub(super) fn apply_harness_event(&mut self, key: &HarnessKey, event: HarnessEvent, log: &mut Log) -> Effects {
@@ -113,7 +113,7 @@ impl Service {
                 &harness_subagent_id,
                 super::subagents::SubagentUpdate {
                     title: title.as_deref(),
-                    state: state.as_deref(),
+                    state: state.map(SubagentState::from),
                     error: error.as_deref(),
                     from_launcher,
                 },

@@ -20,7 +20,8 @@ use crate::store::{NewThread, ThreadMeta};
 use crate::sys;
 use crate::version::LEVER_VERSION;
 use crowbar_protocol::lever::{
-    ClientRequest, ErrorCode, Event as WireEvent, Reply as WireReply, SendShare, ThreadSummary, TurnState,
+    ClientRequest, ErrorCode, Event as WireEvent, Reply as WireReply, SendShare, SubagentState, ThreadSummary,
+    TurnState,
 };
 use serde_json::Value;
 
@@ -473,7 +474,7 @@ impl Service {
                     || record
                         .turns
                         .iter()
-                        .any(|turn| turn.subagents.iter().any(|sub| sub.state == "working"));
+                        .any(|turn| turn.subagents.iter().any(|sub| sub.state == SubagentState::Working));
                 let mut waiting_shares: Vec<_> = self
                     .turns
                     .waiting_shares

@@ -5,7 +5,7 @@ use super::records::*;
 use crate::harness::{STARTING_MODE, SessionHistory};
 use crate::settings::OPENCODE_INSTANCE_ID;
 use crate::sys;
-use crowbar_protocol::lever::{ThreadState, TurnOrigin, TurnState};
+use crowbar_protocol::lever::{SubagentState, ThreadState, TurnOrigin, TurnState};
 use rusqlite::{OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
 
@@ -992,7 +992,7 @@ impl Store {
                     SubagentRecord {
                         id: r.get(1)?,
                         title: r.get(2)?,
-                        state: r.get(3)?,
+                        state: SubagentState::from(r.get::<_, String>(3)?),
                         error: r.get(4)?,
                         started: r.get(5)?,
                         ended: r.get(6)?,
@@ -1046,7 +1046,9 @@ impl Store {
         }
 
         let working = turns.last().is_some_and(|t| t.state == TurnState::Working)
-            || turns.iter().any(|t| t.subagents.iter().any(|s| s.state == "working"));
+            || turns
+                .iter()
+                .any(|t| t.subagents.iter().any(|s| s.state == SubagentState::Working));
         Ok(Some(ThreadRecord {
             id,
             title,
