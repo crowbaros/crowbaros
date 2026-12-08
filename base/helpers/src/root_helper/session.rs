@@ -12,8 +12,8 @@ use crowbar_ipc::peer::PeerCred;
 #[cfg(test)]
 use crowbar_ipc::peer::peer_cred;
 use crowbar_ipc::root_helper::{
-    CallerIdentity, MAX_PASSWORD_FRAME, MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootAction,
-    RootErrorCode, RootReply, RootRequest, password_from_frame,
+    AskRefusal, CallerIdentity, MAX_PASSWORD_FRAME, MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct,
+    RootAction, RootErrorCode, RootReply, RootRequest, password_from_frame,
 };
 use serde_json::Value;
 use std::cell::RefCell;
@@ -348,13 +348,13 @@ fn execute_plan_behind_ask(
             taking.outcome(false),
         ),
         Word::Fulcrum(AskOutcome::Refused) => (
-            RootErrorCode::PermissionDenied,
-            "Refused at Fulcrum's ask.".to_string(),
+            AskRefusal::CODE,
+            AskRefusal::Refused.message(),
             "refused:person_no".to_string(),
         ),
         Word::Fulcrum(AskOutcome::Stopped) => (
-            RootErrorCode::PermissionDenied,
-            "Stopped at Fulcrum's ask: the person stopped the Agent.".to_string(),
+            AskRefusal::CODE,
+            AskRefusal::Stopped.message(),
             "refused:stopped".to_string(),
         ),
         Word::Fulcrum(AskOutcome::CallerDisconnected) => (
