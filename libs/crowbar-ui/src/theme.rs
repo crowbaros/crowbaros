@@ -145,11 +145,6 @@ impl ThemeWatcher {
         self.last_fingerprint
     }
 
-    /// Synchronize the recorded fingerprint with disk without emitting a change event.
-    pub fn sync_fingerprint(&mut self) {
-        self.last_fingerprint = self.store.active_fingerprint();
-    }
-
     /// Check whether the active theme file changed on disk since construction or the last
     /// [`Self::poll`], returning the newly loaded [`ActiveTheme`] when it changed.
     pub fn poll(&mut self) -> Option<ActiveTheme> {
@@ -440,7 +435,7 @@ mod tests {
         assert!(watcher.poll().is_none());
 
         fx.store.apply_theme("nord", None, Some(false)).unwrap();
-        watcher.sync_fingerprint();
+        watcher.last_fingerprint = watcher.store.active_fingerprint();
         assert!(watcher.poll().is_none());
         assert_eq!(watcher.current().theme_id, "nord");
     }
