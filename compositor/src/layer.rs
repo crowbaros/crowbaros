@@ -127,19 +127,6 @@ impl State {
         self.layers.iter_mut().find(|layer| layer.surface == surface)
     }
 
-    /// The topmost exclusive layer above the windows. Later layers of the
-    /// same kind are drawn above earlier ones and also take precedence here.
-    pub(crate) fn exclusive_layer_keyboard_focus(&self) -> Option<SurfaceId> {
-        self.mapped_layers()
-            .filter(|layer| {
-                layer.layer() >= zwlr_layer_shell_v1::layer::TOP
-                    && layer.current.keyboard == zwlr_layer_surface_v1::keyboard_interactivity::EXCLUSIVE
-                    && !self.is_lock_screen(layer.surface)
-            })
-            .max_by_key(|layer| layer.layer())
-            .map(|layer| layer.surface)
-    }
-
     pub(crate) fn layer_surface_request(
         &mut self,
         object: u32,
@@ -385,22 +372,6 @@ impl State {
         for surface in windows {
             self.update_outputs_of(surface);
         }
-    }
-
-    /// The desktop rectangle a mapped layer surface covers.
-    pub(crate) fn layer_rect(&self, surface: SurfaceId) -> Option<Rect> {
-        self.layer_of(surface)
-            .filter(|layer| layer.mapped)
-            .map(|layer| layer.rect)
-    }
-
-    /// Every mapped layer surface.
-    pub(crate) fn layer_surfaces(&self) -> Vec<SurfaceId> {
-        self.layers
-            .iter()
-            .filter(|layer| layer.mapped)
-            .map(|layer| layer.surface)
-            .collect()
     }
 
     /// A layer surface is gone, or its client is.

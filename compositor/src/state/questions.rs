@@ -1,8 +1,12 @@
 //! The plain questions every module asks of the compositor: whose a surface
 //! is, where a window is, and whether the session is locked. Nothing here
-//! changes anything, and nothing here calls a module above this one.
+//! changes anything, though two lookups hand back what they find to be
+//! changed, and nothing here calls a module above this one.
 
-use fulcrum_wire::ObjectId;
+use fulcrum_wire::{
+    ObjectId,
+    protocol::wlr_layer_shell_unstable_v1::{zwlr_layer_shell_v1, zwlr_layer_surface_v1},
+};
 
 use crate::{
     State,
@@ -17,7 +21,7 @@ use crate::{
         modes::Mode,
         surface::{MAX_SUBSURFACE_DEPTH, Role, Surface},
         windows::Window,
-        xdg::XdgRole,
+        xdg::{XdgRole, XdgSurface},
     },
 };
 
@@ -275,5 +279,90 @@ impl State {
             .filter(|layer| self.is_lock_screen(layer.surface))
             .min_by_key(|layer| self.seat.keyboard_focus != Some(layer.surface))
             .map(|layer| layer.surface)
+    }
+
+    #[expect(
+        clippy::expect_used,
+        reason = "xdg_surface entry lives as long as its Wayland object"
+    )]
+    pub(crate) fn xdg_mut(&mut self, surface: SurfaceId) -> &mut XdgSurface {
+        self.xdg
+            .get_mut(&surface)
+            .expect("an xdg surface lives as long as its objects")
+    }
+
+    /// The desktop rectangle a mapped layer surface covers.
+    pub(crate) fn layer_rect(&self, surface: SurfaceId) -> Option<Rect> {
+        self.layer_of(surface)
+            .filter(|layer| layer.mapped)
+            .map(|layer| layer.rect)
+    }
+
+    /// The topmost exclusive layer above the windows. Later layers of the
+    /// same kind are drawn above earlier ones and also take precedence here.
+    pub(crate) fn exclusive_layer_keyboard_focus(&self) -> Option<SurfaceId> {
+        self.mapped_layers()
+            .filter(|layer| {
+                layer.layer() >= zwlr_layer_shell_v1::layer::TOP
+                    && layer.current.keyboard == zwlr_layer_surface_v1::keyboard_interactivity::EXCLUSIVE
+                    && !self.is_lock_screen(layer.surface)
+            })
+            .max_by_key(|layer| layer.layer())
+            .map(|layer| layer.surface)
+    }
+
+    /// Every mapped layer surface.
+    pub(crate) fn layer_surfaces(&self) -> Vec<SurfaceId> {
+        self.layers
+            .iter()
+            .filter(|layer| layer.mapped)
+            .map(|layer| layer.surface)
+            .collect()
+    }
+
+    /// What a surface's tree covers, with its root surface's corner at `at`.
+    pub(crate) fn tree_bounds_at(&self, id: SurfaceId, at: (i32, i32)) -> Option<Rect> {
+        self.tree_bounds(id, at, 0)
+    }
+
+    pub(crate) fn tree_bounds(&self, id: SurfaceId, at: (i32, i32), depth: usize) -> Option<Rect> {
+        let surface = self.surfaces.get(&id)?;
+        surface.current.content.as_ref()?;
+        let (width, height) = surface.current.size();
+        let mut bounds = Rect::new(at.0, at.1, width, height);
+        if depth < MAX_SUBSURFACE_DEPTH {
+            for child in surface.stack.iter().filter(|child| **child != id) {
+                let Some(child_surface) = self.surfaces.get(child) else {
+                    continue;
+                };
+                let origin = (at.0 + child_surface.position.0, at.1 + child_surface.position.1);
+                if let Some(child_bounds) = self.tree_bounds(*child, origin, depth + 1) {
+                    bounds = bounds.union(&child_bounds);
+                }
+            }
+        }
+        Some(bounds)
+    }
+
+    /// The window a keyboard focus is in, itself or through a popup.
+    pub(crate) fn window_of_focus(&self, focus: SurfaceId) -> Option<SurfaceId> {
+        let root = self.root_of(focus);
+        if self.windows.iter().any(|window| window.surface == root) {
+            return Some(root);
+        }
+        self.toplevel_of(root)
+            .filter(|toplevel| self.windows.iter().any(|window| window.surface == *toplevel))
+    }
+
+    /// Whether the person is typing now.
+    pub fn person_is_typing(&self) -> bool {
+        self.window_actions.person_is_typing()
+    }
+
+    /// Whether a new window of the person's apps that maps now must leave
+    /// their keyboard where it is: they are typing, and a thread said a
+    /// little while ago that it was starting an app.
+    pub(crate) fn holds_keyboard_for_a_starting_app(&self) -> bool {
+        self.window_actions.an_app_is_starting() && self.person_is_typing()
     }
 }

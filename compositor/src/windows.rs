@@ -18,7 +18,10 @@
 //! on a workspace that is not showing is nowhere: it is not drawn, takes no
 //! input from the person, and is on no output (see `workspaces.rs`).
 
-use fulcrum_wire::protocol::wayland::wl_surface;
+use fulcrum_wire::protocol::{
+    wayland::wl_surface,
+    xdg_shell::{xdg_popup, xdg_surface, xdg_toplevel},
+};
 
 pub use crate::model::windows::BACKGROUND;
 use crate::{
@@ -641,6 +644,123 @@ impl State {
                 self.collect_tree(*child, found, depth + 1);
             }
         }
+    }
+
+    /// Sends a configure for the surface's role, then its serial.
+    pub(crate) fn configure(&mut self, surface: SurfaceId) {
+        let serial = self.next_serial();
+        let activated = self.keyboard_focus_surface() == Some(surface);
+        let size = if matches!(
+            self.xdg.get(&surface).map(|xdg| xdg.role),
+            Some(XdgRole::Toplevel { .. })
+        ) {
+            self.configure_size(surface)
+        } else {
+            (0, 0)
+        };
+        let mode = self.mode_of(surface);
+        let resizing = self.resizing(surface);
+        let pending_mode = {
+            let requests = &self.xdg[&surface].toplevel;
+            match mode {
+                crate::model::modes::Mode::Floating if !self.windows.iter().any(|w| w.surface == surface) => {
+                    if requests.fullscreen {
+                        crate::model::modes::Mode::Fullscreen
+                    } else if requests.maximized {
+                        crate::model::modes::Mode::Maximized
+                    } else {
+                        mode
+                    }
+                }
+                _ => mode,
+            }
+        };
+        let bounds = if matches!(
+            self.xdg.get(&surface).map(|xdg| xdg.role),
+            Some(XdgRole::Toplevel { .. })
+        ) {
+            self.configure_bounds(surface, pending_mode)
+        } else {
+            (0, 0)
+        };
+        let xdg = self.xdg_mut(surface);
+        xdg.sent.push(serial);
+        let (client, object, role) = (xdg.client, xdg.object, xdg.role);
+        let Some(client) = self.clients.get_mut(&client) else {
+            return;
+        };
+        match role {
+            XdgRole::Toplevel { object: toplevel } => {
+                let version = client.objects.get(&toplevel).map_or(1, |object| object.version);
+                let mut states = Vec::new();
+                let mut state = |value: u32| states.extend_from_slice(&value.to_ne_bytes());
+                use crate::model::modes::Mode;
+                use xdg_toplevel::state;
+                match pending_mode {
+                    Mode::Floating => {}
+                    Mode::Maximized => state(state::MAXIMIZED),
+                    Mode::Fullscreen => state(state::FULLSCREEN),
+                    // The tiled states came with version 2.
+                    Mode::Left | Mode::Right if version >= 2 => {
+                        let side = if pending_mode == Mode::Left {
+                            state::TILED_LEFT
+                        } else {
+                            state::TILED_RIGHT
+                        };
+                        for value in [side, state::TILED_TOP, state::TILED_BOTTOM] {
+                            state(value);
+                        }
+                    }
+                    Mode::Left | Mode::Right => state(state::MAXIMIZED),
+                }
+                if activated {
+                    state(state::ACTIVATED);
+                }
+                if resizing {
+                    state(state::RESIZING);
+                }
+                if version >= 4 {
+                    client.send(
+                        toplevel,
+                        xdg_toplevel::Event::ConfigureBounds {
+                            width: bounds.0,
+                            height: bounds.1,
+                        },
+                    );
+                }
+                if version >= 5 {
+                    let capabilities: Vec<u8> = [
+                        xdg_toplevel::wm_capabilities::MAXIMIZE,
+                        xdg_toplevel::wm_capabilities::FULLSCREEN,
+                    ]
+                    .iter()
+                    .flat_map(|capability| capability.to_ne_bytes())
+                    .collect();
+                    client.send(toplevel, xdg_toplevel::Event::WmCapabilities { capabilities });
+                }
+                client.send(
+                    toplevel,
+                    xdg_toplevel::Event::Configure {
+                        width: size.0,
+                        height: size.1,
+                        states,
+                    },
+                );
+            }
+            XdgRole::Popup { object: popup, at, .. } => {
+                client.send(
+                    popup,
+                    xdg_popup::Event::Configure {
+                        x: at.x,
+                        y: at.y,
+                        width: at.width,
+                        height: at.height,
+                    },
+                );
+            }
+            XdgRole::None => {}
+        }
+        client.send(object, xdg_surface::Event::Configure { serial });
     }
 }
 

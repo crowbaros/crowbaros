@@ -344,6 +344,11 @@ impl State {
         self.next_resource += 1;
         self.next_resource
     }
+
+    pub(crate) fn next_serial(&mut self) -> u32 {
+        self.serial_counter = self.serial_counter.wrapping_add(1).max(1);
+        self.serial_counter
+    }
 }
 
 #[cfg(test)]

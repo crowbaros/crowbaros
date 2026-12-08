@@ -127,17 +127,6 @@ impl State {
         }
     }
 
-    /// Assigns the drag icon role and starts this drag at the pointer hotspot.
-    pub(crate) fn assign_drag_icon(&mut self, id: SurfaceId) -> bool {
-        let surface = self.surface_mut(id);
-        if !matches!(surface.role, Role::None | Role::DragIcon) {
-            return false;
-        }
-        surface.role = Role::DragIcon;
-        surface.current.drag_offset = (0, 0);
-        true
-    }
-
     pub(crate) fn surface_request(
         &mut self,
         client_id: ClientId,

@@ -34,11 +34,6 @@ use crate::{
 pub(crate) const XDG_WM_BASE_VERSION: u32 = 6;
 
 impl State {
-    pub(crate) fn next_serial(&mut self) -> u32 {
-        self.serial_counter = self.serial_counter.wrapping_add(1).max(1);
-        self.serial_counter
-    }
-
     pub(crate) fn wm_base_request(
         &mut self,
         client_id: ClientId,
@@ -407,16 +402,6 @@ impl State {
             .all(|at| self.xdg.get(&at).is_none_or(|xdg| xdg.client == client_id))
     }
 
-    #[expect(
-        clippy::expect_used,
-        reason = "xdg_surface entry lives as long as its Wayland object"
-    )]
-    fn xdg_mut(&mut self, surface: SurfaceId) -> &mut XdgSurface {
-        self.xdg
-            .get_mut(&surface)
-            .expect("an xdg surface lives as long as its objects")
-    }
-
     pub(crate) fn popup_request(
         &mut self,
         object: u32,
@@ -537,123 +522,6 @@ impl State {
             _ => {}
         }
         Ok(())
-    }
-
-    /// Sends a configure for the surface's role, then its serial.
-    pub(crate) fn configure(&mut self, surface: SurfaceId) {
-        let serial = self.next_serial();
-        let activated = self.keyboard_focus_surface() == Some(surface);
-        let size = if matches!(
-            self.xdg.get(&surface).map(|xdg| xdg.role),
-            Some(XdgRole::Toplevel { .. })
-        ) {
-            self.configure_size(surface)
-        } else {
-            (0, 0)
-        };
-        let mode = self.mode_of(surface);
-        let resizing = self.resizing(surface);
-        let pending_mode = {
-            let requests = &self.xdg[&surface].toplevel;
-            match mode {
-                crate::model::modes::Mode::Floating if !self.windows.iter().any(|w| w.surface == surface) => {
-                    if requests.fullscreen {
-                        crate::model::modes::Mode::Fullscreen
-                    } else if requests.maximized {
-                        crate::model::modes::Mode::Maximized
-                    } else {
-                        mode
-                    }
-                }
-                _ => mode,
-            }
-        };
-        let bounds = if matches!(
-            self.xdg.get(&surface).map(|xdg| xdg.role),
-            Some(XdgRole::Toplevel { .. })
-        ) {
-            self.configure_bounds(surface, pending_mode)
-        } else {
-            (0, 0)
-        };
-        let xdg = self.xdg_mut(surface);
-        xdg.sent.push(serial);
-        let (client, object, role) = (xdg.client, xdg.object, xdg.role);
-        let Some(client) = self.clients.get_mut(&client) else {
-            return;
-        };
-        match role {
-            XdgRole::Toplevel { object: toplevel } => {
-                let version = client.objects.get(&toplevel).map_or(1, |object| object.version);
-                let mut states = Vec::new();
-                let mut state = |value: u32| states.extend_from_slice(&value.to_ne_bytes());
-                use crate::model::modes::Mode;
-                use xdg_toplevel::state;
-                match pending_mode {
-                    Mode::Floating => {}
-                    Mode::Maximized => state(state::MAXIMIZED),
-                    Mode::Fullscreen => state(state::FULLSCREEN),
-                    // The tiled states came with version 2.
-                    Mode::Left | Mode::Right if version >= 2 => {
-                        let side = if pending_mode == Mode::Left {
-                            state::TILED_LEFT
-                        } else {
-                            state::TILED_RIGHT
-                        };
-                        for value in [side, state::TILED_TOP, state::TILED_BOTTOM] {
-                            state(value);
-                        }
-                    }
-                    Mode::Left | Mode::Right => state(state::MAXIMIZED),
-                }
-                if activated {
-                    state(state::ACTIVATED);
-                }
-                if resizing {
-                    state(state::RESIZING);
-                }
-                if version >= 4 {
-                    client.send(
-                        toplevel,
-                        xdg_toplevel::Event::ConfigureBounds {
-                            width: bounds.0,
-                            height: bounds.1,
-                        },
-                    );
-                }
-                if version >= 5 {
-                    let capabilities: Vec<u8> = [
-                        xdg_toplevel::wm_capabilities::MAXIMIZE,
-                        xdg_toplevel::wm_capabilities::FULLSCREEN,
-                    ]
-                    .iter()
-                    .flat_map(|capability| capability.to_ne_bytes())
-                    .collect();
-                    client.send(toplevel, xdg_toplevel::Event::WmCapabilities { capabilities });
-                }
-                client.send(
-                    toplevel,
-                    xdg_toplevel::Event::Configure {
-                        width: size.0,
-                        height: size.1,
-                        states,
-                    },
-                );
-            }
-            XdgRole::Popup { object: popup, at, .. } => {
-                client.send(
-                    popup,
-                    xdg_popup::Event::Configure {
-                        x: at.x,
-                        y: at.y,
-                        width: at.width,
-                        height: at.height,
-                    },
-                );
-            }
-            XdgRole::None => {}
-        }
-        client.send(object, xdg_surface::Event::Configure { serial });
     }
 
     /// The xdg surfaces of a client that is gone, or a surface destroyed:

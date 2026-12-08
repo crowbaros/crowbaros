@@ -158,11 +158,6 @@ impl State {
         self.window_actions.set_starting_app_hold(hold);
     }
 
-    /// Whether the person is typing now.
-    pub fn person_is_typing(&self) -> bool {
-        self.window_actions.person_is_typing()
-    }
-
     /// The person's own key went down and was sent to `focus`.
     pub(crate) fn note_person_typed(&mut self, key: u32) {
         self.window_actions.note_typed(key);
@@ -210,16 +205,6 @@ impl State {
     /// The window that has the person's keyboard, or whose popup has it.
     fn keyboard_window(&self) -> Option<SurfaceId> {
         self.window_of_focus(self.seat.keyboard_focus?)
-    }
-
-    /// The window a keyboard focus is in, itself or through a popup.
-    pub(crate) fn window_of_focus(&self, focus: SurfaceId) -> Option<SurfaceId> {
-        let root = self.root_of(focus);
-        if self.windows.iter().any(|window| window.surface == root) {
-            return Some(root);
-        }
-        self.toplevel_of(root)
-            .filter(|toplevel| self.windows.iter().any(|window| window.surface == *toplevel))
     }
 
     /// The windows the person's keys go to: the one that has the keyboard
@@ -417,13 +402,6 @@ impl State {
         self.window_actions.app_is_starting();
         self.answer_windows_op(client_id, object, Ok(()));
         Ok(())
-    }
-
-    /// Whether a new window of the person's apps that maps now must leave
-    /// their keyboard where it is: they are typing, and a thread said a
-    /// little while ago that it was starting an app.
-    pub(crate) fn holds_keyboard_for_a_starting_app(&self) -> bool {
-        self.window_actions.an_app_is_starting() && self.person_is_typing()
     }
 
     /// Handles a request on `crowbar_windows_v1`.

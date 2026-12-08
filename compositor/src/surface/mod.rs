@@ -100,30 +100,6 @@ impl State {
         Some(image)
     }
 
-    /// What a surface's tree covers, with its root surface's corner at `at`.
-    pub(crate) fn tree_bounds_at(&self, id: SurfaceId, at: (i32, i32)) -> Option<Rect> {
-        self.tree_bounds(id, at, 0)
-    }
-
-    fn tree_bounds(&self, id: SurfaceId, at: (i32, i32), depth: usize) -> Option<Rect> {
-        let surface = self.surfaces.get(&id)?;
-        surface.current.content.as_ref()?;
-        let (width, height) = surface.current.size();
-        let mut bounds = Rect::new(at.0, at.1, width, height);
-        if depth < MAX_SUBSURFACE_DEPTH {
-            for child in surface.stack.iter().filter(|child| **child != id) {
-                let Some(child_surface) = self.surfaces.get(child) else {
-                    continue;
-                };
-                let origin = (at.0 + child_surface.position.0, at.1 + child_surface.position.1);
-                if let Some(child_bounds) = self.tree_bounds(*child, origin, depth + 1) {
-                    bounds = bounds.union(&child_bounds);
-                }
-            }
-        }
-        Some(bounds)
-    }
-
     pub(crate) fn draw_tree(&self, id: SurfaceId, at: (i32, i32), image: &mut Image, depth: usize) {
         let Some(surface) = self.surfaces.get(&id) else {
             return;
