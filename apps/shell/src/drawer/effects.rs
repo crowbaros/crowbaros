@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
-use gpui::{App, ClipboardItem, Entity};
+use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::{MarkOverlay, agent_window};
+use super::mark::{render_mark_pill, render_mark_stop, render_root_sign};
 use crate::{
-    agent::{self, AgentEffect, AgentIntent, FocusTarget},
+    agent::{self, AgentEffect, AgentIntent, FocusTarget, fullscreen_mark_overlay_output},
     compositor,
     model::Model,
+    ui::{MARK_LAYER, layer, with_margin},
 };
 
 /// Monotonic generation bumped synchronously on the UI thread whenever the
@@ -529,7 +530,7 @@ pub(super) fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, c
             model.read(cx).compositor.agent_keyboard(to_surface);
             false
         }
-        ShellEffect::SyncMarkOverlay => super::sync_mark_overlay(model, cx),
+        ShellEffect::SyncMarkOverlay => sync_mark_overlay(model, cx),
         ShellEffect::SyncAgentView => {
             super::sync_agent_view(model, cx);
             false
@@ -576,4 +577,130 @@ pub(crate) fn apply_effects_from_app(model: &Entity<Model>, effects: Vec<AgentEf
         }
     }
     refresh
+}
+
+pub(crate) struct MarkOverlay {
+    pub(crate) model: Entity<Model>,
+}
+
+impl Render for MarkOverlay {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let m = self.model.read(cx);
+        let p = m.palette();
+        let mark_state = m.agent.state().mark;
+        let show_stop = m.agent.state().mark_shows_stop();
+        let mark_highlight = m.agent.state().take_highlight || m.agent.state().any_capture_stream_active();
+        let pill = render_mark_pill(mark_state, mark_highlight, p);
+        let root_sign = m.agent.state().root_sign();
+        let agent_view = m.agent_view.clone();
+        // Measure the overlay's own display width first because it may be on another display than the bar.
+        let display_width = window
+            .display(cx)
+            .map(|display| display.bounds().size.width.into())
+            .or_else(|| agent_view.lock().ok().map(|v| v.bar_width))
+            .unwrap_or(0.);
+        let overlay_w: f32 = window.viewport_size().width.into();
+        let offset_x = (display_width - overlay_w - 12.).max(0.);
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_end()
+            .font_family("Manrope")
+            .when(pill.is_some() || root_sign.is_some(), |d| {
+                d.child(
+                    div()
+                        .px(px(4.))
+                        .py(px(3.))
+                        .rounded(px(7.))
+                        .bg(rgb(p.canvas))
+                        .border_1()
+                        .border_color(rgb(p.line))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .when_some(root_sign, |row, sign| {
+                            row.child(
+                                render_root_sign(sign, p, Some((agent_view.clone(), offset_x, 8.))).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        if sign == agent::RootSign::Yolo {
+                                            yolo_off_from_mark(&this.model, cx);
+                                        }
+                                    }),
+                                ),
+                            )
+                        })
+                        .when_some(pill, gpui::ParentElement::child)
+                        .when(show_stop, |row| {
+                            row.child(
+                                render_mark_stop(p, Some((agent_view.clone(), offset_x, 8.)))
+                                    .on_click(cx.listener(|this, _, _, cx| stop_all_from_mark(&this.model, cx))),
+                            )
+                        }),
+                )
+            })
+    }
+}
+
+/// Opens, moves, or removes the floating fullscreen mark overlay to match
+/// whether a fullscreen window is covering the bar while the mark is active.
+pub(crate) fn sync_mark_overlay(model: &Entity<Model>, cx: &mut App) -> bool {
+    let (want_output, existing_output, mark) = {
+        let m = model.read(cx);
+        // A popped-out window does not cover a fullscreen window like the drawer, so keep showing the mark.
+        let drawer_shows = m.agent_window.is_some() && !m.drawer_place.popped;
+        let effective_mark = if m.agent.state().take_highlight && m.agent.state().mark == agent::Mark::Idle {
+            agent::Mark::Looking
+        } else {
+            m.agent.state().mark
+        };
+        let want =
+            fullscreen_mark_overlay_output(effective_mark, m.agent.state().root_sign(), &m.snapshot, drawer_shows);
+        let existing = m.mark_overlay.as_ref().map(|(_, out)| out.clone());
+        (want, existing, effective_mark)
+    };
+    let mut overlay_changed = false;
+    if want_output != existing_output {
+        if let Some((w, _)) = model.update(cx, |m, _| m.mark_overlay.take()) {
+            log::info!("SHELL agent-mark overlay=false state={}", mark.label());
+            let _ = w.update(cx, |_, w, _| w.remove_window());
+            overlay_changed = true;
+        }
+        if let Some(target_output) = want_output {
+            let overlay_model = model.clone();
+            match cx.open_window(
+                with_margin(
+                    layer(
+                        MARK_LAYER,
+                        Layer::Overlay,
+                        Anchor::TOP | Anchor::RIGHT,
+                        super::MARK_OVERLAY_WIDTH,
+                        28.,
+                        Some(-1.),
+                        KeyboardInteractivity::None,
+                    ),
+                    (px(8.), px(12.), px(0.), px(0.)),
+                ),
+                move |_, cx| cx.new(|_| MarkOverlay { model: overlay_model }),
+            ) {
+                Ok(w) => {
+                    log::info!(
+                        "SHELL agent-mark overlay=true output={} state={}",
+                        target_output,
+                        mark.label()
+                    );
+                    model.update(cx, |m, _| m.mark_overlay = Some((w.into(), target_output)));
+                    overlay_changed = true;
+                }
+                Err(e) => log::error!("Opening the Agent mark overlay: {e}"),
+            }
+        }
+    }
+    super::sync_agent_view(model, cx);
+    overlay_changed
+}
+
+/// The Agent's surface, while it is up.
+pub(crate) fn agent_window(model: &Model) -> Option<WindowHandle<super::AgentSurface>> {
+    model.agent_window.and_then(|window| window.downcast())
 }

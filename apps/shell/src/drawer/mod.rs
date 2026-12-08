@@ -13,11 +13,14 @@ mod style;
 mod thread_list;
 mod window;
 
-pub(crate) use effects::{apply_effects_from_app, stop_all_from_mark, yolo_off_from_mark};
-pub(crate) use mark::{MarkOverlay, bar_mark_asset, render_mark_pill, render_mark_stop, render_root_sign};
+#[cfg(feature = "gallery")]
+pub(crate) use effects::MarkOverlay;
+pub(crate) use effects::{
+    agent_window, apply_effects_from_app, stop_all_from_mark, sync_mark_overlay, yolo_off_from_mark,
+};
+pub(crate) use mark::{bar_mark_asset, render_mark_pill, render_mark_stop, render_root_sign};
 pub(crate) use window::{
-    agent_window, handle_agent_event, put_drawer_away, reconcile_drawer_window, spawn_sync_external_drawer_place,
-    summoned, sync_mark_overlay,
+    handle_agent_event, put_drawer_away, reconcile_drawer_window, spawn_sync_external_drawer_place, summoned,
 };
 
 use effects::{RoutedEffect, ViewEffect, classify_effect, execute_shell_effect};

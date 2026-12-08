@@ -1,75 +1,13 @@
 // SPDX-License-Identifier: MIT
 use gpui::{layer_shell::Anchor, layer_shell::*, *};
 
+use super::effects::{agent_window, apply_effects_from_app};
 use crate::{
-    agent::{self, AgentEffect, AgentIntent, fullscreen_mark_overlay_output},
+    agent::{self, AgentEffect, AgentIntent},
     compositor, drawer_place,
     model::{Model, agent_surface_moved, close_active_popover},
-    ui::{AGENT_LAYER, MARK_LAYER, layer, with_margin},
+    ui::{AGENT_LAYER, layer},
 };
-
-/// Opens, moves, or removes the floating fullscreen mark overlay to match
-/// whether a fullscreen window is covering the bar while the mark is active.
-pub(crate) fn sync_mark_overlay(model: &Entity<Model>, cx: &mut App) -> bool {
-    let (want_output, existing_output, mark) = {
-        let m = model.read(cx);
-        // A popped-out window does not cover a fullscreen window like the drawer, so keep showing the mark.
-        let drawer_shows = m.agent_window.is_some() && !m.drawer_place.popped;
-        let effective_mark = if m.agent.state().take_highlight && m.agent.state().mark == agent::Mark::Idle {
-            agent::Mark::Looking
-        } else {
-            m.agent.state().mark
-        };
-        let want =
-            fullscreen_mark_overlay_output(effective_mark, m.agent.state().root_sign(), &m.snapshot, drawer_shows);
-        let existing = m.mark_overlay.as_ref().map(|(_, out)| out.clone());
-        (want, existing, effective_mark)
-    };
-    let mut overlay_changed = false;
-    if want_output != existing_output {
-        if let Some((w, _)) = model.update(cx, |m, _| m.mark_overlay.take()) {
-            log::info!("SHELL agent-mark overlay=false state={}", mark.label());
-            let _ = w.update(cx, |_, w, _| w.remove_window());
-            overlay_changed = true;
-        }
-        if let Some(target_output) = want_output {
-            let overlay_model = model.clone();
-            match cx.open_window(
-                with_margin(
-                    layer(
-                        MARK_LAYER,
-                        Layer::Overlay,
-                        Anchor::TOP | Anchor::RIGHT,
-                        super::MARK_OVERLAY_WIDTH,
-                        28.,
-                        Some(-1.),
-                        KeyboardInteractivity::None,
-                    ),
-                    (px(8.), px(12.), px(0.), px(0.)),
-                ),
-                move |_, cx| cx.new(|_| super::MarkOverlay { model: overlay_model }),
-            ) {
-                Ok(w) => {
-                    log::info!(
-                        "SHELL agent-mark overlay=true output={} state={}",
-                        target_output,
-                        mark.label()
-                    );
-                    model.update(cx, |m, _| m.mark_overlay = Some((w.into(), target_output)));
-                    overlay_changed = true;
-                }
-                Err(e) => log::error!("Opening the Agent mark overlay: {e}"),
-            }
-        }
-    }
-    super::sync_agent_view(model, cx);
-    overlay_changed
-}
-
-/// The Agent's surface, while it is up.
-pub(crate) fn agent_window(model: &Model) -> Option<WindowHandle<super::AgentSurface>> {
-    model.agent_window.and_then(|window| window.downcast())
-}
 
 /// Reconciles an optional drawer window slot against a liveness probe and
 /// delivers `AgentIntent::DrawerClosed` when the tracked window vanished
@@ -119,7 +57,7 @@ pub(crate) fn reconcile_drawer_window(model: &Entity<Model>, cx: &mut App) -> bo
         return false;
     };
     log::info!("SHELL agent-surface up=false reason=external-close");
-    super::apply_effects_from_app(model, effects, cx)
+    apply_effects_from_app(model, effects, cx)
 }
 
 /// Reconciles external drawer closure (if any) and processes one Lever
@@ -133,7 +71,7 @@ pub(crate) fn handle_agent_event(model: &Entity<Model>, agent_event: agent::Agen
     if closed_externally {
         log::info!("SHELL agent-surface up=false reason=external-close");
     }
-    super::apply_effects_from_app(model, effects, cx)
+    apply_effects_from_app(model, effects, cx)
 }
 
 /// The Agent's surface as a window of its own: an ordinary window the
@@ -205,7 +143,7 @@ pub(super) fn show_agent_surface(model: &Entity<Model>, summon: &compositor::Sum
                 m.agent_window = Some(w.into());
                 m.agent.handle_intent(AgentIntent::DrawerOpened)
             });
-            if super::apply_effects_from_app(model, effects, cx) {
+            if apply_effects_from_app(model, effects, cx) {
                 cx.refresh_windows();
             }
         }
@@ -333,7 +271,7 @@ pub(crate) fn summoned(model: &Entity<Model>, summon: compositor::Summon, cx: &m
                 });
             }
             let effects = model.update(cx, |m, _| m.agent.handle_intent(AgentIntent::TakeKeyboard));
-            if super::apply_effects_from_app(model, effects, cx) {
+            if apply_effects_from_app(model, effects, cx) {
                 cx.refresh_windows();
             }
         }

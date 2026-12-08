@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT
 use gpui::{prelude::*, *};
 
-use super::{stop_all_from_mark, yolo_off_from_mark};
-use crate::{agent, model::Model, theme, ui::icon};
+use crate::{agent, theme, ui::icon};
 
 pub(crate) fn bar_mark_asset(preferences: &theme::Preferences) -> &'static str {
     if preferences.studio {
@@ -264,69 +263,6 @@ pub(crate) fn render_mark_stop(
                 .size_full(),
             )
         })
-}
-
-pub(crate) struct MarkOverlay {
-    pub(crate) model: Entity<Model>,
-}
-
-impl Render for MarkOverlay {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let m = self.model.read(cx);
-        let p = m.palette();
-        let mark_state = m.agent.state().mark;
-        let show_stop = m.agent.state().mark_shows_stop();
-        let mark_highlight = m.agent.state().take_highlight || m.agent.state().any_capture_stream_active();
-        let pill = render_mark_pill(mark_state, mark_highlight, p);
-        let root_sign = m.agent.state().root_sign();
-        let agent_view = m.agent_view.clone();
-        // Measure the overlay's own display width first because it may be on another display than the bar.
-        let display_width = window
-            .display(cx)
-            .map(|display| display.bounds().size.width.into())
-            .or_else(|| agent_view.lock().ok().map(|v| v.bar_width))
-            .unwrap_or(0.);
-        let overlay_w: f32 = window.viewport_size().width.into();
-        let offset_x = (display_width - overlay_w - 12.).max(0.);
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_end()
-            .font_family("Manrope")
-            .when(pill.is_some() || root_sign.is_some(), |d| {
-                d.child(
-                    div()
-                        .px(px(4.))
-                        .py(px(3.))
-                        .rounded(px(7.))
-                        .bg(rgb(p.canvas))
-                        .border_1()
-                        .border_color(rgb(p.line))
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .when_some(root_sign, |row, sign| {
-                            row.child(
-                                render_root_sign(sign, p, Some((agent_view.clone(), offset_x, 8.))).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        if sign == agent::RootSign::Yolo {
-                                            yolo_off_from_mark(&this.model, cx);
-                                        }
-                                    }),
-                                ),
-                            )
-                        })
-                        .when_some(pill, gpui::ParentElement::child)
-                        .when(show_stop, |row| {
-                            row.child(
-                                render_mark_stop(p, Some((agent_view.clone(), offset_x, 8.)))
-                                    .on_click(cx.listener(|this, _, _, cx| stop_all_from_mark(&this.model, cx))),
-                            )
-                        }),
-                )
-            })
-    }
 }
 
 #[cfg(test)]
