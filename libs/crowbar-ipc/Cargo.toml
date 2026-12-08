@@ -7,9 +7,9 @@ publish = false
 description = "Shared CrowbarOS local IPC primitives: framed JSON, monotonic deadline streams, bounded line RPC, SO_PEERCRED, the root helper's wire contract, and Lever's thread control group contract"
 
 [dependencies]
-libc = "0.2"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+libc = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

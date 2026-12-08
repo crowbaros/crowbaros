@@ -12,17 +12,17 @@ default = []
 gallery = []
 
 [dependencies]
-async-channel = "2"
-gpui = { package = "gpui-pre", version = "=0.3.15", default-features = false, features = ["wayland"] }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", default-features = false, features = ["wayland"] }
+async-channel = { workspace = true }
+gpui = { workspace = true }
+gpui_platform = { workspace = true }
 crowbar-actions = { path = "../../libs/crowbar-actions" }
 crowbar-fs = { path = "../../libs/crowbar-fs" }
 crowbar-ipc = { path = "../../libs/crowbar-ipc" }
 crowbar-protocol = { path = "../../libs/crowbar-protocol" }
 crowbar-ui = { path = "../../libs/crowbar-ui" }
 crowbar-vendor-apps = { path = "../../libs/crowbar-vendor-apps" }
-env_logger = "0.11"
-serde_json = "1"
+env_logger = { workspace = true }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

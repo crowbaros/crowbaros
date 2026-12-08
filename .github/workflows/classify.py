@@ -137,6 +137,7 @@ def load_workspace_graph(repo_root):
 
     workspace = tomllib.loads(root_manifest.read_text()).get("workspace", {})
     members = workspace.get("members", [])
+    shared_deps = workspace.get("dependencies", {})
 
     dir_to_pkg = {}
     pkg_to_dir = {}
@@ -165,6 +166,8 @@ def load_workspace_graph(repo_root):
             for section in ("dependencies", "dev-dependencies", "build-dependencies"):
                 all_deps.update(table.get(section, {}))
         for dep_key, spec in all_deps.items():
+            if isinstance(spec, dict) and spec.get("workspace"):
+                spec = shared_deps.get(dep_key, spec)
             dep_name = spec.get("package", dep_key) if isinstance(spec, dict) else dep_key
             if dep_name in ("gpui-pre", "gpui-pre-platform", "gpui-pre-linux", "gpui-pre-wgpu"):
                 direct_gpui.add(pkg)

@@ -7,7 +7,7 @@ publish = false
 description = "Shared CrowbarOS filesystem helpers: private atomic XDG config writes, bounded O_NONBLOCK regular-file reads, file:// URI decoding, and the inotify wrapper"
 
 [dependencies]
-libc = "0.2"
+libc = { workspace = true }
 
 [lints]
 workspace = true

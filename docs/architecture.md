@@ -102,6 +102,13 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
 - **Dependency bans, licenses, and advisories**: [`deny.toml`](../deny.toml) and
   [`compositor/deny.toml`](../compositor/deny.toml) enforce `cargo deny check`.
 - **Unused dependencies**: `cargo machete` runs on both workspaces.
+- **One pin for each outside crate**: a crate from outside that two members
+  of a workspace use is named once, in that workspace's
+  `[workspace.dependencies]`, with its version and the features every user
+  needs, and each member takes it with `workspace = true` and adds only the
+  features it alone needs. `cargo test --locked -p xtask` fails when a member
+  gives such a crate a version of its own, or when two members each declare
+  the same outside crate.
 - **Layering & hygiene tests**: `cargo test --locked -p xtask` validates every
   layer boundary, acyclicity, `[lints] workspace = true` opt-in, identical
   `[workspace.lints]` in both workspaces, a single `rustfmt.toml`, and

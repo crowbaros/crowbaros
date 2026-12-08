@@ -7,7 +7,7 @@ publish = false
 description = "The person's account on this machine and the environment their programs are started with, shared by Base's helpers and launcher. Part of Base."
 
 [dependencies]
-libc = "0.2"
+libc = { workspace = true }
 
 [lints]
 workspace = true

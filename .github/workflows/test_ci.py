@@ -291,6 +291,20 @@ class Changes(unittest.TestCase):
             _, rev_deps, _ = mod.load_workspace_graph(root)
             self.assertEqual(rev_deps['a'], {'b'})
 
+    def test_a_dependency_taken_from_the_workspace_table_keeps_its_package_name(self):
+        mod = load_classify()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'Cargo.toml').write_text(
+                '[workspace]\nmembers = ["app", "lib"]\n'
+                '[workspace.dependencies]\ngpui = { package = "gpui-pre", version = "=0.3.15" }\nserde = "1"\n'
+            )
+            for name, deps in (('app', 'gpui = { workspace = true }\n'), ('lib', 'serde = { workspace = true }\n')):
+                (root / name).mkdir()
+                (root / name / 'Cargo.toml').write_text(f'[package]\nname = "{name}"\n[dependencies]\n{deps}')
+            _, _, gpui_pkgs = mod.load_workspace_graph(root)
+            self.assertEqual(gpui_pkgs, {'app'})
+
     def test_the_stub_model_base_installs_runs_the_boot_check(self):
         before = self.git('rev-parse', 'HEAD')
         head = self.commit({'lab/void/stub_model.py': 'pass\n'})

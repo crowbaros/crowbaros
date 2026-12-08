@@ -424,6 +424,7 @@ pub fn check_repo(repo_root: &Path) -> Result<(), Vec<String>> {
     }
 
     check_member_manifests(repo_root, &member_manifests, &mut errors);
+    check_workspace_dependencies(repo_root, &member_manifests, &mut errors);
     check_single_rustfmt(repo_root, &mut errors);
     check_identical_clippy_configs(repo_root, &mut errors);
     check_root_excludes(repo_root, &mut errors);
@@ -675,6 +676,114 @@ fn check_member_manifests(repo_root: &Path, manifests: &[PathBuf], errors: &mut 
         }
 
         check_gpui_dev_deps(repo_root, manifest_path, &table, errors);
+    }
+}
+
+/// The workspace each member manifest belongs to, as the directory of the
+/// manifest that holds its `[workspace.dependencies]`.
+fn workspace_dir(repo_root: &Path, manifest_path: &Path) -> PathBuf {
+    let compositor = repo_root.join("compositor");
+    if manifest_path.starts_with(&compositor) {
+        compositor
+    } else {
+        repo_root.to_path_buf()
+    }
+}
+
+fn dependency_tables(manifest: &toml::Table) -> Vec<&toml::Table> {
+    const SECTIONS: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
+    let targets = manifest
+        .get("target")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flat_map(|targets| targets.values().filter_map(toml::Value::as_table));
+    std::iter::once(manifest)
+        .chain(targets)
+        .flat_map(|table| {
+            SECTIONS
+                .iter()
+                .filter_map(|section| table.get(*section).and_then(toml::Value::as_table))
+        })
+        .collect()
+}
+
+/// Holds each crate from outside a workspace to one version and one set of
+/// base features: a crate `[workspace.dependencies]` names is taken from
+/// there by every member, and a crate two members ask for is named there.
+fn check_workspace_dependencies(repo_root: &Path, manifests: &[PathBuf], errors: &mut Vec<String>) {
+    let mut shared: BTreeMap<PathBuf, toml::Table> = BTreeMap::new();
+    let mut own: BTreeMap<(PathBuf, String), BTreeSet<String>> = BTreeMap::new();
+    for manifest_path in manifests {
+        let Ok(manifest) = read_toml(manifest_path) else {
+            continue;
+        };
+        let workspace = workspace_dir(repo_root, manifest_path);
+        if !shared.contains_key(&workspace) {
+            let table = read_toml(&workspace.join("Cargo.toml"))
+                .ok()
+                .and_then(|root| {
+                    root.get("workspace")?
+                        .as_table()?
+                        .get("dependencies")?
+                        .as_table()
+                        .cloned()
+                })
+                .unwrap_or_default();
+            shared.insert(workspace.clone(), table);
+        }
+        let rel = manifest_path
+            .strip_prefix(repo_root)
+            .unwrap_or(manifest_path)
+            .display()
+            .to_string();
+        for table in dependency_tables(&manifest) {
+            for (name, spec) in table {
+                let spec = spec.as_table();
+                if spec.is_some_and(|spec| spec.contains_key("path") || spec.contains_key("workspace")) {
+                    continue;
+                }
+                if shared.get(&workspace).is_some_and(|table| table.contains_key(name)) {
+                    errors.push(format!(
+                        "{rel}: `{name}` is pinned in `[workspace.dependencies]` and must be taken with `workspace = true`"
+                    ));
+                } else {
+                    own.entry((workspace.clone(), name.clone()))
+                        .or_default()
+                        .insert(rel.clone());
+                }
+            }
+        }
+    }
+    for ((_, name), manifests) in own {
+        if manifests.len() > 1 {
+            errors.push(format!(
+                "`{name}` is declared with a version of its own in {manifests:?}: name it once in `[workspace.dependencies]`"
+            ));
+        }
+    }
+    for (workspace, table) in shared {
+        for (name, spec) in &table {
+            let package = spec
+                .as_table()
+                .and_then(|spec| spec.get("package"))
+                .and_then(toml::Value::as_str)
+                .unwrap_or(name);
+            let no_defaults = spec
+                .as_table()
+                .and_then(|spec| spec.get("default-features"))
+                .and_then(toml::Value::as_bool)
+                == Some(false);
+            if package == "gpui-pre" && !no_defaults {
+                errors.push(format!(
+                    "{}: `[workspace.dependencies]` `{name}` on `gpui-pre` must set `default-features = false`",
+                    workspace
+                        .join("Cargo.toml")
+                        .strip_prefix(repo_root)
+                        .unwrap_or(&workspace)
+                        .display()
+                ));
+            }
+        }
     }
 }
 
@@ -2060,6 +2169,51 @@ mod tests {
             ("b.rs", "use crate::a::One;\n"),
         ]);
         assert_eq!(cycles, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_crate_from_outside_is_pinned_once_for_every_member_that_uses_it() {
+        let root = std::env::temp_dir().join(format!("xtask-workspace-dependencies-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let write = |path: &str, text: &str| -> PathBuf {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, text).unwrap();
+            path
+        };
+        write(
+            "Cargo.toml",
+            "[workspace.dependencies]\nserde = \"1\"\ngpui = { package = \"gpui-pre\", version = \"=0.3.15\" }\n",
+        );
+        let manifests = [
+            write(
+                "a/Cargo.toml",
+                "[dependencies]\nserde = { workspace = true }\nb = { path = \"../b\" }\nlog = \"0.4\"\n",
+            ),
+            write("b/Cargo.toml", "[dev-dependencies]\nserde = \"1\"\nanyhow = \"1\"\n"),
+            write(
+                "c/Cargo.toml",
+                "[target.'cfg(unix)'.dependencies]\nlog = { version = \"0.4\", features = [\"std\"] }\n",
+            ),
+        ];
+        let mut errors = Vec::new();
+        check_workspace_dependencies(&root, &manifests, &mut errors);
+        let _ = fs::remove_dir_all(&root);
+
+        assert_eq!(errors.len(), 3, "{errors:?}");
+        assert!(errors[0].starts_with("b/Cargo.toml: `serde` is pinned"), "{errors:?}");
+        assert!(
+            errors[1].starts_with("`log` is declared with a version of its own"),
+            "{errors:?}"
+        );
+        assert!(
+            errors[1].contains("a/Cargo.toml") && errors[1].contains("c/Cargo.toml"),
+            "{errors:?}"
+        );
+        assert!(
+            errors[2].contains("`gpui` on `gpui-pre` must set `default-features = false`"),
+            "{errors:?}"
+        );
     }
 
     #[test]

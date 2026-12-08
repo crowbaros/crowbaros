@@ -14,13 +14,13 @@ path = "src/main.rs"
 crowbar-actions = { path = ".." }
 crowbar-ipc = { path = "../../crowbar-ipc" }
 crowbar-vendor-apps = { path = "../../crowbar-vendor-apps" }
-serde_json = "1"
+serde_json = { workspace = true }
 
 [dev-dependencies]
-flate2 = "1"
+flate2 = { workspace = true }
 fulcrum-wire = { path = "../../../compositor/wire" }
-sha2 = "0.10"
-tar = { version = "0.4", default-features = false }
+sha2 = { workspace = true }
+tar = { workspace = true }
 
 [lints]
 workspace = true

@@ -7,16 +7,16 @@ license = "MIT"
 publish = false
 
 [dependencies]
-libc = "0.2"
-tempfile = "3"
-serde_json = "1"
-image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp", "bmp", "tiff"] }
-resvg = "=0.49.0"
+libc = { workspace = true }
+tempfile = { workspace = true }
+serde_json = { workspace = true }
+image = { workspace = true, features = ["png", "jpeg", "webp", "bmp", "tiff"] }
+resvg = { workspace = true, features = ["svgz", "text", "system-fonts", "memmap-fonts", "raster-images"] }
 kamadak-exif = "=0.6.1"
-gpui = { package = "gpui-pre", version = "=0.3.15", default-features = false, features = ["wayland"] }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", default-features = false, features = ["wayland"] }
-gpui-component = "=0.12.0"
-gpui-kit-assets = "=0.12.0"
+gpui = { workspace = true }
+gpui_platform = { workspace = true }
+gpui-component = { workspace = true }
+gpui-kit-assets = { workspace = true }
 crowbar-fs = { path = "../../libs/crowbar-fs" }
 crowbar-ui = { path = "../../libs/crowbar-ui", features = ["gpui-component"] }
 crowbar-theme = { path = "../../libs/crowbar-theme" }

@@ -19,15 +19,15 @@ path = "src/bin/crowbar_install.rs"
 backhand = { version = "0.25", default-features = false, features = ["gzip", "zstd", "xz"] }
 crowbar-actions = { path = "../crowbar-actions" }
 crowbar-ipc = { path = "../crowbar-ipc" }
-flate2 = "1"
-libc = "0.2"
+flate2 = { workspace = true }
+libc = { workspace = true }
 # Decodes .deb data.tar.xz (reuses liblzma already built by backhand).
 liblzma = { version = "0.4", default-features = false, features = ["static"] }
 ruzstd = "0.8"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-sha2 = "0.10"
-tar = { version = "0.4", default-features = false }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tar = { workspace = true }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [lints]

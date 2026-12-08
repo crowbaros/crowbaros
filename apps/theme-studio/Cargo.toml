@@ -13,11 +13,11 @@ ui = ["dep:gpui", "dep:gpui_platform", "dep:gpui-component", "dep:gpui-kit-asset
 [dependencies]
 crowbar-actions = { path = "../../libs/crowbar-actions" }
 crowbar-theme = { path = "../../libs/crowbar-theme", features = ["images"] }
-serde_json = "1"
-gpui = { package = "gpui-pre", version = "=0.3.15", default-features = false, features = ["wayland"], optional = true }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", default-features = false, features = ["wayland"], optional = true }
-gpui-component = { version = "=0.12.0", optional = true }
-gpui-kit-assets = { version = "=0.12.0", optional = true }
+serde_json = { workspace = true }
+gpui = { workspace = true, optional = true }
+gpui_platform = { workspace = true, optional = true }
+gpui-component = { workspace = true, optional = true }
+gpui-kit-assets = { workspace = true, optional = true }
 crowbar-ui = { path = "../../libs/crowbar-ui", features = ["gpui-component"], optional = true }
 [[bin]]
 name = "crowbaros-theme-studio"

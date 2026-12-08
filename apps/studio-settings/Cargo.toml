@@ -8,23 +8,23 @@ publish = false
 description = "CrowbarOS Studio Settings — appearance and reduced motion"
 
 [dependencies]
-async-channel = "2"
-gpui = { package = "gpui-pre", version = "=0.3.15", default-features = false, features = ["wayland"] }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", default-features = false, features = ["wayland"] }
+async-channel = { workspace = true }
+gpui = { workspace = true }
+gpui_platform = { workspace = true }
 crowbar-actions = { path = "../../libs/crowbar-actions" }
 crowbar-fs = { path = "../../libs/crowbar-fs" }
 crowbar-ipc = { path = "../../libs/crowbar-ipc" }
 crowbar-theme = { path = "../../libs/crowbar-theme" }
 crowbar-ui = { path = "../../libs/crowbar-ui" }
-env_logger = "0.11"
-log = "0.4"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-zbus = { version = "5", default-features = false, features = ["blocking-api"] }
-zvariant = "5"
+env_logger = { workspace = true }
+log = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+zbus = { workspace = true }
+zvariant = { workspace = true }
 
 [dev-dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.15", default-features = false, features = ["wayland", "test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
 crowbar-ui = { path = "../../libs/crowbar-ui", features = ["test-support"] }
 
 [lints]
