@@ -31,6 +31,12 @@ pub(crate) enum PointerImage {
 }
 
 impl State {
+    /// The theme's image of a shape as loaded, or else the arrow's. `None`
+    /// where the theme has neither.
+    pub(crate) fn cursor_image(&self, shape: u32) -> Option<std::rc::Rc<crate::xcursor::CursorImage>> {
+        self.cursor_theme.image(shape)
+    }
+
     /// The pointer on one output, as a cursor plane would show it.
     pub(crate) fn pointer_image(&self, output: u64) -> PointerImage {
         let Some(output) = self.outputs().iter().find(|o| o.number == output) else {

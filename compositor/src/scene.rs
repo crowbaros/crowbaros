@@ -650,7 +650,7 @@ impl State {
                 }
                 Element::Solid { rect, colour } => image.fill(*rect, *colour),
                 Element::Cursor { shape, rect } => {
-                    if let Some(cursor) = self.cursor_theme.image(*shape) {
+                    if let Some(cursor) = self.cursor_image(*shape) {
                         image.draw_scaled(&cursor.image, *rect);
                     }
                 }
@@ -672,7 +672,7 @@ impl State {
     /// The theme's image of a shape at the pointer, or the square where
     /// there is no theme.
     pub(crate) fn own_pointer(&self, at: (i32, i32), shape: u32) -> Element {
-        match self.cursor_theme.image(shape) {
+        match self.cursor_image(shape) {
             Some(cursor) => Element::Cursor {
                 shape,
                 rect: Rect::new(

@@ -45,15 +45,14 @@ impl Renderer {
     fn prepare(&mut self, state: &State, scene: &Scene) {
         self.textures.retain(|surface, _| {
             state
-                .surfaces
-                .get(surface)
+                .surface(*surface)
                 .is_some_and(|surface| matches!(surface.current.content, Some(Content::Copied(_))))
         });
         for element in &scene.elements {
             let Element::Cursor { shape, .. } = element else {
                 continue;
             };
-            let Some(image) = state.cursor_theme.image(*shape) else {
+            let Some(image) = state.cursor_image(*shape) else {
                 continue;
             };
             if self
@@ -125,7 +124,7 @@ impl Renderer {
             let Element::Surface { surface: id, .. } = element else {
                 continue;
             };
-            let Some(surface) = state.surfaces.get(id) else {
+            let Some(surface) = state.surface(*id) else {
                 continue;
             };
             let Some(Content::Copied(image)) = &surface.current.content else {
@@ -176,7 +175,7 @@ impl Renderer {
                         if !rect.overlaps(clip) {
                             continue;
                         }
-                        let Some(surface) = state.surfaces.get(id) else {
+                        let Some(surface) = state.surface(*id) else {
                             continue;
                         };
                         let texture = match &surface.current.content {
