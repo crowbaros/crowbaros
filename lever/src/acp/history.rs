@@ -3,6 +3,7 @@
 use super::dialect::AcpDialect;
 use super::format::{content_block_text, map_tool_kind, map_tool_status, tool_detail, user_message_chunk_text};
 use crate::harness::{ImportedAct, ImportedSubagent, ImportedTurn, SessionHistory};
+use crate::store::ANSWER_BREAK;
 use agent_client_protocol_schema::MaybeUndefined;
 use agent_client_protocol_schema::v1::{IdleStopReason, SessionUpdate, StateUpdate, ToolCallStatus};
 use serde_json::Value;
@@ -98,6 +99,16 @@ impl HistoryBuilder {
                     if sep_needed && !turn.answer.is_empty() && !turn.answer.ends_with('\n') {
                         turn.answer.push_str("\n\n");
                     }
+                    // Words that follow an act begin a paragraph of their
+                    // own, as they do in a turn Lever watched.
+                    let at = turn.answer.len() as u64;
+                    if at > 0
+                        && !turn.answer.ends_with(ANSWER_BREAK)
+                        && !text.starts_with(ANSWER_BREAK)
+                        && turn.acts.iter().any(|act| act.at == Some(at))
+                    {
+                        turn.answer.push_str(ANSWER_BREAK);
+                    }
                     turn.answer.push_str(&text);
                     if msg_id.is_some() {
                         self.last_agent_message_id = msg_id;
@@ -141,12 +152,14 @@ impl HistoryBuilder {
                         existing.detail = detail;
                     }
                 } else {
+                    let at = Some(turn.answer.len() as u64);
                     turn.acts.push(ImportedAct {
                         harness_call_id: call_id,
                         kind,
                         title: tc.title,
                         state,
                         detail,
+                        at,
                     });
                 }
             }
@@ -233,12 +246,14 @@ impl HistoryBuilder {
                         self.share_act_calls.insert(share_key);
                     }
                     let detail = (!is_share).then_some(raw_detail).flatten();
+                    let at = Some(turn.answer.len() as u64);
                     turn.acts.push(ImportedAct {
                         harness_call_id: call_id,
                         kind: kind.unwrap_or_else(|| "other".to_string()),
                         title,
                         state: state.unwrap_or_else(|| "done".to_string()),
                         detail,
+                        at,
                     });
                 }
             }

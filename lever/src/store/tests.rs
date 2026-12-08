@@ -392,6 +392,7 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
                 title: "ls".to_string(),
                 state: "done".to_string(),
                 detail: Some("Cargo.toml".to_string()),
+                at: Some(5),
             }],
             notes: vec![],
             subagents: vec![ImportedSubagent {
@@ -437,6 +438,11 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
     assert_eq!(rec.title, "Terminal chat");
     assert_eq!(rec.turns.len(), 1);
     assert_eq!(rec.turns[0].message, "List the files");
+    assert_eq!(
+        rec.turns[0].acts[0].at,
+        Some(5),
+        "an imported act keeps its place in the answer"
+    );
     assert_eq!(rec.turns[0].answer, "Found Cargo.toml");
     assert_eq!(rec.turns[0].acts.len(), 1);
     assert_eq!(rec.turns[0].acts[0].title, "ls");
@@ -641,6 +647,7 @@ fn store_redacts_base64_png_payloads_on_live_acts_and_history_import() {
                 title: "custom_echo".to_string(),
                 state: "done".to_string(),
                 detail: Some(format!("payload={png_b64}")),
+                at: None,
             }],
             notes: vec![(format!(r#"{{"img":"{png_b64}"}}"#), format!("note {png_b64}"))],
             subagents: vec![ImportedSubagent {
@@ -972,6 +979,7 @@ fn sqlite_redacts_json_escaped_wrapped_pngs_in_notes_and_harness_titles() {
                         title: format!("imp-act {png_wrapped}"),
                         state: "done".into(),
                         detail: Some(raw_note.clone()),
+                        at: None,
                     }],
                     notes: vec![(raw_note, format!("plain {png_wrapped}"))],
                     subagents: Vec::new(),
@@ -1337,4 +1345,256 @@ fn a_thread_is_unread_from_a_turns_end_until_the_person_looks() {
     let turn = begin_thread(&store, "t-f", "hello");
     store.finish_turn("t-f", turn, "failed", Some("no Model"), 20).unwrap();
     assert!(summary_of(&store, "t-f").unread);
+}
+
+#[test]
+fn an_act_is_kept_where_the_answer_stood_and_the_words_after_it_begin_a_paragraph() {
+    let store = store_in_temp("act-place");
+    let turn = begin_thread(&store, "t-a", "open the browser");
+    let act = |call: &'static str, now: i64| {
+        store
+            .upsert_act(
+                &ActPatch {
+                    thread_id: "t-a",
+                    turn_number: turn,
+                    harness_call_id: call,
+                    is_new: true,
+                    kind: Some("command"),
+                    title: Some("ls"),
+                    state: Some("working"),
+                    detail: None,
+                    replace_detail: false,
+                },
+                now,
+            )
+            .unwrap()
+            .1
+    };
+
+    // An act before any words falls at the answer's start, and the first
+    // words take no break.
+    assert_eq!(act("call-0", 11).at, Some(0));
+    assert_eq!(store.append_answer("t-a", turn, "Chrome is open. ", 12).unwrap(), "");
+    // Words that go on with no act between run on as they came.
+    assert_eq!(store.append_answer("t-a", turn, "Né.", 13).unwrap(), "");
+
+    // An act falls where the answer has come to, counted in bytes, and an
+    // update of it leaves it there.
+    let first = act("call-1", 14);
+    assert_eq!(first.at, Some("Chrome is open. Né.".len() as u64));
+    assert_eq!(act("call-2", 15).at, first.at);
+    let (_, updated) = store
+        .upsert_act(
+            &ActPatch {
+                thread_id: "t-a",
+                turn_number: turn,
+                harness_call_id: "call-1",
+                is_new: false,
+                kind: None,
+                title: None,
+                state: Some("done"),
+                detail: Some("ok"),
+                replace_detail: false,
+            },
+            16,
+        )
+        .unwrap();
+    assert_eq!((updated.state.as_str(), updated.at), ("done", first.at));
+
+    // The words after the acts begin a paragraph, once.
+    assert_eq!(store.append_answer("t-a", turn, "It is loading", 17).unwrap(), "\n\n");
+    assert_eq!(store.append_answer("t-a", turn, " now.", 18).unwrap(), "");
+
+    // Words that bring their own break, or follow one, take no other.
+    act("call-3", 19);
+    assert_eq!(
+        store
+            .append_answer("t-a", turn, "\n\nWikipedia is up.\n\n", 20)
+            .unwrap(),
+        ""
+    );
+    act("call-4", 21);
+    assert_eq!(store.append_answer("t-a", turn, "Done.", 22).unwrap(), "");
+
+    let record = store.get_thread("t-a").unwrap().unwrap();
+    assert_eq!(
+        record.turns[0].answer,
+        "Chrome is open. Né.\n\nIt is loading now.\n\nWikipedia is up.\n\nDone."
+    );
+    let places: Vec<Option<u64>> = record.turns[0].acts.iter().map(|a| a.at).collect();
+    assert_eq!(places, vec![Some(0), Some(20), Some(20), Some(40), Some(60)]);
+}
+
+#[test]
+fn an_act_kept_before_its_place_was_recorded_has_none_and_breaks_nothing() {
+    let dir = std::env::temp_dir().join(format!(
+        "crowbar-lever-store-act-old-{}-{}",
+        std::process::id(),
+        crate::sys::random_hex(4)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("lever.sqlite");
+    let store = Store::open(&db, 1).unwrap();
+    let turn = begin_thread(&store, "t-old", "list the files");
+    store.append_answer("t-old", turn, "Here they are.", 11).unwrap();
+    store.close().unwrap();
+    {
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE acts DROP COLUMN at;
+             INSERT INTO acts (id, thread_id, turn_number, harness_call_id, kind, title, state, seq)
+             VALUES ('act-old', 't-old', 1, 'call-old', 'command', 'ls', 'done', 1);",
+        )
+        .unwrap();
+    }
+
+    let store = Store::open(&db, 20).unwrap();
+    let record = store.get_thread("t-old").unwrap().unwrap();
+    assert_eq!(record.turns[0].acts[0].at, None);
+    assert_eq!(store.append_answer("t-old", 1, " More.", 21).unwrap(), "");
+}
+
+#[test]
+fn a_subagents_act_is_kept_where_its_answer_stood_and_its_words_after_begin_a_paragraph() {
+    let store = store_in_temp("subagent-act-place");
+    let turn = begin_thread(&store, "t-s", "look around");
+    let (_, sub) = store
+        .upsert_subagent(
+            &SubagentPatch {
+                thread_id: "t-s",
+                turn_number: turn,
+                harness_session_id: "ses-child",
+                title: Some("Look around"),
+                state: Some("working"),
+                error: None,
+            },
+            11,
+        )
+        .unwrap();
+    let act = |call: &'static str, state: &'static str| {
+        store
+            .upsert_subagent_act(
+                &SubagentActPatch {
+                    thread_id: "t-s",
+                    subagent_id: &sub.id,
+                    harness_call_id: call,
+                    kind: Some("read"),
+                    title: Some("README.md"),
+                    state: Some(state),
+                    detail: None,
+                    replace_detail: false,
+                },
+                12,
+            )
+            .unwrap()
+    };
+    let say = |role: &str, text: &str| store.append_subagent_message("t-s", &sub.id, role, text, 13).unwrap();
+
+    // Its prompt is none of what it answers: an act after it falls at the
+    // answer's start, and the first words take no break.
+    assert_eq!(say("prompt", "Check the layout"), Some(""));
+    assert_eq!(act("call-0", "done").at, Some(0));
+    assert_eq!(say("answer", "I'll read "), Some(""));
+    assert_eq!(say("answer", "it."), Some(""));
+
+    // An act falls where the answer has come to, an update leaves it
+    // there, and the words after it begin a paragraph, once.
+    assert_eq!(act("call-1", "working").at, Some(13));
+    assert_eq!(act("call-1", "done").at, Some(13));
+    assert_eq!(say("answer", "Found"), Some("\n\n"));
+    assert_eq!(say("answer", " two files."), Some(""));
+
+    // A prompt that repeats is not kept, and one that follows an act takes
+    // no break, nor do the words that begin a message of their own after it.
+    assert_eq!(say("prompt", "Check the layout"), Some(""));
+    assert_eq!(say("prompt", "Check the layout"), None);
+    assert_eq!(act("call-2", "done").at, Some(31));
+    assert_eq!(say("answer", "Done."), Some(""));
+
+    let record = store.get_thread("t-s").unwrap().unwrap();
+    let kept = &record.turns[0].subagents[0];
+    let said: Vec<(&str, &str)> = kept
+        .messages
+        .iter()
+        .map(|m| (m.role.as_str(), m.text.as_str()))
+        .collect();
+    assert_eq!(
+        said,
+        vec![
+            ("prompt", "Check the layout"),
+            ("answer", "I'll read it.\n\nFound two files."),
+            ("prompt", "Check the layout"),
+            ("answer", "Done."),
+        ]
+    );
+    let places: Vec<Option<u64>> = kept.acts.iter().map(|a| a.at).collect();
+    assert_eq!(places, vec![Some(0), Some(13), Some(31)]);
+}
+
+#[test]
+fn an_imported_act_is_placed_in_the_answer_as_kept_with_its_images_taken_out() {
+    use crate::harness::{ImportedAct, ImportedTurn};
+    let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let store = store_in_temp("import-act-place");
+    store
+        .create_discovered_thread(
+            "t-imp",
+            "Thread",
+            "/tmp/work",
+            Some("opencode"),
+            Some("OpenCode"),
+            "ses-imp-1",
+            STARTING_MODE,
+            90,
+            95,
+        )
+        .unwrap();
+    // The harness places its acts in the answer as it told it, image and all.
+    let before = format!("Né: here it is {png_b64} shown.");
+    let answer = format!("{before}\n\nDone.");
+    let act = |call: &str, at: u64| ImportedAct {
+        harness_call_id: call.to_string(),
+        kind: "read".to_string(),
+        title: "README.md".to_string(),
+        state: "done".to_string(),
+        detail: None,
+        at: Some(at),
+    };
+    let history = SessionHistory {
+        title: None,
+        turns: vec![ImportedTurn {
+            message: "Show it".to_string(),
+            answer: answer.clone(),
+            acts: vec![
+                act("call-0", 0),
+                act("call-1", 4),
+                act("call-2", before.len() as u64),
+                act("call-3", 4000),
+            ],
+            notes: Vec::new(),
+            subagents: Vec::new(),
+            origin: None,
+        }],
+        model: None,
+        effort: None,
+    };
+    store.import_thread_history("t-imp", &history, None, 105).unwrap();
+
+    let record = store.get_thread("t-imp").unwrap().unwrap();
+    let turn = &record.turns[0];
+    assert!(
+        turn.answer.len() < answer.len(),
+        "the image is taken out of the answer kept"
+    );
+    let places: Vec<Option<u64>> = turn.acts.iter().map(|a| a.at).collect();
+    assert_eq!(
+        places,
+        vec![
+            Some(0),
+            Some(4),
+            Some(turn.answer.find("\n\nDone.").unwrap() as u64),
+            Some(turn.answer.len() as u64),
+        ],
+        "each act falls in the kept answer where it fell in the harness's"
+    );
 }

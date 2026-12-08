@@ -393,10 +393,21 @@ historical behavior evidence, not a current Fedora workflow.
   sideways, or wraps them again. A path in a sentence stays on one line
   where it fits ([the GPUI patch](patches/README.md#a-path-wraps-as-one-word)). The person's message sits to
   the right. While a turn works its acts show as lines, with how long the
-  turn has worked. When it ends they fold into one line, as `Worked for 12s ·
-  3 acts`, which opens, and an act's line opens to what it gave. Each subagent
+  turn has worked. What the Agent says before an act shows among the acts,
+  where it said it, smaller and in the muted colour, each piece a paragraph
+  of its own. The words coming now show below the acts as the answer does,
+  and take their place among the acts once an act follows them. When the
+  turn ends the acts fold into one line, as `Worked for 12s · 3 acts`, with
+  what was said between them, and what the Agent said after its last act
+  stays as the answer. The line opens, and an act's line opens to what it
+  gave. A turn that ended on an act keeps the last words before it as its
+  answer, a message the person sent into the turn never folds away, and a
+  thread kept before Lever marked where acts fall shows its acts, then every
+  word. Each subagent
   shows in its turn as a line (`subagent:<id>`) that opens to its prompt, its
-  acts, and its messages. A subagent's request shows in the thread and is
+  acts, and its messages, told apart the same way: what it said before an
+  act shows among its acts, small and muted, and what it said after its
+  last act is its answer. A subagent's request shows in the thread and is
   answered there, and while a subagent still works after its turn ended the
   thread stays working and Stop remains available. A message can still be
   sent then, and the mode, Model, and effort changed, though a message waits

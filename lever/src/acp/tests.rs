@@ -955,6 +955,42 @@ fn history_builder_reconstructs_multi_turn_replay_with_acts_and_subagents() {
 }
 
 #[test]
+fn history_builder_places_each_act_in_the_answer_and_breaks_the_words_after_it() {
+    let mut oc = OpenCodeAcpDialect::default();
+    oc.on_initialize(Some("opencode"));
+    let mut b = HistoryBuilder::new();
+    let say =
+        |text: &str| json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } });
+    let call = |id: &str| {
+        json!({
+            "sessionUpdate": "tool_call", "toolCallId": id, "title": "echo hi",
+            "kind": "execute", "status": "completed", "rawInput": { "command": "echo hi" }
+        })
+    };
+    b.push_update(
+        &json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": "Open it" } }),
+        &oc,
+    );
+    b.push_update(&call("call_0"), &oc);
+    b.push_update(&say("I'll open "), &oc);
+    b.push_update(&say("it."), &oc);
+    b.push_update(&call("call_1"), &oc);
+    // An act the replay first tells of in an update falls where it came too.
+    b.push_update(
+        &json!({ "sessionUpdate": "tool_call_update", "toolCallId": "call_2", "title": "ls", "status": "completed" }),
+        &oc,
+    );
+    b.push_update(&say("It is "), &oc);
+    b.push_update(&say("open."), &oc);
+
+    let (history, _, _) = b.finish(None, None);
+    let turn = &history.turns[0];
+    assert_eq!(turn.answer, "I'll open it.\n\nIt is open.");
+    let places: Vec<Option<u64>> = turn.acts.iter().map(|act| act.at).collect();
+    assert_eq!(places, vec![Some(0), Some(13), Some(13)]);
+}
+
+#[test]
 fn late_update_for_known_child_does_not_stamp_retired_turn() {
     let cfg = HarnessConfig {
         id: "cat-test".into(),

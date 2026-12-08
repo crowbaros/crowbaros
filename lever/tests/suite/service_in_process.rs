@@ -143,6 +143,17 @@ fn in_process_turn_lifecycle_persists_to_sqlite_and_streams_events() {
     ]);
     let effects = svc.on_harness_readable(&mut log);
     assert!(effects.broadcasts.iter().any(|b| b.message["event"] == "done"));
+    // The act says where in the answer it fell, and the words after it
+    // come as a paragraph of their own, to who watches as in the record.
+    let said: Vec<&str> = effects
+        .broadcasts
+        .iter()
+        .filter(|b| b.message["event"] == "text")
+        .filter_map(|b| b.message["text"].as_str())
+        .collect();
+    assert_eq!(said, vec!["hi ", "\n\nthere"]);
+    let act = effects.broadcasts.iter().find(|b| b.message["event"] == "act").unwrap();
+    assert_eq!(act.message["at"], 3);
 
     let resumed = svc
         .handle_request(
@@ -156,9 +167,76 @@ fn in_process_turn_lifecycle_persists_to_sqlite_and_streams_events() {
         .unwrap();
     assert_eq!(resumed["reply"], "resumed");
     assert_eq!(resumed["working"], false);
-    assert_eq!(resumed["turns"][0]["answer"], "hi there");
+    assert_eq!(resumed["turns"][0]["answer"], "hi \n\nthere");
     assert_eq!(resumed["turns"][0]["state"], "done");
     assert_eq!(resumed["turns"][0]["acts"][0]["title"], "Read README");
+    assert_eq!(resumed["turns"][0]["acts"][0]["at"], 3);
+}
+
+#[test]
+fn a_subagents_act_says_where_it_fell_and_its_words_after_it_come_as_a_paragraph() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let out = svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({ "op": "send", "text": "look around" }),
+        &mut log,
+    );
+    let thread_id = out.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &thread_id, "s-1", "ask-first");
+
+    let says = |text: &str| HarnessEvent::SubagentMessage {
+        thread_id: thread_id.clone(),
+        harness_subagent_id: "child-1".into(),
+        title: Some("Helper".into()),
+        role: "answer".into(),
+        text: text.into(),
+    };
+    handle.push_events([
+        says("Reading it."),
+        HarnessEvent::SubagentAct {
+            thread_id: thread_id.clone(),
+            harness_subagent_id: "child-1".into(),
+            subagent_title: None,
+            harness_call_id: "call-1".into(),
+            kind: Some("read".into()),
+            title: Some("Read README".into()),
+            state: Some("done".into()),
+            detail: None,
+        },
+        says("Found two"),
+        says(" files."),
+    ]);
+    let effects = svc.on_harness_readable(&mut log);
+    let said: Vec<&str> = effects
+        .broadcasts
+        .iter()
+        .filter(|b| b.message["event"] == "subagent-text")
+        .filter_map(|b| b.message["text"].as_str())
+        .collect();
+    assert_eq!(said, vec!["Reading it.", "\n\nFound two", " files."]);
+    let act = effects
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "subagent-act")
+        .unwrap();
+    assert_eq!(act.message["at"], 11);
+
+    let resumed = svc
+        .handle_request(
+            2,
+            true,
+            false,
+            &json!({ "op": "resume", "thread": thread_id }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    let sub = &resumed["turns"][0]["subagents"][0];
+    assert_eq!(sub["messages"][0]["text"], "Reading it.\n\nFound two files.");
+    assert_eq!(sub["acts"][0]["at"], 11);
 }
 
 #[test]

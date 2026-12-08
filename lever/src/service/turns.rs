@@ -1700,18 +1700,17 @@ impl Service {
         {
             let tail = redactor.flush();
             if !tail.is_empty() {
-                if let Err(err) = self.store.append_answer(thread_id, turn, &tail, unix_now()) {
-                    store_failed(log, &err);
-                } else {
-                    broadcasts.push(Broadcast {
+                match self.store.append_answer(thread_id, turn, &tail, unix_now()) {
+                    Err(err) => store_failed(log, &err),
+                    Ok(lead) => broadcasts.push(Broadcast {
                         thread_id: thread_id.to_string(),
                         message: json!({
                             "event": "text",
                             "thread": thread_id,
                             "turn": turn,
-                            "text": tail,
+                            "text": format!("{lead}{tail}"),
                         }),
-                    });
+                    }),
                 }
             }
         }

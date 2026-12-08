@@ -42,6 +42,12 @@ pub struct Act {
     pub state: ActState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// How many bytes of the turn's answer had come when the act began:
+    /// where in the answer it falls. A subagent's act falls so in what the
+    /// subagent has answered, over all its messages that are no prompt. An
+    /// act from a record kept before Lever marked it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<usize>,
 }
 
 impl Act {
@@ -280,6 +286,86 @@ pub struct Subagent {
     pub messages: Vec<SubagentMessage>,
     #[serde(default)]
     pub acts: Vec<Act>,
+}
+
+impl Subagent {
+    /// What the subagent has answered: its messages that are no prompt, in
+    /// the order they came.
+    fn answered(&self) -> impl Iterator<Item = &str> {
+        self.messages
+            .iter()
+            .filter(|message| message.role != "prompt")
+            .map(|message| message.text.as_str())
+    }
+
+    /// How many bytes the subagent has answered: where its next act falls.
+    pub fn answered_len(&self) -> usize {
+        self.answered().map(str::len).sum()
+    }
+
+    /// The subagent's work and its answer, as a turn's are told apart
+    /// ([`Turn::parts`]): what it said before an act is work, with the act,
+    /// and what it said after its last act is its answer. An act's place
+    /// counts over all the subagent answered, and each message shows apart.
+    pub fn parts(&self) -> TurnParts<'_> {
+        let said: Vec<&str> = self.answered().collect();
+        let whole: usize = said.iter().map(|text| text.len()).sum();
+        // What was said between two places, a piece for each message.
+        let between = |from: usize, to: usize| {
+            let mut start = 0;
+            let mut pieces = Vec::new();
+            for text in &said {
+                let end = start + text.len();
+                let (a, b) = (from.max(start), to.min(end));
+                if a < b {
+                    pieces.extend(text.get(a - start..b - start).and_then(words));
+                }
+                start = end;
+            }
+            pieces
+        };
+        if self.acts.iter().all(|act| act.at.is_none()) {
+            return TurnParts {
+                work: self.acts.iter().map(WorkPart::Act).collect(),
+                answer: between(0, whole).into_iter().map(AnswerPart::Text).collect(),
+            };
+        }
+        // A place the answer does not have, or one inside a letter, falls
+        // where the act before it did.
+        let place = |from: usize, at: usize| {
+            let at = at.min(whole);
+            let mut start = 0;
+            for text in &said {
+                let end = start + text.len();
+                if (start..=end).contains(&at) {
+                    return if at >= from && text.is_char_boundary(at - start) {
+                        at
+                    } else {
+                        from
+                    };
+                }
+                start = end;
+            }
+            from
+        };
+        let mut work = Vec::new();
+        let mut from = 0;
+        for act in &self.acts {
+            let at = act.at.map_or(from, |at| place(from, at));
+            work.extend(between(from, at).into_iter().map(WorkPart::Said));
+            work.push(WorkPart::Act(act));
+            from = at;
+        }
+        let mut answer: Vec<AnswerPart<'_>> = between(from, whole).into_iter().map(AnswerPart::Text).collect();
+        if answer.is_empty()
+            && !self.state.is_working()
+            && let Some(last) = work.iter().rposition(|part| matches!(part, WorkPart::Said(_)))
+            && let WorkPart::Said(text) = work.remove(last)
+        {
+            answer.push(AnswerPart::Text(text));
+        }
+        TurnParts { work, answer }
+    }
 }
 
 /// Where a harness's request stands, as Lever says.
@@ -961,7 +1047,88 @@ pub enum AnswerPart<'a> {
     Steered(&'a Steer),
 }
 
+/// A piece of what a turn did on the way to its answer, in the order it
+/// came.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkPart<'a> {
+    /// What the Agent said before an act.
+    Said(&'a str),
+    Act(&'a Act),
+    /// A message the harness took into the turn before its last act.
+    Steered(&'a Steer),
+}
+
+/// A turn as it shows: its work, then its answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnParts<'a> {
+    /// The acts, with what the Agent said between them.
+    pub work: Vec<WorkPart<'a>>,
+    /// What the Agent said after its last act.
+    pub answer: Vec<AnswerPart<'a>>,
+}
+
+/// Words as they show apart from what is around them: without the blank
+/// lines at their ends, and nothing where they are blank.
+fn words(text: &str) -> Option<&str> {
+    let text = text.trim_matches(['\n', '\r']);
+    (!text.trim().is_empty()).then_some(text)
+}
+
 impl Turn {
+    /// The turn's work and its answer. What the Agent said before an act is
+    /// work, with the act; what it said after its last act is the answer.
+    /// While the turn works, the words coming now are so the answer until
+    /// an act follows them. A turn that ended on an act has the last words
+    /// before it as its answer, so it never ends with none shown.
+    ///
+    /// A turn none of whose acts has a place, as one from a record kept
+    /// before Lever marked them, has its acts as its work and every word as
+    /// its answer.
+    pub fn parts(&self) -> TurnParts<'_> {
+        if self.acts.iter().all(|act| act.at.is_none()) {
+            return TurnParts {
+                work: self.acts.iter().map(WorkPart::Act).collect(),
+                answer: self.answer_parts(),
+            };
+        }
+        let whole = self.answer.as_str();
+        let place = |from: usize, at: usize| crowbar_ipc::protocol::steer_offset(whole, from, at);
+        let mut work = Vec::new();
+        let mut steers = self.steered.iter().peekable();
+        let mut from = 0;
+        for act in &self.acts {
+            // An act with no place falls where the one before it did.
+            let at = act.at.map_or(from, |at| place(from, at));
+            // A message the harness took before the act shows before it.
+            while let Some(steer) = steers.next_if(|steer| place(from, steer.at) < at) {
+                let taken = place(from, steer.at);
+                work.extend(words(&whole[from..taken]).map(WorkPart::Said));
+                work.push(WorkPart::Steered(steer));
+                from = taken;
+            }
+            work.extend(words(&whole[from..at]).map(WorkPart::Said));
+            work.push(WorkPart::Act(act));
+            from = at;
+        }
+        let mut answer = Vec::new();
+        for steer in steers {
+            let taken = place(from, steer.at);
+            answer.extend(words(&whole[from..taken]).map(AnswerPart::Text));
+            answer.push(AnswerPart::Steered(steer));
+            from = taken;
+        }
+        answer.extend(words(&whole[from..]).map(AnswerPart::Text));
+        let said_after = answer.iter().any(|part| matches!(part, AnswerPart::Text(_)));
+        if !said_after
+            && !matches!(self.state, TurnState::Working)
+            && let Some(last) = work.iter().rposition(|part| matches!(part, WorkPart::Said(_)))
+            && let WorkPart::Said(text) = work.remove(last)
+        {
+            answer.insert(0, AnswerPart::Text(text));
+        }
+        TurnParts { work, answer }
+    }
+
     /// The turn's answer, with each message the harness took into the turn
     /// at the place in the answer it took it. Words of no length are left
     /// out.

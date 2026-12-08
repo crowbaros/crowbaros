@@ -1560,14 +1560,18 @@ impl AgentState {
                 }
                 false
             }
-            AgentEvent::Act { thread, turn, act } => {
+            AgentEvent::Act { thread, turn, mut act } => {
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     return false;
                 }
                 if let Some(existing_turn) = self.turns.iter_mut().find(|t| t.turn == turn) {
+                    // An act Lever gave no place falls where the answer has
+                    // come to as it begins, and stays there.
                     if let Some(existing_act) = existing_turn.acts.iter_mut().find(|a| a.id == act.id) {
+                        act.at = act.at.or(existing_act.at);
                         *existing_act = act;
                     } else {
+                        act.at = act.at.or(Some(existing_turn.answer.len()));
                         existing_turn.acts.push(act);
                     }
                     return true;
@@ -1676,14 +1680,18 @@ impl AgentState {
                 thread,
                 turn,
                 subagent,
-                act,
+                mut act,
             } => {
                 let Some(existing_sub) = self.subagent_mut(&thread, turn, &subagent) else {
                     return false;
                 };
+                // As a turn's act: one Lever gave no place falls where the
+                // subagent's answer has come to, and stays there.
                 if let Some(existing_act) = existing_sub.acts.iter_mut().find(|a| a.id == act.id) {
+                    act.at = act.at.or(existing_act.at);
                     *existing_act = act;
                 } else {
+                    act.at = act.at.or(Some(existing_sub.answered_len()));
                     existing_sub.acts.push(act);
                 }
                 true

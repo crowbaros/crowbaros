@@ -364,6 +364,7 @@ fn act_from_wire(a: ActWire) -> Act {
         title: a.title,
         state,
         detail: a.detail,
+        at: a.at.and_then(|at| usize::try_from(at).ok()),
     }
 }
 

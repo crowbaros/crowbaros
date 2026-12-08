@@ -770,6 +770,11 @@ pub struct ActWire {
     pub state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// How many bytes of the turn's answer had come when the act began: where
+    /// in the answer it falls. A subagent's act counts what the subagent had
+    /// answered, over all its messages that are no prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
 }
 
 /// One note on the wire.
@@ -1982,6 +1987,7 @@ mod tests {
                 title: "Run ls".into(),
                 state: "done".into(),
                 detail: Some("ok".into()),
+                at: Some(12),
             },
         };
         let encoded = serde_json::to_value(&event).unwrap();
@@ -1995,13 +2001,19 @@ mod tests {
                 "kind": "command",
                 "title": "Run ls",
                 "state": "done",
-                "detail": "ok"
+                "detail": "ok",
+                "at": 12
             })
         );
         assert_eq!(
             serde_json::from_value::<ServerMessage>(encoded).unwrap(),
             ServerMessage::Event(event)
         );
+
+        // An act kept before Lever marked its place says none.
+        let placeless: ActWire = serde_json::from_value(json!({ "act": "act-2", "state": "done" })).unwrap();
+        assert_eq!(placeless.at, None);
+        assert!(serde_json::to_value(&placeless).unwrap().get("at").is_none());
     }
 
     #[test]

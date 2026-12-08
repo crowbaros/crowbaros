@@ -1395,7 +1395,7 @@ fn an_act_a_request_is_the_first_word_of_holds_a_turn_the_harness_began_while_it
     let mut ended_early = false;
     read_until(&mut peer, |v| {
         ended_early |= v["event"] == "done" && v["turn"] == second;
-        v["event"] == "text" && v["text"] == " Done."
+        v["event"] == "text" && v["text"] == "\n\n Done."
     });
     assert!(!ended_early, "the turn ended while the act it was asked about ran");
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == second);
@@ -1532,7 +1532,7 @@ fn a_pending_act_of_a_harness_turn_holds_it_open() {
     let mut ended_early = false;
     read_until(&mut peer, |v| {
         ended_early |= v["event"] == "done" && v["turn"] == turn + 1;
-        v["event"] == "text" && v["text"] == " Done."
+        v["event"] == "text" && v["text"] == "\n\n Done."
     });
     assert!(!ended_early, "the turn ended while its act was pending");
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == turn + 1);

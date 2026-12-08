@@ -2904,6 +2904,7 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
         title: "Typed in Terminal — ~/Code/crowbaros".into(),
         state: ActState::Done,
         detail: Some("cargo test".into()),
+        at: None,
     };
     assert_eq!(typed_act.display_kind_label(), "Use");
     assert_eq!(typed_act.formatted_detail().as_deref(), Some("cargo test"));

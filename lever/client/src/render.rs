@@ -15,6 +15,16 @@ use std::io::{IsTerminal, Result, Write, stderr};
 pub struct Answer {
     out: std::io::Stdout,
     open: bool,
+    /// A line on standard error has just ended the answer's line.
+    way_made: bool,
+}
+
+/// A piece of the answer as it is written after a line on standard error
+/// ended the answer's line: that line end is the first of the piece's own,
+/// so words that begin a paragraph after an act stand one blank line below
+/// the act's line, not two.
+fn after_way(piece: &str) -> &str {
+    piece.strip_prefix('\n').unwrap_or(piece)
 }
 
 impl Answer {
@@ -22,10 +32,16 @@ impl Answer {
         Answer {
             out: std::io::stdout(),
             open: false,
+            way_made: false,
         }
     }
 
     pub fn write(&mut self, piece: &str) -> Result<()> {
+        let piece = if std::mem::take(&mut self.way_made) {
+            after_way(piece)
+        } else {
+            piece
+        };
         if let Some(last) = piece.chars().last() {
             self.open = last != '\n';
             self.out.write_all(piece.as_bytes())?;
@@ -45,10 +61,10 @@ impl Answer {
     /// middle of the answer.
     pub fn make_way(&mut self) -> Result<()> {
         if self.out.is_terminal() && stderr().is_terminal() {
-            self.end()
-        } else {
-            Ok(())
+            self.end()?;
+            self.way_made = true;
         }
+        Ok(())
     }
 }
 
@@ -387,5 +403,17 @@ pub fn message_line(origin: Option<&str>, text: &str) -> String {
         "[the Agent went on after a subagent reported]".to_string()
     } else {
         format!("> {}", plain(text))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::after_way;
+
+    #[test]
+    fn words_that_begin_a_paragraph_after_an_acts_line_stand_one_blank_line_below_it() {
+        assert_eq!(after_way("\n\nIt is loading."), "\nIt is loading.");
+        assert_eq!(after_way("It is loading."), "It is loading.");
+        assert_eq!(after_way(""), "");
     }
 }
