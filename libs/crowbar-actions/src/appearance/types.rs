@@ -214,10 +214,9 @@ impl AppearanceSetArgs {
 
 /// Compositor motion adapter.
 ///
-/// Fulcrum has no window or workspace animations, so CrowbarOS actions use
-/// [`NoAnimations`] by default and persist `reduced_motion` in
-/// `appearance.json`. Studio Settings may supply a desktop adapter when running
-/// outside `CROWBAR_SESSION=crowbaros`, and tests may supply a fake to verify
+/// Fulcrum has no window or workspace animations, so the `crowbar` command,
+/// the Agent, and Studio Settings all pass [`NoAnimations`] and persist
+/// `reduced_motion` in `appearance.json`. Tests supply a fake to verify
 /// rollback on failure.
 pub trait Motion {
     fn reduced(&self) -> Result<bool, String>;
