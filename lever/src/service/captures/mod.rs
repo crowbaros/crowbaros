@@ -11,37 +11,7 @@ mod complete;
 mod coordinator;
 mod start;
 
-pub(super) use coordinator::{AnswerShareCtx, CaptureCoordinator};
-
-use super::shares::PendingInputOp;
-
-#[derive(Clone, Copy)]
-pub(super) struct CaptureSite<'a> {
-    pub(super) peer_id: u64,
-    pub(super) thread_id: &'a str,
-    pub(super) turn: u64,
-}
-
-pub(super) struct VisualCaptureRequest<'a> {
-    pub(super) tool: &'a str,
-    pub(super) kind: &'a str,
-    pub(super) target: String,
-    pub(super) fresh: bool,
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct ZoomRegion {
-    pub(super) x: i32,
-    pub(super) y: i32,
-    pub(super) width: i32,
-    pub(super) height: i32,
-}
-
-pub(super) struct PostInputOutcome {
-    pub(super) subagent_id: Option<String>,
-    pub(super) op: PendingInputOp,
-    pub(super) drawn: bool,
-}
+pub(super) use coordinator::CaptureCoordinator;
 
 pub(super) struct ShareCaptureTarget<'a> {
     pub(super) tool: &'a str,

@@ -3,15 +3,15 @@ use super::super::coords::map_capture_rect;
 use super::super::decode::SendRequest;
 use super::super::ops::SendOrigin;
 use super::super::shares::{
-    AttachedSharePayload, act_failed_text, describe_input_done, format_input_refusal, format_mcp_capture,
-    format_mcp_unchanged, normalize_window_id, share_locked_message, share_unavailable_message,
+    AnswerShareCtx, AttachedSharePayload, CaptureSite, PostInputOutcome, VisualCaptureRequest, ZoomRegion,
+    act_failed_text, describe_input_done, format_input_refusal, format_mcp_capture, format_mcp_unchanged,
+    normalize_window_id, share_locked_message, share_unavailable_message,
 };
 use super::super::wire::{
     Broadcast, PeerReply, RequestOutcome, error_outcome, error_outcome_for_request, mcp_result, ok_reply,
     share_request_event, unix_now,
 };
-use super::coordinator::{AnswerShareCtx, PendingCapture, PendingCaptureKind};
-use super::{CaptureSite, PostInputOutcome, VisualCaptureRequest, ZoomRegion};
+use super::coordinator::{PendingCapture, PendingCaptureKind};
 use crate::fulcrum::{self, DesktopContext, FulcrumError};
 use crate::wayland::{CaptureOutcome, CaptureSpec, CaptureTarget, DamageMode, LogicalCrop};
 use crowbar_protocol::lever::SendShare;

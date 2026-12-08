@@ -29,8 +29,8 @@ pub(super) use coordinator::WaitCoordinator;
 pub(super) use spec::{EventMatcher, SequencedProcessEvent, format_process_event_json, format_window_event_json};
 
 use super::Service;
-use super::captures::CaptureSite;
 use super::machine_events::format_machine_event_json;
+use super::shares::CaptureSite;
 use super::wire::{Broadcast, Effects, PeerReply, RequestOutcome, error_reply_for_request, mcp_result, ok_reply};
 use crate::fulcrum::{self, FulcrumError};
 use crate::sys::{self, PidFd, ProcEvents, ProcessExitStatus, ReapedOrphan};

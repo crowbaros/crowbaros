@@ -1,6 +1,5 @@
-use super::super::captures::AnswerShareCtx;
 use super::super::machine_events::{MachineEvent, MachineEvents};
-use super::super::shares::PendingInputOp;
+use super::super::shares::{AnswerShareCtx, PendingInputOp};
 use super::spec::{
     EventMatcher, MAX_BUFFERED_EVENTS, MAX_PIDFDS_PER_WAIT, PROCESS_RESCAN_INTERVAL, SequencedProcessEvent,
     SequencedWindowEvent,

@@ -1,10 +1,12 @@
 use super::super::Service;
-use super::super::captures::{CaptureSite, PostInputOutcome, VisualCaptureRequest, ZoomRegion};
 use super::super::coords::map_capture_point;
 use super::super::wire::{
     Broadcast, RequestOutcome, act_event, mcp_result, share_request_event, subagent_act_event, unix_now,
 };
-use super::{InputOpCall, WaitingShare, share_kind_noun, share_locked_message, share_unavailable_message};
+use super::{
+    CaptureSite, InputOpCall, PostInputOutcome, VisualCaptureRequest, WaitingShare, ZoomRegion, share_kind_noun,
+    share_locked_message, share_unavailable_message,
+};
 use crate::fulcrum::{self, CapturePayload, ClipboardPayload, FulcrumError, InputDonePayload, SelectionPayload};
 use crate::mcp;
 use crate::store::{ActPatch, SubagentActPatch};

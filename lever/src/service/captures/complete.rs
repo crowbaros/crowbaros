@@ -1,15 +1,16 @@
 use super::super::Service;
 use super::super::ops::SendOrigin;
 use super::super::shares::{
-    AttachedShareImage, PendingInputOp, WaitingShare, act_failed_text, format_input_refusal, format_mcp_capture,
-    format_mcp_unchanged, share_kind_noun, share_locked_message, share_unavailable_message,
+    AnswerShareCtx, AttachedShareImage, CaptureSite, PendingInputOp, PostInputOutcome, WaitingShare, ZoomRegion,
+    act_failed_text, format_input_refusal, format_mcp_capture, format_mcp_unchanged, share_kind_noun,
+    share_locked_message, share_unavailable_message,
 };
 use super::super::wire::{
     Broadcast, Effects, PeerReply, ReplyFrame, RequestOutcome, error_outcome, error_reply, error_reply_for_request,
     mcp_result, ok_reply, share_request_event, unix_now,
 };
-use super::coordinator::{AnswerShareCtx, PendingCaptureKind};
-use super::{CaptureSite, PostInputOutcome, ShareCaptureTarget, ZoomRegion};
+use super::ShareCaptureTarget;
+use super::coordinator::PendingCaptureKind;
 use crate::fulcrum::FulcrumError;
 use crate::harness::PromptImage;
 use crate::log::Log;

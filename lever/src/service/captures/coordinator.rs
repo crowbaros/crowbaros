@@ -1,19 +1,10 @@
 use super::super::decode::SendRequest;
-use super::super::shares::{AttachedSharePayload, PendingInputOp};
+use super::super::shares::{AnswerShareCtx, AttachedSharePayload, PendingInputOp};
 use crate::wayland::CaptureWorker;
 use crowbar_protocol::lever::SendShare;
 use std::collections::HashMap;
 use std::os::fd::RawFd;
 use std::path::PathBuf;
-
-/// Context retained when an inline Share card's `answer-share` kicked off an
-/// asynchronous capture job on [`CaptureWorker`].
-#[derive(Debug, Clone)]
-pub(in super::super) struct AnswerShareCtx {
-    pub(in super::super) shell_peer_id: u64,
-    pub(in super::super) request_id: String,
-    pub(in super::super) answer: String,
-}
 
 pub(super) enum PendingCaptureKind {
     McpShare {

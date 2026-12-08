@@ -1,6 +1,8 @@
 use super::super::Service;
-use super::super::captures::{AnswerShareCtx, CaptureSite, PostInputOutcome};
-use super::super::shares::{InputOpCall, PendingInputOp, describe_input_done, format_input_refusal};
+use super::super::shares::{
+    AnswerShareCtx, CaptureSite, InputOpCall, PendingInputOp, PostInputOutcome, describe_input_done,
+    format_input_refusal,
+};
 use super::super::wire::{
     Broadcast, PeerReply, RequestOutcome, act_event, error_outcome_for_request, mcp_result, ok_reply,
     share_request_event, subagent_act_event, unix_now,

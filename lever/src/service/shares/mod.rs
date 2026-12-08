@@ -14,7 +14,6 @@ pub(super) use input::{
 pub(super) use crate::fulcrum::normalize_window_id;
 
 use super::Service;
-use super::captures::{AnswerShareCtx, CaptureSite, PostInputOutcome, VisualCaptureRequest, ZoomRegion};
 use super::share_audit_state::{ShareActState, ShareAuditMatch};
 use super::wire::{
     Broadcast, PeerReply, RequestOutcome, error_outcome_for_request, mcp_result, ok_reply, share_request_event,
@@ -46,6 +45,43 @@ pub(super) struct InputOpCall<'a> {
     pub(super) turn: u64,
     pub(super) subagent_id: Option<String>,
     pub(super) tool: &'a str,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct CaptureSite<'a> {
+    pub(super) peer_id: u64,
+    pub(super) thread_id: &'a str,
+    pub(super) turn: u64,
+}
+
+pub(super) struct VisualCaptureRequest<'a> {
+    pub(super) tool: &'a str,
+    pub(super) kind: &'a str,
+    pub(super) target: String,
+    pub(super) fresh: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ZoomRegion {
+    pub(super) x: i32,
+    pub(super) y: i32,
+    pub(super) width: i32,
+    pub(super) height: i32,
+}
+
+pub(super) struct PostInputOutcome {
+    pub(super) subagent_id: Option<String>,
+    pub(super) op: PendingInputOp,
+    pub(super) drawn: bool,
+}
+
+/// Context retained when an inline Share card's `answer-share` kicked off an
+/// asynchronous capture job on [`CaptureWorker`].
+#[derive(Debug, Clone)]
+pub(super) struct AnswerShareCtx {
+    pub(super) shell_peer_id: u64,
+    pub(super) request_id: String,
+    pub(super) answer: String,
 }
 
 /// Maximum time an inline Share card pauses an MCP tool call before expiring.
