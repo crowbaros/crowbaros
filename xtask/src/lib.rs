@@ -455,13 +455,19 @@ pub fn check_repo(repo_root: &Path) -> Result<(), Vec<String>> {
         Err(err) => errors.push(err),
     }
 
-    match load_resolved_graph(&repo_root.join("Cargo.toml")) {
-        Ok(resolved) => {
-            errors.extend(root_helper_closure_errors(&resolved));
-            errors.extend(installer_reach_errors(&resolved, &root_members));
+    let mut resolved_errors = BTreeSet::new();
+    for all_features in [false, true] {
+        match load_resolved_graph(&repo_root.join("Cargo.toml"), all_features) {
+            Ok(resolved) => {
+                resolved_errors.extend(root_helper_closure_errors(&resolved));
+                resolved_errors.extend(installer_reach_errors(&resolved, &root_members));
+            }
+            Err(err) => {
+                resolved_errors.insert(err);
+            }
         }
-        Err(err) => errors.push(err),
     }
+    errors.extend(resolved_errors);
 
     check_member_manifests(repo_root, &member_manifests, &mut errors);
     check_workspace_dependencies(repo_root, &member_manifests, &mut errors);
@@ -533,13 +539,17 @@ struct RawResolveDepKind {
 /// Each resolved crate's name and the names of what it links outside tests.
 type ResolvedGraph = BTreeMap<String, BTreeSet<String>>;
 
-fn load_resolved_graph(manifest_path: &Path) -> Result<ResolvedGraph, String> {
+/// What Cargo resolves for the workspace at `manifest_path`: with each
+/// crate's default features, as Base builds it, or with every feature of
+/// every member on, as CI builds and tests it.
+fn load_resolved_graph(manifest_path: &Path, all_features: bool) -> Result<ResolvedGraph, String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
-    let output = Command::new(cargo)
-        .arg("metadata")
-        .arg("--format-version")
-        .arg("1")
-        .arg("--locked")
+    let mut command = Command::new(cargo);
+    command.arg("metadata").arg("--format-version").arg("1").arg("--locked");
+    if all_features {
+        command.arg("--all-features");
+    }
+    let output = command
         .arg("--manifest-path")
         .arg(manifest_path)
         .output()
