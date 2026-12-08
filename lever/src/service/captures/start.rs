@@ -14,7 +14,7 @@ use super::super::wire::{
 use super::coordinator::{PendingCapture, PendingCaptureKind};
 use crate::fulcrum::{self, DesktopContext, FulcrumError};
 use crate::wayland::{CaptureOutcome, CaptureSpec, CaptureTarget, DamageMode, LogicalCrop};
-use crowbar_protocol::lever::SendShare;
+use crowbar_protocol::lever::{ErrorCode, SendShare};
 use std::path::PathBuf;
 
 impl Service {
@@ -231,7 +231,11 @@ impl Service {
                     broadcasts: vec![answered],
                 };
             }
-            return error_outcome_for_request("no-request", "That share request no longer waits.", &ctx.request_id);
+            return error_outcome_for_request(
+                ErrorCode::NoRequest,
+                "That share request no longer waits.",
+                &ctx.request_id,
+            );
         }
         let msg = match err {
             FulcrumError::Locked => share_locked_message(kind).to_string(),
@@ -291,7 +295,7 @@ impl Service {
                         };
                     }
                     return error_outcome_for_request(
-                        "no-request",
+                        ErrorCode::NoRequest,
                         "That share request no longer waits.",
                         &ctx.request_id,
                     );
@@ -304,7 +308,7 @@ impl Service {
             }
             (Ok(_), None) => {
                 return error_outcome(
-                    "invalid-request",
+                    ErrorCode::InvalidRequest,
                     &format!("No capture is cached for window {id}; call capture first."),
                 );
             }
@@ -355,7 +359,11 @@ impl Service {
                         }],
                     };
                 }
-                return error_outcome_for_request("no-request", "That share request no longer waits.", &ctx.request_id);
+                return error_outcome_for_request(
+                    ErrorCode::NoRequest,
+                    "That share request no longer waits.",
+                    &ctx.request_id,
+                );
             }
             return RequestOutcome {
                 reply: Some(mcp_result(false, msg, None)),
@@ -439,7 +447,11 @@ impl Service {
                     }],
                 };
             }
-            return error_outcome_for_request("no-request", "That share request no longer waits.", &ctx.request_id);
+            return error_outcome_for_request(
+                ErrorCode::NoRequest,
+                "That share request no longer waits.",
+                &ctx.request_id,
+            );
         }
         RequestOutcome {
             reply: Some(mcp_result(false, msg, None)),
@@ -570,7 +582,11 @@ impl Service {
                     broadcasts,
                 };
             }
-            return error_outcome_for_request("no-request", "That share request no longer waits.", &ctx.request_id);
+            return error_outcome_for_request(
+                ErrorCode::NoRequest,
+                "That share request no longer waits.",
+                &ctx.request_id,
+            );
         }
         RequestOutcome {
             reply: Some(mcp_result(ok, text, image)),
@@ -597,7 +613,7 @@ impl Service {
         } = origin;
         if self.fulcrum_wayland.is_none() {
             return error_outcome(
-                "share-failed",
+                ErrorCode::ShareFailed,
                 "Could not capture the attached share: Fulcrum's Wayland socket is not configured.",
             );
         }
@@ -612,7 +628,7 @@ impl Service {
                 let Some(wayland) = self.fulcrum_wayland.as_mut() else {
                     self.release_ephemeral_sockets(&ephemeral);
                     return error_outcome(
-                        "share-failed",
+                        ErrorCode::ShareFailed,
                         "Could not capture the attached share: Fulcrum's Wayland socket is not configured.",
                     );
                 };
@@ -622,14 +638,17 @@ impl Service {
                     Ok(p) => p,
                     Err(e) => {
                         self.release_ephemeral_sockets(&ephemeral);
-                        return error_outcome("share-failed", &format!("Could not capture the shared target: {e}"));
+                        return error_outcome(
+                            ErrorCode::ShareFailed,
+                            &format!("Could not capture the shared target: {e}"),
+                        );
                     }
                 }
             } else {
                 let Some(wayland) = self.fulcrum_wayland.as_mut() else {
                     self.release_ephemeral_sockets(&ephemeral);
                     return error_outcome(
-                        "share-failed",
+                        ErrorCode::ShareFailed,
                         "Could not capture the attached share: Fulcrum's Wayland socket is not configured.",
                     );
                 };
@@ -642,7 +661,10 @@ impl Service {
                     }
                     Err(e) => {
                         self.release_ephemeral_sockets(&ephemeral);
-                        return error_outcome("share-failed", &format!("Could not capture the shared target: {e}"));
+                        return error_outcome(
+                            ErrorCode::ShareFailed,
+                            &format!("Could not capture the shared target: {e}"),
+                        );
                     }
                 }
             };
@@ -681,7 +703,10 @@ impl Service {
             },
             ephemeral,
         ) {
-            return error_outcome("share-failed", &format!("Could not capture the attached share: {err}"));
+            return error_outcome(
+                ErrorCode::ShareFailed,
+                &format!("Could not capture the attached share: {err}"),
+            );
         }
         RequestOutcome {
             reply: None,

@@ -14,7 +14,9 @@ use crate::harness::{Harness, HarnessConfig, HarnessEvent, HarnessLaunchOptions,
 use crate::log::{Event, Log};
 use crate::settings;
 use crate::store::{ThreadMeta, ThreadRecord, TitleBy};
-use crowbar_protocol::lever::{Event as WireEvent, HarnessKind, Reply as WireReply, TitleModel, UnnamedThreadRefused};
+use crowbar_protocol::lever::{
+    ErrorCode, Event as WireEvent, HarnessKind, Reply as WireReply, TitleModel, UnnamedThreadRefused,
+};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
@@ -337,8 +339,8 @@ impl Service {
     fn thread_meta_or_refuse(&self, thread: &str) -> Result<ThreadMeta, RequestOutcome> {
         match self.store.thread_meta(thread) {
             Ok(Some(meta)) => Ok(meta),
-            Ok(None) => Err(error_outcome("no-thread", "This thread no longer exists.")),
-            Err(e) => Err(error_outcome("storage-error", &e)),
+            Ok(None) => Err(error_outcome(ErrorCode::NoThread, "This thread no longer exists.")),
+            Err(e) => Err(error_outcome(ErrorCode::StorageError, &e)),
         }
     }
 
@@ -346,15 +348,18 @@ impl Service {
     pub(super) fn handle_rename(&mut self, thread: &str, raw: &str, log: &mut Log) -> RequestOutcome {
         let title = one_line(raw);
         if title.is_empty() {
-            return error_outcome("invalid-request", "A thread's title cannot be empty.");
+            return error_outcome(ErrorCode::InvalidRequest, "A thread's title cannot be empty.");
         }
         if title.chars().count() > 200 {
-            return error_outcome("invalid-request", "A thread's title can be 200 characters at most.");
+            return error_outcome(
+                ErrorCode::InvalidRequest,
+                "A thread's title can be 200 characters at most.",
+            );
         }
         match self.store.set_thread_title(thread, &title, TitleBy::Person, unix_now()) {
             Ok(true) => {}
-            Ok(false) => return error_outcome("no-thread", "This thread no longer exists."),
-            Err(e) => return error_outcome("storage-error", &e),
+            Ok(false) => return error_outcome(ErrorCode::NoThread, "This thread no longer exists."),
+            Err(e) => return error_outcome(ErrorCode::StorageError, &e),
         }
         // Stop any in-flight title generation for the old name (it emits titling: false once).
         let mut broadcasts = vec![thread_updated(
@@ -388,14 +393,14 @@ impl Service {
                     && outcome
                         .reply
                         .as_ref()
-                        .is_some_and(|reply| reply.refusal_code() == Some("no-thread")) =>
+                        .is_some_and(|reply| reply.refusal_code() == Some(&ErrorCode::NoThread)) =>
             {
                 return ok_with(Vec::new());
             }
             Err(outcome) => return outcome,
         };
         if unread && meta.latest_turn.is_none() {
-            return error_outcome("refused", "This thread has no turn to be unread.");
+            return error_outcome(ErrorCode::Refused, "This thread has no turn to be unread.");
         }
         match self.store.set_thread_unread(thread, unread) {
             Ok(true) => ok_with(vec![thread_updated(
@@ -406,7 +411,7 @@ impl Service {
                 },
             )]),
             Ok(false) => ok_with(Vec::new()),
-            Err(e) => error_outcome("storage-error", &e),
+            Err(e) => error_outcome(ErrorCode::StorageError, &e),
         }
     }
 
@@ -418,7 +423,7 @@ impl Service {
         };
         if meta.needs_history {
             return error_outcome(
-                "needs-history",
+                ErrorCode::NeedsHistory,
                 "Open this thread once, so Lever reads it from its harness, before copying it.",
             );
         }
@@ -437,8 +442,8 @@ impl Service {
                     broadcasts: Vec::new(),
                 }
             }
-            Ok(None) => error_outcome("no-thread", "This thread no longer exists."),
-            Err(e) => error_outcome("storage-error", &e),
+            Ok(None) => error_outcome(ErrorCode::NoThread, "This thread no longer exists."),
+            Err(e) => error_outcome(ErrorCode::StorageError, &e),
         }
     }
 
@@ -447,18 +452,18 @@ impl Service {
         titles.instance = titles.instance.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         titles.model = titles.model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         if let Err(err) = settings::validate_titles(&titles) {
-            return error_outcome("invalid-request", &err);
+            return error_outcome(ErrorCode::InvalidRequest, &err);
         }
         let prev = self.instances.settings.settings().clone();
         if let Some(ref id) = titles.instance
             && prev.instance(id).is_none()
         {
-            return error_outcome("no-instance", &format!("There is no harness instance '{id}'."));
+            return error_outcome(ErrorCode::NoInstance, &format!("There is no harness instance '{id}'."));
         }
         let mut next = prev;
         next.titles = titles.clone();
         if let Err(err) = self.instances.settings.save(next) {
-            return error_outcome("storage-error", &err);
+            return error_outcome(ErrorCode::StorageError, &err);
         }
         let _ = log.write(Event::Harness, "updated which Model writes titles");
         RequestOutcome {
@@ -483,7 +488,10 @@ impl Service {
             return Ok((inst.id, model));
         }
         let Some(id) = self.resolve_thread_instance(meta) else {
-            return Err(error_outcome("no-harness", "No harness is set up to write a title."));
+            return Err(error_outcome(
+                ErrorCode::NoHarness,
+                "No harness is set up to write a title.",
+            ));
         };
         let inst = self.resolve_runnable_instance(&id, true, meta.harness_name.as_deref())?;
         let model = if inst.kind == HarnessKind::ClaudeCode {
@@ -543,26 +551,29 @@ impl Service {
     fn ask_for_title(&mut self, thread: &str, asked: bool, log: &mut Log) -> Result<Vec<Broadcast>, RequestOutcome> {
         let meta = self.thread_meta_or_refuse(thread)?;
         if self.turns.deleting(thread) {
-            return Err(error_outcome("working", "This thread is being deleted."));
+            return Err(error_outcome(ErrorCode::Working, "This thread is being deleted."));
         }
         if self.titles.is_writing(thread) {
             return Ok(Vec::new());
         }
         if meta.needs_history {
             return Err(error_outcome(
-                "needs-history",
+                ErrorCode::NeedsHistory,
                 "Open this thread once, so Lever reads it from its harness, before asking for a title.",
             ));
         }
         if meta.latest_turn.is_none() {
-            return Err(error_outcome("refused", "This thread has nothing to title yet."));
+            return Err(error_outcome(
+                ErrorCode::Refused,
+                "This thread has nothing to title yet.",
+            ));
         }
         // Validate title_writer before queuing or broadcasting titling: true.
         self.title_writer(&meta)?;
         let was = match self.store.thread_title(thread) {
             Ok(Some((title, _))) => title,
-            Ok(None) => return Err(error_outcome("no-thread", "This thread no longer exists.")),
-            Err(e) => return Err(error_outcome("storage-error", &e)),
+            Ok(None) => return Err(error_outcome(ErrorCode::NoThread, "This thread no longer exists.")),
+            Err(e) => return Err(error_outcome(ErrorCode::StorageError, &e)),
         };
         self.titles.waiting.push_back(TitleAsk {
             thread_id: thread.to_string(),

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::super::types::{
-    AgentEvent, LastPick, Mark, RequestState, SubagentMessage, SubagentState, Turn, TurnState, calm_turn_error,
-    unix_now,
+    AgentEvent, DISCONNECTED, ErrorCode, LastPick, Mark, RequestState, SubagentMessage, SubagentState, Turn, TurnState,
+    calm_turn_error, unix_now,
 };
 use super::AgentState;
 use crowbar_protocol::lever::InstanceState;
@@ -950,7 +950,7 @@ impl AgentState {
             AgentEvent::Error { code, message, request } => {
                 // Request-scoped `answer-share` errors return early so unrelated loading/sending state stays intact.
                 if let Some(req_id) = request.as_deref() {
-                    let card_error = if code == "no-request" {
+                    let card_error = if code == ErrorCode::NoRequest {
                         "That request no longer waits for an answer.".to_string()
                     } else {
                         calm_turn_error(&message)
@@ -980,33 +980,37 @@ impl AgentState {
                         request.sending = None;
                     }
                 }
-                if self.modes_loading && !matches!(code.as_str(), "no-model" | "no-thread" | "disconnected") {
+                if self.modes_loading
+                    && !(matches!(code, ErrorCode::NoModel | ErrorCode::NoThread) || code.as_str() == DISCONNECTED)
+                {
                     self.modes_loading = false;
                     self.modes_error = Some("Models and modes are not available right now.".into());
                     return true;
                 }
                 self.modes_loading = false;
-                if code == "no-model" {
-                    self.missing_model = Some(message);
-                    self.error = None;
-                } else if code == "no-thread" {
-                    self.clear_thread();
-                    self.working_before_disconnect = None;
-                    self.error = None;
-                } else if code == "no-queued" {
-                    self.error = Some("That message no longer waits.".into());
-                } else if code == "no-request" {
-                    self.error = Some("That request no longer waits for an answer.".into());
-                } else if code == "invalid-mode" {
-                    self.error = Some("The Agent does not offer that mode.".into());
-                } else if code == "invalid-model" {
-                    self.error = Some("The Agent does not offer that Model.".into());
-                } else if code == "invalid-effort" {
-                    self.error = Some("This thread's Model does not offer that effort.".into());
-                } else if code == "working" {
-                    self.error = Some("The Agent is working on this thread. /stop ends the turn.".into());
-                } else {
-                    self.error = Some(calm_turn_error(&message));
+                match code {
+                    ErrorCode::NoModel => {
+                        self.missing_model = Some(message);
+                        self.error = None;
+                    }
+                    ErrorCode::NoThread => {
+                        self.clear_thread();
+                        self.working_before_disconnect = None;
+                        self.error = None;
+                    }
+                    ErrorCode::NoQueued => self.error = Some("That message no longer waits.".into()),
+                    ErrorCode::NoRequest => {
+                        self.error = Some("That request no longer waits for an answer.".into());
+                    }
+                    ErrorCode::InvalidMode => self.error = Some("The Agent does not offer that mode.".into()),
+                    ErrorCode::InvalidModel => self.error = Some("The Agent does not offer that Model.".into()),
+                    ErrorCode::InvalidEffort => {
+                        self.error = Some("This thread's Model does not offer that effort.".into());
+                    }
+                    ErrorCode::Working => {
+                        self.error = Some("The Agent is working on this thread. /stop ends the turn.".into());
+                    }
+                    _ => self.error = Some(calm_turn_error(&message)),
                 }
                 true
             }

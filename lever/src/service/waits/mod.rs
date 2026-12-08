@@ -36,6 +36,7 @@ use crate::fulcrum::{self, FulcrumError};
 use crate::sys::{self, PidFd, ProcEvents, ProcessExitStatus, ReapedOrphan};
 use crate::wayland::ThreadContextWatcher;
 use coordinator::{ActiveWait, WatchedPid, is_mcp_bridge_process};
+use crowbar_protocol::lever::ErrorCode;
 use spec::{
     DRAW_WAIT_BRIEF_POLL, EventWaitSpec, MAX_ACTIVE_WAITS_PER_THREAD, MAX_PIDFDS_PER_WAIT, PROCESS_RESCAN_INTERVAL,
     THREAD_CONTEXT_CONNECT_TIMEOUT, format_event_act_detail, format_timeout_json,
@@ -855,7 +856,7 @@ impl Service {
                             message: if had_waiting {
                                 ok_reply()
                             } else {
-                                error_reply_for_request("cancelled", reason, &ctx.request_id)
+                                error_reply_for_request(ErrorCode::Cancelled, reason, &ctx.request_id)
                             },
                             subscribe: None,
                         });

@@ -8,7 +8,7 @@ use super::wire::{
 };
 use crate::log::Log;
 use crate::store::{ActPatch, NewRequest, SubagentActPatch};
-use crowbar_protocol::lever::RequestQuestion;
+use crowbar_protocol::lever::{ErrorCode, RequestQuestion};
 use std::collections::BTreeMap;
 
 pub(super) struct RecordedRequest<'a> {
@@ -35,19 +35,19 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         // Query SQLite only on miss to explain why no request is held.
-        let no_request = || error_outcome("no-request", "That request no longer waits.");
+        let no_request = || error_outcome(ErrorCode::NoRequest, "That request no longer waits.");
         let Some(waiting) = self.turns.waiting.get(request_id).filter(|w| w.thread_id == thread_id) else {
             return match self.store.thread_meta(thread_id) {
                 Ok(Some(_)) => no_request(),
-                Ok(None) => error_outcome("no-thread", &format!("There is no thread {thread_id}.")),
-                Err(err) => error_outcome("storage-error", &err),
+                Ok(None) => error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
+                Err(err) => error_outcome(ErrorCode::StorageError, &err),
             };
         };
         let handle = waiting.handle;
         let (answered, stored_answer) = if let Some(ref map) = responses {
             if waiting.record.kind != "question" || waiting.record.questions.is_empty() {
                 return error_outcome(
-                    "invalid-answer",
+                    ErrorCode::InvalidAnswer,
                     "This request does not accept structured question responses.",
                 );
             }
@@ -58,7 +58,7 @@ impl Service {
                     .any(|qid| !waiting.record.questions.iter().any(|q| &q.id == qid))
                 || waiting.record.questions.iter().any(|q| !map.contains_key(&q.id))
             {
-                return error_outcome("invalid-answer", "Provide an answer for each question ID.");
+                return error_outcome(ErrorCode::InvalidAnswer, "Provide an answer for each question ID.");
             }
             let summary = summarize_question_responses(&waiting.record.questions, map);
             let ok = self
@@ -67,7 +67,10 @@ impl Service {
             (ok, summary)
         } else {
             let Some((_, answer_label)) = waiting.record.answers.iter().find(|(a, _)| a == answer) else {
-                return error_outcome("invalid-answer", &format!("This request does not offer {answer}."));
+                return error_outcome(
+                    ErrorCode::InvalidAnswer,
+                    &format!("This request does not offer {answer}."),
+                );
             };
             let stored = if waiting.record.kind == "question" && answer != "no" && !answer_label.trim().is_empty() {
                 answer_label.trim().to_string()
@@ -82,7 +85,7 @@ impl Service {
         if !answered {
             let broadcasts = self.end_request(request_id, "withdrawn", None, log);
             return RequestOutcome {
-                reply: Some(error_reply("no-request", "That request no longer waits.")),
+                reply: Some(error_reply(ErrorCode::NoRequest, "That request no longer waits.")),
                 subscribe: None,
                 broadcasts,
             };

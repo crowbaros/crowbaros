@@ -11,7 +11,7 @@ use super::wire::{
 };
 use crate::log::{Event, Log};
 use crate::store::QueuedRecord;
-use crowbar_protocol::lever::{Event as WireEvent, Reply as WireReply, SteerWire};
+use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, Reply as WireReply, SteerWire};
 
 pub(super) struct QueuedMessage<'a> {
     pub(super) peer_id: Option<u64>,
@@ -67,7 +67,7 @@ impl Service {
             wanted,
         } = input;
         if wanted.changes(meta) {
-            return error_outcome("working", STEER_CHANGES_MESSAGE);
+            return error_outcome(ErrorCode::Working, STEER_CHANGES_MESSAGE);
         }
         let mut attached = if let Some(pre) = pre_attached {
             pre
@@ -124,7 +124,7 @@ impl Service {
             Ok(queued) => queued,
             Err(err) => {
                 store_failed(log, &err);
-                return error_outcome("storage-error", &err);
+                return error_outcome(ErrorCode::StorageError, &err);
             }
         };
         let steer = self.turns.next_steer;
@@ -218,7 +218,7 @@ impl Service {
             wanted,
         } = input;
         if wanted.changes(meta) {
-            return error_outcome("working", STEER_CHANGES_MESSAGE);
+            return error_outcome(ErrorCode::Working, STEER_CHANGES_MESSAGE);
         }
         let attached = if let Some(pre) = pre_attached {
             Some(pre)
@@ -231,7 +231,7 @@ impl Service {
                 .any(|s| matches!(s.kind.as_str(), "use_window" | "use_display") && s.scope == "once")
             {
                 return error_outcome(
-                    "working",
+                    ErrorCode::Working,
                     "Wait for the current turn to finish before sharing use for the next turn, or allow use for this thread.",
                 );
             }
@@ -261,7 +261,7 @@ impl Service {
         let turn = match self.store.latest_turn(thread_id) {
             Ok(Some((turn, _, _))) => turn,
             Ok(None) => 0,
-            Err(err) => return error_outcome("storage-error", &err),
+            Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         };
         let effects = self.queue(
             QueuedMessage {
@@ -310,7 +310,7 @@ impl Service {
                 replies: peer_id
                     .map(|peer_id| PeerReply {
                         peer_id,
-                        message: error_reply("storage-error", &err),
+                        message: error_reply(ErrorCode::StorageError, &err),
                         subscribe: None,
                     })
                     .into_iter()
@@ -373,7 +373,7 @@ impl Service {
                     replies: peer_id
                         .map(|peer_id| PeerReply {
                             peer_id,
-                            message: error_reply("storage-error", &err),
+                            message: error_reply(ErrorCode::StorageError, &err),
                             subscribe: None,
                         })
                         .into_iter()
@@ -454,21 +454,21 @@ impl Service {
     pub(super) fn handle_unqueue(&mut self, thread_id: &str, id: &str, log: &mut Log) -> RequestOutcome {
         let waiting = match self.store.queued_of(thread_id, false) {
             Ok(waiting) => waiting,
-            Err(err) => return error_outcome("storage-error", &err),
+            Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         };
         let Some((turn, mut queued)) = waiting.into_iter().find(|(_, q)| q.id == id) else {
             return match self.store.thread_meta(thread_id) {
-                Ok(None) => error_outcome("no-thread", &format!("There is no thread {thread_id}.")),
-                Err(err) => error_outcome("storage-error", &err),
-                Ok(Some(_)) => error_outcome("no-queued", "That message no longer waits."),
+                Ok(None) => error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
+                Err(err) => error_outcome(ErrorCode::StorageError, &err),
+                Ok(Some(_)) => error_outcome(ErrorCode::NoQueued, "That message no longer waits."),
             };
         };
         match self.store.remove_queued(thread_id, id) {
             Ok(true) => {}
-            Ok(false) => return error_outcome("no-queued", "That message no longer waits."),
+            Ok(false) => return error_outcome(ErrorCode::NoQueued, "That message no longer waits."),
             Err(err) => {
                 store_failed(log, &err);
-                return error_outcome("storage-error", &err);
+                return error_outcome(ErrorCode::StorageError, &err);
             }
         }
         if self

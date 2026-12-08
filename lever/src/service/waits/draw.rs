@@ -17,6 +17,7 @@ use crate::fulcrum::{FulcrumError, InputDonePayload};
 use crate::mcp;
 use crate::store::{ActPatch, SubagentActPatch};
 use crate::sys;
+use crowbar_protocol::lever::ErrorCode;
 use serde_json::Value;
 use std::time::Duration;
 
@@ -287,7 +288,7 @@ impl Service {
                     w.resolving = false;
                 }
                 return error_outcome_for_request(
-                    "not-shared",
+                    ErrorCode::NotShared,
                     "Fulcrum has no active use share for this thread; answer the share card in the Agent's surface first.",
                     &ctx.request_id,
                 );

@@ -20,7 +20,7 @@ use super::wire::{
 };
 use crate::fulcrum::{self, FulcrumError};
 use crate::mcp;
-use crowbar_protocol::lever::ShareRequestWire;
+use crowbar_protocol::lever::{ErrorCode, ShareRequestWire};
 use std::time::{Duration, Instant};
 
 pub(super) struct ShareActTarget<'a> {
@@ -176,7 +176,7 @@ impl Service {
     ) -> RequestOutcome {
         if !matches!(answer, "once" | "allowance" | "no") {
             return error_outcome_for_request(
-                "invalid-answer",
+                ErrorCode::InvalidAnswer,
                 &format!("Share requests offer once, allowance, or no, not {answer}."),
                 request_id,
             );
@@ -200,15 +200,23 @@ impl Service {
                 )
             })
         else {
-            return error_outcome_for_request("no-request", "That share request no longer waits.", request_id);
+            return error_outcome_for_request(ErrorCode::NoRequest, "That share request no longer waits.", request_id);
         };
         if resolving {
-            return error_outcome_for_request("working", "That share request is already being answered.", request_id);
+            return error_outcome_for_request(
+                ErrorCode::Working,
+                "That share request is already being answered.",
+                request_id,
+            );
         }
 
         if answer == "no" {
             let Some(waiting) = self.turns.waiting_shares.remove(request_id) else {
-                return error_outcome_for_request("no-request", "That share request no longer waits.", request_id);
+                return error_outcome_for_request(
+                    ErrorCode::NoRequest,
+                    "That share request no longer waits.",
+                    request_id,
+                );
             };
             let what = share_kind_noun(&kind);
             let refusal = if kind == "use_window" || kind == "use_display" {
@@ -310,7 +318,7 @@ impl Service {
                     }
                     let Some(waiting) = self.turns.waiting_shares.remove(request_id) else {
                         return error_outcome_for_request(
-                            "no-request",
+                            ErrorCode::NoRequest,
                             "That share request no longer waits.",
                             request_id,
                         );
@@ -338,14 +346,14 @@ impl Service {
                     }
                 }
                 Err(FulcrumError::NotShared) => error_outcome_for_request(
-                    "not-shared",
+                    ErrorCode::NotShared,
                     "Fulcrum has no active use share for this thread; answer the share card in the Agent's surface first.",
                     request_id,
                 ),
                 Err(err) => {
                     let Some(waiting) = self.turns.waiting_shares.remove(request_id) else {
                         return error_outcome_for_request(
-                            "no-request",
+                            ErrorCode::NoRequest,
                             "That share request no longer waits.",
                             request_id,
                         );
@@ -380,7 +388,7 @@ impl Service {
             mcp::TOOL_CAPTURE_WINDOW | mcp::TOOL_CAPTURE | mcp::TOOL_CAPTURE_DISPLAY
         ) {
             let Some(target) = target else {
-                return error_outcome_for_request("invalid-request", "Missing capture target.", request_id);
+                return error_outcome_for_request(ErrorCode::InvalidRequest, "Missing capture target.", request_id);
             };
             if let Some(w) = self.turns.waiting_shares.get_mut(request_id) {
                 w.resolving = true;
@@ -417,7 +425,11 @@ impl Service {
         match read_result {
             Ok((text, image, audit)) => {
                 let Some(waiting) = self.turns.waiting_shares.remove(request_id) else {
-                    return error_outcome_for_request("no-request", "That share request no longer waits.", request_id);
+                    return error_outcome_for_request(
+                        ErrorCode::NoRequest,
+                        "That share request no longer waits.",
+                        request_id,
+                    );
                 };
                 let payload_hint = (audit.mime != "empty"
                     && (image.is_none() || matches!(kind.as_str(), "window" | "display")))
@@ -444,7 +456,7 @@ impl Service {
                 }
             }
             Err(FulcrumError::NotShared) => error_outcome_for_request(
-                "not-shared",
+                ErrorCode::NotShared,
                 "Fulcrum has no active share for this thread; approve it in the Agent's surface first.",
                 request_id,
             ),

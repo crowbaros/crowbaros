@@ -22,6 +22,7 @@ use super::wire::{RequestOutcome, error_outcome, ok_reply, unix_now};
 use crate::log::{Event, Log};
 use crate::project_files::{FileChange, ProjectFiles};
 use crate::service_report::{self, Change, ReportWatcher, ServiceState};
+use crowbar_protocol::lever::ErrorCode;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::os::fd::RawFd;
@@ -373,7 +374,7 @@ impl Service {
         let app = crowbar_protocol::notifications::clean_text(raw, MAX_APP_NAME, false);
         let app = app.trim().to_string();
         if app.is_empty() {
-            return error_outcome("invalid-request", "Expected the name of the app that sent it.");
+            return error_outcome(ErrorCode::InvalidRequest, "Expected the name of the app that sent it.");
         }
         let seq = self.waits.alloc_seq();
         push_bounded(

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+use super::words::ErrorCode;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
@@ -43,8 +44,8 @@ pub(super) fn default_answer_role() -> String {
     "answer".to_string()
 }
 
-pub(super) fn default_error_code() -> String {
-    "error".to_string()
+pub(super) fn default_error_code() -> ErrorCode {
+    ErrorCode::Error
 }
 
 pub(super) fn default_error_message() -> String {

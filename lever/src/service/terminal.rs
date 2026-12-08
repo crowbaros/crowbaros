@@ -19,7 +19,7 @@ use crate::fulcrum::{self, DesktopWindow, FulcrumError};
 use crate::mcp;
 use crate::sys;
 use crate::terminal_pipe::{SCOPE_SCROLLBACK, SCOPE_VISIBLE};
-use crowbar_protocol::lever::{ShareAudit, ShareRequestWire, TerminalTextTaken};
+use crowbar_protocol::lever::{ErrorCode, ShareAudit, ShareRequestWire, TerminalTextTaken};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -407,7 +407,11 @@ impl Service {
             Ok(win) => win,
             Err(msg) => {
                 let Some(waiting) = self.turns.waiting_shares.remove(request_id) else {
-                    return error_outcome_for_request("no-request", "That share request no longer waits.", request_id);
+                    return error_outcome_for_request(
+                        ErrorCode::NoRequest,
+                        "That share request no longer waits.",
+                        request_id,
+                    );
                 };
                 let turn = waiting.turn;
                 self.pending_peer_replies.push(PeerReply {
@@ -436,7 +440,7 @@ impl Service {
                 Ok(()) => {
                     let Some(waiting) = self.turns.waiting_shares.remove(request_id) else {
                         return error_outcome_for_request(
-                            "no-request",
+                            ErrorCode::NoRequest,
                             "That share request no longer waits.",
                             request_id,
                         );
@@ -477,7 +481,7 @@ impl Service {
                 }
                 Err(FulcrumError::NotShared) => {
                     return error_outcome_for_request(
-                        "not-shared",
+                        ErrorCode::NotShared,
                         "Fulcrum has no active use share for this thread; answer the share card in the Agent's surface first.",
                         request_id,
                     );
@@ -485,7 +489,7 @@ impl Service {
                 Err(err) => {
                     let Some(waiting) = self.turns.waiting_shares.remove(request_id) else {
                         return error_outcome_for_request(
-                            "no-request",
+                            ErrorCode::NoRequest,
                             "That share request no longer waits.",
                             request_id,
                         );
@@ -516,7 +520,11 @@ impl Service {
         match self.press_foot_pipe_chord(thread_id, window_id, scope) {
             Ok(()) => {
                 let Some(waiting) = self.turns.waiting_shares.remove(request_id) else {
-                    return error_outcome_for_request("no-request", "That share request no longer waits.", request_id);
+                    return error_outcome_for_request(
+                        ErrorCode::NoRequest,
+                        "That share request no longer waits.",
+                        request_id,
+                    );
                 };
                 let turn = waiting.turn;
                 let deadline = self.terminal_reads.timeout;
@@ -549,13 +557,17 @@ impl Service {
                 }
             }
             Err(FulcrumError::NotShared) => error_outcome_for_request(
-                "not-shared",
+                ErrorCode::NotShared,
                 "Fulcrum has no active use share for this thread; answer the share card in the Agent's surface first.",
                 request_id,
             ),
             Err(err) => {
                 let Some(waiting) = self.turns.waiting_shares.remove(request_id) else {
-                    return error_outcome_for_request("no-request", "That share request no longer waits.", request_id);
+                    return error_outcome_for_request(
+                        ErrorCode::NoRequest,
+                        "That share request no longer waits.",
+                        request_id,
+                    );
                 };
                 let turn = waiting.turn;
                 let msg = format_input_refusal(&err, "use_window", true);

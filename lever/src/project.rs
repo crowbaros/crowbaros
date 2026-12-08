@@ -5,6 +5,7 @@
 //! to `~/Projects/<name>` unless a place or exact path is given), creates it if
 //! missing, and leaves any existing folder completely untouched.
 
+use crowbar_protocol::lever::ErrorCode;
 use std::path::{Component, Path, PathBuf};
 
 /// The default parent directory under the person's home for new projects.
@@ -19,10 +20,10 @@ pub(crate) enum ProjectError {
 }
 
 impl ProjectError {
-    pub(crate) fn code(&self) -> &'static str {
+    pub(crate) fn code(&self) -> ErrorCode {
         match self {
-            Self::Invalid(_) => "invalid-request",
-            Self::Filesystem(_) => "project-error",
+            Self::Invalid(_) => ErrorCode::InvalidRequest,
+            Self::Filesystem(_) => ErrorCode::ProjectError,
         }
     }
 

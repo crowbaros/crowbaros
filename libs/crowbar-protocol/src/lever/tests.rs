@@ -3,7 +3,9 @@
 use super::desktop::person_socket_path_from;
 use super::harness::expand_tilde_from;
 use super::*;
-use serde_json::json;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -1031,4 +1033,106 @@ fn a_refusal_that_names_no_thread_and_the_message_a_wait_started_keep_their_wire
             origin: Some("wait".into()),
         })
     );
+}
+
+fn words_keep_their_wire_form<W>(known: &[W], words: &[&str])
+where
+    W: Clone
+        + std::fmt::Debug
+        + std::fmt::Display
+        + PartialEq
+        + for<'a> From<&'a str>
+        + From<String>
+        + Into<String>
+        + Serialize
+        + DeserializeOwned,
+{
+    assert_eq!(
+        known.iter().map(W::to_string).collect::<Vec<_>>(),
+        words,
+        "the words this build knows"
+    );
+    for (word, typed) in words.iter().zip(known) {
+        assert_eq!(&W::from(*word), typed);
+        assert_eq!(&W::from(word.to_string()), typed);
+        assert_eq!(&serde_json::from_value::<W>(json!(word)).unwrap(), typed);
+        assert_eq!(serde_json::to_string(typed).unwrap(), format!("\"{word}\""));
+        assert_eq!(Into::<String>::into(typed.clone()), *word);
+    }
+    let unknown = "a-word-of-a-later-build";
+    let kept: W = serde_json::from_value(json!(unknown)).unwrap();
+    assert!(!known.contains(&kept), "an unknown word is none of the known ones");
+    assert_eq!(kept, W::from(unknown));
+    assert_eq!(kept.to_string(), unknown);
+    assert_eq!(serde_json::to_string(&kept).unwrap(), format!("\"{unknown}\""));
+    assert_eq!(Into::<String>::into(kept), unknown);
+    assert!(serde_json::from_value::<W>(json!(7)).is_err());
+    assert!(serde_json::from_value::<W>(Value::Null).is_err());
+}
+
+fn frame_is_written_as_it_was_read<T: Serialize + DeserializeOwned>(frame: &str) {
+    let read: T = serde_json::from_str(frame).unwrap();
+    assert_eq!(serde_json::to_string(&read).unwrap(), frame);
+}
+
+#[test]
+fn every_error_code_keeps_its_word_and_an_unknown_one_is_carried_through() {
+    words_keep_their_wire_form(
+        ErrorCode::KNOWN,
+        &[
+            "already-exists",
+            "cancelled",
+            "error",
+            "harness-error",
+            "instance-off",
+            "instance-removed",
+            "invalid-answer",
+            "invalid-effort",
+            "invalid-mode",
+            "invalid-model",
+            "invalid-request",
+            "keyring-error",
+            "locked",
+            "needs-history",
+            "no-harness",
+            "no-instance",
+            "no-model",
+            "no-queued",
+            "no-request",
+            "no-thread",
+            "no-wait",
+            "not-installed",
+            "not-shared",
+            "project-error",
+            "refused",
+            "settings-error",
+            "share-failed",
+            "storage-error",
+            "subagent-asks",
+            "unauthorized",
+            "unsupported",
+            "unsupported-version",
+            "working",
+        ],
+    );
+    for code in ["no-thread", "a-word-of-a-later-build"] {
+        frame_is_written_as_it_was_read::<Reply>(&format!(r#"{{"reply":"error","code":"{code}","message":"No."}}"#));
+        frame_is_written_as_it_was_read::<Reply>(&format!(
+            r#"{{"reply":"thread-refused","thread":"t-1","code":"{code}","message":"No."}}"#
+        ));
+        frame_is_written_as_it_was_read::<UnnamedThreadRefused>(&format!(
+            r#"{{"reply":"thread-refused","code":"{code}","message":"No."}}"#
+        ));
+    }
+    assert_eq!(
+        serde_json::from_str::<Reply>(r#"{"reply":"error"}"#).unwrap(),
+        Reply::Error {
+            code: ErrorCode::Error,
+            message: "The Agent could not carry out that request.".into(),
+            request: None,
+            thread: None,
+        }
+    );
+    assert_eq!(&*ErrorCode::NotShared, "not-shared");
+    assert_eq!(Some(ErrorCode::from("later")).as_deref(), Some("later"));
 }

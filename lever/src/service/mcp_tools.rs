@@ -15,7 +15,7 @@ use crate::mcp::{self, McpServerSpec};
 use crate::project;
 use crate::store::ThreadMeta;
 use crate::sys;
-use crowbar_protocol::lever::{DirEntry, DirListing, Reply as WireReply};
+use crowbar_protocol::lever::{DirEntry, DirListing, ErrorCode, Reply as WireReply};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -146,7 +146,7 @@ impl Service {
     /// discovered from `crowbar describe`.
     pub(super) fn handle_mcp_list_tools(&mut self, auth: &str) -> RequestOutcome {
         if self.mcp.authenticate(auth).is_none() {
-            return error_outcome("unauthorized", "MCP bridge authentication failed.");
+            return error_outcome(ErrorCode::Unauthorized, "MCP bridge authentication failed.");
         }
         self.refresh_actions();
         RequestOutcome {
@@ -170,7 +170,10 @@ impl Service {
         match project::list_subdirectories(path, &home) {
             Ok(listing) => {
                 let Some(path_str) = listing.path.to_str() else {
-                    return error_outcome("invalid-request", "Folder resolves to a path that is not valid UTF-8.");
+                    return error_outcome(
+                        ErrorCode::InvalidRequest,
+                        "Folder resolves to a path that is not valid UTF-8.",
+                    );
                 };
                 let parent = match listing.parent.as_deref() {
                     Some(p) => p.to_str().map(str::to_string),
@@ -215,7 +218,10 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         if path.is_some() && (place.is_some() || name.is_some()) {
-            return error_outcome("invalid-request", "Provide either path or name/place, not both.");
+            return error_outcome(
+                ErrorCode::InvalidRequest,
+                "Provide either path or name/place, not both.",
+            );
         }
         let home = PathBuf::from(default_cwd());
         let target = match (path, name) {
@@ -233,21 +239,21 @@ impl Service {
         self.save_endings();
         if self.journal.has_unsaved_for_thread(thread_id) {
             return error_outcome(
-                "storage-error",
+                ErrorCode::StorageError,
                 "Lever is still saving how this thread's last turn ended.",
             );
         }
         let meta = match self.store.thread_meta(thread_id) {
             Ok(Some(meta)) => meta,
-            Ok(None) => return error_outcome("no-thread", &format!("There is no thread {thread_id}.")),
+            Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
             Err(err) => {
                 store_failed(log, &err);
-                return error_outcome("storage-error", &err);
+                return error_outcome(ErrorCode::StorageError, &err);
             }
         };
         if meta.needs_history {
             return error_outcome(
-                "working",
+                ErrorCode::Working,
                 "Open this thread first so Lever imports its history before making it a project.",
             );
         }
@@ -257,7 +263,7 @@ impl Service {
             || self.discovery.has_pending_send(thread_id)
         {
             return error_outcome(
-                "working",
+                ErrorCode::Working,
                 "Wait for the current turn, subagents, and requests to finish before making this thread a project.",
             );
         }
@@ -807,10 +813,10 @@ impl Service {
         target: &Path,
         from_active_turn: bool,
         log: &mut Log,
-    ) -> Result<(String, bool, Vec<Broadcast>), (&'static str, String)> {
+    ) -> Result<(String, bool, Vec<Broadcast>), (ErrorCode, String)> {
         let Some(target_str) = target.to_str().map(str::to_string) else {
             return Err((
-                "invalid-request",
+                ErrorCode::InvalidRequest,
                 "Project folder resolves to a path that is not valid UTF-8.".to_string(),
             ));
         };
@@ -830,7 +836,7 @@ impl Service {
             .move_thread_to_project(thread_id, &target_str, has_prior, old_session.as_deref(), unix_now())
             .map_err(|err| {
                 store_failed(log, &err);
-                ("storage-error", err)
+                (ErrorCode::StorageError, err)
             })?;
 
         // Drop old-project file watch scopes so file waits follow the new project folder.

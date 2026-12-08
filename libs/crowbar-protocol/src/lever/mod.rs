@@ -7,6 +7,7 @@ mod harness;
 mod messages;
 mod serde_helpers;
 mod thread;
+mod words;
 
 #[cfg(test)]
 mod tests;
@@ -15,3 +16,4 @@ pub use desktop::*;
 pub use harness::*;
 pub use messages::*;
 pub use thread::*;
+pub use words::*;

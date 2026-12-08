@@ -9,8 +9,8 @@ use crate::store::{
     TurnRecord,
 };
 use crowbar_protocol::lever::{
-    self as wire, ActWire, CommandInfo, DesktopContext, EffortInfo, ModeInfo, ModelInfo, NoteWire, Offer, QueuedWire,
-    RequestAnswer, RequestWire, ResumedWire, ShareAudit, ShareRequestWire, SteerWire, SubagentEventWire,
+    self as wire, ActWire, CommandInfo, DesktopContext, EffortInfo, ErrorCode, ModeInfo, ModelInfo, NoteWire, Offer,
+    QueuedWire, RequestAnswer, RequestWire, ResumedWire, ShareAudit, ShareRequestWire, SteerWire, SubagentEventWire,
     SubagentMessage, SubagentWire, TurnWire,
 };
 use serde::Serialize;
@@ -59,7 +59,7 @@ impl ReplyFrame {
     }
 
     /// The code of a reply that refuses a request.
-    pub(super) fn refusal_code(&self) -> Option<&str> {
+    pub(super) fn refusal_code(&self) -> Option<&ErrorCode> {
         match self {
             Self::UnnamedThreadRefused(refused) => Some(&refused.code),
             _ => match self.as_reply()? {
@@ -220,9 +220,9 @@ pub(super) fn mcp_result(ok: bool, text: String, image: Option<wire::McpImageBlo
     wire::Reply::McpResult { ok, text, image }.into()
 }
 
-pub(super) fn error_reply(code: &str, message: &str) -> ReplyFrame {
+pub(super) fn error_reply(code: ErrorCode, message: &str) -> ReplyFrame {
     wire::Reply::Error {
-        code: code.to_string(),
+        code,
         message: message.to_string(),
         request: None,
         thread: None,
@@ -243,7 +243,7 @@ pub(super) fn refusal_about(mut reply: ReplyFrame, thread: &str) -> ReplyFrame {
     reply
 }
 
-pub(super) fn error_outcome(code: &str, message: &str) -> RequestOutcome {
+pub(super) fn error_outcome(code: ErrorCode, message: &str) -> RequestOutcome {
     RequestOutcome {
         reply: Some(error_reply(code, message)),
         subscribe: None,
@@ -251,9 +251,9 @@ pub(super) fn error_outcome(code: &str, message: &str) -> RequestOutcome {
     }
 }
 
-pub(super) fn error_reply_for_request(code: &str, message: &str, request: &str) -> ReplyFrame {
+pub(super) fn error_reply_for_request(code: ErrorCode, message: &str, request: &str) -> ReplyFrame {
     wire::Reply::Error {
-        code: code.to_string(),
+        code,
         message: message.to_string(),
         request: Some(request.to_string()),
         thread: None,
@@ -261,7 +261,7 @@ pub(super) fn error_reply_for_request(code: &str, message: &str, request: &str) 
     .into()
 }
 
-pub(super) fn error_outcome_for_request(code: &str, message: &str, request: &str) -> RequestOutcome {
+pub(super) fn error_outcome_for_request(code: ErrorCode, message: &str, request: &str) -> RequestOutcome {
     RequestOutcome {
         reply: Some(error_reply_for_request(code, message, request)),
         subscribe: None,

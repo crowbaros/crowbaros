@@ -8,7 +8,7 @@ use crate::render::{
     Answer, Subagents, answers_of, message_line, refused, show_act, show_note, show_queued, show_request,
     show_subagent, show_subagent_act, show_subagent_answer, write_answer,
 };
-use crowbar_protocol::lever::{ClientRequest, Event, Reply, RequestQuestion, RequestWire, ServerMessage};
+use crowbar_protocol::lever::{ClientRequest, ErrorCode, Event, Reply, RequestQuestion, RequestWire, ServerMessage};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{ErrorKind, IsTerminal, Result, Write, stderr};
 
@@ -141,7 +141,7 @@ fn turn(
         }
     })?;
     if let Some(code) = refused(&reply) {
-        return Ok(if code == "working" {
+        return Ok(if *code == ErrorCode::Working {
             Ended::Refused
         } else {
             Ended::Failed
@@ -217,7 +217,7 @@ fn wait_to_go(lever: &mut Connection, thread: &str, queued_id: &str) -> Result<O
                         return Ok(None);
                     }
                     // Already promoted to a turn; keep waiting for its Message event so watch() follows it.
-                    Some("no-queued") => continue,
+                    Some(ErrorCode::NoQueued) => continue,
                     // Thread gone or unrecoverable error; stop waiting.
                     Some(_) => return Ok(None),
                 }
@@ -509,7 +509,7 @@ fn watch(
             // Re-queue the prompt if Lever refused our answer while the request is still open (except "no-request").
             ServerMessage::Reply(reply) => {
                 if let Some(code) = refused(&reply)
-                    && code != "no-request"
+                    && *code != ErrorCode::NoRequest
                     && asking.is_none()
                     && let Some((req_turn, request)) = taken.take()
                     && open.iter().any(|r| r == &plain(&request.id))

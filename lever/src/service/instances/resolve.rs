@@ -9,15 +9,15 @@ use crate::probe::ProbeResult;
 use crate::settings;
 use crate::store::ThreadMeta;
 use crowbar_protocol::lever::{
-    HarnessInfo, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceState, InstancesSnapshot, LastPick,
-    ModelInfo, NewThreadStart,
+    ErrorCode, HarnessInfo, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceState,
+    InstancesSnapshot, LastPick, ModelInfo, NewThreadStart,
 };
 
 impl Service {
     pub(in super::super) fn refuse_if_settings_error(&self) -> Option<RequestOutcome> {
         self.instances.settings.error().map(|err| {
             error_outcome(
-                "settings-error",
+                ErrorCode::SettingsError,
                 &format!("Fix Lever's settings file before changing settings: {err}"),
             )
         })
@@ -252,12 +252,12 @@ impl Service {
             if for_existing_thread {
                 let label = recorded_name.unwrap_or(id);
                 return Err(error_outcome(
-                    "instance-removed",
+                    ErrorCode::InstanceRemoved,
                     &format!("This thread's harness '{label}' was removed."),
                 ));
             }
             return Err(error_outcome(
-                "no-instance",
+                ErrorCode::NoInstance,
                 &format!("There is no harness instance '{id}'."),
             ));
         };
@@ -267,7 +267,7 @@ impl Service {
             } else {
                 format!("Harness instance '{}' is switched off.", inst.name)
             };
-            return Err(error_outcome("instance-off", &msg));
+            return Err(error_outcome(ErrorCode::InstanceOff, &msg));
         }
         let st = self.instance_status(inst);
         let keyring_probed = self
@@ -278,7 +278,7 @@ impl Service {
         match st.state {
             InstanceState::NotInstalled => {
                 return Err(error_outcome(
-                    "not-installed",
+                    ErrorCode::NotInstalled,
                     &format!("Harness instance '{}' is not installed ({}).", inst.name, inst.program),
                 ));
             }
@@ -286,12 +286,12 @@ impl Service {
                 let detail = st
                     .state_detail
                     .unwrap_or_else(|| format!("Harness instance '{}' is an unsupported version.", inst.name));
-                return Err(error_outcome("unsupported-version", &detail));
+                return Err(error_outcome(ErrorCode::UnsupportedVersion, &detail));
             }
             InstanceState::Locked => {
                 if !allow_unprobed_keyring || keyring_probed {
                     return Err(error_outcome(
-                        "locked",
+                        ErrorCode::Locked,
                         &format!(
                             "Harness instance '{}' is locked until the keyring is unlocked.",
                             inst.name
@@ -301,7 +301,7 @@ impl Service {
             }
             InstanceState::Off => {
                 return Err(error_outcome(
-                    "instance-off",
+                    ErrorCode::InstanceOff,
                     &format!("Harness instance '{}' is switched off.", inst.name),
                 ));
             }
@@ -386,7 +386,7 @@ impl Service {
             return self.resolve_runnable_instance(id, false, None);
         }
         let Some(id) = self.default_instance_id() else {
-            return Err(error_outcome("no-harness", "No harness is available."));
+            return Err(error_outcome(ErrorCode::NoHarness, "No harness is available."));
         };
         self.resolve_runnable_instance(&id, false, None)
     }

@@ -13,6 +13,7 @@ use super::thread::{
     ActWire, DirListing, NoteWire, QueuedWire, RequestWire, ResumedWire, SteerWire, SubagentEventWire, ThreadSummary,
     WaitWire,
 };
+use super::words::ErrorCode;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -237,7 +238,7 @@ pub enum Reply {
     Ok,
     Error {
         #[serde(default = "default_error_code")]
-        code: String,
+        code: ErrorCode,
         #[serde(default = "default_error_message")]
         message: String,
         /// Optional request ID when the error replies to a specific Share card
@@ -359,7 +360,7 @@ pub enum Reply {
         #[serde(default)]
         thread: String,
         #[serde(default = "default_error_code")]
-        code: String,
+        code: ErrorCode,
         #[serde(default = "default_error_message")]
         message: String,
     },
@@ -407,7 +408,7 @@ pub struct TerminalTextTaken {
 #[serde(tag = "reply", rename = "thread-refused")]
 pub struct UnnamedThreadRefused {
     #[serde(default = "default_error_code")]
-    pub code: String,
+    pub code: ErrorCode,
     #[serde(default = "default_error_message")]
     pub message: String,
 }

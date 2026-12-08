@@ -19,7 +19,9 @@ use crate::log::Log;
 use crate::store::{NewThread, ThreadMeta};
 use crate::sys;
 use crate::version::LEVER_VERSION;
-use crowbar_protocol::lever::{ClientRequest, Event as WireEvent, Reply as WireReply, SendShare, ThreadSummary};
+use crowbar_protocol::lever::{
+    ClientRequest, ErrorCode, Event as WireEvent, Reply as WireReply, SendShare, ThreadSummary,
+};
 use serde_json::Value;
 
 #[derive(Clone, Copy)]
@@ -136,12 +138,18 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         let Some(op) = value.as_object().and_then(|o| o.get("op")).and_then(Value::as_str) else {
-            return error_outcome("invalid-request", "Expected a JSON object with a string op field.");
+            return error_outcome(
+                ErrorCode::InvalidRequest,
+                "Expected a JSON object with a string op field.",
+            );
         };
 
         if is_tool {
             if !matches!(op, "mcp-list-tools" | "mcp-call") {
-                return error_outcome("unsupported", "This request is not supported on the tool socket.");
+                return error_outcome(
+                    ErrorCode::Unsupported,
+                    "This request is not supported on the tool socket.",
+                );
             }
         } else {
             if !is_person {
@@ -149,7 +157,7 @@ impl Service {
                 self.maybe_reconnect_fulcrum(is_new_surface);
             }
             if !taken_from_a_client(op, is_person) {
-                return error_outcome("unsupported", "This request is not supported.");
+                return error_outcome(ErrorCode::Unsupported, "This request is not supported.");
             }
             if matches!(op, "waits" | "end-wait") {
                 self.load_later_waits(log);
@@ -386,7 +394,7 @@ impl Service {
                 subscribe: watch.then(|| THREAD_LIST_SUBSCRIPTION.into()),
                 broadcasts: Vec::new(),
             },
-            Err(err) => error_outcome("storage-error", &err),
+            Err(err) => error_outcome(ErrorCode::StorageError, &err),
         }
     }
 
@@ -428,20 +436,24 @@ impl Service {
     fn handle_resume(&mut self, peer_id: u64, thread_id: &str, log: &mut Log) -> RequestOutcome {
         let meta = match self.store.thread_meta(thread_id) {
             Ok(Some(meta)) => meta,
-            Ok(None) => return error_outcome("no-thread", &format!("There is no thread {thread_id}.")),
-            Err(err) => return error_outcome("storage-error", &err),
+            Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
+            Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         };
         if meta.needs_history
             && let Some(session_id) = meta.harness_session_id.as_deref().filter(|s| !s.is_empty())
         {
             if let Err((code, msg)) = self.ensure_history_load(thread_id, session_id, &meta.cwd, log) {
                 if matches!(
-                    code.as_str(),
-                    "instance-off" | "instance-removed" | "not-installed" | "unsupported-version" | "locked"
+                    code,
+                    ErrorCode::InstanceOff
+                        | ErrorCode::InstanceRemoved
+                        | ErrorCode::NotInstalled
+                        | ErrorCode::UnsupportedVersion
+                        | ErrorCode::Locked
                 ) {
                     return self.resume_from_store(thread_id);
                 }
-                return error_outcome(&code, &msg);
+                return error_outcome(code, &msg);
             }
             self.discovery.pending_resumes.push((peer_id, thread_id.to_string()));
             return RequestOutcome {
@@ -482,8 +494,8 @@ impl Service {
                     broadcasts: Vec::new(),
                 }
             }
-            Ok(None) => error_outcome("no-thread", &format!("There is no thread {thread_id}.")),
-            Err(err) => error_outcome("storage-error", &err),
+            Ok(None) => error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
+            Err(err) => error_outcome(ErrorCode::StorageError, &err),
         }
     }
 
@@ -509,7 +521,7 @@ impl Service {
                 Some(id) => id.to_string(),
                 None => match self.default_instance_id() {
                     Some(id) => id,
-                    None => return Err(error_outcome("no-harness", "No harness is available.")),
+                    None => return Err(error_outcome(ErrorCode::NoHarness, "No harness is available.")),
                 },
             };
             let inst = self.resolve_send_instance(&instance_id, false, None)?;
@@ -567,18 +579,23 @@ impl Service {
 
         let meta = match self.store.thread_meta(tid) {
             Ok(Some(meta)) => meta,
-            Ok(None) => return Err(error_outcome("no-thread", &format!("There is no thread {tid}."))),
-            Err(err) => return Err(error_outcome("storage-error", &err)),
+            Ok(None) => {
+                return Err(error_outcome(
+                    ErrorCode::NoThread,
+                    &format!("There is no thread {tid}."),
+                ));
+            }
+            Err(err) => return Err(error_outcome(ErrorCode::StorageError, &err)),
         };
 
         let Some(instance_id) = self.resolve_thread_instance(&meta) else {
-            return Err(error_outcome("no-harness", "No harness is available."));
+            return Err(error_outcome(ErrorCode::NoHarness, "No harness is available."));
         };
         if let Some(req_inst) = parsed.requested_instance
             && req_inst != instance_id
         {
             return Err(error_outcome(
-                "unsupported",
+                ErrorCode::Unsupported,
                 "Moving a thread to another harness is not supported yet.",
             ));
         }
@@ -593,7 +610,7 @@ impl Service {
             && let Some(session_id) = meta.harness_session_id.as_deref().filter(|s| !s.is_empty())
         {
             if let Err((code, msg)) = self.ensure_history_load(tid, session_id, &meta.cwd, log) {
-                return Err(error_outcome(&code, &msg));
+                return Err(error_outcome(code, &msg));
             }
             self.discovery.pending_sends.push(PendingSend {
                 peer_id,
@@ -674,11 +691,14 @@ impl Service {
                     log,
                 ));
             }
-            return Err(error_outcome("working", "This thread is already working on a turn."));
+            return Err(error_outcome(
+                ErrorCode::Working,
+                "This thread is already working on a turn.",
+            ));
         }
         if self.subagent_request_holds_prompt(tid) {
             return Err(error_outcome(
-                "subagent-asks",
+                ErrorCode::SubagentAsks,
                 "A subagent of this thread waits for your answer. Answer its request, or stop the thread, first.",
             ));
         }
@@ -769,7 +789,7 @@ impl Service {
             && self.journal.has_unsaved_for_thread(tid)
         {
             return error_outcome(
-                "storage-error",
+                ErrorCode::StorageError,
                 "Lever is still saving how this thread's last turn ended.",
             );
         }
@@ -781,7 +801,7 @@ impl Service {
         };
         if self.any_free_models_stale_for(&target.instance_id) {
             return error_outcome(
-                "working",
+                ErrorCode::Working,
                 "Lever is restarting the harness after its settings changed; try again when active turns finish.",
             );
         }
@@ -797,7 +817,7 @@ impl Service {
                         .is_none_or(|i| i.models.added.is_empty())
             })
         {
-            return error_outcome("no-model", NO_MODEL_MESSAGE);
+            return error_outcome(ErrorCode::NoModel, NO_MODEL_MESSAGE);
         }
         if let Some(effort) = parsed.requested_effort
             && let Err(outcome) = self.check_effort(Some(&target.instance_id), target.desired_model.as_deref(), effort)
@@ -861,10 +881,10 @@ impl Service {
                 }
                 Err(crate::keyring::KeyringError::Locked(msg)) => {
                     self.request_keyring_probe();
-                    return error_outcome("locked", &msg);
+                    return error_outcome(ErrorCode::Locked, &msg);
                 }
                 Err(crate::keyring::KeyringError::Failed(msg)) => {
-                    return error_outcome("keyring-error", &msg);
+                    return error_outcome(ErrorCode::KeyringError, &msg);
                 }
             }
         } else {
@@ -887,7 +907,7 @@ impl Service {
             broadcasts.extend(self.end_harness_turn(tid, turn, log));
             if self.journal.has_unsaved_turn_ending(tid) {
                 let mut outcome = error_outcome(
-                    "storage-error",
+                    ErrorCode::StorageError,
                     "Lever is still saving how this thread's last turn ended.",
                 );
                 outcome.broadcasts = broadcasts;
@@ -910,7 +930,7 @@ impl Service {
             Err(err) => {
                 store_failed(log, &err);
                 // Keep broadcasts from ending the woken harness turn even though begin_turn failed.
-                let mut outcome = error_outcome("storage-error", &err);
+                let mut outcome = error_outcome(ErrorCode::StorageError, &err);
                 outcome.broadcasts = broadcasts;
                 return outcome;
             }

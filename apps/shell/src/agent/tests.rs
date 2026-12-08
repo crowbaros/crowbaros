@@ -859,7 +859,7 @@ fn surface_client_holds_connected_until_initial_status_and_reconnects_on_timeout
         while let Some(ev) = rx.next().await {
             if let events::Event::Agent(agent_ev) = ev {
                 let agent_ev = *agent_ev;
-                if matches!(&agent_ev, AgentEvent::Error { code, .. } if code == "test-deadline") {
+                if matches!(&agent_ev, AgentEvent::Error { code, .. } if code.as_str() == "test-deadline") {
                     panic!("timed out waiting for Connected after retry");
                 }
                 events_seen.push(agent_ev.clone());
@@ -1032,7 +1032,7 @@ fn surface_client_resumes_newest_thread_after_restart_and_streams_acts_and_stop(
         while let Some(ev) = rx.next().await {
             if let events::Event::Agent(agent_ev) = ev {
                 let agent_ev = *agent_ev;
-                if matches!(&agent_ev, AgentEvent::Error { code, .. } if code == "test-deadline") {
+                if matches!(&agent_ev, AgentEvent::Error { code, .. } if code.as_str() == "test-deadline") {
                     panic!("timed out waiting for resume/send/stop sequence");
                 }
                 state.apply(agent_ev, true);
@@ -1114,7 +1114,7 @@ fn surface_client_connects_to_lever_and_reports_no_harness() {
         while let Some(ev) = rx.next().await {
             if let events::Event::Agent(agent_ev) = ev {
                 let agent_ev = *agent_ev;
-                if matches!(&agent_ev, AgentEvent::Error { code, .. } if code == "test-deadline") {
+                if matches!(&agent_ev, AgentEvent::Error { code, .. } if code.as_str() == "test-deadline") {
                     panic!("the shell did not report Lever's status in {deadline:?}");
                 }
                 state.apply(agent_ev, true);
@@ -1156,7 +1156,7 @@ fn run_with_deadline<F>(
         while let Some(ev) = rx.next().await {
             if let events::Event::Agent(agent_ev) = ev {
                 let agent_ev = *agent_ev;
-                if matches!(&agent_ev, AgentEvent::Error { code, .. } if code == "test-deadline") {
+                if matches!(&agent_ev, AgentEvent::Error { code, .. } if code.as_str() == "test-deadline") {
                     panic!("test timed out after {deadline:?}");
                 }
                 if on_event(agent_ev) {
@@ -1436,7 +1436,7 @@ fn surface_client_reports_error_when_stop_sent_while_disconnected() {
     });
     let _ = std::fs::remove_dir_all(&dir);
     let (code, msg) = got.expect("expected disconnected error for Stop");
-    assert_eq!(code, "disconnected");
+    assert_eq!(code.as_str(), "disconnected");
     assert!(msg.contains("Stop"), "{msg}");
 }
 
@@ -4252,7 +4252,13 @@ fn transient_resume_recovery(leave_thread: bool) {
     let mut state = AgentState::new(true);
     run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |event| {
         let connected = matches!(event, AgentEvent::Connected { .. });
-        let busy = matches!(&event, AgentEvent::Error { code, .. } if code == "working");
+        let busy = matches!(
+            &event,
+            AgentEvent::Error {
+                code: ErrorCode::Working,
+                ..
+            }
+        );
         state.apply(event, true);
         if connected {
             sender.send_message(state.thread.clone(), "continue".into(), None);

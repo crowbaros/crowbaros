@@ -7,7 +7,7 @@ use super::wire::{
 };
 use super::{HarnessKey, Service, session_owned_by_other_in};
 use crate::log::{Event, Log};
-use crowbar_protocol::lever::{Event as WireEvent, Reply as WireReply};
+use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, Reply as WireReply};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -33,20 +33,20 @@ impl Service {
     ) -> RequestOutcome {
         let meta = match self.store.thread_meta(thread) {
             Ok(Some(meta)) => meta,
-            Ok(None) => return error_outcome("no-thread", "This thread no longer exists."),
-            Err(e) => return error_outcome("storage-error", &e),
+            Ok(None) => return error_outcome(ErrorCode::NoThread, "This thread no longer exists."),
+            Err(e) => return error_outcome(ErrorCode::StorageError, &e),
         };
         if self.turns.deleting(thread) {
-            return error_outcome("working", "This thread is being deleted.");
+            return error_outcome(ErrorCode::Working, "This thread is being deleted.");
         }
         if let ThreadEnd::Archive { archived } = end {
             let archived = match archived {
                 None => true,
                 Some(Value::Bool(b)) => *b,
-                _ => return error_outcome("invalid-request", "Expected archived to be a boolean."),
+                _ => return error_outcome(ErrorCode::InvalidRequest, "Expected archived to be a boolean."),
             };
             if let Err(e) = self.store.archive_thread(thread, archived) {
-                return error_outcome("storage-error", &e);
+                return error_outcome(ErrorCode::StorageError, &e);
             }
             self.flush_pending_session_reset(thread);
             let mut broadcasts = Vec::new();
@@ -107,7 +107,7 @@ impl Service {
             || self.catalog.has_pending_set_model(thread)
         {
             return error_outcome(
-                "working",
+                ErrorCode::Working,
                 "Stop this thread and wait for it to finish before deleting it.",
             );
         }
@@ -129,7 +129,7 @@ impl Service {
             }
             Err(e) => {
                 store_failed(log, &e);
-                return error_outcome("storage-error", &e);
+                return error_outcome(ErrorCode::StorageError, &e);
             }
         }
         if let Some(session) = meta.harness_session_id.as_deref().filter(|s| !s.is_empty()) {
@@ -174,7 +174,7 @@ impl Service {
                     HarnessKey::Probe(inst_id.to_string())
                 };
                 if let Err(e) = self.ensure_harness(harness_key.clone(), inst_id, log) {
-                    return error_outcome("harness-error", &e);
+                    return error_outcome(ErrorCode::HarnessError, &e);
                 }
                 self.turns.pending_deletes.push(PendingDelete {
                     peer_id,
@@ -204,7 +204,7 @@ impl Service {
     fn delete_record(&mut self, thread: &str, warning: Option<&str>, log: &mut Log) -> RequestOutcome {
         let ended_waits = self.end_thread_waits(thread, log);
         if let Err(e) = self.store.delete_thread(thread, unix_now()) {
-            let mut outcome = error_outcome("storage-error", &e);
+            let mut outcome = error_outcome(ErrorCode::StorageError, &e);
             outcome.broadcasts = ended_waits;
             return outcome;
         }
@@ -299,7 +299,7 @@ impl Service {
                     broadcasts: Vec::new(),
                     replies: vec![PeerReply {
                         peer_id: pending.peer_id,
-                        message: refusal_about(error_reply("storage-error", &err), thread),
+                        message: refusal_about(error_reply(ErrorCode::StorageError, &err), thread),
                         subscribe: None,
                     }],
                 };
@@ -341,7 +341,7 @@ impl Service {
         let combined_warning = warning.or(pending.warning.as_deref());
         let outcome = match result {
             Ok(()) => self.delete_record(thread, combined_warning, log),
-            Err(e) => error_outcome("harness-error", &e),
+            Err(e) => error_outcome(ErrorCode::HarnessError, &e),
         };
         self.refresh_idle_timers();
         Effects {

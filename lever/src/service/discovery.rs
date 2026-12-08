@@ -14,7 +14,7 @@ use crate::log::{Event, Log};
 use crate::settings;
 use crate::sys;
 use crate::watcher::StoreWatcher;
-use crowbar_protocol::lever::{HarnessInstanceConfig, Reply as WireReply};
+use crowbar_protocol::lever::{ErrorCode, HarnessInstanceConfig, Reply as WireReply};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::fd::RawFd;
 use std::time::{Duration, Instant};
@@ -218,7 +218,7 @@ impl DiscoveryCoordinator {
             if tid == thread_id {
                 replies.push(PeerReply {
                     peer_id,
-                    message: error_reply("harness-error", message),
+                    message: error_reply(ErrorCode::HarnessError, message),
                     subscribe: None,
                 });
             } else {
@@ -231,7 +231,7 @@ impl DiscoveryCoordinator {
             if item.thread_id == thread_id {
                 replies.push(PeerReply {
                     peer_id: item.peer_id,
-                    message: error_reply("harness-error", message),
+                    message: error_reply(ErrorCode::HarnessError, message),
                     subscribe: None,
                 });
             } else {
@@ -858,22 +858,22 @@ impl Service {
         session_id: &str,
         cwd: &str,
         log: &mut Log,
-    ) -> Result<(), (String, String)> {
+    ) -> Result<(), (ErrorCode, String)> {
         let meta = self
             .store
             .thread_meta(thread_id)
-            .map_err(|e| ("storage-error".to_string(), e))?
-            .ok_or_else(|| ("no-thread".to_string(), format!("There is no thread {thread_id}.")))?;
+            .map_err(|e| (ErrorCode::StorageError, e))?
+            .ok_or_else(|| (ErrorCode::NoThread, format!("There is no thread {thread_id}.")))?;
         let Some(instance_id) = self.resolve_thread_instance(&meta) else {
-            return Err(("no-harness".to_string(), "No harness is available.".to_string()));
+            return Err((ErrorCode::NoHarness, "No harness is available.".to_string()));
         };
         if let Err(outcome) = self.resolve_runnable_instance(&instance_id, true, meta.harness_name.as_deref()) {
             let code = outcome
                 .reply
                 .as_ref()
                 .and_then(ReplyFrame::refusal_code)
-                .unwrap_or("no-harness")
-                .to_string();
+                .cloned()
+                .unwrap_or(ErrorCode::NoHarness);
             let msg = outcome
                 .reply
                 .as_ref()
@@ -883,18 +883,18 @@ impl Service {
             return Err((code, msg));
         }
         if self.turns.deleting(thread_id) {
-            return Err(("working".to_string(), "This thread is being deleted.".to_string()));
+            return Err((ErrorCode::Working, "This thread is being deleted.".to_string()));
         }
         if self.any_free_models_stale_for(&instance_id) {
             return Err((
-                "working".to_string(),
+                ErrorCode::Working,
                 "Lever is restarting the harness after its settings changed; try again when active turns finish."
                     .to_string(),
             ));
         }
         let key = HarnessKey::Thread(thread_id.to_string());
         if let Err(err) = self.ensure_harness(key.clone(), &instance_id, log) {
-            return Err(("harness-error".to_string(), err));
+            return Err((ErrorCode::HarnessError, err));
         }
         self.clear_idle_since(&key);
         self.discovery
@@ -909,7 +909,7 @@ impl Service {
             if self.session_owned_or_loading_elsewhere(&instance_id, thread_id, session_id) {
                 self.discovery.loading_history.remove(thread_id);
                 return Err((
-                    "harness-error".to_string(),
+                    ErrorCode::HarnessError,
                     "The harness does not support loading session history.".to_string(),
                 ));
             }
@@ -920,7 +920,7 @@ impl Service {
             if !loaded {
                 self.discovery.loading_history.remove(thread_id);
                 return Err((
-                    "harness-error".to_string(),
+                    ErrorCode::HarnessError,
                     "The harness does not support loading session history.".to_string(),
                 ));
             }
@@ -988,7 +988,7 @@ impl Service {
             if let Some(h) = self.thread_harness_mut(thread_id) {
                 h.forget_session(thread_id);
             }
-            effects.extend(self.fail_history_waiters(thread_id, "storage-error", &err));
+            effects.extend(self.fail_history_waiters(thread_id, ErrorCode::StorageError, &err));
             return effects;
         }
         if chosen_effort.is_none() {
@@ -1000,7 +1000,7 @@ impl Service {
         let resumed_outcome = self.resume_from_store(thread_id);
         let resumed_reply = resumed_outcome
             .reply
-            .unwrap_or_else(|| error_reply("storage-error", "Could not read imported thread."));
+            .unwrap_or_else(|| error_reply(ErrorCode::StorageError, "Could not read imported thread."));
         let resumed = match resumed_reply.as_reply() {
             Some(WireReply::Resumed(resumed)) => Some(resumed),
             _ => None,
@@ -1047,7 +1047,7 @@ impl Service {
                 effects.replies.push(PeerReply {
                     peer_id: item.peer_id,
                     message: error_reply(
-                        "working",
+                        ErrorCode::Working,
                         "The thread was stopped before this message was sent. Send it again.",
                     ),
                     subscribe: None,
@@ -1074,17 +1074,17 @@ impl Service {
     pub(super) fn fail_history_load(&mut self, thread_id: &str, message: &str) -> Effects {
         self.discovery.loading_history.remove(thread_id);
         self.discovery.dispatched_history.remove(thread_id);
-        self.fail_history_waiters(thread_id, "harness-error", message)
+        self.fail_history_waiters(thread_id, ErrorCode::HarnessError, message)
     }
 
-    fn fail_history_waiters(&mut self, thread_id: &str, code: &str, message: &str) -> Effects {
+    fn fail_history_waiters(&mut self, thread_id: &str, code: ErrorCode, message: &str) -> Effects {
         let mut replies = Vec::new();
         let mut remaining_resumes = Vec::new();
         for (peer_id, tid) in std::mem::take(&mut self.discovery.pending_resumes) {
             if tid == thread_id {
                 replies.push(PeerReply {
                     peer_id,
-                    message: error_reply(code, message),
+                    message: error_reply(code.clone(), message),
                     subscribe: None,
                 });
             } else {
@@ -1097,7 +1097,7 @@ impl Service {
             if item.thread_id == thread_id {
                 replies.push(PeerReply {
                     peer_id: item.peer_id,
-                    message: error_reply(code, message),
+                    message: error_reply(code.clone(), message),
                     subscribe: None,
                 });
             } else {

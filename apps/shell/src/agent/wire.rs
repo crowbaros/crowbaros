@@ -10,7 +10,7 @@ use crowbar_protocol::lever::{
 use std::os::unix::net::UnixStream;
 
 use super::types::{
-    Act, ActState, AgentEvent, EffortInfo, Note, Queued, Request, RequestState, ResumedThread, ShareRequest,
+    Act, ActState, AgentEvent, EffortInfo, ErrorCode, Note, Queued, Request, RequestState, ResumedThread, ShareRequest,
     StatusInfo, Steer, Subagent, SubagentState, Turn, TurnState, calm_turn_error,
 };
 
@@ -186,7 +186,10 @@ pub(super) fn agent_event(msg: ServerMessage) -> Option<AgentEvent> {
                 ..
             } => Some(AgentEvent::EndRefused { thread, code, message }),
             // Ignore `no-wait`: a wait ending just before the click is already removed by its `wait` event.
-            WireReply::Error { code, .. } if code == "no-wait" => None,
+            WireReply::Error {
+                code: ErrorCode::NoWait,
+                ..
+            } => None,
             WireReply::Error {
                 code, message, request, ..
             } => Some(AgentEvent::Error { code, message, request }),
@@ -525,12 +528,15 @@ mod tests {
             br#"{"reply":"error","code":"no-thread","message":"This thread no longer exists.","thread":"t-2"}"#;
         assert!(matches!(
             decode_agent_event(refused).unwrap(),
-            Some(AgentEvent::EndRefused { thread, code, .. }) if thread == "t-2" && code == "no-thread"
+            Some(AgentEvent::EndRefused { thread, code: ErrorCode::NoThread, .. }) if thread == "t-2"
         ));
         let other = br#"{"reply":"error","code":"no-thread","message":"This thread no longer exists."}"#;
         assert!(matches!(
             decode_agent_event(other).unwrap(),
-            Some(AgentEvent::Error { code, .. }) if code == "no-thread"
+            Some(AgentEvent::Error {
+                code: ErrorCode::NoThread,
+                ..
+            })
         ));
     }
 }

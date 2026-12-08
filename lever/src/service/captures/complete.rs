@@ -16,7 +16,7 @@ use crate::harness::PromptImage;
 use crate::log::Log;
 use crate::sys;
 use crate::wayland::{CaptureOutcome, CaptureTarget};
-use crowbar_protocol::lever::{ShareAudit, ShareRequestWire};
+use crowbar_protocol::lever::{ErrorCode, ShareAudit, ShareRequestWire};
 use std::time::Instant;
 
 impl Service {
@@ -298,7 +298,7 @@ impl Service {
                         message: if had_waiting {
                             ok_reply()
                         } else {
-                            error_reply_for_request("cancelled", reason, &ctx.request_id)
+                            error_reply_for_request(ErrorCode::Cancelled, reason, &ctx.request_id)
                         },
                         subscribe: None,
                     });
@@ -348,7 +348,7 @@ impl Service {
                         message: if had_waiting {
                             ok_reply()
                         } else {
-                            error_reply_for_request("cancelled", reason, &ctx.request_id)
+                            error_reply_for_request(ErrorCode::Cancelled, reason, &ctx.request_id)
                         },
                         subscribe: None,
                     });
@@ -378,7 +378,7 @@ impl Service {
             PendingCaptureKind::SendAttach { peer_id, .. } => {
                 effects.replies.push(PeerReply {
                     peer_id,
-                    message: error_reply("cancelled", reason),
+                    message: error_reply(ErrorCode::Cancelled, reason),
                     subscribe: None,
                 });
             }
@@ -443,7 +443,7 @@ impl Service {
                     effects.replies.push(PeerReply {
                         peer_id: ctx.shell_peer_id,
                         message: error_reply_for_request(
-                            "not-shared",
+                            ErrorCode::NotShared,
                             "Fulcrum has no active share for this thread; approve it in the Agent's surface first.",
                             &ctx.request_id,
                         ),
@@ -459,7 +459,7 @@ impl Service {
                             ok_reply()
                         }
                         None => error_reply_for_request(
-                            "no-request",
+                            ErrorCode::NoRequest,
                             "That share request no longer waits.",
                             &ctx.request_id,
                         ),
@@ -636,7 +636,7 @@ impl Service {
                     effects.replies.push(PeerReply {
                         peer_id: ctx.shell_peer_id,
                         message: error_reply_for_request(
-                            "not-shared",
+                            ErrorCode::NotShared,
                             "Fulcrum has no active capture or use share for this thread; answer the share card in the Agent's surface first.",
                             &ctx.request_id,
                         ),
@@ -747,7 +747,7 @@ fn send_attach_capture_error(share_kind: &str, err: FulcrumError) -> RequestOutc
     let is_display = matches!(share_kind, "display" | "use_display");
     match err {
         FulcrumError::Locked => error_outcome(
-            "locked",
+            ErrorCode::Locked,
             if is_display {
                 "The desktop is locked; displays cannot be captured or used right now."
             } else {
@@ -755,7 +755,7 @@ fn send_attach_capture_error(share_kind: &str, err: FulcrumError) -> RequestOutc
             },
         ),
         FulcrumError::NotShared => error_outcome(
-            "not-shared",
+            ErrorCode::NotShared,
             if is_display {
                 "Fulcrum has no active share for that display."
             } else {
@@ -763,7 +763,7 @@ fn send_attach_capture_error(share_kind: &str, err: FulcrumError) -> RequestOutc
             },
         ),
         FulcrumError::NotFound(_) => error_outcome(
-            "share-failed",
+            ErrorCode::ShareFailed,
             if is_display {
                 "The shared display is no longer connected."
             } else {
@@ -771,7 +771,7 @@ fn send_attach_capture_error(share_kind: &str, err: FulcrumError) -> RequestOutc
             },
         ),
         FulcrumError::NotVisible(msg) => error_outcome(
-            "share-failed",
+            ErrorCode::ShareFailed,
             &if is_display {
                 "The shared display is not currently visible.".to_string()
             } else {
@@ -783,7 +783,7 @@ fn send_attach_capture_error(share_kind: &str, err: FulcrumError) -> RequestOutc
         | FulcrumError::Stopped(msg)
         | FulcrumError::InvalidRequest(msg)
         | FulcrumError::Unavailable(msg) => error_outcome(
-            "share-failed",
+            ErrorCode::ShareFailed,
             &if is_display {
                 format!("Could not capture the shared display: {msg}")
             } else {

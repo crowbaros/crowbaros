@@ -5,7 +5,7 @@
 
 use crate::connection::plain;
 use crowbar_protocol::lever::{
-    ActWire, Event, NoteWire, QueuedWire, Reply, RequestWire, SubagentEventWire, SubagentWire, TurnWire,
+    ActWire, ErrorCode, Event, NoteWire, QueuedWire, Reply, RequestWire, SubagentEventWire, SubagentWire, TurnWire,
     canonical_mode_name, steer_offset,
 };
 use std::collections::HashMap;
@@ -69,12 +69,12 @@ impl Answer {
 }
 
 /// When a reply is an error, prints it to stderr and returns its error code.
-pub(crate) fn refused(reply: &Reply) -> Option<&str> {
+pub(crate) fn refused(reply: &Reply) -> Option<&ErrorCode> {
     let Reply::Error { code, message, .. } = reply else {
         return None;
     };
     eprintln!("crowbar-agent: {}", plain(message));
-    Some(code.as_str())
+    Some(code)
 }
 
 /// The person's name for a mode.

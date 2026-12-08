@@ -12,7 +12,7 @@ use super::{HarnessKey, Service};
 use crate::harness::{EffortOption, HarnessCommand, HarnessEvent, ModelCatalog, TurnOutcome};
 use crate::log::{Event, Log};
 use crate::store::{ActPatch, SubagentActPatch};
-use crowbar_protocol::lever::{Event as WireEvent, Reply as WireReply};
+use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, Reply as WireReply};
 
 impl Service {
     pub(super) fn apply_harness_event(&mut self, key: &HarnessKey, event: HarnessEvent, log: &mut Log) -> Effects {
@@ -279,7 +279,7 @@ impl Service {
                 for (peer_id, _) in cat.pending_models.drain(..) {
                     effects.replies.push(PeerReply {
                         peer_id,
-                        message: error_reply("working", msg),
+                        message: error_reply(ErrorCode::Working, msg),
                         subscribe: None,
                     });
                 }
@@ -291,7 +291,7 @@ impl Service {
                 } else if let Some(peer_id) = item.peer_id {
                     effects.replies.push(PeerReply {
                         peer_id,
-                        message: error_reply("working", msg),
+                        message: error_reply(ErrorCode::Working, msg),
                         subscribe: None,
                     });
                 }
@@ -350,7 +350,7 @@ impl Service {
                     for (peer_id, _) in cat.pending_models.drain(..) {
                         effects.replies.push(PeerReply {
                             peer_id,
-                            message: error_reply("harness-error", &msg),
+                            message: error_reply(ErrorCode::HarnessError, &msg),
                             subscribe: None,
                         });
                     }
@@ -362,7 +362,7 @@ impl Service {
                     } else if let Some(peer_id) = item.peer_id {
                         effects.replies.push(PeerReply {
                             peer_id,
-                            message: error_reply("harness-error", &msg),
+                            message: error_reply(ErrorCode::HarnessError, &msg),
                             subscribe: None,
                         });
                     }
@@ -577,7 +577,7 @@ impl Service {
                 if let Some(peer_id) = item.peer_id {
                     effects.replies.push(PeerReply {
                         peer_id,
-                        message: error_reply("storage-error", &err),
+                        message: error_reply(ErrorCode::StorageError, &err),
                         subscribe: None,
                     });
                 }
@@ -648,7 +648,7 @@ impl Service {
             if let Some(peer_id) = item.peer_id {
                 effects.replies.push(PeerReply {
                     peer_id,
-                    message: error_reply("invalid-model", message),
+                    message: error_reply(ErrorCode::InvalidModel, message),
                     subscribe: None,
                 });
             }
@@ -837,7 +837,7 @@ impl Service {
             for peer_id in waiting {
                 effects.replies.push(PeerReply {
                     peer_id,
-                    message: error_reply("working", msg),
+                    message: error_reply(ErrorCode::Working, msg),
                     subscribe: None,
                 });
             }
@@ -849,7 +849,7 @@ impl Service {
                 self.catalog.instance_mut(&instance_id).efforts.insert(model, levels);
                 reply
             }
-            Err(message) => error_reply("harness-error", &message),
+            Err(message) => error_reply(ErrorCode::HarnessError, &message),
         };
         for peer_id in waiting {
             effects.replies.push(PeerReply {

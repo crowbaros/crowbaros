@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::types::{AgentCommand, AgentEvent, ResumedThread, StatusInfo, calm_turn_error};
+use super::types::{AgentCommand, AgentEvent, DISCONNECTED, ErrorCode, ResumedThread, StatusInfo, calm_turn_error};
 use super::wire::{
     MAX_FRAME, SURFACE_VERSION, agent_event, decode_server_message, frame_error_to_anyhow, read_agent_event,
     resumed_from_wire, status_from_wire,
@@ -312,14 +312,14 @@ pub(super) fn start_with_stream_clone(
                     "send" | "resume" | "lifecycle" | "make-project" | "list-dirs" | "rename" | "regenerate-title"
                     | "transcript" => {
                         let _ = events_for_cmds.send(AgentEvent::Error {
-                            code: "disconnected".into(),
+                            code: DISCONNECTED.into(),
                             message: "The Agent is not reachable right now.".into(),
                             request: None,
                         });
                     }
                     "stop" => {
                         let _ = events_for_cmds.send(AgentEvent::Error {
-                            code: "disconnected".into(),
+                            code: DISCONNECTED.into(),
                             message: "Could not send Stop — the Agent is not reachable right now.".into(),
                             request: None,
                         });
@@ -327,7 +327,7 @@ pub(super) fn start_with_stream_clone(
                     "answer" | "answer-share" | "set-mode" | "set-default-mode" | "set-free-models" | "models"
                     | "set-model" | "set-effort" | "efforts" | "end-wait" => {
                         let _ = events_for_cmds.send(AgentEvent::Error {
-                            code: "disconnected".into(),
+                            code: DISCONNECTED.into(),
                             message: "The Agent is not reachable right now.".into(),
                             request: share_request,
                         });
@@ -444,7 +444,10 @@ pub(super) fn start_with_stream_clone(
                                         }
                                         save_active_thread(state_path.as_deref(), Some(r.thread.as_str()));
                                     }
-                                    AgentEvent::Error { code, .. } if code == "working" => {
+                                    AgentEvent::Error {
+                                        code: ErrorCode::Working,
+                                        ..
+                                    } => {
                                         if let Some(thread) = retry_resume.take()
                                             && let Ok(active) = active_thread.lock()
                                             && active.as_deref() == Some(thread.as_str())
@@ -463,7 +466,10 @@ pub(super) fn start_with_stream_clone(
                                             }
                                         }
                                     }
-                                    AgentEvent::Error { code, .. } if code == "no-thread" => {
+                                    AgentEvent::Error {
+                                        code: ErrorCode::NoThread,
+                                        ..
+                                    } => {
                                         if let Ok(mut guard) = active_thread.lock() {
                                             *guard = None;
                                         }
@@ -567,8 +573,8 @@ struct BootstrapResult {
     resume_error: Option<String>,
 }
 
-fn bootstrap_error_copy(code: &str, message: &str) -> String {
-    if code == "storage-error" {
+fn bootstrap_error_copy(code: &ErrorCode, message: &str) -> String {
+    if *code == ErrorCode::StorageError {
         "Could not load the previous thread right now. Try again in a moment.".into()
     } else {
         calm_turn_error(message)
@@ -599,9 +605,11 @@ fn resume_thread_before(
     };
     match decode_server_message(&bytes).map_err(ResumeError::Fatal)? {
         Some(ServerMessage::Reply(Reply::Resumed(r))) => Ok(ResumeOutcome::Resumed(resumed_from_wire(r))),
-        Some(ServerMessage::Reply(Reply::Error { code, thread: None, .. })) if code == "no-thread" => {
-            Ok(ResumeOutcome::NotFound)
-        }
+        Some(ServerMessage::Reply(Reply::Error {
+            code: ErrorCode::NoThread,
+            thread: None,
+            ..
+        })) => Ok(ResumeOutcome::NotFound),
         Some(ServerMessage::Reply(Reply::Error {
             code,
             message,
@@ -767,19 +775,19 @@ fn connect_and_bootstrap(
     })
 }
 
-fn refusal_ends_open_thread(thread: &str, code: &str, open: Option<&str>) -> bool {
-    code == "no-thread" && open == Some(thread)
+fn refusal_ends_open_thread(thread: &str, code: &ErrorCode, open: Option<&str>) -> bool {
+    *code == ErrorCode::NoThread && open == Some(thread)
 }
 
 #[cfg(test)]
 mod refusal_tests {
-    use super::refusal_ends_open_thread;
+    use super::{ErrorCode, refusal_ends_open_thread};
 
     #[test]
     fn a_refusal_about_a_row_leaves_the_open_thread_open() {
-        assert!(refusal_ends_open_thread("t-1", "no-thread", Some("t-1")));
-        assert!(!refusal_ends_open_thread("t-2", "no-thread", Some("t-1")));
-        assert!(!refusal_ends_open_thread("t-2", "no-thread", None));
-        assert!(!refusal_ends_open_thread("t-1", "working", Some("t-1")));
+        assert!(refusal_ends_open_thread("t-1", &ErrorCode::NoThread, Some("t-1")));
+        assert!(!refusal_ends_open_thread("t-2", &ErrorCode::NoThread, Some("t-1")));
+        assert!(!refusal_ends_open_thread("t-2", &ErrorCode::NoThread, None));
+        assert!(!refusal_ends_open_thread("t-1", &ErrorCode::Working, Some("t-1")));
     }
 }

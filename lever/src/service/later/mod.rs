@@ -40,7 +40,7 @@ use super::wire::{
 use crate::log::Log;
 use crate::store::WaitRecord;
 use crate::sys::{self, PidFd, ProcessExitStatus};
-use crowbar_protocol::lever::{Event as WireEvent, Reply as WireReply, WaitMessage, WaitWire};
+use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, Reply as WireReply, WaitMessage, WaitWire};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -867,7 +867,7 @@ impl Service {
                     broadcasts: Vec::new(),
                 }
             }
-            Err(err) => error_outcome("storage-error", &err),
+            Err(err) => error_outcome(ErrorCode::StorageError, &err),
         }
     }
 
@@ -881,10 +881,10 @@ impl Service {
                     subscribe: None,
                     broadcasts,
                 },
-                Err(err) => error_outcome("storage-error", &err),
+                Err(err) => error_outcome(ErrorCode::StorageError, &err),
             },
-            Ok(None) => error_outcome("no-wait", &format!("There is no wait {id}.")),
-            Err(err) => error_outcome("storage-error", &err),
+            Ok(None) => error_outcome(ErrorCode::NoWait, &format!("There is no wait {id}.")),
+            Err(err) => error_outcome(ErrorCode::StorageError, &err),
         }
     }
 

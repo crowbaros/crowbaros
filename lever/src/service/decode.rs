@@ -7,7 +7,7 @@
 use super::wire::{RequestOutcome, error_outcome, error_outcome_for_request, to_wire};
 use crate::settings;
 use crowbar_protocol::lever::{
-    ClientRequest, HarnessInstanceConfig, LastPick, NewThreadStart, SecretValue, SendShare, TitleModel,
+    ClientRequest, ErrorCode, HarnessInstanceConfig, LastPick, NewThreadStart, SecretValue, SendShare, TitleModel,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -16,7 +16,7 @@ use std::path::Path;
 type Decoded<T> = Result<T, Box<RequestOutcome>>;
 
 fn refused<T>(message: &str) -> Decoded<T> {
-    Err(Box::new(error_outcome("invalid-request", message)))
+    Err(Box::new(error_outcome(ErrorCode::InvalidRequest, message)))
 }
 
 /// How a thread is put away. An `archive` carries the frame's `archived`
@@ -188,7 +188,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             };
             let Some(answer) = value.get("answer").and_then(Value::as_str) else {
                 return Err(Box::new(error_outcome_for_request(
-                    "invalid-request",
+                    ErrorCode::InvalidRequest,
                     "Expected a string answer field.",
                     request,
                 )));
@@ -478,7 +478,12 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             tool: value.get("tool").and_then(Value::as_str).unwrap_or("").to_string(),
             arguments: value.get("arguments").cloned().unwrap_or(Value::Null),
         },
-        _ => return Err(Box::new(error_outcome("unsupported", "This request is not supported."))),
+        _ => {
+            return Err(Box::new(error_outcome(
+                ErrorCode::Unsupported,
+                "This request is not supported.",
+            )));
+        }
     })
 }
 
@@ -553,7 +558,7 @@ fn send(value: &Value) -> Decoded<SendRequest> {
         Some(Value::String(s)) => {
             if !crate::harness::is_mode(s) {
                 return Err(Box::new(error_outcome(
-                    "invalid-mode",
+                    ErrorCode::InvalidMode,
                     &format!("There is no mode {s}."),
                 )));
             }
@@ -610,8 +615,8 @@ fn send_shares(value: &Value) -> Decoded<Vec<SendShare>> {
 mod tests {
     use super::request;
     use crowbar_protocol::lever::{
-        AddedModel, ClientRequest, HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, LastPick, NewThreadStart,
-        SecretValue, SendShare, TitleModel,
+        AddedModel, ClientRequest, ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, LastPick,
+        NewThreadStart, SecretValue, SendShare, TitleModel,
     };
     use serde_json::json;
     use std::collections::{BTreeMap, BTreeSet};
@@ -940,7 +945,11 @@ mod tests {
             panic!("an op the wire does not define was read as a request");
         };
         assert_eq!(
-            outcome.reply.as_ref().and_then(|reply| reply.refusal_code()),
+            outcome
+                .reply
+                .as_ref()
+                .and_then(|reply| reply.refusal_code())
+                .map(ErrorCode::as_str),
             Some("unsupported")
         );
     }

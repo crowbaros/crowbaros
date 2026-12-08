@@ -5,7 +5,7 @@ use crate::harness::PromptImage;
 use crate::log::Log;
 use crate::runtime_dir;
 use crate::sys;
-use crowbar_protocol::lever::{SendShare, ShareAudit};
+use crowbar_protocol::lever::{ErrorCode, SendShare, ShareAudit};
 use std::ffi::OsStr;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
@@ -73,19 +73,19 @@ impl Service {
             if let Some(alias) = share.share_thread.as_deref() {
                 if !is_new_thread {
                     return Err(error_outcome(
-                        "invalid-request",
+                        ErrorCode::InvalidRequest,
                         "share_thread may only be supplied when starting a new thread.",
                     ));
                 }
                 if !alias.starts_with("pending:") || alias.len() <= "pending:".len() {
                     return Err(error_outcome(
-                        "invalid-request",
+                        ErrorCode::InvalidRequest,
                         "share_thread must be a non-empty pending: share key.",
                     ));
                 }
                 if self.turns.pending_share_aliases.values().any(|used| used == alias) {
                     return Err(error_outcome(
-                        "invalid-request",
+                        ErrorCode::InvalidRequest,
                         "That pending share key is already bound to another thread.",
                     ));
                 }
@@ -114,7 +114,7 @@ impl Service {
         let mut visual_shares = Vec::new();
         if has_clipboard && self.fulcrum_wayland.is_none() {
             return Err(error_outcome(
-                "share-failed",
+                ErrorCode::ShareFailed,
                 "Could not read the attached share: Fulcrum is not connected.",
             ));
         }
@@ -150,13 +150,13 @@ impl Service {
                         Ok(read) => read,
                         Err(FulcrumError::Locked) => {
                             return Err(error_outcome(
-                                "locked",
+                                ErrorCode::Locked,
                                 "The desktop is locked; the clipboard cannot be shared right now.",
                             ));
                         }
                         Err(FulcrumError::NotShared) => {
                             return Err(error_outcome(
-                                "not-shared",
+                                ErrorCode::NotShared,
                                 "Fulcrum has no active clipboard share for this message.",
                             ));
                         }
@@ -170,7 +170,7 @@ impl Service {
                             | FulcrumError::Unavailable(msg),
                         ) => {
                             return Err(error_outcome(
-                                "share-failed",
+                                ErrorCode::ShareFailed,
                                 &format!("Could not read the shared clipboard: {msg}"),
                             ));
                         }

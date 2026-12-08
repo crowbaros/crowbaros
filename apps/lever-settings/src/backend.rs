@@ -147,7 +147,10 @@ impl LiveLeverBackend {
                 .map_err(|e| BackendError::Disconnected(format!("Lost connection to Lever: {e}")))?;
             match msg {
                 ServerMessage::Reply(Reply::Error { code, message, .. }) => {
-                    return Err(BackendError::Refused { code, message });
+                    return Err(BackendError::Refused {
+                        code: code.into(),
+                        message,
+                    });
                 }
                 ServerMessage::Reply(reply) => return Ok(reply),
                 ServerMessage::Event(_) => {}
@@ -333,7 +336,10 @@ fn read_next_reply(stream: &mut FramedStream, deadline: Instant) -> Result<Reply
             .map_err(|e| BackendError::Disconnected(e.to_string()))?;
         match msg {
             ServerMessage::Reply(Reply::Error { code, message, .. }) => {
-                return Err(BackendError::Refused { code, message });
+                return Err(BackendError::Refused {
+                    code: code.into(),
+                    message,
+                });
             }
             ServerMessage::Reply(reply) => return Ok(reply),
             ServerMessage::Event(_) => {}

@@ -12,7 +12,7 @@ use crate::log::{Event, Log};
 use crate::probe::{InstanceProber, KeyringProbe, ProbeBatchResults, ProbeResult, ProbeRunner};
 use crate::settings::{self, LeverSettings, ReloadOutcome, SettingsManager};
 use crowbar_protocol::lever::{
-    HarnessInstanceConfig, HarnessKind, InstanceState, InstancesSnapshot, LastPick, Reply as WireReply,
+    ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceState, InstancesSnapshot, LastPick, Reply as WireReply,
 };
 use std::collections::HashMap;
 use std::os::fd::RawFd;
@@ -485,7 +485,7 @@ impl Service {
                     stale_ids.push(old.id.clone());
                     self.drain_instance_catalog_waiters(
                         &old.id,
-                        "instance-removed",
+                        ErrorCode::InstanceRemoved,
                         &format!("Harness instance '{}' was removed.", old.name),
                         &mut replies,
                     );
@@ -501,7 +501,7 @@ impl Service {
                     if !new_inst.enabled {
                         self.drain_instance_catalog_waiters(
                             &old.id,
-                            "instance-off",
+                            ErrorCode::InstanceOff,
                             &format!("Harness instance '{}' is switched off.", new_inst.name),
                             &mut replies,
                         );
@@ -622,7 +622,7 @@ impl Service {
     fn drain_instance_catalog_waiters(
         &mut self,
         instance_id: &str,
-        code: &str,
+        code: ErrorCode,
         message: &str,
         replies: &mut Vec<PeerReply>,
     ) {
@@ -630,14 +630,14 @@ impl Service {
             for (peer_id, _) in cat.pending_models.drain(..) {
                 replies.push(PeerReply {
                     peer_id,
-                    message: error_reply(code, message),
+                    message: error_reply(code.clone(), message),
                     subscribe: None,
                 });
             }
             for (peer_id, _) in cat.pending_efforts.drain(..) {
                 replies.push(PeerReply {
                     peer_id,
-                    message: error_reply(code, message),
+                    message: error_reply(code.clone(), message),
                     subscribe: None,
                 });
             }
@@ -649,7 +649,7 @@ impl Service {
             } else if let Some(peer_id) = item.peer_id {
                 replies.push(PeerReply {
                     peer_id,
-                    message: error_reply(code, message),
+                    message: error_reply(code.clone(), message),
                     subscribe: None,
                 });
             }

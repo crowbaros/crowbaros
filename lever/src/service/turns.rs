@@ -12,7 +12,7 @@ use super::{HarnessKey, Service};
 use crate::fulcrum::DesktopContext;
 use crate::log::Log;
 use crate::store::{QueuedRecord, RequestRecord, StreamingPngRedactor, ThreadMeta};
-use crowbar_protocol::lever::{Event as WireEvent, NoteWire, ShareAudit, StoppedAll};
+use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, NoteWire, ShareAudit, StoppedAll};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -500,7 +500,7 @@ impl TurnTracker {
             if pending.harness_key == *key {
                 replies.push(PeerReply {
                     peer_id: pending.peer_id,
-                    message: refusal_about(error_reply("harness-error", message), &pending.thread),
+                    message: refusal_about(error_reply(ErrorCode::HarnessError, message), &pending.thread),
                     subscribe: None,
                 });
             } else {
@@ -782,8 +782,8 @@ impl Service {
             || self.pending_actions.has_work_for_thread(thread_id);
         if !live {
             match self.store.thread_meta(thread_id) {
-                Ok(None) => return error_outcome("no-thread", &format!("There is no thread {thread_id}.")),
-                Err(err) => return error_outcome("storage-error", &err),
+                Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
+                Err(err) => return error_outcome(ErrorCode::StorageError, &err),
                 Ok(Some(_)) => {}
             }
         }

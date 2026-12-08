@@ -8,14 +8,15 @@ use crate::log::{Event, Log};
 use crate::probe::ProbeRunner;
 use crate::settings;
 use crowbar_protocol::lever::{
-    HarnessInstanceConfig, HarnessKind, InstanceState, LastPick, NewThreadStart, Reply as WireReply, SecretValue,
+    ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceState, LastPick, NewThreadStart, Reply as WireReply,
+    SecretValue,
 };
 use std::collections::BTreeMap;
 
 fn keyring_error_outcome(err: KeyringError) -> RequestOutcome {
     match err {
-        KeyringError::Locked(msg) => error_outcome("locked", &msg),
-        KeyringError::Failed(msg) => error_outcome("keyring-error", &msg),
+        KeyringError::Locked(msg) => error_outcome(ErrorCode::Locked, &msg),
+        KeyringError::Failed(msg) => error_outcome(ErrorCode::KeyringError, &msg),
     }
 }
 
@@ -55,7 +56,7 @@ impl Service {
         let to_probe: Vec<HarnessInstanceConfig> = match target_id {
             Some(id) => match self.instance_config(id) {
                 Some(inst) => vec![inst.clone()],
-                None => return error_outcome("no-instance", &format!("There is no harness instance '{id}'.")),
+                None => return error_outcome(ErrorCode::NoInstance, &format!("There is no harness instance '{id}'.")),
             },
             None => self.instances.settings.settings().instances.clone(),
         };
@@ -132,13 +133,13 @@ impl Service {
         for (k, v) in &secrets {
             if !settings::is_valid_env_name(k) {
                 return error_outcome(
-                    "invalid-request",
+                    ErrorCode::InvalidRequest,
                     &format!("Invalid sensitive environment variable name {k:?}."),
                 );
             }
             if v.as_str().is_empty() || v.as_str().contains('\0') {
                 return error_outcome(
-                    "invalid-request",
+                    ErrorCode::InvalidRequest,
                     &format!("Invalid sensitive environment variable value for '{k}'."),
                 );
             }
@@ -148,12 +149,12 @@ impl Service {
             }
         }
         if let Err(err) = settings::validate_instance(&inst) {
-            return error_outcome("invalid-request", &err);
+            return error_outcome(ErrorCode::InvalidRequest, &err);
         }
         let prev = self.instances.settings.settings().clone();
         if prev.instance(&inst.id).is_some() {
             return error_outcome(
-                "already-exists",
+                ErrorCode::AlreadyExists,
                 &format!("A harness instance with ID '{}' already exists.", inst.id),
             );
         }
@@ -174,7 +175,7 @@ impl Service {
             for done in &stored_keys {
                 let _ = self.instances.keyring.remove(&id, done);
             }
-            return error_outcome("storage-error", &err);
+            return error_outcome(ErrorCode::StorageError, &err);
         }
         let _ = log.write(Event::Harness, &format!("added harness instance '{id}'"));
         let effects = self.apply_settings_diff(&prev, false, log);
@@ -183,7 +184,7 @@ impl Service {
         }
         self.pending_peer_replies.extend(effects.replies);
         let Some(cfg) = self.instance_config(&id) else {
-            return error_outcome("no-instance", &format!("There is no harness instance '{id}'."));
+            return error_outcome(ErrorCode::NoInstance, &format!("There is no harness instance '{id}'."));
         };
         let status = self.instance_status(cfg);
         RequestOutcome {
@@ -201,30 +202,33 @@ impl Service {
         let mut inst = settings::normalize_instance(instance);
         let prev = self.instances.settings.settings().clone();
         let Some(pos) = prev.instances.iter().position(|i| i.id == inst.id) else {
-            return error_outcome("no-instance", &format!("There is no harness instance '{}'.", inst.id));
+            return error_outcome(
+                ErrorCode::NoInstance,
+                &format!("There is no harness instance '{}'.", inst.id),
+            );
         };
         if settings::is_builtin(&inst.id) && prev.instances[pos].kind != inst.kind {
             return error_outcome(
-                "invalid-request",
+                ErrorCode::InvalidRequest,
                 &format!("Cannot change the kind of built-in harness instance '{}'.", inst.id),
             );
         }
         // Preserve saved sensitive_env across edits so stale snapshots or clients cannot accidentally drop keyring keys.
         inst.sensitive_env = prev.instances[pos].sensitive_env.clone();
         if let Err(err) = settings::validate_instance(&inst) {
-            return error_outcome("invalid-request", &err);
+            return error_outcome(ErrorCode::InvalidRequest, &err);
         }
         let id = inst.id.clone();
         let mut next = prev.clone();
         next.instances[pos] = inst;
         if let Err(err) = self.instances.settings.save(next) {
-            return error_outcome("storage-error", &err);
+            return error_outcome(ErrorCode::StorageError, &err);
         }
         let _ = log.write(Event::Harness, &format!("updated harness instance '{id}'"));
         let effects = self.apply_settings_diff(&prev, false, log);
         self.pending_peer_replies.extend(effects.replies);
         let Some(cfg) = self.instance_config(&id) else {
-            return error_outcome("no-instance", &format!("There is no harness instance '{id}'."));
+            return error_outcome(ErrorCode::NoInstance, &format!("There is no harness instance '{id}'."));
         };
         let status = self.instance_status(cfg);
         RequestOutcome {
@@ -237,19 +241,19 @@ impl Service {
     pub(in super::super) fn handle_remove_instance(&mut self, id: &str, log: &mut Log) -> RequestOutcome {
         if settings::is_builtin(id) {
             return error_outcome(
-                "refused",
+                ErrorCode::Refused,
                 "Built-in harness instances cannot be removed. Switch it off or reset it instead.",
             );
         }
         let prev = self.instances.settings.settings().clone();
         let Some(pos) = prev.instances.iter().position(|i| i.id == id) else {
-            return error_outcome("no-instance", &format!("There is no harness instance '{id}'."));
+            return error_outcome(ErrorCode::NoInstance, &format!("There is no harness instance '{id}'."));
         };
         let has_sensitive = !prev.instances[pos].sensitive_env.is_empty();
         if has_sensitive
             && let KeyringStatus::Locked(msg) = self.instances.keyring.status(id, &prev.instances[pos].sensitive_env)
         {
-            return error_outcome("locked", &msg);
+            return error_outcome(ErrorCode::Locked, &msg);
         }
         let mut next = prev.clone();
         next.instances.remove(pos);
@@ -262,7 +266,7 @@ impl Service {
             next.titles = Default::default();
         }
         if let Err(err) = self.instances.settings.save(next) {
-            return error_outcome("storage-error", &err);
+            return error_outcome(ErrorCode::StorageError, &err);
         }
         if has_sensitive && let Err(err) = self.instances.keyring.remove_instance(id) {
             let _ = self.instances.settings.save(prev);
@@ -281,7 +285,7 @@ impl Service {
     pub(in super::super) fn handle_reset_instance(&mut self, id: &str, log: &mut Log) -> RequestOutcome {
         let Some(default_cfg) = settings::builtin_default(id) else {
             return error_outcome(
-                "invalid-request",
+                ErrorCode::InvalidRequest,
                 &format!("Only built-in harness instances can be reset ('{id}' is not built in)."),
             );
         };
@@ -290,7 +294,7 @@ impl Service {
         if !prev_sensitive.is_empty()
             && let KeyringStatus::Locked(msg) = self.instances.keyring.status(id, &prev_sensitive)
         {
-            return error_outcome("locked", &msg);
+            return error_outcome(ErrorCode::Locked, &msg);
         }
         let mut next = prev.clone();
         if let Some(pos) = next.instances.iter().position(|i| i.id == id) {
@@ -299,7 +303,7 @@ impl Service {
             next.instances.push(default_cfg);
         }
         if let Err(err) = self.instances.settings.save(next) {
-            return error_outcome("storage-error", &err);
+            return error_outcome(ErrorCode::StorageError, &err);
         }
         if !prev_sensitive.is_empty()
             && let Err(err) = self.instances.keyring.remove_instance(id)
@@ -311,7 +315,7 @@ impl Service {
         let effects = self.apply_settings_diff(&prev, false, log);
         self.pending_peer_replies.extend(effects.replies);
         let Some(cfg) = self.instance_config(id) else {
-            return error_outcome("no-instance", &format!("There is no harness instance '{id}'."));
+            return error_outcome(ErrorCode::NoInstance, &format!("There is no harness instance '{id}'."));
         };
         let status = self.instance_status(cfg);
         RequestOutcome {
@@ -330,13 +334,16 @@ impl Service {
     ) -> RequestOutcome {
         if secret.as_str().is_empty() || secret.as_str().contains('\0') {
             return error_outcome(
-                "invalid-request",
+                ErrorCode::InvalidRequest,
                 &format!("Enter a non-empty value for sensitive variable '{name}'."),
             );
         }
         let prev = self.instances.settings.settings().clone();
         let Some(pos) = prev.instances.iter().position(|i| i.id == instance_id) else {
-            return error_outcome("no-instance", &format!("There is no harness instance '{instance_id}'."));
+            return error_outcome(
+                ErrorCode::NoInstance,
+                &format!("There is no harness instance '{instance_id}'."),
+            );
         };
         let was_declared = prev.instances[pos].sensitive_env.iter().any(|k| k == name);
         if let Err(err) = self.instances.keyring.set(instance_id, name, &secret) {
@@ -353,7 +360,7 @@ impl Service {
             if !was_declared {
                 let _ = self.instances.keyring.remove(instance_id, name);
             }
-            return error_outcome("storage-error", &err);
+            return error_outcome(ErrorCode::StorageError, &err);
         }
         let _ = log.write(
             Event::Harness,
@@ -368,7 +375,10 @@ impl Service {
         self.pending_peer_replies.extend(effects.replies);
         effects.broadcasts = vec![self.instances_broadcast()];
         let Some(cfg) = self.instance_config(instance_id) else {
-            return error_outcome("no-instance", &format!("There is no harness instance '{instance_id}'."));
+            return error_outcome(
+                ErrorCode::NoInstance,
+                &format!("There is no harness instance '{instance_id}'."),
+            );
         };
         let status = self.instance_status(cfg);
         RequestOutcome {
@@ -386,21 +396,24 @@ impl Service {
     ) -> RequestOutcome {
         if !settings::is_valid_env_name(name) {
             return error_outcome(
-                "invalid-request",
+                ErrorCode::InvalidRequest,
                 &format!("Invalid sensitive environment variable name {name:?}."),
             );
         }
         let prev = self.instances.settings.settings().clone();
         let Some(pos) = prev.instances.iter().position(|i| i.id == instance_id) else {
-            return error_outcome("no-instance", &format!("There is no harness instance '{instance_id}'."));
+            return error_outcome(
+                ErrorCode::NoInstance,
+                &format!("There is no harness instance '{instance_id}'."),
+            );
         };
         if let KeyringStatus::Locked(msg) = self.instances.keyring.status(instance_id, &[name.to_string()]) {
-            return error_outcome("locked", &msg);
+            return error_outcome(ErrorCode::Locked, &msg);
         }
         let mut next = prev.clone();
         next.instances[pos].sensitive_env.retain(|k| k != name);
         if let Err(err) = self.instances.settings.save(next) {
-            return error_outcome("storage-error", &err);
+            return error_outcome(ErrorCode::StorageError, &err);
         }
         if let Err(err) = self.instances.keyring.remove(instance_id, name) {
             let _ = self.instances.settings.save(prev);
@@ -417,7 +430,10 @@ impl Service {
         self.apply_unlocked_secret_probe(instance_id, &[], Some(name));
         self.pending_peer_replies.extend(effects.replies);
         let Some(cfg) = self.instance_config(instance_id) else {
-            return error_outcome("no-instance", &format!("There is no harness instance '{instance_id}'."));
+            return error_outcome(
+                ErrorCode::NoInstance,
+                &format!("There is no harness instance '{instance_id}'."),
+            );
         };
         let status = self.instance_status(cfg);
         RequestOutcome {
@@ -433,18 +449,21 @@ impl Service {
         nt.effort = nt.effort.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         nt.mode = nt.mode.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         if let Err(err) = settings::validate_new_thread(&nt) {
-            return error_outcome("invalid-request", &err);
+            return error_outcome(ErrorCode::InvalidRequest, &err);
         }
         let prev = self.instances.settings.settings().clone();
         if let Some(ref inst_id) = nt.instance
             && prev.instance(inst_id).is_none()
         {
-            return error_outcome("no-instance", &format!("There is no harness instance '{inst_id}'."));
+            return error_outcome(
+                ErrorCode::NoInstance,
+                &format!("There is no harness instance '{inst_id}'."),
+            );
         }
         let mut next = prev.clone();
         next.new_thread = nt.clone();
         if let Err(err) = self.instances.settings.save(next) {
-            return error_outcome("storage-error", &err);
+            return error_outcome(ErrorCode::StorageError, &err);
         }
         let effective_mode = nt.mode.as_deref().unwrap_or(crate::harness::STARTING_MODE);
         if let Err(err) = self.store.set_default_mode(effective_mode) {
@@ -465,13 +484,16 @@ impl Service {
         if let Some(ref inst_id) = pick.instance
             && !settings::is_valid_instance_id(inst_id)
         {
-            return error_outcome("invalid-request", &format!("Invalid harness instance ID '{inst_id}'."));
+            return error_outcome(
+                ErrorCode::InvalidRequest,
+                &format!("Invalid harness instance ID '{inst_id}'."),
+            );
         }
         if pick.model.as_deref().is_some_and(|m| m.chars().any(char::is_control)) {
-            return error_outcome("invalid-request", "Invalid Model ID.");
+            return error_outcome(ErrorCode::InvalidRequest, "Invalid Model ID.");
         }
         if pick.effort.as_deref().is_some_and(|e| e.chars().any(char::is_control)) {
-            return error_outcome("invalid-request", "Invalid effort.");
+            return error_outcome(ErrorCode::InvalidRequest, "Invalid effort.");
         }
         if pick.model.is_none() {
             pick.effort = None;
@@ -480,7 +502,7 @@ impl Service {
         }
         if let Err(err) = self.store.set_last_pick(&pick) {
             store_failed(log, &err);
-            return error_outcome("storage-error", &err);
+            return error_outcome(ErrorCode::StorageError, &err);
         }
         self.instances.last_pick = pick.clone();
         RequestOutcome {

@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use super::requests::{Request, ShareRequest};
 use super::turn::{Act, Note, Queued, Steer, Subagent, Turn};
 use super::{
-    CommandInfo, DesktopContext, DirListing, EffortInfo, InstancesSnapshot, LastPick, NewThreadStart, Offer, SendShare,
-    ShareAudit, ThreadSummary, WaitWire,
+    CommandInfo, DesktopContext, DirListing, EffortInfo, ErrorCode, InstancesSnapshot, LastPick, NewThreadStart, Offer,
+    SendShare, ShareAudit, ThreadSummary, WaitWire,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -256,15 +256,19 @@ pub(crate) enum AgentEvent {
     /// may be a row's and not the one in front.
     EndRefused {
         thread: String,
-        code: String,
+        code: ErrorCode,
         message: String,
     },
     Error {
-        code: String,
+        code: ErrorCode,
         message: String,
         request: Option<String>,
     },
 }
+
+/// The code of the error the shell raises when Lever cannot be reached.
+/// Lever sends none by this word.
+pub(crate) const DISCONNECTED: &str = "disconnected";
 
 /// Commands sent from the shell's UI/controller to the surface-socket adapter.
 #[derive(Clone, Debug, PartialEq, Eq)]
