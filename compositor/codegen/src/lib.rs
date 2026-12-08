@@ -591,6 +591,24 @@ mod tests {
     }
 
     #[test]
+    fn no_committed_protocol_file_is_left_from_xml_that_is_gone() {
+        let root = repository().unwrap();
+        let generated: std::collections::BTreeSet<String> = generate(&root.join("protocols"))
+            .unwrap()
+            .iter()
+            .map(|(name, _)| name.display().to_string())
+            .collect();
+        let committed: std::collections::BTreeSet<String> = std::fs::read_dir(root.join("wire/src/protocol"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            committed, generated,
+            "a file under wire/src/protocol has no XML it is generated from"
+        );
+    }
+
+    #[test]
     fn every_protocol_file_is_read() {
         let generated = generate(&repository().unwrap().join("protocols")).unwrap();
         let names: Vec<String> = generated.iter().map(|(name, _)| name.display().to_string()).collect();
