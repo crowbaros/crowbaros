@@ -210,6 +210,14 @@ const MODULE_KNOTS: &[ModuleKnot] = &[
     },
 ];
 
+/// The files of the apps that still hold `unsafe` code outside tests, and
+/// why each must. An app's other files may hold none, and a file named here
+/// that holds none now must leave the list.
+const APP_UNSAFE_FILES: &[(&str, &str)] = &[(
+    "apps/viewer/src/pdf_document.rs",
+    "the limits on the program that reads a PDF are set in that child before it runs, which only `pre_exec` can do",
+)];
+
 /// Resolves the repository root from the `xtask` manifest directory.
 pub fn repo_root() -> Option<PathBuf> {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().map(Path::to_path_buf)
@@ -447,6 +455,7 @@ pub fn check_repo(repo_root: &Path) -> Result<(), Vec<String>> {
     check_root_excludes(repo_root, &mut errors);
     check_identical_workspace_lints(repo_root, &mut errors);
     check_module_cycles(repo_root, &member_manifests, &mut errors);
+    check_app_unsafe(repo_root, &member_manifests, &mut errors);
 
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
@@ -1089,6 +1098,57 @@ fn check_module_cycles(repo_root: &Path, member_manifests: &[PathBuf], errors: &
             ));
         }
     }
+}
+
+fn check_app_unsafe(repo_root: &Path, member_manifests: &[PathBuf], errors: &mut Vec<String>) {
+    let mut files = Vec::new();
+    for manifest_path in member_manifests {
+        let Some(src) = manifest_path.parent().map(|dir| dir.join("src")) else {
+            continue;
+        };
+        if src.starts_with(repo_root.join("apps"))
+            && src.is_dir()
+            && let Err(err) = read_rust_sources(repo_root, &src, &mut files)
+        {
+            errors.push(err);
+        }
+    }
+    let files: Vec<(String, String)> = files
+        .into_iter()
+        .map(|(path, source)| (path.to_string_lossy().replace('\\', "/"), source))
+        .collect();
+    errors.extend(app_unsafe_errors(&files, APP_UNSAFE_FILES));
+}
+
+fn app_unsafe_errors(files: &[(String, String)], allowed: &[(&str, &str)]) -> Vec<String> {
+    let holds_unsafe: BTreeSet<&str> = files
+        .iter()
+        .filter(|(path, source)| {
+            let is_test_only = path.ends_with("/tests.rs") || path.contains("/tests/");
+            !is_test_only
+                && without_test_items(&code_tokens(source))
+                    .0
+                    .iter()
+                    .any(|token| matches!(token, Token::Ident(word) if word == "unsafe"))
+        })
+        .map(|(path, _)| path.as_str())
+        .collect();
+    let mut errors = Vec::new();
+    for path in &holds_unsafe {
+        if !allowed.iter().any(|(file, _)| file == path) {
+            errors.push(format!(
+                "{path}: an app holds no `unsafe` code; use a safe call from `rustix` or a library of ours, or name the file in APP_UNSAFE_FILES with the reason"
+            ));
+        }
+    }
+    for (file, reason) in allowed {
+        if !holds_unsafe.contains(file) {
+            errors.push(format!(
+                "APP_UNSAFE_FILES lists `{file}`, kept because \"{reason}\", but it holds no `unsafe` code now: remove the entry"
+            ));
+        }
+    }
+    errors
 }
 
 fn read_rust_sources(src_dir: &Path, dir: &Path, files: &mut Vec<(PathBuf, String)>) -> Result<(), String> {
@@ -2173,6 +2233,45 @@ mod tests {
         ];
         assert_eq!(cycles_in(&files), Vec::<String>::new());
         assert_eq!(cycles_at(&["a"], &files), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_app_holds_unsafe_code_only_in_the_files_named_for_it() {
+        let files = [
+            (
+                "apps/viewer/src/pdf.rs".to_owned(),
+                "fn run() { unsafe { limit() } }\n".to_owned(),
+            ),
+            (
+                "apps/viewer/src/page.rs".to_owned(),
+                "// unsafe\nconst NOTE: &str = \"unsafe\";\nfn draw() {}\n".to_owned(),
+            ),
+            (
+                "apps/monitor/src/system.rs".to_owned(),
+                "fn uid() -> u32 { 0 }\n#[cfg(test)]\nmod tests { fn t() { unsafe { libc::getuid() }; } }\n".to_owned(),
+            ),
+            (
+                "apps/monitor/src/tests.rs".to_owned(),
+                "fn t() { unsafe { libc::getuid() }; }\n".to_owned(),
+            ),
+        ];
+        let named = [("apps/viewer/src/pdf.rs", "the child's limits are set before it runs")];
+        assert_eq!(app_unsafe_errors(&files, &named), Vec::<String>::new());
+
+        let errors = app_unsafe_errors(&files, &[]);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0].starts_with("apps/viewer/src/pdf.rs: an app holds no `unsafe` code"),
+            "{errors:?}"
+        );
+
+        let stale = [named[0], ("apps/viewer/src/page.rs", "it once mapped a file")];
+        let errors = app_unsafe_errors(&files, &stale);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0].contains("`apps/viewer/src/page.rs`") && errors[0].contains("remove the entry"),
+            "{errors:?}"
+        );
     }
 
     #[test]
