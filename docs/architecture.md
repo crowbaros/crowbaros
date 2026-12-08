@@ -159,14 +159,23 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   the launcher's requests, replies, sockets, and limits are
   `crowbar_protocol::launcher`, the notification link is
   `crowbar_protocol::notifications`, and the catalog `crowbar describe`
-  prints is `crowbar_protocol::describe`; the root helper's contract is
-  `crowbar_ipc::root_helper`; Base's service report is
-  `crowbar_protocol::service_report`; the settings bridge's clients, for
-  displays, input, and power, are `crowbar_actions::{displays, fulcrum}`. What crosses between the two Cargo
+  prints is `crowbar_protocol::describe`; the root helper's contract,
+  with each named act's request and result, is `crowbar_ipc::root_helper`;
+  Base's service report is `crowbar_protocol::service_report`; the settings
+  bridge's six requests and their replies are
+  `crowbar_protocol::settings_bridge`, which the clients in
+  `crowbar_actions::{displays, fulcrum}` build from and the shell checks
+  against; the saved appearance, with its strict and its lenient reading,
+  is `crowbar_theme::preferences`; and a client's session on Fulcrum's
+  Wayland wire is `fulcrum_wire::client`, which Lever, the actions library,
+  the probe, and Fulcrum's nested backend all sit on. A test over every
+  action holds its input schema in the catalog to the type that decodes its
+  arguments. What crosses between the two Cargo
   workspaces cannot share code, so each such channel is a directory of
   fixtures under `compositor/tests/fixtures/` that both ends are tested
   against: the settings bridge, the root helper's ask channel, the unlock
-  authority's channel, the shell's control channel, the frame format, and the
-  control group file that names a thread. A base unit test holds the person's
-  user ID and every socket path to one value across `base/image.py`, the
-  service scripts, and the Rust defaults.
+  authority's channel, the shell's control channel, the names of the shell's
+  layers Fulcrum treats apart, the frame format, and the control group file
+  that names a thread. A base unit test holds the person's user ID, every
+  socket path, and the snapshot helper's mount point to one value across
+  `base/image.py`, the service scripts, and the Rust defaults.
