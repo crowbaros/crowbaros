@@ -1,6 +1,7 @@
 """Unit tests for the Claude Code Void boot check and security verification helpers."""
 import json
 from pathlib import Path
+import shlex
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -107,11 +108,47 @@ class ClaudeCheckHelperTests(unittest.TestCase):
         results = claude_check.verify_turns_report(base_report)
         self.assertEqual(len(results), 9)
         self.assertTrue(all(passed for _, passed, _ in results), results)
+        self.assertEqual(results[0][0], "crowbar vendor-apps installed real Claude Code >= 2.1.285")
+        too_old = dict(base_report, claude_cli_version="2.1.284 (Claude Code)")
+        self.assertFalse(claude_check.verify_turns_report(too_old)[0][1])
 
         leaked = dict(base_report)
         leaked["wire_text"] = '{"title":"mcp__crowbar__desktop_context"}'
         leaked_results = dict((name, ok) for name, ok, _ in claude_check.verify_turns_report(leaked))
         self.assertFalse(leaked_results["CrowbarOS MCP tool auto-allows without prompt and normalizes to crowbar_*"])
+
+    def test_claude_code_is_installed_first_as_the_person_through_crowbar_vendor_apps(self):
+        self.assertEqual(
+            claude_check.INSTALL_CLAUDE_CODE,
+            "PATH=/home/crowbar/.local/bin:/usr/local/bin:/usr/bin:/bin "
+            "/usr/local/bin/crowbar vendor-apps install claude-code",
+        )
+
+        class InstallFailed(Exception):
+            pass
+
+        class FakeVm:
+            work = Path("/nonexistent")
+
+            def __init__(self):
+                self.sent = []
+
+            def ssh(self, command, **options):
+                self.sent.append((command, options))
+                raise InstallFailed
+
+        class FakeLog:
+            def log(self, message=""):
+                pass
+
+        vm = FakeVm()
+        with self.assertRaises(InstallFailed):
+            claude_check.run_guest_check(vm, FakeLog())
+        command, options = vm.sent[0]
+        self.assertEqual(command, "su -s /bin/sh crowbar -c " + shlex.quote(claude_check.INSTALL_CLAUDE_CODE))
+        self.assertEqual(options["user"], "root")
+        self.assertTrue(options["check"])
+        self.assertFalse(any("crowbar-install" in sent for sent, _ in vm.sent))
 
     def test_no_build_writes_not_evidence_results_and_discards_disk_on_pass(self):
         tmp = tempfile.TemporaryDirectory()

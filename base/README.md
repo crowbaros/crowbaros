@@ -207,12 +207,13 @@ removes it from the keyring when the instance is removed
 (`checks/lever_sensitive_env_check.sh`), that `notify-send` as the person starts the notification service under their bus, as them, which answers as
 CrowbarOS's and passes the notification to the shell through a socket only
 the shell's account and the person's group may enter, and the shell, locked,
-drops it and logs that without its words, that `crowbar-install`, as the
+drops it and logs that without its words, that `crowbar vendor-apps`, as the
 person, installs a stand-in tool from a release served on the guest's
 loopback address, shows its origin and SHA-256, checks it, says no
-signature was checked, links it into `~/.local/bin`, lists the version it
-reports, and removes it and leaves its data, that it finds Void carries
-`ripgrep`, and that it refuses to run as root, that the person runs an
+signature was checked, links it into `~/.local/bin`, lists it installed with
+the version it reports, and removes it and leaves its data, that it finds
+Void carries `ripgrep`, and that it refuses to install or list as root
+(`checks/vendor_apps_check.sh`), that the person runs an
 AppImage made in the guest with the lab's pinned AppImage runtime, its
 squashfs mounted through FUSE with the setuid `fusermount` and unmounted
 after, with no password asked (`checks/appimage_check.sh`), that over SSH,

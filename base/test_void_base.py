@@ -2673,11 +2673,12 @@ class SharedVmHelpers(unittest.TestCase):
         self.assertIn('Could not hash', str(error.exception))
 
 
-class CrowbarInstallChecks(unittest.TestCase):
-    """crowbar-install in Base (ADR 0040): the image ships the program and
-    its recipes, and the boot checks run it as the person and as root."""
-    NAME = 'crowbar-install installs, lists, and removes a tool as the person, from a stand-in release'
-    ROOT = 'crowbar-install refuses to run as root'
+class VendorAppsChecks(unittest.TestCase):
+    """Vendor apps in Base (ADR 0040, ADR 0070): the image ships the `crowbar`
+    command and the recipes, and the boot checks run `crowbar vendor-apps` as
+    the person and as root."""
+    NAME = 'crowbar vendor-apps installs, lists, and removes a tool as the person, from a stand-in release'
+    ROOT = 'crowbar vendor-apps refuses to install or list as root'
     HOME = '/home/crowbar'
     GOOD = (f'uid {image.PERSON_UID}\n'
             'shipped root 644\n'
@@ -2692,10 +2693,12 @@ class CrowbarInstallChecks(unittest.TestCase):
             'install-out No signature was checked: crowbar-install checks none yet.\n'
             'install-out Installed crowbar-check-tool in ~/.local/share/crowbaros/apps/crowbar-check-tool.\n'
             'install-out Linked ~/.local/bin/crowbar-check-tool.\n'
+            'install-out Installed crowbar-check-tool (crowbar-check-tool 1.0.0).\n'
             'run crowbar-check-tool 1.0.0\n'
             f'link {HOME}/.local/share/crowbaros/apps/crowbar-check-tool/tool\n'
             f'home {HOME}\n'
-            'list crowbar-check-tool  crowbar-check-tool 1.0.0\n'
+            "list crowbar-check-tool  installed (crowbar-check-tool 1.0.0)  person         "
+            "A stand-in tool for Base's boot check\n"
             'remove-rc 0\n'
             'data kept\n'
             "void Void's repositories carry ripgrep: install it with `sudo xbps-install ripgrep`.\n"
@@ -2717,17 +2720,36 @@ class CrowbarInstallChecks(unittest.TestCase):
     def test_the_check_runs_as_the_person_and_the_root_check_as_root(self):
         command, _, as_person = self.checks[self.NAME]
         self.assertEqual(as_person, ['person'])
-        self.assertEqual(command, (rootfs.HERE / 'checks/crowbar_install_check.sh').read_text())
+        self.assertEqual(command, (rootfs.HERE / 'checks/vendor_apps_check.sh').read_text())
         self.assertIn('</dev/null', command)
         self.assertNotIn('sudo', command.replace('sudo xbps-install', ''))
         command, _, as_person = self.checks[self.ROOT]
         self.assertEqual(as_person, [])
-        self.assertIn('/usr/local/bin/crowbar-install', command)
+        self.assertEqual(
+            command,
+            '/usr/local/bin/crowbar vendor-apps install crowbar-check-tool </dev/null 2>&1; echo "install-rc $?"; '
+            '/usr/local/bin/crowbar vendor-apps list </dev/null 2>&1; echo "list-rc $?"')
+
+    def test_the_check_installs_lists_and_removes_through_the_crowbar_command(self):
+        command, _, _ = self.checks[self.NAME]
+        self.assertIn('PROGRAM=${CROWBAR:-/usr/local/bin/crowbar}\n', command)
+        for sent in ('out=$("$PROGRAM" vendor-apps install "$NAME" </dev/null 2>&1)\necho "install-rc $?"\n',
+                     '"$PROGRAM" vendor-apps list </dev/null 2>&1 | grep "^$NAME ")',
+                     'out=$("$PROGRAM" vendor-apps remove "$NAME" </dev/null 2>&1)\necho "remove-rc $?"\n',
+                     '"$PROGRAM" vendor-apps install ripgrep </dev/null 2>&1 | grep "Void\'s repositories")'):
+            with self.subTest(sent=sent):
+                self.assertIn(sent, command)
+        self.assertEqual(command.count('"$PROGRAM"'), 4)
+        for name, command, *_ in boot_checks.CHECKS:
+            with self.subTest(check=name):
+                self.assertNotIn('crowbar-install', name)
+                self.assertNotIn('crowbar-install', command)
 
     def test_the_check_script_is_valid_sh_and_ci_checks_it(self):
-        subprocess.run(['sh', '-n', str(rootfs.HERE / 'checks/crowbar_install_check.sh')], check=True)
+        subprocess.run(['sh', '-n', str(rootfs.HERE / 'checks/vendor_apps_check.sh')], check=True)
+        self.assertFalse((rootfs.HERE / 'checks/crowbar_install_check.sh').exists())
         ci = (rootfs.ROOT / '.github/workflows/ci.yml').read_text()
-        self.assertIn('sh -n base/checks/crowbar_install_check.sh', ci)
+        self.assertIn('sh -n base/checks/vendor_apps_check.sh', ci)
 
     def test_what_the_person_s_install_should_show_passes(self):
         _, ok, _ = self.checks[self.NAME]
@@ -2748,7 +2770,11 @@ class CrowbarInstallChecks(unittest.TestCase):
                 ("install-out A stand-in tool", "install-out Downloading early\ninstall-out A stand-in tool"),
                 ('run crowbar-check-tool 1.0.0', 'run '),
                 (f'link {self.HOME}/.local/share/crowbaros/apps/', 'link /opt/'),
-                ('list crowbar-check-tool  crowbar-check-tool 1.0.0', 'list '),
+                ('list crowbar-check-tool  installed (crowbar-check-tool 1.0.0)', 'list '),
+                ('list crowbar-check-tool  installed (crowbar-check-tool 1.0.0)', 'list crowbar-check-tool  available'),
+                ('list crowbar-check-tool  installed (crowbar-check-tool 1.0.0)',
+                 'list crowbar-check-tool  installed (no version: it does not run)'),
+                ('(crowbar-check-tool 1.0.0)  person ', '(crowbar-check-tool 1.0.0)  shipped'),
                 ('remove-rc 0', 'remove-rc 1'),
                 ('data kept', 'data '),
                 ('data kept', 'left link\ndata kept'),
@@ -2762,11 +2788,23 @@ class CrowbarInstallChecks(unittest.TestCase):
 
     def test_root_is_refused(self):
         _, ok, _ = self.checks[self.ROOT]
-        refused = ('crowbar-install: crowbar-install runs as the person, never as root: '
-                   'nothing a vendor ships is installed as root\nrc 1\n')
+        said = ('crowbar: permission-denied: crowbar-install runs as the person, never as root: '
+                'nothing a vendor ships is installed as root\n')
+        refused = f'{said}install-rc 5\n{said}list-rc 5\n'
         self.assertTrue(ok(refused))
-        self.assertFalse(ok('No vendor apps are installed.\nrc 0\n'))
-        self.assertFalse(ok(refused.replace('rc 1', 'rc 0')))
+        for before, after in (
+                ('install-rc 5', 'install-rc 0'),
+                ('install-rc 5', 'install-rc 2'),
+                ('list-rc 5', 'list-rc 0'),
+                (f'{said}install-rc 5', 'Installed crowbar-check-tool (crowbar-check-tool 1.0.0).\ninstall-rc 5'),
+                (f'{said}install-rc 5',
+                 'crowbar: invalid-input: there is no recipe for crowbar-check-tool\ninstall-rc 5'),
+                (f'{said}list-rc 5', 'No vendor apps known.\nlist-rc 5'),
+                ('permission-denied: ', 'io-error: '),
+                (': nothing a vendor ships is installed as root', '')):
+            with self.subTest(before=before, after=after):
+                self.assertIn(before, refused)
+                self.assertFalse(ok(refused.replace(before, after, 1)))
         self.assertFalse(ok(''))
 
 

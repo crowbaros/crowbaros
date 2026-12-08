@@ -1,6 +1,6 @@
 #!/bin/sh
 
-PROGRAM=${CROWBAR_INSTALL:-/usr/local/bin/crowbar-install}
+PROGRAM=${CROWBAR:-/usr/local/bin/crowbar}
 NAME=crowbar-check-tool
 RECIPES="$HOME/.config/crowbaros/recipes"
 w=$(mktemp -d)
@@ -62,20 +62,20 @@ RECIPE
 
 echo "uid $(id -u)"
 echo "shipped $(stat -c '%U %a' /usr/share/crowbaros/recipes/codex.toml)"
-out=$("$PROGRAM" "$NAME" </dev/null 2>&1)
+out=$("$PROGRAM" vendor-apps install "$NAME" </dev/null 2>&1)
 echo "install-rc $?"
 printf '%s\n' "$out" | sed 's/^/install-out /'
 echo "run $("$HOME/.local/bin/$NAME" --version 2>&1)"
 echo "link $(readlink "$HOME/.local/bin/$NAME")"
 echo "home $HOME"
-echo "list $("$PROGRAM" --list </dev/null 2>&1 | grep "^$NAME ")"
+echo "list $("$PROGRAM" vendor-apps list </dev/null 2>&1 | grep "^$NAME ")"
 mkdir -p "$HOME/.$NAME" && echo kept > "$HOME/.$NAME/data"
-out=$("$PROGRAM" --remove "$NAME" </dev/null 2>&1)
+out=$("$PROGRAM" vendor-apps remove "$NAME" </dev/null 2>&1)
 echo "remove-rc $?"
 [ -e "$HOME/.local/bin/$NAME" ] || [ -L "$HOME/.local/bin/$NAME" ] && echo "left link"
 [ -e "$HOME/.local/share/crowbaros/apps/$NAME" ] && echo "left folder"
 echo "data $(cat "$HOME/.$NAME/data" 2>/dev/null)"
-echo "void $("$PROGRAM" ripgrep </dev/null 2>&1 | grep "Void's repositories")"
+echo "void $("$PROGRAM" vendor-apps install ripgrep </dev/null 2>&1 | grep "Void's repositories")"
 
 kill "$server" 2>/dev/null
 rm -rf "$w" "$HOME/.$NAME" "$RECIPES/$NAME.toml"

@@ -4,9 +4,10 @@ Claude Code and driving Lever against `stub_model.py`.
 
 Run: lab/void/claude_check.py [--no-build]
 Builds Base's image with `--lab-account` (unless `--no-build`), boots a fresh
-copy under UEFI, installs real Claude Code via `crowbar-install claude-code`,
-starts `stub_model.py` speaking `/v1/messages`, and drives `crowbar-lever` over
-its person socket through probe, model/5-mode discovery, plain turn, Bash
+copy under UEFI, installs real Claude Code via `crowbar vendor-apps install
+claude-code`, starts `stub_model.py` speaking `/v1/messages`, and drives
+`crowbar-lever` over its person socket through probe, model/5-mode discovery,
+plain turn, Bash
 permission turn (checking `/proc/<pid>/cmdline`, `/proc/<pid>/environ`,
 `--mcp-config` permissions, and cgroup isolation live while waiting), and an
 auto-allowed normalized `crowbar_desktop_context` MCP turn, verifying
@@ -36,6 +37,10 @@ EXPECTED_MODES = ["ask-first", "accept-edits", "auto", "plan", "full-access"]
 PERSON_UID = void_base.PERSON_UID
 LEVER_PERSON_SOCKET = f"/run/user/{PERSON_UID}/crowbar-lever/person"
 SETTINGS_SENTINEL = '{"theme":"dark","crowbarCheckSentinel":"keep-untouched"}\n'
+INSTALL_CLAUDE_CODE = (
+    "PATH=/home/crowbar/.local/bin:/usr/local/bin:/usr/bin:/bin "
+    "/usr/local/bin/crowbar vendor-apps install claude-code"
+)
 
 GUEST_DRIVER = r"""
 import json, os, socket, stat, struct, sys, time
@@ -317,7 +322,7 @@ def verify_turns_report(report):
 
     cli_ver = report.get("claude_cli_version")
     checks.append((
-        "crowbar-install installed real Claude Code >= 2.1.285",
+        "crowbar vendor-apps installed real Claude Code >= 2.1.285",
         version_at_least(cli_ver),
         f"version={cli_ver!r}",
     ))
@@ -437,11 +442,8 @@ def run_guest_check(vm, log):
         raise RuntimeError(f"Timed out waiting for Lever person socket at {LEVER_PERSON_SOCKET}")
 
     try:
-        log.log("Installing real Claude Code inside the guest via crowbar-install...")
-        install_res = sh_person(
-            "PATH=/home/crowbar/.local/bin:/usr/local/bin:/usr/bin:/bin /usr/local/bin/crowbar-install claude-code",
-            timeout=300,
-        )
+        log.log("Installing real Claude Code inside the guest via crowbar vendor-apps...")
+        install_res = sh_person(INSTALL_CLAUDE_CODE, timeout=300)
         ver_res = sh_person(f"{shlex.quote(home)}/.local/bin/claude --version", timeout=30)
         cli_ver = ver_res.stdout.strip()
         log.log(f"Installed claude-code: {cli_ver} (rc={install_res.returncode})")
