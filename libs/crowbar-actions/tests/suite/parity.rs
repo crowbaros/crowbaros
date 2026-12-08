@@ -312,6 +312,20 @@ const COVERED_SURFACES: &[ParityRule] = &[
         only_options: &[],
     },
     ParityRule {
+        surface: "The desktop is Fulcrum on Void",
+        actions: &[],
+        required_calls: &[],
+        forbidden_writes: &[(
+            Scan::EveryDesktopSurface,
+            &["hyprctl", "HYPRLAND_INSTANCE_SIGNATURE", "systemctl", "systemd-run"],
+        )],
+        forbidden_files: &[
+            "apps/shell/src/compositor/hyprland.rs",
+            "apps/studio-settings/src/session.rs",
+        ],
+        only_options: &[],
+    },
+    ParityRule {
         surface: "Studio Settings — Storage (Snapshots list)",
         actions: &[ActionId::SnapshotsList],
         required_calls: &[(
@@ -836,6 +850,72 @@ fn check_rule_against(root: &Path, rule: &ParityRule) -> Vec<String> {
 
 /// The apps a fake repository's workspace manifest lists.
 const FAKE_APPS: &[&str] = &["apps/studio-settings", "apps/software", "apps/monitor", "apps/shell"];
+
+#[test]
+fn parity_checker_fails_when_an_app_or_the_launcher_speaks_to_another_desktop() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let id = SEQ.fetch_add(1, Ordering::Relaxed);
+    let fake_root = std::env::temp_dir().join(format!("cb-parity-desktop-{}-{stamp}-{id}", std::process::id()));
+    write_fake_workspace(&fake_root);
+    let sources: Vec<PathBuf> = FAKE_APPS
+        .iter()
+        .map(|app| fake_root.join(app).join("src/main.rs"))
+        .chain([fake_root.join(LAUNCHER_SOURCE).join("app.rs")])
+        .collect();
+    let native = "pub fn run() {}\n#[cfg(test)]\nmod tests { const ACT: &str = \"systemctl restart foo\"; }\n";
+    for source in &sources {
+        fs::write(source, native).unwrap();
+    }
+    let rule = COVERED_SURFACES
+        .iter()
+        .find(|r| r.surface == "The desktop is Fulcrum on Void")
+        .unwrap();
+    assert_eq!(check_rule_against(&fake_root, rule), Vec::<String>::new());
+
+    for (token, foreign) in [
+        (
+            "hyprctl",
+            "pub fn run() { let _ = std::process::Command::new(\"/usr/bin/hyprctl\"); }\n",
+        ),
+        (
+            "HYPRLAND_INSTANCE_SIGNATURE",
+            "pub fn run() { let _ = std::env::var(\"HYPRLAND_INSTANCE_SIGNATURE\"); }\n",
+        ),
+        (
+            "systemctl",
+            "pub fn run() { let _ = std::process::Command::new(\"systemctl\"); }\n",
+        ),
+        (
+            "systemd-run",
+            "pub fn run() { let _ = std::process::Command::new(\"/usr/bin/systemd-run\"); }\n",
+        ),
+    ] {
+        for source in &sources {
+            fs::write(source, foreign).unwrap();
+            let file = source.strip_prefix(&fake_root).unwrap().display().to_string();
+            let violations = check_rule_against(&fake_root, rule);
+            assert_eq!(violations.len(), 1, "{violations:?}");
+            assert!(
+                violations[0].contains(&file) && violations[0].contains(token),
+                "the rule must fail when {file} names {token}: {violations:?}"
+            );
+            fs::write(source, native).unwrap();
+        }
+    }
+
+    let adapter = fake_root.join("apps/shell/src/compositor/hyprland.rs");
+    fs::create_dir_all(adapter.parent().unwrap()).unwrap();
+    fs::write(&adapter, "pub fn run() {}\n").unwrap();
+    let violations = check_rule_against(&fake_root, rule);
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert!(violations[0].contains("hyprland.rs"), "{violations:?}");
+
+    let _ = fs::remove_dir_all(&fake_root);
+}
 
 /// Makes `root` a repository whose workspace lists [`FAKE_APPS`] and a
 /// library, with an empty `src` directory for each app and the launcher.
