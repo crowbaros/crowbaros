@@ -3,13 +3,13 @@ use crowbar_protocol::lever::{
     TOOL_CAPTURE, TOOL_CAPTURE_DISPLAY, TOOL_CAPTURE_WINDOW, TOOL_DESKTOP_CONTEXT, TOOL_READ_CLIPBOARD,
     TOOL_READ_SELECTION, TOOL_ZOOM, names_tool,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use super::formatting::format_context_summary;
 use super::requests::{Request, RequestState, RequestView, ShareRequest, format_share_audit_line, window_short_label};
 use super::{DesktopContext, QueuedState, ShareAudit, SubagentMessage};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum ActState {
     Pending,
@@ -29,19 +29,19 @@ impl ActState {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Act {
     pub(crate) id: String,
     pub(crate) kind: String,
     pub(crate) title: String,
     pub(crate) state: ActState,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) detail: Option<String>,
     /// How many bytes of the turn's answer had come when the act began:
     /// where in the answer it falls. A subagent's act falls so in what the
     /// subagent has answered, over all its messages that are no prompt. An
     /// act from a record kept before Lever marked it has none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) at: Option<usize>,
 }
 
@@ -219,13 +219,13 @@ impl Act {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Note {
     pub(crate) id: String,
     pub(crate) text: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", content = "message", rename_all = "lowercase")]
 pub(crate) enum SubagentState {
     Working,
@@ -261,19 +261,17 @@ impl SubagentState {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Subagent {
     #[serde(rename = "subagent")]
     pub(crate) id: String,
     pub(crate) title: String,
     pub(crate) state: SubagentState,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) started: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) ended: Option<i64>,
-    #[serde(default)]
     pub(crate) messages: Vec<SubagentMessage>,
-    #[serde(default)]
     pub(crate) acts: Vec<Act>,
 }
 
@@ -353,7 +351,7 @@ impl Subagent {
 }
 
 /// Where a harness's request stands, as Lever says.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", content = "message", rename_all = "lowercase")]
 pub(crate) enum TurnState {
     Working,
@@ -363,56 +361,52 @@ pub(crate) enum TurnState {
     Failed(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Turn {
     pub(crate) turn: u64,
     pub(crate) message: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) context: Option<DesktopContext>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) shares: Vec<ShareAudit>,
-    #[serde(default)]
     pub(crate) acts: Vec<Act>,
-    #[serde(default)]
     pub(crate) notes: Vec<Note>,
-    #[serde(default)]
     pub(crate) requests: Vec<Request>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) share_requests: Vec<ShareRequest>,
-    #[serde(default)]
     pub(crate) subagents: Vec<Subagent>,
     /// The mode the turn began in, when Lever recorded one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) mode: Option<String>,
     pub(crate) answer: String,
     pub(crate) state: TurnState,
     /// When the turn began and ended, in seconds: Lever's for a turn read
     /// from its record, and the shell's clock for one it watched.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) started: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) ended: Option<i64>,
     /// The harness began this turn itself, with no message from the person,
     /// as OpenCode does when a subagent reports back.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) from_harness: bool,
     /// A wait the thread set started this turn, with a message Lever wrote
     /// (ADR 0052): it is not the person's.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) from_wait: bool,
     /// Messages the person sent while the turn worked, which the harness
     /// took into it, in the order it took them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) steered: Vec<Steer>,
     /// Messages that wait behind the turn, and those a Stop dropped, in the
     /// order sent.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) queued: Vec<Queued>,
 }
 
 /// A message that waits behind a turn, to go as its own turn once the turns
 /// before it end, or one a Stop dropped.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Queued {
     /// Lever's ID for it.
     pub(crate) id: String,
@@ -422,15 +416,15 @@ pub(crate) struct Queued {
 }
 
 /// A message the harness took into a turn under way.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Steer {
     pub(crate) text: String,
     /// How many bytes of the turn's answer had come when the harness took
     /// it: where in the answer it shows.
     pub(crate) at: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) context: Option<DesktopContext>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) shares: Vec<ShareAudit>,
 }
 

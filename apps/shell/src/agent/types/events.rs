@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::BTreeMap;
 
 use super::requests::{Request, ShareRequest};
@@ -9,50 +9,42 @@ use super::{
     SendShare, ShareAudit, ThreadSummary, WaitWire,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct StatusInfo {
     pub(crate) lever_version: String,
     pub(crate) harness_started: bool,
     pub(crate) harnesses: Vec<String>,
     /// Enabled harness instance IDs, matching `harnesses` order when supplied.
-    #[serde(default)]
     pub(crate) harness_ids: Vec<String>,
     pub(crate) free_hosted_models: bool,
     /// Whether the person has chosen a Model source (free hosted Models or a
     /// signed-in/configured provider).
-    #[serde(default = "default_true")]
     pub(crate) models_chosen: bool,
     /// The mode new threads start in, when Lever says.
     pub(crate) default_mode: Option<String>,
     /// Configured starting harness, Model, effort, and mode for new threads.
-    #[serde(default)]
     pub(crate) new_thread: NewThreadStart,
     /// Person's last picked harness, Model, and effort persisted by Lever.
-    #[serde(default)]
     pub(crate) last_pick: LastPick,
     /// Error from Lever's harness settings file, if unreadable or invalid.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) settings_error: Option<String>,
 }
 
-fn default_true() -> bool {
-    true
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct ResumedThread {
     pub(crate) thread: String,
     pub(crate) title: String,
     pub(crate) cwd: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) instance: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) harness_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) effort: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) mode: Option<String>,
     pub(crate) working: bool,
     pub(crate) turns: Vec<Turn>,

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 use crowbar_protocol::lever::{action_tool_name, bare_tool_name};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use super::{RequestAnswer, RequestQuestion, ShareAudit, answer_label};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum RequestState {
     Waiting,
@@ -14,27 +14,27 @@ pub(crate) enum RequestState {
 
 /// A harness's request to the person before an act: the exact command, or
 /// the file and the change, and the answers it offers.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Request {
     #[serde(rename = "request")]
     pub(crate) id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) act: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) subagent: Option<String>,
     pub(crate) kind: String,
     pub(crate) title: String,
     pub(crate) detail: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) path: Option<String>,
     pub(crate) answers: Vec<RequestAnswer>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) questions: Vec<RequestQuestion>,
     pub(crate) state: RequestState,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) answer: Option<String>,
     /// The answer the person picked in the drawer, sent and not yet taken.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) sending: Option<String>,
 }
 
@@ -66,21 +66,21 @@ pub(crate) enum RequestView {
 
 /// An inline Share request raised when the Agent asks for an unshared resource
 /// (clipboard, primary selection, window, or display) via MCP.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct ShareRequest {
     #[serde(rename = "request")]
     pub(crate) id: String,
     pub(crate) kind: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) target: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) label: Option<String>,
     pub(crate) state: RequestState,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) answer: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) sending: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) error: Option<String>,
 }
 
