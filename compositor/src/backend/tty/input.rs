@@ -194,4 +194,25 @@ mod tests {
         assert_eq!(said, "ctrl-alt-del\n");
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn what_is_said_at_the_socket_is_the_reboot_shortcuts_message() {
+        let dir = std::env::temp_dir().join(format!("fulcrum-cad-message-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("socket");
+        let _ = std::fs::remove_file(&socket);
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        say_ctrl_alt_del(&socket);
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut said = Vec::new();
+        io::Read::read_to_end(&mut stream, &mut said).unwrap();
+        assert_eq!(
+            said,
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/ctrl-alt-del/ctrl-alt-del.request.txt"
+            ))
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

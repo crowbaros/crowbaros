@@ -73,6 +73,18 @@ mod tests {
     }
 
     #[test]
+    fn the_request_it_takes_is_fulcrums_reboot_shortcut_message() {
+        let message: &[u8] = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../compositor/tests/fixtures/ctrl-alt-del/ctrl-alt-del.request.txt"
+        ));
+        assert_eq!(REQUEST, message);
+        assert!(said(message, COMPOSITOR));
+        assert!(!said(&message[..message.len() - 1], COMPOSITOR));
+        assert!(!said(message, COMPOSITOR + 1));
+    }
+
+    #[test]
     fn anyone_else_or_anything_else_is_not() {
         assert!(!said(b"ctrl-alt-del\n", 1003));
         assert!(!said(b"ctrl-alt-del\n", 1001));
