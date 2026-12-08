@@ -104,7 +104,6 @@ class StubModelTests(unittest.TestCase):
         self.assertEqual(json.loads(tool_deltas[0]["function"]["arguments"])["command"], "id -un && id -u")
         self.assertEqual(events[-1]["choices"][0]["finish_reason"], "tool_calls")
 
-        # Follow-up request with tool output returns after_tool answer.
         status, _, raw2 = self._post("/v1/chat/completions", {
             "model": "stub-1",
             "stream": False,
@@ -140,7 +139,6 @@ class StubModelTests(unittest.TestCase):
             answered.set()
 
         threading.Thread(target=ask, daemon=True).start()
-        # Another request is answered meanwhile.
         status, _, raw = self._post("/v1/chat/completions", {
             "model": "stub-1",
             "stream": False,
@@ -229,12 +227,10 @@ class StubModelTests(unittest.TestCase):
             with urllib.request.urlopen(req) as resp:
                 return resp.status
 
-        # Clean request.
         self.assertEqual(post({
             "model": "stub-1",
             "messages": [{"role": "user", "content": "say hello"}],
         }), 200)
-        # Sentinel hidden in system prompt (not in latest user prompt).
         self.assertEqual(post({
             "model": "stub-1",
             "messages": [
@@ -242,7 +238,6 @@ class StubModelTests(unittest.TestCase):
                 {"role": "user", "content": "say hello"},
             ],
         }), 200)
-        # Sentinel hidden in an earlier user message.
         self.assertEqual(post({
             "model": "stub-1",
             "messages": [
@@ -255,13 +250,10 @@ class StubModelTests(unittest.TestCase):
         entries = [json.loads(line) for line in log.read_text().splitlines()]
         self.assertEqual([e["forbidden_found"] for e in entries], [False, True, True])
         self.assertEqual([e["forbidden_hit_count"] for e in entries], [0, 1, 1])
-        # The log itself never echoes the forbidden secrets.
         raw_log = log.read_text()
         self.assertNotIn("WINSECRET_ABC", raw_log)
         self.assertNotIn("CLIPSECRET_XYZ", raw_log)
 
-        # Every tool output so far is logged, so a check sees what the
-        # harness told the Model of an act the person refused.
         self.assertEqual(post({
             "model": "stub-1",
             "messages": [
@@ -344,7 +336,6 @@ class StubModelTests(unittest.TestCase):
         msg_delta = [d for name, d in events if name == "message_delta"][0]
         self.assertEqual(msg_delta["delta"]["stop_reason"], "tool_use")
 
-        # Follow-up with tool_result inside a role=="user" message + trailing <system-reminder>.
         status, _, raw2 = self._post("/v1/messages", {
             "model": "claude-sonnet-4-6",
             "max_tokens": 1024,
@@ -381,7 +372,6 @@ class StubModelTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(raw), {"input_tokens": 1})
 
-        # Error envelope follows Anthropic shape {"type":"error","error":{...}}.
         req = urllib.request.Request(
             f"http://127.0.0.1:{self.port}/v1/messages",
             data=json.dumps({
@@ -401,7 +391,6 @@ class StubModelTests(unittest.TestCase):
         self.assertEqual(body["type"], "error")
         self.assertEqual(body["error"]["message"], "Stub model declined this turn")
 
-        # Non-streaming tool_use and --forbid across Anthropic system + earlier user turn.
         log = Path(self.tmp.name) / "anthropic_forbid.jsonl"
         server = stub_model.start_server(self.script, log_path=log, forbidden=["SECRET_TOKEN_99"])
         port = server.server_address[1]

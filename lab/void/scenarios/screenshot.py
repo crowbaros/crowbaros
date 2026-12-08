@@ -39,8 +39,7 @@ def captures(session, theme):
         added = session.wait('a screenshot appears in Pictures', lambda: files() - before)
         session.check('one new screenshot for ' + mode, len(added) == 1)
         name = added.pop()
-        # Decode PNG scanlines on the host; read the clipboard as an ordinary
-        # Wayland client. Only hashes and dimensions go into the evidence log.
+        # Compare SHA-256 digests so only hashes and dimensions enter SSH output and logs.
         data = subprocess.check_output(session.guest.ssh_args() + ['cat ' + shlex.quote(home + '/Pictures/Screenshots/' + name)])
         path = session.work / f'screenshot-{theme}-{mode}-saved.png'
         path.write_bytes(data)

@@ -1,15 +1,5 @@
 #!/bin/sh
-# Lever's service (ADR 0036). It starts at boot, whether or not anyone has
-# unlocked, and waits for nothing. runit starts it again whenever it exits:
-# at once, or a second later when it had run for less than a second.
-# Root makes what the person cannot: their runtime directory, and the
-# directory of the surface socket, which is the person's so Lever can bind
-# there, and which only the shell's group may enter besides. A socket made
-# there takes the shell's group. Lever checks the shell's user ID with
-# SO_PEERCRED as well. Lever runs as the person, with their groups, in the
-# environment the launcher gives an app, starting in their home. Its state
-# (database and log) is in the person's home, and the person socket is in
-# their runtime directory, both readable by the person alone.
+# Root prepares /run dirs (2750 setgid so surface socket gets crowbar-shell group) before chpst drops to person (ADR 0036).
 set -eu
 exec >>/var/log/crowbar-lever.log 2>&1
 PERSON_UID=1003
@@ -17,17 +7,12 @@ PERSON=$(getent passwd "$PERSON_UID" | cut -d: -f1)
 test -n "$PERSON" || { echo "no account has user ID $PERSON_UID"; exit 1; }
 PERSON_HOME=$(getent passwd "$PERSON_UID" | cut -d: -f6)
 SHELL_UID=$(id -u crowbar-shell)
-# This file holds what this script and Lever's process print, never Lever's
-# own log. It is the person's alone all the same.
+# Restrict process stdout/stderr log to the person (0600) in case it captures session details.
 chown "$PERSON:$PERSON" /var/log/crowbar-lever.log
 chmod 0600 /var/log/crowbar-lever.log
 install -d -o "$PERSON" -g "$PERSON" -m 0700 "/run/user/$PERSON_UID"
 install -d -o "$PERSON" -g crowbar-shell -m 2750 /run/crowbar-lever
-# Delegate Lever's control group subtree to the person and place Lever in its
-# own leaf beside `threads/` so Lever can create and clean up a control group
-# for each thread without root (ADR 0050). Best-effort: if delegation fails,
-# Lever still starts, logs why its control group could not be prepared, and
-# runs each thread on a process of its own.
+# Delegate cgroup subtree and move Lever into a leaf so cgroup v2 lets Lever manage thread cgroups unprivileged (ADR 0050).
 CGROUP_ROOT=/sys/fs/cgroup/crowbar-lever
 if [ -r /sys/fs/cgroup/cgroup.controllers ]; then
   if (

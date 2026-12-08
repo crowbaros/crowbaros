@@ -44,7 +44,6 @@ class ClaudeCheckHelperTests(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(mcp_path, "/run/user/1003/crowbar-lever/claude-mcp/m.json")
 
-        # Rejects CROWBAR_MCP_AUTH on argv or environ, or loose permissions.
         ok, why, _ = claude_check.inspect_proc_security(
             clean_cmd + b"CROWBAR_MCP_AUTH=abc\x00",
             clean_env,
@@ -109,7 +108,6 @@ class ClaudeCheckHelperTests(unittest.TestCase):
         self.assertEqual(len(results), 9)
         self.assertTrue(all(passed for _, passed, _ in results), results)
 
-        # Prefix leak or unprompted MCP breaks its check.
         leaked = dict(base_report)
         leaked["wire_text"] = '{"title":"mcp__crowbar__desktop_context"}'
         leaked_results = dict((name, ok) for name, ok, _ in claude_check.verify_turns_report(leaked))

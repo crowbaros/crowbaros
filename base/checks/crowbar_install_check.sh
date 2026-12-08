@@ -1,17 +1,10 @@
 #!/bin/sh
-# Guest script for the crowbar-install boot check, run as the person over
-# SSH. It serves a stand-in for a tool's release on GitHub on the guest's
-# loopback address, installs the tool from a recipe of the person's own,
-# runs it, lists it, and removes it, and asks whether Void carries a name
-# with no recipe. Nothing comes from a vendor. It leaves the home as it found
-# it, but for the folders the command makes and its lock.
 
 PROGRAM=${CROWBAR_INSTALL:-/usr/local/bin/crowbar-install}
 NAME=crowbar-check-tool
 RECIPES="$HOME/.config/crowbaros/recipes"
 w=$(mktemp -d)
 
-# The tool: a tarball holding one program that says its version.
 python3 - "$w" <<'PY'
 import hashlib, io, os, sys, tarfile
 w = sys.argv[1]
@@ -29,7 +22,6 @@ with open(f"{w}/sha256", "w") as f:
     f.write(hashlib.sha256(buffer.getvalue()).hexdigest())
 PY
 
-# The stand-in serves the folder on a port of its own on 127.0.0.1.
 python3 -c '
 import functools, http.server, sys
 handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=sys.argv[1])

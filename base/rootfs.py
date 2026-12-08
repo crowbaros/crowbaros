@@ -25,21 +25,14 @@ CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "crowba
 WORK = ROOT / ".lab/base"
 ROOTFS = WORK / "rootfs"
 
-# The keys of config.json that decide the installed Void root.
 ROOT_CONFIG_KEYS = ("packages", "void_repository", "xbps_static_url", "xbps_static_sha256")
 
-# NVIDIA's kernel modules, which DKMS builds for the image's kernel while the
-# root is installed. The compositor needs the first three.
+# DKMS-built NVIDIA modules verified in modules.dep; Fulcrum needs the first three.
 NVIDIA_MODULES = ("nvidia", "nvidia-modeset", "nvidia-drm", "nvidia-uvm")
 
-# The CPU microcode the initramfs loads before the kernel starts, one file for
-# each vendor, from `intel-ucode` and `linux-firmware-amd`.
 MICROCODE = ("kernel/x86/microcode/GenuineIntel.bin", "kernel/x86/microcode/AuthenticAMD.bin")
 
-# How the root is packed into one archive and unpacked again: inside the user
-# namespace the install ran in, so each file keeps its owner and group, with
-# its extended attributes, ACLs, and holes. The root comes before its `.done`,
-# so an unpack that stops partway leaves a root `install` does not trust.
+# Preserve userns ownership, xattrs, ACLs, and sparse holes; save_root packs .done last so partial unpacks lack it.
 ROOT_ARCHIVE = ["--zstd", "--numeric-owner", "--xattrs", "--xattrs-include=*", "--acls", "--sparse"]
 
 
@@ -98,9 +91,7 @@ def pinned_file(url, pin):
     CACHE.mkdir(parents=True, exist_ok=True)
     kept = CACHE / f"{pin}-{url.rsplit('/', 1)[1]}"
     if not kept.exists():
-        # Downloaded to a file of this build's own, checked there, and moved
-        # into place: two builds never write one file, and a download that is
-        # not the pinned file is never kept.
+        # Stage download in a unique temp file and verify SHA-256 before moving into the shared cache.
         handle, part = tempfile.mkstemp(prefix=kept.name + ".", dir=CACHE)
         os.close(handle)
         part = Path(part)
@@ -122,16 +113,13 @@ def pinned(name, url, pin, holds):
     Downloads and unpacks it once for each pin, its SHA-256, and refuses an
     archive that does not match the pin."""
     CACHE.mkdir(parents=True, exist_ok=True)
-    # The archive and what is unpacked from it are both kept under the pin's
-    # name. A new pin never finds the last one's, and a build in another
-    # checkout, with another pin, leaves this one's as it is.
+    # Key unpacked dirs by SHA-256 pin so parallel checkouts with different pins do not collide.
     target = CACHE / f"{name}-{pin}"
     witness = target / holds
     if witness.exists():
         return target
     tarball = pinned_file(url, pin)
-    # Unpacked beside its place and moved there whole, so an unpacking that
-    # stops partway is never taken for the archive's contents.
+    # Extract into a sibling temp dir and rename atomically so partial unpacks are never reused.
     unpacking = Path(tempfile.mkdtemp(prefix=target.name + ".", dir=CACHE))
     try:
         with tarfile.open(tarball) as archive:
@@ -140,8 +128,7 @@ def pinned(name, url, pin, holds):
         try:
             unpacking.rename(target)
         except OSError:
-            # Another build unpacked the same pin first, or the directory is
-            # there without the file, as a cache restored in part leaves it.
+            # Rename lost to a concurrent build or partial cache dir; replace only if witness file is missing.
             if not witness.exists():
                 shutil.rmtree(target, ignore_errors=True)
                 unpacking.rename(target)
@@ -199,7 +186,7 @@ def install(target, packages, what, force, missing=lambda: None, repositories=No
     log = target.with_name(target.name + ".log")
     print(f"Installing the {what}: {len(packages)} packages and what they depend on. The first "
           f"time, this downloads them into {CACHE / 'packages'}.", flush=True)
-    # In a mount namespace of its own, so the root can borrow the host's /dev.
+    # Private mount namespace so rootfs.sh can bind-mount host /dev without leaking mounts.
     if run_shown(*userns(), "--mount", "sh", HERE / "host/rootfs.sh", log=log, env=env) != 0:
         raise SystemExit(f"Installing the {what} failed; the output is in {log}")
     if lack := missing():

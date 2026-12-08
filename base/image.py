@@ -15,14 +15,10 @@ BUILD_ROOT = rootfs.WORK / "buildroot"
 TARGET = rootfs.WORK / "target"
 BASE_DISK = rootfs.WORK / "base.raw"
 KEY = rootfs.WORK / "id_ed25519"
-# The person's account: its name and password hash, kept outside git. See
-# README.md, "The person's account".
+# Account name and password hash kept outside git; see base/README.md ("The person's account").
 ACCOUNT_FILE = rootfs.HERE / "account.json"
 
-# What the desktop is built from: each Cargo project, and the part of the
-# target directory it builds in. Everything but the compositor shares the root
-# Cargo workspace and its target directory; the compositor keeps its own
-# lockfile and target (ADR 0028, ADR 0031).
+# Compositor keeps its own lockfile and target dir; the rest share the root Cargo workspace (ADR 0028, ADR 0031).
 PROJECTS = [
     ("compositor", "compositor"), ("apps/shell", ""), ("apps/files", ""),
     ("apps/editor", ""), ("apps/monitor", ""), ("apps/viewer", ""),
@@ -31,9 +27,6 @@ PROJECTS = [
     ("lever", ""), ("base/portal", ""), ("base/notify", ""),
     ("libs/crowbar-actions", ""),
 ]
-# The programs the image holds, and the project each comes from. The probe is
-# Fulcrum's test client. The helpers are the desktop's four helpers in one
-# program; see helpers/README.md.
 PROGRAMS = {
     "crowbar-compositor": "compositor", "crowbar-probe": "compositor",
     "crowbaros-shell": "apps/shell", "crowbaros-files": "apps/files",
@@ -51,31 +44,23 @@ PROGRAMS = {
     "crowbar": "libs/crowbar-actions",
 }
 
-# What the host needs, as (command or file, the Arch package that provides it).
 NEEDS = [
     ("unshare", "util-linux"), ("newuidmap", "shadow"), ("curl", "curl"),
     ("mkfs.btrfs", "btrfs-progs"), ("mkfs.vfat", "dosfstools"), ("sfdisk", "util-linux"),
     ("qemu-system-x86_64", "qemu-base or qemu-desktop"), ("ssh", "openssh"),
     ("ssh-keygen", "openssh"),
 ]
-# What building the desktop needs besides: Cargo fetches its crates on the
-# host, and GPUI's preparation patches its source there.
+# Host-side build tools: Cargo fetches crates and GPUI preparation patches source before entering chroot.
 BUILD_NEEDS = [("cargo", "rustup or rust"), ("patch", "patch")]
 
-# The account an image gets with no account file. Its password is in this
-# repository, so the image is for the lab alone.
 LAB_ACCOUNT = {"name": "crowbar", "full_name": "", "password_hash": "", "password": "crowbar",
                "ssh_keys": []}
-# The person's account has this UID whatever its name: the unlock helper, and
-# both checks, find it by UID.
+# Fixed UID whatever the account name; desktop services and helpers match the person by UID.
 PERSON_UID = 1003
 ACCOUNT_NAME = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
-# A crypt(5) hash: `$id$`, its settings and salt, each ended by `$`, then the
-# hash itself, with nothing /etc/shadow would split on.
+# crypt(5) hash format; excludes ':' and whitespace so /etc/shadow fields do not split.
 PASSWORD_HASH = re.compile(r"\$[0-9a-z]+\$(?:[^$:\s]+\$)+[./0-9A-Za-z]{20,}")
-# One OpenSSH public key, as a `.pub` file holds it: its type, the key in
-# base64, and an optional comment, on one line. No options before the type, so
-# a key file cannot give a key a forced command or anything else.
+# Single-line OpenSSH .pub key without leading options so keys cannot inject authorized_keys commands.
 SSH_PUBLIC_KEY = re.compile(r"(?:ssh-(?:ed25519|rsa)|ecdsa-sha2-nistp(?:256|384|521)"
                             r"|sk-(?:ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com)"
                             r" [A-Za-z0-9+/]+={0,2}(?: [^\n\r]*)?")
@@ -128,7 +113,6 @@ def rust_toolchain():
     builds that share the cache never remove what another is reading."""
     name = rootfs.CFG["rust_url"].rsplit("/", 1)[1].removesuffix(".tar.xz")
     toolchain = rootfs.CACHE / f"rust-{rootfs.CFG['rust_sha256']}-toolchain"
-    # Whole: cargo, rustc, and the standard library they build against.
     parts = ("bin/cargo", "bin/rustc", "lib/rustlib/x86_64-unknown-linux-gnu/lib")
     whole = lambda: all((toolchain / part).exists() for part in parts)
     if whole():
@@ -137,8 +121,7 @@ def rust_toolchain():
     with tempfile.TemporaryDirectory(prefix=toolchain.name + ".unpacked.", dir=rootfs.CACHE) as unpacked:
         with tarfile.open(archive) as tar:
             tar.extractall(unpacked, filter="data")
-        # Installed beside its place and moved there whole, so an install that
-        # stops partway is never taken for the toolchain.
+        # Stage install in a sibling dir and rename atomically so interrupted installs are never reused.
         installing = Path(tempfile.mkdtemp(prefix=toolchain.name + ".", dir=rootfs.CACHE))
         try:
             installing.chmod(0o755)
@@ -148,12 +131,7 @@ def rust_toolchain():
             try:
                 installing.rename(toolchain)
             except OSError:
-                # Another build installed the same pin first, or a toolchain
-                # was left without one of its parts, as a cache restored in
-                # part leaves it. That one is made again. Two builds repairing
-                # the same half-made toolchain at once could still remove the
-                # other's; that needs both a damaged cache and two builds, and
-                # is not guarded against.
+                # Rename lost to a concurrent build or partial cache dir; replace only if incomplete (concurrent repair unguarded).
                 if not whole():
                     shutil.rmtree(toolchain, ignore_errors=True)
                     try:
@@ -182,7 +160,7 @@ def compile_desktop(force):
                    "--manifest-path", manifest)
     TARGET.mkdir(parents=True, exist_ok=True)
     cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
-    # The build binds both in. Cargo makes `git` only for a git dependency.
+    # Both dirs must exist before bind-mounting in build.sh; Cargo only creates git/ for git dependencies.
     for cache in ("registry", "git"):
         (cargo_home / cache).mkdir(parents=True, exist_ok=True)
     workspace_bins = [name for name, project in PROGRAMS.items() if project != "compositor"]
@@ -261,21 +239,18 @@ def build(force=False, lab_account=False):
     preflight(build=True)
     account = person_account(lab_account)
     rootfs.rootfs(force)
-    # `netdev` and `bluetooth` are groups the image makes or ensures for hardware access.
+    # Reserve groups created later by image.sh alongside existing rootfs names.
     if account["name"] in names_in_root(rootfs.ROOTFS) | {"netdev", "bluetooth"}:
         raise SystemExit(f"{ACCOUNT_FILE}: the image already has a user or group named "
                          f"`{account['name']}`; choose another name")
     if not account["password"]:
         print(f"Building with the account `{account['name']}` from {ACCOUNT_FILE}")
     compile_desktop(force)
-    # Checked on every build, not only after an install: the image is never
-    # written from a root that cannot drive NVIDIA's GPUs.
+    # Re-check cached roots on every build so an incomplete root never produces an image.
     if lack := rootfs.missing_from_root(rootfs.ROOTFS):
         raise SystemExit(f"The Void root at {rootfs.ROOTFS} has {lack}. Install it again with "
                          "`base/void_base.py build --force`")
-    # What only the lab's image gets: python3, as the lab's checks drive the
-    # guest with `python3 -c`. It comes from the root's own package index, so
-    # it matches what the root was installed with.
+    # Lab-only packages (e.g. python3 for guest checks) come from the root's own package index.
     lab_packages = rootfs.CFG["lab_packages"] if lab_account else []
     stub_model = str(rootfs.ROOT / "lab/void/stub_model.py") if lab_account else ""
     runtime = str(appimage_runtime()) if lab_account else ""
@@ -283,9 +258,7 @@ def build(force=False, lab_account=False):
     opencode_bin = opencode()
     if not KEY.exists():
         rootfs.run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "crowbaros-base", "-f", KEY)
-    # The image is written beside its place and moved there only when it is
-    # whole, so a build that stops partway leaves the last whole image, or
-    # none, where `boot` and a person's `dd` look for one.
+    # Stage disk image as .part and rename atomically so interrupted builds never leave a partial base.raw.
     part = BASE_DISK.with_name(BASE_DISK.name + ".part")
     part.unlink(missing_ok=True)
     env = dict(os.environ, ROOTFS=str(rootfs.ROOTFS), WORK=str(rootfs.WORK), OUT=str(part),

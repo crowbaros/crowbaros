@@ -212,8 +212,7 @@ impl Connection {
     pub fn flush(&mut self) -> Result<bool, ConnectionError> {
         while !self.bytes_out.is_empty() {
             let (sent, carried) = {
-                // Send at most MAX_FDS_PER_SEND descriptors, and no byte of a
-                // message whose descriptors cannot ride along this time.
+                // Cap each send at MAX_FDS_PER_SEND descriptors and withhold bytes of messages whose descriptors cannot fit.
                 let fds: Vec<BorrowedFd<'_>> = self
                     .fds_out
                     .iter()
@@ -309,7 +308,6 @@ mod tests {
         assert_eq!(a.waiting_fds(), 0);
         let seen = receive_all(&mut b, 3);
         assert_eq!(seen.iter().map(|(object, _)| *object).collect::<Vec<_>>(), [1, 2, 3]);
-        // Each message's descriptor had arrived by the time it was read.
         assert!(seen.iter().all(|(_, waiting)| *waiting >= 1));
     }
 
@@ -328,7 +326,6 @@ mod tests {
             b.fill().unwrap();
             while let Some(_incoming) = b.next_message().unwrap() {
                 read += 1;
-                // Each message's ten descriptors are already here.
                 assert!(b.fds().len() >= 10, "message {read} arrived before its descriptors");
                 b.fds().drain(..10);
                 fds_seen += 10;

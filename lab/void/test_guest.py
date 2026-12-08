@@ -108,8 +108,7 @@ class BootsBase(GuestFixture):
             self.assertIn(f'unix:{vnc}', joined)
 
     def test_sockets_fit_a_unix_socket_path_however_deep_the_checkout(self):
-        # A Unix socket's path is at most 107 bytes, and a worktree's run
-        # directory can be longer than that alone.
+        # AF_UNIX sun_path is at most 107 bytes (+ NUL), shorter than deep worktree paths.
         self.runs = self.root / ('deep-' * 20) / '.lab/void-desktop-checks'
         vm, command = self.boot()
         for path in (vm.qmp_sock, *vm.vnc):
@@ -304,9 +303,7 @@ class FulcrumClient(unittest.TestCase):
 class Screendumps(unittest.TestCase):
     """What a check reads of a screendump: its pixels."""
 
-    # A picture 7 wide and 5 high whose pixel at x, y is `self.pixel(x, y)`,
-    # written by ImageMagick as RGB and as RGBA. Its rows use the Sub and
-    # Paeth filters.
+    # 7x5 ImageMagick RGB/RGBA fixtures matching self.pixel(x, y) using Sub and Paeth filters.
     RGB = base64.b64decode(
         'iVBORw0KGgoAAAANSUhEUgAAAAcAAAAFCAIAAAAG+GGPAAAAQElEQVQI113KQQ3AMAzAwFjbazwq'
         'DUvJlEzIhMFQDME4eN+okl8nE09cjq2TL3DgbB1dFyYuvLsmJhbm9hYWvj/92i0N0PEt+wAAAABJ'

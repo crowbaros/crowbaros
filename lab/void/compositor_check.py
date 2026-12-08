@@ -37,14 +37,12 @@ DESKTOP_SERVICES = (
     "crowbar-shell", "crowbar-compositor", "crowbar-launcher",
     "crowbar-unlock", "crowbar-ctrl-alt-del",
 )
-# A directory for each socket, which only the compositor and the socket's
-# own account can enter (ADR 0032).
+# Per-socket directories restrict traversal to the compositor and that socket's account (ADR 0032).
 SHELL_SOCKET = "/run/crowbar/compositor-shell/wayland"
 CONTROL_SOCKET = "/run/crowbar/compositor-shell/control"
 APPS_SOCKET = "/run/crowbar-apps/wayland-0"
 AGENT_WAYLAND_SOCKET = "/run/crowbar/compositor-agent/wayland"
-# The person's `crowbar` command reaches the actions on windows and workspaces
-# here, beside the apps' socket, as on Base (ADR 0057).
+# Placed beside APPS_SOCKET so the person's account can reach it as on Base (ADR 0057).
 PERSON_ACTIONS_SOCKET = "/run/crowbar-apps/actions"
 ROOT_HELPER_SOCKET = "/run/crowbar/compositor-root-helper/compositor"
 SHELL_DIR, APPS_DIR, AGENT_DIR, ROOT_HELPER_DIR = (
@@ -52,29 +50,15 @@ SHELL_DIR, APPS_DIR, AGENT_DIR, ROOT_HELPER_DIR = (
     for path in (SHELL_SOCKET, APPS_SOCKET, AGENT_WAYLAND_SOCKET, ROOT_HELPER_SOCKET)
 )
 AGENT_THREADS_DIR = f"{AGENT_DIR}/threads"
-# LIBSEAT_BACKEND names the seat manager outright. Void builds libseat with an
-# elogind backend as well; this guest runs no elogind. The compositor logs
-# each frame it draws at the debug level.
+# Force seatd because Void's libseat includes elogind (absent here), and log each drawn frame.
 AS_COMPOSITOR = (f"chpst -u {COMPOSITOR}:{COMPOSITOR}:_seatd env HOME=/home/{COMPOSITOR} "
                  "XDG_RUNTIME_DIR=/run/user/1000 LIBSEAT_BACKEND=seatd "
                  "FULCRUM_LOG=debug")
 AS_SHELL = f"chpst -u {SHELL}:{SHELL} env HOME=/home/{SHELL} WAYLAND_DISPLAY={SHELL_SOCKET}"
-# The person's account: in no group that reaches the seat's devices, and
-# nothing in its environment but a home.
 AS_APP = f"chpst -u {PERSON}:{PERSON} env HOME=/home/{PERSON}"
 AS_CLIENT = f"{AS_APP} WAYLAND_DISPLAY={APPS_SOCKET}"
 
-# What each client is offered (compositor/src/policy.rs): every global the
-# compositor makes, less a short list. An app is refused layer shell, session
-# lock, security contexts, the thread-only capture, foreign toplevel list, and
-# virtual input globals, and Lever's manager global; the shell is refused
-# security contexts, the thread-only capture, foreign toplevel list, and
-# virtual input globals, and Lever's manager global; Lever's manager
-# connection is offered only its manager global.
-# Of the globals the compositor makes, an app is offered the standard desktop
-# set, the GPU's buffers included: explicit sync where the display's device has
-# timeline syncobjs, as the guest's does. compositor/tests/suite/table.rs holds
-# the same lists.
+# Client global sets matching compositor/src/policy.rs and compositor/tests/suite/table.rs (guest supports dmabuf + syncobjs).
 EVERY_CLIENT = {"wl_compositor", "wl_data_device_manager", "wl_output", "wl_seat", "wl_shm",
                 "wl_subcompositor", "wp_cursor_shape_manager_v1", "wp_fractional_scale_manager_v1",
                 "zwlr_screencopy_manager_v1", "wp_presentation", "wp_viewporter", "xdg_wm_base", "zwp_idle_inhibit_manager_v1",
@@ -95,8 +79,7 @@ CAPTURE_AND_AGENT = {
     "crowbar_agent_ops_v1",
     "crowbar_agent_tree_bridge_v1",
     "crowbar_windows_v1",
-    # A thread's alone: the standard virtual input and the wlr list of
-    # windows (ADR 0059). An app the person starts gets no virtual input.
+    # Thread-only virtual input and wlr window list (ADR 0059); refused to apps and shell.
     "zwp_virtual_keyboard_manager_v1",
     "zwlr_virtual_pointer_manager_v1",
     "zwlr_foreign_toplevel_manager_v1",
@@ -105,8 +88,6 @@ APPS_REFUSED_EXPECTED = {"zwlr_layer_shell_v1", "ext_session_lock_manager_v1",
                          "wp_security_context_manager_v1"} | CAPTURE_AND_AGENT
 SHELL_REFUSED_EXPECTED = {"wp_security_context_manager_v1"} | CAPTURE_AND_AGENT
 
-# Asks the shell's control channel for a snapshot, and prints the reply:
-# nothing when the compositor closes the connection without one.
 ASK_CONTROL = guest.ask_fulcrum(CONTROL_SOCKET, '{"op":"snapshot"}')
 
 
@@ -242,8 +223,7 @@ def main():
         vm.wait_ssh()
         run_checks(ev, built)
     except BaseException as error:  # noqa: BLE001 - record whatever stopped the run
-        # A person's Ctrl-C included: a run that did not reach its end did
-        # not pass, and keeps its disk.
+        # Record non-Exception aborts (e.g. Ctrl-C) as failures so the run keeps its disk.
         ev.check("the run finished", False, repr(error))
         if not isinstance(error, Exception):
             raise
@@ -349,9 +329,7 @@ def run_checks(ev, built):
                f"install -d -o {COMPOSITOR} -g {PERSON} -m 2750 {AGENT_DIR}; "
                f"install -d -o {COMPOSITOR} -g {PERSON} -m 2750 {AGENT_THREADS_DIR}; "
                f"install -d -o {COMPOSITOR} -g root -m 0700 {ROOT_HELPER_DIR}")
-        # The shell that becomes the compositor first lists the descriptors it was
-        # started with, so that a later check can tell them from the ones the
-        # compositor opened.
+        # Record inherited FDs before exec so the FD-leak check below excludes launcher-shell descriptors.
         ev.run(f"openvt -c 2 -s -f -- {AS_COMPOSITOR} sh -c "
                f"'echo /proc/$$/fd/* >/tmp/started-with; exec crowbar-compositor --backend tty --shell-socket {SHELL_SOCKET} --shell-uid {SHELL_UID} "
                f"--shell-control-socket {CONTROL_SOCKET} --apps-socket {APPS_SOCKET} --apps-uid {PERSON_UID} "
@@ -370,21 +348,18 @@ def run_checks(ev, built):
         ev.check("the compositor runs as its own user, the only member of _seatd",
                  re.search(r"^\s*1000\s+tty2\s+crowbar-compositor ", who, re.M) and re.search(r"^1000$", who, re.M)
                  and re.search(rf"^_seatd:[^:]*:\d+:{COMPOSITOR}$", who, re.M))
-        # By its whole name: `pgrep -x` matches the kernel's name for a process,
-        # which holds 15 characters, and so never matches this one.
+        # Linux comm truncates at 15 chars, so pgrep -x misses crowbar-compositor.
         pid = ev.run("pidof crowbar-compositor").strip()
         if not pid.isdigit():
             raise RuntimeError(f"expected one compositor process, found: {pid!r}")
         children = ev.run(f"pgrep -P {pid} || echo 'no child process'")
         ev.check("the compositor started no process", "no child process" in children)
-        # The seat, the DRM device, and the input devices are open by now. A
-        # descriptor is close-on-exec when the 02000000 bit of its flags is set.
+        # Bit 02000000 in fdinfo flags is O_CLOEXEC; seat, DRM, and input FDs are open by now.
         inherited = ev.run(f"cd /proc/{pid} && for fd in fd/*; do "
                            "flags=$(awk '/^flags:/ {print $2}' fdinfo/${fd#fd/}); "
                            "[ $(( 0$flags & 02000000 )) -ne 0 ] || echo INHERITABLE ${fd#fd/} $(readlink $fd); "
                            "done; echo looked at $(ls fd | wc -l) descriptors")
-        # What it was started with is not its own: the terminal, the log, and a
-        # second descriptor for the terminal that openvt leaves open.
+        # Exclude FDs inherited from the launcher shell and openvt's extra TTY descriptor.
         started_with = {path.rsplit("/", 1)[1] for path in ev.run("cat /tmp/started-with").split()}
         kept = [line for line in inherited.splitlines()
                 if line.startswith("INHERITABLE") and line.split()[1] not in started_with]
@@ -394,10 +369,7 @@ def run_checks(ev, built):
 
         ev.log()
         ev.log("== routes around the compositor that ADR 0014 names: input devices and tracing")
-        # libinput takes any input device that appears, so an account that can
-        # open /dev/uinput can type as the person. Each check needs the device to
-        # exist, the command to run as the person's account, root to succeed where
-        # the account fails, and the failure to be a refusal.
+        # libinput takes any new uinput device, so an account that can open /dev/uinput could type as the person (ADR 0014).
         ev.run("modprobe uinput 2>&1; ls -l /dev/uinput /dev/input/ 2>&1", check=False)
         who = ev.run(f"id {PERSON}", check=False)
         ev.check("the person's account is in neither _seatd nor input",
@@ -428,9 +400,6 @@ def run_checks(ev, built):
                  all(path in sockets for path in ours)
                  and not ev.run("ls -A /run/user/1000").strip()
                  and not [path for path in sockets if "wayland" in path and path not in ours])
-        # Each socket on the machine, asked for a Wayland registry by the person's
-        # account. Only the apps' socket, Lever's manager socket, and the
-        # person's actions socket may answer.
         answered = ev.run("for s in " + " ".join(sockets) + f"; do {AS_APP} WAYLAND_DISPLAY=$s timeout 3 "
                           "crowbar-probe globals >/dev/null 2>&1 && echo ANSWERED $s; done; echo asked", check=False)
         ev.check(f"of the {len(sockets)} sockets on the machine, only the apps', Lever manager, and person's actions sockets answer the person's account",
@@ -438,8 +407,7 @@ def run_checks(ev, built):
                  and f"ANSWERED {AGENT_WAYLAND_SOCKET}" in answered
                  and f"ANSWERED {PERSON_ACTIONS_SOCKET}" in answered
                  and answered.count("ANSWERED") == 3 and "asked" in answered)
-        # The shell's directory keeps the person's account out. Open it, to test the
-        # check behind it: the peer's user ID, as the kernel reports it.
+        # Temporarily relax directory permissions to verify Fulcrum's kernel SO_PEERCRED UID check behind them.
         try:
             ev.run(f"chmod o+rx {SHELL_DIR}; chmod o+rw {SHELL_SOCKET} {CONTROL_SOCKET}")
             before = ev.compositor_log().count("refused a peer with the wrong user ID")
@@ -457,8 +425,7 @@ def run_checks(ev, built):
                  "snapshot" not in control)
         ev.check("an ordinary app cannot set the compositor theme", '"reply":"ok"' not in app_theme)
         ev.check("the compositor logs both refusals", refused >= 2, f"it logged {refused}")
-        # And the other way: a peer that is not the person, given the apps'
-        # socket. Root can enter every directory; the shell's account is let in.
+        # Expose APPS_DIR to the shell user as well so SO_PEERCRED refusal is tested for both root and shell.
         try:
             ev.run(f"chmod o+rx {APPS_DIR}; chmod o+rw {APPS_SOCKET}")
             before = ev.compositor_log().count("refused a peer with the wrong user ID")
@@ -470,8 +437,6 @@ def run_checks(ev, built):
         refused = ev.compositor_log().count("refused a peer with the wrong user ID") - before
         ev.check("a peer that is not the person, root or the shell, is refused at the apps' socket",
                  "ANSWERED" not in others and "asked" in others and refused >= 2, f"the compositor logged {refused}")
-        # Fulcrum's Agent Wayland manager socket: serves the person's user ID
-        # alone, and refuses root and the shell even with its path exposed.
         lever_wl = interfaces(ev.run(f"{AS_APP} WAYLAND_DISPLAY={AGENT_WAYLAND_SOCKET} wayland-info | grep ^interface"))
         exactly(ev, "Lever's manager connection", lever_wl, LEVER_ROW)
         try:
@@ -489,8 +454,6 @@ def run_checks(ev, built):
                  "ANSWERED" not in agent_wl_others and "asked" in agent_wl_others
                  and refused >= 2,
                  f"the compositor logged {refused}")
-        # The person's actions socket (ADR 0057): offers the actions on
-        # windows and workspaces alone, to the person's user ID alone.
         person_actions = interfaces(ev.run(f"{AS_APP} WAYLAND_DISPLAY={PERSON_ACTIONS_SOCKET} wayland-info | grep ^interface"))
         exactly(ev, "the person's actions socket", person_actions, PERSON_ACTIONS_ROW)
         try:
@@ -507,9 +470,6 @@ def run_checks(ev, built):
         ev.check("a peer that is not the person, root or the shell, is refused at the person's actions socket",
                  "ANSWERED" not in actions_others and "asked" in actions_others and refused >= 2,
                  f"the compositor logged {refused}")
-        # Fulcrum's root-helper ask socket (ADR 0054): serves root (UID 0)
-        # alone, refuses the person and shell even when opened, and renders
-        # asks from root-owned system fonts.
         try:
             ev.run(f"chmod o+rx {ROOT_HELPER_DIR}; chmod o+rw {ROOT_HELPER_SOCKET}")
             before = ev.compositor_log().count("refused a peer with the wrong user ID")
@@ -550,9 +510,6 @@ def run_checks(ev, built):
                  '"reply": "ok"' in rh_roundtrip
                  and bool(re.search(r"loaded [1-9]\d* root-owned system fonts for asks", ev.compositor_log())),
                  rh_roundtrip.strip())
-        # A thread's ask (#566): with no Agent's surface it draws nothing and
-        # brings nothing up, the shell is told it waits, for the mark, and a
-        # cancel takes it away again.
         events_file = "/tmp/compositor-check-asks-events"
         surfaces_before = ev.compositor_log().count("agent surface shown")
         ev.run(f"rm -f {events_file}; touch {events_file}; chown {SHELL}:{SHELL} {events_file}")
@@ -600,9 +557,6 @@ def run_checks(ev, built):
                  (thread_ask + asks_events).strip())
         ev.check("a cancelled thread's ask leaves the mark",
                  '{"event":"asks","threads":[]}' in asks_events, asks_events.strip())
-        # YOLO mode and a thread's root allowance (#569): the shell asks for
-        # either only on the person's press on a shown Agent's surface, so
-        # with none Fulcrum raises no ask; turning either off needs no ask.
         def shell_control(request):
             command = guest.ask_framed(CONTROL_SOCKET, request, strict=True)
             return ev.run(f"chpst -u {SHELL}:{SHELL} {command}", check=False).strip()
@@ -680,9 +634,6 @@ def run_checks(ev, built):
 
         ev.log()
         ev.log("== to the console and back, while a second keyboard is unplugged")
-        # A second keyboard, made with uinput, that unplugs itself once
-        # /tmp/unplug exists. Unplugged while the console shows, it must not
-        # take the other keyboards with it when the desktop comes back.
         ev.run("rm -f /tmp/unplug; cat >/tmp/second-keyboard.py <<'EOF'\n"
                "import fcntl, os, struct, time\n"
                "fd = os.open('/dev/uinput', os.O_WRONLY)\n"
@@ -829,8 +780,6 @@ def check_lever_settings_centred(ev, qmp):
         time.sleep(0.2)
 
 
-# Lever's tree bridge alone (`crowbar-lever tree-driver`), and how an app the
-# person starts is started on Base: by the launcher, in the apps' environment.
 TREE_DRIVER_SOCK = "/tmp/tree-driver.sock"
 AS_LAUNCHED_APP = f"chpst -u {PERSON}:{PERSON} /usr/local/bin/crowbar-launcher as-app"
 TREE_THREAD = "t-tree"
@@ -921,7 +870,6 @@ def run_tree_checks(ev, qmp):
                          "'data:text/html,<title>Tree Page</title><button>Page button</button>'"),
         ):
             ev.run(f"cd /tmp && setsid -f {AS_LAUNCHED_APP} {command} </dev/null >/tmp/tree-{name}.out 2>&1; true")
-        # A window whose app is not on the bus at all.
         ev.run(f"({AS_CLIENT} crowbar-probe inputlog tree-probe >/tmp/tree-probe.out 2>&1 &); true")
         ev.run(f"rm -f {TREE_DRIVER_SOCK}; cd /tmp && setsid -f {AS_LAUNCHED_APP} /usr/local/bin/crowbar-lever "
                f"tree-driver {AGENT_WAYLAND_SOCKET} {TREE_DRIVER_SOCK} </dev/null >/tmp/tree-driver.out 2>&1; true")
@@ -1007,8 +955,7 @@ def run_tree_checks(ev, qmp):
                  probe_tree.get("reason") == "unavailable" and "not on the accessibility bus" in probe_tree.get("error", ""),
                  json.dumps(probe_tree))
 
-        # A click at the place the tree gives presses the control: the
-        # person's own, through QEMU, for want of the Agent's pointer here.
+        # Drive the click through QEMU rather than the Agent's pointer to isolate the tree coordinates.
         for wid, node, title, after in ((big, save, "Tree Notes", "Tree Notes saved"),
                                         (qt, qt_button, "Tree Qt", "Tree Qt pressed")):
             ctx = context()
@@ -1051,8 +998,6 @@ def run_tree_checks(ev, qmp):
         ev.log("tree driver: " + vm.ssh("cat /tmp/tree-driver.out", check=False).stdout[-2000:])
 
 
-# Base's Chromium wrapper gives a thread's Chromium its own profile here, and
-# the flag that puts each page's content in its tree (ADR 0047, ADR 0061).
 THREAD_PROFILES = f"/home/{PERSON}/.local/state/crowbaros/threads"
 RENDERER_FLAG = "--force-renderer-accessibility"
 
@@ -1088,9 +1033,7 @@ def run_thread_chromium_checks(ev, tree, ask_shell_control, nodes_of, find, brie
     def start(env, command, out, wait=False):
         run = f"cd /tmp && {AS_LAUNCHED_APP} env {env} {command}"
         if wait:
-            # A start handed to a running Chromium exits at once. One that
-            # was not, a regression, would keep running: stop it, and the
-            # check that follows says so.
+            # Bound with timeout so a regression that fails to hand off to the existing browser does not hang.
             return ev.run(f"{run.replace(command, 'timeout -k 5 30 ' + command, 1)} </dev/null 2>&1 | tail -3; true",
                           check=False)
         return ev.run(f"{run.replace(AS_LAUNCHED_APP, 'setsid -f ' + AS_LAUNCHED_APP, 1)} "
@@ -1104,8 +1047,6 @@ def run_thread_chromium_checks(ev, tree, ask_shell_control, nodes_of, find, brie
     on_thread = f"WAYLAND_DISPLAY={shlex.quote(sock)} CROWBAR_THREAD_ID={TREE_THREAD}"
     profile = f"{THREAD_PROFILES}/{TREE_THREAD}/chromium"
 
-    # Why a thread needs a profile of its own: started with the person's, a
-    # thread's Chromium is handed to the person's running one.
     said = start(on_thread, "/usr/bin/chromium --ozone-platform=wayland --user-data-dir=/tmp/tree-chromium "
                  f"{RENDERER_FLAG} {chromium_page('Handed Over')}", "/tmp/handed-over.out", wait=True)
     handed = wait_for(ev, "the handed-over page", lambda: window("Handed Over"), timeout=20)
@@ -1147,8 +1088,6 @@ def run_thread_chromium_checks(ev, tree, ask_shell_control, nodes_of, find, brie
              and len([c for c in browsers() if f"--user-data-dir={profile} " in c]) == 1,
              json.dumps([said, again]))
 
-    # The person's own, after: a start handed to their running Chromium, and
-    # a Chromium of theirs started anew.
     start("", f"chromium --user-data-dir=/tmp/tree-chromium --password-store=basic {chromium_page('Person Again')}",
           "/tmp/person-again.out", wait=True)
     start("", f"chromium --user-data-dir=/tmp/tree-chromium-after --password-store=basic {chromium_page('Person After')}",
@@ -1238,8 +1177,6 @@ def check_apps_start(ev):
         else:
             ev.check("foot started by crowbar apps start runs as the person on the person's socket", False, "no foot pid")
 
-        # Verify a %u entry receives an HTTPS link unchanged via real `gio launch`,
-        # while a no-placeholder entry (foot.desktop) refuses an HTTPS link with exit 2.
         uri_desktop = f"/home/{PERSON}/.local/share/applications/crowbar-uri-check.desktop"
         uri_script = "/tmp/crowbar-uri-check.sh"
         uri_out = "/tmp/crowbar-uri-check.out"
@@ -1321,7 +1258,6 @@ def check_window_actions(ev, qmp):
 
     try:
         ev.run(f"chpst -u {PERSON}:{PERSON} mkdir -p {thread_cg}")
-        # Two of the probe's windows, each logging the keys it hears.
         for title in ("wa-one", "wa-two"):
             ev.run(f"({AS_CLIENT} crowbar-probe keylog {title} >/tmp/{title}.out 2>&1 &); true")
             wait_for(ev, title, lambda title=title: "window mapped" in vm.ssh(
@@ -1348,9 +1284,6 @@ def check_window_actions(ev, qmp):
         ev.check("crowbar windows focus shows the window's workspace and gives it the keyboard",
                  code == 0 and shows == 1 and listed.get("wa-two", {}).get("focused") is True, out)
 
-        # The person holds a key down in wa-two. A thread's process, on the
-        # person's actions socket from its own control group, is refused what
-        # would move the keyboard, and the person's own call is not.
         qmp.key("a", True)
         try:
             t_code, _, t_out = crowbar(f"windows focus {one_id}", in_thread=True)
@@ -1478,8 +1411,7 @@ def run_agent_input_checks(ev, qmp):
         shared_addr = shared_win["id"]
         person_addr = person_win["id"]
 
-        # Open a shell-owned crowbaros-agent surface, send a real QEMU key onto it
-        # so Fulcrum records genuine human verification, and grant use_window on shared_addr.
+        # Send a real QEMU key to the shell's agent surface so Fulcrum records human verification before grant_share.
         ev.run(f"({AS_SHELL} crowbar-probe agent-surface >/tmp/agent-surface.out 2>&1 &); true")
         wait_for(ev, "shell agent surface",
                  lambda: "agent surface mapped" in vm.ssh("cat /tmp/agent-surface.out 2>/dev/null", check=False).stdout)
@@ -1500,8 +1432,6 @@ def run_agent_input_checks(ev, qmp):
         ev.run("pkill -f '[c]rowbar-probe agent-surface' || true")
         time.sleep(0.2)
 
-        # 1. Focus person-window for the person while Agent clicks and runs paced typing
-        #    concurrently into agent-shared, reading what each window received.
         ask_shell_control({"op": "focus_window", "id": person_addr})
         time.sleep(0.2)
         click_reply = ask_agent_driver({
@@ -1520,7 +1450,6 @@ def run_agent_input_checks(ev, qmp):
             "wait_ms": 50,
         }, "/tmp/agent-concurrent.out")
         time.sleep(0.15)
-        # Drive person's keys into person-window through QEMU while Agent typing is in flight.
         qmp.key("p", True)
         qmp.key("p", False)
         qmp.key("q", True)
@@ -1538,7 +1467,6 @@ def run_agent_input_checks(ev, qmp):
                  and "key 30 pressed" not in person_log
                  and "button 272 pressed" not in person_log)
 
-        # 2. Focusing the shared window without keys or buttons does NOT hold the Agent.
         ask_shell_control({"op": "focus_window", "id": shared_addr})
         time.sleep(0.2)
         focus_only_reply = ask_agent_driver({
@@ -1554,14 +1482,11 @@ def run_agent_input_checks(ev, qmp):
                  focus_only_reply.get("reply") == "input_done" and "key 33 pressed" in shared_log,
                  json.dumps(focus_only_reply))
 
-        # 3. Pressing a real QEMU key in the shared window while paced typing is in flight
-        #    aborts that op immediately with stepped_in, refuses subsequent ops during the hold,
-        #    and after the 2-second quiet period Agent input succeeds again without re-sharing.
         start_agent_driver({
             "op": "input_text",
             "thread": "t-check",
             "id": shared_addr,
-            # Long enough (about 4 s) that the person's key lands mid-burst.
+            # Long burst so the person's key lands while Agent typing is still in flight.
             "text": "b" * 160,
             "wait_ms": 50,
         }, "/tmp/agent-abort.out")
@@ -1602,9 +1527,6 @@ def run_agent_input_checks(ev, qmp):
                  after_hold_reply.get("reply") == "input_done" and "key 35 pressed" in shared_after_hold,
                  json.dumps(after_hold_reply))
 
-        # With the key's hold over, a real QEMU click in the shared window holds the
-        # Agent on its own, and input succeeds again once that quiet period passes.
-        # The Agent's snapshot carries each window's rect and the displays.
         snap = ask_agent_driver({"op": "snapshot"})
         rect = next((w.get("rect") for w in snap.get("windows", []) if w.get("id") == shared_addr), None) or {}
         clicked = bool(rect)
@@ -1644,8 +1566,6 @@ def run_agent_input_checks(ev, qmp):
                  after_click_reply.get("reply") == "input_done" and "key 37 pressed" in shared_after_click,
                  json.dumps(after_click_reply))
 
-        # 4. Super+Escape through QEMU stops Agent input across every window, preserves
-        #    allowances, and shell resume_agent lets Agent input continue without re-sharing.
         qmp.key("meta_l", True)
         qmp.key("esc", True)
         qmp.key("esc", False)
@@ -1708,7 +1628,6 @@ def run_stream_watch_checks(ev, qmp, ask_shell_control, ask_agent_driver, shared
         "target": shared_addr,
     })
 
-    # Grant human-verified window and display read allowances for t-check.
     ev.run(f"({AS_SHELL} crowbar-probe agent-surface >/tmp/agent-surface.out 2>&1 &); true")
     wait_for(ev, "shell agent surface",
              lambda: "agent surface mapped" in vm.ssh("cat /tmp/agent-surface.out 2>/dev/null", check=False).stdout)
@@ -1838,10 +1757,8 @@ def run_stream_watch_checks(ev, qmp, ask_shell_control, ask_agent_driver, shared
             }),
         )
 
-    # Restore Dark theme after Light capture.
     ask_shell_control({"op": "set_theme", "focused": "#49d7e8", "unfocused": "#364957", "background": "#080d12"})
 
-    # Quiet source produces zero extra frames while parked.
     quiet_out = ev.run(
         f"{AS_APP} WAYLAND_DISPLAY={shlex.quote(thread_sock)} "
         f"crowbar-probe stream-watch {shlex.quote(shared_addr)} --quiet-ms 500"
@@ -1853,10 +1770,7 @@ def run_stream_watch_checks(ev, qmp, ask_shell_control, ask_agent_driver, shared
         json.dumps(quiet),
     )
 
-    # Sustained display stream rate over Virtual-1 while a window animates at frame cadence.
-    # Under QEMU's non-3D virtio-gpu-pci (llvmpipe), Fulcrum advertises dmabuf capture
-    # constraints (`dmabuf_offered=True`) while kms_swrast's render-node GBM allocation
-    # falls back to SHM; on real GPU hardware `--mode auto` takes the zero-copy dmabuf path.
+    # QEMU's llvmpipe virtio-gpu falls back to SHM on GBM allocation, so assert dmabuf_offered=True rather than mode=dmabuf.
     ev.run(f"rm -f /tmp/stream-anim.out; ({AS_CLIENT} crowbar-probe animate stream-anim >/tmp/stream-anim.out 2>&1 &); true")
     anim_up = wait_for(
         ev,
@@ -1938,8 +1852,6 @@ def run_agent_workspace_checks(ev, qmp, ask_shell_control, ask_agent_driver, per
     ev.check("the person's keys still go to their own window and none to the thread's",
              person_after == person_before + 1 and "key 25 pressed" not in page_log,
              json.dumps({"before": person_before, "after": person_after}))
-    # Every probe window is one colour, so compare the person's display
-    # before and after the thread's window opened: nothing on it changed.
     before_rows = guest.png_pixels(vm.work / f"compositor-{ev.stamp}-9-agent-workspace-dark-before.png")[2]
     opened_rows = guest.png_pixels(opened_path)[2]
     changed = sum(1 for a, b in zip(before_rows, opened_rows) if a != b)
@@ -1956,8 +1868,6 @@ def run_agent_workspace_checks(ev, qmp, ask_shell_control, ask_agent_driver, per
     ev.check("another thread is refused the window with not_shared",
              other.get("reply") == "error" and other.get("code") == "not_shared", json.dumps(other))
 
-    # Locked: the thread goes on in its own window, watched over its socket,
-    # and is held from the person's.
     locked = ask_shell_control({"op": "lock"})
     time.sleep(0.3)
     locked_typed = ask_agent_driver({"op": "input_text", "thread": "t-work", "id": page_addr, "text": "c", "wait_ms": 50})
@@ -1978,7 +1888,6 @@ def run_agent_workspace_checks(ev, qmp, ask_shell_control, ask_agent_driver, per
              and unlocked.get("reply") == "ok",
              json.dumps({"typed": locked_typed, "held": held, "watched": watched_json}))
 
-    # The person goes there, in Dark and in Light.
     themes = [
         ("dark", {"op": "set_theme", "focused": "#49d7e8", "unfocused": "#364957", "background": "#080d12"},
          "080d12"),
@@ -2005,7 +1914,6 @@ def run_agent_workspace_checks(ev, qmp, ask_shell_control, ask_agent_driver, per
                  json.dumps({"reply": shown, "corner": corner, "visiting": visiting.get("visiting")}))
     ask_shell_control({"op": "set_theme", "focused": "#49d7e8", "unfocused": "#364957", "background": "#080d12"})
 
-    # Where the person looks, the Agent's pointer is paced and drawn.
     started = time.monotonic()
     glided = ask_agent_driver({"op": "input_click", "thread": "t-work", "id": page_addr, "x": 400, "y": 260,
                                "wait_ms": 50})
@@ -2013,9 +1921,6 @@ def run_agent_workspace_checks(ev, qmp, ask_shell_control, ask_agent_driver, per
     ev.check("in the Agent's workspace the person looks at, the Agent's pointer is paced",
              glided.get("reply") == "input_done" and glide_ms >= 120, json.dumps({"ms": round(glide_ms)}))
 
-    # Recorded: the person focuses the Agent's window, brings it to their
-    # workspace with Super+Shift+1, goes there, watches the Agent type in it
-    # beside their own, and sends it back with Super+Shift+0.
     frames = vm.work / f"agent-workspace-frames-{ev.stamp}"
     frames.mkdir(parents=True, exist_ok=True)
     shot = [0]
@@ -2160,7 +2065,6 @@ def run_thread_apps_start_checks(ev, qmp, ask_shell_control, ask_agent_driver, p
         ask_shell_control({"op": "focus_window", "id": person_addr})
         time.sleep(0.3)
 
-        # A thread's own app: its Agent's workspace, its control group, its socket.
         started = start("cb-thread-app.desktop")
         mapped = wait_for(ev, "the thread's app",
                           lambda: "window mapped" in vm.ssh("cat /tmp/thread-app.out 2>/dev/null", check=False).stdout)
@@ -2181,7 +2085,6 @@ def run_thread_apps_start_checks(ev, qmp, ask_shell_control, ask_agent_driver, p
                  ev.run("cat /tmp/agent-person.out").count("key 25 pressed") == heard_before + 1
                  and "key 25 pressed" not in ev.run("cat /tmp/thread-app.out"))
 
-        # The person's app, started by the thread while the person holds a key down.
         heard_before = ev.run("cat /tmp/agent-person.out").count("key 30 pressed")
         qmp.key("a", True)
         try:

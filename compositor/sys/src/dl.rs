@@ -11,6 +11,8 @@ use std::ffi::{CStr, c_void};
 /// A library opened with `dlopen`, never closed.
 pub(crate) struct Library(*mut c_void);
 
+const _: () = assert!(!std::mem::needs_drop::<Library>());
+
 // Safety: the handle is only passed to `dlsym`, which is thread-safe.
 unsafe impl Send for Library {}
 unsafe impl Sync for Library {}

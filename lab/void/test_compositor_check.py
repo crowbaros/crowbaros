@@ -1,5 +1,6 @@
 """The compositor check boots Base's image and clears its desktop services."""
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -71,12 +72,21 @@ class CompositorOnBase(unittest.TestCase):
         for service in ('crowbar-shell', 'crowbar-compositor', 'crowbar-launcher',
                         'crowbar-unlock', 'crowbar-ctrl-alt-del'):
             self.assertIn(service, joined)
-        # `crowbar-compositor` is longer than the kernel's 15-char comm name,
-        # so stopping it must find its PID with pidof rather than `pkill -x`.
+        self.assertGreater(len('crowbar-compositor'), 15)
         self.assertIn('pidof crowbar-compositor', joined)
         self.assertNotIn('pkill -x', joined)
         self.assertIn('/run/crowbar-trusted', joined)
         self.assertIn('/run/crowbar-apps', joined)
+
+    def test_pgrep_and_pkill_exact_names_fit_kernel_15_char_comm_limit(self):
+        void_dir = Path(compositor_check.__file__).parent
+        files = [*sorted(void_dir.glob('*.py')), *sorted((void_dir / 'scenarios').glob('*.py'))]
+        pattern = re.compile(r"(?:pgrep|pkill)\s+(?:-[^\s]+\s+)*-x\s+['\"]?([A-Za-z0-9_.-]+)")
+        for path in files:
+            source = path.read_text(encoding='utf-8')
+            for match in pattern.finditer(source):
+                self.assertLessEqual(len(match.group(1)), 15, f'{path}: {match.group(0)}')
+        self.assertIn('pidof crowbar-compositor', Path(compositor_check.__file__).read_text(encoding='utf-8'))
 
     def main(self, *arguments, passes=True, stopped=None):
         """Run the check's `main` on a guest that is not there, with one

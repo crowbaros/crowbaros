@@ -14,6 +14,7 @@ import desktop_session
 import evidence
 import guest
 from scenarios import agent_threads, apps, notifications, portal, shell
+import stub_model
 import test_guest
 
 base = guest.void_base
@@ -496,7 +497,6 @@ class EvidenceAndStubSession(unittest.TestCase):
                 return real_wait(name, probe, timeout=timeout)
 
             session.wait = fast_wait
-            # Also simulate a full evidence disk causing session.log() itself to raise during cleanup.
             real_log = session.log
 
             def failing_log(message):
@@ -505,7 +505,6 @@ class EvidenceAndStubSession(unittest.TestCase):
                 real_log(message)
 
             session.log = failing_log
-            # Original setup TimeoutError is preserved even when both log collection and log writing fail.
             with self.assertRaises(TimeoutError):
                 with agent_threads.StubModelSession(session):
                     self.fail('should not enter body when port wait fails')
@@ -515,7 +514,6 @@ class EvidenceAndStubSession(unittest.TestCase):
             self.assertTrue((Path(directory) / 'agent-model.jsonl').exists())
 
     def test_backup_config_preserves_backup_when_restore_fails_and_cleans_up_on_success(self):
-        # Success path: stores backup under persistent ~/.cache, restores, and removes it.
         ok_commands = []
 
         def ok_responder(user, command):
@@ -534,7 +532,6 @@ class EvidenceAndStubSession(unittest.TestCase):
             self.assertTrue(any('tempfile.mkdtemp' in c and '/home/crowbar/.cache' in c for c in ok_commands))
             self.assertTrue(any('shutil.rmtree' in c and '/home/crowbar/.cache/crowbar-cfg-ok' in c for c in ok_commands))
 
-        # Restore failure path: keeps persistent backup directory intact and logs its path.
         fail_commands = []
 
         def fail_responder(user, command):
@@ -559,7 +556,6 @@ class EvidenceAndStubSession(unittest.TestCase):
             log_text = (Path(directory) / 'desktop.log').read_text()
             self.assertIn('/home/crowbar/.cache/crowbar-cfg-keep', log_text)
 
-        # Initial backup failure path: removes empty temp directory and re-raises.
         backup_fail_commands = []
 
         def backup_fail_responder(user, command):
@@ -787,7 +783,6 @@ class PortalScenario(unittest.TestCase):
 
     def test_the_window_is_found_by_what_its_opening_changed(self):
         desktop = self.screen(400, 300)
-        # The bar's title changes a little; the window, all of its area.
         shown = self.screen(400, 300, [(150, 2, 40, 10, (200, 200, 200)),
                                        (60, 50, 220, 180, (0x24, 0x24, 0x24))])
         self.assertEqual(portal.window_area(desktop, shown, 400, 300, least=50, inset=6),
@@ -801,8 +796,6 @@ class PortalScenario(unittest.TestCase):
         desktop = self.screen(400, 300)
         window = (60, 50, 220, 180, (0x24, 0x24, 0x24))
         area = portal.window_area(desktop, self.screen(400, 300, [window]), 400, 300, least=50)
-        # The bar turns light and a wide strip of wallpaper changes; inside
-        # the window it is still dark.
         later = self.screen(400, 300, [(0, 0, 400, 20, (250, 250, 250)), (0, 250, 400, 50, (250, 250, 250)),
                                        window])
         self.assertLess(portal.luminance(portal.crop(later, 400, area)), portal.DARK)
@@ -855,7 +848,26 @@ class AgentThreadsReadTerminal(unittest.TestCase):
             rules['foot-read-non-foot']['tool_call'],
             {'name': 'crowbar_read_terminal', 'arguments': {'id': '0x45', 'scope': 'visible'}},
         )
-        self.assertIn('FOOT_SCROLL_LINE_', rules['foot-scrollback-seed']['tool_call']['arguments']['text'])
+        seed_text = rules['foot-scrollback-seed']['tool_call']['arguments']['text']
+        self.assertIn('FOOT_SCROLL_LINE_', seed_text)
+        self.assertTrue(seed_text.startswith("printf '\\033[3J"))
+
+    def test_project_pwd_rule_precedes_seed_rules_when_history_present(self):
+        script = agent_threads._default_stub_script('/tmp/crowbar-drawer-check', '/home/crowbar')
+        order = [r['match'] for r in script['rules']]
+        self.assertLess(order.index('project-pwd-check'), order.index('project-seed-ctrl'))
+        self.assertLess(order.index('project-pwd-check'), order.index('project-tool-make'))
+        decision = stub_model.decide_response(script, {
+            'model': 'stub-1',
+            'messages': [{
+                'role': 'user',
+                'content': '<thread-history>\nplease project-seed-ctrl\nplease project-tool-make\n</thread-history>\nplease project-pwd-check',
+            }],
+            'tools': [{'type': 'function', 'function': {'name': 'shell'}}],
+        })
+        self.assertEqual(decision['kind'], 'tool_call')
+        self.assertEqual(decision['name'], 'shell')
+        self.assertEqual(json.loads(decision['arguments'])['command'], 'pwd')
 
     def test_stub_temp_dir_is_writable_by_the_person(self):
         commands = []

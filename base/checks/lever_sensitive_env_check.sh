@@ -1,22 +1,4 @@
 #!/bin/sh
-# Guest script for Lever's sensitive environment variable keyring boot check
-# (ADR 0062, #631). Runs in the guest right after the keyring checks, while
-# the person's session bus and unlocked login keyring (with LAB_PASSWORD) are
-# live, and cleans up back to a pristine Lever afterwards.
-#
-# Verifies end-to-end against real gnome-keyring and real crowbar-lever:
-#   1. Setting a sensitive value on the person socket stores it in the keyring
-#      (never in lever.json or the reply) and shows it as set.
-#   2. Killing gnome-keyring-daemon puts the instance in `locked` state and
-#      refuses `send` with `locked`; unlocking via crowbar-unlock recovers the
-#      instance by itself without restarting Lever.
-#   3. Restarting Lever and starting a harness passes the sensitive value in
-#      the harness process's environment (checked by SHA-256 so the secret
-#      never enters logs or Lever's SQLite record).
-#   4. Removing the instance deletes its secret from the keyring, with no
-#      prompter ever shown.
-#
-# It leaves the desktop locked, as the keyring checks before it leave it.
 
 PERSON_UID="${PERSON_UID:-1003}"
 LAB_PASSWORD="${LAB_PASSWORD:-crowbar}"
@@ -65,8 +47,6 @@ s.makefile().readline()
     done
 }
 
-# Sends one framed JSON request to Lever's person socket as the person, reading
-# the JSON payload from stdin, and prints the JSON reply line.
 lever_req() {
     chpst -u "$u" python3 -c '
 import json, socket, struct, sys
@@ -121,18 +101,15 @@ cleanup() {
     rmdir "$h/.config/crowbaros" 2>/dev/null || true
     rm -rf "$h/.local/state/crowbaros/lever" "$tmp"
     sv start /var/service/crowbar-lever >/dev/null 2>&1 || true
-    # The unlock above also unlocked the desktop, which the keyring checks
-    # left locked; lock it again so the checks after this one find it so.
+    # Unlocking the keyring also unlocked the session; re-lock for downstream checks.
     /usr/local/bin/crowbar-unlock lock >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
-# Fresh random secret kept in a private file, never in command arguments.
 (umask 077; head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$tmp/secret")
 expected_sha=$(sha256sum "$tmp/secret" | awk '{print $1}')
 
-# Minimal ACP v1 harness script that hashes CROWBAR_BOOT_SECRET to a file so
-# the secret value itself never enters stdout, logs, or Lever's SQLite record.
+# Hash CROWBAR_BOOT_SECRET inside the mock ACP harness so the secret never enters logs or SQLite.
 cat > "$tmp/acp-env-check.py" <<PY
 #!/usr/bin/env python3
 import hashlib, json, os, sys
@@ -194,7 +171,6 @@ chown "$u:$u" "$tmp" "$tmp/acp-env-check.py"
 
 wait_lever_person
 
-# 1. Add instance and set the sensitive variable via Lever's person socket.
 add_reply=$(printf '{"op":"add-instance","instance":{"id":"boot-secret-acp","kind":"acp","name":"Boot Secret ACP","accent":"#49D7E8","enabled":true,"program":"%s"}}' "$tmp/acp-env-check.py" | lever_req)
 set_reply=$(python3 -c '
 import json, sys
@@ -221,8 +197,6 @@ ok = (
 print("set-reply", "ok" if ok else "bad")
 ' "$tmp/secret"
 
-# 2. Kill the keyring daemon so it is locked; Lever must report `locked` and
-#    refuse `send`, then recover by itself when crowbar-unlock unlocks it.
 kill_daemon
 echo "daemon-locked $(locked)"
 
@@ -270,8 +244,6 @@ done
 echo "recovered-state $recovered_state"
 echo "recovered-set $recovered_set"
 
-# 3. Restart Lever, wait for its post-restart probe to see the unlocked secret,
-#    and verify the harness starts with the secret in its environment.
 sv restart /var/service/crowbar-lever >/dev/null
 wait_lever_person
 t=$(($(date +%s) + 15))
@@ -306,7 +278,6 @@ else
     echo "env-match no"
 fi
 
-# Verify the secret never reached lever.json, lever.sqlite, or logs.
 python3 -c '
 import os, sys
 secret = open(sys.argv[1], "rb").read()
@@ -329,7 +300,6 @@ print("file-has-name", int(file_has_name))
 print("leaked", leaked)
 ' "$tmp/secret" "$h"
 
-# 4. Removing the instance deletes its secret from the keyring.
 rm_reply=$(printf '{"op":"remove-instance","id":"boot-secret-acp"}' | lever_req)
 echo "remove-reply $(python3 -c 'import json, sys; print(json.loads(sys.argv[1]).get("reply", ""))' "$rm_reply")"
 

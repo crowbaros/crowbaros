@@ -13,12 +13,8 @@ SETTINGS_CLASS = 'com.crowbaros.StudioSettings'
 APP = '/usr/bin/adwaita-1-demo'
 PICKER_CLASS = 'xdg-desktop-portal-gtk'
 PICKED = 'portal-pick.txt'
-# What the check writes in the guest, as the person.
 CALL_LOG = '/tmp/portal-call.log'
-# An app asking for a file, as GLib's D-Bus does it. It listens for the
-# answer, which the portal sends to it alone, then asks, prints the request's
-# path, and stays on the bus, as the portal closes a request whose app has
-# left, until the answer comes, which it prints, or `argv[1]` seconds pass.
+# GLib D-Bus FileChooser caller: stays on the bus for Response because the portal closes abandoned requests.
 ASK_FOR_A_FILE = '''
 import ctypes, sys, time
 gio = ctypes.CDLL("libgio-2.0.so.0")
@@ -54,10 +50,8 @@ while reply and not answered and time.monotonic() < end:
 '''
 # Studio Settings' saved appearance and what saving it generates.
 SAVED = ['crowbaros/appearance.json', 'crowbaros/current-theme.json', 'foot', 'gtk-3.0', 'gtk-4.0']
-# The guest's display.
 WIDTH, HEIGHT = 1280, 960
-# Inside the app's window, libadwaita's light background reads about 0.9 and
-# its dark one about 0.15.
+# Luminance thresholds between libadwaita's light (~0.9) and dark (~0.15) window backgrounds.
 LIGHT, DARK = 0.6, 0.35
 
 
@@ -284,8 +278,6 @@ def appearance(session):
                   f'mean luminance {dark:.2f} inside its window, at {area}, against {before:.2f} with no portal')
     pid = _app_pid(session)
 
-    # Studio Settings, as the person changes it: Tab, Space chooses Light,
-    # and Ctrl+S saves. Opened again, its focus may be on Dark or on Light.
     _open_settings(session)
     _choose(session, 'Light', [[('tab',), ('spc',)]])
     session.wait('the portal reports light', lambda: scheme(session) == '2')
@@ -295,6 +287,7 @@ def appearance(session):
     session.check('the running app turns light when Light is saved in Studio Settings', light > LIGHT,
                   f'mean luminance {light:.2f} inside its window, against {dark:.2f} dark')
     _open_settings(session)
+    # Reopening Settings may focus Dark or Light, so try all three navigation paths.
     _choose(session, 'Dark', [[('spc',)], [('shift', 'tab'), ('spc',)], [('tab',), ('spc',)]])
     session.wait('the portal reports dark again', lambda: scheme(session) == '1')
     session.capture('portal-05-settings-saved-dark-live')

@@ -182,8 +182,7 @@ impl Client {
                 Err(ConnectionError::Io(error))
                     if matches!(error.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset) =>
                 {
-                    // The compositor closed the connection, most likely after
-                    // an error it wrote first. Read what it sent.
+                    // Drain any wl_display.error the compositor wrote before closing the socket.
                     self.read_until_closed();
                     return Err(match &self.error {
                         Some(error) => error.clone().into(),
@@ -254,8 +253,7 @@ impl Client {
             let mut fds = std::mem::take(self.conn.fds());
             let args = message.decode(&mut ArgReader::new(&incoming.body, &mut fds))?;
             *self.conn.fds() = fds;
-            // An object the compositor made, as a data offer: its events
-            // are read as its interface's from now on.
+            // Register server-created objects (e.g., data offers) so their events decode.
             for (info, arg) in message.args.iter().zip(&args) {
                 if let (Arg::NewId(made), Some(interface)) = (arg, info.interface) {
                     self.objects.insert(made.0, interface);
@@ -309,8 +307,7 @@ impl Client {
                 }
                 self.done.push(event.object);
             }
-            // A client acknowledges every configure, as a real one does
-            // before it draws.
+            // Auto-ack xdg_surface configures as required by xdg-shell before drawing.
             ("xdg_surface", "configure", [Arg::Uint(serial)]) => {
                 let (object, serial) = (event.object, *serial);
                 let _ = self.request(
@@ -428,8 +425,7 @@ impl Client {
     /// been offered it. A refusal ends the connection, so this takes the
     /// client.
     pub fn guess(mut self, name: u32, interface: &str, version: u32) -> Result<Guess, Error> {
-        // The interface may be one this end does not speak. The ID is
-        // recorded as a callback, which has no events to misread.
+        // Record as wl_callback since the guessed interface may be unknown and needs no event decoding.
         let id = self.new_id("wl_callback");
         self.request(
             self.registry,

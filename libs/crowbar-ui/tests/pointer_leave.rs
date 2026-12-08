@@ -18,7 +18,6 @@ use gpui::{
 /// More than GPUI waits before it shows a tooltip.
 const TOOLTIP_DELAY: Duration = Duration::from_secs(1);
 
-/// Points on the hover control, on the tooltip control, and on neither.
 const AT_HOVER_CONTROL: Point<Pixels> = Point { x: px(10.), y: px(10.) };
 const AT_TOOLTIP_CONTROL: Point<Pixels> = Point {
     x: px(110.),
@@ -105,7 +104,6 @@ fn leave(cx: &mut VisualTestContext, from: Point<Pixels>) {
     frame(cx);
 }
 
-/// Draws a frame now, and says whether it drew the tooltip.
 fn frame_draws_tip(seen: &Seen, cx: &mut VisualTestContext) -> bool {
     seen.tip_drawn.set(false);
     cx.update(|window, _| window.refresh());
@@ -149,7 +147,6 @@ fn a_drag_ending_elsewhere_does_not_bring_the_hover_back(cx: &mut TestAppContext
     let (seen, cx) = open(cx);
     move_to(cx, AT_HOVER_CONTROL);
     leave(cx, AT_HOVER_CONTROL);
-    // A drag out of the window ends while the pointer is over another one.
     cx.simulate_event(FileDropEvent::Ended);
     frame(cx);
     assert!(

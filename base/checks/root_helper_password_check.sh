@@ -1,14 +1,5 @@
 #!/bin/sh
-# Guest script for the root helper's SSH check, run as the person over SSH
-# (ADR 0054). Over SSH the person's own act as root takes their password at
-# the terminal, and raises no ask on the local display. With no terminal it
-# asks nothing and runs nothing. A wrong password is refused,
-# with nothing echoed, and asked again; the right one runs the act. The act
-# makes a system snapshot with a label of its own: it needs no network, and
-# changes no system file.
-#
-# Set before it: PASSWORD, the lab account's password, and WRONG, a password
-# that is not it.
+# Uses snapshots create as the test act because it works offline and alters no system files (ADR 0054).
 
 echo "loginuid $(cat /proc/self/loginuid)"
 echo "uid $(id -u)"

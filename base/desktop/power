@@ -1,8 +1,5 @@
 #!/bin/sh
-# `reboot` and `poweroff` for the person at a terminal: sudo runs Void's own,
-# which only root may, and asks the person's password. On the desktop, Quick
-# Settings and `crowbar power restart` or `crowbar power off` ask with
-# Fulcrum's ask instead. Root runs them as they are.
+# Wraps /usr/bin/{reboot,poweroff} so non-root terminal calls prompt via sudo (ADR 0054).
 name=$(basename "$0")
 case $name in reboot | poweroff) ;; *) echo "$name: call me reboot or poweroff" >&2; exit 2 ;; esac
 if [ "$(id -u)" -eq 0 ]; then exec "/usr/bin/$name" "$@"; fi

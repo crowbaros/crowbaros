@@ -10,8 +10,7 @@ import guest
 
 void_base = guest.void_base
 
-# The cards' layer: 320 pixels wide, 12 from the right edge and 12 under the
-# 24-pixel bar, on a 1280-pixel display.
+# Notification layer bounds on 1280px display: 320px wide, 12px margin right and under 24px bar.
 CARDS = (948, 36, 320, 120)
 # A point on the newest card.
 NEWEST = (1100, 52)
@@ -101,8 +100,6 @@ def notification_cards(session, theme):
         session.check("the shell's log never holds a card's words",
                       'Copy finished' not in log and 'report.pdf' not in log and 'notes.md' not in log)
 
-        # The recording: a fourth card pushes out the oldest that is not
-        # critical, and a click dismisses the newest.
         frames = session.work / f'notifications-{theme}-frames'
         frames.mkdir(exist_ok=True)
         n = 0
@@ -121,8 +118,7 @@ def notification_cards(session, theme):
         session.check('a fourth card pushes out the oldest that is not critical',
                       logged_since(session, start, f'SHELL notification hide id={one} reason=pushed-out') == 1,
                       cards_log(session))
-        # The pointer moves onto the card, as a person's does: one left
-        # still where a new layer opened has not entered it.
+        # Move pointer off first so clicking NEWEST enters the newly opened layer surface.
         session.qmp.pointer(0.5, 0.5)
         session.click(*NEWEST)
         wait_logged_since(session, start, 'a click dismisses a card', f'SHELL notification hide id={four} reason=dismissed')
@@ -130,8 +126,6 @@ def notification_cards(session, theme):
             frame()
         encode_recording(frames, session.work / f'notifications-{theme}.mp4')
 
-        # Locking takes every card down, and what comes while locked is
-        # dropped and never drawn after.
         locked = logged_since(session, start, 'SHELL lock open=true')
         session.run('/usr/local/bin/crowbar-unlock lock')
         wait_logged_since(session, start, 'the desktop locks', 'SHELL lock open=true', locked)
