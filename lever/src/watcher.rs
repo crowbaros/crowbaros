@@ -44,7 +44,6 @@ struct TargetState {
     watched_path: Option<PathBuf>,
     /// True when `watched_path == Some(spec.dir)`.
     at_target: bool,
-    wd: Option<libc::c_int>,
 }
 
 /// Non-blocking Linux `inotify` watcher usable directly in `poll(2)`.
@@ -75,7 +74,6 @@ impl StoreWatcher {
                 spec,
                 watched_path: None,
                 at_target: false,
-                wd: None,
             })
             .collect();
         let mut watcher = Self {
@@ -165,7 +163,6 @@ impl StoreWatcher {
             for target in &mut self.targets {
                 target.watched_path = None;
                 target.at_target = false;
-                target.wd = None;
             }
 
             for (idx, path, at_target) in desired {
@@ -175,7 +172,6 @@ impl StoreWatcher {
                     let target = &mut self.targets[idx];
                     target.watched_path = Some(path);
                     target.at_target = at_target;
-                    target.wd = Some(wd);
                     active_wds.entry(wd).or_default().push(idx);
                 }
             }
