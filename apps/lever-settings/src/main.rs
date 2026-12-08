@@ -213,4 +213,21 @@ mod tests {
         let c = parse_cli(&["--page".into(), "bogus".into()]);
         assert!(c.is_err());
     }
+
+    #[test]
+    fn the_window_and_the_desktop_entry_have_the_app_id_fulcrum_knows_lever_settings_by() {
+        let known: std::collections::BTreeMap<String, String> = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../compositor/tests/fixtures/app-ids/app-ids.json"
+        )))
+        .unwrap();
+        assert_eq!(APP_ID, known["lever-settings"]);
+
+        let entry = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("packaging/{APP_ID}.desktop"));
+        let entry = std::fs::read_to_string(&entry).unwrap_or_else(|error| panic!("{}: {error}", entry.display()));
+        assert!(
+            entry.lines().any(|line| line == format!("StartupWMClass={APP_ID}")),
+            "{entry}"
+        );
+    }
 }
