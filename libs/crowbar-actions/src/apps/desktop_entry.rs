@@ -7,8 +7,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 
-use super::launch::is_valid_uri;
 use super::types::{DesktopEntry, personal_home_dir};
+use super::uri::is_valid_uri;
 
 /// Maximum desktop entry file size read, matching the shell's catalog and
 /// Base's launcher service.

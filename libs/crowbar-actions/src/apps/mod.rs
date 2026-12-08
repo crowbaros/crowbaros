@@ -31,6 +31,7 @@ mod launch;
 #[cfg(test)]
 mod tests;
 mod types;
+mod uri;
 
 pub use crowbar_ipc::line::MAX_LAUNCH_REQUEST_BYTES;
 
@@ -47,8 +48,9 @@ pub use desktop_entry::{
 pub(crate) use launch::start_with;
 pub use launch::{
     APPS_LOG, ENV_LAUNCH_SOCKET, LaunchEnd, MAX_START_ARG_BYTES, MAX_START_ARGS, default_launcher_socket_path,
-    is_valid_uri, launch_desktop_at, looks_like_cli_link, read_launch_diagnostic, start, start_as, wait_for_launch,
+    launch_desktop_at, read_launch_diagnostic, start, start_as, wait_for_launch,
 };
 pub use types::{
     AppInfo, AppList, AppStartResult, AppsListArgs, AppsStartArgs, Caller, DesktopEntry, Launch, StartFor,
 };
+pub use uri::{is_valid_uri, looks_like_cli_link};
