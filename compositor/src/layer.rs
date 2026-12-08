@@ -25,7 +25,7 @@ use crate::{
 };
 
 /// The `zwlr_layer_shell_v1` version Fulcrum offers.
-pub const LAYER_SHELL_VERSION: u32 = 4;
+pub(crate) const LAYER_SHELL_VERSION: u32 = 4;
 
 use zwlr_layer_surface_v1::anchor as edge;
 
@@ -58,12 +58,12 @@ pub(crate) struct LayerSurface {
 
 impl LayerSurface {
     /// Whether it takes the keyboard when clicked.
-    pub fn takes_keys(&self) -> bool {
+    pub(crate) fn takes_keys(&self) -> bool {
         self.current.keyboard != zwlr_layer_surface_v1::keyboard_interactivity::NONE
     }
 
     /// Which of the four layers it is in.
-    pub fn layer(&self) -> u32 {
+    pub(crate) fn layer(&self) -> u32 {
         self.current.layer
     }
 }
@@ -93,10 +93,7 @@ impl State {
                 format!("unknown layer {layer}"),
             ));
         }
-        let surface_id = match self.clients[&client_id].objects[&surface.0].kind {
-            ObjectKind::Surface(surface) => surface,
-            _ => unreachable!("the dispatch checked the argument's interface"),
-        };
+        let surface_id = self.checked_surface(client_id, surface);
         if self.surfaces[&surface_id].role != Role::None {
             return Err(fail(
                 zwlr_layer_shell_v1::error::ROLE,
@@ -124,7 +121,7 @@ impl State {
             None if namespace == crate::agent::MARK_NAMESPACE => self.output_for_mark_overlay().unwrap_or(0),
             None => self.outputs.first().map_or(0, |output| output.number),
         };
-        let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+        let client = self.dispatching_client(client_id);
         client.create(
             id,
             Cow::Borrowed(zwlr_layer_surface_v1::NAME),
@@ -132,7 +129,9 @@ impl State {
             version,
             ObjectKind::Layer(surface_id),
         )?;
-        self.surfaces.get_mut(&surface_id).expect("exists").role = Role::Layer;
+        if let Some(surface) = self.surfaces.get_mut(&surface_id) {
+            surface.role = Role::Layer;
+        }
         let placement = Placement {
             layer,
             ..Default::default()
@@ -406,7 +405,7 @@ impl State {
             .outputs
             .iter()
             .find(|candidate| candidate.number == output)
-            .map(|o| o.rect())
+            .map(super::output::Output::rect)
         else {
             return;
         };
@@ -494,7 +493,7 @@ impl State {
         self.outputs
             .iter()
             .find(|candidate| candidate.number == output)
-            .map_or(Rect::default(), |output| output.rect())
+            .map_or(Rect::default(), super::output::Output::rect)
     }
 
     /// Each layer surface's namespace and place, in the order they were made.

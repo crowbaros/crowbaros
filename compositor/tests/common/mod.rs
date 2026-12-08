@@ -4,13 +4,13 @@
 //! Clients connect the two ways the compositor allows (ADR 0032): to the
 //! shell's socket, or to the apps' socket. There is no other way in to give
 //! a test.
-#![allow(dead_code)]
+#![allow(dead_code, reason = "not all integration binaries use every helper")]
 
-pub mod agent_ops;
-pub mod capture;
-pub mod control;
-pub mod trees;
-pub mod windows;
+pub(crate) mod agent_ops;
+pub(crate) mod capture;
+pub(crate) mod control;
+pub(crate) mod trees;
+pub(crate) mod windows;
 
 use std::{
     path::{Path, PathBuf},
@@ -31,14 +31,14 @@ use crowbar_probe::{self as probe, Client};
 
 /// The `dev_t` the test compositor names as its GPU: `/dev/dri/renderD128`,
 /// major 226 and minor 128.
-pub const TEST_DEVICE: u64 = (226 << 8) | 128;
+pub(crate) const TEST_DEVICE: u64 = (226 << 8) | 128;
 
 /// The test output.
-pub const OUTPUT_SIZE: (i32, i32) = (1280, 800);
+pub(crate) const OUTPUT_SIZE: (i32, i32) = (1280, 800);
 /// One frame on the test output, which runs at 60 Hz.
-pub const FRAME: std::time::Duration = std::time::Duration::from_millis(17);
+pub(crate) const FRAME: std::time::Duration = std::time::Duration::from_millis(17);
 
-pub struct Compositor {
+pub(crate) struct Compositor {
     /// A directory of this compositor's own. It holds the shell's socket,
     /// the apps' socket, and the control channel's.
     pub dir: PathBuf,
@@ -48,18 +48,18 @@ pub struct Compositor {
 }
 
 /// This process's user ID. In a test it plays the shell and the person.
-pub fn own_uid() -> u32 {
+pub(crate) fn own_uid() -> u32 {
     rustix::process::getuid().as_raw()
 }
 
 /// A user ID that no process in the tests has.
-pub fn another_uid() -> u32 {
+pub(crate) fn another_uid() -> u32 {
     own_uid().wrapping_add(1)
 }
 
 /// The directory `XDG_RUNTIME_DIR` names for this process: where a compositor
 /// with a public socket would put it. The tests leave it empty.
-pub fn runtime_dir() -> PathBuf {
+pub(crate) fn runtime_dir() -> PathBuf {
     static SET: Once = Once::new();
     let dir = base_dir().join("runtime");
     SET.call_once(|| {
@@ -81,12 +81,12 @@ static RUNNING: Mutex<u32> = Mutex::new(0);
 impl Compositor {
     /// A compositor that takes this process for both the shell and the
     /// person.
-    pub fn start() -> Self {
+    pub(crate) fn start() -> Self {
         Self::start_trusting(own_uid(), own_uid())
     }
 
     /// A compositor that takes these user IDs for the shell and the person.
-    pub fn start_trusting(shell_uid: u32, apps_uid: u32) -> Self {
+    pub(crate) fn start_trusting(shell_uid: u32, apps_uid: u32) -> Self {
         Self::start_with(shell_uid, apps_uid, |state| {
             state.add_output("TEST-1", OUTPUT_SIZE, 60_000);
             state.set_backend(crowbar_compositor::backend::headless::Headless::default());
@@ -94,11 +94,11 @@ impl Compositor {
     }
 
     /// A compositor whose outputs and backend `setup` gives it.
-    pub fn start_with(shell_uid: u32, apps_uid: u32, setup: impl FnOnce(&mut State) + Send + 'static) -> Self {
+    pub(crate) fn start_with(shell_uid: u32, apps_uid: u32, setup: impl FnOnce(&mut State) + Send + 'static) -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let dir = base_dir().join(format!("compositor-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
         {
-            let mut running = RUNNING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut running = RUNNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             *running += 1;
             runtime_dir();
             std::fs::create_dir_all(&dir).unwrap();
@@ -145,7 +145,7 @@ impl Compositor {
     }
 
     /// Runs `f` on the compositor thread and returns its result.
-    pub fn with<T: Send + 'static>(&self, f: impl FnOnce(&mut State) -> T + Send + 'static) -> T {
+    pub(crate) fn with<T: Send + 'static>(&self, f: impl FnOnce(&mut State) -> T + Send + 'static) -> T {
         let (tx, rx) = mpsc::channel();
         self.remote.send(Box::new(move |state| {
             let _ = tx.send(f(state));
@@ -154,56 +154,56 @@ impl Compositor {
     }
 
     /// Connects to the shell's socket.
-    pub fn try_shell(&self) -> Result<Client, probe::Error> {
+    pub(crate) fn try_shell(&self) -> Result<Client, probe::Error> {
         Client::connect(&self.parts.shell.socket)
     }
 
     /// The shell: a client of the shell's socket.
-    pub fn shell(&self) -> Client {
+    pub(crate) fn shell(&self) -> Client {
         self.try_shell().expect("the compositor refused the shell")
     }
 
     /// Connects to the apps' socket.
-    pub fn try_app(&self) -> Result<Client, probe::Error> {
+    pub(crate) fn try_app(&self) -> Result<Client, probe::Error> {
         Client::connect(&self.parts.apps.socket)
     }
 
     /// An app: a client of the apps' socket.
-    pub fn app(&self) -> Client {
+    pub(crate) fn app(&self) -> Client {
         self.try_app().expect("the compositor refused an app")
     }
 
     /// Path of Lever's Wayland manager socket.
-    pub fn agent_wayland_socket(&self) -> PathBuf {
+    pub(crate) fn agent_wayland_socket(&self) -> PathBuf {
         self.dir.join("agent-wl")
     }
 
     /// Path of the person's actions socket (ADR 0057).
-    pub fn person_actions_socket(&self) -> PathBuf {
+    pub(crate) fn person_actions_socket(&self) -> PathBuf {
         self.dir.join("actions")
     }
 
     /// Connects Lever's Wayland manager client to `--agent-wayland-socket`.
-    pub fn lever_wayland(&self) -> capture::LeverWayland {
+    pub(crate) fn lever_wayland(&self) -> capture::LeverWayland {
         capture::LeverWayland::connect(&self.agent_wayland_socket())
             .expect("the compositor refused Lever's Wayland manager client")
     }
 
     /// How many clients the compositor holds.
-    pub fn client_count(&self) -> usize {
+    pub(crate) fn client_count(&self) -> usize {
         self.with(|state| state.client_count())
     }
 
     /// Frames that reached the display, and times the compositor looked for
     /// something to draw.
-    pub fn drawing(&self) -> (u64, u64) {
+    pub(crate) fn drawing(&self) -> (u64, u64) {
         self.with(|state| state.drawing())
     }
 
     /// Waits until the compositor has stopped drawing: no frame and no look
     /// for one in several frame times. A compositor that never stops fails
     /// the test.
-    pub fn wait_until_still(&self) -> (u64, u64) {
+    pub(crate) fn wait_until_still(&self) -> (u64, u64) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             let before = self.drawing();
@@ -219,19 +219,19 @@ impl Compositor {
     }
 
     /// The pointer moves to a place on the desktop.
-    pub fn pointer(&self, x: i32, y: i32) {
+    pub(crate) fn pointer(&self, x: i32, y: i32) {
         self.with(move |state| state.pointer_moved(f64::from(x), f64::from(y)));
     }
 
     /// A key goes down or up on the compositor's keyboard. `evdev` is the
     /// `KEY_*` code from `linux/input-event-codes.h`.
-    pub fn key(&self, evdev: u32, pressed: bool) {
+    pub(crate) fn key(&self, evdev: u32, pressed: bool) {
         self.with(move |state| state.handle_key(evdev, pressed, 0));
     }
 
     /// The keys go down in order and come up in reverse, as a person
     /// presses a chord such as Super+Shift+1.
-    pub fn chord(&self, keys: &[u32]) {
+    pub(crate) fn chord(&self, keys: &[u32]) {
         for key in keys {
             self.key(*key, true);
         }
@@ -242,7 +242,7 @@ impl Compositor {
 
     /// The pointer moves to a place on the desktop, and its left button is
     /// pressed and let go.
-    pub fn click(&self, x: i32, y: i32) {
+    pub(crate) fn click(&self, x: i32, y: i32) {
         const BTN_LEFT: u32 = 0x110;
         self.pointer(x, y);
         self.with(|state| {
@@ -252,7 +252,7 @@ impl Compositor {
     }
 
     /// What an output shows now, drawn by the CPU renderer.
-    pub fn screen(&self, output: usize) -> crowbar_compositor::image::Image {
+    pub(crate) fn screen(&self, output: usize) -> crowbar_compositor::image::Image {
         self.with(move |state| {
             let number = state.outputs()[output].number;
             state.render_output(number).unwrap()
@@ -261,7 +261,7 @@ impl Compositor {
 }
 
 /// The keys a client heard go down or up since it was last asked.
-pub fn keys_heard(client: &mut Client) -> Vec<u32> {
+pub(crate) fn keys_heard(client: &mut Client) -> Vec<u32> {
     client.roundtrip().unwrap();
     client
         .take_keys()
@@ -275,19 +275,19 @@ pub fn keys_heard(client: &mut Client) -> Vec<u32> {
 }
 
 /// Connects to a socket by its path, as a program that found it would.
-pub fn connect(path: &Path) -> Result<Client, probe::Error> {
+pub(crate) fn connect(path: &Path) -> Result<Client, probe::Error> {
     Client::connect(path)
 }
 
 impl Drop for Compositor {
     fn drop(&mut self) {
-        self.remote.send(Box::new(|state| state.stop()));
+        self.remote.send(Box::new(crowbar_compositor::State::stop));
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
         let _ = std::fs::remove_dir_all(&self.dir);
         // Recover poisoned lock so a panicked test still decrements RUNNING.
-        let mut running = RUNNING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut running = RUNNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         *running -= 1;
         if *running == 0 {
             let _ = std::fs::remove_dir_all(base_dir());

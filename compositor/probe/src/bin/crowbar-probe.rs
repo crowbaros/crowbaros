@@ -47,7 +47,7 @@ thing that happens, until the compositor closes the connection:
                      window: `dropped TEXT`.
 ";
 
-fn main() {
+fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("globals") => globals(),
@@ -69,13 +69,14 @@ fn main() {
         Some("drop") if args.len() == 1 => app(Role::Drop),
         _ => {
             eprint!("{USAGE}");
-            std::process::exit(2);
+            return std::process::ExitCode::from(2);
         }
     };
     if let Err(error) = result {
         eprintln!("crowbar-probe: {error}");
-        std::process::exit(1);
+        return std::process::ExitCode::FAILURE;
     }
+    std::process::ExitCode::SUCCESS
 }
 
 fn client() -> Result<Client, Error> {

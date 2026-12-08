@@ -89,10 +89,10 @@ impl Image {
             let row = offset + y * stride as usize;
             for x in 0..width as usize {
                 let at = row + x * 4;
-                let Some(chunk) = bytes.get(at..at + 4) else {
+                let Some(chunk) = bytes.get(at..at + 4).and_then(|s| s.first_chunk::<4>()) else {
                     continue;
                 };
-                let mut pixel = u32::from_le_bytes(chunk.try_into().expect("four bytes"));
+                let mut pixel = u32::from_le_bytes(*chunk);
                 if opaque {
                     pixel |= 0xff00_0000;
                 }

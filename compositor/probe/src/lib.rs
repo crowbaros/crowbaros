@@ -32,7 +32,7 @@ use fulcrum_wire::{
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
 /// How long the probe waits for the compositor before it gives up.
-pub const PATIENCE: Duration = Duration::from_secs(10);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(10);
 
 /// A global as the registry advertised it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -691,7 +691,7 @@ impl Client {
     /// `fallback`, and waits for the compositor to have it.
     pub fn redraw(&mut self, window: &Toplevel, fallback: (i32, i32), argb: u32) -> Result<(), Error> {
         let size = match self.toplevel_size.get(&window.toplevel).copied() {
-            Some((0, _)) | Some((_, 0)) | None => fallback,
+            Some((0, _) | (_, 0)) | None => fallback,
             Some(given) => given,
         };
         let buffer = self.shm_buffer(size, argb)?;

@@ -287,7 +287,7 @@ impl State {
             .pools
             .values()
             .filter(|pool| pool.client == client_id)
-            .map(|pool| pool.size())
+            .map(super::shm::Pool::size)
             .sum();
         if held.saturating_add(bytes) > CLIENT_POOL_BYTES {
             return Err(OverBudget::PoolBytes);

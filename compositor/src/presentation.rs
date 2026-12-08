@@ -20,24 +20,24 @@ use crate::{
 };
 
 /// The `wp_presentation` version Fulcrum offers.
-pub const PRESENTATION_VERSION: u32 = 2;
+pub(crate) const PRESENTATION_VERSION: u32 = 2;
 /// `CLOCK_MONOTONIC`, which the kernel stamps page flips with.
 const CLOCK_MONOTONIC: u32 = 1;
 
 /// When a frame was shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Shown {
-    pub seconds: u64,
-    pub nanoseconds: u32,
+pub(crate) struct Shown {
+    pub(crate) seconds: u64,
+    pub(crate) nanoseconds: u32,
     /// The display's vertical blank count, or 0 where none is known.
-    pub sequence: u64,
+    pub(crate) sequence: u64,
     /// `wp_presentation_feedback.kind`.
-    pub flags: u32,
+    pub(crate) flags: u32,
 }
 
 impl Shown {
     /// Now, on the monotonic clock, as for a frame no display reports.
-    pub fn now() -> Shown {
+    pub(crate) fn now() -> Shown {
         let time = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
         Shown {
             seconds: time.tv_sec as u64,
@@ -48,7 +48,7 @@ impl Shown {
     }
 
     /// A page flip, as the kernel reported it.
-    pub fn flip(seconds: u32, microseconds: u32, sequence: u32) -> Shown {
+    pub(crate) fn flip(seconds: u32, microseconds: u32, sequence: u32) -> Shown {
         use wp_presentation_feedback::kind;
         Shown {
             seconds: u64::from(seconds),
@@ -80,10 +80,8 @@ impl State {
         let wp_presentation::Request::Feedback { surface, callback } = request else {
             return Ok(());
         };
-        let surface_id = self
-            .surface_of(client_id, surface)
-            .expect("the dispatch checked the argument's interface");
-        let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+        let surface_id = self.checked_surface(client_id, surface);
+        let client = self.dispatching_client(client_id);
         client.create(
             callback,
             Cow::Borrowed(wp_presentation_feedback::NAME),

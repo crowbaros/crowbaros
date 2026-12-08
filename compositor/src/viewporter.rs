@@ -20,7 +20,7 @@ use crate::{
 };
 
 /// The `wp_viewporter` version Fulcrum offers.
-pub const VIEWPORTER_VERSION: u32 = 1;
+pub(crate) const VIEWPORTER_VERSION: u32 = 1;
 
 impl State {
     pub(crate) fn viewporter_request(
@@ -32,9 +32,7 @@ impl State {
         let wp_viewporter::Request::GetViewport { id, surface } = request else {
             return Ok(());
         };
-        let surface_id = self
-            .surface_of(client_id, surface)
-            .expect("the dispatch checked the argument's interface");
+        let surface_id = self.checked_surface(client_id, surface);
         if self.surfaces[&surface_id].viewport.is_some() {
             return Err(ProtocolError {
                 object,
@@ -42,7 +40,7 @@ impl State {
                 message: format!("wl_surface#{} already has a viewport", surface.0),
             });
         }
-        let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+        let client = self.dispatching_client(client_id);
         client.create(
             id,
             Cow::Borrowed(wp_viewport::NAME),

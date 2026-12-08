@@ -63,13 +63,12 @@ fn wait_for(what: &str, shell: &mut Child, log: &Path, mut probe: impl FnMut() -
     let deadline = Instant::now() + Duration::from_secs(30);
     while !probe() {
         let stopped = shell.try_wait().unwrap();
-        if stopped.is_some() || Instant::now() > deadline {
-            panic!(
-                "{what} never happened; the shell {}:\n{}",
-                stopped.map_or("is still running".into(), |status| format!("stopped: {status}")),
-                std::fs::read_to_string(log).unwrap_or_default()
-            );
-        }
+        assert!(
+            stopped.is_none() && Instant::now() <= deadline,
+            "{what} never happened; the shell {}:\n{}",
+            stopped.map_or("is still running".into(), |status| format!("stopped: {status}")),
+            std::fs::read_to_string(log).unwrap_or_default()
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
 }

@@ -26,11 +26,11 @@ use crate::{State, geometry::Rect, identity::Identity, log, surface::SurfaceId, 
 
 /// The size of an Agent's workspace, in logical units. It is its own and not
 /// a display's (ADR 0053).
-pub const AGENT_WORKSPACE_SIZE: (i32, i32) = (1280, 800);
+pub(crate) const AGENT_WORKSPACE_SIZE: (i32, i32) = (1280, 800);
 
 /// The number a window in an Agent's workspace is said to be on, outside
 /// Fulcrum.
-pub const AGENT_WORKSPACE_WIRE: u32 = 0;
+pub(crate) const AGENT_WORKSPACE_WIRE: u32 = 0;
 
 pub(crate) struct AgentWorkspace {
     /// Its number inside Fulcrum, above [`WORKSPACES`].

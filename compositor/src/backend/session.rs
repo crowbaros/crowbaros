@@ -78,7 +78,7 @@ impl Session {
             devices: HashMap::new(),
         };
         let reply = session.request(CLIENT_OPEN_SEAT, &[], SERVER_SEAT_OPENED)?;
-        let length = u16::from_ne_bytes(reply.body.get(..2).ok_or_else(short)?.try_into().expect("two bytes"));
+        let length = u16::from_ne_bytes(*reply.body.first_chunk::<2>().ok_or_else(short)?);
         let name = reply.body.get(2..2 + length as usize).ok_or_else(short)?;
         session.seat = String::from_utf8_lossy(name).trim_end_matches('\0').to_string();
         // A seat that is opened while its session is active starts enabled.
@@ -174,10 +174,7 @@ impl Session {
                 SERVER_ENABLE_SEAT => self.events.push_back(SessionEvent::Enabled),
                 SERVER_DISABLE_SEAT => self.events.push_back(SessionEvent::Disabled),
                 SERVER_ERROR => {
-                    let code = message
-                        .body
-                        .get(..4)
-                        .map_or(0, |bytes| i32::from_ne_bytes(bytes.try_into().expect("four bytes")));
+                    let code = message.body.first_chunk::<4>().copied().map_or(0, i32::from_ne_bytes);
                     return Err(io::Error::from_raw_os_error(code));
                 }
                 opcode if opcode == reply => return Ok(message),
@@ -199,7 +196,7 @@ impl Session {
         body.extend_from_slice(bytes);
         body.push(0);
         let reply = self.request(CLIENT_OPEN_DEVICE, &body, SERVER_DEVICE_OPENED)?;
-        let id = i32::from_ne_bytes(reply.body.get(..4).ok_or_else(short)?.try_into().expect("four bytes"));
+        let id = i32::from_ne_bytes(*reply.body.first_chunk::<4>().ok_or_else(short)?);
         let fd = reply
             .fds
             .into_iter()

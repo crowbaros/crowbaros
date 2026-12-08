@@ -30,7 +30,7 @@ use crate::{
 };
 
 /// The `zxdg_exporter_v2` and `zxdg_importer_v2` version Fulcrum offers.
-pub const XDG_FOREIGN_VERSION: u32 = 1;
+pub(crate) const XDG_FOREIGN_VERSION: u32 = 1;
 
 /// Random bytes in a handle: 128 bits, written as hex.
 const HANDLE_BYTES: usize = 16;
@@ -98,9 +98,7 @@ impl State {
         let zxdg_exporter_v2::Request::ExportToplevel { id, surface } = request else {
             return Ok(());
         };
-        let surface_id = self
-            .surface_of(client_id, surface)
-            .expect("the dispatch checked the argument's interface");
+        let surface_id = self.checked_surface(client_id, surface);
         if !self.is_toplevel(surface_id) {
             return Err(ProtocolError {
                 object,
@@ -115,7 +113,7 @@ impl State {
         })?;
         let handle = self.new_handle()?;
         let export = self.next_resource();
-        let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+        let client = self.dispatching_client(client_id);
         client.create(
             id,
             Cow::Borrowed(zxdg_exported_v2::NAME),
@@ -166,7 +164,7 @@ impl State {
         };
         let import = self.next_resource();
         let export = self.foreign.handles.get(&handle).copied();
-        let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+        let client = self.dispatching_client(client_id);
         client.create(
             id,
             Cow::Borrowed(zxdg_imported_v2::NAME),
@@ -199,9 +197,7 @@ impl State {
             self.forget_import(import);
             return Ok(());
         };
-        let child = self
-            .surface_of(client_id, surface)
-            .expect("the dispatch checked the argument's interface");
+        let child = self.checked_surface(client_id, surface);
         if !self.is_toplevel(child) {
             return Err(ProtocolError {
                 object,
@@ -254,7 +250,9 @@ impl State {
             .map(|(id, _)| *id)
             .collect();
         for id in imports {
-            let import = self.foreign.imports.get_mut(&id).expect("listed above");
+            let Some(import) = self.foreign.imports.get_mut(&id) else {
+                continue;
+            };
             import.export = None;
             let (client, object) = (import.client, import.object);
             self.take_back_parents(id);

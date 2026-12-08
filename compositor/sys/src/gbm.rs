@@ -28,7 +28,6 @@ functions! {
     Functions {
         fn gbm_create_device(fd: c_int) -> *mut c_void;
         fn gbm_device_destroy(device: *mut c_void);
-        fn gbm_device_is_format_supported(device: *mut c_void, format: u32, flags: u32) -> c_int;
         fn gbm_bo_create(device: *mut c_void, width: u32, height: u32, format: u32, flags: u32) -> *mut c_void;
         fn gbm_bo_create_with_modifiers2(
             device: *mut c_void,
@@ -54,7 +53,8 @@ pub const USE_SCANOUT: u32 = 1 << 0;
 /// The GPU can draw into the buffer.
 pub const USE_RENDERING: u32 = 1 << 2;
 /// The buffer is laid out in rows, with no tiling.
-pub const USE_LINEAR: u32 = 1 << 4;
+#[cfg(test)]
+const USE_LINEAR: u32 = 1 << 4;
 
 /// The modifier that says nothing about the layout.
 pub const MODIFIER_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
@@ -75,7 +75,8 @@ fn functions() -> Option<&'static Functions> {
 }
 
 /// Whether libgbm could be loaded.
-pub fn available() -> bool {
+#[cfg(test)]
+fn available() -> bool {
     functions().is_some()
 }
 
@@ -133,11 +134,6 @@ impl Device {
     /// The device, for EGL's GBM platform.
     pub(crate) fn raw(&self) -> *mut c_void {
         self.0.raw.as_ptr()
-    }
-
-    pub fn supports(&self, format: u32, flags: u32) -> bool {
-        // Safety: the device is live.
-        unsafe { (self.0.functions.gbm_device_is_format_supported)(self.raw(), format, flags) != 0 }
     }
 
     /// Makes a buffer. With modifiers, GBM picks one of them; without, it

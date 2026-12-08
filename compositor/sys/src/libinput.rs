@@ -9,7 +9,7 @@
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
     io,
-    os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd},
+    os::fd::{BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd},
     path::Path,
     ptr::NonNull,
 };
@@ -136,7 +136,7 @@ pub struct Input {
 unsafe extern "C" fn open_restricted(path: *const c_char, flags: c_int, user_data: *mut c_void) -> c_int {
     // SAFETY: libinput passes back the user data given at creation, the
     // opener, which lives as long as the context; and a valid C string.
-    let opener = unsafe { &mut *(user_data as *mut Box<dyn Opener>) };
+    let opener = unsafe { &mut *user_data.cast::<Box<dyn Opener>>() };
     let path = unsafe { CStr::from_ptr(path) };
     let path = Path::new(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(
         path.to_bytes(),
@@ -150,7 +150,7 @@ unsafe extern "C" fn open_restricted(path: *const c_char, flags: c_int, user_dat
 unsafe extern "C" fn close_restricted(fd: c_int, user_data: *mut c_void) {
     // SAFETY: as above; and libinput gives back a descriptor `open` made and
     // never uses it again.
-    let opener = unsafe { &mut *(user_data as *mut Box<dyn Opener>) };
+    let opener = unsafe { &mut *user_data.cast::<Box<dyn Opener>>() };
     let fd = unsafe { OwnedFd::from_raw_fd(fd) };
     opener.close(fd);
 }
@@ -171,7 +171,7 @@ fn text(pointer: *const c_char) -> String {
 impl Input {
     pub fn new(opener: Box<dyn Opener>) -> io::Result<Self> {
         let mut opener = Box::new(opener);
-        let user_data = &mut *opener as *mut Box<dyn Opener> as *mut c_void;
+        let user_data = std::ptr::from_mut(&mut *opener).cast::<c_void>();
         // SAFETY: the interface is static, and the user data outlives the
         // context: both are dropped together in `Drop`, the context first.
         let context = unsafe { libinput_path_create_context(&INTERFACE, user_data) };
@@ -373,9 +373,4 @@ impl Drop for Input {
             libinput_unref(self.context.as_ptr());
         }
     }
-}
-
-/// A descriptor's number, for code that maps descriptors to seat devices.
-pub fn raw(fd: &OwnedFd) -> RawFd {
-    fd.as_raw_fd()
 }

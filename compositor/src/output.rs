@@ -23,7 +23,7 @@ use crate::{
 };
 
 /// The `wl_output` version Fulcrum offers: name and description included.
-pub const OUTPUT_VERSION: u32 = 4;
+pub(crate) const OUTPUT_VERSION: u32 = 4;
 
 #[derive(Clone, Debug)]
 pub struct Output {
@@ -60,7 +60,7 @@ pub struct Output {
 }
 
 /// The scale every output starts at, in 120ths.
-pub const SCALE_ONE: u32 = 120;
+pub(crate) const SCALE_ONE: u32 = 120;
 
 impl Output {
     /// Its size on the desktop: its pixels over its scale.
@@ -90,7 +90,7 @@ impl State {
         let x = self
             .outputs
             .iter()
-            .map(|output| output.rect())
+            .map(Output::rect)
             .map(|rect| rect.x + rect.width)
             .max()
             .unwrap_or(0);
@@ -184,7 +184,7 @@ impl State {
 
     /// An output now shows another mode: width, height, and refresh in
     /// millihertz.
-    pub fn set_output_mode(&mut self, number: u64, mode: (i32, i32, i32)) {
+    pub(crate) fn set_output_mode(&mut self, number: u64, mode: (i32, i32, i32)) {
         self.reshape_output(number, |output| {
             output.size = (mode.0, mode.1);
             output.refresh = mode.2;
@@ -222,13 +222,14 @@ impl State {
             }
         }
         if !kept {
-            self.set_output_scale(number, default)
-                .expect("default_scale_120 always produces a valid output scale");
-            crate::log::info!(
-                "output scale from its density name={name} scale={default} physical={}x{}mm",
-                physical_mm.0,
-                physical_mm.1
-            );
+            match self.set_output_scale(number, default) {
+                Ok(()) => crate::log::info!(
+                    "output scale from its density name={name} scale={default} physical={}x{}mm",
+                    physical_mm.0,
+                    physical_mm.1
+                ),
+                Err(error) => crate::log::warning!("default output scale was not taken: {error}"),
+            }
         }
         if let Some(position) = placement.position {
             self.set_output_position(number, position);
@@ -358,7 +359,7 @@ impl State {
         let zxdg_output_manager_v1::Request::GetXdgOutput { id, output } = request else {
             return Ok(());
         };
-        let client = self.clients.get_mut(&client_id).expect("client dispatching");
+        let client = self.dispatching_client(client_id);
         let Some(ObjectKind::Output(number)) = client.objects.get(&output.0).map(|o| &o.kind) else {
             return Err(ProtocolError {
                 object,
@@ -374,7 +375,8 @@ impl State {
             version,
             ObjectKind::XdgOutput(number),
         )?;
-        if let Some(output) = self.outputs.iter().find(|o| o.number == number) {
+        if let Some(output) = self.outputs.iter().find(|o| o.number == number).cloned() {
+            let client = self.dispatching_client(client_id);
             if version >= 2 {
                 client.send(
                     id.0,
@@ -389,7 +391,7 @@ impl State {
                     },
                 );
             }
-            send_xdg_geometry(client, id.0, output);
+            send_xdg_geometry(client, id.0, &output);
         }
         Ok(())
     }

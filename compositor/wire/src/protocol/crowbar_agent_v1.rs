@@ -3,7 +3,7 @@
 
 //! The `crowbar_agent_v1` protocol.
 
-#![allow(unused_imports, clippy::large_enum_variant, clippy::match_single_binding, clippy::module_inception)]
+#![allow(unused_imports, clippy::large_enum_variant, clippy::match_single_binding, clippy::module_inception, reason = "generated Wayland protocol bindings")]
 
 use crate::codec::{ArgInfo, ArgKind, ArgReader, ArgWriter, DecodeError, DynamicNewId, Encode, Fixed, InterfaceInfo, MessageInfo, NewId, ObjectId};
 use std::os::fd::OwnedFd;
@@ -88,7 +88,7 @@ pub mod crowbar_agent_manager_v1 {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -119,7 +119,7 @@ pub mod crowbar_agent_manager_v1 {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -167,7 +167,7 @@ pub mod crowbar_thread_socket_v1 {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -229,7 +229,7 @@ pub mod crowbar_thread_socket_v1 {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -281,7 +281,7 @@ pub mod crowbar_agent_context_v1 {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -433,7 +433,7 @@ pub mod crowbar_agent_context_v1 {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -731,7 +731,7 @@ pub mod crowbar_agent_ops_v1 {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -805,7 +805,7 @@ pub mod crowbar_agent_ops_v1 {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -875,7 +875,7 @@ pub mod crowbar_agent_op_v1 {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -935,7 +935,7 @@ pub mod crowbar_agent_op_v1 {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -996,7 +996,7 @@ pub mod crowbar_agent_clipboard_read_v1 {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -1088,7 +1088,7 @@ pub mod crowbar_agent_clipboard_read_v1 {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -1144,7 +1144,7 @@ pub mod crowbar_agent_tree_v1 {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -1259,7 +1259,7 @@ pub mod crowbar_agent_tree_v1 {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -1377,7 +1377,7 @@ pub mod crowbar_agent_tree_bridge_v1 {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -1461,7 +1461,7 @@ pub mod crowbar_agent_tree_bridge_v1 {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -1582,7 +1582,7 @@ pub mod crowbar_agent_tree_update_v1 {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -1642,7 +1642,7 @@ pub mod crowbar_agent_tree_update_v1 {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 

@@ -1,7 +1,7 @@
 //! Real Wayland clients for a window's tree of controls (#530): what Lever's
 //! bridge is told and gives (on [`super::capture::LeverWayland`]), and a
 //! reader on a thread's socket (`crowbar_agent_ops_v1.read_tree`).
-#![allow(dead_code)]
+#![allow(dead_code, reason = "not all integration binaries use every helper")]
 
 use std::{
     collections::BTreeMap,
@@ -24,7 +24,7 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What Fulcrum tells Lever's bridge.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum BridgeEvent {
+pub(crate) enum BridgeEvent {
     Watch {
         window_id: String,
         pid: u32,
@@ -40,14 +40,14 @@ pub enum BridgeEvent {
 
 /// Fulcrum's answer to one change.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum UpdateOutcome {
+pub(crate) enum UpdateOutcome {
     Applied(u32),
     Refused(u32, String),
 }
 
 /// One node, as the bridge gives it and a reader is sent it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TreeNode {
+pub(crate) struct TreeNode {
     pub id: u32,
     pub parent: u32,
     pub index: u32,
@@ -60,7 +60,7 @@ pub struct TreeNode {
 }
 
 impl TreeNode {
-    pub fn new(id: u32, parent: u32, index: u32, role: &str, name: &str) -> Self {
+    pub(crate) fn new(id: u32, parent: u32, index: u32, role: &str, name: &str) -> Self {
         Self {
             id,
             parent,
@@ -74,7 +74,7 @@ impl TreeNode {
         }
     }
 
-    pub fn request(&self) -> crowbar_agent_tree_update_v1::Request {
+    pub(crate) fn request(&self) -> crowbar_agent_tree_update_v1::Request {
         crowbar_agent_tree_update_v1::Request::Node {
             id: self.id,
             parent: self.parent,
@@ -94,7 +94,7 @@ impl TreeNode {
 
 /// What a reader is sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TreeEvent {
+pub(crate) enum TreeEvent {
     Node(TreeNode),
     Removed(u32),
     Done(u32),
@@ -102,14 +102,14 @@ pub enum TreeEvent {
 }
 
 /// A program on a thread's socket that reads trees.
-pub struct TreeReader {
+pub(crate) struct TreeReader {
     raw: RawWayland,
     ops_id: u32,
     reads: BTreeMap<u32, Vec<TreeEvent>>,
 }
 
 impl TreeReader {
-    pub fn connect(path: &Path) -> Result<Self, WireFailure> {
+    pub(crate) fn connect(path: &Path) -> Result<Self, WireFailure> {
         let mut raw = RawWayland::connect(path)?;
         let sync_id = raw.alloc_id();
         raw.send(
@@ -136,7 +136,7 @@ impl TreeReader {
     }
 
     /// Starts reading `window_id`'s tree, and gives the read's object.
-    pub fn read(&mut self, window_id: &str) -> Result<u32, WireFailure> {
+    pub(crate) fn read(&mut self, window_id: &str) -> Result<u32, WireFailure> {
         let id = self.raw.alloc_id();
         self.raw.send(
             self.ops_id,
@@ -151,7 +151,7 @@ impl TreeReader {
     }
 
     /// Stops a read.
-    pub fn stop(&mut self, read: u32) -> Result<(), WireFailure> {
+    pub(crate) fn stop(&mut self, read: u32) -> Result<(), WireFailure> {
         self.raw.send(read, crowbar_agent_tree_v1::Request::Destroy)?;
         self.reads.remove(&read);
         self.roundtrip()
@@ -196,7 +196,7 @@ impl TreeReader {
         });
     }
 
-    pub fn roundtrip(&mut self) -> Result<(), WireFailure> {
+    pub(crate) fn roundtrip(&mut self) -> Result<(), WireFailure> {
         let sync_id = self.raw.alloc_id();
         self.raw.send(
             DISPLAY_ID,
@@ -222,7 +222,7 @@ impl TreeReader {
 
     /// Waits up to `timeout` for events, and gives what a read has been sent
     /// since this was last asked.
-    pub fn take(&mut self, read: u32, timeout: Duration) -> Result<Vec<TreeEvent>, WireFailure> {
+    pub(crate) fn take(&mut self, read: u32, timeout: Duration) -> Result<Vec<TreeEvent>, WireFailure> {
         let deadline = Instant::now() + timeout;
         loop {
             let now = Instant::now();
@@ -247,7 +247,7 @@ impl TreeReader {
 }
 
 /// The refusal in `events`, if any.
-pub fn refusal(events: &[TreeEvent]) -> Option<(u32, String)> {
+pub(crate) fn refusal(events: &[TreeEvent]) -> Option<(u32, String)> {
     events.iter().find_map(|e| match e {
         TreeEvent::Refused(reason, message) => Some((*reason, message.clone())),
         _ => None,
@@ -255,7 +255,7 @@ pub fn refusal(events: &[TreeEvent]) -> Option<(u32, String)> {
 }
 
 /// The nodes in `events`.
-pub fn nodes(events: &[TreeEvent]) -> Vec<TreeNode> {
+pub(crate) fn nodes(events: &[TreeEvent]) -> Vec<TreeNode> {
     events
         .iter()
         .filter_map(|e| match e {

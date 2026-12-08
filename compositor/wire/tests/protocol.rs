@@ -47,7 +47,7 @@ impl Random {
 }
 
 fn fd() -> OwnedFd {
-    rustix::pipe::pipe().expect("a pipe").0
+    std::io::pipe().expect("a pipe").0.into()
 }
 
 fn random_args(info: &MessageInfo, random: &mut Random) -> Vec<Arg> {

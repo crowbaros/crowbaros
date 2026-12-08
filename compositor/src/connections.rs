@@ -162,7 +162,7 @@ impl State {
                         Err(error) => {
                             log::warning!(
                                 "refused a peer whose user ID the kernel did not report ({identity:?}): {error}"
-                            )
+                            );
                         }
                     }
                 }

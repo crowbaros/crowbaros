@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use crate::{State, control::window_id, log, surface::SurfaceId};
 
 /// The least time between two reports.
-pub const EVERY: Duration = Duration::from_secs(5);
+pub(crate) const EVERY: Duration = Duration::from_secs(5);
 
 /// The last change to the workspaces, and the layers that drew since.
 pub(crate) struct WorkspacesChanged {
@@ -49,7 +49,7 @@ impl State {
             && self
                 .surfaces
                 .get(&root)
-                .is_some_and(|surface| surface.damaged_by_last_commit())
+                .is_some_and(super::surface::Surface::damaged_by_last_commit)
         {
             let after = changed.at.elapsed();
             log::info!(

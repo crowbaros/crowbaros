@@ -907,7 +907,7 @@ fn clipboard_history_is_bounded_text_and_lock_cancels_a_pending_source() {
     );
     drop(send);
     assert_eq!(history(&mut shell), r#"{"reply":"clipboard_history","items":[]}"#);
-    compositor.with(|s| s.unlock());
+    compositor.with(crowbar_compositor::State::unlock);
     assert_eq!(history(&mut shell), r#"{"reply":"clipboard_history","items":[]}"#);
     copy(&mut app, &[0xff, 0xfe]);
     app.roundtrip().unwrap();

@@ -111,7 +111,7 @@ impl State {
                     cursor: cursor != 0,
                 })
             });
-        let client = self.clients.get_mut(&client_id).expect("client dispatching");
+        let client = self.dispatching_client(client_id);
         client.create(
             new_id,
             Cow::Borrowed(frame::NAME),
@@ -158,8 +158,10 @@ impl State {
             code: frame::error::ALREADY_USED,
             message: "screencopy frame is finished".into(),
         })?;
-        let client = self.clients.get_mut(&client_id).expect("client dispatching");
-        client.objects.get_mut(&object).expect("frame dispatching").kind = ObjectKind::ScreencopyFrame(None);
+        let client = self.dispatching_client(client_id);
+        if let Some(entry) = client.objects.get_mut(&object) {
+            entry.kind = ObjectKind::ScreencopyFrame(None);
+        }
         let buffer_id = match client.objects.get(&buffer.0).map(|o| &o.kind) {
             Some(ObjectKind::Buffer(id)) => *id,
             _ => {
@@ -181,7 +183,7 @@ impl State {
         let received = self
             .screencopy_image(offer)
             .is_some_and(|image| self.write_capture_buffer(buffer_id, &image).is_ok());
-        let client = self.clients.get_mut(&client_id).expect("client dispatching");
+        let client = self.dispatching_client(client_id);
         if received {
             let (tv_sec_hi, tv_sec_lo, tv_nsec) = crate::capture::monotonic_timestamp();
             client.send(object, frame::Event::Flags { flags: 0 });

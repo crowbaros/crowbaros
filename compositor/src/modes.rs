@@ -11,7 +11,7 @@
 use crate::{State, geometry::Rect, scene::FRAME_WIDTH, surface::SurfaceId};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Mode {
+pub(crate) enum Mode {
     #[default]
     Floating,
     Maximized,
@@ -109,11 +109,9 @@ impl State {
             return;
         }
         let before = self.outputs_showing(surface);
-        let window = self
-            .windows
-            .iter_mut()
-            .find(|window| window.surface == surface)
-            .expect("found above");
+        let Some(window) = self.windows.iter_mut().find(|window| window.surface == surface) else {
+            return;
+        };
         if old == Mode::Floating {
             window.floating = Some(rect);
         }

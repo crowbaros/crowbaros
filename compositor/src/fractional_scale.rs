@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// The `wp_fractional_scale_manager_v1` version Fulcrum offers.
-pub const FRACTIONAL_SCALE_VERSION: u32 = 1;
+pub(crate) const FRACTIONAL_SCALE_VERSION: u32 = 1;
 
 impl State {
     pub(crate) fn fractional_scale_manager_request(
@@ -28,9 +28,7 @@ impl State {
         let wp_fractional_scale_manager_v1::Request::GetFractionalScale { id, surface } = request else {
             return Ok(());
         };
-        let surface_id = self
-            .surface_of(client_id, surface)
-            .expect("the dispatch checked the argument's interface");
+        let surface_id = self.checked_surface(client_id, surface);
         if self.surfaces[&surface_id].fractional_scale.is_some() {
             return Err(ProtocolError {
                 object,
@@ -39,7 +37,7 @@ impl State {
             });
         }
         let scale = self.preferred_scale(surface_id);
-        let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+        let client = self.dispatching_client(client_id);
         client.create(
             id,
             Cow::Borrowed(wp_fractional_scale_v1::NAME),

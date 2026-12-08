@@ -51,14 +51,14 @@ use crate::{
 };
 
 /// The version of `crowbar_windows_v1` Fulcrum speaks.
-pub const WINDOWS_VERSION: u32 = 2;
+pub(crate) const WINDOWS_VERSION: u32 = 2;
 
 /// How long after the person's last key they still count as typing.
-pub const TYPING_QUIET: Duration = Duration::from_secs(5);
+pub(crate) const TYPING_QUIET: Duration = Duration::from_secs(5);
 
 /// How long after a thread says it is starting an app a window of the
 /// person's apps that maps while they type does not take their keyboard.
-pub const STARTING_APP_HOLD: Duration = Duration::from_secs(20);
+pub(crate) const STARTING_APP_HOLD: Duration = Duration::from_secs(20);
 
 /// The most bytes of an app ID or a title a list gives.
 const MAX_LABEL_BYTES: usize = 512;

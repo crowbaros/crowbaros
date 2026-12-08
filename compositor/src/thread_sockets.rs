@@ -19,7 +19,7 @@ use std::{
         fd::AsFd,
         unix::{fs::PermissionsExt, net::UnixListener},
     },
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::Instant,
 };
 
@@ -181,17 +181,12 @@ impl State {
     }
 
     /// Handles requests on `crowbar_thread_socket_v1`.
-    pub(crate) fn thread_socket_request(
-        &mut self,
-        sock_id: Option<u64>,
-        request: crowbar_thread_socket_v1::Request,
-    ) -> Result<(), ProtocolError> {
+    pub(crate) fn thread_socket_request(&mut self, sock_id: Option<u64>, request: crowbar_thread_socket_v1::Request) {
         match request {
             crowbar_thread_socket_v1::Request::Destroy => {
                 if let Some(id) = sock_id {
                     self.close_thread_socket(id, false);
                 }
-                Ok(())
             }
         }
     }
@@ -375,11 +370,5 @@ impl State {
             return Err(crate::limits::OverBudget::Reserve);
         }
         Ok(())
-    }
-
-    /// Directory where per-thread sockets live, for tests.
-    #[doc(hidden)]
-    pub fn thread_sockets_dir(&self) -> Option<&Path> {
-        self.thread_sockets.dir.as_deref()
     }
 }

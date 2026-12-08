@@ -27,7 +27,7 @@ use crate::{
 };
 
 /// The `xdg_wm_base` version Fulcrum offers.
-pub const XDG_WM_BASE_VERSION: u32 = 6;
+pub(crate) const XDG_WM_BASE_VERSION: u32 = 6;
 
 pub(crate) type PositionerId = u64;
 
@@ -149,7 +149,7 @@ impl State {
             xdg_wm_base::Request::CreatePositioner { id } => {
                 self.next_resource += 1;
                 let positioner = self.next_resource;
-                let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+                let client = self.dispatching_client(client_id);
                 client.create(
                     id,
                     Cow::Borrowed(xdg_positioner::NAME),
@@ -175,7 +175,7 @@ impl State {
                         format!("wl_surface#{} already has a buffer", surface.0),
                     ));
                 }
-                let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+                let client = self.dispatching_client(client_id);
                 client.create(
                     id,
                     Cow::Borrowed(xdg_surface::NAME),
@@ -223,14 +223,15 @@ impl State {
             code: xdg_positioner::error::INVALID_INPUT,
             message: message.to_string(),
         };
-        let state = self
-            .positioners
-            .get_mut(&positioner)
-            .expect("a positioner lives as long as its object");
+        if matches!(request, xdg_positioner::Request::Destroy) {
+            self.positioners.remove(&positioner);
+            return Ok(());
+        }
+        let Some(state) = self.positioners.get_mut(&positioner) else {
+            return Ok(());
+        };
         match request {
-            xdg_positioner::Request::Destroy => {
-                self.positioners.remove(&positioner);
-            }
+            xdg_positioner::Request::Destroy => return Ok(()),
             xdg_positioner::Request::SetSize { width, height } => {
                 if width <= 0 || height <= 0 {
                     return Err(fail("a positioner's size must be positive"));
@@ -286,7 +287,7 @@ impl State {
             }
             xdg_surface::Request::GetToplevel { id } => {
                 self.give_role(surface, object)?;
-                let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+                let client = self.dispatching_client(client_id);
                 client.create(
                     id,
                     Cow::Borrowed(xdg_toplevel::NAME),
@@ -294,8 +295,8 @@ impl State {
                     version,
                     ObjectKind::Toplevel(surface),
                 )?;
-                self.surfaces.get_mut(&surface).expect("exists").role = Role::Toplevel;
-                self.xdg.get_mut(&surface).expect("exists").role = XdgRole::Toplevel { object: id.0 };
+                self.surface_mut(surface).role = Role::Toplevel;
+                self.xdg_mut(surface).role = XdgRole::Toplevel { object: id.0 };
                 Ok(())
             }
             xdg_surface::Request::GetPopup { id, parent, positioner } => {
@@ -318,7 +319,7 @@ impl State {
                         message: "a popup's positioner needs a size and an anchor rectangle".into(),
                     });
                 };
-                let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+                let client = self.dispatching_client(client_id);
                 client.create(
                     id,
                     Cow::Borrowed(xdg_popup::NAME),
@@ -326,8 +327,8 @@ impl State {
                     version,
                     ObjectKind::Popup(surface),
                 )?;
-                self.surfaces.get_mut(&surface).expect("exists").role = Role::Popup;
-                self.xdg.get_mut(&surface).expect("exists").role = XdgRole::Popup {
+                self.surface_mut(surface).role = Role::Popup;
+                self.xdg_mut(surface).role = XdgRole::Popup {
                     object: id.0,
                     parent,
                     at,
@@ -342,11 +343,11 @@ impl State {
                         "a window geometry's size must be positive".into(),
                     ));
                 }
-                self.xdg.get_mut(&surface).expect("exists").pending_geometry = Some(Rect::new(x, y, width, height));
+                self.xdg_mut(surface).pending_geometry = Some(Rect::new(x, y, width, height));
                 Ok(())
             }
             xdg_surface::Request::AckConfigure { serial } => {
-                let xdg = self.xdg.get_mut(&surface).expect("exists");
+                let xdg = self.xdg_mut(surface);
                 let Some(at) = xdg.sent.iter().position(|sent| *sent == serial) else {
                     return Err(fail(
                         xdg_surface::error::INVALID_SERIAL,
@@ -361,7 +362,7 @@ impl State {
     }
 
     fn give_role(&mut self, surface: SurfaceId, object: u32) -> Result<(), ProtocolError> {
-        let xdg = self.xdg.get(&surface).expect("exists");
+        let xdg = self.xdg_mut(surface);
         if xdg.role != XdgRole::None {
             return Err(ProtocolError {
                 object,
@@ -511,6 +512,10 @@ impl State {
             .all(|at| self.xdg.get(&at).is_none_or(|xdg| xdg.client == client_id))
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "xdg_surface entry lives as long as its Wayland object"
+    )]
     fn xdg_mut(&mut self, surface: SurfaceId) -> &mut XdgSurface {
         self.xdg
             .get_mut(&surface)
@@ -600,7 +605,7 @@ impl State {
             xdg.geometry = Some(geometry);
         }
         let has_buffer = self.surfaces[&surface].current.content.is_some();
-        let xdg = self.xdg.get_mut(&surface).expect("exists");
+        let xdg = self.xdg_mut(surface);
         if !xdg.initial_commit {
             if has_buffer {
                 return Err(ProtocolError {

@@ -7,7 +7,7 @@ publish.workspace = true
 description = "Fulcrum's Wayland wire protocol: the codec, connections, and generated protocol code."
 
 [dependencies]
-rustix = { workspace = true, features = ["net", "pipe"] }
+rustix = { workspace = true, features = ["net"] }
 
 [lints]
 workspace = true

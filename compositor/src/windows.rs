@@ -184,7 +184,9 @@ impl State {
     /// A configured xdg surface committed its first buffer.
     pub(crate) fn map_xdg(&mut self, surface: SurfaceId) {
         let role = self.xdg[&surface].role;
-        self.xdg.get_mut(&surface).expect("exists").mapped = true;
+        if let Some(xdg) = self.xdg.get_mut(&surface) {
+            xdg.mapped = true;
+        }
         if let XdgRole::Toplevel { .. } = role {
             let thread = self.thread_of_surface_client(surface);
             let over = self.place_over_parent(surface);
@@ -198,15 +200,16 @@ impl State {
                 return;
             }
             let workspace = agent.unwrap_or_else(|| over.map_or(self.workspace, |(_, _, workspace)| workspace));
-            let (area, bounds) = match agent {
-                Some(id) => (
-                    self.agent_workspace_rect(id).expect("made above"),
-                    self.agent_placement_bounds(id).expect("made above"),
-                ),
-                None => {
-                    let output = output.expect("checked above");
-                    (self.usable_area(output), self.placement_bounds(output))
+            let (area, bounds) = match (agent, output) {
+                (Some(id), _) => {
+                    let (Some(area), Some(bounds)) = (self.agent_workspace_rect(id), self.agent_placement_bounds(id))
+                    else {
+                        return;
+                    };
+                    (area, bounds)
                 }
+                (None, Some(output)) => (self.usable_area(output), self.placement_bounds(output)),
+                (None, None) => return,
             };
             let size = self.window_geometry(surface);
             let client = self.surfaces[&surface].client;
@@ -216,7 +219,9 @@ impl State {
             let location = match over {
                 Some((_, location, _)) => location,
                 None if centred => {
-                    let output = output.expect("an Agent's workspace is never centred in");
+                    let Some(output) = output else {
+                        return;
+                    };
                     let (room, bounds) = match self.room_beside_drawer(output, size.width) {
                         Some(room) => room,
                         None => {
@@ -424,13 +429,9 @@ impl State {
                 index += 1;
             }
         }
-        let at = self
-            .windows
-            .iter()
-            .position(|window| window.surface == parent)
-            .expect("the parent is not lifted")
-            + 1;
-        self.windows.splice(at..at, moved);
+        if let Some(at) = self.windows.iter().position(|window| window.surface == parent) {
+            self.windows.splice(at + 1..at + 1, moved);
+        }
         let after: Vec<SurfaceId> = self.windows.iter().map(|window| window.surface).collect();
         if before != after {
             for surface in lifted {
@@ -718,7 +719,7 @@ impl State {
                         .get(&at)
                         .is_some_and(|surface| surface.role == Role::Subsurface) =>
                 {
-                    at = parent
+                    at = parent;
                 }
                 _ => break,
             }

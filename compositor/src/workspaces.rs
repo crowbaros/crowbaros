@@ -14,7 +14,7 @@
 use crate::{State, log, surface::SurfaceId, xdg::XdgRole};
 
 /// How many workspaces there are.
-pub const WORKSPACES: u32 = 9;
+pub(crate) const WORKSPACES: u32 = 9;
 
 impl State {
     /// The workspace showing, from 1 to [`WORKSPACES`].

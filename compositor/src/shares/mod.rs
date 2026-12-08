@@ -1,0 +1,543 @@
+//! Thread-scoped Shares and Allowances enforced by Fulcrum (ADR 0044).
+//!
+//! The shell grants and revokes Shares over its trusted control channel. A
+//! grant is accepted only while the desktop is unlocked, the Agent's surface
+//! is mapped, and Fulcrum recently saw real human pointer or keyboard input on
+//! the Agent's surface (never synthetic input from any Agent pointer or
+//! keyboard).
+//!
+//! Shares and Allowances live strictly in Fulcrum's memory. Allowances end on
+//! explicit revoke, when a pinned window closes or display disappears, when the
+//! thread is archived or deleted, or when Lever or Fulcrum disconnects or
+//! restarts. Reads on the Agent socket are always refused while locked, even
+//! when YOLO mode is enabled.
+
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
+
+use crate::{control::window_id, event_loop::TimerId, json::quote, surface::SurfaceId};
+
+/// How long after a real human press on the Agent's surface Fulcrum accepts
+/// one Share grant from the shell. Each grant consumes the input token.
+pub(crate) const HUMAN_INPUT_WINDOW: Duration = Duration::from_secs(5);
+/// Duration of the brief accent outline drawn around a captured window or
+/// display on every take (ADR 0044).
+pub(crate) const CAPTURE_OUTLINE_DURATION: Duration = Duration::from_millis(1500);
+/// Maximum length of a thread identifier accepted on the share ops.
+const MAX_THREAD_ID_BYTES: usize = 128;
+/// Maximum length of an optional single-use share token.
+const MAX_SHARE_TOKEN_BYTES: usize = 128;
+
+/// Origin of a pointer or keyboard event entering the seat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputSource {
+    /// Physical human input device (libinput / nested host window).
+    Human,
+    /// Synthetic input injected by an Agent pointer or keyboard.
+    Agent,
+    /// Input from a source that is not a physical device. Nothing makes it
+    /// yet: Fulcrum serves no virtual keyboard or pointer protocol. It is
+    /// here so the seat already refuses such input wherever only the person's
+    /// own hand may act, as on an ask.
+    Virtual,
+}
+
+/// Target unlocked by a Share or Allowance.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum ShareTarget {
+    /// Unlocks both the clipboard and the primary selection.
+    Clipboard,
+    /// Pinned to one mapped window for read-only captures.
+    Window(SurfaceId),
+    /// Pinned to one connected display by name for read-only captures.
+    Display(String),
+    /// Pinned to one mapped window for Agent input (also satisfies captures).
+    UseWindow(SurfaceId),
+    /// Pinned to one connected display by name for Agent input on every app window there (also satisfies captures).
+    UseDisplay(String),
+}
+
+impl ShareTarget {
+    pub(crate) fn kind_str(&self) -> &'static str {
+        match self {
+            ShareTarget::Clipboard => "clipboard",
+            ShareTarget::Window(_) => "window",
+            ShareTarget::Display(_) => "display",
+            ShareTarget::UseWindow(_) => "use_window",
+            ShareTarget::UseDisplay(_) => "use_display",
+        }
+    }
+
+    pub(crate) fn is_use(&self) -> bool {
+        matches!(self, ShareTarget::UseWindow(_) | ShareTarget::UseDisplay(_))
+    }
+
+    fn target_json(&self) -> String {
+        match self {
+            ShareTarget::Clipboard => "null".to_string(),
+            ShareTarget::Window(surface) | ShareTarget::UseWindow(surface) => quote(&window_id(*surface)),
+            ShareTarget::Display(name) | ShareTarget::UseDisplay(name) => quote(name),
+        }
+    }
+}
+
+/// How an Agent input op on a window was authorized.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum UseAuthorization {
+    Denied,
+    /// The thread opened the window, and uses it with no share.
+    Owned,
+    Yolo,
+    Window,
+    Display(String),
+}
+
+/// Duration of a Share grant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShareScope {
+    Once,
+    Allowance,
+}
+
+/// What a transient capture outline highlights on screen (ADR 0044).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CaptureOutlineTarget {
+    Window(SurfaceId),
+    Display(String),
+}
+
+/// One active ~1.5s capture outline drawn by Fulcrum after a take.
+pub(crate) struct CaptureOutline {
+    pub(crate) id: u64,
+    pub(crate) target: CaptureOutlineTarget,
+    pub(crate) timer: TimerId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ShareGrant {
+    session_id: u64,
+    /// Workspace that was showing when this grant was made (pins `use_display`
+    /// shares to the workspace the person was looking at).
+    workspace: u32,
+}
+
+#[derive(Default)]
+pub(crate) struct Shares {
+    once: HashMap<(String, ShareTarget, Option<String>), ShareGrant>,
+    allowances: HashMap<(String, ShareTarget), ShareGrant>,
+    last_human_input: Option<Instant>,
+    pub(crate) yolo_mode: bool,
+    /// Monotonic generation identifying the currently connected Agent (Lever)
+    /// over `--agent-wayland-socket`.
+    pub(crate) agent_session: u64,
+    next_outline: u64,
+    pub(crate) capture_outlines: Vec<CaptureOutline>,
+}
+
+impl Shares {
+    pub(crate) fn note_human_input_on_agent(&mut self) {
+        self.last_human_input = Some(Instant::now());
+    }
+
+    pub(crate) fn clear_human_input(&mut self) {
+        self.last_human_input = None;
+    }
+
+    /// Allocation-free order-independent fingerprint of share/allowance/YOLO
+    /// state for skipping no-op capture reconciliation passes.
+    pub(crate) fn state_fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.yolo_mode.hash(&mut h);
+        self.agent_session.hash(&mut h);
+        self.once.len().hash(&mut h);
+        self.allowances.len().hash(&mut h);
+        let mut once_xor = 0u64;
+        for (k, v) in &self.once {
+            let mut eh = std::collections::hash_map::DefaultHasher::new();
+            k.hash(&mut eh);
+            v.session_id.hash(&mut eh);
+            v.workspace.hash(&mut eh);
+            once_xor ^= eh.finish();
+        }
+        once_xor.hash(&mut h);
+        let mut allow_xor = 0u64;
+        for (k, v) in &self.allowances {
+            let mut eh = std::collections::hash_map::DefaultHasher::new();
+            k.hash(&mut eh);
+            v.session_id.hash(&mut eh);
+            v.workspace.hash(&mut eh);
+            allow_xor ^= eh.finish();
+        }
+        allow_xor.hash(&mut h);
+        h.finish()
+    }
+
+    pub(crate) fn has_recent_human_input(&self, now: Instant) -> bool {
+        self.last_human_input
+            .is_some_and(|at| now.saturating_duration_since(at) <= HUMAN_INPUT_WINDOW)
+    }
+
+    pub(crate) fn is_authorized_clipboard(&self, session_id: u64, thread: &str, token: Option<&str>) -> bool {
+        self.is_authorized(session_id, thread, &ShareTarget::Clipboard, token)
+    }
+
+    pub(crate) fn authorize_clipboard(&mut self, session_id: u64, thread: &str, token: Option<&str>) -> bool {
+        self.authorize(session_id, thread, &ShareTarget::Clipboard, token)
+    }
+
+    fn is_authorized(&self, session_id: u64, thread: &str, target: &ShareTarget, token: Option<&str>) -> bool {
+        if self.yolo_mode {
+            return true;
+        }
+        let allow_key = (thread.to_string(), target.clone());
+        if self
+            .allowances
+            .get(&allow_key)
+            .is_some_and(|bound| bound.session_id == session_id)
+        {
+            return true;
+        }
+        let once_key = (thread.to_string(), target.clone(), token.map(str::to_string));
+        self.once
+            .get(&once_key)
+            .is_some_and(|bound| bound.session_id == session_id)
+    }
+
+    fn authorize(&mut self, session_id: u64, thread: &str, target: &ShareTarget, token: Option<&str>) -> bool {
+        if self.yolo_mode {
+            return true;
+        }
+        let allow_key = (thread.to_string(), target.clone());
+        if self
+            .allowances
+            .get(&allow_key)
+            .is_some_and(|bound| bound.session_id == session_id)
+        {
+            return true;
+        }
+        let once_key = (thread.to_string(), target.clone(), token.map(str::to_string));
+        if self
+            .once
+            .get(&once_key)
+            .is_some_and(|bound| bound.session_id == session_id)
+        {
+            self.once.remove(&once_key);
+            return true;
+        }
+        false
+    }
+
+    fn has_live_use_window(&self, session_id: u64, thread: &str, surface: SurfaceId) -> bool {
+        let target = ShareTarget::UseWindow(surface);
+        let allow_key = (thread.to_string(), target.clone());
+        if self
+            .allowances
+            .get(&allow_key)
+            .is_some_and(|bound| bound.session_id == session_id)
+        {
+            return true;
+        }
+        self.once
+            .iter()
+            .any(|((t, k, _), bound)| bound.session_id == session_id && t == thread && k == &target)
+    }
+
+    fn has_live_use_display(&self, session_id: u64, thread: &str, display: &str, workspace: u32) -> bool {
+        let allow_key = (thread.to_string(), ShareTarget::UseDisplay(display.to_string()));
+        if self
+            .allowances
+            .get(&allow_key)
+            .is_some_and(|bound| bound.session_id == session_id && bound.workspace == workspace)
+        {
+            return true;
+        }
+        self.once.iter().any(|((t, k, _), bound)| {
+            bound.session_id == session_id
+                && bound.workspace == workspace
+                && t == thread
+                && matches!(k, ShareTarget::UseDisplay(name) if name == display)
+        })
+    }
+
+    /// Checks whether `thread` may capture `target` (window or display) on a
+    /// thread's Wayland socket (ADR 0047). Accepts YOLO mode, a live capture
+    /// Allowance or any matching one-shot capture Share, or a live use Share
+    /// for the same window or its display (on the workspace where `use_display`
+    /// was granted).
+    pub(crate) fn is_capture_authorized_wayland(
+        &self,
+        thread: &str,
+        target: &ShareTarget,
+        window_display_and_workspace: Option<(&str, u32)>,
+        current_workspace: u32,
+    ) -> bool {
+        let session_id = self.agent_session;
+        if self.yolo_mode {
+            return true;
+        }
+        let allow_key = (thread.to_string(), target.clone());
+        if self
+            .allowances
+            .get(&allow_key)
+            .is_some_and(|bound| bound.session_id == session_id)
+        {
+            return true;
+        }
+        if self
+            .once
+            .iter()
+            .any(|((t, k, _), bound)| bound.session_id == session_id && t == thread && k == target)
+        {
+            return true;
+        }
+        match target {
+            ShareTarget::Window(surface) => {
+                if self.has_live_use_window(session_id, thread, *surface) {
+                    return true;
+                }
+                if let Some((display, workspace)) = window_display_and_workspace
+                    && self.has_live_use_display(session_id, thread, display, workspace)
+                {
+                    return true;
+                }
+                false
+            }
+            ShareTarget::Display(name) => self.has_live_use_display(session_id, thread, name, current_workspace),
+            _ => false,
+        }
+    }
+
+    /// Whether `thread` may see the window `surface` under a share that is
+    /// not used up by a take: YOLO mode, a window allowance, or a live use
+    /// share for the window or its display.
+    pub(crate) fn has_standing_window_share(
+        &self,
+        thread: &str,
+        surface: SurfaceId,
+        window_display_and_workspace: Option<(&str, u32)>,
+    ) -> bool {
+        let session_id = self.agent_session;
+        self.yolo_mode
+            || self
+                .allowances
+                .get(&(thread.to_string(), ShareTarget::Window(surface)))
+                .is_some_and(|bound| bound.session_id == session_id)
+            || self.has_live_use_window(session_id, thread, surface)
+            || window_display_and_workspace
+                .is_some_and(|(display, workspace)| self.has_live_use_display(session_id, thread, display, workspace))
+    }
+
+    /// Consumes one matching one-shot capture share when that was what
+    /// authorized a Wayland capture. Allowances, YOLO mode, and live use
+    /// shares are never consumed by captures.
+    pub(crate) fn consume_capture_once_wayland(
+        &mut self,
+        thread: &str,
+        target: &ShareTarget,
+        window_display_and_workspace: Option<(&str, u32)>,
+        current_workspace: u32,
+    ) {
+        let session_id = self.agent_session;
+        if self.yolo_mode {
+            return;
+        }
+        let allow_key = (thread.to_string(), target.clone());
+        if self
+            .allowances
+            .get(&allow_key)
+            .is_some_and(|bound| bound.session_id == session_id)
+        {
+            return;
+        }
+        match target {
+            ShareTarget::Window(surface) => {
+                if self.has_live_use_window(session_id, thread, *surface) {
+                    return;
+                }
+                if let Some((display, workspace)) = window_display_and_workspace
+                    && self.has_live_use_display(session_id, thread, display, workspace)
+                {
+                    return;
+                }
+            }
+            ShareTarget::Display(name) if self.has_live_use_display(session_id, thread, name, current_workspace) => {
+                return;
+            }
+            _ => {}
+        }
+        // Prefer an untokened one-shot grant; otherwise consume the lexicographically smallest matching token for determinism.
+        let key_to_remove = if self
+            .once
+            .get(&(thread.to_string(), target.clone(), None))
+            .is_some_and(|b| b.session_id == session_id)
+        {
+            Some((thread.to_string(), target.clone(), None))
+        } else {
+            self.once
+                .iter()
+                .filter(|((t, k, _), b)| b.session_id == session_id && t == thread && k == target)
+                .map(|(k, _)| k.clone())
+                .min()
+        };
+        if let Some(key) = key_to_remove {
+            self.once.remove(&key);
+        }
+    }
+
+    /// Checks whether `thread` may send Agent input to `surface` on
+    /// `(window_display, window_workspace)`. Read-only capture shares
+    /// (`Window` / `Display`) never satisfy use, and `UseDisplay` shares only
+    /// cover the workspace that was showing when granted.
+    pub(crate) fn authorize_use(
+        &self,
+        thread: &str,
+        surface: SurfaceId,
+        window_display_and_workspace: Option<(&str, u32)>,
+    ) -> UseAuthorization {
+        let session_id = self.agent_session;
+        if self.yolo_mode {
+            return UseAuthorization::Yolo;
+        }
+        if self.has_live_use_window(session_id, thread, surface) {
+            return UseAuthorization::Window;
+        }
+        if let Some((display, workspace)) = window_display_and_workspace
+            && self.has_live_use_display(session_id, thread, display, workspace)
+        {
+            return UseAuthorization::Display(display.to_string());
+        }
+        UseAuthorization::Denied
+    }
+
+    /// Ends all turn-scoped (`once`) use shares for `thread`.
+    pub(crate) fn end_turn_use_shares(&mut self, thread: &str) {
+        self.once.retain(|(t, target, _), _| !(t == thread && target.is_use()));
+    }
+
+    pub(crate) fn allowances_json(&self) -> String {
+        let mut entries: Vec<(&String, &ShareTarget)> = self.allowances.keys().map(|(t, k)| (t, k)).collect();
+        entries.sort_by(|(ta, ka), (tb, kb)| ta.cmp(tb).then_with(|| ka.cmp(kb)));
+        let items: Vec<String> = entries
+            .into_iter()
+            .map(|(thread, target)| {
+                format!(
+                    r#"{{"thread":{},"kind":{},"target":{}}}"#,
+                    quote(thread),
+                    quote(target.kind_str()),
+                    target.target_json()
+                )
+            })
+            .collect();
+        format!("[{}]", items.join(","))
+    }
+
+    /// Active turn-scoped (`once`) use shares held in memory, deduplicated by `(thread, target)`.
+    pub(crate) fn turn_uses_json(&self) -> String {
+        let mut entries: Vec<(&String, &ShareTarget)> = self
+            .once
+            .keys()
+            .filter(|(_, target, _)| target.is_use())
+            .map(|(t, k, _)| (t, k))
+            .collect();
+        entries.sort_by(|(ta, ka), (tb, kb)| ta.cmp(tb).then_with(|| ka.cmp(kb)));
+        entries.dedup();
+        let items: Vec<String> = entries
+            .into_iter()
+            .map(|(thread, target)| {
+                format!(
+                    r#"{{"thread":{},"kind":{},"target":{}}}"#,
+                    quote(thread),
+                    quote(target.kind_str()),
+                    target.target_json()
+                )
+            })
+            .collect();
+        format!("[{}]", items.join(","))
+    }
+}
+
+mod control;
+mod outlines;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn share_once_is_consumed_while_allowance_persists_and_respects_consumer() {
+        let mut shares = Shares::default();
+        assert!(!shares.authorize(1, "t-1", &ShareTarget::Clipboard, None));
+
+        let grant = ShareGrant {
+            session_id: 1,
+            workspace: 1,
+        };
+        shares.once.insert(("t-1".into(), ShareTarget::Clipboard, None), grant);
+        assert!(!shares.is_authorized(2, "t-1", &ShareTarget::Clipboard, None));
+        assert!(!shares.authorize(2, "t-1", &ShareTarget::Clipboard, None));
+        assert!(shares.authorize(1, "t-1", &ShareTarget::Clipboard, None));
+        assert!(!shares.authorize(1, "t-1", &ShareTarget::Clipboard, None));
+
+        shares
+            .once
+            .insert(("t-1".into(), ShareTarget::Clipboard, Some("req-a".into())), grant);
+        shares
+            .once
+            .insert(("t-1".into(), ShareTarget::Clipboard, Some("req-b".into())), grant);
+        assert!(!shares.authorize(1, "t-1", &ShareTarget::Clipboard, None));
+        assert!(!shares.authorize(1, "t-1", &ShareTarget::Clipboard, Some("req-wrong")));
+        assert!(shares.authorize(1, "t-1", &ShareTarget::Clipboard, Some("req-a")));
+        assert!(!shares.authorize(1, "t-1", &ShareTarget::Clipboard, Some("req-a")));
+        assert!(shares.authorize(1, "t-1", &ShareTarget::Clipboard, Some("req-b")));
+
+        shares.allowances.insert(("t-1".into(), ShareTarget::Clipboard), grant);
+        assert!(!shares.authorize(2, "t-1", &ShareTarget::Clipboard, None));
+        assert!(shares.authorize(1, "t-1", &ShareTarget::Clipboard, None));
+        assert!(shares.authorize(1, "t-1", &ShareTarget::Clipboard, Some("any-tok")));
+        assert!(!shares.authorize(1, "t-2", &ShareTarget::Clipboard, None));
+    }
+
+    #[test]
+    fn use_display_share_is_pinned_to_granted_workspace() {
+        let mut shares = Shares {
+            agent_session: 1,
+            ..Default::default()
+        };
+        let surf_w1: SurfaceId = 10;
+        let surf_w2: SurfaceId = 20;
+        shares.allowances.insert(
+            ("t-1".into(), ShareTarget::UseDisplay("DP-1".into())),
+            ShareGrant {
+                session_id: 1,
+                workspace: 1,
+            },
+        );
+        assert_eq!(
+            shares.authorize_use("t-1", surf_w1, Some(("DP-1", 1))),
+            UseAuthorization::Display("DP-1".into())
+        );
+        assert!(shares.is_capture_authorized_wayland("t-1", &ShareTarget::Window(surf_w1), Some(("DP-1", 1)), 2));
+        assert_eq!(
+            shares.authorize_use("t-1", surf_w2, Some(("DP-1", 2))),
+            UseAuthorization::Denied
+        );
+        assert!(!shares.is_capture_authorized_wayland("t-1", &ShareTarget::Window(surf_w2), Some(("DP-1", 2)), 2));
+        assert!(!shares.is_capture_authorized_wayland("t-1", &ShareTarget::Display("DP-1".into()), None, 2));
+        assert!(shares.is_capture_authorized_wayland("t-1", &ShareTarget::Display("DP-1".into()), None, 1));
+        assert_eq!(shares.authorize_use("t-1", surf_w1, None), UseAuthorization::Denied);
+    }
+
+    #[test]
+    fn human_input_window_expires_and_clears() {
+        let mut shares = Shares::default();
+        let now = Instant::now();
+        assert!(!shares.has_recent_human_input(now));
+        shares.last_human_input = Some(now);
+        assert!(shares.has_recent_human_input(now + Duration::from_secs(4)));
+        assert!(!shares.has_recent_human_input(now + HUMAN_INPUT_WINDOW + Duration::from_millis(1)));
+        shares.clear_human_input();
+        assert!(!shares.has_recent_human_input(now));
+    }
+}

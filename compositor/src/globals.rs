@@ -76,7 +76,7 @@ pub(crate) struct Globals {
 }
 
 impl Globals {
-    pub fn get(&self, name: u32) -> Option<&Global> {
+    pub(crate) fn get(&self, name: u32) -> Option<&Global> {
         self.list.iter().find(|global| global.name == name)
     }
 }
@@ -253,7 +253,7 @@ impl State {
         };
         if kind == GlobalKind::ForeignToplevelList {
             let list_id = self.prepare_foreign_toplevel_list(client_id, id.id)?;
-            let client = self.clients.get_mut(&client_id).expect("checked above");
+            let client = self.dispatching_client(client_id);
             client.create(
                 fulcrum_wire::NewId(id.id),
                 interface,
@@ -266,7 +266,7 @@ impl State {
         }
         if kind == GlobalKind::WlrToplevelManager {
             let manager = self.prepare_wlr_toplevel_manager(client_id, registry)?;
-            let client = self.clients.get_mut(&client_id).expect("checked above");
+            let client = self.dispatching_client(client_id);
             client.create(
                 fulcrum_wire::NewId(id.id),
                 interface,
@@ -304,7 +304,7 @@ impl State {
         if kind == GlobalKind::AgentTreeBridge {
             self.prepare_tree_bridge(registry)?;
         }
-        let client = self.clients.get_mut(&client_id).expect("checked above");
+        let client = self.dispatching_client(client_id);
         client.create(fulcrum_wire::NewId(id.id), interface, info, id.version, object_kind)?;
         match kind {
             GlobalKind::Output(output) => self.output_bound(client_id, id.id, output),

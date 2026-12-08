@@ -6,10 +6,8 @@
 //! local control socket so the guest check can drive `crowbar_agent_v1` ops
 //! while QEMU injects real human input.
 
-#![forbid(unsafe_code)]
-
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, hash_map::Entry},
     fs::Permissions,
     io::{BufRead, BufReader, Write},
     os::unix::{
@@ -536,13 +534,15 @@ fn ensure_thread<'a>(
     thread_paths: &mut HashMap<String, String>,
     thread: &str,
 ) -> Result<&'a mut ThreadOpsClient, Error> {
-    if !threads.contains_key(thread) {
-        let path = manager.create_thread_socket(thread)?;
-        let client = ThreadOpsClient::connect(Path::new(&path))?;
-        thread_paths.insert(thread.to_string(), path);
-        threads.insert(thread.to_string(), client);
+    match threads.entry(thread.to_string()) {
+        Entry::Occupied(entry) => Ok(entry.into_mut()),
+        Entry::Vacant(entry) => {
+            let path = manager.create_thread_socket(thread)?;
+            let client = ThreadOpsClient::connect(Path::new(&path))?;
+            thread_paths.insert(thread.to_string(), path);
+            Ok(entry.insert(client))
+        }
     }
-    Ok(threads.get_mut(thread).expect("inserted thread"))
 }
 
 fn handle_command(

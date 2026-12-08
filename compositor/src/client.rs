@@ -18,10 +18,10 @@ use fulcrum_wire::{
 
 use crate::{identity::Identity, log};
 
-pub type ClientId = u64;
+pub(crate) type ClientId = u64;
 
 /// The most objects one client may hold at once.
-pub const MAX_OBJECTS: usize = 16 * 1024;
+pub(crate) const MAX_OBJECTS: usize = 16 * 1024;
 
 /// What an object is, and the compositor's state for it.
 #[derive(Debug)]
@@ -31,7 +31,6 @@ pub(crate) enum ObjectKind {
     Callback,
     /// A `wl_output`, for the output with this number. Surfaces read it when
     /// they enter outputs.
-    #[allow(dead_code)]
     Output(u64),
     Compositor,
     Surface(crate::surface::SurfaceId),
@@ -191,7 +190,7 @@ pub(crate) struct ProtocolError {
 }
 
 impl Client {
-    pub fn new(id: ClientId, stream: UnixStream, identity: Identity) -> std::io::Result<Self> {
+    pub(crate) fn new(id: ClientId, stream: UnixStream, identity: Identity) -> std::io::Result<Self> {
         let mut objects = HashMap::new();
         objects.insert(
             1,
@@ -218,7 +217,7 @@ impl Client {
 
     /// Queues an event on one of this client's objects. A client that
     /// stopped reading is doomed rather than given more.
-    pub fn send(&mut self, object: u32, event: impl Encode) {
+    pub(crate) fn send(&mut self, object: u32, event: impl Encode) {
         if self.doomed {
             return;
         }
@@ -237,7 +236,7 @@ impl Client {
     }
 
     /// Sends the protocol error and dooms the client.
-    pub fn post_error(&mut self, error: ProtocolError) {
+    pub(crate) fn post_error(&mut self, error: ProtocolError) {
         if self.doomed {
             return;
         }
@@ -260,7 +259,7 @@ impl Client {
     }
 
     /// Makes an object with an ID the client chose.
-    pub fn create(
+    pub(crate) fn create(
         &mut self,
         id: NewId,
         interface: Cow<'static, str>,
@@ -296,7 +295,7 @@ impl Client {
 
     /// Makes an object whose ID the compositor chooses, as for a buffer an
     /// event hands the client. Its IDs start at [`SERVER_ID_START`].
-    pub fn create_server_object(
+    pub(crate) fn create_server_object(
         &mut self,
         interface: Cow<'static, str>,
         info: Option<&'static InterfaceInfo>,
@@ -328,14 +327,14 @@ impl Client {
     }
 
     /// Destroys an object and tells the client its ID is free.
-    pub fn destroy(&mut self, id: u32) {
+    pub(crate) fn destroy(&mut self, id: u32) {
         if self.objects.remove(&id).is_some() && id < SERVER_ID_START {
             self.send(1, wl_display::Event::DeleteId { id });
         }
     }
 
     /// The client's `wl_output` objects for one output.
-    pub fn outputs_bound(&self, output: u64) -> Vec<u32> {
+    pub(crate) fn outputs_bound(&self, output: u64) -> Vec<u32> {
         self.objects
             .iter()
             .filter(|(_, object)| matches!(object.kind, ObjectKind::Output(number) if number == output))
@@ -344,7 +343,7 @@ impl Client {
     }
 
     /// The IDs of this client's registries.
-    pub fn registries(&self) -> Vec<u32> {
+    pub(crate) fn registries(&self) -> Vec<u32> {
         self.objects
             .iter()
             .filter(|(_, object)| matches!(object.kind, ObjectKind::Registry))
@@ -353,7 +352,7 @@ impl Client {
     }
 
     /// Tells each of the client's registries about a global.
-    pub fn announce(&mut self, name: u32, interface: &str, version: u32) {
+    pub(crate) fn announce(&mut self, name: u32, interface: &str, version: u32) {
         for registry in self.registries() {
             self.send(
                 registry,
@@ -366,7 +365,7 @@ impl Client {
         }
     }
 
-    pub fn fail(&mut self, error: &ConnectionError) {
+    pub(crate) fn fail(&mut self, error: &ConnectionError) {
         if !self.doomed {
             log::debug!("client {}: {error}", self.id);
             self.doomed = true;

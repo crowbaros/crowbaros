@@ -373,7 +373,7 @@ impl Device {
             ioctl(
                 &self.fd,
                 Updater::<{ opcode::read_write::<GetCap>(DRM, 0x0c) }, _>::new(&mut cap),
-            )?
+            )?;
         };
         Ok(cap.value)
     }
@@ -398,7 +398,7 @@ impl Device {
             ioctl(
                 &self.fd,
                 Updater::<{ opcode::read_write::<CardRes>(DRM, 0xa0) }, _>::new(&mut res),
-            )?
+            )?;
         };
         let mut crtcs: Vec<u32> = list(res.count_crtcs);
         let mut connectors: Vec<u32> = list(res.count_connectors);
@@ -414,7 +414,7 @@ impl Device {
             ioctl(
                 &self.fd,
                 Updater::<{ opcode::read_write::<CardRes>(DRM, 0xa0) }, _>::new(&mut again),
-            )?
+            )?;
         };
         crtcs.truncate(again.count_crtcs.min(res.count_crtcs) as usize);
         connectors.truncate(again.count_connectors.min(res.count_connectors) as usize);
@@ -579,7 +579,7 @@ impl Device {
     }
 
     /// The bytes of a property blob, as a connector's `EDID`.
-    pub fn blob(&self, blob_id: u32) -> io::Result<Vec<u8>> {
+    fn blob(&self, blob_id: u32) -> io::Result<Vec<u8>> {
         let mut first = GetBlob {
             blob_id,
             ..Default::default()
@@ -627,7 +627,7 @@ impl Device {
     /// A blob holding a mode, for a CRTC's `MODE_ID`.
     pub fn mode_blob(&self, mode: &ModeInfo) -> io::Result<u32> {
         let mut blob = CreateBlob {
-            data: mode as *const ModeInfo as u64,
+            data: std::ptr::from_ref(mode) as u64,
             length: size_of::<ModeInfo>() as u32,
             blob_id: 0,
         };
@@ -829,11 +829,13 @@ impl Device {
         let mut sorted = changes.to_vec();
         sorted.sort_by_key(|(object, _, _)| *object);
         for (object, property, value) in sorted {
-            if objects.last() != Some(&object) {
-                objects.push(object);
-                counts.push(0);
+            match counts.last_mut() {
+                Some(count) if objects.last() == Some(&object) => *count += 1,
+                _ => {
+                    objects.push(object);
+                    counts.push(1);
+                }
             }
-            *counts.last_mut().expect("pushed above") += 1;
             properties.push(property);
             values.push(value);
         }
@@ -861,7 +863,7 @@ impl Device {
             ioctl(
                 &self.fd,
                 Updater::<{ opcode::read_write::<Atomic>(DRM, 0xbc) }, _>::new(&mut atomic),
-            )?
+            )?;
         };
         Ok(())
     }
@@ -878,21 +880,22 @@ impl Device {
         let mut flips = Vec::new();
         let mut at = 0;
         // drm_event_vblank layout: type (0), length (4), user_data (8), time (16, 20), sequence (24), crtc (28).
-        while at + 8 <= read {
-            let kind = u32::from_ne_bytes(buffer[at..at + 4].try_into().expect("four bytes"));
-            let length = u32::from_ne_bytes(buffer[at + 4..at + 8].try_into().expect("four bytes")) as usize;
+        while let Some(header) = buffer.get(at..read).and_then(|rest| rest.first_chunk::<8>()) {
+            let [k0, k1, k2, k3, l0, l1, l2, l3] = *header;
+            let kind = u32::from_ne_bytes([k0, k1, k2, k3]);
+            let length = u32::from_ne_bytes([l0, l1, l2, l3]) as usize;
             if length < 8 || at + length > read {
                 break;
             }
-            if kind == EVENT_FLIP_COMPLETE && length >= 32 {
-                let word = |offset: usize| {
-                    u32::from_ne_bytes(buffer[at + offset..at + offset + 4].try_into().expect("four bytes"))
-                };
+            if kind == EVENT_FLIP_COMPLETE
+                && let Some(body) = buffer.get(at..at + length).and_then(|event| event.first_chunk::<32>())
+            {
+                let words = body.as_chunks::<4>().0;
                 flips.push(Flip {
-                    seconds: word(16),
-                    microseconds: word(20),
-                    sequence: word(24),
-                    crtc: word(28),
+                    seconds: u32::from_ne_bytes(words[4]),
+                    microseconds: u32::from_ne_bytes(words[5]),
+                    sequence: u32::from_ne_bytes(words[6]),
+                    crtc: u32::from_ne_bytes(words[7]),
                 });
             }
             at += length;

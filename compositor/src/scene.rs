@@ -22,24 +22,24 @@ use crate::{
 pub const FRAME_WIDTH: i32 = 2;
 /// The width of the brief accent outline drawn around a captured window or
 /// display on every take (ADR 0044), in logical pixels.
-pub const CAPTURE_OUTLINE_WIDTH: i32 = 4;
+pub(crate) const CAPTURE_OUTLINE_WIDTH: i32 = 4;
 /// Inner highlight width drawn inside [`CAPTURE_OUTLINE_WIDTH`] so a capture
 /// outline is unmistakable even on a window that already holds focus.
-pub const CAPTURE_OUTLINE_INNER_WIDTH: i32 = 2;
+pub(crate) const CAPTURE_OUTLINE_INNER_WIDTH: i32 = 2;
 /// High-contrast inner highlight colour for the capture outline ring.
 pub const CAPTURE_OUTLINE_INNER: u32 = 0xfff5_fafc;
 /// Outer accent width of the standing outline drawn inside a window while the
 /// Agent's pointer is at work in it (ADR 0046), in logical pixels.
-pub const USE_OUTLINE_OUTER_WIDTH: i32 = 2;
+pub(crate) const USE_OUTLINE_OUTER_WIDTH: i32 = 2;
 /// Contrast seam width between the outer and inner rings of the standing use
 /// outline, in logical pixels.
-pub const USE_OUTLINE_GAP_WIDTH: i32 = 1;
+pub(crate) const USE_OUTLINE_GAP_WIDTH: i32 = 1;
 /// Inner accent width of the standing use outline, in logical pixels.
-pub const USE_OUTLINE_INNER_WIDTH: i32 = 2;
+pub(crate) const USE_OUTLINE_INNER_WIDTH: i32 = 2;
 /// Logical width and height of the compositor-drawn Agent's pointer sprite.
-pub const AGENT_POINTER_SIZE: i32 = 24;
+pub(crate) const AGENT_POINTER_SIZE: i32 = 24;
 /// Logical hotspot offset `(x, y)` of the Agent's pointer arrow tip.
-pub const AGENT_POINTER_HOTSPOT: (i32, i32) = (1, 1);
+pub(crate) const AGENT_POINTER_HOTSPOT: (i32, i32) = (1, 1);
 /// Dark outer contour colour for the Agent's pointer sprite.
 const AGENT_POINTER_OUTLINE: u32 = 0xff08_0d12;
 /// High-contrast inner rim colour for the Agent's pointer sprite.

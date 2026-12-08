@@ -1,0 +1,487 @@
+use std::{io, rc::Rc};
+
+use fulcrum_sys::{
+    drm::{
+        Change, Device, DumbBuffer, FORMAT_ARGB8888, FORMAT_XRGB8888, ModeInfo, OBJECT_CONNECTOR, OBJECT_CRTC,
+        OBJECT_PLANE,
+    },
+    gbm,
+    gles::{Dmabuf, DmabufPlane, Gles, Target},
+};
+
+use super::Tty;
+use crate::{State, damage::DamageTracker, log, render::Renderer, xcursor::CursorImage};
+
+/// The property IDs a monitor's commits set.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Props {
+    pub(super) crtc_mode: u32,
+    pub(super) crtc_active: u32,
+    pub(super) connector_crtc: u32,
+    pub(super) plane_fb: u32,
+    pub(super) plane_crtc: u32,
+    pub(super) src_x: u32,
+    pub(super) src_y: u32,
+    pub(super) src_w: u32,
+    pub(super) src_h: u32,
+    pub(super) crtc_x: u32,
+    pub(super) crtc_y: u32,
+    pub(super) crtc_w: u32,
+    pub(super) crtc_h: u32,
+}
+
+pub(super) struct Monitor {
+    pub(super) output: u64,
+    pub(super) name: String,
+    pub(super) connector: u32,
+    pub(super) crtc: u32,
+    pub(super) plane: u32,
+    pub(super) mode: ModeInfo,
+    pub(super) mode_blob: u32,
+    pub(super) props: Props,
+    pub(super) buffers: Buffers,
+    /// Which buffer the display shows.
+    pub(super) front: usize,
+    /// The next commit must set the mode, as after a switch back.
+    pub(super) needs_modeset: bool,
+    pub(super) flip_pending: bool,
+    /// What each frame changed, for the GPU to draw only that.
+    pub(super) damage: DamageTracker,
+    /// The plane the pointer is shown on, where the display has one.
+    pub(super) cursor: Option<CursorPlane>,
+    /// How many frames have been drawn.
+    pub(super) frames: u64,
+    /// The modes the monitor can show.
+    pub(super) modes: Vec<ModeInfo>,
+    /// The buffers of the mode it showed before, until a commit of the new
+    /// one has replaced them on the display.
+    pub(super) retired: Option<Buffers>,
+}
+
+/// An image the cursor plane shows, and where its corner is.
+pub(super) type CursorShown = (Rc<CursorImage>, (i32, i32));
+
+/// The plane the display shows the pointer on, above the frame: moving the
+/// pointer moves the plane, and redraws no frame.
+pub(super) struct CursorPlane {
+    plane: u32,
+    fb: u32,
+    crtc: u32,
+    src: [u32; 4],
+    dst: [u32; 4],
+    /// `HOTSPOT_X` and `HOTSPOT_Y`, which a virtual GPU's cursor plane has:
+    /// its host draws the cursor, and needs the point that is the pointer.
+    hotspot: Option<[u32; 2]>,
+    /// The size of buffer it takes.
+    pub(super) size: (u32, u32),
+    buffers: [DumbBuffer; 2],
+    /// Which buffer it shows.
+    pub(super) front: usize,
+    /// What it shows: none while it is off.
+    pub(super) showing: Option<CursorShown>,
+}
+
+impl CursorPlane {
+    pub(super) fn shows(&self, wanted: Option<&CursorShown>) -> bool {
+        match (&self.showing, wanted) {
+            (None, None) => true,
+            (Some((image, at)), Some((wanted, wanted_at))) => Rc::ptr_eq(image, wanted) && at == wanted_at,
+            _ => false,
+        }
+    }
+
+    /// The changes that make it show what is wanted, on `crtc`. A new image
+    /// is written into the buffer it does not show: true if one was.
+    pub(super) fn changes(&mut self, crtc: u32, wanted: Option<&CursorShown>, changes: &mut Vec<Change>) -> bool {
+        let Some((image, at)) = wanted else {
+            changes.extend([(self.plane, self.fb, 0), (self.plane, self.crtc, 0)]);
+            return false;
+        };
+        let same_image = self
+            .showing
+            .as_ref()
+            .is_some_and(|(showing, _)| Rc::ptr_eq(showing, image));
+        let mut buffer = self.front;
+        if !same_image {
+            buffer = 1 - self.front;
+            let (width, height) = self.size;
+            let mut pixels = vec![0u32; (width * height) as usize];
+            let picture = &image.image;
+            for row in 0..picture.height.min(height as i32) {
+                let from = (row * picture.width) as usize;
+                let to = row as usize * width as usize;
+                let count = picture.width.min(width as i32) as usize;
+                pixels[to..to + count].copy_from_slice(&picture.pixels[from..from + count]);
+            }
+            self.buffers[buffer].write(&pixels, width);
+        }
+        let (width, height) = (u64::from(self.size.0), u64::from(self.size.1));
+        // Plane positions are signed values bit-cast to u64 for DRM atomic properties.
+        let position = |value: i32| i64::from(value) as u64;
+        changes.extend([
+            (self.plane, self.fb, u64::from(self.buffers[buffer].framebuffer)),
+            (self.plane, self.crtc, u64::from(crtc)),
+            (self.plane, self.src[0], 0),
+            (self.plane, self.src[1], 0),
+            (self.plane, self.src[2], width << 16),
+            (self.plane, self.src[3], height << 16),
+            (self.plane, self.dst[0], position(at.0)),
+            (self.plane, self.dst[1], position(at.1)),
+            (self.plane, self.dst[2], width),
+            (self.plane, self.dst[3], height),
+        ]);
+        if let Some([x, y]) = self.hotspot {
+            changes.extend([
+                (self.plane, x, image.hotspot.0.max(0) as u64),
+                (self.plane, y, image.hotspot.1.max(0) as u64),
+            ]);
+        }
+        !same_image
+    }
+}
+
+/// A monitor's two buffers: the one it shows, and the one drawn next.
+pub(super) enum Buffers {
+    /// Drawn by the CPU renderer.
+    Dumb([DumbBuffer; 2]),
+    /// Drawn by the GLES renderer.
+    Gpu([GpuBuffer; 2]),
+}
+
+pub(super) fn release(device: &Device, buffers: Buffers) {
+    match buffers {
+        Buffers::Dumb([first, second]) => {
+            device.destroy(first);
+            device.destroy(second);
+        }
+        Buffers::Gpu(buffers) => {
+            for buffer in buffers {
+                device.remove_framebuffer(buffer.framebuffer);
+            }
+        }
+    }
+}
+
+/// A GBM buffer the display scans out, and the target the GPU draws it as.
+pub(super) struct GpuBuffer {
+    // Declare `target` before `_buffer` so Rust drops the EGL target before its GBM buffer.
+    pub(super) target: Target,
+    _buffer: gbm::Buffer,
+    pub(super) framebuffer: u32,
+    /// The frame it holds, by the monitor's count: none until drawn.
+    pub(super) holds: Option<u64>,
+}
+
+/// The GPU, where it draws the monitors' frames.
+pub(super) struct Gpu {
+    pub(super) gbm: gbm::Device,
+    pub(super) renderer: Renderer,
+}
+
+impl Gpu {
+    pub(super) fn new(device: &Device) -> io::Result<Gpu> {
+        let gbm = gbm::Device::new(device.fd().try_clone_to_owned()?)?;
+        let gles = Gles::on_gbm(&gbm)?;
+        Ok(Gpu {
+            gbm,
+            renderer: Renderer::new(gles),
+        })
+    }
+
+    /// Two buffers the display can show and the GPU can draw into.
+    pub(super) fn buffers(&self, device: &Device, width: u32, height: u32) -> io::Result<[GpuBuffer; 2]> {
+        let make = || -> io::Result<GpuBuffer> {
+            let buffer = self.gbm.create_buffer(
+                width,
+                height,
+                FORMAT_XRGB8888,
+                &[],
+                gbm::USE_SCANOUT | gbm::USE_RENDERING,
+            )?;
+            let planes = buffer.planes();
+            let dmabuf = Dmabuf {
+                width: width as i32,
+                height: height as i32,
+                format: FORMAT_XRGB8888,
+                modifier: buffer.modifier(),
+                planes: planes
+                    .iter()
+                    .enumerate()
+                    .map(|(index, plane)| {
+                        Ok(DmabufPlane {
+                            fd: buffer.export(index)?,
+                            offset: plane.offset,
+                            stride: plane.stride,
+                        })
+                    })
+                    .collect::<io::Result<_>>()?,
+            };
+            let target = self.renderer.gles().target(&dmabuf)?;
+            let modifier =
+                (device.supports_modifiers() && buffer.modifier() != gbm::MODIFIER_INVALID).then(|| buffer.modifier());
+            let layout: Vec<(u32, u32, u32)> = planes
+                .iter()
+                .map(|plane| (plane.handle, plane.stride, plane.offset))
+                .collect();
+            let framebuffer = device.add_framebuffer(width, height, FORMAT_XRGB8888, &layout, modifier)?;
+            Ok(GpuBuffer {
+                target,
+                _buffer: buffer,
+                framebuffer,
+                holds: None,
+            })
+        };
+        let first = make()?;
+        match make() {
+            Ok(second) => Ok([first, second]),
+            Err(error) => {
+                device.remove_framebuffer(first.framebuffer);
+                Err(error)
+            }
+        }
+    }
+}
+
+impl Tty {
+    /// Lights every connected monitor that is not lit, and lets go of every
+    /// one that is gone.
+    pub(super) fn scan(&mut self, state: &mut State) {
+        let Ok((crtcs, connectors)) = self.device.resources() else {
+            return;
+        };
+        let connected: Vec<_> = connectors
+            .iter()
+            .filter_map(|id| self.device.connector(*id).ok())
+            .filter(|connector| connector.connected && !connector.modes.is_empty())
+            .collect();
+        let gone: Vec<usize> = self
+            .monitors
+            .iter()
+            .enumerate()
+            .filter(|(_, monitor)| !connected.iter().any(|connector| connector.id == monitor.connector))
+            .map(|(index, _)| index)
+            .rev()
+            .collect();
+        for index in gone {
+            let monitor = self.monitors.remove(index);
+            log::info!("output disconnected name={}", monitor.name);
+            self.turn_off(&monitor);
+            state.remove_output(monitor.output);
+            release(&self.device, monitor.buffers);
+            if let Some(retired) = monitor.retired {
+                release(&self.device, retired);
+            }
+            if let Some(cursor) = monitor.cursor {
+                for buffer in cursor.buffers {
+                    self.device.destroy(buffer);
+                }
+            }
+        }
+        let planes = self.device.planes().unwrap_or_default();
+        for connector in connected {
+            if self.monitors.iter().any(|monitor| monitor.connector == connector.id) {
+                continue;
+            }
+            let used: Vec<u32> = self.monitors.iter().map(|monitor| monitor.crtc).collect();
+            let possible = connector
+                .encoders
+                .iter()
+                .filter_map(|encoder| self.device.encoder_crtcs(*encoder).ok())
+                .fold(0, |mask, crtcs| mask | crtcs);
+            let Some((index, crtc)) = crtcs
+                .iter()
+                .copied()
+                .enumerate()
+                .find(|(index, crtc)| possible & (1 << index) != 0 && !used.contains(crtc))
+            else {
+                log::warning!("no CRTC is free for {}", connector.name());
+                continue;
+            };
+            let primary = planes.iter().find(|plane| {
+                plane.possible_crtcs & (1 << index) != 0
+                    && self
+                        .device
+                        .properties(plane.id, OBJECT_PLANE)
+                        .is_ok_and(|props| props.iter().any(|(name, _, value)| name == "type" && *value == 1))
+            });
+            let Some(plane) = primary.copied() else {
+                log::warning!("no primary plane for {}", connector.name());
+                continue;
+            };
+            let taken: Vec<u32> = self
+                .monitors
+                .iter()
+                .filter_map(|monitor| monitor.cursor.as_ref().map(|cursor| cursor.plane))
+                .collect();
+            let cursor = planes
+                .iter()
+                .find(|plane| {
+                    plane.possible_crtcs & (1 << index) != 0
+                        && !taken.contains(&plane.id)
+                        && self
+                            .device
+                            .properties(plane.id, OBJECT_PLANE)
+                            .is_ok_and(|props| props.iter().any(|(name, _, value)| name == "type" && *value == 2))
+                })
+                .map(|plane| plane.id);
+            let identity = self
+                .device
+                .edid(connector.id)
+                .and_then(|edid| crate::edid::identity(&edid))
+                .unwrap_or_else(|| connector.name());
+            let saved = state.saved_mode(&identity).and_then(|(width, height, refresh)| {
+                connector.modes.iter().find(|mode| {
+                    (i32::from(mode.hdisplay), i32::from(mode.vdisplay)) == (width, height)
+                        && (refresh == 0 || mode.refresh_millihertz() == refresh)
+                })
+            });
+            let mode = *saved
+                .or_else(|| connector.modes.iter().find(|mode| mode.preferred()))
+                .unwrap_or(&connector.modes[0]);
+            match self.light(state, &connector, crtc, (plane.id, cursor), mode, &identity) {
+                Ok(monitor) => self.monitors.push(monitor),
+                Err(error) => log::warning!("could not light {}: {error}", connector.name()),
+            }
+        }
+    }
+
+    fn light(
+        &mut self,
+        state: &mut State,
+        connector: &fulcrum_sys::drm::Connector,
+        crtc: u32,
+        (plane, cursor): (u32, Option<u32>),
+        mode: ModeInfo,
+        identity: &str,
+    ) -> io::Result<Monitor> {
+        let find = |object, kind, name: &str| -> io::Result<u32> {
+            self.device
+                .properties(object, kind)?
+                .into_iter()
+                .find(|(property, _, _)| property == name)
+                .map(|(_, id, _)| id)
+                .ok_or_else(|| io::Error::other(format!("no {name} property")))
+        };
+        let props = Props {
+            crtc_mode: find(crtc, OBJECT_CRTC, "MODE_ID")?,
+            crtc_active: find(crtc, OBJECT_CRTC, "ACTIVE")?,
+            connector_crtc: find(connector.id, OBJECT_CONNECTOR, "CRTC_ID")?,
+            plane_fb: find(plane, OBJECT_PLANE, "FB_ID")?,
+            plane_crtc: find(plane, OBJECT_PLANE, "CRTC_ID")?,
+            src_x: find(plane, OBJECT_PLANE, "SRC_X")?,
+            src_y: find(plane, OBJECT_PLANE, "SRC_Y")?,
+            src_w: find(plane, OBJECT_PLANE, "SRC_W")?,
+            src_h: find(plane, OBJECT_PLANE, "SRC_H")?,
+            crtc_x: find(plane, OBJECT_PLANE, "CRTC_X")?,
+            crtc_y: find(plane, OBJECT_PLANE, "CRTC_Y")?,
+            crtc_w: find(plane, OBJECT_PLANE, "CRTC_W")?,
+            crtc_h: find(plane, OBJECT_PLANE, "CRTC_H")?,
+        };
+        let (width, height) = (u32::from(mode.hdisplay), u32::from(mode.vdisplay));
+        let gpu_buffers = self.gpu.as_ref().map(|gpu| gpu.buffers(&self.device, width, height));
+        let buffers = match gpu_buffers {
+            Some(Ok(buffers)) => Buffers::Gpu(buffers),
+            other => {
+                if let Some(Err(error)) = other {
+                    log::warning!("the GPU cannot draw {}, so the CPU does: {error}", connector.name());
+                }
+                Buffers::Dumb([
+                    self.device.dumb_buffer(width, height)?,
+                    self.device.dumb_buffer(width, height)?,
+                ])
+            }
+        };
+        let cursor = match (cursor, &buffers) {
+            (Some(id), Buffers::Gpu(_)) => match self.cursor_plane(id) {
+                Ok(plane) => Some(plane),
+                Err(error) => {
+                    log::warning!("the pointer is drawn with the frame on {}: {error}", connector.name());
+                    None
+                }
+            },
+            _ => None,
+        };
+        let mode_blob = self.device.mode_blob(&mode)?;
+        let name = connector.name();
+        let refresh = mode.refresh_millihertz();
+        let output = state.add_output(&name, (width as i32, height as i32), refresh);
+        let modes = connector
+            .modes
+            .iter()
+            .map(|mode| {
+                (
+                    i32::from(mode.hdisplay),
+                    i32::from(mode.vdisplay),
+                    mode.refresh_millihertz(),
+                )
+            })
+            .collect();
+        state.identify_output(output, identity, modes, connector.mm_size);
+        let pointer = if cursor.is_some() { "cursor-plane" } else { "frame" };
+        log::info!("output connected name={name} size={width}x{height} refresh={refresh} pointer={pointer}");
+        Ok(Monitor {
+            output,
+            name,
+            connector: connector.id,
+            crtc,
+            plane,
+            mode,
+            mode_blob,
+            props,
+            buffers,
+            front: 1,
+            needs_modeset: true,
+            flip_pending: false,
+            damage: DamageTracker::default(),
+            frames: 0,
+            cursor,
+            modes: connector.modes.clone(),
+            retired: None,
+        })
+    }
+
+    /// A cursor plane's properties and two buffers of the size it takes.
+    fn cursor_plane(&self, plane: u32) -> io::Result<CursorPlane> {
+        let find = |name: &str| -> io::Result<u32> {
+            self.device
+                .properties(plane, OBJECT_PLANE)?
+                .into_iter()
+                .find(|(property, _, _)| property == name)
+                .map(|(_, id, _)| id)
+                .ok_or_else(|| io::Error::other(format!("no {name} property")))
+        };
+        let size = self.device.cursor_size();
+        Ok(CursorPlane {
+            plane,
+            fb: find("FB_ID")?,
+            crtc: find("CRTC_ID")?,
+            src: [find("SRC_X")?, find("SRC_Y")?, find("SRC_W")?, find("SRC_H")?],
+            dst: [find("CRTC_X")?, find("CRTC_Y")?, find("CRTC_W")?, find("CRTC_H")?],
+            hotspot: find("HOTSPOT_X").and_then(|x| Ok([x, find("HOTSPOT_Y")?])).ok(),
+            size,
+            buffers: [
+                self.device.dumb_buffer_in(size.0, size.1, FORMAT_ARGB8888)?,
+                self.device.dumb_buffer_in(size.0, size.1, FORMAT_ARGB8888)?,
+            ],
+            front: 0,
+            showing: None,
+        })
+    }
+
+    fn turn_off(&self, monitor: &Monitor) {
+        let mut changes: Vec<Change> = vec![
+            (monitor.connector, monitor.props.connector_crtc, 0),
+            (monitor.crtc, monitor.props.crtc_active, 0),
+            (monitor.crtc, monitor.props.crtc_mode, 0),
+            (monitor.plane, monitor.props.plane_fb, 0),
+            (monitor.plane, monitor.props.plane_crtc, 0),
+        ];
+        // A plane may not stay on a CRTC that is off.
+        if let Some(cursor) = &monitor.cursor {
+            changes.extend([(cursor.plane, cursor.fb, 0), (cursor.plane, cursor.crtc, 0)]);
+        }
+        if let Err(error) = self.device.commit(&changes, true, false) {
+            log::warning!("could not turn {} off: {error}", monitor.name);
+        }
+    }
+}

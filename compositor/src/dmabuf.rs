@@ -44,20 +44,20 @@ use crate::{
 };
 
 /// The `zwp_linux_dmabuf_v1` version Fulcrum offers.
-pub const DMABUF_VERSION: u32 = 4;
+pub(crate) const DMABUF_VERSION: u32 = 4;
 
 const fn fourcc(code: &[u8; 4]) -> u32 {
     u32::from_le_bytes(*code)
 }
 
-pub const FOURCC_XRGB8888: u32 = fourcc(b"XR24");
-pub const FOURCC_ARGB8888: u32 = fourcc(b"AR24");
+pub(crate) const FOURCC_XRGB8888: u32 = fourcc(b"XR24");
+pub(crate) const FOURCC_ARGB8888: u32 = fourcc(b"AR24");
 /// Rows, with no tiling.
-pub const MODIFIER_LINEAR: u64 = 0;
+pub(crate) const MODIFIER_LINEAR: u64 = 0;
 
 /// What the compositor takes with no GPU's import, first in the format
 /// table. The CPU copies them.
-pub const FORMATS: [(u32, u64); 2] = [(FOURCC_XRGB8888, MODIFIER_LINEAR), (FOURCC_ARGB8888, MODIFIER_LINEAR)];
+pub(crate) const FORMATS: [(u32, u64); 2] = [(FOURCC_XRGB8888, MODIFIER_LINEAR), (FOURCC_ARGB8888, MODIFIER_LINEAR)];
 
 /// The most entries the format table holds: a tranche names them by 16-bit
 /// index.
@@ -66,6 +66,14 @@ const MAX_FORMATS: usize = 1 << 16;
 pub(crate) type ParamsId = u64;
 /// One renderable DRM fourcc and its supported format modifiers.
 pub(crate) type DmabufCaptureFormat = (u32, Vec<u64>);
+
+struct DmabufBufferSpec {
+    params_id: ParamsId,
+    width: i32,
+    height: i32,
+    fourcc: u32,
+    flags: u32,
+}
 
 /// One plane a client added.
 pub(crate) struct Plane {
@@ -228,7 +236,7 @@ impl State {
             zwp_linux_dmabuf_v1::Request::CreateParams { params_id } => {
                 self.dmabufs.next += 1;
                 let params = self.dmabufs.next;
-                let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+                let client = self.dispatching_client(client_id);
                 client.create(
                     params_id,
                     Cow::Borrowed(zwp_linux_buffer_params_v1::NAME),
@@ -261,7 +269,10 @@ impl State {
         })?;
         let (fd, size) = (table.try_clone(), *size);
         let device = self.dmabufs.device.to_ne_bytes().to_vec();
-        let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+        let indices: Vec<u8> = (0..self.dmabufs.formats.len())
+            .flat_map(|index| (index as u16).to_ne_bytes())
+            .collect();
+        let client = self.dispatching_client(client_id);
         client.create(
             id,
             Cow::Borrowed(zwp_linux_dmabuf_feedback_v1::NAME),
@@ -272,9 +283,6 @@ impl State {
         let Ok(fd) = fd else {
             return Ok(());
         };
-        let indices: Vec<u8> = (0..self.dmabufs.formats.len())
-            .flat_map(|index| (index as u16).to_ne_bytes())
-            .collect();
         client.send(id.0, zwp_linux_dmabuf_feedback_v1::Event::FormatTable { fd, size });
         client.send(
             id.0,
@@ -344,9 +352,19 @@ impl State {
                 height,
                 format,
                 flags,
-            } => match self.make_dmabuf_buffer(client_id, object, params_id, width, height, format, flags)? {
+            } => match self.make_dmabuf_buffer(
+                client_id,
+                object,
+                DmabufBufferSpec {
+                    params_id,
+                    width,
+                    height,
+                    fourcc: format,
+                    flags,
+                },
+            )? {
                 Some(made) => {
-                    let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+                    let client = self.dispatching_client(client_id);
                     let id = client.create_server_object(
                         Cow::Borrowed(wl_buffer::NAME),
                         Some(&wl_buffer::INFO),
@@ -357,7 +375,7 @@ impl State {
                     self.add_dmabuf_buffer(client_id, id, made, (width, height), format);
                 }
                 None => {
-                    let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+                    let client = self.dispatching_client(client_id);
                     client.send(object, zwp_linux_buffer_params_v1::Event::Failed);
                 }
             },
@@ -367,9 +385,19 @@ impl State {
                 height,
                 format,
                 flags,
-            } => match self.make_dmabuf_buffer(client_id, object, params_id, width, height, format, flags)? {
+            } => match self.make_dmabuf_buffer(
+                client_id,
+                object,
+                DmabufBufferSpec {
+                    params_id,
+                    width,
+                    height,
+                    fourcc: format,
+                    flags,
+                },
+            )? {
                 Some(made) => {
-                    let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+                    let client = self.dispatching_client(client_id);
                     client.create(
                         buffer_id,
                         Cow::Borrowed(wl_buffer::NAME),
@@ -396,17 +424,19 @@ impl State {
     /// the GPU where it takes it, or else mapped for the CPU to copy. A
     /// protocol error for what the protocol forbids; `None` for a buffer
     /// that is valid but that the compositor cannot show.
-    #[allow(clippy::too_many_arguments)]
     fn make_dmabuf_buffer(
         &mut self,
         client_id: ClientId,
         object: u32,
-        params_id: ParamsId,
-        width: i32,
-        height: i32,
-        fourcc: u32,
-        flags: u32,
+        spec: DmabufBufferSpec,
     ) -> Result<Option<Made>, ProtocolError> {
+        let DmabufBufferSpec {
+            params_id,
+            width,
+            height,
+            fourcc,
+            flags,
+        } = spec;
         let fail = |code, message: String| ProtocolError { object, code, message };
         self.may_make_buffer(client_id).map_err(|over| ProtocolError {
             object: 1,
@@ -414,7 +444,9 @@ impl State {
             message: format!("no buffer: {over}"),
         })?;
         let on_gpu = self.dmabufs.gpu.is_some();
-        let params = self.dmabufs.params.get_mut(&params_id).expect("checked by the caller");
+        let Some(params) = self.dmabufs.params.get_mut(&params_id) else {
+            return Ok(None);
+        };
         if params.used {
             return Err(fail(
                 zwp_linux_buffer_params_v1::error::ALREADY_USED,
@@ -490,7 +522,9 @@ impl State {
         if !readable {
             return Ok(None);
         }
-        let plane = planes.into_iter().next().expect("one plane");
+        let Ok([plane]) = <[Plane; 1]>::try_from(planes) else {
+            return Ok(None);
+        };
         let Some(size) = file_size(&plane.fd).and_then(|size| usize::try_from(size).ok()) else {
             return Ok(None);
         };

@@ -21,7 +21,7 @@ use rustix::fs::{CWD, FileType, Mode, OFlags, fstat, openat};
 use crate::{geometry::Rect, image::Image, log};
 
 /// Upper bound on any single system font file Fulcrum will read (16 MiB).
-pub const MAX_FONT_FILE_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_FONT_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Base's CrowbarOS UI and technical fonts, installed `0644 root:root` by
 /// `base/host/image.sh` (ADR 0055).
@@ -98,7 +98,7 @@ pub(crate) struct ShapedText {
 /// Opens a font file only if every directory from `/` down to the file and the
 /// file itself are owned by UID 0, writable by neither group nor others, not a
 /// symlink, and bounded by [`MAX_FONT_FILE_BYTES`].
-pub fn load_root_owned_font(path: &Path) -> Result<Vec<u8>, String> {
+pub(crate) fn load_root_owned_font(path: &Path) -> Result<Vec<u8>, String> {
     if !path.is_absolute() {
         return Err(format!("{}: font path must be absolute", path.display()));
     }
@@ -217,7 +217,7 @@ fn verify_root_dir(fd: &rustix::fd::OwnedFd, path: &Path) -> Result<(), String> 
 /// paragraph separators, and characters that draw nothing (soft hyphen,
 /// zero-width and tag characters), so an argument cannot hide text, reorder
 /// it, or forge a line in an ask card.
-pub fn sanitize_for_ask(raw: &str) -> String {
+pub(crate) fn sanitize_for_ask(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
         match ch {
@@ -467,7 +467,7 @@ impl TrustedFonts {
                 continue;
             }
             let baseline_y = origin.1 as f32 - scroll_y as f32 + run.line_y;
-            for glyph in run.glyphs.iter() {
+            for glyph in run.glyphs {
                 let physical = glyph.physical((origin.0 as f32, baseline_y), 1.0);
                 let Some(swash_img) = self.cache.get_image(&mut self.font_system, physical.cache_key) else {
                     continue;

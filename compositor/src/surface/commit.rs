@@ -1,0 +1,529 @@
+use std::borrow::Cow;
+
+use fulcrum_wire::{
+    ObjectId,
+    protocol::{
+        viewporter::wp_viewport,
+        wayland::{wl_callback, wl_compositor, wl_display, wl_region, wl_surface},
+    },
+};
+
+use super::{Content, DAMAGE_LOG, Pending, RegionId, Role, Surface, SurfaceId, pixel_bytes};
+use crate::{
+    State,
+    client::{ClientId, ObjectKind, ProtocolError},
+    geometry::{Rect, Region},
+    shm::BufferId,
+};
+
+impl State {
+    fn next_surface_resource(&mut self) -> u64 {
+        self.next_resource += 1;
+        self.next_resource
+    }
+
+    pub(crate) fn compositor_request(
+        &mut self,
+        client_id: ClientId,
+        version: u32,
+        request: wl_compositor::Request,
+    ) -> Result<(), ProtocolError> {
+        match request {
+            wl_compositor::Request::CreateSurface { id } => {
+                let surface = self.next_surface_resource();
+                let client = self.dispatching_client(client_id);
+                client.create(
+                    id,
+                    Cow::Borrowed(wl_surface::NAME),
+                    Some(&wl_surface::INFO),
+                    version,
+                    ObjectKind::Surface(surface),
+                )?;
+                self.surfaces.insert(
+                    surface,
+                    Surface {
+                        client: client_id,
+                        object: id.0,
+                        pending: Pending::default(),
+                        cached: None,
+                        current: super::Current::default(),
+                        role: Role::None,
+                        parent: None,
+                        stack: vec![surface],
+                        pending_stack: None,
+                        position: (0, 0),
+                        pending_position: None,
+                        sync: true,
+                        commits: 0,
+                        entered: Vec::new(),
+                        viewport: None,
+                        fractional_scale: None,
+                        fractional_sent: 0,
+                        syncobj: None,
+                    },
+                );
+                Ok(())
+            }
+            wl_compositor::Request::CreateRegion { id } => {
+                let region = self.next_surface_resource();
+                let client = self.dispatching_client(client_id);
+                client.create(
+                    id,
+                    Cow::Borrowed(wl_region::NAME),
+                    Some(&wl_region::INFO),
+                    version,
+                    ObjectKind::Region(region),
+                )?;
+                self.regions.insert(region, Region::default());
+                Ok(())
+            }
+            // Version 7, which is not offered; the dispatch refuses it first.
+            wl_compositor::Request::Release => Ok(()),
+        }
+    }
+
+    pub(crate) fn region_request(
+        &mut self,
+        object: u32,
+        region: RegionId,
+        request: wl_region::Request,
+    ) -> Result<(), ProtocolError> {
+        let (add, x, y, width, height) = match request {
+            wl_region::Request::Destroy => {
+                self.regions.remove(&region);
+                return Ok(());
+            }
+            wl_region::Request::Add { x, y, width, height } => (true, x, y, width, height),
+            wl_region::Request::Subtract { x, y, width, height } => (false, x, y, width, height),
+        };
+        let Some(region) = self.regions.get_mut(&region) else {
+            return Ok(());
+        };
+        if !region.apply(add, Rect::new(x, y, width, height)) {
+            return Err(ProtocolError {
+                object,
+                code: wl_display::error::NO_MEMORY,
+                message: "a region built from too many rectangles".into(),
+            });
+        }
+        Ok(())
+    }
+
+    /// The region an object names, copied, as `set_opaque_region` and
+    /// `set_input_region` take it.
+    fn region_of(&self, client_id: ClientId, object: Option<ObjectId>) -> Option<Region> {
+        let object = object?;
+        match self.clients.get(&client_id)?.objects.get(&object.0)?.kind {
+            ObjectKind::Region(region) => self.regions.get(&region).cloned(),
+            _ => None,
+        }
+    }
+
+    fn buffer_of(&self, client_id: ClientId, object: Option<ObjectId>) -> Option<BufferId> {
+        let object = object?;
+        match self.clients.get(&client_id)?.objects.get(&object.0)?.kind {
+            ObjectKind::Buffer(buffer) => Some(buffer),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn surface_of(&self, client_id: ClientId, object: ObjectId) -> Option<SurfaceId> {
+        match self.clients.get(&client_id)?.objects.get(&object.0)?.kind {
+            ObjectKind::Surface(surface) => Some(surface),
+            _ => None,
+        }
+    }
+
+    #[expect(
+        clippy::expect_used,
+        reason = "protocol dispatch validates wl_surface arguments before calling request handlers"
+    )]
+    pub(crate) fn checked_surface(&self, client_id: ClientId, object: ObjectId) -> SurfaceId {
+        self.surface_of(client_id, object)
+            .expect("dispatch checked the argument's interface")
+    }
+
+    /// Assigns the drag icon role and starts this drag at the pointer hotspot.
+    pub(crate) fn assign_drag_icon(&mut self, id: SurfaceId) -> bool {
+        let surface = self.surface_mut(id);
+        if !matches!(surface.role, Role::None | Role::DragIcon) {
+            return false;
+        }
+        surface.role = Role::DragIcon;
+        surface.current.drag_offset = (0, 0);
+        true
+    }
+
+    pub(crate) fn surface_request(
+        &mut self,
+        client_id: ClientId,
+        object: u32,
+        version: u32,
+        id: SurfaceId,
+        request: wl_surface::Request,
+    ) -> Result<(), ProtocolError> {
+        let fail = |code, message: &str| ProtocolError {
+            object,
+            code,
+            message: message.to_string(),
+        };
+        match request {
+            wl_surface::Request::Destroy => {
+                self.destroy_surface(id, true);
+                return Ok(());
+            }
+            wl_surface::Request::Attach { buffer, x, y } => {
+                if version >= 5 && (x, y) != (0, 0) {
+                    return Err(fail(
+                        wl_surface::error::INVALID_OFFSET,
+                        "attach with a non-zero offset; use wl_surface.offset",
+                    ));
+                }
+                let buffer = self.buffer_of(client_id, buffer);
+                let surface = self.surface_mut(id);
+                surface.pending.buffer = Some(buffer);
+                if version < 5 {
+                    surface.pending.offset = Some((x, y));
+                }
+            }
+            wl_surface::Request::Damage { x, y, width, height } => {
+                self.surface_mut(id)
+                    .pending
+                    .damage(Rect::new(x, y, width, height), false);
+            }
+            wl_surface::Request::DamageBuffer { x, y, width, height } => {
+                self.surface_mut(id)
+                    .pending
+                    .damage(Rect::new(x, y, width, height), true);
+            }
+            wl_surface::Request::Frame { callback } => {
+                let client = self.dispatching_client(client_id);
+                client.create(
+                    callback,
+                    Cow::Borrowed(wl_callback::NAME),
+                    Some(&wl_callback::INFO),
+                    1,
+                    ObjectKind::Callback,
+                )?;
+                self.surface_mut(id).pending.frames.push(callback.0);
+            }
+            wl_surface::Request::SetOpaqueRegion { region } => {
+                let region = self.region_of(client_id, region);
+                self.surface_mut(id).pending.opaque = Some(region);
+            }
+            wl_surface::Request::SetInputRegion { region } => {
+                let region = self.region_of(client_id, region);
+                self.surface_mut(id).pending.input = Some(region);
+            }
+            wl_surface::Request::SetBufferTransform { transform } => {
+                if !(0..=7).contains(&transform) {
+                    return Err(fail(wl_surface::error::INVALID_TRANSFORM, "a transform outside 0 to 7"));
+                }
+                self.surface_mut(id).pending.transform = Some(transform);
+            }
+            wl_surface::Request::SetBufferScale { scale } => {
+                if scale < 1 {
+                    return Err(fail(wl_surface::error::INVALID_SCALE, "a buffer scale below 1"));
+                }
+                self.surface_mut(id).pending.scale = Some(scale);
+            }
+            wl_surface::Request::Offset { x, y } => {
+                self.surface_mut(id).pending.offset = Some((x, y));
+            }
+            wl_surface::Request::Commit => {
+                if self.commit(id)? {
+                    self.finish_commit(id)?;
+                }
+            }
+            wl_surface::Request::GetRelease { .. } => {
+                return Err(fail(wl_display::error::IMPLEMENTATION, "get_release is not offered"));
+            }
+        }
+        Ok(())
+    }
+
+    #[expect(clippy::expect_used, reason = "surface entry lives as long as its wl_surface object")]
+    pub(crate) fn surface_mut(&mut self, id: SurfaceId) -> &mut Surface {
+        self.surfaces
+            .get_mut(&id)
+            .expect("a surface lives as long as its object")
+    }
+
+    /// Whether a surface's commits are held for its parent: it is a
+    /// synchronized subsurface, or one inside a synchronized subsurface.
+    pub(crate) fn is_synchronized(&self, id: SurfaceId) -> bool {
+        let mut at = id;
+        for _ in 0..=super::MAX_SUBSURFACE_DEPTH {
+            let Some(surface) = self.surfaces.get(&at) else {
+                return false;
+            };
+            let Some(parent) = surface.parent else {
+                return false;
+            };
+            if surface.role == Role::Subsurface && surface.sync {
+                return true;
+            }
+            at = parent;
+        }
+        false
+    }
+
+    /// A commit: held for the parent of a synchronized subsurface, or for
+    /// an acquire point not yet signalled (see `explicit_sync.rs`), or else
+    /// applied. False if it was held for its acquire point.
+    fn commit(&mut self, id: SurfaceId) -> Result<bool, ProtocolError> {
+        let pending = std::mem::take(&mut self.surface_mut(id).pending);
+        self.check_points(id, &pending)?;
+        let held = self.surface_mut(id).cached.take();
+        let state = match held {
+            Some(held) => pending.over(held),
+            None => pending,
+        };
+        if self.is_synchronized(id) {
+            self.surface_mut(id).cached = Some(state);
+            return Ok(true);
+        }
+        match self.hold_commit(id, state) {
+            Some(state) => {
+                self.apply(id, state)?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// After a commit: its role takes it, and what shows it is drawn again.
+    pub(crate) fn finish_commit(&mut self, id: SurfaceId) -> Result<(), ProtocolError> {
+        let root = self.root_of(id);
+        self.xdg_committed(root)?;
+        self.layer_committed(root)?;
+        // Count the commit after role hooks so the commit that maps a window counts.
+        self.count_commit(id);
+        self.queue_redraw_for(id);
+        Ok(())
+    }
+
+    /// Applies a commit that was held for its acquire point.
+    pub(crate) fn apply_commit(&mut self, id: SurfaceId, state: Pending) -> Result<(), ProtocolError> {
+        self.apply(id, state)?;
+        self.finish_commit(id)
+    }
+
+    /// Makes committed state current, then the held state of each
+    /// synchronized subsurface.
+    pub(super) fn apply(&mut self, id: SurfaceId, mut state: Pending) -> Result<(), ProtocolError> {
+        // CPU-copied buffers release on apply; uncopied GPU buffers release only when replaced.
+        let mut release = state.release.take();
+        state.acquire = None;
+        let surface_damage = std::mem::take(&mut state.damage);
+        let buffer_damage = std::mem::take(&mut state.damage_buffer);
+        let attached = matches!(state.buffer, Some(Some(_)));
+        let Some(surface) = self.surfaces.get(&id) else {
+            return Ok(());
+        };
+        let before = (
+            surface.current.content.is_some(),
+            surface.current.size(),
+            surface.current.scale,
+            surface.current.transform,
+        );
+        let object = surface.object;
+        let scale = state.scale.unwrap_or(surface.current.scale);
+        let mut content = None;
+        if let Some(buffer) = state.buffer {
+            content = Some(match buffer.filter(|buffer| self.buffers.contains_key(buffer)) {
+                Some(buffer) => {
+                    let (width, height) = self.buffer_size(buffer).unwrap_or_default();
+                    if width % scale != 0 || height % scale != 0 {
+                        return Err(ProtocolError {
+                            object,
+                            code: wl_surface::error::INVALID_SIZE,
+                            message: format!("a {width}x{height} buffer is not a multiple of its scale {scale}"),
+                        });
+                    }
+                    let held = &self.surfaces[&id];
+                    let replaced = pixel_bytes(held.current.content.as_ref());
+                    let bytes = if self.on_gpu(buffer) {
+                        0
+                    } else {
+                        (width.max(0) as usize)
+                            .saturating_mul(height.max(0) as usize)
+                            .saturating_mul(4)
+                    };
+                    self.may_hold_pixels(held.client, replaced, bytes)
+                        .map_err(|over| ProtocolError {
+                            object: 1,
+                            code: wl_display::error::NO_MEMORY,
+                            message: format!("wl_surface#{object} cannot show its buffer: {over}"),
+                        })?;
+                    let mut content = self.take_content(buffer)?;
+                    if let Content::Gpu(gpu) = &mut content {
+                        gpu.release = release.take();
+                    }
+                    Some(content)
+                }
+                None => None,
+            });
+        }
+        let Some(surface) = self.surfaces.get(&id) else {
+            return Ok(());
+        };
+        let source = state.source.unwrap_or(surface.current.source);
+        let destination = state.destination.unwrap_or(surface.current.destination);
+        let shown = match &content {
+            Some(content) => content.as_ref(),
+            None => surface.current.content.as_ref(),
+        };
+        let refused = match (shown, source) {
+            (Some(shown), Some(crop)) => {
+                let viewport = surface.viewport.unwrap_or(object);
+                let (width, height) = shown.size();
+                let (width, height) = (
+                    f64::from(width) / f64::from(scale),
+                    f64::from(height) / f64::from(scale),
+                );
+                if crop.x + crop.width > width || crop.y + crop.height > height {
+                    Some(ProtocolError {
+                        object: viewport,
+                        code: wp_viewport::error::OUT_OF_BUFFER,
+                        message: format!(
+                            "the source {}x{} at {},{} is outside the {width}x{height} buffer",
+                            crop.width, crop.height, crop.x, crop.y
+                        ),
+                    })
+                } else if destination.is_none() && (crop.width.fract() != 0.0 || crop.height.fract() != 0.0) {
+                    Some(ProtocolError {
+                        object: viewport,
+                        code: wp_viewport::error::BAD_SIZE,
+                        message: format!(
+                            "a source of {}x{} needs a destination size, as it is not whole",
+                            crop.width, crop.height
+                        ),
+                    })
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some(error) = refused {
+            // A buffer the GPU shows was taken for this commit: it goes back.
+            self.let_go(content.flatten());
+            return Err(error);
+        }
+        let surface = self.surface_mut(id);
+        let viewport_changed = surface.current.source != source || surface.current.destination != destination;
+        surface.current.source = source;
+        surface.current.destination = destination;
+        if let Some(content) = content {
+            let (replaced, bytes) = (
+                pixel_bytes(surface.current.content.as_ref()),
+                pixel_bytes(content.as_ref()),
+            );
+            let old = std::mem::replace(&mut surface.current.content, content);
+            surface.current.content_serial += 1;
+            let client_id = surface.client;
+            if let Some(client) = self.clients.get_mut(&client_id) {
+                client.pixel_bytes = client.pixel_bytes.saturating_sub(replaced) + bytes;
+            }
+            self.let_go(old);
+        }
+        let surface = self.surface_mut(id);
+        if surface.role == Role::DragIcon
+            && let Some((dx, dy)) = state.offset
+        {
+            let (x, y) = surface.current.drag_offset;
+            surface.current.drag_offset = (x.saturating_add(dx), y.saturating_add(dy));
+        }
+        surface.current.frames.extend(state.frames);
+        let superseded = std::mem::replace(&mut surface.current.presentation, state.presentation);
+        let feedback_client = surface.client;
+        if let Some(opaque) = state.opaque {
+            surface.current.opaque = opaque;
+        }
+        if let Some(input) = state.input {
+            surface.current.input = input;
+        }
+        surface.current.transform = state.transform.unwrap_or(surface.current.transform);
+        surface.current.scale = scale;
+        surface.commits += 1;
+        let after = (
+            surface.current.content.is_some(),
+            surface.current.size(),
+            surface.current.scale,
+            surface.current.transform,
+        );
+        let viewport = surface.current.source.is_some() || surface.current.destination.is_some();
+        // Size/scale/mapping changes or damageless attaches invalidate the whole surface; viewports invalidate buffer damage.
+        let whole = before != after
+            || (attached && surface_damage.is_empty() && buffer_damage.is_empty())
+            || (viewport && !buffer_damage.is_empty());
+        let damage = (!whole).then(|| {
+            let scale = surface.current.scale.max(1);
+            // Out to whole surface pixels: the near edges down, the far up.
+            let scale = i64::from(scale);
+            let down = |value: i64| value.div_euclid(scale) as i32;
+            let up = |value: i64| (value + scale - 1).div_euclid(scale) as i32;
+            let in_surface = buffer_damage.iter().map(|rect| {
+                let (x, y) = (i64::from(rect.x), i64::from(rect.y));
+                let (left, top) = (down(x), down(y));
+                let right = up(x + i64::from(rect.width));
+                let bottom = up(y + i64::from(rect.height));
+                Rect::new(left, top, right - left, bottom - top)
+            });
+            surface_damage.iter().copied().chain(in_surface).collect()
+        });
+        let commits = surface.commits;
+        if damage.as_ref().is_none_or(|rects: &Vec<Rect>| !rects.is_empty()) {
+            let log = &mut surface.current;
+            log.damage_log.push_back((commits, damage));
+            while log.damage_log.len() > DAMAGE_LOG {
+                if let Some((made, _)) = log.damage_log.pop_front() {
+                    log.damage_logged_after = made;
+                }
+            }
+        }
+        State::signal_release(release);
+        if !superseded.is_empty() {
+            self.discard_feedback(feedback_client, superseded);
+        }
+        let mut subsurface_layout_changed = false;
+        let surface = self.surface_mut(id);
+        if let Some(stack) = surface.pending_stack.take() {
+            if surface.stack != stack {
+                subsurface_layout_changed = true;
+            }
+            surface.stack = stack;
+        }
+        let children: Vec<SurfaceId> = surface.stack.iter().copied().filter(|child| *child != id).collect();
+        for child in children {
+            let Some(child_surface) = self.surfaces.get_mut(&child) else {
+                continue;
+            };
+            if let Some(position) = child_surface.pending_position.take() {
+                if child_surface.position != position {
+                    subsurface_layout_changed = true;
+                }
+                child_surface.position = position;
+            }
+            if self.is_synchronized(child)
+                && let Some(held) = self.surfaces.get_mut(&child).and_then(|child| child.cached.take())
+            {
+                self.apply(child, held)?;
+            }
+        }
+        if before.0 && !after.0 {
+            self.drag_surface_unmapped(id);
+        }
+        let visual_commit = attached
+            || before != after
+            || viewport_changed
+            || subsurface_layout_changed
+            || !surface_damage.is_empty()
+            || !buffer_damage.is_empty();
+        if after.0 && visual_commit {
+            self.agent_input_surface_committed(id);
+        }
+        Ok(())
+    }
+}

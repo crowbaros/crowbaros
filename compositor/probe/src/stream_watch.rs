@@ -2,8 +2,6 @@
 //! and frame-synced animator for measuring capture stream rate and verifying
 //! watched-window outlines on the graphical guest and on real hardware.
 
-#![forbid(unsafe_code)]
-
 use std::{
     collections::{BTreeMap, HashMap},
     io::Write,

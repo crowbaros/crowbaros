@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// The `wp_cursor_shape_manager_v1` version Fulcrum offers.
-pub const CURSOR_SHAPE_VERSION: u32 = 2;
+pub(crate) const CURSOR_SHAPE_VERSION: u32 = 2;
 
 /// The last shape of each version: version 2 added `dnd_ask` and
 /// `all_resize`.
@@ -43,7 +43,7 @@ impl State {
             wp_cursor_shape_manager_v1::Request::GetPointer {
                 cursor_shape_device, ..
             } => {
-                let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+                let client = self.dispatching_client(client_id);
                 client.create(
                     cursor_shape_device,
                     Cow::Borrowed(wp_cursor_shape_device_v1::NAME),

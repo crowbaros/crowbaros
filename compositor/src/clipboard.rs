@@ -15,9 +15,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const ITEM_BYTES: usize = 8 * 1024;
-pub const TOTAL_BYTES: usize = 64 * 1024;
-pub const ITEMS: usize = 50;
+pub(crate) const ITEM_BYTES: usize = 8 * 1024;
+pub(crate) const TOTAL_BYTES: usize = 64 * 1024;
+pub(crate) const ITEMS: usize = 50;
 
 #[derive(Default)]
 pub(crate) struct History {
@@ -32,7 +32,10 @@ impl History {
         self.bytes += text.len();
         self.items.push_front(text);
         while self.items.len() > ITEMS || self.bytes > TOTAL_BYTES {
-            self.bytes -= self.items.pop_back().unwrap().len();
+            let Some(oldest) = self.items.pop_back() else {
+                break;
+            };
+            self.bytes -= oldest.len();
         }
     }
     fn clear(&mut self) {
@@ -156,7 +159,7 @@ impl State {
                 }
                 Ok(n) if capture.bytes.len() + n <= ITEM_BYTES => capture.bytes.extend_from_slice(&buffer[..n]),
                 Err(Errno::AGAIN) => return,
-                Err(Errno::INTR) => continue,
+                Err(Errno::INTR) => {}
                 _ => {
                     self.cancel_clipboard_capture();
                     return;

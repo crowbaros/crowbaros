@@ -113,8 +113,9 @@ impl Header {
     /// Reads a header from the first [`HEADER_SIZE`] bytes, refusing an
     /// impossible size before any body is read.
     pub fn parse(bytes: &[u8; HEADER_SIZE]) -> Result<Self, DecodeError> {
-        let object = u32::from_ne_bytes(bytes[0..4].try_into().expect("four bytes"));
-        let word = u32::from_ne_bytes(bytes[4..8].try_into().expect("four bytes"));
+        let [a, b, c, d, e, f, g, h] = *bytes;
+        let object = u32::from_ne_bytes([a, b, c, d]);
+        let word = u32::from_ne_bytes([e, f, g, h]);
         let size = (word >> 16) as usize;
         if size < HEADER_SIZE || !size.is_multiple_of(4) || size > MAX_MESSAGE_SIZE {
             return Err(DecodeError::BadSize(size));
@@ -149,9 +150,11 @@ impl<'a> ArgReader<'a> {
     }
 
     fn word(&mut self) -> Result<u32, DecodeError> {
-        let bytes = self.body.get(self.at..self.at + 4).ok_or(DecodeError::Truncated)?;
+        let Some(bytes) = self.body.get(self.at..).and_then(|rest| rest.first_chunk::<4>()) else {
+            return Err(DecodeError::Truncated);
+        };
         self.at += 4;
-        Ok(u32::from_ne_bytes(bytes.try_into().expect("four bytes")))
+        Ok(u32::from_ne_bytes(*bytes))
     }
 
     fn padded(&mut self, length: usize) -> Result<&'a [u8], DecodeError> {
@@ -208,7 +211,9 @@ impl<'a> ArgReader<'a> {
             return Ok(None);
         }
         let bytes = self.padded(length)?;
-        let (last, text) = bytes.split_last().expect("length is not zero");
+        let Some((last, text)) = bytes.split_last() else {
+            return Err(DecodeError::BadString);
+        };
         if *last != 0 || text.contains(&0) {
             return Err(DecodeError::BadString);
         }
@@ -496,9 +501,12 @@ impl MessageInfo {
 mod tests {
     use super::*;
 
-    fn read<T>(body: &[u8], f: impl FnOnce(&mut ArgReader<'_>) -> Result<T, DecodeError>) -> Result<T, DecodeError> {
-        let mut fds = VecDeque::new();
-        let mut reader = ArgReader::new(body, &mut fds);
+    fn read<'a, T>(
+        body: &'a [u8],
+        fds: &'a mut VecDeque<OwnedFd>,
+        f: impl FnOnce(&mut ArgReader<'a>) -> Result<T, DecodeError>,
+    ) -> Result<T, DecodeError> {
+        let mut reader = ArgReader::new(body, fds);
         let value = f(&mut reader)?;
         reader.finish()?;
         Ok(value)
@@ -532,7 +540,10 @@ mod tests {
         let (bytes, _) = out.finish(1, 0).unwrap();
         let body = &bytes[HEADER_SIZE..];
         assert_eq!(body.len(), 4 + 4 + 4 + 4 + 8);
-        let (a, b, c) = read(body, |r| Ok((r.string()?, r.string_opt()?, r.string()?))).unwrap();
+        let (a, b, c) = read(body, &mut VecDeque::new(), |r| {
+            Ok((r.string()?, r.string_opt()?, r.string()?))
+        })
+        .unwrap();
         assert_eq!((a.as_str(), b, c.as_str()), ("abc", None, "wxyz"));
     }
 
@@ -547,33 +558,51 @@ mod tests {
             ([word(9), b"abcd".to_vec()].concat(), DecodeError::Truncated),
         ];
         for (body, error) in cases {
-            assert_eq!(read(&body, |r| r.string()), Err(error));
+            assert_eq!(read(&body, &mut VecDeque::new(), ArgReader::string), Err(error));
         }
     }
 
     #[test]
     fn huge_lengths_do_not_overflow() {
         let body = u32::MAX.to_ne_bytes();
-        assert_eq!(read(&body, |r| r.array()), Err(DecodeError::Truncated));
-        assert_eq!(read(&body, |r| r.string()), Err(DecodeError::Truncated));
+        assert_eq!(
+            read(&body, &mut VecDeque::new(), ArgReader::array),
+            Err(DecodeError::Truncated)
+        );
+        assert_eq!(
+            read(&body, &mut VecDeque::new(), ArgReader::string),
+            Err(DecodeError::Truncated)
+        );
     }
 
     #[test]
     fn null_objects_and_ids_are_refused_where_required() {
         let zero = 0u32.to_ne_bytes();
-        assert_eq!(read(&zero, |r| r.object()), Err(DecodeError::NullObject));
-        assert_eq!(read(&zero, |r| r.object_opt()), Ok(None));
-        assert_eq!(read(&zero, |r| r.new_id()), Err(DecodeError::NullNewId));
+        assert_eq!(
+            read(&zero, &mut VecDeque::new(), ArgReader::object),
+            Err(DecodeError::NullObject)
+        );
+        assert_eq!(read(&zero, &mut VecDeque::new(), ArgReader::object_opt), Ok(None));
+        assert_eq!(
+            read(&zero, &mut VecDeque::new(), ArgReader::new_id),
+            Err(DecodeError::NullNewId)
+        );
     }
 
     #[test]
     fn a_missing_descriptor_is_an_error() {
-        assert_eq!(read(&[], |r| r.fd().map(drop)), Err(DecodeError::MissingFd));
+        assert_eq!(
+            read(&[], &mut VecDeque::new(), |r| r.fd().map(drop)),
+            Err(DecodeError::MissingFd)
+        );
     }
 
     #[test]
     fn trailing_bytes_are_refused() {
-        assert_eq!(read(&[0; 8], |r| r.int()), Err(DecodeError::TrailingBytes));
+        assert_eq!(
+            read(&[0; 8], &mut VecDeque::new(), ArgReader::int),
+            Err(DecodeError::TrailingBytes)
+        );
     }
 
     #[test]

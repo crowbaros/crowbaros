@@ -1,6 +1,6 @@
 //! Real Wayland test clients for `crowbar_agent_context_v1` and
 //! `crowbar_agent_ops_v1` (ADR 0047, #540).
-#![allow(dead_code)]
+#![allow(dead_code, reason = "not all integration binaries use every helper")]
 
 use std::{
     collections::BTreeMap,
@@ -26,7 +26,7 @@ const DISPLAY_ID: u32 = 1;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ContextDisplay {
+pub(crate) struct ContextDisplay {
     pub name: String,
     pub width: i32,
     pub height: i32,
@@ -36,7 +36,7 @@ pub struct ContextDisplay {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ContextWindow {
+pub(crate) struct ContextWindow {
     pub id: String,
     pub app_id: String,
     pub title: String,
@@ -52,7 +52,7 @@ pub struct ContextWindow {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ContextState {
+pub(crate) struct ContextState {
     pub workspace: u32,
     pub active_window: Option<String>,
     pub locked: bool,
@@ -62,7 +62,7 @@ pub struct ContextState {
 }
 
 impl ContextState {
-    pub fn apply(&mut self, event: crowbar_agent_context_v1::Event) -> bool {
+    pub(crate) fn apply(&mut self, event: crowbar_agent_context_v1::Event) -> bool {
         match event {
             crowbar_agent_context_v1::Event::State {
                 workspace,
@@ -142,14 +142,14 @@ impl ContextState {
         }
     }
 
-    pub fn window_by_title(&self, title: &str) -> Option<&ContextWindow> {
+    pub(crate) fn window_by_title(&self, title: &str) -> Option<&ContextWindow> {
         self.windows.values().find(|w| w.title == title)
     }
 }
 
 /// Standalone `crowbar_agent_context_v1` watcher on either Lever's manager
 /// socket or a thread's Wayland socket.
-pub struct ContextWatcher {
+pub(crate) struct ContextWatcher {
     raw: RawWayland,
     context_id: u32,
     pub state: ContextState,
@@ -157,7 +157,7 @@ pub struct ContextWatcher {
 }
 
 impl ContextWatcher {
-    pub fn connect(path: &Path) -> Result<Self, WireFailure> {
+    pub(crate) fn connect(path: &Path) -> Result<Self, WireFailure> {
         let mut raw = RawWayland::connect(path)?;
         let sync_id = raw.alloc_id();
         raw.send(
@@ -185,7 +185,7 @@ impl ContextWatcher {
         Ok(watcher)
     }
 
-    pub fn wait_next_batch(&mut self, timeout: Duration) -> Result<bool, WireFailure> {
+    pub(crate) fn wait_next_batch(&mut self, timeout: Duration) -> Result<bool, WireFailure> {
         let deadline = Instant::now() + timeout;
         loop {
             let now = Instant::now();
@@ -207,7 +207,7 @@ impl ContextWatcher {
         }
     }
 
-    pub fn refresh(&mut self) -> Result<&ContextState, WireFailure> {
+    pub(crate) fn refresh(&mut self) -> Result<&ContextState, WireFailure> {
         self.raw
             .send(self.context_id, crowbar_agent_context_v1::Request::Refresh)?;
         let sync_id = self.raw.alloc_id();
@@ -242,20 +242,20 @@ impl ContextWatcher {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ThreadOpsEvent {
+pub(crate) enum ThreadOpsEvent {
     ShareTake { kind: String, target: Option<String> },
     Hold { window_id: String, active: bool },
     Stop { active: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum OpOutcome {
+pub(crate) enum OpOutcome {
     Done { drawn: bool },
     Refused { reason: u32, message: String },
 }
 
 impl OpOutcome {
-    pub fn reason_str(&self) -> Option<&'static str> {
+    pub(crate) fn reason_str(&self) -> Option<&'static str> {
         use crowbar_agent_op_v1::reason;
         match self {
             OpOutcome::Done { .. } => None,
@@ -274,28 +274,28 @@ impl OpOutcome {
         }
     }
 
-    pub fn is_done(&self) -> bool {
+    pub(crate) fn is_done(&self) -> bool {
         matches!(self, OpOutcome::Done { .. })
     }
 
-    pub fn drawn(&self) -> bool {
+    pub(crate) fn drawn(&self) -> bool {
         matches!(self, OpOutcome::Done { drawn: true })
     }
 }
 
 #[derive(Debug)]
-pub struct ClipboardReadFds {
+pub(crate) struct ClipboardReadFds {
     pub clipboard: Option<Option<(String, OwnedFd)>>,
     pub selection: Option<Option<(String, OwnedFd)>>,
 }
 
 #[derive(Debug)]
-pub enum ClipboardReadOutcome {
+pub(crate) enum ClipboardReadOutcome {
     Ok(ClipboardReadFds),
     Refused { reason: u32, message: String },
 }
 
-pub fn read_all_fd(fd: OwnedFd, timeout: Duration) -> Vec<u8> {
+pub(crate) fn read_all_fd(fd: OwnedFd, timeout: Duration) -> Vec<u8> {
     let mut file = std::fs::File::from(fd);
     let _ = rustix::fs::fcntl_setfl(&file, rustix::fs::OFlags::NONBLOCK);
     let deadline = Instant::now() + timeout;
@@ -318,7 +318,7 @@ pub fn read_all_fd(fd: OwnedFd, timeout: Duration) -> Vec<u8> {
                 };
                 let _ = rustix::event::poll(&mut fds, Some(&ts));
             }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(_) => return out,
         }
     }
@@ -327,7 +327,7 @@ pub fn read_all_fd(fd: OwnedFd, timeout: Duration) -> Vec<u8> {
 /// Real Wayland client of a thread's socket speaking `crowbar_agent_ops_v1`
 /// and `crowbar_agent_context_v1` (can be Lever OR any non-Lever program the
 /// thread runs).
-pub struct ThreadOpsClient {
+pub(crate) struct ThreadOpsClient {
     raw: RawWayland,
     ops_id: u32,
     context_id: u32,
@@ -337,7 +337,7 @@ pub struct ThreadOpsClient {
 }
 
 impl ThreadOpsClient {
-    pub fn connect(path: &Path) -> Result<Self, WireFailure> {
+    pub(crate) fn connect(path: &Path) -> Result<Self, WireFailure> {
         let mut raw = RawWayland::connect(path)?;
         let sync_id = raw.alloc_id();
         raw.send(
@@ -406,7 +406,7 @@ impl ThreadOpsClient {
         Ok(())
     }
 
-    pub fn roundtrip(&mut self) -> Result<(), WireFailure> {
+    pub(crate) fn roundtrip(&mut self) -> Result<(), WireFailure> {
         let sync_id = self.raw.alloc_id();
         self.raw.send(
             DISPLAY_ID,
@@ -430,7 +430,7 @@ impl ThreadOpsClient {
         }
     }
 
-    pub fn poll_events(&mut self, timeout: Duration) -> Result<(), WireFailure> {
+    pub(crate) fn poll_events(&mut self, timeout: Duration) -> Result<(), WireFailure> {
         let deadline = Instant::now() + timeout;
         loop {
             let now = Instant::now();
@@ -444,14 +444,20 @@ impl ThreadOpsClient {
         }
     }
 
-    pub fn refresh_context(&mut self) -> Result<&ContextState, WireFailure> {
+    pub(crate) fn refresh_context(&mut self) -> Result<&ContextState, WireFailure> {
         self.raw
             .send(self.context_id, crowbar_agent_context_v1::Request::Refresh)?;
         self.roundtrip()?;
         Ok(&self.context)
     }
 
-    pub fn start_pointer_move(&mut self, window_id: &str, x: i32, y: i32, wait_ms: u32) -> Result<u32, WireFailure> {
+    pub(crate) fn start_pointer_move(
+        &mut self,
+        window_id: &str,
+        x: i32,
+        y: i32,
+        wait_ms: u32,
+    ) -> Result<u32, WireFailure> {
         let id = self.raw.alloc_id();
         self.raw.send(
             self.ops_id,
@@ -466,12 +472,18 @@ impl ThreadOpsClient {
         Ok(id)
     }
 
-    pub fn pointer_move(&mut self, window_id: &str, x: i32, y: i32, wait_ms: u32) -> Result<OpOutcome, WireFailure> {
+    pub(crate) fn pointer_move(
+        &mut self,
+        window_id: &str,
+        x: i32,
+        y: i32,
+        wait_ms: u32,
+    ) -> Result<OpOutcome, WireFailure> {
         let id = self.start_pointer_move(window_id, x, y, wait_ms)?;
         self.wait_op(id, DEFAULT_TIMEOUT)
     }
 
-    pub fn start_pointer_button(
+    pub(crate) fn start_pointer_button(
         &mut self,
         window_id: &str,
         button: u32,
@@ -497,7 +509,7 @@ impl ThreadOpsClient {
         Ok(id)
     }
 
-    pub fn pointer_button(
+    pub(crate) fn pointer_button(
         &mut self,
         window_id: &str,
         button: u32,
@@ -508,7 +520,7 @@ impl ThreadOpsClient {
         self.wait_op(id, DEFAULT_TIMEOUT)
     }
 
-    pub fn start_click(
+    pub(crate) fn start_click(
         &mut self,
         window_id: &str,
         x: i32,
@@ -533,7 +545,7 @@ impl ThreadOpsClient {
         Ok(id)
     }
 
-    pub fn click(
+    pub(crate) fn click(
         &mut self,
         window_id: &str,
         x: i32,
@@ -546,7 +558,7 @@ impl ThreadOpsClient {
         self.wait_op(id, DEFAULT_TIMEOUT)
     }
 
-    pub fn start_drag(
+    pub(crate) fn start_drag(
         &mut self,
         window_id: &str,
         from: (i32, i32),
@@ -571,7 +583,7 @@ impl ThreadOpsClient {
         Ok(id)
     }
 
-    pub fn drag(
+    pub(crate) fn drag(
         &mut self,
         window_id: &str,
         from: (i32, i32),
@@ -583,7 +595,7 @@ impl ThreadOpsClient {
         self.wait_op(id, DEFAULT_TIMEOUT)
     }
 
-    pub fn start_scroll(
+    pub(crate) fn start_scroll(
         &mut self,
         window_id: &str,
         x: i32,
@@ -608,7 +620,7 @@ impl ThreadOpsClient {
         Ok(id)
     }
 
-    pub fn scroll(
+    pub(crate) fn scroll(
         &mut self,
         window_id: &str,
         x: i32,
@@ -621,7 +633,7 @@ impl ThreadOpsClient {
         self.wait_op(id, DEFAULT_TIMEOUT)
     }
 
-    pub fn start_key(&mut self, window_id: &str, key: &str, wait_ms: u32) -> Result<u32, WireFailure> {
+    pub(crate) fn start_key(&mut self, window_id: &str, key: &str, wait_ms: u32) -> Result<u32, WireFailure> {
         let id = self.raw.alloc_id();
         self.raw.send(
             self.ops_id,
@@ -635,12 +647,12 @@ impl ThreadOpsClient {
         Ok(id)
     }
 
-    pub fn key(&mut self, window_id: &str, key: &str, wait_ms: u32) -> Result<OpOutcome, WireFailure> {
+    pub(crate) fn key(&mut self, window_id: &str, key: &str, wait_ms: u32) -> Result<OpOutcome, WireFailure> {
         let id = self.start_key(window_id, key, wait_ms)?;
         self.wait_op(id, DEFAULT_TIMEOUT)
     }
 
-    pub fn start_text(&mut self, window_id: &str, text: &str, wait_ms: u32) -> Result<u32, WireFailure> {
+    pub(crate) fn start_text(&mut self, window_id: &str, text: &str, wait_ms: u32) -> Result<u32, WireFailure> {
         let id = self.raw.alloc_id();
         self.raw.send(
             self.ops_id,
@@ -654,12 +666,12 @@ impl ThreadOpsClient {
         Ok(id)
     }
 
-    pub fn text(&mut self, window_id: &str, text: &str, wait_ms: u32) -> Result<OpOutcome, WireFailure> {
+    pub(crate) fn text(&mut self, window_id: &str, text: &str, wait_ms: u32) -> Result<OpOutcome, WireFailure> {
         let id = self.start_text(window_id, text, wait_ms)?;
         self.wait_op(id, Duration::from_secs(15))
     }
 
-    pub fn start_wait(&mut self, window_id: &str, wait_ms: u32) -> Result<u32, WireFailure> {
+    pub(crate) fn start_wait(&mut self, window_id: &str, wait_ms: u32) -> Result<u32, WireFailure> {
         let id = self.raw.alloc_id();
         self.raw.send(
             self.ops_id,
@@ -672,16 +684,16 @@ impl ThreadOpsClient {
         Ok(id)
     }
 
-    pub fn wait(&mut self, window_id: &str, wait_ms: u32) -> Result<OpOutcome, WireFailure> {
+    pub(crate) fn wait(&mut self, window_id: &str, wait_ms: u32) -> Result<OpOutcome, WireFailure> {
         let id = self.start_wait(window_id, wait_ms)?;
         self.wait_op(id, DEFAULT_TIMEOUT)
     }
 
-    pub fn destroy_op(&mut self, op_id: u32) -> Result<(), WireFailure> {
+    pub(crate) fn destroy_op(&mut self, op_id: u32) -> Result<(), WireFailure> {
         self.raw.send(op_id, crowbar_agent_op_v1::Request::Destroy)
     }
 
-    pub fn wait_op(&mut self, op_id: u32, timeout: Duration) -> Result<OpOutcome, WireFailure> {
+    pub(crate) fn wait_op(&mut self, op_id: u32, timeout: Duration) -> Result<OpOutcome, WireFailure> {
         let deadline = Instant::now() + timeout;
         loop {
             if let Some(outcome) = self.completed_ops.remove(&op_id) {
@@ -699,7 +711,7 @@ impl ThreadOpsClient {
         }
     }
 
-    pub fn read_clipboard(
+    pub(crate) fn read_clipboard(
         &mut self,
         kind: u32,
         source: u32,
@@ -710,7 +722,7 @@ impl ThreadOpsClient {
         Ok(outcome)
     }
 
-    pub fn read_clipboard_raw(
+    pub(crate) fn read_clipboard_raw(
         &mut self,
         kind: u32,
         source: u32,
@@ -769,7 +781,7 @@ impl ThreadOpsClient {
         }
     }
 
-    pub fn destroy_clipboard_read(&mut self, read_id: u32) -> Result<(), WireFailure> {
+    pub(crate) fn destroy_clipboard_read(&mut self, read_id: u32) -> Result<(), WireFailure> {
         self.raw
             .send(read_id, crowbar_agent_clipboard_read_v1::Request::Destroy)
     }
@@ -777,14 +789,14 @@ impl ThreadOpsClient {
 
 /// Manages a `LeverWayland` manager connection plus lazily created per-thread
 /// `ThreadOpsClient`s for concise multi-thread Wayland ops tests.
-pub struct LeverOpsHarness {
+pub(crate) struct LeverOpsHarness {
     pub lever: LeverWayland,
     pub sockets: BTreeMap<String, ThreadSocket>,
     pub clients: BTreeMap<String, ThreadOpsClient>,
 }
 
 impl LeverOpsHarness {
-    pub fn connect(agent_wayland_socket: &Path) -> Result<Self, WireFailure> {
+    pub(crate) fn connect(agent_wayland_socket: &Path) -> Result<Self, WireFailure> {
         Ok(Self {
             lever: LeverWayland::connect(agent_wayland_socket)?,
             sockets: BTreeMap::new(),
@@ -792,7 +804,7 @@ impl LeverOpsHarness {
         })
     }
 
-    pub fn thread(&mut self, thread_id: &str) -> &mut ThreadOpsClient {
+    pub(crate) fn thread(&mut self, thread_id: &str) -> &mut ThreadOpsClient {
         if !self.clients.contains_key(thread_id) {
             let sock = self
                 .lever
@@ -821,25 +833,25 @@ enum PendingWaylandTestReply {
 /// Real Wayland client (`--agent-wayland-socket` + per-thread sockets) exposing
 /// `ask` / `send` / `message` so the existing 4,500-line `agent_input` rule
 /// suite exercises 100% of Fulcrum's rules directly over `crowbar_agent_v1`.
-pub struct WaylandAgentClient {
+pub(crate) struct WaylandAgentClient {
     pub harness: LeverOpsHarness,
     pending: std::collections::VecDeque<PendingWaylandTestReply>,
 }
 
 impl WaylandAgentClient {
-    pub fn connect(agent_wayland_socket: &Path) -> Self {
+    pub(crate) fn connect(agent_wayland_socket: &Path) -> Self {
         Self {
             harness: LeverOpsHarness::connect(agent_wayland_socket).expect("connect lever wayland"),
             pending: std::collections::VecDeque::new(),
         }
     }
 
-    pub fn ask(&mut self, request: &str) -> String {
+    pub(crate) fn ask(&mut self, request: &str) -> String {
         self.send(request);
         self.message()
     }
 
-    pub fn send(&mut self, request: &str) {
+    pub(crate) fn send(&mut self, request: &str) {
         let map = parse_flat_json(request).unwrap_or_default();
         let op = map.get("op").and_then(TestJson::as_str).unwrap_or("");
         let pending = match op {
@@ -1029,7 +1041,7 @@ impl WaylandAgentClient {
         self.pending.push_back(pending);
     }
 
-    pub fn message(&mut self) -> String {
+    pub(crate) fn message(&mut self) -> String {
         let next = self.pending.pop_front().expect("no pending test reply");
         match next {
             PendingWaylandTestReply::Immediate(s) => s,
@@ -1317,7 +1329,7 @@ fn parse_flat_json(input: &str) -> Option<BTreeMap<String, TestJson>> {
                 if chars.peek() == Some(&'-') {
                     num.push(chars.next()?);
                 }
-                while chars.peek().is_some_and(|ch| ch.is_ascii_digit()) {
+                while chars.peek().is_some_and(char::is_ascii_digit) {
                     num.push(chars.next()?);
                 }
                 TestJson::Num(num.parse().ok()?)

@@ -43,7 +43,7 @@ fn plugged(file: PathBuf) -> Compositor {
 }
 
 fn rects(compositor: &Compositor) -> Vec<Rect> {
-    compositor.with(|state| state.outputs().iter().map(|output| output.rect()).collect())
+    compositor.with(|state| state.outputs().iter().map(crowbar_compositor::Output::rect).collect())
 }
 
 #[test]

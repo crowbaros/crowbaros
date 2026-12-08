@@ -20,7 +20,7 @@ use crate::{
 };
 
 /// The `zwp_idle_inhibit_manager_v1` version Fulcrum offers.
-pub const IDLE_INHIBIT_VERSION: u32 = 1;
+pub(crate) const IDLE_INHIBIT_VERSION: u32 = 1;
 
 pub(crate) type InhibitorId = u64;
 
@@ -39,11 +39,9 @@ impl State {
         let zwp_idle_inhibit_manager_v1::Request::CreateInhibitor { id, surface } = request else {
             return Ok(());
         };
-        let surface_id = self
-            .surface_of(client_id, surface)
-            .expect("the dispatch checked the argument's interface");
+        let surface_id = self.checked_surface(client_id, surface);
         let inhibitor = self.next_resource();
-        let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+        let client = self.dispatching_client(client_id);
         client.create(
             id,
             Cow::Borrowed(zwp_idle_inhibitor_v1::NAME),

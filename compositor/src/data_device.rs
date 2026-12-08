@@ -132,7 +132,7 @@ impl State {
         kind: ObjectKind,
     ) -> Result<(), ProtocolError> {
         let info = fulcrum_wire::protocol::interface(interface);
-        let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+        let client = self.dispatching_client(client_id);
         client.create(id, Cow::Borrowed(interface), info, version, kind)
     }
 
@@ -274,11 +274,9 @@ impl State {
             },
             None => unreachable!("the dispatch checked the argument exists"),
         };
-        let data = self
-            .data
-            .sources
-            .get_mut(&source)
-            .expect("a source object has its source");
+        let Some(data) = self.data.sources.get_mut(&source) else {
+            unreachable!("a source object has its source");
+        };
         if data.used {
             return Err(ProtocolError {
                 object: device,

@@ -343,7 +343,7 @@ fn closing_a_window_does_not_focus_a_window_on_another_workspace_or_one_that_nev
     quiet
         .open_toplevel("quiet", "test.quiet", (300, 200), 0xff20_c020)
         .unwrap();
-    compositor.with(|state| state.unlock());
+    compositor.with(crowbar_compositor::State::unlock);
     quiet.roundtrip().unwrap();
     quiet.take_keys().unwrap();
 

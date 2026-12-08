@@ -81,13 +81,13 @@ pub(crate) struct Buffer {
 
 impl Pool {
     /// Its declared size in bytes.
-    pub fn size(&self) -> usize {
+    pub(crate) fn size(&self) -> usize {
         self.file.len()
     }
 }
 
 impl Buffer {
-    pub fn new(
+    pub(crate) fn new(
         client: ClientId,
         object: u32,
         source: Source,
@@ -109,7 +109,7 @@ impl Buffer {
         }
     }
 
-    pub fn size(&self) -> (i32, i32) {
+    pub(crate) fn size(&self) -> (i32, i32) {
         (self.width, self.height)
     }
 }
@@ -153,7 +153,7 @@ impl State {
         let file = BufferFile::new(fd, size)
             .map_err(|error| fail(wl_shm::error::INVALID_FD, format!("could not open the pool: {error}")))?;
         let pool = self.next_resource();
-        let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+        let client = self.dispatching_client(client_id);
         client.create(
             id,
             Cow::Borrowed(wl_shm_pool::NAME),
@@ -216,7 +216,7 @@ impl State {
                     message: format!("no buffer: {over}"),
                 })?;
                 let buffer = self.next_resource();
-                let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+                let client = self.dispatching_client(client_id);
                 client.create(
                     id,
                     Cow::Borrowed(wl_buffer::NAME),
@@ -257,10 +257,9 @@ impl State {
                         format!("the pool cannot grow: {over}"),
                     )
                 })?;
-                let pool = self
-                    .pools
-                    .get_mut(&pool_id)
-                    .expect("the pool exists while its object does");
+                let Some(pool) = self.pools.get_mut(&pool_id) else {
+                    return Ok(());
+                };
                 if size < pool.size() {
                     return Err(fail(wl_shm::error::INVALID_STRIDE, "shrinking pool invalid".into()));
                 }
@@ -309,12 +308,27 @@ impl State {
     /// [`State::let_go`]. A pool whose file the client truncated is a
     /// protocol error on the buffer.
     pub(crate) fn take_content(&mut self, buffer_id: BufferId) -> Result<Content, ProtocolError> {
-        let buffer = self.buffers.get_mut(&buffer_id).expect("a committed buffer exists");
+        let Some(buffer) = self.buffers.get_mut(&buffer_id) else {
+            return Err(ProtocolError {
+                object: 1,
+                code: fulcrum_wire::protocol::wayland::wl_display::error::INVALID_OBJECT,
+                message: "committed buffer does not exist".into(),
+            });
+        };
         let (client_id, object) = (buffer.client, buffer.object);
         let (offset, width, height, stride, format) =
             (buffer.offset, buffer.width, buffer.height, buffer.stride, buffer.format);
         let file = match &mut buffer.source {
-            Source::Pool(pool) => &self.pools.get(pool).expect("a buffer's pool lives as long as it").file,
+            Source::Pool(pool) => match self.pools.get(pool) {
+                Some(pool) => &pool.file,
+                None => {
+                    return Err(ProtocolError {
+                        object,
+                        code: fulcrum_wire::protocol::wayland::wl_display::error::INVALID_OBJECT,
+                        message: "buffer pool no longer exists".into(),
+                    });
+                }
+            },
             Source::Dmabuf { file } => file,
             Source::Gpu { texture, .. } => {
                 buffer.held += 1;

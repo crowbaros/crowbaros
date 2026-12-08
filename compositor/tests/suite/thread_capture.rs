@@ -401,10 +401,8 @@ fn capture_session_reports_full_then_partial_then_empty_damage_and_handles_bad_b
     assert!(
         matches!(
             after_revoke,
-            Err(CaptureFailure::SessionStopped)
-                | Err(CaptureFailure::FrameFailed(
-                    ext_image_copy_capture_frame_v1::failure_reason::STOPPED
-                ))
+            Err(CaptureFailure::SessionStopped
+                | CaptureFailure::FrameFailed(ext_image_copy_capture_frame_v1::failure_reason::STOPPED))
         ),
         "revoking share must stop active capture session, got {after_revoke:?}"
     );
@@ -478,12 +476,9 @@ fn capture_client_limits_cap_sessions_sources_toplevel_lists_and_thread_sockets(
                     options: 0,
                 },
             )
-            .and_then(|_| client.roundtrip());
+            .and_then(|()| client.roundtrip());
         assert!(
-            matches!(
-                err,
-                Err(WireFailure::ProtocolError { .. }) | Err(WireFailure::Connection(_))
-            ),
+            matches!(err, Err(WireFailure::ProtocolError { .. } | WireFailure::Connection(_))),
             "exceeding CLIENT_CAPTURE_SESSIONS must be refused, got {err:?}"
         );
     }
@@ -515,12 +510,9 @@ fn capture_client_limits_cap_sessions_sources_toplevel_lists_and_thread_sockets(
                     output: ObjectId(output_id),
                 },
             )
-            .and_then(|_| client.roundtrip());
+            .and_then(|()| client.roundtrip());
         assert!(
-            matches!(
-                err,
-                Err(WireFailure::ProtocolError { .. }) | Err(WireFailure::Connection(_))
-            ),
+            matches!(err, Err(WireFailure::ProtocolError { .. } | WireFailure::Connection(_))),
             "exceeding CLIENT_CAPTURE_SOURCES must be refused, got {err:?}"
         );
     }
@@ -536,10 +528,7 @@ fn capture_client_limits_cap_sessions_sources_toplevel_lists_and_thread_sockets(
             .bind_global(ext_foreign_toplevel_list_v1::NAME, 1)
             .and_then(|_| client.roundtrip());
         assert!(
-            matches!(
-                err,
-                Err(WireFailure::ProtocolError { .. }) | Err(WireFailure::Connection(_))
-            ),
+            matches!(err, Err(WireFailure::ProtocolError { .. } | WireFailure::Connection(_))),
             "exceeding CLIENT_TOPLEVEL_LISTS must be refused, got {err:?}"
         );
     }
@@ -631,12 +620,9 @@ fn session_cap_holds_when_session_is_destroyed_with_live_frame_and_toplevel_dest
                     options: 0,
                 },
             )
-            .and_then(|_| client.roundtrip());
+            .and_then(|()| client.roundtrip());
         assert!(
-            matches!(
-                err,
-                Err(WireFailure::ProtocolError { .. }) | Err(WireFailure::Connection(_))
-            ),
+            matches!(err, Err(WireFailure::ProtocolError { .. } | WireFailure::Connection(_))),
             "destroying sessions while holding frames must not bypass CLIENT_CAPTURE_SESSIONS: {err:?}"
         );
     }
@@ -1491,9 +1477,10 @@ fn capture_sync_contract_and_idle_session_standing_outline() {
             let _ = wl_callback::Event::decode(msg.header.opcode, &mut r);
             break;
         }
-        if msg.header.object == frame2 {
-            panic!("unchanged probe must not receive frame events before sync.Done");
-        }
+        assert_ne!(
+            msg.header.object, frame2,
+            "unchanged probe must not receive frame events before sync.Done"
+        );
     }
     assert!(
         !compositor.with(|s| s.has_open_capture_stream()),

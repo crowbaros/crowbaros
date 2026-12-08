@@ -210,12 +210,12 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
     })
 }
 
-fn main() {
+fn main() -> std::process::ExitCode {
     let args = match parse_args(std::env::args().skip(1)) {
         Ok(args) => args,
         Err(message) => {
             eprintln!("{message}");
-            std::process::exit(2);
+            return std::process::ExitCode::from(2);
         }
     };
     log::init_from_env();
@@ -265,8 +265,9 @@ fn main() {
     };
     if let Err(error) = run() {
         log::write(Level::Error, format_args!("{error}"));
-        std::process::exit(1);
+        return std::process::ExitCode::FAILURE;
     }
+    std::process::ExitCode::SUCCESS
 }
 
 #[cfg(test)]
@@ -274,7 +275,7 @@ mod tests {
     use super::*;
 
     fn parse(args: &[&str]) -> Result<Args, String> {
-        parse_args(args.iter().map(|arg| arg.to_string()))
+        parse_args(args.iter().map(ToString::to_string))
     }
 
     const PARTS: [&str; 8] = [

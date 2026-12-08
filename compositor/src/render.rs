@@ -323,10 +323,11 @@ impl OffscreenOutput {
             .target
             .as_ref()
             .is_some_and(|target| (target.width, target.height) == scene.size);
-        if !fits {
-            self.target = Some(renderer.gles.offscreen(scene.size.0, scene.size.1)?);
-        }
-        let target = self.target.as_ref().expect("made above");
+        let target = match self.target.take().filter(|_| fits) {
+            Some(target) => target,
+            None => renderer.gles.offscreen(scene.size.0, scene.size.1)?,
+        };
+        let target = self.target.insert(target);
         let damage = self.tracker.damage(state, &scene, if fits { 1 } else { 0 });
         renderer.draw(state, &scene, target, &damage);
         Ok((renderer.read(target), damage))

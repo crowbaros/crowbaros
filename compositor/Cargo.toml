@@ -42,7 +42,6 @@ rustix = { workspace = true, features = ["event", "fs", "net", "pipe", "process"
 crowbar-probe = { path = "probe" }
 # Reads the built binary, for the guard on what is linked (tests/suite/linked.rs).
 object = { version = "0.39", default-features = false, features = ["read_core", "elf", "std"] }
-rustix = { workspace = true, features = ["event", "fs", "net", "pipe", "process"] }
 
 [profile.release]
 opt-level = 2

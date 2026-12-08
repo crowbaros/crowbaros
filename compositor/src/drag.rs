@@ -84,12 +84,8 @@ impl State {
         device: u32,
         request: DragStart,
     ) -> Result<(), ProtocolError> {
-        let origin = self
-            .surface_of(client, request.origin)
-            .expect("the origin is a surface");
-        let icon = request
-            .icon
-            .map(|icon| self.surface_of(client, icon).expect("the icon is a surface"));
+        let origin = self.checked_surface(client, request.origin);
+        let icon = request.icon.map(|icon| self.checked_surface(client, icon));
         if let Some(icon) = icon
             && !matches!(self.surfaces[&icon].role, Role::None | Role::DragIcon)
         {
@@ -486,7 +482,9 @@ impl State {
         } else if let Some(target) = drag.target
             && self.in_drag_subtree(target.surface, surface)
         {
-            self.data.drag.as_mut().expect("a drag is active").target = None;
+            if let Some(drag) = self.data.drag.as_mut() {
+                drag.target = None;
+            }
             self.leave_drag_target(target, true);
         }
     }
@@ -703,12 +701,11 @@ impl State {
             }
             Phase::Left | Phase::Dropped => return Ok(()),
         };
-        self.data
-            .offers
-            .get_mut(&id)
-            .and_then(|offer| offer.drag.as_mut())
-            .expect("the drag offer is live")
-            .action = action;
+        if let Some(offer) = self.data.offers.get_mut(&id)
+            && let Some(drag) = offer.drag.as_mut()
+        {
+            drag.action = action;
+        }
         if phase == Phase::Hover && action != previous {
             if let Some(client) = self.clients.get_mut(&client) {
                 client.send(object, wl_data_offer::Event::Action { dnd_action: action });
@@ -748,7 +745,7 @@ impl State {
         };
         match drag.phase {
             Phase::Dropped if offer.version < 3 => {
-                self.send_source(offer.source, 3, wl_data_source::Event::DndFinished)
+                self.send_source(offer.source, 3, wl_data_source::Event::DndFinished);
             }
             Phase::Dropped | Phase::Ask => self.send_source(offer.source, 3, wl_data_source::Event::Cancelled),
             Phase::Hover if drag.accepted || drag.action != 0 => {

@@ -24,7 +24,7 @@ use crate::{
 };
 
 /// The `zwp_primary_selection_device_manager_v1` version Fulcrum offers.
-pub const PRIMARY_SELECTION_VERSION: u32 = 1;
+pub(crate) const PRIMARY_SELECTION_VERSION: u32 = 1;
 
 pub(crate) type PrimarySourceId = u64;
 pub(crate) type PrimaryOfferId = u64;
@@ -105,7 +105,7 @@ impl State {
         kind: ObjectKind,
     ) -> Result<(), ProtocolError> {
         let info = fulcrum_wire::protocol::interface(interface);
-        let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+        let client = self.dispatching_client(client_id);
         client.create(id, Cow::Borrowed(interface), info, version, kind)
     }
 
@@ -145,20 +145,20 @@ impl State {
         &mut self,
         client_id: ClientId,
         request: zwp_primary_selection_device_v1::Request,
-    ) -> Result<(), ProtocolError> {
+    ) {
         let zwp_primary_selection_device_v1::Request::SetSelection { source, serial } = request else {
-            return Ok(());
+            return;
         };
         let new = source.and_then(|source| self.primary_source_of(client_id, source));
         if !self.clients.contains_key(&client_id) {
             if let Some(new) = new {
                 self.cancel_primary_source(new);
             }
-            return Ok(());
+            return;
         }
         if let Some(thread) = self.agent_thread_for_selection(client_id, serial) {
             self.set_agent_primary_selection(&thread, new);
-            return Ok(());
+            return;
         }
         let old = std::mem::replace(&mut self.primary.selection, new);
         if let Some(old) = old.filter(|old| Some(*old) != new) {
@@ -172,7 +172,6 @@ impl State {
                 .client_selection_holder
                 .insert(client_id, crate::agent_input::FocusHolder::Human);
         }
-        Ok(())
     }
 
     fn primary_source_of(&self, client_id: ClientId, object: ObjectId) -> Option<PrimarySourceId> {

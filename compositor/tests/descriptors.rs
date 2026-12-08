@@ -7,7 +7,7 @@
 
 mod common;
 
-use std::{collections::BTreeSet, os::fd::BorrowedFd};
+use std::collections::BTreeSet;
 
 use common::Compositor;
 
@@ -31,14 +31,19 @@ fn every_descriptor_the_compositor_opens_is_close_on_exec() {
     // Event loop + waker, shell/apps/control sockets, and accepted connections.
     assert!(opened.len() >= 7, "only {} descriptors were opened", opened.len());
     for fd in opened {
-        // Safety: the descriptor is open, and is only looked at.
-        let Ok(flags) = rustix::io::fcntl_getfd(unsafe { BorrowedFd::borrow_raw(fd) }) else {
+        let Ok(fdinfo) = std::fs::read_to_string(format!("/proc/self/fdinfo/{fd}")) else {
             // Closed since it was listed, such as the handle on the listing.
             continue;
         };
+        let flags = fdinfo
+            .lines()
+            .find_map(|line| line.strip_prefix("flags:"))
+            .map(str::trim)
+            .and_then(|octal| u64::from_str_radix(octal, 8).ok())
+            .expect("fdinfo reports octal flags");
         let target = std::fs::read_link(format!("/proc/self/fd/{fd}")).unwrap_or_default();
         assert!(
-            flags.contains(rustix::io::FdFlags::CLOEXEC),
+            (flags & u64::from(rustix::fs::OFlags::CLOEXEC.bits())) != 0,
             "descriptor {fd} ({}) would be inherited by a child process",
             target.display()
         );

@@ -55,7 +55,7 @@ pub(crate) struct OffscreenRedraw {
 
 impl State {
     /// Something that this output shows has changed.
-    pub fn queue_redraw(&mut self, number: u64) {
+    pub(crate) fn queue_redraw(&mut self, number: u64) {
         let Some(output) = self.outputs.iter_mut().find(|output| output.number == number) else {
             return;
         };
@@ -69,7 +69,7 @@ impl State {
         }
     }
 
-    pub fn queue_redraw_all(&mut self) {
+    pub(crate) fn queue_redraw_all(&mut self) {
         let numbers: Vec<u64> = self.outputs.iter().map(|output| output.number).collect();
         for number in numbers {
             self.queue_redraw(number);
@@ -198,7 +198,7 @@ impl State {
     }
 
     /// A backend says the display showed the frame it was sent, and when.
-    pub fn frame_shown_at(&mut self, number: u64, shown: crate::presentation::Shown) {
+    pub(crate) fn frame_shown_at(&mut self, number: u64, shown: crate::presentation::Shown) {
         if let Some(output) = self.outputs.iter_mut().find(|output| output.number == number)
             && let Some(draw) = output.flipping.take()
         {
