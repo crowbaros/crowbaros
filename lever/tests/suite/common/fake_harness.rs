@@ -240,15 +240,6 @@ impl FakeHarnessHandle {
         self.inner.lock().unwrap().decline_steer = decline;
     }
 
-    #[expect(dead_code, reason = "no test sets a session's Model through the handle")]
-    pub(crate) fn set_session_model(&self, session_id: &str, model: &str) {
-        self.inner
-            .lock()
-            .unwrap()
-            .session_models
-            .insert(session_id.to_string(), model.to_string());
-    }
-
     pub(crate) fn set_session_mode(&self, session_id: &str, mode: &str) {
         self.inner
             .lock()
