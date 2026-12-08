@@ -780,6 +780,7 @@ def check_lever_settings_centred(ev, qmp):
         time.sleep(0.2)
 
 
+TREE_DRIVER = "/usr/local/bin/crowbar-tree-driver"
 TREE_DRIVER_SOCK = "/tmp/tree-driver.sock"
 AS_LAUNCHED_APP = f"chpst -u {PERSON}:{PERSON} /usr/local/bin/crowbar-launcher as-app"
 TREE_THREAD = "t-tree"
@@ -871,8 +872,8 @@ def run_tree_checks(ev, qmp):
         ):
             ev.run(f"cd /tmp && setsid -f {AS_LAUNCHED_APP} {command} </dev/null >/tmp/tree-{name}.out 2>&1; true")
         ev.run(f"({AS_CLIENT} crowbar-probe inputlog tree-probe >/tmp/tree-probe.out 2>&1 &); true")
-        ev.run(f"rm -f {TREE_DRIVER_SOCK}; cd /tmp && setsid -f {AS_LAUNCHED_APP} /usr/local/bin/crowbar-lever "
-               f"tree-driver {AGENT_WAYLAND_SOCKET} {TREE_DRIVER_SOCK} </dev/null >/tmp/tree-driver.out 2>&1; true")
+        ev.run(f"rm -f {TREE_DRIVER_SOCK}; cd /tmp && setsid -f {AS_LAUNCHED_APP} {TREE_DRIVER} "
+               f"{AGENT_WAYLAND_SOCKET} {TREE_DRIVER_SOCK} </dev/null >/tmp/tree-driver.out 2>&1; true")
         driver_up = wait_for(ev, "Lever's tree driver",
                              lambda: "tree driver ready" in vm.ssh("cat /tmp/tree-driver.out", check=False).stdout)
         ev.check("Lever's bridge binds the tree bridge on Lever's own connection", bool(driver_up),
@@ -992,7 +993,7 @@ def run_tree_checks(ev, qmp):
         run_thread_chromium_checks(ev, tree, ask_shell_control, nodes_of, find, brief)
     finally:
         tree("quit")
-        vm.ssh("pkill -f '[c]rowbar-lever tree-driver'; pkill -f '[t]ree_apps.py'; pkill -f '[t]ree-chromium'; "
+        vm.ssh("pkill -f '[c]rowbar-tree-driver'; pkill -f '[t]ree_apps.py'; pkill -f '[t]ree-chromium'; "
                "pkill -f '[c]rowbaros/threads/'; "
                "pkill -f '[c]rowbar-probe inputlog tree-probe'; true", check=False)
         ev.log("tree driver: " + vm.ssh("cat /tmp/tree-driver.out", check=False).stdout[-2000:])

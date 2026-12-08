@@ -47,7 +47,8 @@ Either check takes `--no-build`, for trying a change to the check itself
 sooner: it boots the image the last build left and builds nothing. That image must
 be one a check built: a person's own `base/void_base.py build` leaves one
 without the lab account, which refuses the checks' login, and without what
-the checks run inside the guest, `crowbar-probe` among it. Such a run
+the checks run inside the guest, `crowbar-probe` and `crowbar-tree-driver`
+among it. Such a run
 says `NOT EVIDENCE` in its log and on its `RESULT` line, and the desktop check
 writes `results-not-evidence.json` in place of `results.json`. A pull request needs a
 run without it.
@@ -110,7 +111,8 @@ Base's launcher up, it checks that the person's accessibility bus runs beside
 the session bus, in the apps' environment that tells Qt and Chromium to offer
 a tree; starts `tree_apps.py`'s GTK 4 and Qt 6 apps, the person's Chromium,
 and a probe window whose app is not on the bus, each as the launcher starts
-an app; and starts `crowbar-lever tree-driver` as Lever's connection. It
+an app; and starts `crowbar-tree-driver`, which only an image built with the
+lab account holds, as Lever's connection. It
 checks that a read is refused before the person shares a window; that GTK 4's
 and Qt 6's trees come with AccessKit's roles, states, text, and acts; that of
 one process's two windows titled alike, each read is that window's tree; that
