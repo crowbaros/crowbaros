@@ -1607,6 +1607,21 @@ fn absolute_references(
 ) -> (BTreeSet<ModulePath>, BTreeSet<(ModulePath, ModulePath)>) {
     let mut declared = BTreeSet::new();
     let mut found = BTreeSet::new();
+    let root_names: BTreeSet<&str> = tokens
+        .windows(5)
+        .filter_map(|window| match window {
+            [first, second, third, Token::Ident(name), Token::Punct(';')]
+                if spells(&[first.clone(), second.clone(), third.clone()], &["use", "crate", "as"])
+                    || spells(
+                        &[first.clone(), second.clone(), third.clone()],
+                        &["crate", "self", "as"],
+                    ) =>
+            {
+                Some(name.as_str())
+            }
+            _ => None,
+        })
+        .collect();
     let mut braces = 0_usize;
     let mut inline_modules: Vec<(usize, String)> = Vec::new();
     for (index, token) in tokens.iter().enumerate() {
@@ -1630,7 +1645,7 @@ fn absolute_references(
                 }
             }
             Token::Ident(word)
-                if matches!(word.as_str(), "crate" | "super" | "self")
+                if (matches!(word.as_str(), "crate" | "super" | "self") || root_names.contains(word.as_str()))
                     && !(index > 0 && tokens[index - 1] == Token::PathSep)
                     && tokens.get(index + 1) == Some(&Token::PathSep) =>
             {
@@ -1642,6 +1657,7 @@ fn absolute_references(
                 }
                 let (base, rest) = match word.as_str() {
                     "crate" => (Vec::new(), index + 2),
+                    name if root_names.contains(name) => (Vec::new(), index + 2),
                     "self" => (here.clone(), index + 2),
                     _ if supers <= here.len() => (here[..here.len() - supers].to_vec(), index + 2 * supers),
                     _ => continue,
@@ -2407,6 +2423,20 @@ mod tests {
             errors[0].contains("`apps/viewer/src/page.rs`") && errors[0].contains("remove the entry"),
             "{errors:?}"
         );
+    }
+
+    #[test]
+    fn the_crate_root_under_another_name_is_still_the_crate_root() {
+        let cycles = cycles_in(&[
+            (
+                "lib.rs",
+                "extern crate self as this;\npub mod a;\npub mod b;\npub mod c;\n",
+            ),
+            ("a.rs", "use crate as root;\nfn run() { root::b::go(); }\n"),
+            ("b.rs", "pub fn go() { crate::a::run(); }\n"),
+            ("c.rs", "fn run() { root::a::run(); }\n"),
+        ]);
+        assert_eq!(cycles, ["a -> b -> a"]);
     }
 
     #[test]
