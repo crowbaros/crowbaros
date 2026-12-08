@@ -1,6 +1,5 @@
 #!/bin/sh
-# Publish runit's read-only status without exposing its private control FIFOs.
-# /run is root-owned; the person can read this directory but cannot write it.
+# Publish read-only runit status without exposing supervise control FIFOs; /run/crowbar-monitor is world-readable only.
 set -eu
 umask 077
 install -d -m 755 /run/crowbar-monitor

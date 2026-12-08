@@ -19,16 +19,12 @@ import guest
 
 void_base = guest.void_base
 
-# The ground of the shell's surfaces in each saved theme: the canvas of
-# `apps/shell/src/theme.rs`, as red, green, and blue.
 CANVAS = {'dark': (0x08, 0x0d, 0x12), 'light': (0xf4, 0xf7, 0xf9), 'warm-paper': (0xf7, 0xf2, 0xe8)}
-# A point of the first display that the Agent's surface covers with its
-# ground alone: in its right third, below its text and above its foot.
+# Unobscured drawer-background pixel on 1280x960 (right third, below text, above footer).
 DRAWER_POINT = (1250, 700)
 AGENT_TERMINAL_SETUP = r"printf '\033]11;#302040\007'"
 
-# How long a desktop is given to settle, as GPUI keeps presenting for a second
-# after input, and how long it is then watched.
+# GPUI keeps presenting for ~1 s after input, so wait 3 s to settle before watching 12 s.
 STILL_SETTLE = 3
 STILL_WINDOW = 12
 # Two frames at the guest's 60 Hz: the frame the workspace changes, or the next.
@@ -279,8 +275,7 @@ class DesktopSession:
             except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
                 pass
             time.sleep(0.5)
-        # What the drawer showed when it was waited for in vain, for the
-        # evidence: a wait on it says only that it was not as asked.
+        # Save the drawer state before raising TimeoutError because the timeout message omits it.
         try:
             (self.work / 'timeout-agent-view.json').write_text(json.dumps(self.agent_view(), indent=1))
         except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
@@ -430,8 +425,7 @@ result = subprocess.run(['wl-paste', '--no-newline', '--type', {mime!r}],
                         env=env, check=True, stdout=subprocess.PIPE, timeout=12)
 print(base64.b64encode(result.stdout).decode('ascii'))
 ''', person)
-        # wl-paste's fallback reader briefly maps its own surface to receive
-        # the selection. Return the keyboard with a real click after it exits.
+        # wl-paste maps a temporary surface to read the selection; click to return keyboard focus.
         self.click(640, 480)
         self.wait('the app regains focus after the clipboard reader',
                   lambda: self.snapshot()['active'].get('class') == app_class)
@@ -458,8 +452,7 @@ print(base64.b64encode(result.stdout).decode('ascii'))
         """Once a still desktop settles, it commits nothing and draws nothing
         (#269). Fulcrum writes its report after a commit or a frame, at most
         every 5 s, so a desktop that keeps drawing adds a report in 12 s."""
-        # The clock changes what the bar and the lock screen show each minute,
-        # so the 15 s looked at stay within one minute.
+        # Avoid crossing a minute boundary during the 15 s settle+watch window so the clock does not redraw.
         second = int(self.run('date +%S'))
         if second > 40:
             time.sleep(62 - second)

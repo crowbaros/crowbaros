@@ -535,20 +535,7 @@ impl ContextCache {
         }
     }
 
-    /// The window's preferred scale in 120ths, matching Fulcrum's
-    /// `preferred_scale` / `outputs_for_surface` from desktop context:
-    /// - A visited Agent's workspace window (`workspace == 0` with
-    ///   `display: Some(...)`) enters only that visited display.
-    /// - An unvisited non-thread window in an Agent's workspace
-    ///   (`workspace == 0`, `display: None`, `thread: None`) is inactive
-    ///   offscreen and uses `SCALE_ONE` (120).
-    /// - Otherwise — including person's workspaces (and thread-opened windows
-    ///   moved to them) as well as unvisited Agent's workspaces whose
-    ///   thread-owned windows remain active offscreen (ADR 0046) — intersect
-    ///   the window's logical rectangle against each display's logical
-    ///   rectangle (`output.logical_size()` from physical mode pixels and
-    ///   `scale_120`), taking the largest scale, or falling back to its named
-    ///   display or `SCALE_ONE`.
+    /// Mirrors Fulcrum's `preferred_scale` / `outputs_for_surface` rules in 120ths (including ADR 0046).
     fn window_scale_120(&self, window_id: &str) -> u32 {
         let Some(window) = self.windows.get(window_id) else {
             return crate::tree::bridge::SCALE_ONE;
@@ -687,8 +674,7 @@ pub struct FulcrumWaylandManager {
 enum SocketCreateError {
     /// Connection dropped, EOF, or broken pipe — safe to drop `self.conn` and reconnect once.
     Transport(String),
-    /// Protocol-level refusal (`Failed` event) or timeout while Fulcrum is alive —
-    /// MUST NOT drop `self.conn` (which would destroy every other thread's Wayland socket).
+    /// Protocol-level refusal or timeout; never drop `self.conn`, which owns every thread's socket.
     Refused(String),
 }
 
@@ -1094,8 +1080,7 @@ impl FulcrumWaylandManager {
                 .next_event(deadline)
                 .map_err(|e| SocketCreateError::Transport(format!("Failed waiting for thread Wayland socket: {e}")))?
             else {
-                // Clean up the server-side object/listener in case Fulcrum finishes
-                // creating the socket after our deadline, preventing slot leaks.
+                // Reclaim the server-side object/listener in case Fulcrum finishes after our deadline.
                 Self::destroy_dead_socket_object(conn, obj_id);
                 return Err(SocketCreateError::Refused(
                     "Timed out waiting for Fulcrum to create thread Wayland socket".to_string(),
@@ -1137,9 +1122,7 @@ impl FulcrumWaylandManager {
         match self.ensure_thread_socket_once(thread_id, deadline) {
             Ok(path) => Ok(path),
             Err(SocketCreateError::Transport(err)) if had_conn && Instant::now() < deadline => {
-                // Retry once after dropping a stale/broken connection (e.g. Fulcrum restarted).
-                // Never drop `self.conn` on a protocol refusal or timeout, because dropping the
-                // manager connection closes every active thread's socket on Fulcrum.
+                // Only reconnect on transport loss; dropping `self.conn` on refusal/timeout closes every thread's socket.
                 self.drop_connection();
                 self.ensure_thread_socket_once(thread_id, deadline).map_err(|_| err)
             }
@@ -1294,8 +1277,7 @@ impl FulcrumWaylandManager {
                         },
                         deadline,
                     );
-                    // Only an update Fulcrum will get is followed, or withdrawn:
-                    // one that was never queued names no object of Fulcrum's.
+                    // Track only updates Fulcrum received or may have queued.
                     if matches!(started, Ok(()) | Err(WireError::Timeout(_))) {
                         conn.tree_updates.insert(id, (window_id.clone(), *replace));
                     }
@@ -1337,8 +1319,7 @@ impl FulcrumWaylandManager {
                         deadline,
                     )
                 })();
-                // A change that did not go whole is withdrawn, so Fulcrum does
-                // not hold it open.
+                // Withdraw partial updates so Fulcrum does not hold the object open.
                 if sent.is_err() && conn.tree_updates.remove(&id).is_some() {
                     let _ = conn.raw.send(
                         id,
@@ -1374,9 +1355,7 @@ impl ThreadContextWatcher {
     /// `timeout`.
     pub fn connect(socket_path: &Path, timeout: Duration) -> Result<Self, String> {
         let deadline = Instant::now() + timeout;
-        // Lever's loop makes this connection, so it never waits for room in
-        // the socket's accept queue beyond `timeout`: a Fulcrum that takes no
-        // connection would otherwise hold every thread, and Stop with them.
+        // Non-blocking connect bounds accept-queue waits by `timeout` so a wedged Fulcrum cannot stall Lever.
         let mut raw = loop {
             match RawWayland::connect_nonblocking(socket_path, deadline) {
                 Ok(raw) => break raw,
@@ -1439,9 +1418,7 @@ impl ThreadContextWatcher {
                 break;
             }
         }
-        // `ContextCache` already ignores the initial snapshot before its first
-        // `Done`, so any events queued in `context` arrived strictly after the
-        // initial snapshot and must be kept for `drain_events()`.
+        // Keep queued post-snapshot events for `drain_events()`; `ContextCache` drops events before initial `Done`.
         Ok(Self {
             socket_path: socket_path.to_path_buf(),
             raw,
@@ -1842,7 +1819,6 @@ fn open_capture_session(
 ) -> Result<CachedCaptureSession, WaylandCaptureError> {
     let mut raw = RawWayland::connect(socket_path, deadline).map_err(|e| WaylandCaptureError::Failed(e.to_string()))?;
 
-    // Initial registry roundtrip.
     let sync_id = raw.alloc_id();
     raw.send(
         DISPLAY_ID,
@@ -1881,16 +1857,14 @@ fn open_capture_session(
             let src_mgr_id = raw
                 .bind_global(ext_foreign_toplevel_image_capture_source_manager_v1::NAME, 1, deadline)
                 .map_err(|e| WaylandCaptureError::Failed(e.to_string()))?;
-            // Also inspect advertised outputs so the pacing guard respects slow
-            // displays (e.g. 24-30 Hz) instead of probing inside Fulcrum's
-            // refresh pacing window.
+            // Bind outputs so the pacing guard tracks slow displays instead of probing inside Fulcrum's refresh window.
             let output_globals: Vec<Global> = raw
                 .globals
                 .iter()
                 .filter(|g| g.interface == wl_output::NAME)
                 .cloned()
                 .collect();
-            let mut outputs: BTreeMap<u32, (u32, i32)> = BTreeMap::new(); // obj_id -> (bound_version, refresh_mhz)
+            let mut outputs: BTreeMap<u32, (u32, i32)> = BTreeMap::new();
             for g in output_globals {
                 let oid = raw.alloc_id();
                 let ver = g.version.min(4);
@@ -1999,11 +1973,7 @@ fn open_capture_session(
                 deadline,
             )
             .map_err(|e| WaylandCaptureError::Failed(e.to_string()))?;
-            // Stop (without destroying) the toplevel list and destroy every
-            // non-target handle so idle cached connections do not accumulate
-            // unrelated window events while the retained target handle still
-            // receives live Title/AppId updates until session teardown (Fulcrum
-            // stops sending Title/AppId on orphaned handles of a destroyed list).
+            // Stop (do not destroy) the list and drop other handles so only the target still gets Title/AppId updates.
             let _ = raw.send(list_id, ext_foreign_toplevel_list_v1::Request::Stop, deadline);
             for other_handle in handles.into_keys().filter(|&hid| hid != handle_id) {
                 let _ = raw.send(other_handle, ext_foreign_toplevel_handle_v1::Request::Destroy, deadline);
@@ -2184,15 +2154,19 @@ fn open_capture_session(
     })
 }
 
-/// Captures one frame on `session`, returning `(outcome, reusable)`.
-/// When `reusable` is `false`, cleanup (`Destroy` sends or trailing `sync`
-/// drain) did not complete cleanly, so the caller MUST destroy the session
-/// instead of returning it to the cache (preventing `DUPLICATE_FRAME` errors).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[must_use]
+enum FrameReuse {
+    Reusable,
+    Destroy,
+}
+
+/// Captures one frame on `session`; [`FrameReuse::Destroy`] requires tearing down `session` (preventing `DUPLICATE_FRAME`).
 fn capture_frame_on_session(
     session: &mut CachedCaptureSession,
     probe_unchanged: bool,
     deadline: Instant,
-) -> Result<(SessionFrameOutcome, bool), WaylandCaptureError> {
+) -> Result<(SessionFrameOutcome, FrameReuse), WaylandCaptureError> {
     if probe_unchanged {
         session.drain_buffered()?;
         let due = session.last_capture_at + session.pace_guard;
@@ -2207,7 +2181,7 @@ fn capture_frame_on_session(
         }
     }
 
-    // Retry once if the source resized between session creation / last frame and capture (`BUFFER_CONSTRAINTS`).
+    // Retry once on `BUFFER_CONSTRAINTS` when the source resizes before capture.
     for attempt in 0..2 {
         let format = if session.formats.contains(&wl_shm::format::ARGB8888) {
             wl_shm::format::ARGB8888
@@ -2295,10 +2269,7 @@ fn capture_frame_on_session(
             .send(frame_id, ext_image_copy_capture_frame_v1::Request::Capture, deadline)
             .map_err(|e| WaylandCaptureError::Failed(e.to_string()))?;
 
-        // When probing an already-captured session, send a trailing `wl_display.sync`.
-        // Fulcrum renders changed frames synchronously before dispatching `sync`,
-        // and parks unchanged frames without replying, so `sync.Done` arriving before
-        // `frame.Ready` proves the source has not changed since our last capture.
+        // Trailing `wl_display.sync` detects unchanged frames: Fulcrum renders changes before dispatching `sync` and parks unchanged ones.
         let sync_id = if probe_unchanged {
             let sid = session.raw.alloc_id();
             session
@@ -2385,10 +2356,7 @@ fn capture_frame_on_session(
                     | ext_image_copy_capture_frame_v1::Event::PresentationTime { .. } => {}
                 }
             } else if session.discarded_frame_id == Some(obj) {
-                // If Fulcrum rendered into a previously discarded probe frame before
-                // processing its `Destroy`, it updated `session.damage` for pixels we
-                // threw away. Drop the session so the caller opens a fresh one and
-                // captures that change rather than reporting a false `Unchanged`.
+                // Delayed `Ready` on a discarded probe frame advances `session.damage` for uncaptured pixels; drop session to avoid false `Unchanged`.
                 let mut reader = ArgReader::new(&msg.body, session.raw.fds());
                 if let Ok(ext_image_copy_capture_frame_v1::Event::Ready) =
                     ext_image_copy_capture_frame_v1::Event::decode(msg.header.opcode, &mut reader)
@@ -2431,27 +2399,30 @@ fn capture_frame_on_session(
             }
         }
 
-        let mut reusable = session
+        let destroy_ok = session
             .raw
             .send(frame_id, ext_image_copy_capture_frame_v1::Request::Destroy, deadline)
-            .is_ok();
-        reusable &= session
-            .raw
-            .send(buffer_id, wl_buffer::Request::Destroy, deadline)
-            .is_ok();
-        reusable &= session
-            .raw
-            .send(pool_id, wl_shm_pool::Request::Destroy, deadline)
-            .is_ok();
+            .is_ok()
+            & session
+                .raw
+                .send(buffer_id, wl_buffer::Request::Destroy, deadline)
+                .is_ok()
+            & session
+                .raw
+                .send(pool_id, wl_shm_pool::Request::Destroy, deadline)
+                .is_ok();
+        let mut reuse = if destroy_ok {
+            FrameReuse::Reusable
+        } else {
+            FrameReuse::Destroy
+        };
 
-        // Drain the trailing `wl_display.sync` reply whenever we plan to keep
-        // this session alive (either after a captured frame or before a
-        // `BUFFER_CONSTRAINTS` retry so updated constraints are applied).
+        // Drain the trailing `sync` reply before reusing the session or retrying constraints.
         let keep_session = retry_constraints || matches!(frame_result, Some(Ok(_)));
         if let Some(sid) = sync_id
             && !sync_seen
             && keep_session
-            && reusable
+            && reuse == FrameReuse::Reusable
         {
             loop {
                 match session.raw.next_event(deadline) {
@@ -2467,7 +2438,7 @@ fn capture_frame_on_session(
                             if let Ok(ext_image_copy_capture_frame_v1::Event::Ready) =
                                 ext_image_copy_capture_frame_v1::Event::decode(msg.header.opcode, &mut reader)
                             {
-                                reusable = false;
+                                reuse = FrameReuse::Destroy;
                                 if retry_constraints {
                                     return Err(WaylandCaptureError::SessionStopped);
                                 }
@@ -2489,7 +2460,7 @@ fn capture_frame_on_session(
                                         }
                                     }
                                     ext_image_copy_capture_session_v1::Event::Stopped => {
-                                        reusable = false;
+                                        reuse = FrameReuse::Destroy;
                                         if retry_constraints {
                                             return Err(WaylandCaptureError::SessionStopped);
                                         }
@@ -2511,7 +2482,7 @@ fn capture_frame_on_session(
                                         session.app_id = Some(app_id)
                                     }
                                     ext_foreign_toplevel_handle_v1::Event::Closed => {
-                                        reusable = false;
+                                        reuse = FrameReuse::Destroy;
                                         if retry_constraints {
                                             return Err(WaylandCaptureError::SessionStopped);
                                         }
@@ -2524,7 +2495,7 @@ fn capture_frame_on_session(
                             session.handle_output_event(obj, msg.header.opcode, &msg.body);
                         }
                         if session.has_new_output_global() {
-                            reusable = false;
+                            reuse = FrameReuse::Destroy;
                             if retry_constraints {
                                 return Err(WaylandCaptureError::SessionStopped);
                             }
@@ -2532,20 +2503,20 @@ fn capture_frame_on_session(
                         }
                     }
                     Ok(None) | Err(_) => {
-                        reusable = false;
+                        reuse = FrameReuse::Destroy;
                         break;
                     }
                 }
             }
             if !sync_seen {
-                reusable = false;
+                reuse = FrameReuse::Destroy;
             }
         }
 
         if let Some(res) = frame_result {
-            return res.map(|outcome| (outcome, reusable));
+            return res.map(|outcome| (outcome, reuse));
         }
-        if retry_constraints && !reusable {
+        if retry_constraints && reuse == FrameReuse::Destroy {
             return Err(WaylandCaptureError::SessionStopped);
         }
     }
@@ -2566,7 +2537,8 @@ pub fn capture_frame_on_socket(
     let mut session = open_capture_session(socket_path, target, deadline)?;
     let res = capture_frame_on_session(&mut session, false, deadline);
     session.destroy();
-    match res?.0 {
+    let (outcome, _reuse) = res?;
+    match outcome {
         SessionFrameOutcome::Captured(frame) => Ok(frame),
         SessionFrameOutcome::Unchanged { .. } => Err(WaylandCaptureError::Failed(
             "One-shot capture unexpectedly reported unchanged".to_string(),
@@ -3133,8 +3105,7 @@ pub fn expected_capture_size(logical_w: u32, logical_h: u32, scale_120: u32) -> 
     )
 }
 
-/// Mirrors Fulcrum's `window_capture_pixel_size` to check whether a pre-capture
-/// snapshot's logical window rect still matches the actual captured frame size.
+/// Mirrors Fulcrum's `window_capture_pixel_size` to detect resizes between snapshot and capture.
 fn expected_window_capture_pixel_size(logical_w: u32, logical_h: u32, scale_120: u32) -> (u32, u32) {
     let scale = u64::from(scale_120.max(1));
     let pix_w = ((u64::from(logical_w) * scale + 60) / 120).max(1);
@@ -3163,18 +3134,15 @@ fn capture_with_cache(
     if spec.damage_mode == DamageMode::ReuseIfUnchanged {
         if let Some(mut session) = cache.take(&key) {
             match capture_frame_on_session(&mut session, true, deadline) {
-                Ok((outcome, reusable)) => {
-                    if reusable {
-                        cache.insert(key, session);
-                    } else {
-                        session.destroy();
+                Ok((outcome, reuse)) => {
+                    match reuse {
+                        FrameReuse::Reusable => cache.insert(key, session),
+                        FrameReuse::Destroy => session.destroy(),
                     }
                     return Ok(outcome);
                 }
                 Err(WaylandCaptureError::SessionStopped) => {
-                    // The cached session was stopped (unshared, locked, closed,
-                    // re-shared, or raced with a discarded probe frame's `Ready`).
-                    // Fall through to open a fresh session once.
+                    // Cached session stopped (unshared, locked, closed, or probe race); reopen once.
                     session.destroy();
                 }
                 Err(err) => {
@@ -3189,11 +3157,10 @@ fn capture_with_cache(
 
     let mut session = open_capture_session(&spec.socket_path, &spec.target, deadline)?;
     match capture_frame_on_session(&mut session, false, deadline) {
-        Ok((outcome, reusable)) => {
-            if reusable {
-                cache.insert(key, session);
-            } else {
-                session.destroy();
+        Ok((outcome, reuse)) => {
+            match reuse {
+                FrameReuse::Reusable => cache.insert(key, session),
+                FrameReuse::Destroy => session.destroy(),
             }
             Ok(outcome)
         }
@@ -3309,11 +3276,7 @@ fn run_capture_spec(spec: &CaptureSpec, cache: &mut CaptureSessionCache) -> Resu
                 .and_then(|w| w.rect.as_ref())
                 .and_then(|r| Some((u32::try_from(r.width).ok()?, u32::try_from(r.height).ok()?)))
                 .filter(|&(w, h)| w > 0 && h > 0);
-            // Only reuse pre-capture snapshot logical dimensions when they match
-            // the captured frame's native pixel dimensions; if the window resized
-            // between the snapshot and the Wayland capture, derive logical
-            // dimensions from the captured frame so input coordinate mapping stays
-            // aligned with the delivered image.
+            // Only reuse snapshot logical size when its scaled pixels match the frame so input coordinates stay aligned after a resize.
             let (logical_width, logical_height) = match snap_dims {
                 Some((sw, sh)) if expected_window_capture_pixel_size(sw, sh, scale) == (raw.width, raw.height) => {
                     (Some(sw), Some(sh))
@@ -3414,7 +3377,6 @@ mod tests {
     #[test]
     fn context_cache_computes_window_scale_from_overlapping_displays() {
         let mut cache = ContextCache::default();
-        // 4K display at 2.0x (240/120) on the left: physical 3840x2160, logical 1920x1080 at x=0..1920.
         cache.apply(crowbar_agent_context_v1::Event::Display {
             name: "DP-1".into(),
             width: 3840,
@@ -3423,7 +3385,6 @@ mod tests {
             y: 0,
             scale: 240,
         });
-        // 1.25x (150/120) display to its right: physical 2560x1440, logical 2048x1152 at x=1920..3968.
         cache.apply(crowbar_agent_context_v1::Event::Display {
             name: "DP-2".into(),
             width: 2560,
@@ -3432,7 +3393,6 @@ mod tests {
             y: 0,
             scale: 150,
         });
-        // Wholly on DP-2 at logical x=2000: must NOT falsely overlap DP-1's raw 3840 physical width.
         cache.apply(crowbar_agent_context_v1::Event::Window {
             id: "0x1".into(),
             app_id: "com.crowbaros.StudioSettings".into(),
@@ -3447,7 +3407,6 @@ mod tests {
             attention: 0,
             thread: None,
         });
-        // Straddling DP-1 (240) and DP-2 (150) -> max 240.
         cache.apply(crowbar_agent_context_v1::Event::Window {
             id: "0x2".into(),
             app_id: "com.crowbaros.StudioSettings".into(),
@@ -3462,9 +3421,6 @@ mod tests {
             attention: 0,
             thread: None,
         });
-        // Unshown Agent's workspace thread window: display is None, but Fulcrum's
-        // outputs_for_surface enters it on the outputs its offscreen rect overlaps
-        // (anchored on outputs[0] DP-1 at 240).
         cache.apply(crowbar_agent_context_v1::Event::Window {
             id: "0x3".into(),
             app_id: "com.crowbaros.StudioSettings".into(),
@@ -3479,7 +3435,6 @@ mod tests {
             attention: 0,
             thread: Some("t-1".into()),
         });
-        // Visited Agent's workspace window on DP-2: stays at DP-2's scale even if its rect overlaps x=1920.
         cache.apply(crowbar_agent_context_v1::Event::Window {
             id: "0x4".into(),
             app_id: "com.crowbaros.StudioSettings".into(),
@@ -3494,7 +3449,6 @@ mod tests {
             attention: 0,
             thread: Some("t-2".into()),
         });
-        // Thread-opened window moved by the person to workspace 1 straddling DP-1 and DP-2 -> max 240.
         cache.apply(crowbar_agent_context_v1::Event::Window {
             id: "0x5".into(),
             app_id: "com.crowbaros.StudioSettings".into(),
@@ -3509,7 +3463,6 @@ mod tests {
             attention: 0,
             thread: Some("t-3".into()),
         });
-        // Far off-screen window overlapping no display -> 120.
         cache.apply(crowbar_agent_context_v1::Event::Window {
             id: "0x6".into(),
             app_id: "com.crowbaros.StudioSettings".into(),
@@ -3576,15 +3529,14 @@ mod tests {
 
     #[test]
     fn encode_capture_unpremultiplies_argb_handles_xrgb_and_scales_above_1920() {
-        // 2560x1440 ARGB8888 premultiplied red at 50% alpha (r=128, g=0, b=0, a=128 -> unpremul r=255, a=128).
         let w = 2560u32;
         let h = 1440u32;
         let mut pixels = vec![0u8; (w * h * 4) as usize];
         for px in pixels.as_chunks_mut::<4>().0 {
-            px[0] = 0; // B
-            px[1] = 0; // G
-            px[2] = 128; // premul R
-            px[3] = 128; // A
+            px[0] = 0;
+            px[1] = 0;
+            px[2] = 128;
+            px[3] = 128;
         }
         let frame = RawFrame {
             width: w,
@@ -3608,7 +3560,6 @@ mod tests {
         );
         assert_eq!(&rgba[0..4], &[255, 0, 0, 128]);
 
-        // XRGB8888 ignores garbage alpha byte and produces an opaque 3-channel RGB PNG.
         let xrgb = RawFrame {
             width: 4,
             height: 2,
@@ -3627,7 +3578,6 @@ mod tests {
 
     #[test]
     fn encode_capture_omits_alpha_when_opaque_and_keeps_alpha_when_transparent() {
-        // ARGB8888 with every pixel opaque (alpha == 255) -> ColorType::Rgb (no alpha).
         let opaque_frame = RawFrame {
             width: 8,
             height: 8,
@@ -3644,10 +3594,9 @@ mod tests {
         assert_eq!(data.len(), 8 * 8 * 3);
         assert_eq!(&data[0..3], &[0x30, 0x20, 0x10]);
 
-        // Even a single translucent pixel keeps ColorType::Rgba.
         let mut semi_pixels = [0x10, 0x20, 0x30, 0xff].repeat(64);
-        semi_pixels[3 * 4 + 3] = 0x80; // pixel 3 is semi-transparent
-        semi_pixels[3 * 4 + 2] = 0x40; // premul R
+        semi_pixels[3 * 4 + 3] = 0x80;
+        semi_pixels[3 * 4 + 2] = 0x40;
         let semi_frame = RawFrame {
             width: 8,
             height: 8,
@@ -3666,9 +3615,6 @@ mod tests {
 
     #[test]
     fn encode_capture_uses_png_under_budget_and_lossy_jpeg_above_budget() {
-        // Deterministic high-entropy pseudo-random image (1024x768) whose lossless
-        // RGB PNG exceeds the real 512 KiB CAPTURE_LOSSLESS_BUDGET_BYTES, while a
-        // clean 1024x768 UI-like striped image stays well below 512 KiB.
         let w = 1024u32;
         let h = 768u32;
         let mut ui_pixels = vec![0u8; (w * h * 4) as usize];
@@ -3695,7 +3641,6 @@ mod tests {
         assert_eq!(enc_ui.mime, "image/png", "under-budget capture must stay PNG");
         assert!(enc_ui.bytes <= CAPTURE_LOSSLESS_BUDGET_BYTES);
 
-        // High-entropy noise image: RGB PNG > 512 KiB -> switches to lossy JPEG.
         let mut noise_pixels = vec![0u8; (w * h * 4) as usize];
         let mut rng: u64 = 0x9e37_79b9_7f4a_7c15;
         for px in noise_pixels.as_chunks_mut::<4>().0 {
@@ -3726,7 +3671,6 @@ mod tests {
             raw_jpeg.starts_with(&[0xff, 0xd8, 0xff]),
             "over-budget output must have a valid JPEG SOI header"
         );
-        // Same noisy frame with an elevated budget stays lossless RGB PNG (never lossy under budget).
         let enc_high_budget =
             encode_capture_frame_with_budget(&noise_frame, None, 4 * 1024 * 1024).expect("high budget PNG");
         assert_eq!(enc_high_budget.mime, "image/png");
@@ -3740,10 +3684,9 @@ mod tests {
         let (_, _, color, _) = decode_png(&decode_base64(&enc_high_budget.data_base64).unwrap());
         assert_eq!(color, png::ColorType::Rgb);
 
-        // Transparent over-budget image flattens onto canvas and encodes as valid JPEG.
         let mut trans_noise = noise_frame.clone();
-        trans_noise.pixels[3] = 0x80; // semi-transparent pixel
-        trans_noise.pixels[7] = 0x00; // fully transparent pixel
+        trans_noise.pixels[3] = 0x80;
+        trans_noise.pixels[7] = 0x00;
         let enc_trans_over = encode_capture_frame(&trans_noise, None).expect("encode transparent over-budget");
         assert_eq!(enc_trans_over.mime, "image/jpeg");
         assert!(
@@ -3752,7 +3695,6 @@ mod tests {
                 .starts_with(&[0xff, 0xd8, 0xff])
         );
 
-        // Balanced adaptive PNG rescues a frame whose Fast+Sub PNG exceeds budget but Balanced+Adaptive fits.
         let mut grad_bgra = vec![0u8; (w * h * 4) as usize];
         let mut grad_rgb = Vec::with_capacity((w * h * 3) as usize);
         for y in 0..h {
@@ -3808,18 +3750,16 @@ mod tests {
 
     #[test]
     fn encode_capture_crops_zoom_before_downscaling_at_hidpi() {
-        // Logical 3840x1200 at 1.5x scale = physical 5760x1800.
-        // Fill with red, put a green 300x225 physical patch at physical (3600, 450) = logical (2400, 300, 200x150).
         let w = 5760u32;
         let h = 1800u32;
         let mut pixels = vec![0u8; (w * h * 4) as usize];
         for px in pixels.as_chunks_mut::<4>().0 {
-            px.copy_from_slice(&[0x11, 0x22, 0xcc, 0xff]); // red in BGRA
+            px.copy_from_slice(&[0x11, 0x22, 0xcc, 0xff]);
         }
         for y in 450..675 {
             for x in 3600..3900 {
                 let i = (y as usize * w as usize + x as usize) * 4;
-                pixels[i..i + 4].copy_from_slice(&[0x33, 0xaa, 0x11, 0xff]); // green in BGRA
+                pixels[i..i + 4].copy_from_slice(&[0x33, 0xaa, 0x11, 0xff]);
             }
         }
         let frame = RawFrame {
@@ -3849,7 +3789,6 @@ mod tests {
         let center = ((112 * 300 + 150) * 3) as usize;
         assert_eq!(&rgb[center..center + 3], &[0x11, 0xaa, 0x33]);
 
-        // Out-of-bounds crop is rejected cleanly.
         let oob = LogicalCrop {
             x: 3700,
             y: 0,
@@ -3891,9 +3830,6 @@ mod tests {
         }
     }
 
-    /// Minimal in-process fake Fulcrum speaking `crowbar_agent_manager_v1` and
-    /// `ext-image-copy-capture-v1` + `ext-foreign-toplevel-list-v1` over real
-    /// Unix sockets to test Lever's Wayland manager, capture client, and worker.
     #[test]
     fn wayland_manager_capture_client_and_off_loop_worker_roundtrip_against_fake_fulcrum() {
         let dir = std::env::temp_dir().join(format!(
@@ -3979,7 +3915,6 @@ mod tests {
                 } else if let Ok(crowbar_thread_socket_v1::Request::Destroy) =
                     crowbar_thread_socket_v1::Request::decode(msg.header.opcode, &mut reader)
                 {
-                    // Destroy accepted.
                 }
             }
             for h in child_threads {
@@ -3996,7 +3931,6 @@ mod tests {
             .expect("sock beta");
         assert_ne!(sock_a, sock_b);
 
-        // Run a capture off-loop through CaptureWorker!
         let worker = CaptureWorker::start().expect("start worker");
         let job_id = worker
             .submit(vec![CaptureSpec {
@@ -4011,7 +3945,6 @@ mod tests {
             }])
             .expect("submit job");
 
-        // Wait on the worker's wake pipe via poll(2) just like Lever's main loop.
         let mut pfd = [libc::pollfd {
             fd: worker.fd(),
             events: libc::POLLIN,
@@ -4034,7 +3967,6 @@ mod tests {
         assert_eq!(color, png::ColorType::Rgb);
         assert_eq!(&rgb[0..3], &[0xee, 0x44, 0x22]);
 
-        // Thread beta is not shared window 0x2 -> returns NotShared.
         let job_b = worker
             .submit(vec![CaptureSpec {
                 socket_path: sock_b.clone(),
@@ -4284,9 +4216,6 @@ mod tests {
                                             if race_c.swap(false, Ordering::SeqCst)
                                                 && let Some(prev_fid) = last_parked_frame.take()
                                             {
-                                                // Simulate Fulcrum emitting a delayed `Ready` on the
-                                                // previously discarded probe frame right as the next
-                                                // probe arrives, while leaving the new frame parked.
                                                 send_msg(
                                                     &mut conn,
                                                     prev_fid,
@@ -4312,8 +4241,6 @@ mod tests {
                                             }
                                             let cur = color_c.load(Ordering::SeqCst);
                                             if last_sent_gen == Some(cur) {
-                                                // Mirror Fulcrum: only emit Title updates when the toplevel
-                                                // list was stopped (not destroyed/orphaned).
                                                 if !toplevel_list_destroyed && title_c.swap(false, Ordering::SeqCst) {
                                                     send_msg(
                                                         &mut conn,
@@ -4352,7 +4279,6 @@ mod tests {
                                                         },
                                                     );
                                                 }
-                                                // Unchanged: park the frame so trailing wl_display.sync arrives first.
                                                 last_parked_frame = Some(obj);
                                                 continue;
                                             }
@@ -4413,14 +4339,12 @@ mod tests {
             worker.drain().pop().unwrap().results.pop().unwrap().result
         };
 
-        // 1. First capture opens one session and returns Captured.
         let CaptureOutcome::Captured(first) = run_one(DamageMode::ReuseIfUnchanged).expect("first capture") else {
             panic!("first capture must return image");
         };
         assert_eq!(first.target, "0x7");
         assert_eq!(sessions_opened.load(Ordering::SeqCst), 1);
 
-        // 2. Second capture with no damage reuses the cached session and returns Unchanged.
         let CaptureOutcome::Unchanged(unchanged) = run_one(DamageMode::ReuseIfUnchanged).expect("unchanged capture")
         else {
             panic!("second capture without damage must return Unchanged");
@@ -4431,8 +4355,6 @@ mod tests {
         assert_eq!(unchanged.app_id.as_deref(), Some("foot"));
         assert_eq!(sessions_opened.load(Ordering::SeqCst), 1);
 
-        // 2b. Live Title updates continue flowing on the retained target handle
-        //     because open_capture_session stops (without destroying) the list.
         title_update_next.store(true, Ordering::SeqCst);
         let CaptureOutcome::Unchanged(renamed) = run_one(DamageMode::ReuseIfUnchanged).expect("renamed unchanged")
         else {
@@ -4441,8 +4363,6 @@ mod tests {
         assert_eq!(renamed.title.as_deref(), Some("Terminal — ~/proj"));
         assert_eq!(sessions_opened.load(Ordering::SeqCst), 1);
 
-        // 2c. Output mode refresh drop updates the cached session's pacing guard
-        //     dynamically (20 Hz -> 55 ms guard) so rapid probes do not outrun Fulcrum.
         slow_mode_next.store(true, Ordering::SeqCst);
         assert!(matches!(
             run_one(DamageMode::ReuseIfUnchanged),
@@ -4462,8 +4382,6 @@ mod tests {
             "cached session must apply updated 20 Hz pacing guard (~55 ms), took {:?}",
             t_before.elapsed()
         );
-        // Hotplugging a new wl_output invalidates the cached session so the next
-        // capture reopens against the updated output set.
         hotplug_output_next.store(true, Ordering::SeqCst);
         assert!(matches!(
             run_one(DamageMode::ReuseIfUnchanged),
@@ -4476,7 +4394,6 @@ mod tests {
             Ok(CaptureOutcome::Captured(_))
         ));
 
-        // 3. One-shot zoom-style capture still returns an image without disturbing the cached session.
         let CaptureOutcome::Captured(_) = run_one(DamageMode::OneShot).expect("one-shot zoom") else {
             panic!("one-shot capture must return image");
         };
@@ -4485,16 +4402,12 @@ mod tests {
             Ok(CaptureOutcome::Unchanged(_))
         ));
 
-        // 4. Delayed `Ready` on the previously discarded probe frame arriving during
-        //    the next probe drops the stale session and captures a fresh frame instead
-        //    of swallowing the change as a false `Unchanged`.
         race_discarded_ready_next.store(true, Ordering::SeqCst);
         let CaptureOutcome::Captured(_) = run_one(DamageMode::ReuseIfUnchanged).expect("race recovery") else {
             panic!("delayed Ready on discarded probe frame must trigger fresh capture");
         };
         assert_eq!(sessions_opened.load(Ordering::SeqCst), 4);
 
-        // 5. After source damage, the cached session delivers the updated pixels.
         color_gen.store(2, Ordering::SeqCst);
         let CaptureOutcome::Captured(updated) = run_one(DamageMode::ReuseIfUnchanged).expect("damaged capture") else {
             panic!("damaged source must return new image");
@@ -4503,7 +4416,6 @@ mod tests {
         assert_eq!(color, png::ColorType::Rgb);
         assert_eq!(&rgb[0..3], &[0xc0, 0x80, 0x40]);
 
-        // 6. If the cached session is stopped, Lever drops it and opens a fresh session cleanly.
         force_stop_next.store(true, Ordering::SeqCst);
         let CaptureOutcome::Captured(_) = run_one(DamageMode::ReuseIfUnchanged).expect("recovery after stop") else {
             panic!("fresh session after Stopped must deliver frame");
@@ -4523,7 +4435,7 @@ mod tests {
         let mut toplevel_src_mgr = 0u32;
         let mut cap_mgr = 0u32;
         let mut pools: HashMap<u32, OwnedFd> = HashMap::new();
-        let mut buffers: HashMap<u32, u32> = HashMap::new(); // buffer -> pool
+        let mut buffers: HashMap<u32, u32> = HashMap::new();
         let mut session_id = 0u32;
         let mut frame_id = 0u32;
         let mut attached_buf = 0u32;
@@ -4650,7 +4562,6 @@ mod tests {
                     ext_image_copy_capture_frame_v1::Request::AttachBuffer { buffer } => attached_buf = buffer.0,
                     ext_image_copy_capture_frame_v1::Request::Capture => {
                         if fail_constraints_once {
-                            // Exercise Lever's BUFFER_CONSTRAINTS resize retry!
                             fail_constraints_once = false;
                             send_msg(
                                 &mut conn,
@@ -4668,7 +4579,6 @@ mod tests {
                         } else {
                             let pool = buffers[&attached_buf];
                             let fd = &pools[&pool];
-                            // BGRA for RGBA [0xee, 0x44, 0x22, 0xff]
                             let pixels = [0x22u8, 0x44, 0xee, 0xff].repeat(16 * 12);
                             pwrite(fd, &pixels, 0).unwrap();
                             send_msg(&mut conn, frame_id, ext_image_copy_capture_frame_v1::Event::Ready);
@@ -4771,7 +4681,6 @@ mod tests {
                             }
                             "t-slow" => {
                                 timed_out_obj_id = id.0;
-                                // Reply past Lever's short deadline to exercise the timeout cleanup path.
                                 std::thread::sleep(Duration::from_millis(120));
                                 send_msg(
                                     &mut conn,
@@ -4849,7 +4758,6 @@ mod tests {
         assert_eq!(expected_window_capture_pixel_size(800, 600, 120), (800, 600));
         assert_eq!(expected_window_capture_pixel_size(800, 600, 180), (1200, 900));
         assert_ne!(expected_window_capture_pixel_size(800, 600, 180), (600, 450));
-        // Capped at MAX_FULCRUM_CAPTURE_EDGE (4096) preserving aspect ratio.
         assert_eq!(expected_window_capture_pixel_size(4000, 2000, 240), (4096, 2048));
     }
 
@@ -4896,7 +4804,6 @@ mod tests {
                         && let Ok(wl_registry::Request::Bind { .. }) =
                             wl_registry::Request::decode(msg.header.opcode, &mut reader)
                     {
-                        // Drop the connection right after bind to simulate Fulcrum restart.
                         break;
                     }
                 }
@@ -4909,7 +4816,6 @@ mod tests {
         let gen1 = mgr.reconnect_generation();
         assert!(gen1 > 0, "initial connect must advance reconnect_generation");
 
-        // Wait briefly for server to close stream, then reconnect.
         std::thread::sleep(Duration::from_millis(40));
         assert!(mgr.reconnect_if_needed(Duration::from_secs(2), Duration::ZERO, true));
         assert!(
@@ -4962,11 +4868,9 @@ mod tests {
         let mut watches = HashMap::from([("0x1".to_string(), watch)]);
         let mut events = VecDeque::new();
 
-        // Unchanged scale produces no event.
         refresh_tree_watch_scales(&context, &mut watches, &mut events);
         assert!(events.is_empty());
 
-        // Display switches to 150% (180/120): Done triggers an updated Watch event.
         context.apply(crowbar_agent_context_v1::Event::Display {
             name: "DP-1".into(),
             width: 1920,
@@ -4988,7 +4892,6 @@ mod tests {
         }
         assert_eq!(watches["0x1"].scale_120, 180);
 
-        // Subsequent Done at the same scale does not re-emit.
         refresh_tree_watch_scales(&context, &mut watches, &mut events);
         assert!(events.is_empty());
     }

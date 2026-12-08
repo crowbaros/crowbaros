@@ -163,7 +163,6 @@ fn only_what_a_client_damaged_is_uploaded_again() {
         eprintln!("no EGL: skipped");
         return;
     }
-    // A new colour all over, of which the client damages only a patch.
     let buffer = client.shm_buffer((120, 80), 0xff00_8000).unwrap();
     client
         .request(
@@ -198,8 +197,7 @@ fn only_what_a_client_damaged_is_uploaded_again() {
 
     let at = compositor.with(|state| state.window_rects()[0]);
     assert_eq!(gpu.pixel(at.x + 15, at.y + 15), Some(0xff00_8000), "the patch");
-    // What the client did not damage it may not have changed, and the
-    // texture keeps it: only the patch was uploaded.
+    // Attaching all-green while damaging only a patch leaves the rest at the old texture.
     assert_eq!(
         gpu.pixel(at.x + 60, at.y + 60),
         Some(0xff80_0000),

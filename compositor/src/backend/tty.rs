@@ -72,7 +72,6 @@ const SOURCE_DRM: u64 = 2;
 const SOURCE_INPUT: u64 = 3;
 const SOURCE_UEVENT: u64 = 4;
 
-// evdev codes the backend reads itself.
 const KEY_LEFTCTRL: u32 = 29;
 const KEY_RIGHTCTRL: u32 = 97;
 const KEY_LEFTALT: u32 = 56;
@@ -197,7 +196,6 @@ struct CursorPlane {
 }
 
 impl CursorPlane {
-    /// Whether it already shows what is wanted.
     fn shows(&self, wanted: Option<&CursorShown>) -> bool {
         match (&self.showing, wanted) {
             (None, None) => true,
@@ -232,7 +230,7 @@ impl CursorPlane {
             self.buffers[buffer].write(&pixels, width);
         }
         let (width, height) = (u64::from(self.size.0), u64::from(self.size.1));
-        // Plane positions are signed: one off the top or the left is negative.
+        // Plane positions are signed values bit-cast to u64 for DRM atomic properties.
         let position = |value: i32| i64::from(value) as u64;
         changes.extend([
             (self.plane, self.fb, u64::from(self.buffers[buffer].framebuffer)),
@@ -264,7 +262,6 @@ enum Buffers {
     Gpu([GpuBuffer; 2]),
 }
 
-/// Lets go of a monitor's buffers and their framebuffers.
 fn release(device: &Device, buffers: Buffers) {
     match buffers {
         Buffers::Dumb([first, second]) => {
@@ -281,7 +278,7 @@ fn release(device: &Device, buffers: Buffers) {
 
 /// A GBM buffer the display scans out, and the target the GPU draws it as.
 struct GpuBuffer {
-    // The target is dropped before the buffer it draws into.
+    // Declare `target` before `_buffer` so Rust drops the EGL target before its GBM buffer.
     target: Target,
     _buffer: gbm::Buffer,
     framebuffer: u32,
@@ -505,15 +502,13 @@ pub fn init(state: &mut State, ctrl_alt_del: Option<PathBuf>) -> io::Result<()> 
         gpu,
     };
     tty.scan(state);
-    // Clients allocate their dma-bufs on the GPU's render node where EGL
-    // names it, or else on the display's device.
+    // Prefer the GPU render node for client dma-buf allocation when EGL names one.
     let render_node = tty
         .gpu
         .as_ref()
         .and_then(|gpu| gpu.renderer.gles().render_node())
         .and_then(|path| rustix::fs::stat(&path).ok());
-    // The GPU imports clients' dma-bufs where it draws the monitors; or else
-    // the CPU copies them.
+    // Import client dma-bufs on the GPU when it renders monitors; otherwise copy on CPU.
     match render_node.or_else(|| rustix::fs::fstat(tty.device.fd()).ok()) {
         Some(stat) => match &tty.gpu {
             Some(gpu) => state.offer_dmabuf_on_gpu(stat.st_rdev, gpu.renderer.gles().clone()),
@@ -521,8 +516,7 @@ pub fn init(state: &mut State, ctrl_alt_del: Option<PathBuf>) -> io::Result<()> 
         },
         None => log::warning!("no linux-dmabuf: the DRM device could not be named"),
     }
-    // Clients' timelines are imported on the display's device, whose
-    // syncobjs every driver on it shares.
+    // Import sync timelines on the display device whose syncobjs every driver on it shares.
     match tty.device.fd().try_clone_to_owned() {
         Ok(device) => state.offer_explicit_sync(device),
         Err(error) => log::warning!("no explicit sync: {error}"),
@@ -547,7 +541,6 @@ impl Tty {
             .filter_map(|id| self.device.connector(*id).ok())
             .filter(|connector| connector.connected && !connector.modes.is_empty())
             .collect();
-        // Monitors whose connector is gone.
         let gone: Vec<usize> = self
             .monitors
             .iter()
@@ -618,8 +611,6 @@ impl Tty {
                             .is_ok_and(|props| props.iter().any(|(name, _, value)| name == "type" && *value == 2))
                 })
                 .map(|plane| plane.id);
-            // The monitor's identity keys its layout: the mode the person
-            // chose for it, or else the one it prefers.
             let identity = self
                 .device
                 .edid(connector.id)
@@ -801,8 +792,7 @@ impl Tty {
                         }
                         return;
                     }
-                    // Even locked, as on a console: whoever is at the
-                    // keyboard can hold the power button too.
+                    // Allow Ctrl-Alt-Del while locked: physical keyboard access equals power-button access.
                     Some(Chord::CtrlAltDel) if self.ctrl_alt_del.is_some() => {
                         if let Some(socket) = &self.ctrl_alt_del {
                             log::info!("ctrl-alt-del said socket={}", socket.display());
@@ -879,8 +869,7 @@ impl Tty {
                 log::info!("the session is back");
                 state.ask_set_covered(false);
                 self.session.borrow_mut().active = true;
-                // The devices are found again: one may have gone or come
-                // while another virtual terminal showed.
+                // Re-enumerate input devices on VT resume in case hardware changed while away.
                 let refused = add_input_devices(&mut self.input);
                 log::debug!("libinput did not take {} input devices", refused.len());
                 for event in self.input.dispatch() {
@@ -908,10 +897,7 @@ impl Backend for Tty {
             return Drawn::Nothing;
         }
         let back = 1 - monitor.front;
-        // The pointer is drawn too: a TTY does not draw one for the
-        // compositor. The compositor's own image goes on the cursor plane
-        // where there is one, so that moving it redraws no frame; a client's
-        // surface is drawn with the frame, so that it covers no frame.
+        // Put compositor pointers on the cursor plane to avoid frame redraws; composite client cursors in-frame.
         let pointer = state.pointer_image(output);
         let on_plane: Option<Option<CursorShown>> = match (&monitor.cursor, pointer, &monitor.buffers) {
             (Some(plane), PointerImage::Own { cursor, at }, Buffers::Gpu(_))
@@ -924,8 +910,7 @@ impl Backend for Tty {
         };
         let framebuffer = match &mut monitor.buffers {
             Buffers::Dumb(buffers) => {
-                // Where there is a GPU, it draws what only it can show, as a
-                // client's dma-buf, and the CPU copies its frame.
+                // Render GPU-only dma-bufs via the GPU when present alongside dumb buffers, then copy on CPU.
                 let image = match self.gpu.as_mut() {
                     Some(gpu) => state
                         .scene_with_cursor(output)
@@ -948,8 +933,6 @@ impl Backend for Tty {
                     return Drawn::Nothing;
                 };
                 if monitor.needs_modeset || monitor.damage.changes(state, &scene) {
-                    // The back buffer holds an older frame: only what changed
-                    // since is drawn. After a switch back, all of it is.
                     let buffer = &mut buffers[back];
                     let age = match buffer.holds {
                         Some(held) if !monitor.needs_modeset => (monitor.frames + 1 - held) as usize,
@@ -987,9 +970,6 @@ impl Backend for Tty {
                 (monitor.plane, props.crtc_h, height),
             ]);
         }
-        // The cursor plane shows what is wanted of it: the compositor's own
-        // image, or nothing while the pointer is elsewhere or drawn with the
-        // frame.
         let wanted = on_plane.flatten();
         let crtc = monitor.crtc;
         let mut wrote = false;
@@ -1006,7 +986,6 @@ impl Backend for Tty {
                 if framebuffer.is_some() {
                     monitor.front = back;
                 }
-                // The display shows the new mode's buffer now.
                 if let Some(retired) = monitor.retired.take() {
                     release(&self.device, retired);
                 }
@@ -1022,10 +1001,7 @@ impl Backend for Tty {
             }
             Err(error) => {
                 log::warning!("could not show a frame on {}: {error}", monitor.name);
-                // A cursor plane the display refuses is given up: the pointer
-                // is drawn with the frame from now on. A display that refuses
-                // every commit, as when seatd has taken the device back for
-                // another virtual terminal, says nothing of the plane.
+                // Drop the cursor plane permanently on commit failure unless PermissionDenied indicates an inactive VT.
                 if error.kind() != io::ErrorKind::PermissionDenied && monitor.cursor.take().is_some() {
                     log::warning!("the pointer is drawn with the frame on {}", monitor.name);
                 }
@@ -1151,11 +1127,7 @@ impl Backend for Tty {
             }
             _ => {}
         }
-        // seatd's events can arrive while a request waits for its reply, as
-        // when the person switches away while libinput closes a device. The
-        // socket is read to its end then and will not say it is ready, so
-        // they are handled here or the pause is never acknowledged and the
-        // switch back never finishes.
+        // Drain seatd events buffered during synchronous requests because the socket is already empty and will not wake epoll.
         while self.session.borrow().has_queued() {
             self.session_events(state);
         }

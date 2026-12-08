@@ -203,8 +203,7 @@ fn a_dmabuf_the_gpu_imports_is_drawn_where_it_is_and_held() {
         "the CPU copied it"
     );
 
-    // The client draws into the buffer again, as it may not while it is
-    // held; that it shows is what drawing where it is means.
+    // Mutate the held buffer in-place to prove zero-copy GPU import.
     paint(&kept, BLUE);
     show(&mut client, window.surface, Some(buffer));
 
@@ -306,7 +305,6 @@ fn a_buffer_in_the_gpus_own_layout_is_shown() {
     let Some(compositor) = compositor_with(render_node_gpu, false) else {
         return;
     };
-    // The client's side: a buffer in a layout the GPU chose, drawn by it.
     let device = render_node_gbm().unwrap();
     let gles = Gles::on_gbm(&device).unwrap();
     let modifiers: Vec<u64> = gles
@@ -385,7 +383,6 @@ fn a_held_buffers_release_point_waits_for_its_replacement() {
     }
     let (mut client, window) = window(&compositor);
     let manager = client.bind(wp_linux_drm_syncobj_manager_v1::NAME, 1).unwrap();
-    // One timeline the client's GPU signals, and one the compositor does.
     let timeline = |client: &mut Client| {
         let exported = syncobj::create_exported(node.as_fd()).unwrap();
         let handle = Timeline::import(&node, exported.as_fd()).unwrap();

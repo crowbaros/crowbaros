@@ -187,7 +187,6 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     )
     .map_err(|e| format!("could not initialize database {}: {e}", path.display()))?;
 
-    // Migrate older databases missing columns added in newer schema versions.
     ensure_column(conn, "threads", "model", "TEXT")?;
     ensure_column(conn, "threads", "archived", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "turns", "context", "TEXT")?;
@@ -211,8 +210,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(conn, "threads", "title_by", "TEXT")?;
     ensure_column(conn, "threads", "unread", "INTEGER NOT NULL DEFAULT 0")?;
 
-    // Upgrading from pre-multi-instance schemas (< 13): existing threads and
-    // session records belonged to the built-in OpenCode instance.
+    // Pre-v13 rows belonged to the built-in OpenCode instance.
     if prev_schema_version.is_some_and(|v| v < 13) {
         conn.execute(
             "UPDATE threads SET harness_instance = 'opencode' WHERE harness_instance IS NULL",
@@ -227,8 +225,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     )
     .map_err(|e| format!("could not record schema version: {e}"))?;
 
-    // Any turn or subagent left working by a Lever that ended abruptly is
-    // interrupted, and a request that waited went with the harness that asked it.
+    // Recover stale working/waiting rows left behind by an abrupt exit.
     conn.execute(
         "UPDATE turns SET state = 'interrupted', ended_at = ?1 WHERE state = 'working'",
         params![now],
@@ -241,8 +238,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     .map_err(|e| format!("could not mark interrupted subagents: {e}"))?;
     conn.execute("UPDATE requests SET state = 'withdrawn' WHERE state = 'waiting'", [])
         .map_err(|e| format!("could not withdraw waiting requests: {e}"))?;
-    // A message steered into a turn that a crash interrupted, whose taking
-    // the harness never said, waits for the person, who may take it back.
+    // Re-queue unconfirmed steering messages left in flight across a crash.
     conn.execute("UPDATE queued SET state = 'queued' WHERE state = 'steering'", [])
         .map_err(|e| format!("could not keep steered messages: {e}"))?;
 

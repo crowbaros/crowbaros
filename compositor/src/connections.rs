@@ -113,8 +113,7 @@ impl State {
             Err(error) => return Err(error),
         }
         let listener = UnixListener::bind(&part.socket)?;
-        // The owner and the group of the socket's directory may connect. The
-        // check that counts is the peer's user ID, below.
+        // Allow socket directory owner and group to connect; peer UID checks below enforce identity.
         fs::set_permissions(&part.socket, fs::Permissions::from_mode(0o660))?;
         listener.set_nonblocking(true)?;
         let index = self.listeners.len();
@@ -138,16 +137,11 @@ impl State {
                     match peer_cred(&stream) {
                         Ok((peer, pid)) if peer == uid => {
                             if let Err(over) = self.may_connect(identity) {
-                                // Dropping the stream closes it, so it waits
-                                // in no queue. The client sees its
-                                // connection end.
                                 log::warning!("refused a connection ({identity:?}): {over}");
                                 continue;
                             }
                             if identity == Identity::Lever {
-                                // Lever holds one Wayland manager connection:
-                                // a new connection from the person's UID
-                                // replaces the old one and ends its thread sockets.
+                                // Lever holds a single manager connection; a reconnect replaces the previous one and closes its thread sockets.
                                 let previous: Vec<crate::client::ClientId> = self
                                     .clients
                                     .iter()
@@ -164,8 +158,6 @@ impl State {
                                 self.attribute_person_client(id);
                             }
                         }
-                        // Dropping the stream closes it. The peer learns
-                        // nothing else.
                         Ok((peer, _)) => log::warning!("refused a peer with the wrong user ID {peer} ({identity:?})"),
                         Err(error) => {
                             log::warning!(

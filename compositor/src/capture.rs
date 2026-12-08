@@ -179,8 +179,7 @@ impl State {
     /// Whether `thread` may currently see/capture `surface` (desktop unlocked,
     /// non-Agent mapped window, authorized by share/allowance/use/YOLO).
     pub(crate) fn thread_can_see_window(&self, thread: &str, surface: SurfaceId) -> bool {
-        // The thread that opened a window sees it with no share, while the
-        // desktop is locked too (`agent_workspaces.rs`).
+        // Threads can always see their own windows regardless of shares or lock state (`agent_workspaces.rs`).
         if self.thread_owns_window(thread, surface) {
             return true;
         }
@@ -210,9 +209,7 @@ impl State {
         }
         let output = self.outputs.iter().find(|o| o.number == output_number)?;
         let target = ShareTarget::Display(output.name.clone());
-        // A share pinned to one of the person's workspaces covers the display
-        // while it shows that one, and not while it shows an Agent's
-        // workspace the person is visiting there.
+        // Display shares pinned to a human workspace apply only while that workspace is shown, not during an agent visit.
         if self
             .shares
             .is_capture_authorized_wayland(thread, &target, None, self.workspace_on_output(output_number))
@@ -1057,7 +1054,6 @@ impl State {
             return;
         }
 
-        // Verify the attached buffer (SHM or GPU dma-buf) matches the session's constraints.
         let Some(buffer_kind) = self.capture_buffer_kind(buffer_id, current_size) else {
             fail_frame(
                 self,
@@ -1096,9 +1092,7 @@ impl State {
             return;
         }
 
-        // After a session's first frame, pace subsequent frames until the
-        // source has actually changed and at least one output refresh interval
-        // has elapsed (ADR 0047).
+        // Pace frames after the first until the source changes and one output refresh elapses (ADR 0047).
         if has_captured_first {
             let changed = self
                 .captures
@@ -1156,7 +1150,6 @@ impl State {
             }
         }
 
-        // Ready to render and fill the client buffer.
         let mut cancel_pace = None;
         let mut cancel_park = None;
         if let Some(session) = self.captures.sessions.get_mut(&session_id) {
@@ -1207,7 +1200,7 @@ impl State {
                 rects
             }
             CaptureBufferKind::Dmabuf => {
-                // Validate/acquire the GPU render target BEFORE advancing session damage.
+                // Defer advancing `session.damage` until target acquisition and GPU draw succeed so failures preserve dirty rects.
                 let target = match self.take_dmabuf_capture_target(buffer_id) {
                     Ok(target) => target,
                     Err(err) => {
@@ -1288,14 +1281,9 @@ impl State {
             }
         }
 
-        // Side effects: always consume one-shot shares and nudge hidden windows;
-        // single captures draw the brief 1.5s outline and emit `share_take`,
-        // while live streams hold the standing outline and `active_streams`.
         match source {
             CaptureSourceKind::Window(surface) if self.thread_owns_window(&thread_id, surface) => {
-                // A thread's own window takes no share, so nothing is spent
-                // and the mark shows no take of the person's. Locked, nothing
-                // shows, so no outline is drawn.
+                // Own windows spend no share and emit no take mark; outlines are suppressed while locked.
                 if !now_stream && !self.locked() {
                     self.show_capture_outline(CaptureOutlineTarget::Window(surface));
                 }
@@ -1367,8 +1355,7 @@ impl State {
             client.send(frame_object, ext_image_copy_capture_frame_v1::Event::Ready);
         }
 
-        // Reconcile topology immediately in case a one-shot capture share was
-        // just consumed. Avoid re-entering parked-frame dispatch recursively.
+        // Defer topology reconciliation so consumed one-shot shares update without re-entering dispatch recursively.
         self.captures.force_reconcile = true;
         self.reconcile_capture_topology();
     }
@@ -1649,8 +1636,7 @@ impl State {
     }
 
     pub(crate) fn collect_visible_window_meta(&self) -> Vec<WindowVisMeta> {
-        // While the desktop is locked, a thread still lists the windows it
-        // opened, and nothing of the person's.
+        // While locked, threads still list their own windows but none of the person's.
         let locked = self.locked();
         self.windows
             .iter()
@@ -1699,9 +1685,7 @@ impl State {
     pub(crate) fn reconcile_capture_state(&mut self) {
         self.reconcile_capture_topology();
 
-        // Advance any parked paced frames whose source committed new pixels.
-        // Skip sessions already waiting on their refresh-interval pace timer
-        // (`capture_pace_timer` will wake them when due).
+        // Skip parked sessions waiting on `capture_pace_timer`; it wakes them when their refresh interval elapses.
         let pending_sessions: Vec<(CaptureSessionId, ClientId, u32, BufferId)> = self
             .captures
             .sessions
@@ -1864,8 +1848,6 @@ impl State {
             .filter(|m| self.thread_can_see_meta(&thread_id, m))
             .collect();
 
-        // 1. Close handles (and drop destroyed-handle tombstones) for windows
-        //    no longer visible to this thread.
         let to_remove: Vec<(SurfaceId, Option<ToplevelHandleId>)> = self
             .captures
             .toplevel_lists
@@ -1898,9 +1880,6 @@ impl State {
             }
         }
 
-        // 2. Update existing live handles or emit new ones (if list is not
-        //    stopped and the client did not already destroy its handle while
-        //    this window remained visible).
         for meta in visible {
             let existing = self
                 .captures
@@ -1946,9 +1925,7 @@ impl State {
                     continue;
                 }
                 Some(None) => {
-                    // Client destroyed the handle while this surface stayed
-                    // visible; per spec do not create a replacement until the
-                    // window leaves visibility and returns.
+                    // Per wlr-foreign-toplevel spec, do not replace a client-destroyed handle until the window leaves and re-enters visibility.
                     continue;
                 }
                 None => {}

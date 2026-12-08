@@ -457,8 +457,7 @@ impl Service {
         };
 
         if self.terminal_reads.active.is_some() {
-            // Verify Fulcrum's grant before marking the share card answered so
-            // an unverified answer-share never bypasses Fulcrum's gate.
+            // Verify Fulcrum's grant before answering the share card so unverified answer-share cannot bypass Fulcrum.
             match self.verify_foot_use_share(thread_id, window_id) {
                 Ok(()) => {
                     let waiting = self.turns.waiting_shares.remove(request_id).unwrap();
@@ -629,8 +628,7 @@ impl Service {
             .as_ref()
             .is_some_and(|a| a.req.scope == scope);
         if !matches_active {
-            // Unsolicited or mismatched-scope pipe invocation (for example the
-            // person pressing the chord by hand): ignore without storing.
+            // Ignore unsolicited or mismatched-scope pipe output (e.g., manual chord press) without storing.
             return RequestOutcome {
                 reply: Some(json!({ "reply": "ok", "accepted": false })),
                 subscribe: None,

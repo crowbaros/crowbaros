@@ -251,7 +251,6 @@ mod tests {
         buffer.read_pixels(4, 12, 1, &mut out).unwrap();
         assert_eq!(out, src);
         assert_eq!(rustix::fs::seek(&fd, rustix::fs::SeekFrom::Current(0)).unwrap(), 0);
-        // Truncating below the target region is refused safely without panicking.
         rustix::fs::ftruncate(&fd, 4).unwrap();
         assert!(buffer.write_pixels(4, 12, 1, &src).is_err());
     }

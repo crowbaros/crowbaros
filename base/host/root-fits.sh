@@ -1,9 +1,5 @@
 #!/bin/sh
-# Stop the build when the root filesystem is larger than its partition.
-# mkfs.btrfs --rootdir lays out its chunks to fit what the root holds, and
-# grows the image file when they need more than it was given. A root that
-# grew past its partition is cut off by it, and the image does not boot.
-# Usage: root-fits.sh ROOT_IMAGE ROOT_GIB
+# mkfs.btrfs --rootdir grows the image file past its target size if needed, which would truncate at the partition.
 set -eu
 size=$(stat -c %s "$1")
 limit=$(($2 * 1024 * 1024 * 1024))

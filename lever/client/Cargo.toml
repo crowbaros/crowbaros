@@ -12,7 +12,9 @@ path = "src/main.rs"
 
 [dependencies]
 crowbar-ipc = { path = "../../libs/crowbar-ipc" }
-# Waiting on the socket and the terminal at once, Ctrl-C, and the terminal's
-# echo: what std does not offer.
+# Multi-fd poll, SIGINT pipe handling, FIONREAD, and getuid, which std omits.
 libc = "0.2"
 serde_json = "1"
+
+[lints]
+workspace = true

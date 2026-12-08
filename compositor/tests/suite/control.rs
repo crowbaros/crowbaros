@@ -31,7 +31,6 @@ fn each_message_is_a_length_and_then_json_and_the_first_states_the_version() {
     stream.read_exact(&mut answer).unwrap();
     assert_eq!(&answer, b"\0\0\0\x0d{\"version\":1}");
 
-    // Before anything is asked, the shell is told the snapshot.
     let told = br#"{"event":"snapshot","workspace":1,"active":null,"locked":false,"visiting":null,"windows":[]}"#;
     let mut event = vec![0u8; 4 + told.len()];
     stream.read_exact(&mut event).unwrap();
@@ -63,13 +62,11 @@ fn a_peer_that_states_no_version_or_one_fulcrum_does_not_speak_is_closed() {
         control.send(first);
         assert!(control.closed_without_a_word(), "{first:?} was answered, or left open");
     }
-    // One line of JSON, as the channel spoke before, is no frame: its first
-    // four bytes are a length far past the limit.
+    // Unframed newline JSON fails because its first 4 bytes decode as an oversized length.
     let mut control = Control::silent(&compositor.dir.join("control"));
     control.stream.write_all(b"{\"op\":\"snapshot\"}\n").unwrap();
     assert!(control.closed_without_a_word(), "a line was answered, or left open");
 
-    // The shell can connect again.
     assert!(
         Control::connect(&compositor)
             .ask(r#"{"op":"snapshot"}"#)
@@ -93,7 +90,6 @@ fn a_peer_is_sent_nothing_until_it_states_the_version() {
 
     control.send(VERSION);
     assert_eq!(control.frame().as_deref(), Some(VERSION));
-    // The snapshot as it is now, and not the launcher event it missed.
     let told = control.frame().unwrap();
     assert!(told.starts_with(r#"{"event":"snapshot","#), "{told}");
     assert!(told.contains(r#""app_id":"test.early""#), "{told}");
@@ -114,7 +110,6 @@ fn a_frame_may_come_in_pieces_and_several_frames_at_once() {
     }
     assert_eq!(control.frame().as_deref(), Some(r#"{"reply":"ok"}"#));
 
-    // Two requests and the length of a third in one write, then its rest.
     control
         .stream
         .write_all(b"\0\0\0\x12{\"op\":\"launching\"}\0\0\0\x1f{\"op\":\"focus_workspace\",\"id\":2}\0\0\0\x11")
@@ -239,7 +234,6 @@ fn the_shell_asks_a_window_to_close_and_no_other() {
         "one was asked to close"
     );
 
-    // No window, a field it does not take, and a locked desktop are refused.
     for request in [
         r#"{"op":"close_window","id":"0x999"}"#.to_string(),
         r#"{"op":"close_window"}"#.to_string(),
@@ -275,7 +269,7 @@ fn a_bad_request_gets_an_error_and_the_channel_goes_on() {
         r#"{"op":"focus_window","id":"window"}"#,
         r#"{"op":["snapshot"]}"#,
         r#"{"id":1}"#,
-        // The version is stated once, first.
+        // Version must only be sent once as the first frame.
         VERSION,
         "",
     ] {
@@ -296,7 +290,7 @@ fn a_bad_request_gets_an_error_and_the_channel_goes_on() {
 fn the_channel_takes_the_shells_user_id_and_no_other() {
     let compositor = Compositor::start_trusting(another_uid(), own_uid());
     let mut control = Control::silent(&compositor.dir.join("control"));
-    // The compositor may have closed already, and the write then fails.
+    // Compositor may have closed the socket before write, making try_send fail.
     control.try_send(VERSION).ok();
     assert!(
         control.closed_without_a_word(),
@@ -312,21 +306,17 @@ fn a_frame_longer_than_the_limit_closes_the_connection() {
     let limit = crowbar_compositor::control::MAX_FRAME;
     assert_eq!(limit, 4096);
 
-    // A request of the limit exactly is answered.
     let mut control = Control::connect(&compositor);
     let longest = format!("{:<4096}", r#"{"op":"launching"}"#);
     assert_eq!(control.ask(&longest), r#"{"reply":"ok"}"#);
 
-    // One byte more is not, though not a byte of the request was sent.
     control.stream.write_all(&[0, 0, 0x10, 0x01]).unwrap();
     assert!(control.closed_with_no_reply(), "the connection stayed open");
 
-    // Nor is the longest length there is, as the first frame.
     let mut control = Control::silent(&compositor.dir.join("control"));
     control.stream.write_all(&[0xff, 0xff, 0xff, 0xff]).unwrap();
     assert!(control.closed_without_a_word(), "the connection stayed open");
 
-    // The shell can connect again.
     assert!(
         Control::connect(&compositor)
             .ask(r#"{"op":"snapshot"}"#)
@@ -355,7 +345,6 @@ fn the_shell_is_told_of_each_change_without_asking() {
     let id = ids(&opened).remove(0);
     assert!(opened.contains(&format!(r#""active":"{id}""#)), "{opened}");
 
-    // Super+Shift+2 moves the window with the keyboard to workspace 2.
     compositor.key(KEY_LEFTMETA, true);
     compositor.key(KEY_LEFTSHIFT, true);
     compositor.key(KEY_2, true);
@@ -366,7 +355,6 @@ fn the_shell_is_told_of_each_change_without_asking() {
     assert!(moved.contains(r#""workspace":1,"active":null"#), "{moved}");
     assert!(moved.contains(r#""workspace":2,"attention""#), "{moved}");
 
-    // Super+2 shows it.
     compositor.key(KEY_LEFTMETA, true);
     compositor.key(KEY_2, true);
     compositor.key(KEY_2, false);
@@ -374,7 +362,6 @@ fn the_shell_is_told_of_each_change_without_asking() {
     let shown = control.snapshot_event();
     assert!(shown.starts_with(r#"{"event":"snapshot","workspace":2,"#), "{shown}");
 
-    // Nothing changed since: the next line is a reply, not another snapshot.
     control.send(r#"{"op":"launching"}"#);
     assert_eq!(control.frame().as_deref(), Some(r#"{"reply":"ok"}"#));
 }
@@ -389,7 +376,6 @@ fn super_tapped_alone_asks_the_shell_for_its_launcher() {
 
     assert_eq!(control.message(), r#"{"event":"launcher"}"#);
 
-    // A chord with Super, or a click with it held, is not a tap.
     compositor.key(KEY_LEFTMETA, true);
     compositor.key(KEY_1, true);
     compositor.key(KEY_1, false);
@@ -405,8 +391,6 @@ fn super_tapped_alone_asks_the_shell_for_its_launcher() {
     );
 }
 
-/// A window that maps while the session is locked does not get the
-/// keyboard, and wants attention until it has it.
 #[test]
 fn a_window_that_opens_while_locked_wants_attention_until_it_has_it() {
     let compositor = Compositor::start();

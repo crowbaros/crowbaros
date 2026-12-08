@@ -473,8 +473,7 @@ pub fn show_with(xbps_query: &Path, package: &str) -> Result<SoftwarePackage, Ac
     let mode = if needs_index_with(xbps_query)? { "-MR" } else { "-R" };
     if let Some(repo_text) = run_xbps_optional(xbps_query, &[mode, "--", package])? {
         let mut pkg = parse_show(&repo_text)?;
-        // Query local pkgdb with canonical pkg.name so `<name>-<repo_version>`
-        // still finds an older installed version.
+        // Query local pkgdb by canonical pkg.name so "<name>-<repo_ver>" still finds older installed versions.
         if let Some(local_text) = run_xbps_optional(xbps_query, &["--", &pkg.name])? {
             let (local_pkg, state) = parse_show_record(&local_text)?;
             if state.as_deref() == Some("installed") {
@@ -975,34 +974,28 @@ esac
         assert_eq!(res.packages[0].installed_version.as_deref(), Some("16.0.0_1"));
         assert!(!res.packages[1].installed);
 
-        // Half-removed `hr` entries marked `[*]` by `xbps-query -Rs` must not report as installed.
         let halfrem = search_with(&script, "halfrem", None).unwrap();
         assert_eq!(halfrem.total, 1);
         assert!(!halfrem.packages[0].installed);
         assert_eq!(halfrem.packages[0].installed_version, None);
 
-        // Leading-dash query safely passes `--`.
         let dash = search_with(&script, "-dash", None).unwrap();
         assert_eq!(dash.total, 1);
         assert_eq!(dash.packages[0].name, "dash-pkg");
 
-        // No results returns Ok with total = 0.
         let empty = search_with(&script, "nothing", None).unwrap();
         assert!(empty.packages.is_empty());
         assert_eq!(empty.total, 0);
         assert!(!empty.truncated);
 
-        // Multi-byte UTF-8 query up to MAX_QUERY_CHARS characters succeeds.
         assert!(search_with(&script, &"é".repeat(MAX_QUERY_CHARS), None).is_ok());
 
-        // Limit truncates packages while preserving total and reporting truncated = true.
         let limited = search_with(&script, "many", Some(2)).unwrap();
         assert_eq!(limited.total, 3);
         assert!(limited.truncated);
         assert_eq!(limited.packages.len(), 2);
         assert_eq!(limited.packages[0].installed_version.as_deref(), Some("0.9_1"));
 
-        // Local validation rejects bad queries and out-of-range limits without invoking xbps-query.
         let log_before = std::fs::read_to_string(&log).unwrap();
         assert_eq!(
             search_with(&script, "a\nb", None).unwrap_err().kind,
@@ -1026,7 +1019,6 @@ esac
         );
         assert_eq!(std::fs::read_to_string(&log).unwrap(), log_before);
 
-        // Missing binary returns Unavailable.
         assert_eq!(
             search_with(&dir.0.join("no-such-xbps-query"), "ripgrep", None)
                 .unwrap_err()
@@ -1209,7 +1201,6 @@ esac
             ),
         );
 
-        // 1. In repo and installed at the same version.
         let rg = show_with(&script, "ripgrep").unwrap();
         assert!(rg.installed);
         assert_eq!(rg.version, "16.0.0_1");
@@ -1218,33 +1209,27 @@ esac
         assert_eq!(rg.download_size.as_deref(), Some("1692KB"));
         assert_eq!(rg.license.as_deref(), Some("MIT"));
 
-        // 2. Queried by `<name>-<repo_ver>` when an older version is installed locally.
         let alib = show_with(&script, "a-lib-2_1").unwrap();
         assert_eq!(alib.name, "a-lib");
         assert_eq!(alib.version, "2_1");
         assert!(alib.installed);
         assert_eq!(alib.installed_version.as_deref(), Some("1_1"));
 
-        // 2b. Prerelease version selectors containing `~` are accepted.
         let unp = show_with(&script, "unp-2.0~pre9_1").unwrap();
         assert_eq!(unp.name, "unp");
         assert_eq!(unp.version, "2.0~pre9_1");
         assert!(!unp.installed);
         assert_eq!(unp.license.as_deref(), Some("GPL-2.0-only"));
 
-        // 3. Available in repo, not installed locally.
         let tree = show_with(&script, "tree").unwrap();
         assert!(!tree.installed);
         assert_eq!(tree.installed_version, None);
         assert_eq!(tree.version, "2.3.2_1");
 
-        // 4. Not in repo, present in local pkgdb.
         let local = show_with(&script, "local-only").unwrap();
         assert!(local.installed);
         assert_eq!(local.installed_version.as_deref(), Some("1.0_1"));
 
-        // 4b. Non-`installed` XBPS states (`half-removed`, `unpacked`, `broken`, `not-installed`)
-        // are never reported as installed; local-only non-installed records fail as not found.
         for name in ["halfrem-repo", "unpacked-repo", "broken-repo", "notinst-repo"] {
             let pkg = show_with(&script, name).unwrap();
             assert!(!pkg.installed, "{name} should not report installed");
@@ -1254,15 +1239,12 @@ esac
             assert_eq!(show_with(&script, name).unwrap_err().kind, ErrorKind::InvalidInput);
         }
 
-        // 5. Missing from both repo and local DB -> InvalidInput.
         let missing = show_with(&script, "nonexistent").unwrap_err();
         assert_eq!(missing.kind, ErrorKind::InvalidInput);
 
-        // 6. Exit 2 with ERROR: on stderr -> Unavailable (never masked as not found).
         let mirror_err = show_with(&script, "mirror-fail").unwrap_err();
         assert_eq!(mirror_err.kind, ErrorKind::Unavailable);
 
-        // 7. Invalid package name rejected locally without invoking xbps-query.
         let log_before = std::fs::read_to_string(&log).unwrap();
         assert_eq!(
             show_with(&script, "--repository").unwrap_err().kind,

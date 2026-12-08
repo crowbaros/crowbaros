@@ -66,7 +66,9 @@ fn functions() -> Option<&'static Functions> {
     FUNCTIONS
         .get_or_init(|| {
             let library = Library::open(&[c"libgbm.so.1", c"libgbm.so"])?;
-            // A library is never closed, so the functions stay valid.
+            const {
+                assert!(!std::mem::needs_drop::<Library>());
+            };
             Functions::load(|name| library.symbol(name)).ok()
         })
         .as_ref()
@@ -264,8 +266,7 @@ mod tests {
 
     #[test]
     fn a_buffer_is_made_with_its_planes_and_exported() {
-        // A render node and libgbm are not enough: GBM also needs a driver
-        // for the GPU, which a build root may not have.
+        // GBM also needs a GPU driver alongside the render node and libgbm, which build roots may lack.
         let Some(device) = render_node()
             .filter(|_| available())
             .and_then(|fd| Device::new(fd).ok())

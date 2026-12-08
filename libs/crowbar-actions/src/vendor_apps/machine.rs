@@ -10,8 +10,7 @@ use std::path::Path;
 pub fn is_musl() -> bool {
     interpreter(Path::new("/bin/sh"))
         .map(|loader| loader.contains("musl"))
-        // A shell linked statically names no loader: this program's own
-        // libc is the best guess then.
+        // Static /bin/sh has no PT_INTERP, so fall back to this binary's target_env.
         .unwrap_or(cfg!(target_env = "musl"))
 }
 
@@ -91,8 +90,7 @@ mod tests {
 
     #[test]
     fn this_machine_s_shell_names_the_libc_this_test_was_built_for() {
-        // Where this test runs, its own libc is the system's, as in Base's
-        // build root and on the host.
+        // Assumes /bin/sh uses the same libc this test binary was built against.
         if let Some(loader) = interpreter(Path::new("/bin/sh")) {
             assert_eq!(loader.contains("musl"), cfg!(target_env = "musl"), "{loader}");
         }

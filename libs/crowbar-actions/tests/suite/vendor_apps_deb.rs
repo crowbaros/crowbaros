@@ -484,7 +484,6 @@ fn update_installs_a_new_debian_revision_with_the_same_version_output_and_skips_
         "revision -2 should replace revision -1"
     );
 
-    // An older feed must not silently downgrade the installed newer revision.
     person.publish("158.0.8127.80");
     let out = person.ok(&["--update"]);
     assert!(

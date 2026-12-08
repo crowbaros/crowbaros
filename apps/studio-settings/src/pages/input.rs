@@ -674,12 +674,10 @@ mod tests {
         assert_eq!(state.current().layout, "de");
         assert_eq!(input::load_saved(&paths).unwrap().unwrap().layout, "de");
 
-        // Drain the watcher event from our own write (no-op because state already matches).
         if let Ok(own_snap) = rx.recv_timeout(Duration::from_secs(2)) {
             assert!(!state.should_refresh_for_external_snapshot(own_snap));
         }
 
-        // Idle page ignores watcher notifications until first visit (`on_enter`).
         let mut idle = InputState::new();
         assert!(!idle.should_refresh_for_external_snapshot(InputSnapshot {
             settings: Ok(Some(InputSettings {
@@ -688,7 +686,6 @@ mod tests {
             })),
         }));
 
-        // Rejected apply must surface the error without overwriting committed state.
         let rejecting = FakeBridge {
             state: Mutex::new(state.current()),
             live: true,
@@ -712,7 +709,6 @@ mod tests {
             "rejected apply must not overwrite committed input settings"
         );
 
-        // External change (as from `crowbar input set`) schedules a refresh through `input get`.
         input::set_with(
             &paths,
             &InputSetArgs {
@@ -741,9 +737,6 @@ mod tests {
         assert!(state.async_state.error().is_none());
         assert_eq!(state.footer_status(), "Layout gb · 50 keys/s · Natural scroll on");
 
-        // When Fulcrum is live, deleting `input.json` on disk must NOT replace the
-        // displayed live settings with defaults; refreshing via `input get` keeps
-        // Fulcrum's real live state (`layout: "de"`, `live: true`).
         let live_bridge = FakeBridge {
             state: Mutex::new(InputSettings {
                 layout: "de".into(),
@@ -779,8 +772,6 @@ mod tests {
         assert_eq!(state.current().repeat_rate, 50);
         assert!(state.current().natural_scroll);
 
-        // Watcher snapshot arriving while a refresh is in flight must not be lost:
-        // once the stale refresh finishes, take_needs_external_refresh() requests a re-read.
         assert!(state.begin_refresh());
         let concurrent = InputSnapshot {
             settings: Ok(Some(InputSettings {
@@ -789,7 +780,6 @@ mod tests {
             })),
         };
         assert!(!state.should_refresh_for_external_snapshot(concurrent));
-        // Stale refresh finishes with old "de" state.
         let stale = input::get_with(&paths, &live_bridge).map_err(|e| e.message);
         state.finish_refresh(stale);
         assert!(
@@ -798,7 +788,6 @@ mod tests {
         );
         assert!(!state.take_needs_external_refresh());
 
-        // Watcher echo matching our just-applied state does NOT trigger a redundant refresh.
         assert!(state.begin_apply());
         let own_echo = InputSnapshot {
             settings: Ok(Some(InputSettings {

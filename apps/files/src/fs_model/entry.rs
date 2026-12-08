@@ -280,7 +280,6 @@ pub fn format_permissions(mode: u32) -> String {
 
 pub fn sort_entries(entries: &mut [Entry], field: SortField, order: SortOrder) {
     entries.sort_by(|a, b| {
-        // Folders always come first.
         match (a.is_dir, b.is_dir) {
             (true, false) => return Ordering::Less,
             (false, true) => return Ordering::Greater,

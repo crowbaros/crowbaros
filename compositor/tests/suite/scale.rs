@@ -81,7 +81,7 @@ fn an_output_at_scale_two_covers_half_its_pixels_and_draws_at_all_of_them() {
 
     let screen = screen(&compositor);
     assert_eq!((screen.width, screen.height), (2560, 1600));
-    // The window's 200x100 are 400x200 pixels from 96,96.
+    // 200x100 logical at (48, 48) is 400x200 physical from (96, 96) at 2x scale.
     assert_eq!(screen.pixel(96, 96), Some(GREEN));
     assert_eq!(screen.pixel(495, 295), Some(GREEN));
     assert_ne!(screen.pixel(497, 297), Some(GREEN));
@@ -145,7 +145,6 @@ fn outputs_side_by_side_meet_at_their_logical_edges() {
 
     assert_eq!(rects, [Rect::new(0, 0, 1280, 800), Rect::new(1280, 0, 1920, 1080)]);
 
-    // Scaling the first back to 1 moves the second along.
     compositor.with(|state| {
         let number = state.outputs()[0].number;
         state.set_output_scale(number, 120).unwrap();
@@ -175,7 +174,7 @@ fn the_gpu_draws_a_scaled_output_as_the_cpu_does() {
     };
 
     assert_eq!((gpu.width, gpu.height), (1600, 1000));
-    // Inside the window, at 60..310 by 60..185 pixels, and on its frame.
+    // Window pixels span 60..310 x 60..185 at 1.25x scale, frame outside.
     for (x, y) in [(100, 100), (300, 180), (58, 100), (20, 20)] {
         assert_eq!(gpu.pixel(x, y), cpu.pixel(x, y), "at {x},{y}");
     }

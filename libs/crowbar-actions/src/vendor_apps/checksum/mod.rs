@@ -71,8 +71,7 @@ pub fn expected(checksum: &Checksum, release: &Release, asset: &Asset, machine: 
     match checksum {
         Checksum::GithubDigest {} => github::expected(asset),
         Checksum::Sums { file } => {
-            // A file of checksums names each file without the folder a
-            // vendor's site keeps it in.
+            // Checksum files list basenames without the vendor site's directory prefix.
             let name = asset.name.rsplit('/').next().unwrap_or(&asset.name);
             sums::expected(release, &with_version(file, &release.tag), name)
         }

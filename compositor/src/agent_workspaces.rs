@@ -320,9 +320,7 @@ impl State {
         if visited || threads_windows {
             return;
         }
-        // Another client's window left there, as a dialog over one of the
-        // thread's that has closed, goes to the person's workspace rather
-        // than stay where nobody can reach it.
+        // Move non-thread leftovers (e.g. a dialog over a closed thread window) to the person's workspace so they stay reachable.
         let leftovers: Vec<SurfaceId> = self
             .windows
             .iter()

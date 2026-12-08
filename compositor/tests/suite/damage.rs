@@ -136,7 +136,6 @@ fn a_focus_change_redraws_both_frames() {
         eprintln!("no EGL: skipped");
         return;
     }
-    // A click on the first window gives it the keyboard.
     let first = compositor.with(|state| state.window_rects()[0]);
     compositor.pointer(first.x + 5, first.y + 5);
     compositor.with(|state| state.pointer_button(0x110, true, 0));
@@ -161,7 +160,6 @@ fn a_commit_that_damages_a_patch_redraws_that_patch_alone() {
         eprintln!("no EGL: skipped");
         return;
     }
-    // The same window with a green patch, which the client damages alone.
     let patch = Rect::new(20, 10, 30, 20);
     let buffer = client
         .painted_buffer(

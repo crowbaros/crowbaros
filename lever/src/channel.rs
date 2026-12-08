@@ -252,8 +252,7 @@ impl Peer {
     /// and Lever had not yet read. Not for a peer Lever closed for what it
     /// sent, whose later frames mean nothing.
     pub fn finish_requests<D: RequestDispatcher>(&mut self, service: &mut D, log: &mut Log) -> Vec<D::Broadcast> {
-        // A peer that has gone left no more than its socket held. One that
-        // is still there, and still sending, is not read without end.
+        // Bound reads so a continuously writing peer cannot starve shutdown.
         const MOST_READS: usize = 1024;
         let mut broadcasts = Vec::new();
         let mut buf = [0u8; 8192];
@@ -330,7 +329,6 @@ impl Peer {
                 };
                 let _ = log.write(Event::Connection, &msg);
             }
-            // Requests it sent before it closed are still answered.
             self.input_ended = true;
             if !self.held && !self.waiting_reply {
                 self.closing = true;
@@ -508,7 +506,6 @@ mod tests {
         };
         let (mut log, dir) = test_log("handshake");
 
-        // Send v1 handshake + one request.
         client
             .write_all(&frames::encode_frame(&json!({ "version": PROTOCOL_VERSION })))
             .unwrap();
@@ -526,7 +523,6 @@ mod tests {
         let reply: Value = frames::read_frame(&mut client, DEFAULT_MAX_FRAME).unwrap();
         assert_eq!(reply, json!({ "reply": "ok" }));
 
-        // Advertising a frame larger than DEFAULT_MAX_FRAME closes the peer.
         let oversized = ((DEFAULT_MAX_FRAME as u32) + 1).to_be_bytes();
         client.write_all(&oversized).unwrap();
         let (alive, _) = peer.on_readable(&mut dispatcher, &mut log);
@@ -541,7 +537,6 @@ mod tests {
         let mut peer = Peer::new(2, server, test_channel());
         let (mut log, dir) = test_log("backpressure");
 
-        // Queue replies until write_buf crosses WAITING_MARK.
         let big = json!({ "reply": "ok", "pad": "x".repeat(WAITING_MARK) });
         peer.queue(&big);
         assert!(
@@ -549,7 +544,6 @@ mod tests {
             "peer should pause reads once WAITING_MARK is reached"
         );
 
-        // Queue events exceeding EVENT_BACKLOG + longest_event.
         let event = json!({ "event": "text", "thread": "t-1", "turn": 1, "text": "y".repeat(WAITING_MARK) });
         for _ in 0..6 {
             peer.queue_event(&event);

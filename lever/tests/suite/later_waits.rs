@@ -161,7 +161,6 @@ fn a_wait_on_a_window_starts_the_threads_next_turn_and_tells_it_which_event() {
     assert_eq!(shown["wait"]["wait"], wait_id.as_str());
     assert_eq!(shown["wait"]["thread"], tid.as_str());
 
-    // The turn has ended; a window that does not match starts nothing.
     fulcrum.wait_thread_watcher_bound(&tid);
     fulcrum.open_window("0x2", "com.crowbaros.Editor", "notes.md", 1);
     assert!(a_turn_begins_within(&mut peer, &tid, 400).is_none());
@@ -182,7 +181,6 @@ fn a_wait_on_a_window_starts_the_threads_next_turn_and_tells_it_which_event() {
     assert_eq!(events.last().unwrap()["event"], "done");
     assert_eq!(text_of(&events), "Seen it.");
 
-    // It was for once: it has ended, and the record says the turn was the wait's.
     let ended = next_wait_event(&mut watcher, "ended");
     assert_eq!(ended["why"], "came");
     assert!(list_waits(&lever.person).is_empty());
@@ -225,7 +223,6 @@ fn a_schedule_starts_a_turn_at_its_time_and_one_that_repeats_waits_again() {
         "a schedule comes no more often than every 5 minutes: {too_often}"
     );
 
-    // Each starts a turn at its time, one turn at a time.
     let mut came = Vec::new();
     for _ in 0..2 {
         let message = next_wait_turn(&mut peer, &tid);
@@ -238,7 +235,6 @@ fn a_schedule_starts_a_turn_at_its_time_and_one_that_repeats_waits_again() {
     assert!(of(&once["wait"])["text"].as_str().unwrap().contains("has ended"));
     assert!(of(&every["wait"])["text"].as_str().unwrap().contains("waits again"));
 
-    // The schedule waits again, for its next time.
     wait_until("the schedule to have started its turn", || {
         list_waits(&lever.person)
             .iter()
@@ -298,7 +294,6 @@ fn in_ask_first_setting_a_wait_asks_the_person_and_listing_or_ending_one_does_no
     assert_eq!(listed["waits"][0]["what"], set["what"]);
     assert!(set["what"].as_str().unwrap().starts_with("At "));
 
-    // The person ends it from the Agent's surface.
     let (mut watcher, waits) = watch_waits(&lever.person);
     assert_eq!(waits.len(), 1);
     write_frame(&mut watcher, &json!({ "op": "end-wait", "wait": set["wait"] })).unwrap();
@@ -348,7 +343,6 @@ fn waits_are_kept_through_a_restart_of_lever_and_still_come() {
             .starts_with(&format!("Process {pid}"))
     );
 
-    // Lever stops, and starts again.
     drop(peer);
     lever.signal(libc::SIGTERM);
     lever.wait();
@@ -357,7 +351,6 @@ fn waits_are_kept_through_a_restart_of_lever_and_still_come() {
     let ids: Vec<&Value> = waits.iter().map(|w| &w["wait"]).collect();
     assert_eq!(ids, vec![&proc_wait["wait"], &later["wait"]], "{waits:?}");
 
-    // The process the thread started is still watched, and its end starts a turn.
     let mut peer = handshake(&lever.person);
     resume(&mut peer, &tid);
     unsafe { libc::kill(pid, libc::SIGTERM) };
@@ -408,14 +401,12 @@ fn a_thread_has_at_most_eight_waits_and_one_that_comes_too_often_is_held() {
     assert_eq!(list_waits(&lever.person).len(), 8);
     let repeat = tool_result(&events, "REPEAT=");
 
-    // A window opens: its turn starts, and the wait waits again.
     fulcrum.wait_thread_watcher_bound(&tid);
     fulcrum.open_window("0x4", "foot", "one", 1);
     let message = next_wait_turn(&mut peer, &tid);
     assert_eq!(message["wait"], repeat["wait"]);
     turn_events(&mut peer, &tid, message["turn"].as_u64().unwrap());
 
-    // Another opens within the minute: the wait is held, and starts no turn.
     fulcrum.open_window("0x5", "foot", "two", 1);
     let held = next_wait_event(&mut watcher, "held");
     assert_eq!(held["wait"]["wait"], repeat["wait"]);
@@ -455,7 +446,6 @@ fn after_a_stop_no_wait_starts_a_turn_until_the_persons_next_message_and_the_wai
     let soon = tool_result(&events, "SOON=");
     fulcrum.wait_thread_watcher_bound(&tid);
 
-    // The person stops the thread, with no turn working.
     write_frame(&mut peer, &json!({ "op": "stop", "thread": tid })).unwrap();
     assert_eq!(read_until(&mut peer, |f| f.get("reply").is_some())["reply"], "ok");
     let mut held = vec![
@@ -465,7 +455,6 @@ fn after_a_stop_no_wait_starts_a_turn_until_the_persons_next_message_and_the_wai
     held.sort_by_key(|e| e["wait"]["wait"].as_str().unwrap().to_string());
     assert!(held.iter().all(|e| e["wait"]["held"] == "stop"), "{held:?}");
 
-    // What comes while they are held starts no turn: a window, and a time.
     fulcrum.open_window("0x4", "foot", "while held", 1);
     assert!(
         a_turn_begins_within(&mut peer, &tid, 4500).is_none(),
@@ -475,9 +464,6 @@ fn after_a_stop_no_wait_starts_a_turn_until_the_persons_next_message_and_the_wai
     assert_eq!(waits.len(), 2, "the waits are kept: {waits:?}");
     assert!(waits.iter().all(|w| w["held"] == "stop"));
 
-    // The person's next message lifts the hold. The wait for once whose
-    // time passed while it was held starts no turn, now or later: it stays
-    // listed as passed until the person or the Agent ends it.
     let (_, turn2) = send_in(&mut peer, Some(&tid), "hello", "full-access");
     let events = turn_events(&mut peer, &tid, turn2);
     assert_eq!(text_of(&events), "Hello.");
@@ -499,20 +485,17 @@ fn after_a_stop_no_wait_starts_a_turn_until_the_persons_next_message_and_the_wai
         "the window that came while held"
     );
 
-    // Now a window that opens starts a turn.
     fulcrum.open_window("0x5", "foot", "after", 1);
     let message = next_wait_turn(&mut peer, &tid);
     assert!(message["text"].as_str().unwrap().contains(r#""id":"0x5""#));
     turn_events(&mut peer, &tid, message["turn"].as_u64().unwrap());
 
-    // The global Stop holds it too, with no turn working.
     write_frame(&mut peer, &json!({ "op": "stop-all" })).unwrap();
     read_until(&mut peer, |f| f.get("reply").is_some());
     let held = next_wait_event(&mut watcher, "held");
     assert_eq!(held["wait"]["wait"], win["wait"]);
     assert_eq!(held["wait"]["held"], "stop");
 
-    // And the hold outlasts a restart of Lever.
     drop(peer);
     lever.signal(libc::SIGTERM);
     lever.wait();
@@ -537,8 +520,6 @@ fn a_message_from_inside_the_thread_lifts_no_hold() {
     let pid_file = dir.0.join("sender.pid");
     let sender = dir.0.join("sender.py");
     let person_socket = dir.0.join("person-dir").join("person");
-    // A process of the thread's that sends the thread a message over the
-    // person socket, as `crowbar-agent` would, once told to.
     std::fs::write(
         &sender,
         format!(
@@ -597,8 +578,6 @@ os.rename({answer:?} + ".part", {answer:?})
     read_until(&mut peer, |f| f.get("reply").is_some());
     assert_eq!(next_wait_event(&mut watcher, "held")["wait"]["wait"], win["wait"]);
 
-    // The thread's own process sends it a message. It goes, as a turn, but
-    // lifts no hold.
     std::fs::write(&go, "").unwrap();
     wait_until("the thread's process to be answered", || answer.exists());
     let reply: Value = serde_json::from_str(&std::fs::read_to_string(&answer).unwrap()).unwrap();
@@ -609,7 +588,6 @@ os.rename({answer:?} + ".part", {answer:?})
     fulcrum.open_window("0x4", "foot", "held", 1);
     assert!(a_turn_begins_within(&mut peer, &tid, 600).is_none());
 
-    // The person's message lifts it.
     let (_, turn) = send_in(&mut peer, Some(&tid), "hello", "full-access");
     turn_events(&mut peer, &tid, turn);
     assert!(list_waits(&lever.person)[0].get("held").is_none());
@@ -658,7 +636,6 @@ fn a_wait_that_came_while_its_thread_works_waits_for_the_turn_to_end_without_spi
     let came = read_until(&mut watcher, |f| f["event"] == "wait" && f["wait"]["came"] == true);
     assert_eq!(came["state"], "waiting", "{came}");
 
-    // Lever waits for the turn to end; it does not look again and again.
     let before = cpu_ticks(lever.pid());
     std::thread::sleep(Duration::from_millis(1000));
     let used = cpu_ticks(lever.pid()) - before;
@@ -705,7 +682,6 @@ fn a_process_that_ends_while_its_wait_is_held_does_not_spin_lever() {
     read_until(&mut peer, |f| f.get("reply").is_some());
     assert_eq!(next_wait_event(&mut watcher, "held")["wait"]["wait"], proc_wait["wait"]);
 
-    // The process ends while its wait is held: no turn, and Lever stays still.
     let pid: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
     unsafe { libc::kill(pid, libc::SIGTERM) };
     std::thread::sleep(Duration::from_millis(300));
@@ -718,8 +694,6 @@ fn a_process_that_ends_while_its_wait_is_held_does_not_spin_lever() {
     );
     assert!(a_turn_begins_within(&mut peer, &tid, 200).is_none());
 
-    // The person's message: what the wait waited for is over. It stays
-    // listed as passed, starts no turn, and keeps Lever still.
     let (_, turn) = send_in(&mut peer, Some(&tid), "hello", "full-access");
     turn_events(&mut peer, &tid, turn);
     let passed = next_wait_event(&mut watcher, "held");
@@ -732,7 +706,6 @@ fn a_process_that_ends_while_its_wait_is_held_does_not_spin_lever() {
     std::thread::sleep(Duration::from_millis(500));
     assert!(cpu_ticks(lever.pid()) - before < 15);
 
-    // Another Stop and message leave it passed.
     write_frame(&mut peer, &json!({ "op": "stop", "thread": tid })).unwrap();
     read_until(&mut peer, |f| f.get("reply").is_some());
     let (_, turn) = send_in(&mut peer, Some(&tid), "hello", "full-access");
@@ -770,14 +743,11 @@ fn a_stop_and_a_message_do_not_reset_how_often_a_wait_may_start_a_turn() {
     let message = next_wait_turn(&mut peer, &tid);
     turn_events(&mut peer, &tid, message["turn"].as_u64().unwrap());
 
-    // A Stop, and the person's message, within the minute.
     write_frame(&mut peer, &json!({ "op": "stop", "thread": tid })).unwrap();
     read_until(&mut peer, |f| f.get("reply").is_some());
     let (_, turn) = send_in(&mut peer, Some(&tid), "hello", "full-access");
     turn_events(&mut peer, &tid, turn);
 
-    // Another window within the minute: the wait is held for coming too
-    // often, as it would be had nobody stopped it.
     fulcrum.open_window("0x5", "foot", "two", 1);
     watcher.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let held = read_until(&mut watcher, |f| {
@@ -813,14 +783,12 @@ fn a_process_end_the_record_did_not_take_comes_once_it_does() {
     let proc_wait = tool_result(&turn_events(&mut peer, &tid, turn1), "PROC=");
     assert!(proc_wait["wait"].is_string(), "{proc_wait}");
 
-    // The record takes no change to a wait while the process ends.
     let db = rusqlite::Connection::open(dir.0.join("state").join("lever.sqlite")).unwrap();
     refuse_writes(&db, "UPDATE ON waits");
     let pid: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
     unsafe { libc::kill(pid, libc::SIGTERM) };
     assert!(a_turn_begins_within(&mut peer, &tid, 800).is_none());
 
-    // Once it does, the end is not lost: the wait's turn starts.
     db.execute_batch("DROP TRIGGER refused").unwrap();
     let message = next_wait_turn(&mut peer, &tid);
     assert_eq!(message["wait"], proc_wait["wait"]);

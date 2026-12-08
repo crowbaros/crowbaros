@@ -213,15 +213,13 @@ fn copy_node(src: &Path, dst: &Path, rel: &Path, read: &mut Snapshot, started: &
         if let Ok(modified) = meta.modified() {
             let _ = fs::File::open(dst).and_then(|d| d.set_modified(modified));
         }
-        // Last, so a read-only folder can still be filled.
-        // A folder keeps setgid, which makes new files in it take its group, as `cp -r` keeps it.
+        // Apply folder permissions last so read-only folders can be populated; keep setgid on folders like cp -r.
         return fs::set_permissions(dst, meta.permissions());
     }
     if !kind.is_file() {
         return Err(not_a_file(src));
     }
-    // Opened without blocking or following a link, and checked once open, so nothing swapped in
-    // for the file since the look above is read.
+    // Open with O_NONBLOCK | O_NOFOLLOW and re-check metadata so a swapped link or FIFO cannot block or be read.
     let mut input = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
@@ -244,7 +242,7 @@ fn copy_node(src: &Path, dst: &Path, rel: &Path, read: &mut Snapshot, started: &
             src.display()
         )));
     }
-    // The time is kept where the destination allows it, as for folders; the contents are what count.
+    // Preserve mtime best-effort; destination filesystems may reject it even when contents succeeded.
     if let Ok(modified) = before.modified() {
         let _ = output.set_modified(modified);
     }
@@ -370,7 +368,7 @@ impl Snapshot {
     /// Whether everything under `root` now is exactly what this snapshot read: nothing added,
     /// removed, replaced, or written to.
     fn matches(&self, root: &Path) -> io::Result<bool> {
-        // As many things now as then, and each one read still there and unchanged: the same set.
+        // Same count plus every recorded node unchanged proves nothing was added, removed, or modified.
         if Snapshot::take(root)?.nodes.len() != self.nodes.len() {
             return Ok(false);
         }
@@ -433,7 +431,6 @@ pub(super) fn move_into(
             cross_device = is_cross_device(e);
             release(dst);
             if cross_device {
-                // Stop trying names: a rename cannot work here.
                 return Err(io::Error::other(e.to_string()));
             }
         }
@@ -527,7 +524,6 @@ pub fn delete_permanently(target: &Path) -> Result<(), String> {
     } else {
         fs::remove_file(target).map_err(|e| format!("Cannot remove file: {e}"))?;
     }
-    // Also clean up companion .trashinfo if deleting an entry from Trash/files.
     let trash_files = trash_root().join("files");
     if target.parent() == Some(trash_files.as_path())
         && let Some(name) = target.file_name()
@@ -564,23 +560,19 @@ mod tests {
         let with_hidden = read_directory(&dir, true, SortField::Name, SortOrder::Asc).unwrap();
         assert_eq!(with_hidden.len(), 4);
 
-        // Copy never overwrites.
         let copy1 = copy_entry(&dir.join("note.txt"), &dir).unwrap();
         assert_eq!(copy1.file_name().unwrap(), "note (copy).txt");
         let copy2 = copy_entry(&dir.join("note.txt"), &dir).unwrap();
         assert_eq!(copy2.file_name().unwrap(), "note (copy 2).txt");
 
-        // Rename rejects collisions and slashes.
         assert!(rename_entry(&copy2, "note.txt").is_err());
         assert!(rename_entry(&copy2, "bad/name").is_err());
         let renamed = rename_entry(&copy2, "renamed.txt").unwrap();
         assert!(renamed.exists());
 
-        // Cannot copy or move a directory into itself.
         assert!(copy_entry(&dir.join("Alpha"), &dir.join("Alpha")).is_err());
         assert!(move_entry(&dir.join("Alpha"), &dir.join("Alpha")).is_err());
 
-        // Text preview reads text and rejects binary NUL bytes.
         assert_eq!(
             read_text_preview(&dir.join("note.txt"), 1024, 10).as_deref(),
             Some("hello world\nline 2")
@@ -693,7 +685,6 @@ mod tests {
         fs::write(src.join("src/main.rs"), "fn main() {}").unwrap();
         let dst_dir = root.join("dst");
         fs::create_dir_all(dst_dir.join("project")).unwrap();
-        // A staging name already in use is passed over, not touched.
         let taken = dst_dir.join(format!(".crowbaros-files-{}-0.partial", std::process::id()));
         fs::write(&taken, "someone else's").unwrap();
 
@@ -730,13 +721,11 @@ mod tests {
         let src = root.join("doc.txt");
         fs::write(&src, "old").unwrap();
         let was = Snapshot::take(&src).unwrap();
-        // Saved the usual way: a new file renamed over the old one.
         fs::write(root.join("doc.txt.new"), "new").unwrap();
         fs::rename(root.join("doc.txt.new"), &src).unwrap();
         assert!(remove_original(&src, &was).is_err());
         assert_eq!(fs::read_to_string(&src).unwrap(), "new");
 
-        // Written to in place after the copy finished.
         let was = Snapshot::take(&src).unwrap();
         fs::OpenOptions::new()
             .append(true)
@@ -747,7 +736,6 @@ mod tests {
         assert!(remove_original(&src, &was).is_err());
         assert_eq!(fs::read_to_string(&src).unwrap(), "new and more");
 
-        // Unchanged: removed.
         let was = Snapshot::take(&src).unwrap();
         remove_original(&src, &was).unwrap();
         assert!(!src.exists());
@@ -770,26 +758,22 @@ mod tests {
             (src, was)
         };
 
-        // A file inside written to after its own copy.
         let (src, was) = fresh("edited");
         fs::write(src.join("sub/b.txt"), "b, edited").unwrap();
         assert!(remove_original(&src, &was).is_err());
         assert_eq!(fs::read_to_string(src.join("sub/b.txt")).unwrap(), "b, edited");
 
-        // A file added that the copy never saw.
         let (src, was) = fresh("added");
         fs::write(src.join("sub/new.txt"), "new").unwrap();
         assert!(remove_original(&src, &was).is_err());
         assert!(src.join("sub/new.txt").exists());
 
-        // A file inside replaced by another under its name.
         let (src, was) = fresh("replaced");
         fs::write(root.join("other"), "a").unwrap();
         fs::rename(root.join("other"), src.join("a.txt")).unwrap();
         assert!(remove_original(&src, &was).is_err());
         assert!(src.join("a.txt").exists());
 
-        // Unchanged: removed whole.
         let (src, was) = fresh("unchanged");
         remove_original(&src, &was).unwrap();
         assert!(!src.exists());
@@ -815,7 +799,6 @@ mod tests {
         assert!(!root.join("a").exists());
         assert_eq!(fs::read_to_string(root.join("c")).unwrap(), "a");
 
-        // When the old name cannot be unlinked, the new one is taken back: no second name lingers.
         if permissions_apply() {
             let locked = root.join("locked");
             fs::create_dir(&locked).unwrap();
@@ -841,17 +824,14 @@ mod tests {
         std::os::unix::fs::symlink(&home, root.join("shortcut")).unwrap();
         std::os::unix::fs::symlink(home.join("docs"), home.join("link")).unwrap();
 
-        // A link to the folder holding the Trash can go in the Trash; the folder stays.
         move_to_trash_in(&root.join("shortcut"), &trash).unwrap();
         assert!(home.join("docs/x.txt").exists());
 
-        // Pasting a cut item into the folder it is already in, by another path, leaves it alone.
         let same = move_entry(&home.join("link/x.txt"), &home.join("docs")).unwrap();
         assert_eq!(same, home.join("link/x.txt"));
         assert!(home.join("docs/x.txt").exists());
         assert!(!home.join("docs/x (copy).txt").exists());
 
-        // A link to a folder copies into that folder as a link.
         let copied = copy_entry(&home.join("link"), &home.join("docs")).unwrap();
         assert!(fs::symlink_metadata(&copied).unwrap().file_type().is_symlink());
 

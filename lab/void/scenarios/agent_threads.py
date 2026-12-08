@@ -37,8 +37,7 @@ def _default_stub_script(tmp, home, foot_id=None, non_foot_id=None):
                 ),
             },
             {
-                # A thread's act as root (#566): held until the check has
-                # put the drawer away, so the ask comes with it down.
+                # Hold until the drawer is put away so the root ask arrives with it down (#566).
                 'match': 'root-install',
                 'tool_call': {
                     'name': 'crowbar_software_install',
@@ -111,8 +110,7 @@ def _default_stub_script(tmp, home, foot_id=None, non_foot_id=None):
                 'after_tool': 'Refused: {tool_output}',
             },
             {
-                # The Model's answer that calls the command is held, so
-                # the turn still works when the person sends again.
+                # Hold so the turn stays working when the person sends the steered follow-up.
                 'match': 'steer-hold',
                 'hold_until': f'{tmp}/steer-release',
                 'tool_call': {
@@ -141,8 +139,7 @@ def _default_stub_script(tmp, home, foot_id=None, non_foot_id=None):
             },
             {
                 'match': 'subagent-child-read',
-                # The subagent asks only once its parent's turn is done,
-                # so the check sees a subagent outlive its turn and ask.
+                # Hold until the parent turn finishes so the subagent outlives it before asking.
                 'hold_until': f'{tmp}/subagent-parent-done',
                 'tool_call': {
                     'name': 'read',
@@ -182,8 +179,6 @@ def _default_stub_script(tmp, home, foot_id=None, non_foot_id=None):
                 'reply': 'Continued from drawer on {model}.',
             },
             {
-                # Listed before the seeding rules so `<thread-history>`
-                # from earlier turns never masks this turn's prompt.
                 'match': 'project-pwd-check',
                 'tool_call': {
                     'name': 'shell',
@@ -210,7 +205,6 @@ def _default_stub_script(tmp, home, foot_id=None, non_foot_id=None):
                 'after_tool': 'TOOL_MADE_PROJECT={tool_output}',
             },
             {
-                # A Chromium the thread starts, through Base's wrapper (#545).
                 'match': 'chromium-open',
                 'tool_call': {
                     'name': 'shell',
@@ -375,8 +369,7 @@ class StubModelSession:
         s = self.session
         try:
             s.run(f'rm -rf {self.tmp} && mkdir -p {self.tmp} && chmod 1777 {self.tmp}')
-            # Put unique secrets in the terminal window and live clipboard to
-            # prove neither crosses into desktop context or reaches the Model.
+            # Seed unique secrets in foot and clipboard to verify neither leaks into desktop context or Model prompts.
             clients = s.snapshot()['clients']
             self.foot = next((c for c in clients if c['class'] == 'foot'), None)
             self.studio = next((c for c in clients if c['class'] == 'com.crowbaros.StudioSettings'), None)
@@ -402,8 +395,7 @@ class StubModelSession:
                 s.wait('foot refocused before summoning drawer',
                        lambda: s.snapshot()['active']['address'] == self.foot['address'])
 
-            # Start stub Model before the first-summon choice is answered so we
-            # can hold that no request reaches it until the person chooses.
+            # Start stub Model early so tests can assert zero requests arrive before first-summon model choice.
             s.run(f"cat > {self.tmp}/script.json <<'EOF'\n{json.dumps(stub_script, indent=2)}\nEOF")
             s.run(
                 f"setsid -f python3 /usr/local/lib/crowbar-lab/stub-model.py "
@@ -427,10 +419,7 @@ class StubModelSession:
             except Exception:
                 pass
 
-        # Retain the synthetic conversation and service diagnostics before
-        # restoring the guest's empty settings and state below. Each step is
-        # best-effort so a diagnostic or log-write failure never skips teardown
-        # or masks an earlier setup/body exception.
+        # Save logs before teardown deletes state; catch errors so cleanup never skips teardown or masks failures.
         for name, path in [('agent-lever.log', f'{self.home}/.local/state/crowbaros/lever/lever.log'),
                            ('agent-model.jsonl', f'{self.tmp}/stub.jsonl')]:
             try:
@@ -632,7 +621,6 @@ def _first_summon_and_sign_in(stub):
         json.dumps({'state': after_type['state'], 'stub_requests': len(stub.stub_requests())}),
     )
 
-    # Clicking Open Lever Settings opens Lever Settings centred, and Escape closes it.
     stub.click_control('open-lever-settings')
     settings_win = s.wait(
         'Open Lever Settings launches com.crowbaros.LeverSettings',
@@ -655,7 +643,6 @@ def _first_summon_and_sign_in(stub):
         f'win={settings_win!r}',
     )
 
-    # Choosing free hosted Models persists in Lever's settings and can be changed back from the drawer.
     stub.crowbar_agent('free-models on')
     free_on = s.wait(
         'enabling free hosted Models opens the composer live',
@@ -681,7 +668,6 @@ def _first_summon_and_sign_in(stub):
         f'on={cli_free_on!r} off={cli_free_off!r}',
     )
 
-    # /sign-in opens Base's desktop entry in foot via crowbar-launcher.
     lever_pid_before = s.run('pgrep -x crowbar-lever').strip()
     shell_pid_before = s.run('pgrep -x crowbaros-shell').strip()
     stub.crowbar_agent('free-models on')
@@ -862,7 +848,6 @@ def _ask_first_and_requests(stub):
         json.dumps(turn1.get('requests')),
     )
 
-    # 1b. No: the command is refused, answered from the keyboard with Alt+3.
     s.type('please no-cmd')
     s.key('ret')
     s.wait('the second command raises a request',
@@ -886,7 +871,6 @@ def _ask_first_and_requests(stub):
         json.dumps(turn2),
     )
 
-    # Multi-line draft kept across put-away.
     s.type('line one')
     s.key('shift', 'ret')
     s.type('line two')
@@ -1054,7 +1038,6 @@ def _slash_commands_model_and_effort(stub):
             refused['state']['error'])
     stub.empty_the_box()
 
-    # /settings opens Lever Settings, empties the message box, and Escape closes it.
     s.type('/settings')
     s.key('ret')
     slash_settings_win = s.wait(
@@ -1082,7 +1065,6 @@ def _slash_commands_model_and_effort(stub):
         f'win={slash_settings_win!r} draft={after_settings.get("draft")!r}',
     )
 
-    # 1d. /model rail, search, and /effort list.
     s.type('/model ')
     picker = s.wait(
         '/model lists the Models of the provider the thread is at',
@@ -1230,7 +1212,6 @@ def _background_mark_stop_and_errors(stub, thread_id):
                       lambda: (v := s.agent_view()) and v['drawer_up'] and v['state']['mark'] == 'idle' and v)
     s.check('summoning the drawer clears the done mark to idle', reopened['state']['mark'] == 'idle')
 
-    # 3. Stop ends the turn and every command it started.
     s.type('please long-stop')
     s.key('ret')
     s.wait(
@@ -1264,7 +1245,6 @@ def _background_mark_stop_and_errors(stub, thread_id):
         f'leftover={leftover!r}',
     )
 
-    # 4. Failed turn shows why in the drawer.
     s.type('please make-fail')
     s.key('ret')
     failed_view = s.wait(
@@ -1281,7 +1261,6 @@ def _background_mark_stop_and_errors(stub, thread_id):
     s.check('a failed turn shows why it failed in the drawer',
             'Stub model declined this turn' in fail_reason, fail_reason)
 
-    # 5. Shell restart reconnects and redraws the thread from Lever.
     s.key('meta_l', 'spc')
     s.wait('drawer put away before shell restart', lambda: not s.agent_view()['drawer_up'])
     old_shell_pid = s.run('pgrep -x crowbaros-shell').strip()
@@ -1434,7 +1413,6 @@ def _concurrent_threads_and_lifecycle(stub, thread_id):
         and any('AGENTS.md' in p and p.strip() != '/init' for p in cmd_prompts),
         json.dumps({'turn': ran_cmd['state']['turns'][2], 'prompts': [p[:120] for p in cmd_prompts]}),
     )
-    # 7c. Steering a message into a working turn.
     s.type('/model')
     s.wait('the Model picker opens', lambda: stub.listed(s.agent_view()).get('kind') is not None)
     s.key('esc')
@@ -1924,7 +1902,6 @@ def _make_project(stub):
         }),
     )
 
-    # Part B: MCP `make_project` tool with a named place (`~/Code`) in Ask first.
     threads_before_tool = len(s.agent_view()['state']['threads'])
     s.key('ctrl', 'n')
     s.wait('new thread opens for MCP project check',
@@ -2232,7 +2209,6 @@ def _foot_use_step_in_and_stop(stub):
     s.key('ctrl', 'n')
     s.wait('new thread opens for foot use check', lambda: not s.agent_view()['state']['list_view'])
 
-    # 1. Ask the Agent to type into real foot; grant a thread use_window allowance via the inline card.
     s.type('please foot-use-type')
     s.key('ret')
     share_req = s.wait(
@@ -2259,9 +2235,6 @@ def _foot_use_step_in_and_stop(stub):
     )
     s.check('Agent types and executes a command in real foot once use_window is shared', bool(marker))
 
-    # 1b. Seed scrollback + visible text in real foot, then read both back as exact fenced plain text
-    #     via read_terminal (verifying raw terminal contents stay out of Lever's SQLite act details,
-    #     and that reading a non-foot window refuses cleanly).
     s.run(f'rm -f {stub.tmp}/foot-seed-done')
     turns_so_far = len(used['state'].get('turns', []))
     s.type('please foot-scrollback-seed')
@@ -2308,9 +2281,7 @@ def _foot_use_step_in_and_stop(stub):
         timeout=45,
     )
     scr_answer = scr_view['state']['turns'][-1].get('answer', '')
-    # `foot-scrollback-seed` intentionally begins with `\033[3J` to clear the
-    # earlier setup `WINSECRET` out of scrollback before seeding numbered lines.
-    # Re-verify the stub log after reading scrollback so a missed clear fails loudly.
+    # Re-scan stub.jsonl to verify \033[3J in foot-scrollback-seed cleared setup WINSECRET from scrollback.
     stub_raw_after = s.run(f'cat {stub.tmp}/stub.jsonl')
     stub_entries_after = [json.loads(line) for line in stub_raw_after.splitlines() if line.strip()]
     s.check(
@@ -2371,14 +2342,11 @@ def _foot_use_step_in_and_stop(stub):
             nf_answer[:300],
         )
 
-    # 2. Person steps in on real foot while a turn is about to type there -> Lever returns the
-    #    stepped_in tool error telling the Agent to look again, without queueing or running the op.
     s.run(f'rm -f {stub.tmp}/foot-step-in-release {stub.tmp}/foot-step-in-marker')
     s.type('please foot-step-in')
     s.key('ret')
     turns_so_far += 1
     s.wait('foot-step-in turn starts working', lambda: s.agent_view()['state']['mark'] in ('working', 'using'))
-    # Put the drawer away and click/type directly into real foot as the person.
     s.key('meta_l', 'spc')
     s.wait('drawer closes before stepping in on foot', lambda: not s.agent_view()['drawer_up'])
     s.click_v1(680, 935)
@@ -2387,8 +2355,7 @@ def _foot_use_step_in_and_stop(stub):
     s.run(f'touch {stub.tmp}/foot-step-in-release')
 
     def stepped_in_turn_done():
-        # The person keeps typing, so the 2-second hold cannot lapse before
-        # the Agent's tool call reaches Fulcrum, however slow the guest is.
+        # Keep sending spacebars so the 2 s step-in hold stays active even on a slow guest.
         s.key('spc')
         v = s.agent_view()
         return v and len(v['state'].get('turns', [])) >= turns_so_far and v['state']['turns'][-1]['state']['kind'] == 'done' and v
@@ -2401,12 +2368,10 @@ def _foot_use_step_in_and_stop(stub):
         'stepped in' in stepped_answer and 'look again' in stepped_answer and marker_absent,
         stepped_answer,
     )
-    # Clear the line the person typed in foot and let the 2-second quiet period expire.
+    # Clear typed text and let the 2 s step-in hold expire before testing Mark Stop.
     s.key('ctrl', 'u')
     time.sleep(2.4)
 
-    # 3. Clicking the Stop control on the bar mark interrupts the working turn, preserves the
-    #    foot use_window allowance, and the next message continues without re-sharing.
     s.key('meta_l', 'spc')
     s.wait('drawer opens for mark Stop check', lambda: s.agent_view()['drawer_up'])
     s.run(f'rm -f {stub.tmp}/foot-stop-mark-hold {stub.tmp}/foot-stop-mark-marker {stub.tmp}/foot-after-stop-marker')
@@ -2432,12 +2397,11 @@ def _foot_use_step_in_and_stop(stub):
     )
     s.check('clicking Stop on the bar mark halts the turn while preserving the foot use_window allowance',
             has_foot_allowance, json.dumps(stopped_view['state'].get('active_allowances', [])))
-    # Give the released stub time to try its tool call, then see that nothing ran in foot.
+    # Wait briefly after releasing the gate so any leaked tool call would create the marker.
     time.sleep(2)
     s.check('nothing the stopped turn would type reaches foot after the mark Stop',
             not s.guest.ssh(f'test -f {stub.tmp}/foot-stop-mark-marker && echo YES', check=False).stdout.strip())
 
-    # Sending the next message clears global stop automatically and types into foot without re-sharing.
     s.type('please foot-after-stop')
     s.key('ret')
     turns_so_far += 1
@@ -2454,7 +2418,6 @@ def _foot_use_step_in_and_stop(stub):
     )
     s.check('next message after global Stop continues in foot without re-sharing', bool(after_stop_marker))
 
-    # 4. Pressing Super+Escape also halts an active turn everywhere while preserving allowances.
     s.run(f'rm -f {stub.tmp}/foot-stop-key-hold {stub.tmp}/foot-stop-key-marker')
     s.type('please foot-global-stop-key')
     s.key('ret')
@@ -2502,7 +2465,6 @@ def _agent_chromium_tree(stub):
     def window(title):
         return next((c for c in s.snapshot()['clients'] if c['title'] == f'{title} - Chromium'), None)
 
-    # The person's own Chromium, as the launcher starts an app.
     s.run(f'{as_launched} chromium {shlex.quote(chromium_page("Person Page"))} '
           f'>{stub.tmp}/person-chromium.out 2>&1 </dev/null')
     person_page = s.wait("the person's Chromium opens", lambda: window('Person Page'), timeout=60)
@@ -2547,13 +2509,11 @@ def _agent_chromium_tree(stub):
     if agent:
         s.run(f"printf '%s' {shlex.quote(json.dumps({'id': agent['address']}))} > {stub.tmp}/chromium-tree-args.json")
 
-    # Each control is a line `- <role> "<name>"`: the page's own heading and
-    # button, not the address bar, whose `data:` link holds the same words.
+    # Match role-prefixed lines so the data: URL in the address bar cannot produce a false positive.
     def gives_page(text):
         return '- heading "Agent Page heading"' in text and '- button "Agent Page button"' in text
 
-    # Chromium's page joins its tree a moment after its window maps: ask again
-    # if the first read came before it.
+    # Retry read_tree because Chromium populates its accessibility tree shortly after mapping.
     answer = ''
     for attempt in range(3):
         s.type('please chromium-tree')
@@ -2576,10 +2536,7 @@ def _agent_chromium_tree(stub):
     s.key('meta_l', 'spc')
     s.wait('drawer closes after the Chromium tree check', lambda: not s.agent_view()['drawer_up'])
 
-    # The person's own Chromium, after: a start handed to their running one,
-    # and one started anew with a profile of its own.
-    # Handed to the person's running Chromium, this start exits at once: wait
-    # for it, so it is not counted among the browsers below.
+    # Wait for the handed-over Chromium launch to exit so browsers() does not double-count it.
     s.run(f'{as_launched.replace("setsid -f ", "", 1)} timeout -k 5 30 '
           f'chromium {shlex.quote(chromium_page("Person Again"))} '
           f'>{stub.tmp}/person-again.out 2>&1 </dev/null; true', timeout=40)

@@ -88,8 +88,7 @@ const HINT_LINE: i32 = 15;
 /// Evdev button code for the left pointer button.
 const BTN_LEFT: u32 = 0x110;
 
-// Unthemed, fixed high-contrast palette for trusted asks (DESIGN.md, ADR 0054).
-// `set_theme` can never change any of these colours.
+// Fixed high-contrast unthemed palette for trusted asks (DESIGN.md, ADR 0054).
 /// Semi-transparent backdrop scrim over the active display (55% black, premultiplied).
 pub const ASK_SCRIM: u32 = 0x8c00_0000;
 /// Opaque card ground.
@@ -98,45 +97,29 @@ pub const ASK_CARD_BG: u32 = 0xff11_161c;
 pub const ASK_CARD_BORDER: u32 = 0xfff5_fafc;
 /// Top authority stripe (amber/gold, visually distinct from desktop Ice).
 pub const ASK_AUTHORITY_STRIPE: u32 = 0xffe8_a838;
-/// Title text colour.
 const ASK_TITLE_TEXT: u32 = 0xfff5_fafc;
-/// Subtitle text colour.
 const ASK_SUBTITLE_TEXT: u32 = 0xffb8_c7d4;
 /// Recessed canonical act box ground.
 pub const ASK_ACT_BG: u32 = 0xff0a_0e12;
-/// Canonical act box border.
 const ASK_ACT_BORDER: u32 = 0xff3b_4a58;
-/// Canonical act monospace text colour.
 const ASK_ACT_TEXT: u32 = 0xffe6_f0f5;
-/// Supporting hint text colour.
 const ASK_HINT_TEXT: u32 = 0xff9f_b2c2;
-/// Scrollbar track colour.
 const ASK_SCROLL_TRACK: u32 = 0xff1b_232c;
-/// Scrollbar thumb colour.
 const ASK_SCROLL_THUMB: u32 = 0xff6e_8294;
 /// No button ground.
 pub const ASK_NO_BG: u32 = 0xff22_2b35;
-/// No button hover ground.
 const ASK_NO_HOVER_BG: u32 = 0xff2e_3a47;
-/// No button border.
 const ASK_NO_BORDER: u32 = 0xff5a_6d7e;
-/// No button label colour.
 const ASK_NO_TEXT: u32 = 0xfff5_fafc;
 /// Yes button disabled/waiting ground.
 pub const ASK_YES_DISABLED_BG: u32 = 0xff1d_242c;
-/// Yes button dwell progress fill.
 const ASK_YES_PROGRESS_BG: u32 = 0xff23_5242;
-/// Yes button disabled border.
 const ASK_YES_DISABLED_BORDER: u32 = 0xff38_4654;
-/// Yes button disabled label colour.
 const ASK_YES_DISABLED_TEXT: u32 = 0xff8f_a3b4;
 /// Yes button armed/ready ground.
 pub const ASK_YES_READY_BG: u32 = 0xff21_8a62;
-/// Yes button armed/ready hover ground.
 const ASK_YES_READY_HOVER_BG: u32 = 0xff29_a676;
-/// Yes button armed/ready border.
 const ASK_YES_READY_BORDER: u32 = 0xff6b_e0b2;
-/// Yes button armed/ready label colour.
 const ASK_YES_READY_TEXT: u32 = 0xffff_ffff;
 
 /// Test snapshot of the currently active ask card.
@@ -393,8 +376,7 @@ impl State {
     /// alone (UID 0 in Base, checked via `SO_PEERCRED`).
     pub fn listen_for_root_helper(&mut self, socket: &Path, uid: u32) -> io::Result<()> {
         let listener = root_helper_listener(socket)?;
-        // Read the fonts now, so the first ask does not hold the event loop
-        // while it reads them, and a machine with none says so as it starts.
+        // Preload trusted fonts at startup so the first ask doesn't stall the event loop and missing fonts log immediately.
         if !self.asks.fonts().has_fonts() {
             log::error!("no root-owned system font could be loaded: every ask is refused");
         }
@@ -580,25 +562,19 @@ impl State {
                 if self.has_ask(conn_id, &id) {
                     return Some(error_reply("an ask with that id is already open"));
                 }
-                // While the person has the Agent stopped, a thread asks for
-                // nothing: its ask is refused as the waiting ones were, even
-                // in YOLO mode or under a root allowance.
+                // Global stop overrides YOLO mode and root allowances so stopped threads cannot ask or pass.
                 if caller.is_thread() && self.agent_input.global_stop {
                     return Some(decision_reply(&id, "no", Some("stopped"), &act));
                 }
-                // YOLO mode, or the thread's root allowance, lets the act
-                // through with no ask, the desktop locked or not.
                 if let Some(reason) = self.root_passes(&caller) {
                     log::info!("an act as root passes with no ask id={id} by={reason}");
                     return Some(decision_reply(&id, "yes", Some(reason), &act));
                 }
-                // With no trusted font the card would show no act, and a yes
-                // would be for something the person never saw.
+                // Refuse asks if no trusted font loaded so the person can never approve an invisible act.
                 if !self.asks.fonts().has_fonts() {
                     return Some(decision_reply(&id, "no", Some("no-trusted-fonts"), &act));
                 }
-                // Threads' asks have a bound of their own, so however many
-                // wait for the Agent's surface, the person's own ask has room.
+                // Separate queue bound keeps thread asks from starving the person's own asks.
                 let full = if caller.is_thread() {
                     self.asks.thread_queue.len() >= MAX_QUEUED_THREAD_ASKS
                 } else {
@@ -618,15 +594,13 @@ impl State {
                     log::info!("a thread's ask waits id={}", pending.id);
                     self.asks.thread_queue.push_back(pending);
                 } else {
-                    // The person's ask draws at once: a thread's that shows
-                    // waits again behind it.
+                    // Preempt any active thread ask so the person's own ask renders immediately.
                     if self.asks.active.as_ref().is_some_and(|a| a.caller.is_thread()) {
                         self.demote_active_thread_ask();
                     }
                     self.asks.queue.push_back(pending);
                 }
                 self.ask_pick_next();
-                // Reply is deferred until the person answers yes or no.
                 None
             }
             "update" => {
@@ -807,8 +781,7 @@ impl State {
         self.rebuild_active_ask_layout_and_render();
         if !self.locked() {
             if thread {
-                // A thread's ask takes the keyboard only from the Agent's
-                // surface, and the pointer only over it.
+                // Thread asks only take keyboard focus from the Agent's surface and pointer focus over it.
                 self.refresh_keyboard_focus();
                 if self.ask_takes_pointer() {
                     self.leave_pointer_focus();
@@ -940,7 +913,6 @@ impl State {
         }
     }
 
-    /// Cancels dwell timers and clears `dwell_started` / `ready` on the active ask.
     fn reset_active_ask_dwell(&mut self) {
         let Some(active) = self.asks.active.as_mut() else {
             return;
@@ -977,10 +949,7 @@ impl State {
         if active.dwell_started.is_some() || active.shown_from.is_some() {
             return;
         }
-        // The half second is time the person could see the card. So the
-        // clock starts when the display has shown a frame drawn from here on
-        // (`ask_frame_presented`), not now: a frame that is slow to reach the
-        // display, or never does, takes nothing from the wait.
+        // Start the 500ms dwell clock at frame presentation (`ask_frame_presented`), not draw time, so slow/dropped frames don't shorten it.
         let output = active.output_number;
         let next_draw = self
             .outputs
@@ -1115,8 +1084,7 @@ impl State {
         }
         match self.asks.active.as_ref() {
             Some(active) if active.caller.is_thread() => {
-                // A shell layer that holds the keyboard, as the launcher,
-                // keeps it.
+                // Let exclusive keyboard layers like the launcher keep focus over a thread ask.
                 if self.exclusive_layer_keyboard_focus().is_some() {
                     return false;
                 }
@@ -1143,8 +1111,7 @@ impl State {
                     active.region_local.height,
                 );
                 let (px, py) = (self.pointer.0.floor() as i32, self.pointer.1.floor() as i32);
-                // A press, move, resize, or drag that began elsewhere keeps
-                // the pointer until it ends, over the ask or not.
+                // Let an in-progress grab, drag, or button press keep the pointer until it ends.
                 let busy = self.grab.is_some() || self.data.drag.is_some() || !self.seat.buttons.is_empty();
                 active.pressed.is_some() || active.dragging_scrollbar || (rect_contains(region, px, py) && !busy)
             }
@@ -1205,8 +1172,7 @@ impl State {
     /// half-second wait.
     pub(crate) fn ask_on_unlock(&mut self) {
         if self.asks.active.is_some() {
-            // An ask that arrived while the desktop was locked takes its
-            // input here, as one that arrives unlocked does when it appears.
+            // Claim input focus on unlock for asks that arrived while locked.
             if self.ask_is_threads() {
                 self.refresh_keyboard_focus();
             } else {
@@ -1252,8 +1218,6 @@ impl State {
         let Some(active) = self.asks.active.as_ref() else {
             return false;
         };
-        // A yes to an ask of Fulcrum's own turns on what it asked for; its
-        // answer goes to no connection.
         if let Some(own) = active.own.clone() {
             self.own_ask_granted(own);
             self.dismiss_active_ask();
@@ -1410,10 +1374,8 @@ impl State {
                 return;
             }
             let hit = self.ask_button_at(px, py);
-            // A press on Yes before the wait is over starts no click: letting
-            // go after the wait must not count as a yes.
             let ready = self.ask_is_ready(Instant::now());
-            // No, and Allow, which only raises another ask, need no wait.
+            // No and Allow (which raises its own ask) do not require dwell.
             if let Some(active) = self.asks.active.as_mut() {
                 active.pressed = hit.filter(|button| *button != AskButton::Yes || ready);
                 active.hovered = hit;
@@ -1508,8 +1470,7 @@ impl State {
         }
         let agent = self.agent_surface()?;
         let (output, rect) = if let Some(layer) = self.layer_of(agent) {
-            // A shell layer drawn above the drawer, as the launcher, that
-            // covers any of it keeps the ask waiting, as a window would.
+            // Defer the ask while a higher shell layer (e.g. launcher) overlaps the drawer.
             let index = self.layers.iter().position(|l| l.surface == agent)?;
             let covered = self.mapped_layers().any(|other| {
                 let other_index = self.layers.iter().position(|l| l.surface == other.surface);
@@ -1527,16 +1488,11 @@ impl State {
             let index = self.windows.iter().position(|w| w.surface == agent)?;
             let rect = self.window_rect(&self.windows[index]);
             let output = self.output_of_window(agent)?;
-            // A popped-out Agent's surface that another window covers, even
-            // in part, does not show the ask: drawn there, it would be over
-            // the person's work. The windows are bottom to top.
+            // Defer while any higher window (`windows` is bottom-to-top) overlaps the popped-out Agent window.
             let covered_by_window = self.windows[index + 1..]
                 .iter()
                 .any(|w| self.window_is_shown(w.surface) && self.window_rect(w).overlaps(&rect));
-            // Nor does one an OVERLAY shell layer on its display covers, as
-            // the launcher: the bar and the dock (TOP) frame the desktop and
-            // hold nothing back. The mark's floating overlay shows the ask
-            // waiting, and never holds it back either.
+            // Defer for OVERLAY layers (e.g. launcher), but ignore TOP bar/dock and the mark overlay.
             let covered_by_layer = self.mapped_layers().any(|layer| {
                 layer.output == output
                     && layer.namespace != crate::agent::MARK_NAMESPACE
@@ -1560,13 +1516,10 @@ impl State {
         let output = self.outputs.iter().find(|o| o.number == number)?;
         let (ox, oy) = output.position;
         let (ow, oh) = output.logical_size();
-        // The part of the surface on its display, in that display's terms.
         let x0 = (rect.x - ox).clamp(0, ow);
         let y0 = (rect.y - oy).clamp(0, oh);
         let x1 = (rect.x + rect.width - ox).clamp(0, ow);
         let y1 = (rect.y + rect.height - oy).clamp(0, oh);
-        // Too little of the surface on its display for the whole card,
-        // the act, and its buttons: the ask waits for more.
         if x1 - x0 < MIN_THREAD_REGION.0 || y1 - y0 < MIN_THREAD_REGION.1 {
             return None;
         }
@@ -1621,8 +1574,6 @@ impl State {
         Some((active.serial, image))
     }
 
-    /// Computes card & button geometry on the active display, shapes the exact
-    /// canonical act to determine `max_scroll`, and renders the card image.
     fn rebuild_active_ask_layout_and_render(&mut self) {
         let output_info = self.active_ask_output_info();
         let Some(active) = self.asks.active.as_mut() else {
@@ -1641,8 +1592,6 @@ impl State {
         active.scale_120 = scale_120;
         active.region_local = region;
 
-        // The person's ask keeps a wide margin from the display's edge; a
-        // thread's fits the Agent's surface, which is narrower.
         let margin = if active.caller.is_thread() { 12 } else { 24 };
         let (region_w, region_h) = (region.width, region.height);
         let max_card_w = (region_w - margin * 2).max(240).min(region_w.max(1));
@@ -1654,10 +1603,8 @@ impl State {
         let act_pad_x = 12;
         let act_pad_y = 10;
         let scrollbar_w = 12;
-        let header_h = 68; // 4px stripe + 16px top pad + title + subtitle + gap
-        // The hint may wrap on a narrow card, as over the Agent's surface:
-        // the footer grows by every line past the first, so no line of it
-        // goes under the buttons.
+        let header_h = 68;
+        // Measure wrapped hint height so narrow cards expand the footer instead of overlapping buttons.
         let hint_h = {
             let fonts = self.asks.fonts.get_or_insert_with(TrustedFonts::load_system);
             let width = ((card_w - pad_x * 2) as f32 * scale).max(1.0);
@@ -1677,12 +1624,10 @@ impl State {
                 .max()
                 .unwrap_or(HINT_LINE)
         };
-        // A thread's ask has "Allow this thread…" in a row of its own, above
-        // Yes and No.
         let allow =
             active.caller.is_thread() && active.own.is_none() && region.height >= MIN_THREAD_REGION.1 + ALLOW_ROW;
         let allow_row = if allow { ALLOW_ROW } else { 0 };
-        let footer_h = 84 + (hint_h - HINT_LINE).max(0) + allow_row; // hint + button row + bottom pad
+        let footer_h = 84 + (hint_h - HINT_LINE).max(0) + allow_row;
 
         let inner_w_no_bar = (card_w - pad_x * 2 - act_pad_x * 2).max(120);
         let inner_w_with_bar = (inner_w_no_bar - scrollbar_w).max(100);
@@ -1914,15 +1859,12 @@ impl State {
         active.ready = ready;
 
         let mut image = Image::new(card_w, card_h);
-        // Card ground
         image.fill(Rect::new(0, 0, card_w, card_h), ASK_CARD_BG);
-        // 2px outer high-contrast border
         let border = px(2).max(1);
         image.fill(Rect::new(0, 0, card_w, border), ASK_CARD_BORDER);
         image.fill(Rect::new(0, card_h - border, card_w, border), ASK_CARD_BORDER);
         image.fill(Rect::new(0, 0, border, card_h), ASK_CARD_BORDER);
         image.fill(Rect::new(card_w - border, 0, border, card_h), ASK_CARD_BORDER);
-        // Top authority stripe inside border
         let stripe_h = px(4).max(2);
         image.fill(
             Rect::new(border, border, card_w - border * 2, stripe_h),
@@ -1937,7 +1879,6 @@ impl State {
 
         let fonts = self.asks.fonts.get_or_insert_with(TrustedFonts::load_system);
 
-        // Title & subtitle (from cached shaped chrome)
         if let Some(chrome) = active.chrome.as_ref() {
             fonts.draw(
                 &mut image,
@@ -1957,7 +1898,6 @@ impl State {
             );
         }
 
-        // Act viewport box
         let act_box_local_log = Rect::new(
             active.act_box_desktop.x - active.card_rect_desktop.x,
             active.act_box_desktop.y - active.card_rect_desktop.y,
@@ -1995,7 +1935,6 @@ impl State {
             );
         }
 
-        // Scrollbar when scrollable
         if active.max_scroll > 0 {
             let track_x = act_box.x + act_box.width - scrollbar_w + px(2);
             let track_y = act_box.y + px(4);
@@ -2012,7 +1951,6 @@ impl State {
             image.fill(Rect::new(track_x, thumb_y, track_w, thumb_h), ASK_SCROLL_THUMB);
         }
 
-        // Hint line
         let hint_y = act_box.y + act_box.height + px(10);
         if let Some(chrome) = active.chrome.as_ref() {
             let hint_shaped = if !at_end {
@@ -2032,7 +1970,6 @@ impl State {
             );
         }
 
-        // "Allow this thread…", on a thread's ask
         if let Some(allow_desktop) = active.allow_rect_desktop {
             let allow_rect = Rect::new(
                 px(allow_desktop.x - active.card_rect_desktop.x),
@@ -2054,7 +1991,6 @@ impl State {
             }
         }
 
-        // No button
         let no_rect = Rect::new(
             px(active.no_rect_desktop.x - active.card_rect_desktop.x),
             px(active.no_rect_desktop.y - active.card_rect_desktop.y),
@@ -2074,7 +2010,6 @@ impl State {
             fonts.draw(&mut image, &chrome.no_label, (no_tx, no_ty), no_rect, 0, ASK_NO_TEXT);
         }
 
-        // Yes button
         let yes_rect = Rect::new(
             px(active.yes_rect_desktop.x - active.card_rect_desktop.x),
             px(active.yes_rect_desktop.y - active.card_rect_desktop.y),
@@ -2194,8 +2129,6 @@ impl State {
     }
 }
 
-// YOLO mode and a thread's root allowance (ADR 0054, #569): each turns on
-// only through an ask of Fulcrum's own and a real yes, and off with one act.
 impl State {
     /// Why an act as root from `caller` passes with no ask, if it does:
     /// YOLO mode, or that thread's root allowance.
@@ -2301,8 +2234,6 @@ impl State {
                 self.answer_waiting_asks(|_| true, "yolo-mode");
             }
             OwnAsk::RootAllowance { thread, session } => {
-                // Lever restarted while the ask waited: the allowance was for
-                // a session that is gone.
                 if self.active_agent_session_id() != Some(session) {
                     log::warning!("gave no root allowance to {thread}: Lever restarted while its ask waited");
                     return;
@@ -2493,5 +2424,52 @@ mod tests {
         assert!(!rect_contains(r, 110, 59));
         assert!(!rect_contains(r, 109, 60));
         assert!(!rect_contains(r, 9, 20));
+    }
+
+    #[test]
+    fn ask_palette_ignores_theme_changes() {
+        let mut state = State::new().unwrap();
+        let output = state.add_output("HEADLESS-1", (1280, 800), 60_000);
+        state.activate_ask(PendingAsk {
+            conn_id: OWN_ASK_CONN,
+            id: "theme-test".into(),
+            act: "rm -rf /tmp/example".into(),
+            caller: AskCaller::Person,
+            own: None,
+        });
+        let before_pixels = state.ask_rendered_image().unwrap().1.pixels.clone();
+        state.theme_colors = [0xff12_3456, 0xff65_4321, 0xffab_cdef];
+        state.rebuild_active_ask_layout_and_render();
+        let after_pixels = &state.ask_rendered_image().unwrap().1.pixels;
+        assert_eq!(before_pixels, *after_pixels);
+        assert!(state.ask_scene_elements(output).is_some());
+    }
+
+    #[test]
+    fn pressing_yes_before_dwell_completes_never_confirms_on_release() {
+        let mut state = State::new().unwrap();
+        state.add_output("HEADLESS-1", (1280, 800), 60_000);
+        state.activate_ask(PendingAsk {
+            conn_id: OWN_ASK_CONN,
+            id: "dwell-click".into(),
+            act: "systemctl restart foo".into(),
+            caller: AskCaller::Person,
+            own: Some(OwnAsk::YoloMode),
+        });
+        let yes = state.asks.active.as_ref().unwrap().yes_rect_desktop;
+        state.pointer = (f64::from(yes.x + yes.width / 2), f64::from(yes.y + yes.height / 2));
+        assert!(!state.ask_is_ready(Instant::now()));
+
+        state.ask_pointer_button(BTN_LEFT, true);
+        assert_eq!(state.asks.active.as_ref().unwrap().pressed, None);
+
+        let active = state.asks.active.as_mut().unwrap();
+        active.shown_from = None;
+        active.dwell_started = Some(Instant::now() - ASK_DWELL - Duration::from_millis(10));
+        assert!(state.ask_is_ready(Instant::now()));
+
+        state.ask_pointer_button(BTN_LEFT, false);
+        assert!(state.asks.active.is_some());
+        assert!(!state.shares.yolo_mode);
     }
 }

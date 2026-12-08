@@ -723,8 +723,7 @@ fn watch_secret_service_loop(notifier: KeyringNotifier, stop: Arc<AtomicBool>) {
             sleep_interruptible(&stop, WATCHER_RECONNECT_DELAY);
             continue;
         };
-        // Wake once after (re)connecting so any unlock that occurred during
-        // startup or bus restart is observed immediately.
+        // Wake immediately after (re)connecting so unlocks during startup/restart are not missed.
         notifier.notify();
         for msg in iter {
             if stop.load(Ordering::Relaxed) {

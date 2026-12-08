@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shlex
+import struct
 from pathlib import Path
 import subprocess
 import tarfile
@@ -49,9 +50,7 @@ class RootfsTrust(unittest.TestCase):
         self.microcode = BOTH
 
         def install(*args, log, env):
-            # What rootfs.sh leaves: a root, with or without a kernel, and with
-            # or without NVIDIA's modules, which DKMS builds and depmod lists.
-            # xbps succeeds either way: a failed DKMS build does not fail it.
+            # Simulate rootfs.sh returning 0 even when kernel/DKMS/microcode artifacts are missing.
             self.installs += 1
             root = Path(env['ROOTFS'])
             (root / 'boot').mkdir(parents=True, exist_ok=True)
@@ -175,7 +174,6 @@ class RootfsTrust(unittest.TestCase):
         (here / 'host/rootfs.sh').write_text(script)
         with patch.object(rootfs, 'HERE', here):
             self.assertEqual(rootfs.root_key(), key)
-        # Editing rootfs.py itself changes the key.
         fake_module = rootfs.WORK / 'rootfs.py'
         fake_module.write_text(Path(rootfs.__file__).read_text() + '\n# change\n')
         with patch.object(rootfs, '__file__', str(fake_module)):
@@ -186,9 +184,7 @@ class RootfsTrust(unittest.TestCase):
         with patch.dict(rootfs.CFG, nvidia_options=['another'], vcpus=64, lab_packages=[],
                         build_packages=['another'], opencode_version='9.9.9'):
             self.assertEqual(rootfs.root_key(), key)
-        # Every config.json key read inside rootfs.py must be a literal CFG["key"]
-        # subscript listed in ROOT_CONFIG_KEYS (so CFG.get() or dynamic lookups
-        # cannot silently bypass root_key()).
+        # Enforce literal CFG["key"] subscripts in ROOT_CONFIG_KEYS so dynamic lookups cannot bypass root_key().
         tree = ast.parse(Path(rootfs.__file__).read_text())
         parent = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
 
@@ -215,7 +211,6 @@ class RootfsTrust(unittest.TestCase):
                 )
                 read_keys.add(p.slice.value)
         self.assertEqual(read_keys, set(rootfs.ROOT_CONFIG_KEYS))
-        # No AST walker remains in void_base.py or rootfs.py.
         for mod in (void_base, rootfs):
             for retired in ('reached', 'changes', 'reachable_source', 'config_read', 'ROOT_CODE'):
                 self.assertFalse(hasattr(mod, retired), f'{mod.__name__}.{retired}')
@@ -352,8 +347,6 @@ class RustToolchain(PinFixture):
         self.assertIn('--components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu', self.installs[0])
         self.assertEqual(image.rust_toolchain(), toolchain)
         self.assertEqual(len(self.installs), 1)
-        # The archive and the toolchain are kept, and nothing else: no
-        # half-made install, and not the unpacked installer.
         kept = sorted(p.name for p in self.cache.iterdir())
         self.assertEqual(len(kept), 2, kept)
         self.assertIn(toolchain.name, kept)
@@ -362,7 +355,6 @@ class RustToolchain(PinFixture):
     def test_a_toolchain_left_without_its_rustc_is_installed_again(self):
         self.serve(b'#!/bin/bash\n')
         half = self.cache / f"rust-{rootfs.CFG['rust_sha256']}-toolchain"
-        # A cargo without its rustc is not a toolchain either.
         (half / 'bin').mkdir(parents=True)
         (half / 'bin/cargo').write_text('cargo')
         (half / 'lib/rustlib/x86_64-unknown-linux-gnu/lib').mkdir(parents=True)
@@ -602,6 +594,18 @@ class Desktop(BuildFixture):
         script = (rootfs.HERE / 'host/image.sh').read_text()
         self.assertIn('options nvidia $NVIDIA_OPTIONS', script)
         self.assertIn('"$R/etc/modprobe.d/crowbaros-nvidia.conf"', script)
+        self.assertNotIn('/etc/modprobe.d/nvidia.conf', script)
+
+    def test_base_build_excludes_dev_features_and_keeps_person_supplementary_groups(self):
+        build_script = (rootfs.HERE / 'host/build.sh').read_text()
+        for forbidden in ('nested', 'gallery', '--all-features', '--features'):
+            self.assertNotIn(forbidden, build_script)
+        for script in sorted((rootfs.HERE / 'desktop').iterdir()):
+            if not script.is_file():
+                continue
+            for line in script.read_text().splitlines():
+                if 'chpst -u "$PERSON' in line:
+                    self.assertIn('id -Gn "$PERSON"', line, f'{script.name}: {line}')
 
     def test_a_build_that_stops_partway_leaves_the_last_whole_image(self):
         self.root(['6.18.64_1'], nvidia=['6.18.64_1'])
@@ -811,9 +815,17 @@ class Account(BuildFixture):
 
     def test_the_account_has_the_uid_the_unlock_helper_looks_for(self):
         env, _ = self.build()
-        self.assertEqual(env['PERSON_UID'], str(image.PERSON_UID))
+        uid = str(image.PERSON_UID)
+        self.assertEqual(env['PERSON_UID'], uid)
         helpers = (rootfs.HERE / 'helpers/src/main.rs').read_text()
-        self.assertIn(f'pub const PERSON_UID: u32 = {image.PERSON_UID};\n', helpers)
+        self.assertIn(f'pub const PERSON_UID: u32 = {uid};\n', helpers)
+        for name in ('compositor-run', 'launcher-run', 'lever-run', 'pipewire-run', 'root-helper-run'):
+            self.assertIn(f'PERSON_UID={uid}\n', (rootfs.HERE / 'desktop' / name).read_text(), name)
+        self.assertIn(f'--apps-uid {uid}', (rootfs.HERE / 'desktop/compositor-run').read_text())
+        shell_run = (rootfs.HERE / 'desktop/shell-run').read_text()
+        self.assertIn(f'getent passwd {uid}', shell_run)
+        self.assertIn(f'CROWBAR_DISPLAY_UID={uid}', shell_run)
+        self.assertIn(f'CROWBAR_NOTIFY_UID={uid}', shell_run)
 
     def test_an_account_file_that_would_break_the_image_is_refused(self):
         for account in [dict(name='jim'), dict(name='jim', password_hash='plain text'),
@@ -923,7 +935,6 @@ class EarlyCpio(unittest.TestCase):
 
 
 class RootFillsDisk(unittest.TestCase):
-    # Sectors, from config.json: the image's partitions, and the guest's disk.
     ROOT = rootfs.CFG['root_gib'] * 1024 * 2048
     START = (1 + rootfs.CFG['esp_mib']) * 2048
     IMAGE = START + ROOT + 2048
@@ -937,8 +948,6 @@ class RootFillsDisk(unittest.TestCase):
         self.assertTrue(boot_checks.root_fills_disk(self.output(self.DISK, size, size * 512)))
 
     def test_btrfs_rounding_down_to_a_whole_block_passes(self):
-        # The partition ends a little short of the disk, and Btrfs rounds its
-        # size down to a whole 4 KiB block.
         size = self.DISK - self.START - 33
         filesystem = size * 512 // 4096 * 4096
         self.assertTrue(boot_checks.root_fills_disk(self.output(self.DISK, size, filesystem)))
@@ -1037,6 +1046,15 @@ class DesktopServicesCheck(unittest.TestCase):
                         'crowbar-unlock', 'crowbar-root-helper', 'crowbar-lever', 'crowbar-pipewire',
                         'crowbar-monitor-status'):
             self.assertIn(f'/var/service/{service}', command)
+
+    def test_stayed_up_and_lever_probe_frames_satisfy_protocol_invariants(self):
+        self.assertIsInstance(boot_checks.STAYED_UP, int)
+        self.assertTrue(0 <= boot_checks.STAYED_UP <= 9)
+        for frame, payload in (
+            (boot_checks.VERSION_FRAME, b'{"version":1}'),
+            (boot_checks.STATUS_FRAME, b'{"op":"status"}'),
+        ):
+            self.assertEqual(bytes.fromhex(frame), struct.pack('>I', len(payload)) + payload)
 
 
 class RootHelperChecks(unittest.TestCase):
@@ -1429,7 +1447,6 @@ class PersonPathChecks(unittest.TestCase):
 
     HOME = '/home/crowbar'
     PATH = '/home/crowbar/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin:/bin'
-    # What a login at a console or over SSH had before: the system's alone.
     SYSTEM = '/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin:/bin'
 
     def setUp(self):
@@ -1438,7 +1455,6 @@ class PersonPathChecks(unittest.TestCase):
 
     def test_the_persons_path_is_the_launchers(self):
         self.assertEqual(boot_checks.person_path(self.HOME), self.PATH)
-        # However app.rs spells the home, its PATH ends in the system's.
         launcher = (Path(__file__).parent / 'helpers/src/launcher/app.rs').read_text()
         self.assertIn('/.local/bin:' + boot_checks.SYSTEM_PATH + '"', launcher)
 
@@ -1572,6 +1588,10 @@ class SessionBusChecks(unittest.TestCase):
         self.assertFalse(as_person)
         self.assertIn('org.a11y.Bus.GetAddress', command)
         self.assertIn(boot_checks.A11Y_LAUNCHER, command)
+        a11y_rs = (rootfs.HERE / 'helpers/src/launcher/accessibility_bus.rs').read_text()
+        for entry in boot_checks.A11Y_ENVIRONMENT:
+            key, val = entry.split('=', 1)
+            self.assertIn(f'("{key}", "{val}")', a11y_rs)
         uid = self.UID
         good = '\n'.join([
             f"address ('unix:path=/run/user/{uid}/at-spi/bus,guid=2754527bdda913bf',)",
@@ -1733,8 +1753,7 @@ class PersonEntriesCheck(unittest.TestCase):
                 for n, reply in enumerate(replies):
                     connection, _ = server.accept()
                     with connection:
-                        # The shell is answered once it asks; anyone else at once,
-                        # and the connection closed, as the service does.
+                        # Only read request for shell (n == 0); non-shell peers are refused immediately before recv.
                         if n == 0:
                             asked.append(connection.recv(4096))
                         connection.sendall(json.dumps(reply).encode() + b"\n")
@@ -1778,15 +1797,13 @@ class PortalChecks(unittest.TestCase):
             self.assertEqual(as_person, ['person'], name)
             self.assertLess(names.index(name), kill, name)
             self.assertNotIn('session bus', name)
-        # GTK's backend runs before the settings are read, so it would
-        # answer them if the portals file let it.
+        # Ensure GTK backend is started before Settings is queried so portals.conf blocking is exercised.
         self.assertLess(names.index(self.FILE_CHOOSER), names.index(self.APPEARANCE))
         command = self.checks[self.APPEARANCE][0]
         self.assertIn('org.freedesktop.portal.Settings.ReadOne string:org.freedesktop.appearance '
                       'string:color-scheme', command)
         self.assertIn("member='SettingChanged'", command)
-        # The monitor writes in the folder the appearance is saved in, which
-        # a person who never saved one does not have yet.
+        # Create ~/.config/crowbaros before starting dbus-monitor when no appearance file exists yet.
         self.assertLess(command.index('mkdir -p "$d"; dbus-monitor'), command.index('save dark'))
 
     def test_the_schemes_apps_are_told_of(self):
@@ -1798,13 +1815,12 @@ class PortalChecks(unittest.TestCase):
         ok = self.checks[self.APPEARANCE][1]
         good = self.good_appearance()
         self.assertTrue(ok(good))
-        # Light saved before: dark, then light, then light again, told twice.
         self.assertTrue(ok(good.replace('had 0', 'had 1').replace('initial 1', 'initial 2')
                            .replace('restored 1', 'restored 2').replace('signals 2 1', 'signals 1 2')))
         for before, after in (('dark 1', 'dark 2'), ('light 2', 'light 1'), ('light 2', 'light Error'),
                               ('restored 1', 'restored 2'), ('initial 1', 'initial 0'),
                               ('initial 1', 'initial org.freedesktop.portal.Error.NotFound'),
-                              # Nothing saved, yet light: not the default dark.
+                              # Unsaved appearance must default to dark (had 0).
                               ('initial 1', 'initial 2'),
                               ('signals 2 1', 'signals 2'), ('signals 2 1', 'signals 2 2 1'),
                               ('signals 2 1', 'signals '),
@@ -1841,7 +1857,6 @@ class PortalChecks(unittest.TestCase):
                               (f'gtk-process {self.UID}', 'gtk-process 0'),
                               (f'gtk-process {self.UID} {boot_checks.BUS_ADDRESS}', 'gtk-process ')):
             self.assertFalse(ok(good.replace(before, after)), before)
-        # A portal whose backend the portals file does not name is not offered.
         for name in ('Print', 'Notification', 'Inhibit', 'Account', 'Email', 'DynamicLauncher'):
             offered = good.replace('org.freedesktop.portal.Trash', f'org.freedesktop.portal.{name}')
             self.assertFalse(ok(offered), name)
@@ -1887,13 +1902,7 @@ class PortalChecks(unittest.TestCase):
         return sections
 
     def test_settings_come_from_our_backend_and_file_pickers_from_gtks(self):
-        # The portal finds the file by the desktop's name in the apps'
-        # environment, XDG_CURRENT_DESKTOP, in lower case (portals.conf(5)).
-        # It asks the default backend for settings as well as the named
-        # one, and GTK's serves any portal not named as a last resort, so
-        # there is none. GTK's chooses an app for OpenURI, which the portal
-        # offers only with an AppChooser backend. Nothing else has one: no
-        # yes-or-no dialogs, and no app adding launcher entries.
+        # default=none stops GTK fallback answering Settings; AppChooser=gtk enables OpenURI while blocking other portals (portals.conf(5)).
         self.assertEqual(self.ini('crowbaros-portals.conf')['preferred'], {
             'default': 'none',
             'org.freedesktop.impl.portal.Settings': 'crowbar',
@@ -1935,12 +1944,9 @@ class KeyringChecks(unittest.TestCase):
     def test_the_keyring_checks_run_in_order_after_the_bus_answers_and_before_its_kill(self):
         names = [name for name, *_ in boot_checks.CHECKS]
         at = [names.index(name) for name in self.NAMES]
-        # Together and in order, though other checks may sit before or after
-        # them: `before` first, after the bus answers and before it is killed.
         self.assertEqual(at, list(range(at[0], at[0] + len(self.NAMES))))
         self.assertLess(names.index('only the person may connect to their session bus'), at[0])
         self.assertLess(at[-1], names.index('the launcher starts the session bus again after a kill, and logs it'))
-        # Nothing before the first sends the unlock helper a password.
         for name, command, *_ in boot_checks.CHECKS[:at[0]]:
             self.assertNotIn('crowbar-unlock/socket', command, name)
         for name, step in zip(self.NAMES, ('before', 'unlock', 'restart', 'differ', 'passwd', 'hidden')):
@@ -2036,8 +2042,6 @@ class LeverSensitiveEnvBootCheck(unittest.TestCase):
         self.assertLess(pos, names.index('the launcher starts the session bus again after a kill, and logs it'))
 
     def test_the_check_locks_the_desktop_again_as_it_cleans_up(self):
-        # Its unlock unlocks the desktop too, and the notification check
-        # after it needs the desktop locked, as the keyring checks leave it.
         command = self.checks[self.NAME][0]
         cleanup = command[command.index('cleanup() {'):command.index('trap cleanup EXIT')]
         self.assertIn('/usr/local/bin/crowbar-unlock lock', cleanup)
@@ -2145,14 +2149,11 @@ class NotificationChecks(unittest.TestCase):
         self.assertIn(boot_checks.SHELL_LOG, self.command)
 
     def test_the_check_looks_for_lever_hearing_it_in_levers_own_log(self):
-        # A thread may wait on a notification (ADR 0052): the shell tells Lever
-        # which app sent it, and Lever's log never holds its words.
         self.assertIn(boot_checks.LEVER_HEARD_NOTIFICATION, self.command)
         self.assertIn(f'"$h/{boot_checks.LEVER_STATE}/lever.log"', self.command)
 
     def test_the_first_notification_is_sent_once_and_must_cross(self):
-        # Sent again until one crossed, a first notification the service
-        # dropped would go unseen.
+        # Retrying send inside the poll loop would mask drops during bus activation.
         send, wait = self.command.index('i=$(send "$m")'), self.command.index('until ')
         self.assertLess(send, wait)
         self.assertEqual(self.command.count('send "$m"'), 1)
@@ -2221,7 +2222,6 @@ class SudoChecks(unittest.TestCase):
         self.assertEqual(as_person, 'person')
         for power in boot_checks.POWER_COMMANDS:
             self.assertIn(f'sudo -n -l {power} ', command)
-        # Nothing in the check could restart, power off, or sleep the guest.
         self.assertNotIn('sudo -n /usr/bin', command)
         self.assertIn("sudo -S -k -p '' true", command)
 
@@ -2250,7 +2250,6 @@ class SudoChecks(unittest.TestCase):
         power = (rootfs.HERE / 'desktop/power').read_text()
         self.assertIn('exec sudo "/usr/bin/$name" "$@"', power)
         self.assertNotIn('sudo -n', power)
-        # The image installs Base's sudoers as it is, with no account's name put in.
         image_sh = (rootfs.HERE / 'host/image.sh').read_text().splitlines()
         self.assertFalse([line for line in image_sh if 'sed' in line and 'sudoers' in line])
 
@@ -2260,6 +2259,17 @@ class ImageScriptCheck(unittest.TestCase):
         script = (Path(__file__).resolve().parent / 'host/image.sh').read_text()
         self.assertIn('\nunset TMPDIR\n', script)
         self.assertLess(script.index('\nunset TMPDIR\n'), script.index('chroot "$R" grub-mkstandalone'))
+
+    def test_image_script_seeds_home_and_keeps_root_last_partition(self):
+        script = (Path(__file__).resolve().parent / 'host/image.sh').read_text()
+        seed = script.index('"$R/.crowbar-factory-home.tar"')
+        clear_home = script.index('rm -rf "$R/home"')
+        mkfs = script.index('mkfs.btrfs -q -f -L "$ROOT_LABEL"')
+        self.assertLess(seed, clear_home)
+        self.assertLess(clear_home, mkfs)
+        esp_part = script.index('name="$ESP_LABEL"')
+        root_part = script.index('name="$ROOT_LABEL"')
+        self.assertLess(esp_part, root_part)
 
 
 class SshCheck(unittest.TestCase):
@@ -2353,7 +2363,6 @@ class LocaleCheck(unittest.TestCase):
         self.assertIn('sed -i "s/^#\\($LOCALE \\)/\\1/" "$R/etc/default/libc-locales"', script)
         self.assertIn('chroot "$R" xbps-reconfigure -f glibc-locales', script)
         self.assertLess(script.index('libc-locales"'), script.index('xbps-reconfigure -f glibc-locales'))
-        # Before the root is packed into the image.
         self.assertLess(script.index('xbps-reconfigure -f glibc-locales'), script.index('mkfs.btrfs'))
 
     def test_it_asks_a_login_as_the_person_and_reads_what_locale_warns(self):
@@ -2520,14 +2529,11 @@ class SharedVmHelpers(unittest.TestCase):
             )
             self.assertEqual(result, (os.getpid(), False))
             self.assertEqual(fallback, [os.getpid()])
-            # Only fallback_steps sleeps ran; the 100-step grace loop was skipped.
             self.assertEqual(len(sleeps), 3)
-            # Pidfile stays in place while the process is still alive.
             self.assertTrue(pidfile.exists())
 
     def test_stop_guest_rechecks_liveness_after_final_sleep(self):
         with tempfile.TemporaryDirectory() as tmp:
-            # Exits during the final sleep of the graceful loop -> no fallback called.
             pidfile = Path(tmp) / 'qemu.pid'
             pidfile.write_text('12345\n')
             alive = [True]
@@ -2550,7 +2556,6 @@ class SharedVmHelpers(unittest.TestCase):
             self.assertEqual(fallback, [])
             self.assertFalse(pidfile.exists())
 
-            # Exits during the final sleep of the fallback loop -> reported as stopped.
             pidfile.write_text('12345\n')
             alive = [True]
             result = vm.stop_guest(
@@ -2588,7 +2593,6 @@ class SharedVmHelpers(unittest.TestCase):
             self.assertEqual(killed, [(424242, void_base.signal.SIGTERM)])
             self.assertFalse(pidfile.exists())
 
-            # When QEMU survives both monitor and SIGTERM, stop() fails loudly and keeps pidfile.
             pidfile.write_text('424242\n')
             with patch.object(void_base, 'PIDFILE', pidfile), \
                     patch.object(void_base, 'running', lambda: True), \
@@ -2762,20 +2766,20 @@ class RootHelperPasswordChecks(unittest.TestCase):
     def test_an_ask_on_the_desktop_an_echo_or_a_password_in_a_log_fails(self):
         ok = self.checks[self.SSH][1]
         for wrong in [
-            ('loginuid 1003', 'loginuid 4294967295'),     # no login: not off the desktop
-            ('no-terminal-rc 4', 'no-terminal-rc 0'),     # ran with no terminal
-            ('asked 1', 'asked 0'),                       # never asked for the password
-            ('prompt label: ssh-check-1764900000\n', ''),  # the act not shown
+            ('loginuid 1003', 'loginuid 4294967295'),     # unset loginuid (no SSH session)
+            ('no-terminal-rc 4', 'no-terminal-rc 0'),
+            ('asked 1', 'asked 0'),
+            ('prompt label: ssh-check-1764900000\n', ''),
             ('wrong-told 1', 'wrong-told 0'),
-            ('echoed 0', 'echoed 1'),                     # the password showed as typed
+            ('echoed 0', 'echoed 1'),
             ('rc 0', 'rc 5'),
-            ('listed 0', 'listed 1'),                     # no snapshot made
+            ('listed 0', 'listed 1'),
         ]:
             self.assertFalse(ok(self.GOOD.replace(*wrong)), wrong)
         logged = self.checks[self.LOG][1]
         self.assertFalse(logged(self.LOGGED.replace('leaked 0', 'leaked 1')))
-        self.assertFalse(logged(self.LOGGED.replace('ok:password:wrong=1', 'ok')))   # Fulcrum's yes
-        self.assertFalse(logged(self.LOGGED.replace('ok:password:wrong=1', 'ok:password')))  # the wrong one uncounted
+        self.assertFalse(logged(self.LOGGED.replace('ok:password:wrong=1', 'ok')))   # desktop ask instead of password
+        self.assertFalse(logged(self.LOGGED.replace('ok:password:wrong=1', 'ok:password')))
         self.assertFalse(logged('outcome ok:password:wrong=1\nleaked 0\n'))
         self.assertFalse(logged(''))
 
@@ -2871,8 +2875,7 @@ class Launch(unittest.TestCase):
                 patch.object(void_base.vm, 'prepare_disk'), \
                 patch.object(void_base.vm, 'close_ssh_controls') as close_ssh_controls, \
                 patch.object(void_base, 'run', side_effect=lambda *argv: commands.append(argv)):
-            # launch() clears the last run's files; keep it off the real ones.
-            # and off the real guest's SSH connections.
+            # Redirect launch() paths to tmp so tests never touch .lab/base or live SSH sockets.
             names = ('BASE_DISK', 'DISK', 'NVRAM', 'SERIAL_SOCK', 'SERIAL_LOG', 'MONITOR_SOCK', 'PIDFILE', 'WORK',
                      'SSH_CONTROLS')
             with patch.multiple(void_base, **{name: Path(tmp) / name for name in names}):
@@ -2882,21 +2885,24 @@ class Launch(unittest.TestCase):
         return commands[-1]
 
     def test_the_window_shows_the_one_display_the_tablet_points_at(self):
-        # QEMU's GTK display plugs in every connector, and the tablet's
-        # absolute pointer spans every display: with two, a click in the
-        # window lands twice as far right as it looks.
         self.assertIn('max_outputs=1', self.gpu(window=True))
 
     def test_without_a_window_the_second_connector_waits_to_be_plugged(self):
         self.assertIn('max_outputs=2', self.gpu(window=False))
 
     def test_the_window_falls_back_to_the_host_pointer_where_qemu_blanks_it(self):
-        # QEMU's GTK window blanks the pointer on full screen, a grab, or a
-        # change of mouse, until the guest sends a new pointer image.
         self.assertEqual(self.display(window=True), 'gtk,show-cursor=on')
 
     def test_a_guest_with_no_window_has_no_display(self):
         self.assertEqual(self.display(window=False), 'none')
+
+    def test_void_base_reexports_helpers_for_lab_callers(self):
+        self.assertIs(void_base.run, rootfs.run)
+        self.assertIs(void_base.sha256, rootfs.sha256)
+        self.assertIs(void_base.binaries, image.binaries)
+        self.assertIs(void_base.preflight, image.preflight)
+        self.assertIs(void_base.qemu, vm.qemu_command)
+        self.assertIs(void_base.boot_checks, boot_checks.boot_checks)
 
 
 class CrowbarActionsChecks(unittest.TestCase):
@@ -3214,7 +3220,6 @@ class CrowbarActionsChecks(unittest.TestCase):
         good = 'path /usr/local/bin/crowbar\n' + json.dumps(self.GOOD_CATALOG) + '\n'
         self.assertTrue(ok(good))
 
-        # Wrong path, invalid JSON, wrong schema, or missing/wrong action flags all fail.
         self.assertFalse(ok('path /usr/bin/crowbar\n' + json.dumps(self.GOOD_CATALOG) + '\n'))
         self.assertFalse(ok('path /usr/local/bin/crowbar\nnot json\n'))
         bad_ver = dict(self.GOOD_CATALOG, schema_version=2)
@@ -3272,8 +3277,7 @@ class CrowbarActionsChecks(unittest.TestCase):
             'started': True,
             'for': 'person',
         })
-        # The person's call, from inside a thread's control group: a call
-        # carrying a thread's ID goes to Fulcrum on the thread's own socket.
+        # Calls carrying CROWBAR_THREAD_ID route to Fulcrum's thread socket instead.
         self.assertNotIn('CROWBAR_THREAD_ID=', command)
         good = '\n'.join([
             f'dir {uid} 700',
@@ -3296,19 +3300,24 @@ class CrowbarActionsChecks(unittest.TestCase):
             'unknown-rc 2',
         ]) + '\n'
         self.assertTrue(ok(good))
-        # An app started as the Agent's must fail the check.
         self.assertFalse(ok(good.replace('"for": "person"', '"for": "agent"')))
-        # App running inside a thread cgroup must fail the check.
         in_thread = good.replace('app-cgroup 0::/', 'app-cgroup 0::/crowbar-lever/threads/t-appscheck000')
         self.assertFalse(ok(in_thread))
-        # Leaked CROWBAR_THREAD_ID must fail the check.
         leaked_tid = good.replace('app-thread unset', 'app-thread t-appscheck000')
         self.assertFalse(ok(leaked_tid))
-        # Wrong file argument, dropped URI, accepted link on %f, or wrong unknown-rc must fail the check.
         self.assertFalse(ok(good.replace('app-arg1 /tmp/crowbar-apps-check-file', 'app-arg1 unset')))
         self.assertFalse(ok(good.replace('uri-arg1 https://example.org/crowbar-check', 'uri-arg1 unset')))
         self.assertFalse(ok(good.replace('link-on-file-rc 2', 'link-on-file-rc 0')))
         self.assertFalse(ok(good.replace('unknown-rc 2', 'unknown-rc 0')))
+
+    def test_root_helper_max_fulcrum_act_bytes_matches_compositor_ask(self):
+        helper_src = (rootfs.HERE / 'helpers/src/root_helper.rs').read_text()
+        ask_src = (rootfs.ROOT / 'compositor/src/ask.rs').read_text()
+        helper_match = re.search(r'const MAX_FULCRUM_ACT_BYTES:\s*usize\s*=\s*([^;]+);', helper_src)
+        ask_match = re.search(r'const MAX_ACT_BYTES:\s*usize\s*=\s*([^;]+);', ask_src)
+        self.assertIsNotNone(helper_match)
+        self.assertIsNotNone(ask_match)
+        self.assertEqual(helper_match.group(1).strip(), ask_match.group(1).strip())
 
 
 if __name__ == '__main__':

@@ -115,8 +115,7 @@ impl Pending {
         older.damage_buffer.extend(self.damage_buffer);
         older.frames.extend(self.frames);
         older.presentation.extend(self.presentation);
-        // An older buffer never shown is done with: its release point is
-        // signalled as the newer one replaces it.
+        // Signal the unshown older commit's release point immediately when a newer release replaces it.
         if self.release.is_some() {
             State::signal_release(older.release.take());
         }
@@ -678,8 +677,7 @@ impl State {
         let root = self.root_of(id);
         self.xdg_committed(root)?;
         self.layer_committed(root)?;
-        // Counted once the role has the commit, so the one that maps a
-        // window counts.
+        // Count the commit after role hooks so the commit that maps a window counts.
         self.count_commit(id);
         self.queue_redraw_for(id);
         Ok(())
@@ -694,15 +692,13 @@ impl State {
     /// Makes committed state current, then the held state of each
     /// synchronized subsurface.
     fn apply(&mut self, id: SurfaceId, mut state: Pending) -> Result<(), ProtocolError> {
-        // A buffer copied here is done with once this commit is applied; one
-        // the GPU shows uncopied, once other content replaces it.
+        // CPU-copied buffers release on apply; uncopied GPU buffers release only when replaced.
         let mut release = state.release.take();
         state.acquire = None;
         let surface_damage = std::mem::take(&mut state.damage);
         let buffer_damage = std::mem::take(&mut state.damage_buffer);
         let attached = matches!(state.buffer, Some(Some(_)));
         let surface = self.surfaces.get(&id).expect("an applied surface exists");
-        // How it was shown, to tell whether this commit changes all of it.
         let before = (
             surface.current.content.is_some(),
             surface.current.size(),
@@ -723,7 +719,6 @@ impl State {
                             message: format!("a {width}x{height} buffer is not a multiple of its scale {scale}"),
                         });
                     }
-                    // The copy is budgeted before it is made.
                     let held = &self.surfaces[&id];
                     let replaced = pixel_bytes(held.current.content.as_ref());
                     let bytes = if self.on_gpu(buffer) {
@@ -817,7 +812,6 @@ impl State {
             surface.current.drag_offset = (x.saturating_add(dx), y.saturating_add(dy));
         }
         surface.current.frames.extend(state.frames);
-        // Feedback for content not yet drawn is superseded by this commit's.
         let superseded = std::mem::replace(&mut surface.current.presentation, state.presentation);
         let feedback_client = surface.client;
         if let Some(opaque) = state.opaque {
@@ -836,9 +830,7 @@ impl State {
             surface.current.transform,
         );
         let viewport = surface.current.source.is_some() || surface.current.destination.is_some();
-        // A new size, scale, or mapping changes all of it, and so does a new
-        // buffer that comes with no damage. Buffer damage is the buffer's
-        // pixels over its scale, or all of it under a viewport.
+        // Size/scale/mapping changes or damageless attaches invalidate the whole surface; viewports invalidate buffer damage.
         let whole = before != after
             || (attached && surface_damage.is_empty() && buffer_damage.is_empty())
             || (viewport && !buffer_damage.is_empty());
@@ -933,7 +925,6 @@ impl State {
                 format!("wl_surface#{} already has a role", surface.0),
             ));
         }
-        // The parent may not be the surface, nor inside its tree.
         let mut depth = 0;
         let mut at = Some(parent);
         while let Some(ancestor) = at {
@@ -1068,8 +1059,7 @@ impl State {
         let root = self.root_of(id);
         let is_icon_child = root != id && (self.drag_icon() == Some(root) || self.is_visible_agent_drag_icon(root));
         let outputs = self.outputs_showing(root);
-        // Clear output membership before `forget_xdg` unmaps so we never send
-        // `wl_surface.leave` on a `wl_surface` that is being destroyed.
+        // Clear entered outputs before `forget_xdg` unmaps so destroy never emits `wl_surface.leave`.
         if let Some(surface) = self.surfaces.get_mut(&id) {
             surface.entered.clear();
         }

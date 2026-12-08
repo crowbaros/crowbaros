@@ -171,7 +171,6 @@ mod tests {
                 MarkColour::Fill { .. } => {
                     let svg = std::str::from_utf8(bytes).unwrap();
                     assert!(svg.starts_with("<svg"), "{}", mark.name);
-                    // One fill, which the app sets, and a square to draw it in.
                     assert!(svg.contains(r#"fill="black""#), "{}", mark.name);
                     assert!(!svg.contains("<image"), "{}", mark.name);
                     let view_box = svg.split(r#"viewBox=""#).nth(1).unwrap().split('"').next().unwrap();

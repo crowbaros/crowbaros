@@ -619,3 +619,24 @@ pub trait HarnessFactory {
         options: HarnessLaunchOptions,
     ) -> Result<Box<dyn Harness>, HarnessSpawnError>;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn harness_config_debug_never_exposes_env_values() {
+        let cfg = HarnessConfig {
+            id: "claude".into(),
+            name: "Claude".into(),
+            program: "claude".into(),
+            args: Vec::new(),
+            env: vec![("ANTHROPIC_API_KEY".into(), "sk-ant-super-secret".into())],
+            watch_paths: Vec::new(),
+            dialect: None,
+        };
+        let rendered = format!("{cfg:?}");
+        assert!(rendered.contains("ANTHROPIC_API_KEY"));
+        assert!(!rendered.contains("sk-ant-super-secret"));
+    }
+}

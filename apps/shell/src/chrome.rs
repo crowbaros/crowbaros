@@ -115,9 +115,6 @@ pub fn render_mark_pill(mark: agent::Mark, highlight: bool, p: appearance::Palet
                 )
                 .child("Working"),
         ),
-        // The Agent's pointer is currently at work in a window: high-visibility
-        // accent pill with the pointer glyph so the person notices even when
-        // looking elsewhere or over a fullscreen window.
         agent::Mark::Using => Some(
             div()
                 .id("agent-mark")
@@ -134,8 +131,6 @@ pub fn render_mark_pill(mark: agent::Mark, highlight: bool, p: appearance::Palet
                 .child(icon("pointer", p.on_accent, 10.))
                 .child("Using"),
         ),
-        // A thread holds an active Share Allowance (e.g. clipboard): calm steady
-        // mark that highlights in accent whenever Fulcrum serves a live take.
         agent::Mark::Looking => Some(
             div()
                 .id("agent-mark")
@@ -159,7 +154,6 @@ pub fn render_mark_pill(mark: agent::Mark, highlight: bool, p: appearance::Palet
                 )
                 .child("Looking"),
         ),
-        // A request waits for the person: a ring, not a dot, in the accent.
         agent::Mark::Waiting => Some(
             div()
                 .id("agent-mark")
@@ -352,8 +346,7 @@ impl Render for MarkOverlay {
         let pill = render_mark_pill(mark_state, mark_highlight, p);
         let root_sign = m.agent.state().root_sign();
         let agent_view = m.agent_view.clone();
-        // The overlay may be on another display than the bar, so the width
-        // its Stop bounds are measured from is that of its own display.
+        // Measure the overlay's own display width first because it may be on another display than the bar.
         let display_width = window
             .display(cx)
             .map(|display| display.bounds().size.width.into())
@@ -1535,7 +1528,6 @@ mod tests {
         assert_eq!(dock_menu_items(true, false, true), vec![NewWindow, KeepInDock, Quit]);
         assert_eq!(dock_menu_items(false, true, false), vec![RemoveFromDock]);
         assert_eq!(dock_menu_items(false, false, true), vec![KeepInDock]);
-        // A full dock offers no Keep in Dock.
         assert_eq!(dock_menu_items(true, false, false), vec![NewWindow, Quit]);
     }
 
@@ -1545,7 +1537,6 @@ mod tests {
         let full = dock_fit(1, None);
         assert_eq!(dock_layer_width(0, None), crate::ui::DOCK_WIDTH);
         assert!(dock_layer_width(12, None) > dock_pill_width(12, dock_fit(12, None)));
-        // Applications and one app: their centres either side of the dock's.
         assert_eq!(slot_offset(1, 0, full), -slot_offset(1, 1, full));
         assert_eq!(slot_offset(2, 1, full), 0.);
     }
@@ -1554,7 +1545,6 @@ mod tests {
     fn the_dock_fits_its_display_with_every_pin_the_launcher_service_keeps() {
         use super::{dock_fit, dock_layer_width, dock_pill_width};
         let slots = crate::dock::MAX_PINS;
-        // Unbounded, 32 pins would be wider than a small display.
         assert!(dock_pill_width(slots, dock_fit(slots, None)) > 1024.);
         for display in [1024., 1280., 1920.] {
             let fit = dock_fit(slots, Some(display));
@@ -1562,7 +1552,6 @@ mod tests {
             assert!(dock_layer_width(slots, Some(display)) <= display);
             assert!(fit.icon() >= 11.);
         }
-        // A display with room keeps the slots at full size.
         assert_eq!(dock_fit(4, Some(1024.)), dock_fit(4, None));
     }
 
@@ -1572,7 +1561,6 @@ mod tests {
         for sign in [crate::agent::RootSign::Yolo, crate::agent::RootSign::Allowance] {
             let _ = super::render_root_sign(sign, palette, None);
         }
-        // YOLO mode reads amber against the canvas, in both themes.
         for theme in [crate::appearance::Theme::Dark, crate::appearance::Theme::Light] {
             let p = crate::appearance::Palette::for_preferences(&crate::appearance::Preferences {
                 theme,

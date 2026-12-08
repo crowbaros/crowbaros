@@ -56,8 +56,7 @@ impl From<io::Error> for ReadError {
 }
 
 fn open_regular_flags(path: &Path, flags: i32, max_bytes: Option<u64>) -> Result<(File, Metadata), ReadError> {
-    // Pre-check metadata before calling open() so device nodes and ordinary special files are
-    // rejected without side effects from opening them.
+    // Pre-stat before open() so device nodes and special files are rejected without open-time side effects.
     let pre = if (flags & libc::O_NOFOLLOW) != 0 {
         std::fs::symlink_metadata(path)
     } else {
@@ -73,8 +72,7 @@ fn open_regular_flags(path: &Path, flags: i32, max_bytes: Option<u64>) -> Result
         return Err(ReadError::TooLarge { max_bytes: limit });
     }
 
-    // Open with O_NONBLOCK | O_CLOEXEC (and O_NOFOLLOW if requested) and re-validate on the open
-    // descriptor to close TOCTOU replacements between stat and open.
+    // Re-validate on the open fd to close TOCTOU swaps between pre-stat and open.
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(flags)
@@ -190,7 +188,6 @@ mod tests {
         let rc = unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) };
         assert_eq!(rc, 0, "mkfifo failed");
 
-        // Must return immediately with NotRegularFile instead of hanging for a writer.
         assert!(matches!(
             read_regular_bounded(&fifo, 64),
             Err(ReadError::NotRegularFile)

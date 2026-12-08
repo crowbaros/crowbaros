@@ -99,8 +99,6 @@ impl State {
             return None;
         }
         match self.xdg.get(&surface)?.role {
-            // A window on a workspace that is not showing is nowhere, and
-            // so are its popups.
             XdgRole::Toplevel { .. } => self
                 .windows
                 .iter()
@@ -190,11 +188,7 @@ impl State {
         if let XdgRole::Toplevel { .. } = role {
             let thread = self.thread_of_surface_client(surface);
             let over = self.place_over_parent(surface);
-            // A thread's window with no parent opens in its thread's Agent's
-            // workspace, which needs no display (`agent_workspaces.rs`).
-            // Every thread with a window has an Agent's workspace, so the
-            // person can always go there, even when its first window is a
-            // dialog placed over its parent.
+            // Ensure every thread with a window has an agent workspace even if its first window opens as a dialog.
             let made = thread.as_deref().map(|thread| self.ensure_agent_workspace(thread));
             let agent = if over.is_none() { made } else { None };
             let output = over
@@ -226,8 +220,7 @@ impl State {
                     let (room, bounds) = match self.room_beside_drawer(output, size.width) {
                         Some(room) => room,
                         None => {
-                            // Too wide for the room beside the drawer: the
-                            // drawer goes, and the window has the display.
+                            // Dismiss the drawer when settings does not fit beside it.
                             if self.drawer_on(output).is_some() {
                                 crate::log::info!("lever settings wants the drawer's room");
                                 self.control_event("put_agent_away");
@@ -252,7 +245,6 @@ impl State {
                     clamp_location(desired, (size.width, size.height), bounds)
                 }
             };
-            // What the client asked for before it mapped.
             let requests = &self.xdg[&surface].toplevel;
             let mode = if requests.fullscreen {
                 crate::modes::Mode::Fullscreen
@@ -307,9 +299,7 @@ impl State {
             self.configure(surface);
         }
         self.window_shown(surface);
-        // A new window that did not get the keyboard wants attention until
-        // it has it. A thread's window is the Agent's to work in, and the
-        // bar shows its thread's Agent's workspace instead.
+        // Mark unfocused human windows as needing attention, but not thread windows (shown in their agent workspace).
         let focused = self.seat.keyboard_focus.map(|focus| self.root_of(focus)) == Some(surface);
         if let Some(window) = self.windows.iter_mut().find(|window| window.surface == surface) {
             window.attention = !focused && window.thread.is_none();
@@ -459,23 +449,17 @@ impl State {
         if self.locked() || !self.windows.iter().any(|window| window.surface == surface) {
             return;
         }
-        // A window that opens where no display shows it, as under a visit
-        // to an Agent's workspace, does not take the keys the person is
-        // typing into what they see; it wants attention instead.
+        // Keep hidden windows from stealing keyboard focus from what the person is currently viewing.
         if !self.window_is_shown(surface) {
             return;
         }
         let takes = match self.xdg.get(&surface).and_then(|xdg| xdg.toplevel.parent) {
-            // A thread's window opens in its Agent's workspace and never
-            // takes the person's keyboard (`agent_workspaces.rs`).
+            // Thread windows open in their agent workspace and never steal the human keyboard (`agent_workspaces.rs`).
             None if self.window_thread(surface).is_some() => {
                 self.raise(surface);
                 false
             }
-            // A window of the person's that maps while they type, soon
-            // after a thread started an app, opens beneath the window their
-            // keys go to and leaves the keyboard there (ADR 0057). It wants
-            // attention instead.
+            // Protect ongoing typing after `starting_app` by leaving newly mapped windows beneath the active window (ADR 0057).
             None if self.holds_keyboard_for_a_starting_app() => {
                 if let Some(typed_in) = self
                     .seat

@@ -30,12 +30,6 @@ if str(ROOT / "base") not in sys.path:
 import vm as base_vm  # noqa: E402
 import void_base  # noqa: E402
 
-# A client for CrowbarOS's 4-byte length-prefixed JSON channels (Fulcrum's
-# control, agent, and unlock sockets; Lever's surface and person sockets).
-# Each end states `{"version":1}` first, then the client sends one request
-# frame and prints the first non-event reply frame. When `strict` (`sys.argv[4]`)
-# is `"1"`, socket and handshake failures write to stderr and exit non-zero;
-# otherwise they print nothing (for refusal probes).
 FRAMED_CLIENT = """
 import json, socket, struct, sys
 strict = len(sys.argv) > 4 and sys.argv[4] == "1"
@@ -74,7 +68,6 @@ except (OSError, EOFError) as err:
         print(f"{sys.argv[1]}: {err}", file=sys.stderr)
         sys.exit(1)
 """
-# The frame that states the version, for a check that only knocks.
 FULCRUM_VERSION_FRAME = b'\x00\x00\x00\x0d{"version":1}'
 
 
@@ -182,8 +175,7 @@ def png_pixels(path):
     for y in range(height):
         start = y * (stride + 1)
         kind, row = raw[start], bytearray(raw[start + 1:start + 1 + stride])
-        # Each filter adds a prediction from the pixel to the left, the row
-        # above, or both, as the PNG specification's section 9 has them.
+        # Undo PNG row filters (spec section 9: Sub, Up, Average, Paeth).
         if kind == 1:
             for i in range(channels, stride):
                 row[i] = (row[i] + row[i - channels]) & 255
@@ -218,8 +210,7 @@ def build_base(log_path, build=True):
                 if not path.exists()]
         if lack:
             raise RuntimeError(f"--no-build needs the last build's {lack[0]}; run without it first")
-        # The image must be one a check built, with the lab account: after a
-        # person's own `void_base.py build`, the guest refuses the checks' login.
+        # --no-build requires a cached image built with --lab-account so SSH login works.
     else:
         with Path(log_path).open("w") as log:
             result = subprocess.run(
@@ -231,10 +222,6 @@ def build_base(log_path, build=True):
     return {name: void_base.sha256(path) for name, path in void_base.binaries().items()}
 
 
-# What a run made with `--no-build` says of itself, in its log and in the name
-# of its results: it shows what the checks make of an image built earlier,
-# from files that may have changed since, so it is no evidence for a pull
-# request.
 NOT_EVIDENCE = ("NOT EVIDENCE: --no-build booted the image the last build left, which this run "
                 "did not build from the files as they are now")
 
@@ -307,8 +294,7 @@ class Guest:
     def _boot(self):
         void_base.run(
             *void_base.qemu(self.name, self.disk, self.nvram, self.ssh_port),
-            # A VNC server per connector. A VNC client that sets a desktop
-            # size on the second one plugs the second monitor in.
+            # Expose one VNC head per connector so plug_monitor can hotplug a second display via SetDesktopSize.
             "-vnc", f"unix:{self.vnc[0]},display=gpu0,head=0",
             "-vnc", f"unix:{self.vnc[1]},display=gpu0,head=1",
             "-qmp", f"unix:{self.qmp_sock},server=on,wait=off",
@@ -364,8 +350,7 @@ class Guest:
             header = sock.recv(24)              # server init
             name_length = struct.unpack(">I", header[20:24])[0]
             sock.recv(name_length)
-            # SetDesktopSize: type 251, pad, width, height, one screen, pad,
-            # then the screen: id, x, y, width, height, flags.
+            # RFB SetDesktopSize (type 251): header + 1 screen rect (id, x, y, width, height, flags).
             sock.sendall(
                 struct.pack(">BxHHBx", 251, width, height, 1)
                 + struct.pack(">IHHHHI", 0, 0, 0, width, height, 0)

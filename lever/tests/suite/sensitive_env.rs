@@ -239,7 +239,6 @@ fn sensitive_value_never_reaches_file_record_log_or_any_reply() {
 
     let sentinel = "sk-crowbar-secret-never-leak-84729104";
 
-    // Add a custom ACP instance with a plain var first.
     let add_out = svc.handle_request(
         1,
         true,
@@ -261,7 +260,6 @@ fn sensitive_value_never_reaches_file_record_log_or_any_reply() {
     assert_eq!(add_out.reply.as_ref().unwrap()["reply"], "instance");
     wait_for_probe(&mut svc, &mut log);
 
-    // Move API_KEY into the keyring with the sentinel secret.
     let set_out = svc.handle_request(
         1,
         true,
@@ -285,7 +283,6 @@ fn sensitive_value_never_reaches_file_record_log_or_any_reply() {
     }
     wait_for_probe(&mut svc, &mut log);
 
-    // Every person-socket and surface-socket inspection reply must omit the secret.
     for is_person in [true, false] {
         let reply = instances_reply(&mut svc, &mut log, 1, is_person);
         assert!(!reply.to_string().contains(sentinel));
@@ -303,8 +300,6 @@ fn sensitive_value_never_reaches_file_record_log_or_any_reply() {
         assert!(!status.reply.unwrap().to_string().contains(sentinel));
     }
 
-    // Start a thread on `work-acp` and confirm the harness received the secret
-    // in its spawn environment (while Debug redacts it).
     let send_out = svc.handle_request(
         1,
         true,
@@ -327,7 +322,6 @@ fn sensitive_value_never_reaches_file_record_log_or_any_reply() {
         "HarnessConfig Debug must redact env values"
     );
 
-    // Resume reply on person socket must not contain the sentinel.
     let resumed = svc.handle_request(
         1,
         true,
@@ -337,18 +331,15 @@ fn sensitive_value_never_reaches_file_record_log_or_any_reply() {
     );
     assert!(!resumed.reply.unwrap().to_string().contains(sentinel));
 
-    // Settings file holds only the variable name, never the value.
     let settings_raw = std::fs::read_to_string(&settings_path).unwrap();
     assert!(settings_raw.contains("\"sensitive_env\""), "{settings_raw}");
     assert!(settings_raw.contains("\"API_KEY\""), "{settings_raw}");
     assert!(!settings_raw.contains(sentinel), "secret leaked into lever.json");
     assert!(!settings_raw.contains("old-plain"), "plain copy should be removed");
 
-    // Lever's log must not contain the sentinel.
     let log_raw = std::fs::read_to_string(&log_path).unwrap();
     assert!(!log_raw.contains(sentinel), "secret leaked into lever.log");
 
-    // Lever's SQLite record (main db and WAL/SHM if any) must not contain the sentinel.
     for ext in ["", "-wal", "-shm"] {
         let path = std::path::PathBuf::from(format!("{}{ext}", db_path.display()));
         if path.exists() {
@@ -406,14 +397,12 @@ fn locked_state_refusals_and_automatic_recovery_at_unlock_without_a_bus() {
     svc.set_keyring_signal(signal);
     wait_for_probe(&mut svc, &mut log);
 
-    // Locked status reported on person socket.
     let insts = instances_reply(&mut svc, &mut log, 1, true);
     let sec = find_instance(&insts, "secret-acp");
     assert_eq!(sec["state"], "locked", "{sec}");
     assert_eq!(sec["keyring_locked"], true, "{sec}");
     assert!(sec.get("sensitive_env_set").is_none());
 
-    // Every operation that reads or mutates the instance's secrets is refused `locked`.
     let send_err = svc
         .handle_request(
             1,
@@ -430,7 +419,6 @@ fn locked_state_refusals_and_automatic_recovery_at_unlock_without_a_bus() {
         "locked instance must start no harness"
     );
 
-    // Verify no thread record was created on refusal.
     let list = svc
         .handle_request(1, true, false, &json!({ "op": "list" }), &mut log)
         .reply
@@ -462,7 +450,6 @@ fn locked_state_refusals_and_automatic_recovery_at_unlock_without_a_bus() {
         assert_eq!(rep["code"], "locked", "expected locked for {req}, got {rep}");
     }
 
-    // Surface socket cannot call secret ops at all.
     for op in ["set-instance-secret", "remove-instance-secret"] {
         let rep = svc
             .handle_request(
@@ -477,7 +464,6 @@ fn locked_state_refusals_and_automatic_recovery_at_unlock_without_a_bus() {
         assert_eq!(rep["code"], "unsupported", "{rep}");
     }
 
-    // Unrelated instance with no sensitive_env can still be removed while locked.
     let rm_plain = svc
         .handle_request(
             1,
@@ -490,7 +476,6 @@ fn locked_state_refusals_and_automatic_recovery_at_unlock_without_a_bus() {
         .unwrap();
     assert_eq!(rm_plain["reply"], "ok", "{rm_plain}");
 
-    // Unlock the keyring and fire the watcher signal: Lever recovers by itself.
     wait_for_probe(&mut svc, &mut log);
     keyring.set_locked(false);
     notifier.notify();
@@ -502,7 +487,6 @@ fn locked_state_refusals_and_automatic_recovery_at_unlock_without_a_bus() {
     assert!(sec_after.get("keyring_locked").is_none());
     assert_eq!(sec_after["sensitive_env_set"], json!(["API_KEY"]));
 
-    // Starting a thread now succeeds and passes the secret to the harness.
     let send_ok = svc
         .handle_request(
             1,
@@ -532,7 +516,6 @@ fn removing_variable_instance_or_resetting_builtin_removes_keyring_entries() {
         make_service(&dir, None, Arc::clone(&keyring));
     wait_for_probe(&mut svc, &mut log);
 
-    // Add a custom instance with two secrets atomically via `add-instance`.
     let added = svc
         .handle_request(
             1,
@@ -561,7 +544,6 @@ fn removing_variable_instance_or_resetting_builtin_removes_keyring_entries() {
     assert!(keyring.contains("custom-1", "KEY_A"));
     assert!(keyring.contains("custom-1", "KEY_B"));
 
-    // Remove KEY_A via `remove-instance-secret`.
     let rm_a = svc
         .handle_request(
             1,
@@ -576,7 +558,6 @@ fn removing_variable_instance_or_resetting_builtin_removes_keyring_entries() {
     assert!(!keyring.contains("custom-1", "KEY_A"));
     assert!(keyring.contains("custom-1", "KEY_B"));
 
-    // Store a secret on built-in `opencode` too so we verify cross-instance isolation.
     let set_oc = svc
         .handle_request(
             1,
@@ -590,7 +571,6 @@ fn removing_variable_instance_or_resetting_builtin_removes_keyring_entries() {
     assert_eq!(set_oc["reply"], "instance", "{set_oc}");
     assert!(keyring.contains("opencode", "OPENAI_API_KEY"));
 
-    // Removing `custom-1` deletes its remaining secret KEY_B, leaving `opencode` intact.
     let rm_inst = svc
         .handle_request(
             1,
@@ -605,7 +585,6 @@ fn removing_variable_instance_or_resetting_builtin_removes_keyring_entries() {
     assert!(keyring.keys_for("custom-1").is_empty());
     assert!(keyring.contains("opencode", "OPENAI_API_KEY"));
 
-    // Resetting built-in `opencode` removes its keyring secret too.
     let reset_oc = svc
         .handle_request(
             1,
@@ -620,7 +599,6 @@ fn removing_variable_instance_or_resetting_builtin_removes_keyring_entries() {
     assert!(keyring.keys_for("opencode").is_empty());
     wait_for_probe(&mut svc, &mut log);
 
-    // Keyring failure returns `keyring-error` and does not persist the variable name.
     keyring.fail_next(KeyringError::Failed("simulated daemon error".into()));
     let fail = svc
         .handle_request(
@@ -688,7 +666,6 @@ fn rotating_a_sensitive_value_passes_the_new_secret_to_the_next_harness_start() 
             .any(|(k, v)| k == "API_KEY" && v == "secret-v1")
     );
 
-    // Rotate the secret in place while the variable name stays in `sensitive_env`.
     let rot = svc
         .handle_request(
             1,
@@ -702,7 +679,6 @@ fn rotating_a_sensitive_value_passes_the_new_secret_to_the_next_harness_start() 
     assert_eq!(rot["reply"], "instance", "{rot}");
     wait_for_probe(&mut svc, &mut log);
 
-    // A new thread starts a fresh harness process with `secret-v2`.
     let s2 = svc
         .handle_request(
             1,
@@ -732,7 +708,6 @@ fn reset_and_existing_thread_follow_ups_are_refused_when_locked() {
     svc.set_keyring_signal(signal);
     wait_for_probe(&mut svc, &mut log);
 
-    // Give built-in `opencode` a sensitive variable and start a thread while unlocked.
     let set_oc = svc
         .handle_request(
             1,
@@ -760,13 +735,11 @@ fn reset_and_existing_thread_follow_ups_are_refused_when_locked() {
     let thread_id = sent["thread"].as_str().unwrap().to_string();
     assert_eq!(factory.lock().unwrap().len(), 1);
 
-    // Lock the keyring and notify Lever.
     keyring.set_locked(true);
     notifier.notify();
     let _ = svc.on_keyring_changed(&mut log);
     wait_for_probe(&mut svc, &mut log);
 
-    // `reset-instance` on built-in `opencode` must be refused `locked`.
     let reset_err = svc
         .handle_request(
             1,
@@ -781,7 +754,6 @@ fn reset_and_existing_thread_follow_ups_are_refused_when_locked() {
     assert_eq!(reset_err["code"], "locked", "{reset_err}");
     assert!(keyring.contains("opencode", "OPENAI_API_KEY"));
 
-    // Sending a follow-up turn on the existing thread is refused `locked`.
     let send_err = svc
         .handle_request(
             1,
@@ -796,7 +768,6 @@ fn reset_and_existing_thread_follow_ups_are_refused_when_locked() {
     assert_eq!(send_err["code"], "locked", "{send_err}");
     assert_eq!(factory.lock().unwrap().len(), 1);
 
-    // Resuming the thread still returns its stored record without leaking secrets.
     let resume_ok = svc
         .handle_request(
             1,
@@ -867,7 +838,6 @@ fn secret_and_settings_edits_on_unlocked_instance_never_flash_locked_or_wipe_set
         make_service_with_prober(&dir, None, Arc::clone(&keyring), prober);
     wait_for_probe(&mut svc, &mut log);
 
-    // Add a custom instance with KEY_A.
     let added = svc
         .handle_request(
             1,
@@ -893,8 +863,6 @@ fn secret_and_settings_edits_on_unlocked_instance_never_flash_locked_or_wipe_set
     assert_eq!(added["instance"]["sensitive_env_set"], json!(["KEY_A"]), "{added}");
     wait_for_probe(&mut svc, &mut log);
 
-    // Adding a second secret KEY_B must preserve KEY_A in the immediate reply
-    // and stay unlocked before the background probe completes.
     let set_b = svc
         .handle_request(
             1,
@@ -914,8 +882,6 @@ fn secret_and_settings_edits_on_unlocked_instance_never_flash_locked_or_wipe_set
     );
     wait_for_probe(&mut svc, &mut log);
 
-    // Removing KEY_A while KEY_B remains must keep KEY_B set and stay unlocked
-    // in the immediate reply (not flash `locked`).
     let rm_a = svc
         .handle_request(
             1,
@@ -931,8 +897,6 @@ fn secret_and_settings_edits_on_unlocked_instance_never_flash_locked_or_wipe_set
     assert_eq!(rm_a["instance"]["sensitive_env_set"], json!(["KEY_B"]), "{rm_a}");
     wait_for_probe(&mut svc, &mut log);
 
-    // Updating launch args on an unlocked instance with sensitive_env must not
-    // transiently flip it to `locked` or drop KEY_B from `sensitive_env_set`.
     let upd = svc
         .handle_request(
             1,
@@ -959,8 +923,6 @@ fn secret_and_settings_edits_on_unlocked_instance_never_flash_locked_or_wipe_set
     assert!(upd["instance"].get("keyring_locked").is_none(), "{upd}");
     assert_eq!(upd["instance"]["sensitive_env_set"], json!(["KEY_B"]), "{upd}");
 
-    // Stale `update-instance` omitting `sensitive_env` must preserve KEY_B in
-    // both `lever.json` and the keyring instead of deleting it.
     let stale_upd = svc
         .handle_request(
             1,
@@ -1051,13 +1013,10 @@ fn keyring_wake_refreshes_keyring_only_without_running_full_harness_probes() {
     });
     let (mut svc, mut log, _factory, _settings_path, _db_path, _log_path) =
         make_service_with_prober(&dir, Some(cfg), Arc::clone(&keyring), prober);
-    // Drain initial keyring + full probes.
     let _ = instances_reply(&mut svc, &mut log, 1, true);
     let full_before = full_probes.load(Ordering::Relaxed);
     let kr_before = keyring_probes.load(Ordering::Relaxed);
 
-    // Unlock keyring and wake Lever: must run ONLY `probe_keyring_only`, zero full probes,
-    // and restore OpenCode's SignedIn state (even without an account label or API-key var).
     keyring.set_locked(false);
     let _ = svc.on_keyring_changed(&mut log);
     let insts = instances_reply(&mut svc, &mut log, 1, true);
@@ -1100,9 +1059,6 @@ fn send_succeeds_during_initial_quick_probe_when_unlocked_and_leaves_no_thread_i
         watch_paths: Vec::new(),
     });
 
-    // QuickLockedProber seeds `probed` as Locked (`keyring_probed = false`) before
-    // any background probe result is collected. Sending immediately while unlocked
-    // must still succeed without waiting for the initial probe.
     let kr_dyn: Arc<dyn Keyring> = keyring.clone();
     let prober = Box::new(QuickLockedProber {
         inner: FakeProber { keyring: kr_dyn },
@@ -1124,9 +1080,6 @@ fn send_succeeds_during_initial_quick_probe_when_unlocked_and_leaves_no_thread_i
     assert_eq!(factory.lock().unwrap().len(), 1);
     let _ = instances_reply(&mut svc, &mut log, 1, true);
 
-    // Now lock the keyring WITHOUT notifying Lever yet (cached probe still says
-    // unlocked). Starting a new thread must fail `locked` BEFORE creating any
-    // thread row in SQLite.
     keyring.set_locked(true);
     let send_locked = svc
         .handle_request(

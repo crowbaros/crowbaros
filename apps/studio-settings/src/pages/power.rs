@@ -479,7 +479,6 @@ mod tests {
             assert!(!state.should_refresh_for_external_snapshot(own_snap));
         }
 
-        // Idle page ignores watcher notifications until first visit (`on_enter`).
         let mut idle = PowerState::new();
         assert!(!idle.should_refresh_for_external_snapshot(PowerSnapshot {
             settings: Ok(Some(PowerSettings {
@@ -489,7 +488,6 @@ mod tests {
             })),
         }));
 
-        // Bridge error surfaces cleanly without overwriting committed state.
         let failing = LiveBridge {
             power: Mutex::new(state.current()),
             fail_configure: true,
@@ -509,7 +507,6 @@ mod tests {
         assert_eq!(state.current().lock_after_secs, 900);
         assert_eq!(state.current().suspend_after_secs, 3600);
 
-        // External change (as from `crowbar power set`) triggers a refresh through `power get`.
         power::set_with(
             &paths,
             &PowerSetArgs {
@@ -537,9 +534,6 @@ mod tests {
         assert!(state.async_state.error().is_none());
         assert_eq!(state.footer_status(), "Lock: 30 minutes · Suspend: 2 hours");
 
-        // Deleting `power.json` while automatic locking is disabled live must NOT
-        // replace the displayed live timers with the 5-minute default; refreshing
-        // through `power get` keeps Fulcrum's true live state (`lock_after_secs: 0`).
         assert!(state.begin_apply());
         let disabled = power::set_with(
             &paths,
@@ -573,7 +567,6 @@ mod tests {
         assert_eq!(state.current().suspend_after_secs, 0);
         assert_eq!(state.footer_status(), "Lock: Never · Suspend: Never");
 
-        // Watcher snapshot arriving while a refresh is in flight must not be lost.
         assert!(state.begin_refresh());
         let concurrent = PowerSnapshot {
             settings: Ok(Some(PowerSettings {

@@ -135,8 +135,7 @@ impl State {
                     location.0 + (x - from.0).round() as i32,
                     location.1 + (y - from.1).round() as i32,
                 );
-                // A window in an Agent's workspace stays in it: its top edge
-                // inside, and some of it on each side.
+                // Keep agent-workspace windows clamped within their workspace with titlebar and sides reachable.
                 if let Some(area) = self
                     .workspace_of(window)
                     .filter(|workspace| crate::agent_workspaces::is_agent_workspace(*workspace))

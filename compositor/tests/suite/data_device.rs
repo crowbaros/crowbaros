@@ -88,33 +88,24 @@ fn seen(client: &mut Client, interface: &str) -> Vec<(u32, &'static str)> {
         .collect()
 }
 
-/// The shell and the apps share one selection: what an app copies is
-/// offered to the shell when it has the keyboard, and what the shell copies
-/// is offered to an app.
 #[test]
 fn the_shell_and_an_app_share_one_selection_both_ways() {
     let compositor = Compositor::start();
-    // The app's window at 48,48, and the shell's above it at 80,80.
     let mut pair = pair_of(compositor.app(), compositor.shell(), 3);
     let (app, app_device) = (&mut pair.copier, pair.copier_device);
     let copied = source(app, pair.copier_manager, &["text/plain;charset=utf-8"]);
     set_selection(app, app_device, Some(copied));
     app.roundtrip().unwrap();
 
-    // The shell's window took the keyboard as it opened, so it is offered
-    // the app's selection at once.
     let (_, mime_types) = last_selection(&mut pair.paster, pair.paster_device).expect("the shell is offered it");
     assert_eq!(mime_types, ["text/plain;charset=utf-8"]);
 
-    // The shell copies, which replaces the app's selection.
     let (shell_manager, _) = data_device(&mut pair.paster);
     let from_shell = source(&mut pair.paster, shell_manager, &["text/uri-list"]);
     set_selection(&mut pair.paster, pair.paster_device, Some(from_shell));
     pair.paster.roundtrip().unwrap();
     assert_eq!(seen(&mut pair.copier, "wl_data_source"), [(copied, "cancelled")]);
 
-    // A click gives the app's window the keyboard, and the shell's
-    // selection with it.
     compositor.click(60, 60);
     let (_, mime_types) = last_selection(&mut pair.copier, pair.copier_device).expect("the app is offered it");
     assert_eq!(mime_types, ["text/uri-list"]);
@@ -227,8 +218,7 @@ fn a_drag_and_drop_action_must_be_one_the_protocol_has() {
 fn a_client_cannot_make_the_compositor_hold_mime_types_without_end() {
     let exceed_budget = |client: &mut Client, object, mime_type| {
         client.roundtrip().unwrap();
-        // The fatal error can reach the client during this write or during
-        // the next roundtrip. The refusal check verifies the error code.
+        // Protocol error may close the socket during send or on the next roundtrip.
         let _ = client.request(object, wl_data_source::Request::Offer { mime_type });
     };
     refused(wl_display::error::NO_MEMORY, |client, manager, _| {
@@ -546,8 +536,6 @@ fn a_drag_drops_on_the_shell_and_from_the_shell_on_an_app() {
     }
 }
 
-/// When the pointer leaves the target, its offer no longer reads, and a
-/// release over no target cancels the drag.
 #[test]
 fn an_offer_left_behind_reads_nothing_and_a_drop_on_nothing_is_cancelled() {
     let compositor = Compositor::start();
@@ -558,8 +546,6 @@ fn an_offer_left_behind_reads_nothing_and_a_drop_on_nothing_is_cancelled() {
     compositor.pointer(1200, 700);
     pair.paster.roundtrip().unwrap();
     assert!(pair.paster.take_event(pair.paster_device, "leave").is_some());
-    // Keeping the previous offer cannot let the old target continue
-    // receiving after the pointer has left it.
     let (_read_end, write_end) = std::io::pipe().unwrap();
     pair.paster
         .request(
@@ -608,8 +594,7 @@ fn a_version_two_target_can_drop_without_action_negotiation() {
     pair.paster.roundtrip().unwrap();
     assert!(pair.paster.take_event(pair.paster_device, "drop").is_some());
 
-    // The old client destroys its offer after receiving data. Version 2
-    // doesn't have a separate finish request.
+    // wl_data_offer v2 has no finish request, so destroy ends the DnD.
     pair.paster.request(offer, wl_data_offer::Request::Destroy).unwrap();
     pair.paster.roundtrip().unwrap();
     pair.copier.roundtrip().unwrap();
@@ -759,8 +744,6 @@ fn a_selection_copied_in_one_app_is_pasted_in_another() {
     set_selection(&mut pair.copier, pair.copier_device, Some(copied));
     pair.copier.roundtrip().unwrap();
 
-    // A click gives the paster's window the keyboard, and the selection
-    // with it.
     compositor.click(200, 200);
     let (offer, mime_types) = last_selection(&mut pair.paster, pair.paster_device).expect("an offer");
     assert_eq!(mime_types, ["text/plain;charset=utf-8"]);
@@ -808,7 +791,6 @@ fn a_selection_set_while_a_client_holds_the_keyboard_is_offered_at_once() {
 
     assert!(last_selection(&mut pair.paster, pair.paster_device).is_some());
 
-    // When the copier lets its source go, the selection is gone too.
     pair.copier.request(copied, wl_data_source::Request::Destroy).unwrap();
     pair.copier.roundtrip().unwrap();
     assert!(last_selection(&mut pair.paster, pair.paster_device).is_none());
@@ -930,7 +912,6 @@ fn clipboard_history_is_bounded_text_and_lock_cancels_a_pending_source() {
     copy(&mut app, &[0xff, 0xfe]);
     app.roundtrip().unwrap();
     assert_eq!(history(&mut shell), r#"{"reply":"clipboard_history","items":[]}"#);
-    // Binary selections are never requested by history.
     let image = source(&mut app, manager, &["image/png"]);
     set_selection(&mut app, device, Some(image));
     app.roundtrip().unwrap();

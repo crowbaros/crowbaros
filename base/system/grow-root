@@ -1,13 +1,5 @@
 #!/bin/sh
-# Grow the root's partition, and its Btrfs, to fill the disk the image was
-# written to. The image is a few GiB; the disk a person writes it to is
-# usually larger. runit's stage 1 runs this on every boot, once the root is
-# mounted read-write; when the root already fills its disk, it does nothing.
-#
-# The root must be the disk's last partition. GPT keeps a backup header in
-# the disk's last sectors, which an image written to a larger disk leaves in
-# the middle, so it moves first. The kernel is told the partition's new size
-# while the root stays mounted, and Btrfs grows online.
+# Stage 1 hook: relocate mid-disk GPT backup left by imaging, update mounted partition via partx, and resize Btrfs online.
 set -eu
 
 source=$(findmnt -no SOURCE /)
@@ -20,8 +12,7 @@ start=$(cat "$sys/start")
 size=$(cat "$sys/size")
 total=$(cat "/sys/class/block/$disk/size")
 
-# In 512-byte sectors, as sysfs counts. Less than 2 MiB left over is the GPT
-# backup and alignment, not room to grow into.
+# Sysfs reports 512-byte sectors; <= 2 MiB (4096 sectors) is GPT backup/alignment, not growable space.
 free=$((total - start - size))
 [ "$free" -gt 4096 ] || exit 0
 for other in /sys/class/block/"$disk"/"$disk"*; do

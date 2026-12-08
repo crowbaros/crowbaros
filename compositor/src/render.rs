@@ -131,8 +131,7 @@ impl Renderer {
                 _ => {}
             }
         }
-        // An output the ask is not on draws too: keep the card's texture
-        // until the ask itself is gone.
+        // Keep the cached ask card texture until the ask closes, even when drawing outputs without it.
         if !has_ask && state.ask_rendered_image().is_none() {
             self.ask_card = None;
         }
@@ -151,8 +150,6 @@ impl Renderer {
                 if *uploaded == serial {
                     continue;
                 }
-                // The same size: only what the client damaged since is
-                // uploaded again.
                 let damaged = (texture.width, texture.height) == (image.width, image.height);
                 if let Some(rects) = damaged.then(|| surface.buffer_damage_since(*commits)).flatten() {
                     let bounds = Rect::new(0, 0, image.width, image.height);

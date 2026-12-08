@@ -177,8 +177,6 @@ pub(super) fn toggle_mic_mute(person: &Account, runner: &mut dyn CommandRunner) 
 }
 
 fn parse_dbus_objects_for_iface(raw: &str, target_iface: &str) -> Vec<(String, String)> {
-    // Extracts (object_path, block_text) pairs for entries containing `target_iface`
-    // from `dbus-send --print-reply ... GetManagedObjects`.
     let mut results = Vec::new();
     let mut current_path: Option<String> = None;
     let mut current_block = String::new();

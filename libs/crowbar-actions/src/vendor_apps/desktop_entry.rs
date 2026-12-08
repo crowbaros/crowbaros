@@ -151,8 +151,7 @@ fn arguments_after_program(exec: &str) -> Result<&str, String> {
         let end = close
             .map(|i| i + 2)
             .ok_or("its launcher entry's Exec line has a quote it does not close")?;
-        // A quoted program is a whole argument: what follows its quote is
-        // another, after a space, or nothing.
+        // Quoted program must be followed by whitespace or end-of-line.
         if !exec[end..].is_empty() && !exec[end..].starts_with([' ', '\t']) {
             return Err("its launcher entry's Exec line has text straight after its quoted program".into());
         }

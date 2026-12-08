@@ -366,7 +366,6 @@ mod tests {
             assert_eq!(installed, serde_json::to_value(theme).unwrap());
         }
 
-        // Verify exact CrowbarOS Nullkeel Dark/Light/Warm Paper + Studio values.
         let dark = fx.store.get_theme("nullkeel-dark").unwrap();
         assert_eq!(dark.colors.canvas, 0x080d12);
         assert_eq!(dark.colors.surface, 0x17212b);
@@ -399,13 +398,11 @@ mod tests {
         assert_eq!(studio.on_accent, 0x111111);
         assert_eq!(studio.focus, 0xe5e5e5);
 
-        // Verify JSON serialization uses "#rrggbb" strings.
         let json = serde_json::to_value(&dark).unwrap();
         assert_eq!(json["colors"]["canvas"], "#080d12");
         assert_eq!(json["colors"]["ansi"].as_array().unwrap().len(), 16);
         assert_eq!(json["colors"]["ansi"][6], "#49d7e8");
 
-        // Verify repo fallback resolves signal-feather.png -> apps/shell/assets/wallpaper.png.
         let resolved = fx
             .store
             .resolve_background_path(&dark, Some("signal-feather.png"))
@@ -416,7 +413,7 @@ mod tests {
 
     #[test]
     fn builtin_backgrounds_keep_one_order_across_themes() {
-        // The order Studio Settings shows its wallpapers in.
+        // Order Studio Settings displays wallpapers in.
         let order = ["signal-feather.png", "nightwatch.png", "quiet-signal.png"];
         for theme in builtin_themes() {
             let expected: Vec<&str> = order
@@ -429,7 +426,7 @@ mod tests {
                 theme.id
             );
         }
-        // Switching Dark to Light leaves the theme popover's chips where they were.
+        // Dark and Light share identical background lists so switching does not reorder popover chips.
         let dark = builtin_theme("nullkeel-dark").unwrap();
         let light = builtin_theme("nullkeel-light").unwrap();
         assert_eq!(dark.backgrounds, light.backgrounds);
@@ -462,11 +459,9 @@ mod tests {
         assert_eq!(all.len(), 8);
         assert_eq!(all[7].id, "ocean-signal");
 
-        // Built-in themes cannot be deleted.
         assert!(fx.store.delete_custom_theme("nullkeel-dark").is_err());
         assert!(fx.store.delete_custom_theme("nord").is_err());
 
-        // Custom theme can be deleted cleanly.
         fx.store.delete_custom_theme("ocean-signal").unwrap();
         assert!(fx.store.get_theme("ocean-signal").is_none());
         assert_eq!(fx.store.list_themes().len(), 7);
@@ -490,7 +485,6 @@ mod tests {
         let added3 = fx.store.add_background("multi-bg", &bg3).unwrap();
         assert_eq!(added3.backgrounds, vec!["one.png", "two.png", "three.png"]);
 
-        // Apply and cycle through all 3 backgrounds and wrap around.
         let a1 = fx.store.apply_theme("multi-bg", None, Some(false)).unwrap();
         assert_eq!(a1.background.as_deref(), Some("one.png"));
         assert!(a1.background_path.as_ref().unwrap().is_file());
@@ -505,7 +499,6 @@ mod tests {
         let a4 = fx.store.cycle_background().unwrap();
         assert_eq!(a4.background.as_deref(), Some("one.png"));
 
-        // Remove middle background and verify file is removed.
         let updated = fx.store.remove_background("multi-bg", "two.png").unwrap();
         assert_eq!(updated.backgrounds, vec!["one.png", "three.png"]);
         assert!(!fx.store.user_themes_dir().join("multi-bg/backgrounds/two.png").exists());
@@ -515,7 +508,6 @@ mod tests {
     fn apply_theme_writes_current_theme_strict_appearance_foot_and_gtk() {
         let fx = TestFixture::new("apply");
 
-        // Pre-seed appearance.json with reduced_motion=false to verify preservation.
         let initial_appearance = r#"{
             "schema_version": 1,
             "theme": "dark",
@@ -525,13 +517,11 @@ mod tests {
         }"#;
         fs::write(fx.store.appearance_path(), initial_appearance).unwrap();
 
-        // Fallback load_active reads legacy appearance.json before current-theme.json exists.
         let legacy_loaded = fx.store.load_active();
         assert_eq!(legacy_loaded.theme_id, "nullkeel-dark");
         assert_eq!(legacy_loaded.background.as_deref(), Some("nightwatch.png"));
         assert!(fx.store.active_fingerprint().is_some());
 
-        // Apply Catppuccin Mocha.
         let active = fx
             .store
             .apply_theme("catppuccin-mocha", Some("nightwatch.png"), Some(false))
@@ -540,14 +530,16 @@ mod tests {
         assert_eq!(active.theme_id, "catppuccin-mocha");
         assert_eq!(active.generation, 1);
         assert_eq!(active.colors.canvas, 0x1e1e2e);
+        let cur_mtime = fs::metadata(fx.store.current_theme_path()).unwrap().modified().unwrap();
+        let app_mtime = fs::metadata(fx.store.appearance_path()).unwrap().modified().unwrap();
+        assert!(cur_mtime >= app_mtime);
 
-        // Reload current-theme.json.
         let reloaded = fx.store.load_active();
         assert_eq!(reloaded.theme_id, "catppuccin-mocha");
         assert_eq!(reloaded.generation, 1);
         assert_eq!(reloaded.colors.accent, 0x89b4fa);
 
-        // Verify strict 5-field appearance.json (compatible with studio-settings deny_unknown_fields).
+        // studio-settings parses appearance.json with deny_unknown_fields.
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct StrictStudioPrefs {
@@ -563,9 +555,8 @@ mod tests {
         assert_eq!(strict.theme, Appearance::Dark);
         assert_eq!(strict.wallpaper, "nightwatch");
         assert!(!strict.studio);
-        assert!(!strict.reduced_motion); // preserved!
+        assert!(!strict.reduced_motion);
 
-        // Verify foot/theme.ini.
         let foot_path = fx.store.xdg_config_dir().join("foot/theme.ini");
         let foot = fs::read_to_string(&foot_path).unwrap();
         assert!(foot.contains("initial-color-theme=dark"));
@@ -577,7 +568,6 @@ mod tests {
         assert!(foot.contains("regular0=45475a"));
         assert!(foot.contains("bright7=a6adc8"));
 
-        // Verify gtk-3.0/colors.css and gtk-4.0/colors.css.
         for ver in ["gtk-3.0", "gtk-4.0"] {
             let css_path = fx.store.xdg_config_dir().join(ver).join("colors.css");
             let css = fs::read_to_string(&css_path).unwrap();
@@ -591,7 +581,6 @@ mod tests {
             assert!(css.contains("@define-color borders #585b70;"));
         }
 
-        // Studio mode overrides effective colors to studio_neutral() while retaining theme_id & appearance.
         let studio_active = fx.store.apply_theme("nullkeel-light", None, Some(true)).unwrap();
         assert_eq!(studio_active.theme_id, "nullkeel-light");
         assert_eq!(studio_active.appearance, Appearance::Light);
@@ -608,7 +597,6 @@ mod tests {
         let fx = TestFixture::new("security");
         let valid_img = fx.write_stub_png("good.png", b"good");
 
-        // Traversal in apply_theme.
         assert!(fx.store.apply_theme("../etc", None, None).is_err());
         assert!(fx.store.apply_theme("a/b", None, None).is_err());
         assert!(fx.store.apply_theme("", None, None).is_err());
@@ -624,7 +612,6 @@ mod tests {
                 .is_err()
         );
 
-        // Traversal in save_custom_theme.
         assert!(
             fx.store
                 .save_custom_theme("../escape", builtin::nord().colors, Appearance::Dark, &[])
@@ -641,18 +628,15 @@ mod tests {
                 .is_err()
         );
 
-        // Traversal in add_background / remove_background / delete_custom_theme.
         assert!(fx.store.add_background("../nord", &valid_img).is_err());
         assert!(fx.store.remove_background("nullkeel-dark", "../passwd").is_err());
         assert!(fx.store.delete_custom_theme("../nord").is_err());
         assert!(fx.store.delete_custom_theme("a/b").is_err());
 
-        // Non-image file rejected in add_background.
         let bad_file = fx.root.join("notes.txt");
         fs::write(&bad_file, b"hello").unwrap();
         assert!(fx.store.add_background("nullkeel-dark", Path::new(&bad_file)).is_err());
 
-        // resolve_background_path rejects traversal filenames.
         let dark = fx.store.get_theme("nullkeel-dark").unwrap();
         assert!(
             fx.store
@@ -665,7 +649,6 @@ mod tests {
     fn system_and_user_overrides_and_legacy_fallback_work() {
         let fx = TestFixture::new("overrides");
 
-        // Legacy appearance.json with warm-paper + quiet-signal + studio=true.
         fs::write(
             fx.store.appearance_path(),
             r#"{"schema_version":1,"theme":"warm-paper","wallpaper":"quiet-signal","studio":true,"reduced_motion":true}"#,
@@ -678,7 +661,6 @@ mod tests {
         assert_eq!(active.background.as_deref(), Some("quiet-signal.png"));
         assert_eq!(active.colors, ThemeColors::studio_neutral());
 
-        // Add a system theme and a user override of nord.
         let mut sys_theme = builtin::nord();
         sys_theme.id = "solarized-dark".into();
         sys_theme.name = "Solarized Dark".into();
@@ -706,7 +688,6 @@ mod tests {
         assert_eq!(themes[5].colors.accent, 0xff8800);
         assert_eq!(themes[7].id, "solarized-dark");
 
-        // Custom theme with non-legacy background keeps appearance.json strictly valid.
         let custom_bg = fx.write_stub_png("custom-art.png", b"custom");
         let custom = fx
             .store
@@ -723,9 +704,8 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(fx.store.appearance_path()).unwrap()).unwrap();
         let obj = appearance_val.as_object().unwrap();
         assert_eq!(obj.len(), 5);
-        assert_eq!(obj["wallpaper"], "quiet-signal"); // preserved valid legacy wallpaper!
+        assert_eq!(obj["wallpaper"], "quiet-signal");
 
-        // Deleting active custom theme falls back to nullkeel-dark.
         fx.store.delete_custom_theme(&custom.id).unwrap();
         assert_eq!(fx.store.load_active().theme_id, "nullkeel-dark");
     }

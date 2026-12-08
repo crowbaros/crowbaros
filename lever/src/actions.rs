@@ -40,11 +40,10 @@ pub const DEFAULT_CROWBAR_BIN: &str = "/usr/local/bin/crowbar";
 
 const EXPECTED_SCHEMA_VERSION: u32 = 1;
 const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(4);
-/// Maximum time Lever waits for one non-root OS action invocation, matching
-/// `IN_TURN_ROOT_WAIT` inside the MCP bridge's 210 s limit so long-running
-/// actions (such as downloading a vendor app or waiting on a recipe's Fulcrum
-/// ask) do not time out prematurely.
+/// Wait cap for one non-root OS action.
 const INVOKE_TIMEOUT: Duration = Duration::from_secs(170);
+const _: () = assert!(INVOKE_TIMEOUT.as_secs() == crate::service::IN_TURN_ROOT_WAIT.as_secs());
+const _: () = assert!(INVOKE_TIMEOUT.as_secs() < crate::mcp::BRIDGE_LONG_CALL_TIMEOUT.as_secs());
 const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 
 /// Permission metadata for one OS action discovered from `crowbar describe`.
@@ -213,8 +212,7 @@ pub fn resolve_crowbar_bin() -> Option<PathBuf> {
             }
         }
     }
-    // Watch the default installed location so an upgrade that installs `crowbar`
-    // later is picked up automatically.
+    // Watch the default install path so a future `crowbar` installation is picked up automatically.
     Some(default)
 }
 
@@ -387,8 +385,7 @@ fn set_child_env(cmd: &mut Command, thread_id: Option<&str>, wayland_display: Op
     } else {
         cmd.env_remove(ENV_THREAD_ID);
     }
-    // A thread's call speaks to Fulcrum only on that thread's socket, and
-    // never on whatever socket Lever itself was started with.
+    // Thread calls use only that thread's Wayland socket, never Lever's ambient display.
     if let Some(display) = wayland_display.filter(|_| thread_id.is_some()) {
         cmd.env(ENV_WAYLAND_DISPLAY, display);
     } else {
@@ -776,7 +773,6 @@ mod tests {
             ]
         );
 
-        // Removing the binary clears tools cleanly.
         fs::remove_file(&bin).unwrap();
         assert!(catalog.refresh().unwrap());
         assert!(catalog.tools().is_empty());
@@ -800,8 +796,6 @@ mod tests {
         let mut catalog = ActionCatalog::new(Some(bin.clone()));
         assert!(catalog.tools().is_empty());
 
-        // Without modifying the binary (same fingerprint), once the transient error clears,
-        // refresh must retry and discover the action.
         fs::write(&flag, b"ok").unwrap();
         assert!(catalog.refresh().unwrap());
         assert_eq!(catalog.tools().len(), 1);
@@ -900,7 +894,6 @@ exit 1
                 ("software_install", true, true),
             ]
         );
-        // Annotations reflect `mutates` independently of `needs_root`.
         assert_eq!(tools[2].to_mcp_tool_json()["annotations"]["readOnlyHint"], true);
         assert_eq!(tools[2].to_mcp_tool_json()["annotations"]["destructiveHint"], false);
         assert_eq!(tools[3].to_mcp_tool_json()["annotations"]["readOnlyHint"], false);
@@ -930,7 +923,6 @@ printf '{{"thread":"%s","mcp_auth":"%s"}}\n' "${{CROWBAR_THREAD_ID:-UNSET}}" "${
         assert_eq!(fs::read_to_string(&describe_env).unwrap(), "UNSET");
         let action = catalog.get("snapshots_list").unwrap();
 
-        // Simulated cgroup directory with writable `cgroup.procs` receives `"0\n"`.
         let cg_dir = dir.join("threads/t-alpha123");
         fs::create_dir_all(&cg_dir).unwrap();
         let procs_path = cg_dir.join("cgroup.procs");
@@ -945,8 +937,6 @@ printf '{{"thread":"%s","mcp_auth":"%s"}}\n' "${{CROWBAR_THREAD_ID:-UNSET}}" "${
         assert_eq!(parsed["mcp_auth"], "UNSET");
         assert_eq!(fs::read_to_string(&procs_path).unwrap(), "0\n");
 
-        // When `cgroup.procs` is missing/unwritable, invoke logs the error and
-        // falls back cleanly while still passing `CROWBAR_THREAD_ID`.
         let missing_cg = dir.join("no-such-cgroup");
         let (ok, out) = catalog.invoke(action, &json!({}), "t-beta456", Some(&missing_cg), None, Some(&mut log));
         assert!(ok, "{out}");
@@ -958,11 +948,6 @@ printf '{{"thread":"%s","mcp_auth":"%s"}}\n' "${{CROWBAR_THREAD_ID:-UNSET}}" "${
             "{logged}"
         );
 
-        // When `open_procs_for_exec` succeeds but `pre_exec`'s `write(2)` fails
-        // (simulated with a symlink to `/dev/full`, which fails with `ENOSPC`),
-        // the `err_pipe` propagates `SpawnHarnessError::Cgroup` and `invoke`
-        // logs the OS error and falls back cleanly while still passing
-        // `CROWBAR_THREAD_ID`.
         if Path::new("/dev/full").exists() {
             let full_cg = dir.join("threads/t-gamma789");
             fs::create_dir_all(&full_cg).unwrap();
@@ -1012,7 +997,6 @@ printf '{{"thread":"%s","wayland":"%s"}}\n' "${{CROWBAR_THREAD_ID:-UNSET}}" "${{
         assert_eq!(parsed["thread"], "t-alpha");
         assert_eq!(parsed["wayland"], socket.to_str().unwrap());
 
-        // No socket for the thread: the child has none, whatever Lever has.
         let (ok, out) = catalog.invoke(action, &json!({}), "t-beta", None, None, None);
         assert!(ok, "{out}");
         let parsed: Value = serde_json::from_str(&out).unwrap();
@@ -1039,7 +1023,6 @@ printf '{{"thread":"%s","wayland":"%s"}}\n' "${{CROWBAR_THREAD_ID:-UNSET}}" "${{
             Some(Some("/run/fulcrum/threads/t-1".to_string()))
         );
 
-        // `Some(None)` is an explicit removal of what Lever's own environment holds.
         let mut no_socket = Command::new("crowbar");
         set_child_env(&mut no_socket, Some("t-1"), None);
         assert_eq!(env_of(&no_socket, ENV_WAYLAND_DISPLAY), Some(None));

@@ -68,7 +68,6 @@ fn parse_line(line: &str) -> Option<(String, ServiceState)> {
     let running = match state {
         "run" => true,
         "down" | "finish" => false,
-        // `warning:`, `fail:`, `timeout:`: nothing Lever can tell from.
         _ => return None,
     };
     let (path, rest) = rest.split_once(": ")?;
@@ -79,14 +78,13 @@ fn parse_line(line: &str) -> Option<(String, ServiceState)> {
     if !valid_name(name) {
         return None;
     }
-    // What follows `;` is the service's log.
+    // Strip trailing `; run: log: ...` status segment.
     let main = rest.split(';').next().unwrap_or("");
     let pid = main
         .strip_prefix("(pid ")
         .and_then(|r| r.split_once(')'))
         .and_then(|(n, _)| n.parse::<u32>().ok());
-    // `sv` says `want down` of a service with a process, as one running or
-    // running its `finish`, and `want up` of one without.
+    // In runit `sv status`, a live PID implies want-up unless ", want down" appears; without a PID it implies want-down unless ", want up" appears.
     let want_up = if pid.is_some() {
         !main.contains(", want down")
     } else {
@@ -123,7 +121,6 @@ pub fn changes(before: &BTreeMap<String, ServiceState>, now: &BTreeMap<String, S
     let mut out = Vec::new();
     for (name, new) in now {
         let Some(old) = before.get(name) else {
-            // A service that came into the report running has started.
             if new.running {
                 out.push((name.clone(), Change::Started));
             }
@@ -171,7 +168,7 @@ impl ReportWatcher {
         let inotify = Inotify::new()?;
         inotify.add_watch(
             dir,
-            // `crowbar-monitor-status` puts each report in place with a rename.
+            // Watch IN_MOVED_TO because crowbar-monitor-status replaces reports atomically by rename.
             libc::IN_MOVED_TO | libc::IN_ONLYDIR,
         )?;
         Ok(Self {
@@ -227,8 +224,6 @@ run: /var/service/../../etc: (pid 1) 1s
         assert!(!services["bluetoothd"].running && services["bluetoothd"].want_up);
         assert!(!services["cups"].running && !services["cups"].want_up);
         assert!(services["old"].running && !services["old"].want_up);
-        // Running its `finish`, with a process: `sv` would say `want down`
-        // were it taken down on purpose.
         assert!(!services["agetty-tty1"].running && services["agetty-tty1"].want_up);
         assert!(!services.contains_key("broken"));
         assert!(!services.contains_key("gone"));
@@ -262,17 +257,11 @@ run: /var/service/../../etc: (pid 1) 1s
         ]
         .into();
         let now: BTreeMap<String, ServiceState> = [
-            // Started.
             ("a".to_string(), state(true, Some(5), true)),
-            // Ended and runit wants it up: failed.
             ("b".to_string(), state(false, None, true)),
-            // Runs as a new process: it ended, and runit started it again.
             ("c".to_string(), state(true, Some(21), true)),
-            // Taken down on purpose.
             ("d".to_string(), state(false, None, false)),
-            // Unchanged.
             ("e".to_string(), state(true, Some(40), true)),
-            // New in the report, running.
             ("f".to_string(), state(true, Some(60), true)),
         ]
         .into();
@@ -298,7 +287,6 @@ run: /var/service/../../etc: (pid 1) 1s
             changes(&finishing, &parse("run: /var/service/x: (pid 12) 1s\n")),
             vec![("x".to_string(), Change::Started)]
         );
-        // Taken down on purpose, its finish running.
         let stopping = parse("finish: /var/service/x: (pid 11) 0s, want down\n");
         assert!(changes(&before, &stopping).is_empty());
     }

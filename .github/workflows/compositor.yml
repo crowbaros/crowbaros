@@ -1,17 +1,13 @@
 name: Compositor
 
-# Fulcrum, the compositor in compositor/, is its own Cargo project with its own
-# job (ADR 0031). ci.yml calls this workflow when the compositor's code
-# changes, not for its docs, so "CI passed" covers it (ADR 0033).
-# Fulcrum links only the C libraries ADR 0028 allows, and installs each as
-# the code that needs it lands.
+# Isolated compositor Cargo project triggered by ci.yml on compositor/ code changes (ADR 0028, ADR 0031, ADR 0033).
 on:
   workflow_call:
 
 permissions:
   contents: read
 
-# As in ci.yml, whose settings a called workflow does not get.
+# Called workflows do not inherit caller workflow env vars.
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
@@ -38,19 +34,14 @@ jobs:
           rustup default stable
           echo "key=$(rustc -Vv | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
-      # libxkbcommon and libinput, which Fulcrum links (ADR 0028), and the
-      # keymaps. Mesa's EGL, GLES, and GBM, which it loads at run time, and
-      # Mesa's software renderer, so the GLES tests draw without a GPU.
+      # Linked C deps (ADR 0028) plus Mesa/llvmpipe runtime libs for headless GLES tests.
       - name: Install libraries
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libxkbcommon-dev xkb-data libinput-dev \
             libegl1 libegl-mesa0 libgles2 libgbm1 libgl1-mesa-dri fonts-dejavu-core
 
-      # Fulcrum draws an ask only from fonts in directories that root alone
-      # may write (ADR 0055). GitHub's runner image leaves /usr/share writable
-      # by anyone, so every font there is refused until it has the modes any
-      # other system gives it.
+      # Fulcrum rejects fonts in world/group-writable dirs (ADR 0055), which Ubuntu runners leave writable.
       - name: Make the system fonts root's alone
         run: |
           sudo chmod go-w / /usr /usr/share
@@ -96,17 +87,13 @@ jobs:
       - name: Lint
         run: cargo clippy --all-targets --locked -- -D warnings
 
-      # The nested backend, which Base never builds.
       - name: Lint the nested build
         run: cargo clippy --all-targets --features nested --locked -- -D warnings
 
-      # Includes the check that the generated protocol code matches the XML,
-      # and that no crate from the Smithay organization is in Cargo.lock.
       - name: Test
         run: cargo test --locked
 
-      # Only the nested module is gated on `feature = "nested"`; running the
-      # whole suite a second time duplicated ~500 non-nested tests.
+      # Run only nested:: under --features nested to avoid duplicating ~500 non-nested tests.
       - name: Test the nested build
         run: |
           cargo test --locked --features nested --test suite nested::

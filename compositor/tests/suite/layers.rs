@@ -65,7 +65,6 @@ fn the_shells_layers_get_their_size_and_reserve_their_room() {
     assert_eq!(screen.pixel(OUTPUT_SIZE.0 / 2, OUTPUT_SIZE.1 - 1), Some(0xff40_6020));
 }
 
-/// A new window opens in the room the shell's layers leave, not under the bar.
 #[test]
 fn a_new_window_opens_below_the_bar() {
     let compositor = Compositor::start();
@@ -81,7 +80,6 @@ fn a_new_window_opens_below_the_bar() {
     assert_eq!((at.x, at.y), (48, 44 + 48));
 }
 
-/// The wallpaper is below every window, and an overlay above every one.
 #[test]
 fn background_layers_are_below_windows_and_overlays_above() {
     let compositor = Compositor::start();
@@ -142,7 +140,6 @@ fn exclusive_zones_are_kept_in_the_order_layers_were_made() {
     assert_eq!(rects[1], ("second".into(), Rect::new(0, 44, OUTPUT_SIZE.0, 44)));
 }
 
-/// The shell lays out a bar again, larger: the usable area follows.
 #[test]
 fn a_layer_that_changes_its_zone_moves_the_usable_area() {
     let compositor = Compositor::start();
@@ -171,7 +168,6 @@ fn refused(compositor: &Compositor, code: u32, send: impl FnOnce(&mut Client)) {
 #[test]
 fn the_layer_shell_errors() {
     let compositor = Compositor::start();
-    // A size of zero not stretched between two edges.
     refused(&compositor, zwlr_layer_surface_v1::error::INVALID_SIZE, |shell| {
         let layer_shell = shell.bind(zwlr_layer_shell_v1::NAME, 4).unwrap();
         let surface = shell.create_surface().unwrap();
@@ -193,7 +189,6 @@ fn the_layer_shell_errors() {
             .unwrap();
         shell.request(surface, wl_surface::Request::Commit).unwrap();
     });
-    // An unknown layer.
     refused(&compositor, zwlr_layer_shell_v1::error::INVALID_LAYER, |shell| {
         let layer_shell = shell.bind(zwlr_layer_shell_v1::NAME, 4).unwrap();
         let surface = shell.create_surface().unwrap();
@@ -211,7 +206,6 @@ fn the_layer_shell_errors() {
             )
             .unwrap();
     });
-    // A buffer before the first configure.
     refused(
         &compositor,
         zwlr_layer_surface_v1::error::INVALID_SURFACE_STATE,
@@ -240,7 +234,6 @@ fn the_layer_shell_errors() {
     );
 }
 
-/// The output a layer is on goes away: the shell is told it is closed.
 #[test]
 fn a_layer_on_an_output_that_goes_is_closed() {
     let compositor = Compositor::start();
@@ -296,8 +289,6 @@ fn a_layer_on_an_output_that_goes_is_closed() {
     assert!(shell.take_event(id.0, "closed").is_some());
 }
 
-/// An on-demand layer takes the keyboard on a click. A layer that takes no
-/// keys does not.
 #[test]
 fn a_click_gives_the_keyboard_to_a_layer_only_if_the_layer_takes_keys() {
     use crowbar_probe::KeyEvent;

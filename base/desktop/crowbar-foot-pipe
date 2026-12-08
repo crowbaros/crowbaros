@@ -1,5 +1,2 @@
 #!/bin/sh
-# Invoked by foot's pipe-visible / pipe-scrollback bindings (ADR 0046) with the
-# terminal's plain text on standard input; hands it to Lever over the person
-# socket.
 exec /usr/local/bin/crowbar-lever foot-pipe "$@"

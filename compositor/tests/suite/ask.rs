@@ -182,8 +182,6 @@ fn confirm_chord_answers_yes_only_after_half_second_never_sooner() {
     assert!(!shown.scrollable);
     assert!(!shown.ready);
 
-    // Confirm chord before 500 ms must not count, and keys must not leak to
-    // the app underneath.
     compositor.with(|state| {
         assert!(!state.ask_test_state().unwrap().ready);
         state.handle_key_from(InputSource::Human, KEY_CTRL, true, 1);
@@ -216,7 +214,6 @@ fn confirm_chord_answers_yes_only_after_half_second_never_sooner() {
         "app heard keys while ask was showing: {app_keys:?}"
     );
 
-    // Wait past the 500 ms dwell and confirm.
     wait_for_ask_ready(&compositor);
     press_confirm_chord(&compositor, InputSource::Human);
     let reply = rh.recv();
@@ -241,7 +238,6 @@ fn real_pointer_click_on_yes_answers_after_half_second_never_sooner() {
     ));
     let shown = wait_for_ask(&compositor);
 
-    // Clicking Yes before 500 ms must do nothing.
     compositor.with(move |state| {
         assert!(!state.ask_test_state().unwrap().ready);
         let cx = f64::from(shown.yes_rect.x + shown.yes_rect.width / 2);
@@ -276,10 +272,8 @@ fn agent_pointer_virtual_input_and_clients_never_count() {
     ));
     let shown = wait_for_ask(&compositor);
 
-    // Wait past 500 ms so the ask is armed and ready.
     wait_for_ask_ready(&compositor);
 
-    // Neither Agent nor Virtual input may confirm or refuse.
     for fake in [InputSource::Agent, InputSource::Virtual] {
         press_confirm_chord(&compositor, fake);
         click_rect(&compositor, shown.yes_rect, fake);
@@ -290,7 +284,6 @@ fn agent_pointer_virtual_input_and_clients_never_count() {
         });
     }
 
-    // Shell control channel has no op to confirm or dismiss asks.
     control.send(r#"{"op":"confirm_ask"}"#);
     let ctrl_reply = control.message();
     assert!(ctrl_reply.contains(r#""reply":"error""#), "{ctrl_reply}");
@@ -301,7 +294,6 @@ fn agent_pointer_virtual_input_and_clients_never_count() {
     );
     assert!(compositor.with(|s| s.ask_test_state().is_some()));
 
-    // Now a real human click on Yes succeeds immediately.
     click_rect(&compositor, shown.yes_rect, InputSource::Human);
     let reply = rh.recv();
     assert!(reply.contains(r#""decision":"yes""#), "{reply}");
@@ -319,8 +311,6 @@ fn covered_locked_or_changed_ask_restarts_the_half_second_wait() {
     ));
     wait_for_ask(&compositor);
 
-    // 1. Wait until the ask is armed (ready == true), then covering and
-    //    uncovering must disarm it and restart the 500 ms wait.
     wait_for_ask_ready(&compositor);
     compositor.with(|s| {
         s.ask_set_covered(true);
@@ -342,8 +332,6 @@ fn covered_locked_or_changed_ask_restarts_the_half_second_wait() {
         "covered/uncovered ask did not restart dwell"
     );
 
-    // 2. Wait until armed again, then locking and unlocking must disarm it
-    //    and restart the 500 ms wait.
     wait_for_ask_ready(&compositor);
     control.send(r#"{"op":"lock"}"#);
     assert_eq!(control.message(), r#"{"event":"locked"}"#);
@@ -366,8 +354,6 @@ fn covered_locked_or_changed_ask_restarts_the_half_second_wait() {
         "lock/unlock did not restart dwell"
     );
 
-    // 3. Wait until armed again, then updating the ask text must disarm it,
-    //    restart the 500 ms wait, and echo the new bytes once confirmed.
     wait_for_ask_ready(&compositor);
     let act2 = "action: software install\npackages: jq ripgrep";
     rh.send(&format!(
@@ -390,8 +376,6 @@ fn covered_locked_or_changed_ask_restarts_the_half_second_wait() {
         "changed ask did not restart dwell"
     );
 
-    // 4. Wait until armed again, then a display that changes scale under the
-    //    ask must disarm it and restart the 500 ms wait.
     wait_for_ask_ready(&compositor);
     compositor.with(|s| {
         s.set_output_scale(s.outputs()[0].number, 150).unwrap();
@@ -409,7 +393,6 @@ fn covered_locked_or_changed_ask_restarts_the_half_second_wait() {
         "a rescaled display did not restart dwell"
     );
 
-    // Wait until a full 500 ms has elapsed since the change, then confirm.
     wait_for_ask_ready(&compositor);
     press_confirm_chord(&compositor, InputSource::Human);
     let reply = rh.recv();
@@ -434,7 +417,6 @@ fn long_scrolling_ask_needs_end_in_view_before_wait_starts() {
     assert!(shown.max_scroll > 0);
     assert_eq!(shown.scroll_y, 0);
 
-    // Even after waiting > 500 ms without scrolling to the end, confirm must fail.
     thread::sleep(ASK_DWELL + Duration::from_millis(100));
     assert!(!compositor.with(|s| s.ask_test_state().unwrap().ready));
     press_confirm_chord(&compositor, InputSource::Human);
@@ -444,13 +426,10 @@ fn long_scrolling_ask_needs_end_in_view_before_wait_starts() {
         "scrolling ask confirmed before end was seen"
     );
 
-    // Non-human scroll does not scroll the ask.
     compositor.with(|s| s.pointer_axis_from(InputSource::Agent, 0.0, 500.0, 1));
     compositor.with(|s| s.pointer_axis_from(InputSource::Virtual, 0.0, 500.0, 2));
     assert_eq!(compositor.with(|s| s.ask_test_state().unwrap().scroll_y), 0);
 
-    // Real human End key scrolls to the bottom, starting the 500 ms wait afresh.
-    // Confirming immediately upon reaching the end must be refused.
     let at_end = compositor.with(|s| {
         s.handle_key_from(InputSource::Human, KEY_END, true, 3);
         s.handle_key_from(InputSource::Human, KEY_END, false, 4);
@@ -471,7 +450,6 @@ fn long_scrolling_ask_needs_end_in_view_before_wait_starts() {
         "confirmed before 500 ms after reaching end"
     );
 
-    // Scrolling back up cancels the dwell wait.
     compositor.with(|s| {
         s.handle_key_from(InputSource::Human, KEY_UP, true, 5);
         s.handle_key_from(InputSource::Human, KEY_UP, false, 6);
@@ -481,7 +459,6 @@ fn long_scrolling_ask_needs_end_in_view_before_wait_starts() {
         st.scroll_y < st.max_scroll && !st.ready
     }));
 
-    // Scroll back to end via real pointer wheel, wait 500 ms, then confirm.
     compositor.with(|s| s.pointer_axis_from(InputSource::Human, 0.0, 200.0, 7));
     assert_eq!(
         compositor.with(|s| {
@@ -502,7 +479,6 @@ fn escape_and_no_button_refuse_immediately() {
     let (compositor, socket) = start_with_root_helper(own_uid());
     let mut rh = RootHelperClient::connect(&socket);
 
-    // Escape refuses immediately without waiting 500 ms.
     rh.send(r#"{"op":"ask","id":"esc-1","caller":"person","act":"action: software install\npackages: htop"}"#);
     wait_for_ask(&compositor);
     compositor.with(|s| {
@@ -514,7 +490,6 @@ fn escape_and_no_button_refuse_immediately() {
     assert!(reply.contains(r#""decision":"no""#), "{reply}");
     wait_for_no_ask(&compositor);
 
-    // No button refuses immediately even on an unscrolled long ask.
     let long_act = (0..40).map(|i| format!("line {i}\n")).collect::<String>();
     rh.send(&format!(
         r#"{{"op":"ask","id":"no-btn","caller":"person","act":{}}}"#,
@@ -532,7 +507,6 @@ fn escape_and_no_button_refuse_immediately() {
 fn caller_disconnect_and_cancel_end_the_ask() {
     let (compositor, socket) = start_with_root_helper(own_uid());
 
-    // Disconnecting drops the active ask immediately.
     {
         let mut rh = RootHelperClient::connect(&socket);
         rh.send(r#"{"op":"ask","id":"drop-1","caller":"person","act":"action: software install\npackages: bat"}"#);
@@ -540,7 +514,6 @@ fn caller_disconnect_and_cancel_end_the_ask() {
     }
     wait_for_no_ask(&compositor);
 
-    // Explicit cancel removes the active ask immediately.
     let mut rh = RootHelperClient::connect(&socket);
     rh.send(r#"{"op":"ask","id":"cancel-1","caller":"person","act":"action: software install\npackages: bat"}"#);
     wait_for_ask(&compositor);
@@ -554,13 +527,12 @@ fn ask_renders_from_root_owned_fonts_above_overlays_and_cannot_be_themed() {
     let (compositor, socket) = start_with_root_helper(own_uid());
     let mut control = Control::connect(&compositor);
 
-    // Open a full-screen red shell OVERLAY layer underneath.
     let mut shell = compositor.shell();
     shell
         .open_layer(
             LayerRequest {
                 namespace: "test-overlay",
-                layer: 3, // OVERLAY
+                layer: 3,
                 anchor: 1 | 2 | 4 | 8,
                 size: (0, 0),
                 exclusive_zone: -1,
@@ -575,7 +547,6 @@ fn ask_renders_from_root_owned_fonts_above_overlays_and_cannot_be_themed() {
     rh.send(r#"{"op":"ask","id":"render-1","caller":"person","act":"action: software install\npackages: ripgrep"}"#);
     let shown = wait_for_ask(&compositor);
 
-    // Fonts came exclusively from root-owned system directories, never /home or /tmp.
     let paths = compositor.with(|s| s.ask_loaded_font_paths());
     assert!(!paths.is_empty(), "expected loaded root-owned system fonts");
     for path in &paths {
@@ -586,16 +557,11 @@ fn ask_renders_from_root_owned_fonts_above_overlays_and_cannot_be_themed() {
         );
     }
 
-    // Wait for dwell to finish and render the armed card so the card is
-    // stationary, then compare pixels before and after changing the desktop
-    // theme via set_theme.
     wait_for_ask_ready(&compositor);
     let before = compositor.screen(0);
     let card = shown.card_rect;
-    // Top border and authority stripe appear above the red OVERLAY layer.
     assert_eq!(before.pixel(card.x + 10, card.y), Some(ASK_CARD_BORDER));
     assert_eq!(before.pixel(card.x + 10, card.y + 3), Some(ASK_AUTHORITY_STRIPE));
-    // Act box contains rasterized text pixels (not flat card background).
     let mut act_text_pixels = 0usize;
     for y in shown.act_box_rect.y + 4..shown.act_box_rect.y + shown.act_box_rect.height - 4 {
         for x in shown.act_box_rect.x + 4..shown.act_box_rect.x + shown.act_box_rect.width - 4 {
@@ -612,7 +578,6 @@ fn ask_renders_from_root_owned_fonts_above_overlays_and_cannot_be_themed() {
         "expected self-rendered text pixels in ask act box, found {act_text_pixels}"
     );
 
-    // Changing desktop theme must not alter a single pixel inside the ask card.
     control.send(r##"{"op":"set_theme","focused":"#ff00ff","unfocused":"#00ff00","background":"#ffff00"}"##);
     assert_eq!(control.message(), r#"{"reply":"ok"}"#);
     let after = compositor.screen(0);
@@ -638,7 +603,6 @@ fn yes_pressed_during_the_wait_and_let_go_after_it_does_not_count() {
         f64::from(shown.yes_rect.y + shown.yes_rect.height / 2),
     );
 
-    // The button goes down on Yes while the wait runs, and comes up after it.
     compositor.with(move |state| {
         assert!(!state.ask_test_state().unwrap().ready);
         state.pointer_moved_at(cx, cy, 10);
@@ -652,7 +616,6 @@ fn yes_pressed_during_the_wait_and_let_go_after_it_does_not_count() {
     );
     assert!(compositor.with(|s| s.ask_test_state().is_some()));
 
-    // A whole click made after the wait counts.
     click_rect(&compositor, shown.yes_rect, InputSource::Human);
     let reply = rh.recv();
     assert!(reply.contains(r#""decision":"yes""#), "{reply}");
@@ -670,9 +633,6 @@ fn keys_and_buttons_held_when_an_ask_appears_do_not_stick() {
     app.roundtrip().unwrap();
     app.take_keys().unwrap();
 
-    // Enter and the left button go down in the app, as when the person runs
-    // `crowbar software install` in a terminal, and the ask appears before
-    // either comes up.
     compositor.with(|state| {
         state.handle_key_from(InputSource::Human, KEY_ENTER, true, 1);
         state.pointer_button_from(InputSource::Human, BTN_LEFT, true, 2);
@@ -706,7 +666,6 @@ fn keys_and_buttons_held_when_an_ask_appears_do_not_stick() {
             (Vec::new(), Vec::new()),
             "a key or button let go under an ask stayed held"
         );
-        // Super tapped alone under an ask opens no launcher.
         state.handle_key_from(InputSource::Human, KEY_SUPER, true, 5);
         state.handle_key_from(InputSource::Human, KEY_SUPER, false, 6);
         state.handle_key_from(InputSource::Human, KEY_ESC, true, 7);
@@ -715,8 +674,6 @@ fn keys_and_buttons_held_when_an_ask_appears_do_not_stick() {
     assert!(rh.recv().contains(r#""decision":"no""#));
     wait_for_no_ask(&compositor);
 
-    // The app has the keyboard back with nothing held, and heard no key from
-    // under the ask.
     app.roundtrip().unwrap();
     let after = app.take_keys().unwrap();
     assert_eq!(after, vec![KeyEvent::Enter { keys: Vec::new() }]);
@@ -742,7 +699,6 @@ fn a_button_held_past_the_end_of_an_ask_leaves_the_pointer_free() {
     let before: Vec<_> = app.take_pointer_events().unwrap().into_iter().map(|e| e.name).collect();
     assert!(before.contains(&"button"), "the app heard no press: {before:?}");
 
-    // The ask comes and goes while the button stays down.
     let mut rh = RootHelperClient::connect(&socket);
     rh.send(r#"{"op":"ask","id":"held","caller":"person","act":"action: software install\npackages: jq"}"#);
     wait_for_ask(&compositor);
@@ -764,7 +720,6 @@ fn a_button_held_past_the_end_of_an_ask_leaves_the_pointer_free() {
         "the pointer found no window after the ask, with the button still down"
     );
 
-    // The button comes up: the app heard `leave` for it, so it hears no release.
     compositor.with(|state| state.pointer_button_from(InputSource::Human, BTN_LEFT, false, 4));
     let after: Vec<_> = app.take_pointer_events().unwrap().into_iter().map(|e| e.name).collect();
     assert!(!after.contains(&"button"), "{after:?}");
@@ -838,16 +793,13 @@ fn the_wait_starts_when_a_display_shows_the_ask_not_when_it_is_drawn() {
             state.frame_shown(number);
         })
     };
-    // Whatever was on its way before the ask is shown, so the next frame is
-    // the first that can hold the card.
+    // Flush SlowDisplay's initial pending frame before raising the ask.
     show_frame();
 
     let mut rh = RootHelperClient::connect(&socket);
     rh.send(r#"{"op":"ask","id":"slow","caller":"person","act":"action: software install\npackages: jq"}"#);
     wait_for_ask(&compositor);
 
-    // The card is drawn and on its way, and the display has not shown it:
-    // however long that takes, no time counts toward the half second.
     thread::sleep(ASK_DWELL + Duration::from_millis(150));
     assert!(!compositor.with(|s| s.ask_test_state().unwrap().ready));
     press_confirm_chord(&compositor, InputSource::Human);
@@ -856,7 +808,6 @@ fn the_wait_starts_when_a_display_shows_the_ask_not_when_it_is_drawn() {
         "a yes counted for an ask no display had shown"
     );
 
-    // The display shows it: the wait starts now, and is a whole half second.
     show_frame();
     press_confirm_chord(&compositor, InputSource::Human);
     assert!(
@@ -884,9 +835,6 @@ fn an_ask_that_follows_another_waits_its_own_half_second() {
     }
     assert_eq!(wait_for_ask_ready(&compositor).id, "first");
 
-    // The chord answers the first, and with Ctrl and Alt still down Enter is
-    // pressed again at once, then Yes is clicked: the second has only just
-    // appeared, and neither counts for it.
     let second = compositor.with(|state| {
         state.handle_key_from(InputSource::Human, KEY_CTRL, true, 1);
         state.handle_key_from(InputSource::Human, KEY_ALT, true, 2);
@@ -914,7 +862,6 @@ fn an_ask_that_follows_another_waits_its_own_half_second() {
         Some("second".into())
     );
 
-    // After its own wait, the person's click counts.
     wait_for_ask_ready(&compositor);
     click_rect(&compositor, second.yes_rect, InputSource::Human);
     let second_reply = rh.recv();
@@ -947,8 +894,6 @@ fn no_client_has_the_keyboard_back_when_the_desktop_unlocks_under_an_ask() {
     assert_eq!(control.message(), r#"{"event":"unlocked"}"#);
     assert_eq!(control.message(), r#"{"reply":"ok"}"#);
 
-    // The ask is still open, so the app hears nothing: not the keyboard
-    // coming back, and no key the person types at the ask.
     compositor.with(|state| {
         state.handle_key_from(InputSource::Human, KEY_A, true, 1);
         state.handle_key_from(InputSource::Human, KEY_A, false, 2);
@@ -1045,14 +990,12 @@ fn ask_is_left_out_of_screencopy_and_a_threads_display_capture() {
     let mut app = compositor.app();
     app.open_toplevel("app", "test.app", (900, 600), 0xff20_8040).unwrap();
     app.roundtrip().unwrap();
-    // The pointer rests over no window, so its image is the same throughout.
+    // Park pointer off any window so pointer-cursor pixels never vary between captures.
     compositor.pointer(crate::common::OUTPUT_SIZE.0 - 4, crate::common::OUTPUT_SIZE.1 - 4);
     let whole =
         crowbar_compositor::geometry::Rect::new(0, 0, crate::common::OUTPUT_SIZE.0, crate::common::OUTPUT_SIZE.1);
     let mut rh = RootHelperClient::connect(&socket);
-    // YOLO mode lets the thread capture the display. Turned on with a yes it
-    // would let the act through with no ask too, so the tests' hook turns it
-    // off while each ask is raised.
+    // Clear YOLO mode while raising each ask so it is not auto-approved.
     let raise = |rh: &mut RootHelperClient, id: &str| {
         compositor.with(|state| state.set_yolo_mode(false));
         rh.send(&format!(
@@ -1071,7 +1014,6 @@ fn ask_is_left_out_of_screencopy_and_a_threads_display_capture() {
         wait_for_no_ask(&compositor);
     };
 
-    // wlr-screencopy, which the person's own capture tools use.
     let copy_before = screencopy(&compositor, whole);
     let shown = raise(&mut rh, "copy");
     let card = shown.card_rect;
@@ -1090,7 +1032,6 @@ fn ask_is_left_out_of_screencopy_and_a_threads_display_capture() {
     );
     refuse(&mut rh);
 
-    // A thread's capture of the display.
     let capture_before = thread
         .capture_display("TEST-1")
         .expect("display capture before the ask");
@@ -1145,12 +1086,9 @@ fn the_agents_click_and_keys_never_answer_an_ask() {
     let mut rh = RootHelperClient::connect(&socket);
     rh.send(r#"{"op":"ask","id":"agent","caller":"person","act":"action: software install\npackages: jq"}"#);
     let shown = wait_for_ask_ready(&compositor);
-    // The Agent may use the window. YOLO mode turned on with a yes would let
-    // the act through with no ask; the tests' hook only lets the Agent in.
+    // Enable YOLO mode after the ask is shown so the Agent may access the window.
     compositor.with(|state| state.set_yolo_mode(true));
 
-    // The Agent clicks its window exactly where Yes is drawn above it, and
-    // types the confirm chord and Escape into it.
     let window = compositor.with(|state| state.window_rects()[0]);
     let (x, y) = (
         shown.yes_rect.x + shown.yes_rect.width / 2 - window.x,
@@ -1176,7 +1114,6 @@ fn the_agents_click_and_keys_never_answer_an_ask() {
     );
     assert!(compositor.with(|s| s.ask_test_state().is_some_and(|ask| ask.ready)));
 
-    // The person's own chord still does.
     press_confirm_chord(&compositor, InputSource::Human);
     assert!(rh.recv().contains(r#""decision":"yes""#));
 }
@@ -1197,8 +1134,6 @@ pub(super) fn serde_escape(s: &str) -> String {
     out.push('"');
     out
 }
-
-// A thread's ask (ADR 0054, #566): drawn only over the Agent's surface.
 
 const OVERLAY_LAYER: u32 = 3;
 pub(super) const THREAD: &str = "t-0123456789ab";
@@ -1250,7 +1185,6 @@ pub(super) fn drawer_rect() -> crowbar_compositor::geometry::Rect {
     crowbar_compositor::geometry::Rect::new(w - 400, 0, 400, h)
 }
 
-/// The next `asks` event the shell is sent, passing over every other.
 fn next_asks_event(control: &mut Control) -> String {
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline {
@@ -1287,8 +1221,6 @@ fn a_threads_ask_waits_for_the_agents_surface_never_brings_it_up_and_shows_in_th
     let mut rh = RootHelperClient::connect(&socket);
     send_thread_ask(&mut rh, "ask-t1", THREAD, THREAD_ACT);
 
-    // The shell is told the thread waits, for the mark, and nothing shows:
-    // no card over the person's work, and nothing asks for the surface.
     assert_eq!(
         next_asks_event(&mut control),
         format!(r#"{{"event":"asks","threads":["{THREAD}"]}}"#)
@@ -1303,7 +1235,6 @@ fn a_threads_ask_waits_for_the_agents_surface_never_brings_it_up_and_shows_in_th
         assert!(!frame.contains("summon") && !frame.contains("agent"), "{frame}");
     }
 
-    // The person opens the Agent's surface: the ask is there, over it alone.
     let _shell = open_drawer(&compositor);
     let shown = wait_for_ask(&compositor);
     assert_eq!(shown.thread.as_deref(), Some(THREAD));
@@ -1311,8 +1242,6 @@ fn a_threads_ask_waits_for_the_agents_surface_never_brings_it_up_and_shows_in_th
     assert_eq!(shown.region, drawer_rect());
     assert!(rect_inside(shown.card_rect, drawer_rect()), "{:?}", shown.card_rect);
     assert!(!shown.ready);
-    // On the narrow card the hint wraps, and every line of it is above the
-    // buttons, none under them.
     assert!(shown.hint_rect.height > 15, "{:?}", shown.hint_rect);
     assert!(
         shown.hint_rect.y + shown.hint_rect.height <= shown.yes_rect.y.min(shown.no_rect.y),
@@ -1321,7 +1250,6 @@ fn a_threads_ask_waits_for_the_agents_surface_never_brings_it_up_and_shows_in_th
         shown.yes_rect
     );
 
-    // The same yes as the person's own ask: the confirm chord, once ready.
     wait_for_ask_ready(&compositor);
     press_confirm_chord(&compositor, InputSource::Human);
     let reply = rh.recv();
@@ -1344,13 +1272,11 @@ fn a_threads_ask_takes_the_keyboard_only_from_the_agents_surface_and_the_pointer
     app.roundtrip().unwrap();
     app.take_keys().unwrap();
 
-    // A pinned drawer that does not have the keyboard.
     let _shell = open_drawer_beside_work(&compositor);
     let mut rh = RootHelperClient::connect(&socket);
     send_thread_ask(&mut rh, "ask-t2", THREAD, THREAD_ACT);
     let shown = wait_for_ask(&compositor);
 
-    // Typing goes on in the person's window, and Escape there is the app's.
     compositor.with(|state| {
         state.handle_key_from(InputSource::Human, KEY_A, true, 1);
         state.handle_key_from(InputSource::Human, KEY_A, false, 2);
@@ -1381,24 +1307,19 @@ fn a_threads_ask_takes_the_keyboard_only_from_the_agents_surface_and_the_pointer
         "Escape in a window refused the ask"
     );
 
-    // The confirm chord pressed in the window says no yes to the thread's
-    // act: the person may mean it for an ask of their own to come.
     wait_for_ask_ready(&compositor);
     press_confirm_chord(&compositor, InputSource::Human);
     assert!(
         rh.try_recv(Duration::from_millis(150)).is_none(),
         "the chord pressed in a window answered a thread's ask"
     );
-    // A click on Yes, from the person's pointer, once ready, is a yes.
     click_rect(&compositor, shown.yes_rect, InputSource::Human);
     let reply = rh.recv();
     assert!(reply.contains(r#""decision":"yes""#), "{reply}");
     wait_for_no_ask(&compositor);
 
-    // With the keyboard in the Agent's surface, the ask takes it: Escape is a no.
     send_thread_ask(&mut rh, "ask-t3", THREAD, THREAD_ACT);
     wait_for_ask(&compositor);
-    // A click on the ask, away from its buttons, gives the surface the keyboard.
     let surface_click = (drawer_rect().x + 20, 40);
     compositor.click(surface_click.0, surface_click.1);
     app.roundtrip().unwrap();
@@ -1506,7 +1427,6 @@ fn a_threads_ask_sent_again_after_a_restart_waits_its_half_second_afresh() {
         format!(r#"{{"event":"asks","threads":["{THREAD}"]}}"#)
     );
 
-    // The root helper's side goes away and comes back with the same act.
     drop(before);
     wait_for_no_ask(&compositor);
     assert_eq!(next_asks_event(&mut control), r#"{"event":"asks","threads":[]}"#);
@@ -1617,7 +1537,6 @@ fn a_threads_ask_waits_while_another_window_covers_the_popped_out_agents_surface
         vec![THREAD.to_string()]
     );
 
-    // The window over it goes: the ask shows over the Agent's surface.
     drop(app);
     let shown = wait_for_ask(&compositor);
     assert_eq!(shown.thread.as_deref(), Some(THREAD));
@@ -1658,8 +1577,6 @@ fn a_threads_ask_waits_while_too_little_of_the_agents_surface_shows_for_its_card
     );
     drop(shell);
 
-    // A drawer as narrow as the narrowest card, as on a small display at a
-    // high scale, shows it.
     let mut shell = compositor.shell();
     shell
         .open_layer(
@@ -1699,8 +1616,6 @@ fn a_window_moved_across_a_threads_ask_follows_the_pointer_and_lets_go_with_it()
     let shown = wait_ask_ready_then(&compositor);
     let start = compositor.with(|s| s.window_rects()[0]);
 
-    // Super and the left button move the window; the pointer is carried
-    // over the ask and let go over its Yes.
     let grab_at = (f64::from(start.x + 20), f64::from(start.y + 20));
     let yes = (
         f64::from(shown.yes_rect.x + shown.yes_rect.width / 2),
@@ -1720,7 +1635,6 @@ fn a_window_moved_across_a_threads_ask_follows_the_pointer_and_lets_go_with_it()
         (start.x, start.y),
         "the window did not follow the pointer over the ask"
     );
-    // The release ended the move: the window stays when the pointer goes on.
     compositor.with(|state| state.pointer_moved_at(40.0, 40.0, 26));
     assert_eq!(
         compositor.with(|s| s.window_rects()[0]),
@@ -1774,7 +1688,6 @@ fn a_threads_ask_that_comes_while_the_agent_is_stopped_is_refused() {
         "{reply}"
     );
     assert!(compositor.with(|s| s.ask_test_state()).is_none());
-    // The person's own ask is theirs to answer, stopped Agent or not.
     rh.send(r#"{"op":"ask","id":"ask-person","caller":"person","act":"action: software update"}"#);
     assert_eq!(wait_for_ask(&compositor).id, "ask-person");
 }
@@ -1787,7 +1700,6 @@ fn a_threads_ask_waits_while_a_shell_layer_above_the_drawer_covers_it() {
     };
     let (compositor, socket) = start_with_root_helper(own_uid());
     let _drawer = open_drawer(&compositor);
-    // The launcher, say, opened over the drawer's top.
     let mut launcher = compositor.shell();
     launcher
         .open_layer(
@@ -1871,7 +1783,6 @@ fn a_shell_layer_that_holds_the_keyboard_keeps_the_chord_from_a_threads_ask() {
     let mut rh = RootHelperClient::connect(&socket);
     send_thread_ask(&mut rh, "ask-exclusive", THREAD, THREAD_ACT);
     wait_for_ask_ready(&compositor);
-    // The launcher opens on the other side, and takes the keyboard.
     let mut launcher = compositor.shell();
     launcher.listen_to_keyboard().unwrap();
     launcher
@@ -1931,8 +1842,6 @@ fn a_fullscreen_popped_out_agents_surface_shows_its_ask_over_the_bar_and_the_mar
         )
         .unwrap();
     shell.roundtrip().unwrap();
-    // The person makes the Agent's window fullscreen; the shell's mark
-    // floats over it, as it does over any fullscreen window.
     compositor.click(200, 200);
     for (key, pressed) in [(KEY_SUPER, true), (KEY_F, true), (KEY_F, false), (KEY_SUPER, false)] {
         compositor.with(move |s| s.handle_key_from(InputSource::Human, key, pressed, 1));
@@ -1967,8 +1876,7 @@ fn a_maximized_popped_out_agents_surface_shows_its_ask_beside_the_dock() {
         anchor::BOTTOM, keyboard_interactivity::NONE,
     };
     let (compositor, socket) = start_with_root_helper(own_uid());
-    // The dock: a TOP layer taller than the room it keeps, so it reaches
-    // into a maximized window's rectangle.
+    // Dock height (76) exceeds exclusive_zone (48) so it overlaps the maximized window.
     let mut dock = compositor.shell();
     dock.open_layer(
         LayerRequest {
@@ -2015,7 +1923,6 @@ fn only_a_layer_on_the_agents_surfaces_own_display_holds_its_ask_back() {
     const KEY_SUPER: u32 = 125;
     let (compositor, socket) = start_with_root_helper(own_uid());
     let (w, _) = common::OUTPUT_SIZE;
-    // A second display to the left of the first.
     compositor.with(move |state| {
         let ext = state.add_output("EXT-2", common::OUTPUT_SIZE, 60_000);
         state.set_output_position(ext, (-w, 0));
@@ -2030,8 +1937,6 @@ fn only_a_layer_on_the_agents_surfaces_own_display_holds_its_ask_back() {
         )
         .unwrap();
     shell.roundtrip().unwrap();
-    // The person moves the Agent's window across the edge: its corner, and
-    // 300 pixels, on the second display, and the rest on the first.
     let start = compositor.with(|s| s.window_rects()[0]);
     let grab = (f64::from(start.x + 20), f64::from(start.y + 20));
     let dx = f64::from(-300 - start.x);
@@ -2049,7 +1954,6 @@ fn only_a_layer_on_the_agents_surfaces_own_display_holds_its_ask_back() {
         "the window does not span the edge: {agent:?}"
     );
 
-    // The launcher opens on the first display, over the window's part there.
     let mut launcher = compositor.shell();
     launcher
         .open_layer(
@@ -2077,7 +1981,6 @@ fn only_a_layer_on_the_agents_surfaces_own_display_holds_its_ask_back() {
         "{launcher_rect:?} {agent:?}"
     );
 
-    // The ask shows on the window's own display, where nothing covers it.
     let mut rh = RootHelperClient::connect(&socket);
     send_thread_ask(&mut rh, "ask-two-displays", THREAD, THREAD_ACT);
     let shown = wait_for_ask(&compositor);

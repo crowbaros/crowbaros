@@ -44,8 +44,7 @@ impl<T> PageCache<T> {
         self.wanted = 0..0;
         self.retained = 0..0;
         self.failed.clear();
-        // Keep the old worker occupying its slot until it returns. Repeated
-        // document changes must not create an unbounded set of Poppler jobs.
+        // Keep pending occupied until the old worker finishes so rapid switches cannot spawn unbounded jobs.
         std::mem::take(&mut self.entries).into_values().collect()
     }
 
@@ -317,8 +316,7 @@ mod tests {
             for thumbnails in [false, true] {
                 for text in [false, true] {
                     let (_, height) = pdf_layout(1000.0, zoom, thumbnails, text);
-                    // GPUI's strict item scroll resolves this logical page in
-                    // the new layout, rather than retaining the old pixels.
+                    // GPUI's strict item scroll resolves this logical page directly in the new layout.
                     let anchored_offset = -(page as f32 * height);
                     assert_eq!(page_from_scroll(anchored_offset, height, 100), page);
                 }

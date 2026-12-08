@@ -102,8 +102,6 @@ where
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
-    // Empty struct variants (`{}`) rather than unit variants so serde's
-    // `deny_unknown_fields` rejects extra keys on zero-argument ops too.
     Themes {},
     ApplyTheme {
         id: String,
@@ -365,7 +363,6 @@ pub fn main(args: &[String]) -> Result<(), String> {
             &person,
             &app::system_locale(Path::new(app::LOCALE)),
         )?;
-        // Only returns when the program could not be run.
         let error = command.exec();
         return Err(format!("{:?}: {error}", command.get_program()));
     }
@@ -374,9 +371,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
     }
     let shell = sys::require(sys::account_by_name(SHELL), SHELL)?;
     let person = sys::require(sys::account_by_uid(uid), &format!("with user ID {uid}"))?;
-    // Root's socket in root's directory, which the shell's group may enter:
-    // the person, and so every app, may neither replace nor remove it. The
-    // peer's user ID is the check that counts.
+    // Bind before dropping root so the person's apps cannot replace or unlink the shell's socket.
     let listener = sys::listen_as(Path::new(SOCKET), 0, shell.gid).map_err(|e| e.to_string())?;
     sys::become_account(&person).map_err(|e| format!("The launcher could not become the person: {e}"))?;
     start_session_bus(&person);
@@ -689,8 +684,7 @@ mod tests {
             let (reply, ran) = ask(request.as_bytes(), SHELL_UID, &person);
             assert_eq!(reply, json!({"ok": true, "preferences": saved}));
             assert!(ran.is_empty());
-            // The test runner may itself have SHELL_UID (as on GitHub).
-            // Keep the simulated app peer distinct from the shell.
+            // Use SHELL_UID + 1 rather than sys::uid(), which may equal SHELL_UID on CI runners.
             let (reply, _) = ask(request.as_bytes(), SHELL_UID + 1, &person);
             assert_eq!(reply["ok"], false);
             let request_with_path = format!("{}\n", json!({"op": op, "path": "/etc/shadow"}));
@@ -746,8 +740,6 @@ mod tests {
             &mut runner,
         );
         assert_eq!(reply, json!({"ok": true}));
-        // As on any desktop: sudo and su work from the terminal, so the
-        // launcher sets no other user or group for the app.
         let launched = &runner.launched[0];
         assert_eq!(launched.program, "/usr/bin/gio");
         assert_eq!(launched.args, ["launch", entry.to_str().unwrap()]);
@@ -809,6 +801,105 @@ mod tests {
                 String::from_utf8_lossy(&line[..line.len().min(40)])
             );
             assert!(ran.is_empty());
+        }
+    }
+
+    #[test]
+    fn zero_arg_requests_use_struct_variants_and_reject_extra_fields() {
+        for op in [
+            "themes",
+            "cycle_background",
+            "appearance",
+            "wallpaper_info",
+            "input_preferences",
+            "power_preferences",
+            "drawer_place",
+            "dock_pins",
+            "launcher_entries",
+            "quick_status",
+            "toggle_mute",
+            "toggle_mic_mute",
+        ] {
+            let err = serde_json::from_value::<Request>(json!({ "op": op, "extra": true }));
+            assert!(err.is_err(), "{op} must reject unknown fields");
+        }
+
+        let src = include_str!("mod.rs");
+        for enum_head in ["enum Request {", "enum PersonRequest {"] {
+            let body = src.split_once(enum_head).unwrap().1;
+            let mut depth = 1usize;
+            let mut prev_non_ws = '{';
+            let mut chars = body.chars().peekable();
+            while let Some(c) = chars.next() {
+                if c == '/' && chars.peek() == Some(&'/') {
+                    for nc in chars.by_ref() {
+                        if nc == '\n' {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                if c == '"' {
+                    while let Some(sc) = chars.next() {
+                        if sc == '\\' {
+                            let _ = chars.next();
+                        } else if sc == '"' {
+                            break;
+                        }
+                    }
+                    prev_non_ws = '"';
+                    continue;
+                }
+                if c == '#' && chars.peek() == Some(&'[') {
+                    chars.next();
+                    let mut bracket = 1usize;
+                    while let Some(ac) = chars.next() {
+                        if ac == '"' {
+                            while let Some(sc) = chars.next() {
+                                if sc == '\\' {
+                                    let _ = chars.next();
+                                } else if sc == '"' {
+                                    break;
+                                }
+                            }
+                        } else if ac == '[' {
+                            bracket += 1;
+                        } else if ac == ']' {
+                            bracket -= 1;
+                            if bracket == 0 {
+                                break;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                match c {
+                    '{' => {
+                        depth += 1;
+                        prev_non_ws = '{';
+                    }
+                    '}' => {
+                        if depth == 1 && prev_non_ws != '{' && prev_non_ws != ',' && prev_non_ws != '}' {
+                            panic!("{enum_head} contains a non-struct variant");
+                        }
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                        prev_non_ws = '}';
+                    }
+                    ',' if depth == 1 => {
+                        assert_eq!(
+                            prev_non_ws, '}',
+                            "{enum_head} variants must use struct syntax `{{}}` so serde deny_unknown_fields applies"
+                        );
+                        prev_non_ws = ',';
+                    }
+                    c if !c.is_whitespace() => prev_non_ws = c,
+                    _ => {}
+                }
+            }
+            assert_eq!(depth, 0);
         }
     }
 
@@ -875,7 +966,6 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
         assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
 
-        // A width of none is the third the drawer starts at.
         let save = json!({"op":"save_drawer_place","fraction":null,"popped":false});
         assert_eq!(
             ask(format!("{save}\n").as_bytes(), SHELL_UID, &person).0,
@@ -884,8 +974,6 @@ mod tests {
         let (read, _) = ask(b"{\"op\":\"drawer_place\"}\n", SHELL_UID, &person);
         assert_eq!(read["place"], json!({"fraction": null, "popped": false}));
 
-        // Only the shell, only these two values, and only a width that is a
-        // part of a display. What was saved stays as it was.
         for (peer, request) in [
             (
                 SHELL_UID + 1,
@@ -915,7 +1003,6 @@ mod tests {
         let (read, _) = ask(b"{\"op\":\"drawer_place\"}\n", SHELL_UID, &person);
         assert_eq!(read["place"], json!({"fraction": null, "popped": false}));
 
-        // A link in the place of the file is not written through.
         let elsewhere = home.path().join("elsewhere.json");
         std::fs::write(&elsewhere, "untouched").unwrap();
         std::fs::remove_file(&file).unwrap();
@@ -932,7 +1019,6 @@ mod tests {
         let (none, _) = ask(b"{\"op\":\"dock_pins\"}\n", SHELL_UID, &person);
         assert_eq!(none, json!({"ok": true, "pins": null}));
 
-        // Any name the launcher lists: spaces and letters past ASCII too.
         let pins = json!([
             "foot.desktop",
             "My App.desktop",
@@ -949,7 +1035,6 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
         assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
 
-        // An empty dock is kept as empty, not as Base's.
         let save = json!({"op":"save_dock_pins","pins":[]});
         assert_eq!(
             ask(format!("{save}\n").as_bytes(), SHELL_UID, &person).0,
@@ -958,8 +1043,6 @@ mod tests {
         let (read, _) = ask(b"{\"op\":\"dock_pins\"}\n", SHELL_UID, &person);
         assert_eq!(read["pins"], json!({"pins": []}));
 
-        // Only the shell, only entry IDs, none twice, and no more than the
-        // dock keeps. What was saved stays as it was.
         let too_many: Vec<String> = (0..=person_state::MAX_PINS).map(|n| format!("a{n}.desktop")).collect();
         for (peer, request) in [
             (SHELL_UID + 1, json!({"op":"save_dock_pins","pins":["foot.desktop"]})),
@@ -996,7 +1079,6 @@ mod tests {
         let (read, _) = ask(b"{\"op\":\"dock_pins\"}\n", SHELL_UID, &person);
         assert_eq!(read["pins"], json!({"pins": []}));
 
-        // A link in the place of the file is not written through.
         let elsewhere = home.path().join("elsewhere.json");
         std::fs::write(&elsewhere, "untouched").unwrap();
         std::fs::remove_file(&file).unwrap();
@@ -1232,8 +1314,6 @@ mod tests {
 
     #[test]
     fn an_app_opens_links_in_the_persons_default_browser_not_one_named_for_it() {
-        // A `BROWSER` sends links past mimeapps.list, and stops
-        // `xdg-settings` from changing the default browser.
         let env = environment(&person(Path::new("/home/alex")));
         assert!(!env.contains_key("BROWSER"), "{:?}", env.get("BROWSER"));
     }
@@ -1305,8 +1385,7 @@ mod tests {
 
     #[test]
     fn only_the_person_runs_a_program_as_an_app_and_only_a_program() {
-        // The build runs these tests as root, so the person's user ID is
-        // given here, and is not the one the tests run as.
+        // Override person() UID so the uid=0 rejection check works even when tests run as root.
         let mut alex = person(Path::new("/home/alex"));
         alex.uid = 1003;
         let env = ["/usr/bin/env".to_string()];
@@ -1534,7 +1613,7 @@ mod tests {
         assert_eq!(step_b["ok"], true);
         assert_eq!(step_b["brightness"]["percent"], 65);
 
-        // Large values clamp to 100 without u64->u32 truncation, and 0 clamps to the 5% floor.
+        // 4294967297 (2^32 + 1) verifies clamping happens before u64-to-u32 narrowing.
         let high_b = answer(
             SHELL_UID,
             SHELL_UID,
@@ -1564,12 +1643,10 @@ mod tests {
         let backlight = TempDir::new();
         let alex = person(home.path());
         let mut runner = FakeRunner::with_outputs(VecDeque::from([
-            // set_volume -> set-volume, then query_audio (sink, status, mic)
             ok_out(""),
             ok_out("Volume: 0.85\n"),
             ok_out("Audio\n ├─ Sinks:\n │  * 10. Speakers [vol: 0.85]\n"),
             ok_out("Volume: 0.50\n"),
-            // step_volume -> query_audio (3), set-volume, query_audio (3)
             ok_out("Volume: 0.85\n"),
             ok_out("Audio\n ├─ Sinks:\n │  * 10. Speakers [vol: 0.85]\n"),
             ok_out("Volume: 0.50\n"),
@@ -1577,17 +1654,14 @@ mod tests {
             ok_out("Volume: 0.90\n"),
             ok_out("Audio\n ├─ Sinks:\n │  * 10. Speakers [vol: 0.90]\n"),
             ok_out("Volume: 0.50\n"),
-            // toggle_mute -> set-mute, query_audio (3)
             ok_out(""),
             ok_out("Volume: 0.90 [MUTED]\n"),
             ok_out("Audio\n ├─ Sinks:\n │  * 10. Speakers [vol: 0.90]\n"),
             ok_out("Volume: 0.50\n"),
-            // toggle_mic_mute -> set-mute, query_audio (3)
             ok_out(""),
             ok_out("Volume: 0.90 [MUTED]\n"),
             ok_out("Audio\n ├─ Sinks:\n │  * 10. Speakers [vol: 0.90]\n"),
             ok_out("Volume: 0.50 [MUTED]\n"),
-            // failing set_volume -> error
             fail_out("wpctl failed"),
         ]));
 
@@ -1669,17 +1743,13 @@ mod tests {
             "object path \"/org/bluez/hci0\"\nstring \"org.bluez.Adapter1\"\nstring \"Powered\"\nboolean true\n";
 
         let mut runner = FakeRunner::with_outputs(VecDeque::from([
-            // set_wifi_power(false): query, set, query
             ok_out(iwd_on),
             ok_out(""),
             ok_out(iwd_off),
-            // set_bluetooth_power(true): query, set, query
             ok_out(bt_off),
             ok_out(""),
             ok_out(bt_on),
-            // set_wifi_power with no adapter -> error
             fail_out("no iwd"),
-            // set_wifi_power with unsafe D-Bus object path -> rejected before dbus-send Set
             ok_out(
                 "object path \"/net/connman/iwd/../evil\"\nstring \"net.connman.iwd.Device\"\nstring \"Powered\"\nboolean true\n",
             ),
@@ -1735,7 +1805,6 @@ mod tests {
             &mut runner,
         );
         assert_eq!(bad_path, json!({"ok": false, "error": "Invalid D-Bus object path"}));
-        // Only the GetManagedObjects query ran; Properties.Set was never invoked.
         assert_eq!(runner.outputs_ran.len(), before_bad_path + 1);
     }
 
@@ -1827,7 +1896,6 @@ mod tests {
             ]
         );
 
-        // A %f entry accepts files but refuses non-file URIs instead of letting `gio launch` drop them.
         let file_only = home.path().join("file-only.desktop");
         std::fs::write(
             &file_only,
@@ -1847,7 +1915,6 @@ mod tests {
         );
         assert!(runner.launched.is_empty());
 
-        // An entry with no field code refuses a link and takes a file, which `gio launch` passes as `%f`.
         let no_args = home.path().join("no-args.desktop");
         std::fs::write(&no_args, "[Desktop Entry]\nType=Application\nName=No Args\nExec=foot\n").unwrap();
         for (arg, launches) in [("/home/alex/file.txt", 1), ("https://example.org", 0)] {
@@ -1858,7 +1925,6 @@ mod tests {
             assert_eq!(runner.launched.len(), launches, "{arg}");
         }
 
-        // Invalid args are refused before running anything.
         let too_many: Vec<String> = (0..=app::MAX_LAUNCH_ARGS).map(|i| format!("/tmp/f{i}")).collect();
         let oversized = "a".repeat(app::MAX_LAUNCH_ARG_BYTES + 1);
         for bad_args in [json!([""]), json!(["bad\0arg"]), json!(too_many), json!([oversized])] {
@@ -1877,7 +1943,6 @@ mod tests {
         let entry = home.path().join("foot.desktop");
         std::fs::write(&entry, "[Desktop Entry]\nType=Application\nName=Foot\nExec=foot %F\n").unwrap();
 
-        // Person can launch with and without args.
         let mut runner = FakeRunner::new();
         let req = format!(
             "{}\n",
@@ -1891,7 +1956,6 @@ mod tests {
             ["launch", "--", entry.to_str().unwrap(), "/home/alex/file.txt"]
         );
 
-        // Non-person peers are refused.
         for peer in [0, SHELL_UID, alex.uid + 1] {
             if peer == alex.uid {
                 continue;
@@ -1905,7 +1969,6 @@ mod tests {
             assert!(runner.launched.is_empty());
         }
 
-        // Shell-only ops and extra fields are refused on the person socket.
         for bad in [
             json!({"op": "appearance"}),
             json!({"op": "launcher_entries"}),
@@ -1920,7 +1983,6 @@ mod tests {
             assert!(runner.launched.is_empty());
         }
 
-        // Real socket binding sets 0700 directory and 0600 socket and serves over UnixStream.
         let sock_dir = PathBuf::from("/tmp").join(format!("cb-hlp-person-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&sock_dir);
         let sock = sock_dir.join("socket");
@@ -1964,7 +2026,6 @@ mod tests {
             "The application failed to launch: gio: Failed to execute child process (No such file or directory)"
         );
 
-        // Another program's line in the shared log is not the launch's reason.
         let mut quiet_cmd = Command::new("/bin/sh");
         quiet_cmd.args(["-c", "echo 'an app said this' >&2; exit 1"]);
         assert_eq!(

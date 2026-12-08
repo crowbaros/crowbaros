@@ -52,7 +52,6 @@ impl Running {
     }
 }
 
-/// The middle of the output.
 fn middle() -> (i32, i32) {
     (OUTPUT_SIZE.0 / 2, OUTPUT_SIZE.1 / 2)
 }
@@ -69,12 +68,10 @@ fn super_with(compositor: &Compositor, key: u32) {
 fn text_copied_in_one_app_is_pasted_in_another_with_the_primary_selection() {
     let compositor = Compositor::start();
 
-    // Each window takes the keyboard as it opens.
     let copier = Running::start(&compositor, Role::Copy("copied words".into()));
     copier.says("focused");
     copier.says("copied");
 
-    // The paster's window opens above the copier's and takes the keyboard.
     let paster = Running::start(&compositor, Role::Paste);
     paster.says("focused");
     paster.says("pasted clipboard=copied words");
@@ -106,7 +103,6 @@ fn each_window_is_maximized_and_says_when_it_gains_the_keyboard_again() {
             .collect::<Vec<_>>()
     });
     assert_eq!(maximized, [true, true]);
-    // Each fills the output, which has no shell to take room from it.
     let rects = compositor.with(|state| state.window_rects());
     for rect in rects {
         assert!(
@@ -115,14 +111,10 @@ fn each_window_is_maximized_and_says_when_it_gains_the_keyboard_again() {
         );
     }
 
-    // Each new window took the keyboard as it opened: the copier copied,
-    // and the paster, which opened above it, pasted what it copied.
     paster.says("focused");
     paster.says("pasted clipboard=again");
     paster.says("pasted primary=again");
 
-    // The paster covers the copier. A click on it, which has the keyboard
-    // already, gives nothing again.
     compositor.click(x, y);
     assert!(paster.is_quiet(), "the paster said something again");
     assert!(copier.is_quiet(), "the copier heard a click on the paster's window");
@@ -140,20 +132,17 @@ fn text_dragged_from_one_app_is_dropped_on_another() {
     super_with(&compositor, KEY_LEFT);
 
     let dragger = Running::start(&compositor, Role::Drag("dragged words".into()));
-    // A click on it is a press, so it starts a drag that the release ends
-    // with nowhere to drop.
     compositor.click(x, y);
     dragger.says("focused");
     dragger.says("drag started");
     dragger.says("drag cancelled");
     super_with(&compositor, KEY_RIGHT);
 
-    // Press on the dragger, in the right half, and carry it to the dropper.
     compositor.pointer(width * 3 / 4, y);
     compositor.with(|state| state.pointer_button(BTN_LEFT, true, 0));
     dragger.says("drag started");
     compositor.pointer(width / 4, y);
-    // The dropper takes the offer on its own thread.
+    // Wait for the dropper's thread to accept the DnD offer before dropping.
     std::thread::sleep(Duration::from_millis(300));
     compositor.pointer(width / 4 + 4, y);
     std::thread::sleep(Duration::from_millis(300));

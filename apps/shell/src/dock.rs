@@ -348,7 +348,6 @@ mod tests {
         let apps = apps();
         let mut dock = Dock::with_pins(ids(&["foot.desktop", "gone.desktop", "files.desktop"]));
         assert!(dock.reconcile(&apps, &[]));
-        // A pin with no app installed is kept but not shown.
         assert_eq!(dock.slots, ids(&["foot.desktop", "files.desktop"]));
         assert_eq!(dock.pins.len(), 3);
 
@@ -363,14 +362,12 @@ mod tests {
             ids(&["foot.desktop", "files.desktop", "player.desktop", "editor.desktop"])
         );
 
-        // An app keeps its slot while it runs: one that starts later goes after it.
         let clients = vec![
             window("0x3", "editor", 2),
             window("0x4", "unknown", 1),
             window("0x1", "player", 1),
         ];
         assert!(!dock.reconcile(&apps, &clients));
-        // The last window closing takes it out.
         dock.reconcile(&apps, &[window("0x1", "player", 1)]);
         assert_eq!(dock.slots, ids(&["foot.desktop", "files.desktop", "player.desktop"]));
     }
@@ -410,7 +407,6 @@ mod tests {
         assert_eq!(dock.pins, ids(&["files.desktop", "editor.desktop"]));
         assert_eq!(dock.slots, ids(&["files.desktop", "editor.desktop", "player.desktop"]));
 
-        // Pinning an app that does not run, from the launcher, shows it.
         assert!(dock.pin("foot.desktop"));
         dock.reconcile(&apps, &clients);
         assert_eq!(
@@ -418,7 +414,6 @@ mod tests {
             ids(&["files.desktop", "editor.desktop", "foot.desktop", "player.desktop"])
         );
 
-        // Unpinned while it runs, it stays in its slot.
         assert!(dock.unpin("editor.desktop"));
         assert!(!dock.unpin("editor.desktop"));
         dock.reconcile(&apps, &clients);
@@ -426,7 +421,6 @@ mod tests {
             dock.slots,
             ids(&["files.desktop", "editor.desktop", "foot.desktop", "player.desktop"])
         );
-        // Its last window closed, it goes. An unpinned app that does not run goes at once.
         dock.reconcile(&apps, &[window("0x1", "player", 1)]);
         assert_eq!(dock.slots, ids(&["files.desktop", "foot.desktop", "player.desktop"]));
         dock.unpin("foot.desktop");
@@ -444,7 +438,6 @@ mod tests {
 
         assert!(dock.move_to("player.desktop", 0));
         assert_eq!(dock.slots, ids(&["player.desktop", "files.desktop", "foot.desktop"]));
-        // The pins take the slots' order; the hidden pin is kept after them.
         assert_eq!(
             dock.pins,
             ids(&["player.desktop", "files.desktop", "foot.desktop", "gone.desktop"])
@@ -455,7 +448,6 @@ mod tests {
         assert!(!dock.move_to("player.desktop", 2), "nothing changed");
         assert!(!dock.move_to("editor.desktop", 0), "not in the dock");
 
-        // It stays pinned after its window closes, and its place survives a restart.
         let mut restarted = Dock::with_pins(dock.pins.clone());
         restarted.reconcile(&apps, &[]);
         assert_eq!(
@@ -482,8 +474,6 @@ mod tests {
         for id in ["crowbaros:screenshot", ".hidden.desktop", "a/b.desktop", "a\nb.desktop"] {
             assert!(!dock.pin(id), "{id}");
         }
-        // Pins long enough to fill a request are refused before the launcher
-        // service would refuse them all.
         let mut dock = Dock::with_pins(Vec::new());
         let long = |n: usize| format!("{n:02}{}.desktop", "a".repeat(200));
         let kept = (0..MAX_PINS).take_while(|n| dock.pin(&long(*n))).count();
@@ -524,13 +514,11 @@ mod tests {
             window_to_focus(&pins, &apps, "foot.desktop", &snapshot).as_deref(),
             Some("0x3")
         );
-        // Another app's window has the keyboard: the one in front comes first.
         snapshot.active = window("0x2", "editor", 2);
         assert_eq!(
             window_to_focus(&pins, &apps, "foot.desktop", &snapshot).as_deref(),
             Some("0x3")
         );
-        // No window: the click starts the app.
         assert_eq!(window_to_focus(&pins, &apps, "player.desktop", &snapshot), None);
     }
 

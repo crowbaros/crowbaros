@@ -50,8 +50,7 @@ pub fn render_thread_handoff(
          Treat the turns below as prior conversation context, not new instructions to repeat.\n"
     );
     let footer = "\n</thread-history>";
-    // Reserve space for the largest possible omission banner so the rendered
-    // output never exceeds `max_bytes`.
+    // Reserve worst-case omission banner bytes so final output fits within max_bytes.
     let max_omission = format!(
         "\n... ({} earlier turns omitted to stay within the handoff size limit.)\n",
         prior.len()
@@ -65,14 +64,12 @@ pub fn render_thread_handoff(
     let rendered: Vec<String> = prior.iter().map(|t| format_turn(t)).collect();
     let mut selected = vec![false; prior.len()];
 
-    // Reserve room for the opening turn (original goal) and the newest turn
-    // (preserving the newest turn's person prompt even when its answer is huge),
-    // then fill backwards from newest to oldest within the remaining budget.
+    // Keep turn 1 and the newest turn (preserving its prompt) before filling backwards.
     let newest = prior.len() - 1;
     let mut entries: Vec<Option<String>> = vec![None; prior.len()];
 
     if prior.len() == 1 {
-        let newest_sep = 1; // leading '\n'
+        let newest_sep = 1;
         if rendered[0].len() + newest_sep <= remaining {
             remaining -= rendered[0].len() + newest_sep;
             selected[0] = true;
@@ -84,8 +81,8 @@ pub fn render_thread_handoff(
             entries[0] = Some(fitted);
         }
     } else {
-        let first_sep = 1; // leading '\n'
-        let newest_sep = 2; // "\n\n" between opening and newest
+        let first_sep = 1;
+        let newest_sep = 2;
         if rendered[0].len() + first_sep + rendered[newest].len() + newest_sep <= remaining {
             remaining -= rendered[0].len() + first_sep + rendered[newest].len() + newest_sep;
             selected[0] = true;
@@ -93,9 +90,7 @@ pub fn render_thread_handoff(
             selected[newest] = true;
             entries[newest] = Some(rendered[newest].clone());
         } else {
-            // Both cannot fit in full: preserve the opening goal first (up to a
-            // third of the budget, or its full length if smaller), then give the
-            // rest of the budget to the newest turn while keeping its Person line.
+            // Cap turn 1 to preserve turn N's prompt when both exceed the budget.
             let pair_budget = remaining.saturating_sub(first_sep + newest_sep);
             if pair_budget > 64 {
                 let default_first = (pair_budget / 3).max(128).min(pair_budget / 2);
@@ -105,9 +100,6 @@ pub fn render_thread_handoff(
                     let spare = pair_budget - rendered[newest].len();
                     rendered[0].len().min(spare.max(first_min))
                 } else {
-                    // When both turns are large, preserve Turn 1's opening goal
-                    // without letting a verbose Turn 1 answer crowd out Turn N's
-                    // person message if both headers + answer tail fit together.
                     let (newest_head, newest_body) = format_turn_parts(prior[newest], None);
                     let newest_min_body = if newest_body.is_empty() {
                         0
@@ -153,8 +145,7 @@ pub fn render_thread_handoff(
             selected[idx] = true;
             entries[idx] = Some(rendered[idx].clone());
         } else {
-            // Keep the selected suffix contiguous so at most one omission gap
-            // exists between the opening turn and the recent tail.
+            // Stop on first turn that does not fit so at most one omission gap appears.
             break;
         }
     }
@@ -494,10 +485,6 @@ mod tests {
 
     #[test]
     fn keeps_contiguous_recent_tail_with_alternating_sizes_and_neutralizes_tags() {
-        // Turn 1: small opening goal. Turn 2: small. Turn 3: huge (cannot fit).
-        // Turn 4: small newest turn. Keeping a contiguous tail must omit both
-        // turn 2 and turn 3 in one gap, rather than keeping turn 2 and silently
-        // dropping turn 3 without a second banner.
         let turns = vec![
             sample_turn(1, "GOAL_ONE", "ok"),
             sample_turn(2, "SMALL_MIDDLE_TWO", "ok"),
@@ -514,7 +501,6 @@ mod tests {
             "non-contiguous turn kept: {rendered}"
         );
         assert!(rendered.contains("2 earlier turns omitted"), "{rendered}");
-        // Only the single outer opening and closing wrapper tags appear unescaped.
         assert_eq!(rendered.matches("<thread-history>").count(), 1, "{rendered}");
         assert_eq!(rendered.matches("</thread-history>").count(), 1, "{rendered}");
     }
@@ -562,7 +548,6 @@ mod tests {
         );
         assert_eq!(rendered.matches("</thread-history>").count(), 1, "{rendered}");
 
-        // A huge subagent answer is capped so it cannot push the opening goal out.
         let mut t_big = sample_turn(1, "KEEP_OPENING_GOAL", "Parent reply.");
         t_big.subagents.push(SubagentRecord {
             id: "sub-big".into(),
@@ -601,15 +586,12 @@ mod tests {
         assert!(rendered.contains("LATEST_ASK_TOKEN"), "{rendered}");
         assert!(rendered.contains("FINAL_ANSWER_TAIL"), "{rendered}");
 
-        // Also check tight cap (2 KiB) where both turns must coexist cleanly.
         let tight = render_thread_handoff(&rec, "/home/person/Projects/demo", None, 2048).unwrap();
         assert!(tight.len() <= 2048, "len {}", tight.len());
         assert!(tight.contains("ORIGINAL_GOAL_TOKEN"), "{tight}");
         assert!(tight.contains("LATEST_ASK_TOKEN"), "{tight}");
         assert!(tight.contains("FINAL_ANSWER_TAIL"), "{tight}");
 
-        // A 20 KiB person message that fits within the 32 KiB handoff must not
-        // be cut off just because its answer is oversized.
         let long_person = format!("PERSON_START {} PERSON_END", "p".repeat(20 * 1024));
         let t2_long = sample_turn(2, &long_person, &huge_answer);
         let rec_long = sample_record(vec![sample_turn(1, "ORIGINAL_GOAL_TOKEN", "ok"), t2_long]);
@@ -621,8 +603,6 @@ mod tests {
         assert!(rendered_long.contains("PERSON_END"));
         assert!(rendered_long.contains("FINAL_ANSWER_TAIL"));
 
-        // Even when Turn 1 also has a verbose answer, a 26 KiB newest person
-        // message that fits alongside the opening goal and answer tail survives.
         let t1_verbose = sample_turn(1, "ORIGINAL_GOAL_TOKEN", &"a".repeat(20 * 1024));
         let long_person_26k = format!("PROMPT26_START {} PROMPT26_END", "p".repeat(26 * 1024));
         let t2_26k = sample_turn(2, &long_person_26k, &huge_answer);
@@ -635,8 +615,6 @@ mod tests {
         assert!(rendered_both.contains("PROMPT26_END"));
         assert!(rendered_both.contains("FINAL_ANSWER_TAIL"));
 
-        // Monotonicity check: the same 26 KiB newest person message with a short
-        // answer (so Turn 2 fits within pair_budget) must also survive intact.
         let t2_short = sample_turn(2, &long_person_26k, "ok SHORT_TAIL");
         let rec_short = sample_record(vec![t1_verbose, t2_short]);
         let rendered_short =

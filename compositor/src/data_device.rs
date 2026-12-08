@@ -106,8 +106,7 @@ impl State {
             }
             wl_data_device_manager::Request::GetDataDevice { id, .. } => {
                 self.create_data_object(client_id, id, wl_data_device::NAME, version, ObjectKind::DataDevice)?;
-                // A client that holds keyboard focus learns the matching selection
-                // (never offering the person's clipboard while an Agent owns selection or wire focus).
+                // Deliver matching selection on creation without exposing human clipboard while an agent holds selection or wire focus.
                 if let Some(agent_thread) = self.agent_selection_holder_for_client(client_id) {
                     let src = self.agent_input.threads.get(&agent_thread).and_then(|t| t.clipboard);
                     self.offer_specific_source_on(client_id, id.0, src);
@@ -458,9 +457,7 @@ impl State {
     ) -> Result<(), ProtocolError> {
         match request {
             wl_data_offer::Request::Receive { mime_type, fd } => {
-                // The source sends its data, if it is still there and offers
-                // that type. Otherwise the descriptor closes, and the reader
-                // reads nothing.
+                // Drop `fd` without error when the offer is gone so the reader sees EOF.
                 let Some(offer) = self.data.offers.get(&offer) else {
                     return Ok(());
                 };
@@ -481,10 +478,7 @@ impl State {
                     return Ok(());
                 }
                 let (client_id, source_object) = (data.client, data.object);
-                // The descriptor goes on to the source's client, and waits
-                // there until that client reads it, where refusing the app
-                // that sent it cannot take it back. So it is passed on only
-                // while that leaves the shell's reserve whole.
+                // Check fd reserve against the source client because the transferred fd remains queued on it.
                 self.may_hold_descriptor(offer.client).map_err(|over| ProtocolError {
                     object: 1,
                     code: fulcrum_wire::protocol::wayland::wl_display::error::NO_MEMORY,

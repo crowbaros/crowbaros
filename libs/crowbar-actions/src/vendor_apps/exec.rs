@@ -40,7 +40,6 @@ mod tests {
         let file = std::fs::File::create(&program).unwrap();
         std::fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // As a fork in another thread holds it, until that child starts.
         let error = Command::new(&program).spawn().unwrap_err();
         assert_eq!(error.raw_os_error(), Some(libc::ETXTBSY), "{error}");
         let closer = std::thread::spawn(move || {

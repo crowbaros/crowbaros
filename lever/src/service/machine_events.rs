@@ -223,7 +223,7 @@ pub(super) fn project_path(root: &Path, raw: Option<&str>) -> Result<Option<Stri
         }
     }
     let rel = normal.strip_prefix(root).map_err(|_| outside())?.to_path_buf();
-    // The part of it that is there now is what it says: no link on the way.
+    // Canonicalize the deepest existing ancestor to ensure no symlink lies along the path.
     let mut existing = normal.clone();
     while std::fs::symlink_metadata(&existing).is_err() {
         if !existing.pop() {
@@ -282,11 +282,10 @@ impl Service {
             return Err("Service events are not available: Lever was not given Base's service report.".to_string());
         };
         if machine.report.is_none() {
-            // Every way this fails is tried again after a while, not at once.
+            // Stamp report_tried before early returns so any failure backs off until REPORT_RETRY.
             machine.report_tried = Some(Instant::now());
         }
-        // A report no one writes any more would hold a wait that never
-        // comes, whether or not Lever watches it already.
+        // Check staleness even when already watching so an abandoned report fails closed.
         let age = std::fs::metadata(&path)
             .and_then(|m| m.modified())
             .map_err(|e| format!("Service events are not available right now: {}: {e}", path.display()))?
@@ -303,7 +302,6 @@ impl Service {
         }
         let watcher = ReportWatcher::open(&path)
             .map_err(|e| format!("Service events are not available right now: {}: {e}", path.display()))?;
-        // What the first report says is where Lever starts from.
         machine.last_report = service_report::read(&path)
             .ok()
             .map(|text| service_report::parse(&text));
@@ -342,7 +340,6 @@ impl Service {
         }
     }
 
-    /// Reads the report while it is wanted, and lets it go when not.
     fn sync_services_report(&mut self) {
         if self.wants_report() {
             let due = self
@@ -356,7 +353,7 @@ impl Service {
         } else if self.waits.machine.report.is_some() {
             self.waits.machine.report = None;
             self.waits.machine.last_report = None;
-            // The next turn reads it again at once.
+            // Clear report_tried so the next turn reads immediately without waiting for REPORT_RETRY.
             self.waits.machine.report_tried = None;
         }
     }
@@ -417,8 +414,7 @@ impl Service {
     /// covers, for `owner`.
     pub(super) fn add_file_scope(&mut self, owner: &str, thread_id: &str, rel: Option<&str>) -> Result<(), String> {
         let root = self.thread_project_root(thread_id)?;
-        // Checked again each time, as after a restart: what was a folder
-        // when the wait was set may be a link now.
+        // Re-validate path on every scope attach (e.g. after restart) in case a directory became a symlink.
         project_path(&root, rel)?;
         let (dir, mut recursive) = scope_dir(&root, rel);
         let machine = &mut self.waits.machine;
@@ -428,15 +424,14 @@ impl Service {
         let files = machine.files.as_mut().expect("made above");
         files.add_scope(owner, &dir, recursive)?;
         if !recursive {
-            // A folder made at the path between the look and the watch on
-            // the folder it is in brings no event: look again.
+            // Re-check scope_dir after watching parent in case the target directory was created in between.
             let (again, folder) = scope_dir(&root, rel);
             if folder {
                 files.add_scope(owner, &again, true)?;
                 recursive = true;
             }
         }
-        // Read once the watch is in place: what changes after comes as an event.
+        // Probe existence after installing the watch so subsequent changes arrive as events.
         let present = std::fs::symlink_metadata(root.join(rel.unwrap_or(""))).is_ok();
         machine.scopes.insert(
             owner.to_string(),
@@ -451,16 +446,14 @@ impl Service {
         Ok(())
     }
 
-    /// Stops watching every scope no wait holds any more.
     fn sync_file_scopes(&mut self) {
         let later = self.later_file_owners();
-        // The threads with a wait on a file, watched now or not.
         let mut waiting: HashSet<String> = self.waits.file_threads();
         waiting.extend(self.later_file_threads());
         let mut wanted: HashSet<String> = self.waits.file_owners();
         wanted.extend(later.iter().cloned());
         let machine = &mut self.waits.machine;
-        // Only a wait that outlasts its turn watches its files again.
+        // Only persistent later-waits re-watch lost scopes.
         machine.lost_scopes.retain(|owner| later.contains(owner));
         let gone: Vec<String> = machine
             .scopes
@@ -477,7 +470,6 @@ impl Service {
         if machine.files.as_ref().is_some_and(ProjectFiles::is_empty) {
             machine.files = None;
         }
-        // What no wait of a thread can take any more is let go.
         machine.file_events.retain(|thread, _| waiting.contains(thread));
     }
 
@@ -501,7 +493,6 @@ impl Service {
         machine.file_events.remove(thread_id);
     }
 
-    /// Reads what changed in the projects; returns whether more waits.
     fn drain_project_files(&mut self) -> bool {
         let Some(files) = self.waits.machine.files.as_mut() else {
             return false;
@@ -509,7 +500,6 @@ impl Service {
         let drained = files.drain();
         let more = drained.more;
         let mut changed = drained.events;
-        // Whether something is at the path a wait on a path in its folder wants.
         for (ev, owners) in &changed {
             for owner in owners {
                 if let Some(scope) = self.waits.machine.scopes.get_mut(owner)
@@ -524,12 +514,9 @@ impl Service {
             }
         }
         for (owner, dir, folder) in drained.lost {
-            // The folder a wait watched went: that is a change to it, as
-            // removing a file is to a wait on the file. A wait on a file in
-            // that folder hears its file removed.
+            // Synthesize a Removed event when a watched folder disappears (for the folder or a present target file inside it).
             let path = match self.waits.machine.scopes.get(&owner) {
-                // Nothing was at the path a wait on a file wants: its folder
-                // going removes nothing of its.
+                // Ignore folder removal when the target file inside it never existed.
                 Some(FileScope { present: false, .. }) if !folder => {
                     self.waits.machine.lost_scopes.insert(owner);
                     continue;
@@ -548,8 +535,7 @@ impl Service {
             ));
             self.waits.machine.lost_scopes.insert(owner);
         }
-        // A wait on a folder that was not there watches the folder it would
-        // be in. When the folder is made, Lever watches it, and all in it.
+        // Promote non-recursive parent watches to recursive once the target directory is created.
         let mut made: Vec<(String, String, String)> = Vec::new();
         for (ev, owners) in &changed {
             if ev.change != FileChange::Created {
@@ -569,16 +555,13 @@ impl Service {
             }
         }
         if changed.is_empty() {
-            // A scope lost with nothing to tell is still let go, so its wait
-            // watches its folder again.
+            // Drop lost scopes even when changed is empty so their waits can re-watch.
             self.forget_lost_scopes();
             return more;
         }
-        // A thread moved to another folder since its wait was set hears
-        // nothing of the old one.
+        // Ignore events from an old project root after the thread moved.
         let mut roots: HashMap<String, Option<PathBuf>> = HashMap::new();
         for (ev, owners) in changed {
-            // Each thread once, with what its waits on this change want.
             let mut threads: HashMap<(String, PathBuf), Vec<Option<String>>> = HashMap::new();
             for scope in owners.iter().filter_map(|o| self.waits.machine.scopes.get(o)) {
                 threads
@@ -606,8 +589,7 @@ impl Service {
                 else {
                     continue;
                 };
-                // Kept only for a wait that hears it, so the buffer is not
-                // filled with what no wait wants.
+                // Buffer only events matching at least one wait so noise cannot evict relevant events.
                 if !wants.iter().any(|want| file_wanted(want.as_deref(), rel)) {
                     continue;
                 }
@@ -624,8 +606,7 @@ impl Service {
             }
         }
         for (owner, thread_id, want) in made {
-            // Where it cannot be watched, the parent's watch went with the
-            // attempt; a wait that outlasts its turn is tried again.
+            // Record in lost_scopes on watch failure (parent watch was replaced) so later-waits retry.
             if self.add_file_scope(&owner, &thread_id, Some(&want)).is_err() {
                 self.waits.machine.lost_scopes.insert(owner);
             }
@@ -634,7 +615,6 @@ impl Service {
         more
     }
 
-    /// Lets go of what Lever keeps of each scope it no longer watches.
     fn forget_lost_scopes(&mut self) {
         let lost: Vec<String> = self.waits.machine.lost_scopes.iter().cloned().collect();
         for owner in lost {
@@ -654,7 +634,7 @@ impl Service {
     /// before now is told before now: as when a Stop's hold lifts.
     pub(super) fn drain_machine_sources_fully(&mut self) {
         self.drain_services_report();
-        // Bounded too: a folder that never stops changing ends it.
+        // Cap iterations so a continuously changing directory cannot starve the loop.
         for _ in 0..64 {
             if !self.drain_project_files() {
                 break;

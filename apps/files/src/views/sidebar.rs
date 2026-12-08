@@ -32,7 +32,6 @@ pub fn render_sidebar(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) ->
         .overflow_y_scroll()
         .pb(px(12.));
 
-    // PINNED section (shown when user has pinned folders)
     if !ctrl.saved.pinned.is_empty() {
         list = list.child(section_header("Pinned", true));
         for (idx, pin_path) in ctrl.saved.pinned.iter().enumerate() {
@@ -75,7 +74,6 @@ pub fn render_sidebar(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) ->
         }
     }
 
-    // HOME section — clicking Home navigates to ~
     let home_target = ctrl.home.clone();
     list = list.child(
         div()
@@ -128,7 +126,6 @@ pub fn render_sidebar(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) ->
         );
     }
 
-    // VIEWS section (Recents, Trash)
     list = list.child(section_header("Views", false));
     let views: [(&'static str, &'static str, Location); 2] = [
         ("Recents", "clock", Location::Recents),
@@ -164,7 +161,6 @@ pub fn render_sidebar(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) ->
         );
     }
 
-    // DRIVES section
     list = list.child(section_header("Drives", false));
     for (idx, drive) in ctrl.drives.iter().enumerate() {
         let is_active = active_loc == Location::Directory(drive.path.clone());
@@ -200,7 +196,6 @@ pub fn render_sidebar(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) ->
         );
     }
 
-    // Bottom-left `?` shortcuts help button and new-folder button
     let help_open = matches!(ctrl.overlay, Some(Overlay::Help));
     div()
         .w(px(204.))

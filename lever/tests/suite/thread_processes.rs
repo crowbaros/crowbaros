@@ -93,14 +93,12 @@ fn two_threads_get_two_harnesses_and_each_action_reaches_the_right_one() {
     let mut peer_b = handshake(&lever.person);
     let mut admin = handshake(&lever.person);
 
-    // Start both threads concurrently.
     let (thread_a, turn_a1) = send(&mut peer_a, None, "alpha");
     read_until(&mut peer_a, |f| f["event"] == "text" && f["thread"] == thread_a);
 
     let (thread_b, turn_b1) = send(&mut peer_b, None, "beta");
     let req_b = read_until(&mut peer_b, |f| f["event"] == "request" && f["thread"] == thread_b);
 
-    // Two active threads => two distinct harness processes under Lever.
     let kids = stub_harness_children(lever.pid());
     assert_eq!(
         kids.len(),
@@ -109,7 +107,6 @@ fn two_threads_get_two_harnesses_and_each_action_reaches_the_right_one() {
     );
     assert_ne!(kids[0], kids[1]);
 
-    // Steer thread A -> reaches only thread A, leaving thread B waiting on its request.
     let steer_reply = ask_lever(
         &mut admin,
         json!({ "op": "send", "thread": thread_a, "text": "focus-a" }),
@@ -122,7 +119,6 @@ fn two_threads_get_two_harnesses_and_each_action_reaches_the_right_one() {
     assert_eq!(text_of(&a_events), "A-steered:focus-a");
     assert_eq!(a_events.last().unwrap()["event"], "done");
 
-    // Answer thread B's permission request -> thread B progresses and stalls.
     assert_eq!(
         ask_lever(
             &mut admin,
@@ -139,7 +135,6 @@ fn two_threads_get_two_harnesses_and_each_action_reaches_the_right_one() {
         f["event"] == "text" && f["thread"] == thread_b && f["text"] == "B-after-ask."
     });
 
-    // Mode change on thread A reaches thread A's session, not thread B's.
     assert_eq!(
         ask_lever(
             &mut admin,
@@ -151,7 +146,6 @@ fn two_threads_get_two_harnesses_and_each_action_reaches_the_right_one() {
     let a2_events = turn_events(&mut peer_a, &thread_a, turn_a2);
     assert_eq!(text_of(&a2_events), "A-done.");
 
-    // Stop thread B -> stops only thread B.
     assert_eq!(
         ask_lever(&mut admin, json!({ "op": "stop", "thread": thread_b })),
         json!({ "reply": "ok" })
@@ -160,7 +154,6 @@ fn two_threads_get_two_harnesses_and_each_action_reaches_the_right_one() {
         f["event"] == "stopped" && f["thread"] == thread_b && f["turn"] == turn_b1
     });
 
-    // Verify each thread's record and RPC routing.
     let rec_a = resume(&mut peer_a, &thread_a);
     let rec_b = resume(&mut peer_b, &thread_b);
     assert_eq!(rec_a["mode"], "full-access");
@@ -170,8 +163,6 @@ fn two_threads_get_two_harnesses_and_each_action_reaches_the_right_one() {
     assert_eq!(rec_b["turns"][0]["state"], "stopped");
     assert_eq!(rec_b["turns"][0]["answer"], "B-after-ask.");
 
-    // Check RPC traffic: thread A and thread B have distinct session IDs, and
-    // steer/mode went only to A's session while cancel went only to B's session.
     let sent = rpc_sent(&rpc_log);
     let session_of = |text: &str| -> String {
         sent.iter()
@@ -227,14 +218,12 @@ fn idle_thread_harness_stops_while_other_stays_alive_and_next_message_picks_up_s
     let mut lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, Some(&rpc_log), Some(300));
     let mut peer = handshake(&lever.person);
 
-    // Thread B stays busy so its harness remains alive.
     let (thread_b, _) = send(&mut peer, None, "stay-busy");
     read_until(&mut peer, |f| f["event"] == "text" && f["thread"] == thread_b);
     let kids_b = stub_harness_children(lever.pid());
     assert_eq!(kids_b.len(), 1);
     let pid_b = kids_b[0];
 
-    // Thread A completes turn 1 on a second harness.
     let (thread_a, turn_a1) = send(&mut peer, None, "quick-1");
     assert_eq!(text_of(&turn_events(&mut peer, &thread_a, turn_a1)), "First answer.");
     let kids_both = stub_harness_children(lever.pid());
@@ -245,14 +234,11 @@ fn idle_thread_harness_stops_while_other_stays_alive_and_next_message_picks_up_s
     );
     let pid_a1 = *kids_both.iter().find(|&&p| p != pid_b).unwrap();
 
-    // Thread A's idle harness stops after the idle timeout while Thread B's stays alive.
     wait_until("thread A's idle harness to stop and be reaped", || {
         !alive(pid_a1) && stub_harness_children(lever.pid()) == vec![pid_b]
     });
     assert!(alive(pid_b), "busy thread B's harness must stay alive");
 
-    // Next message on Thread A starts a new harness, loads Thread A's session,
-    // and keeps history intact with no fresh-session note.
     let (_, turn_a2) = send(&mut peer, Some(&thread_a), "quick-2");
     assert_eq!(text_of(&turn_events(&mut peer, &thread_a, turn_a2)), "Second answer.");
     let kids_after = stub_harness_children(lever.pid());
@@ -270,7 +256,6 @@ fn idle_thread_harness_stops_while_other_stays_alive_and_next_message_picks_up_s
     let loads: Vec<&Value> = sent.iter().filter(|m| m["method"] == "session/load").collect();
     assert_eq!(loads.len(), 1, "expected one session/load on pick-up: {loads:?}");
 
-    // Cleanly stop B and verify everything stops once idle.
     assert_eq!(
         ask_lever(&mut peer, json!({ "op": "stop", "thread": thread_b })),
         json!({ "reply": "ok" })
@@ -339,14 +324,12 @@ fn archive_delete_and_unexpected_exit_end_every_process_and_reap_orphans() {
     let mut lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, None);
     let mut peer = handshake(&lever.person);
 
-    // Survivor thread stays working with its own child process throughout.
     let (keep_thread, _) = send(&mut peer, None, "keep-working");
     read_until(&mut peer, |f| f["event"] == "text" && f["thread"] == keep_thread);
     let keep_child = read_pid_file(&keep_child_pid);
     assert!(alive(keep_child));
     let keep_harness = stub_harness_children(lever.pid())[0];
 
-    // 1. Archive ends the thread's harness, direct child, and detached grandchild.
     let (arch_thread, _) = send(&mut peer, None, "archive-me");
     read_until(&mut peer, |f| f["event"] == "text" && f["thread"] == arch_thread);
     let arch_child = read_pid_file(&arch_child_pid);
@@ -361,7 +344,6 @@ fn archive_delete_and_unexpected_exit_end_every_process_and_reap_orphans() {
     });
     assert!(alive(keep_harness) && alive(keep_child), "other thread untouched");
 
-    // 2. Delete ends an idle thread's harness and any detached process it started.
     let (del_thread, del_turn) = send(&mut peer, None, "delete-me");
     assert_eq!(
         text_of(&turn_events(&mut peer, &del_thread, del_turn)),
@@ -376,8 +358,6 @@ fn archive_delete_and_unexpected_exit_end_every_process_and_reap_orphans() {
     wait_until("deleted thread's background process to die", || !alive(del_det));
     assert!(alive(keep_harness) && alive(keep_child), "other thread untouched");
 
-    // 3. Unexpected harness exit ends all its child/grandchild processes and reaps
-    //    orphans immediately without waiting for another Lever request (#427).
     let (crash_thread, crash_turn) = send(&mut peer, None, "crash-me");
     let crash_events = turn_events(&mut peer, &crash_thread, crash_turn);
     assert_eq!(crash_events.last().unwrap()["event"], "interrupted", "{crash_events:?}");
@@ -394,7 +374,6 @@ fn archive_delete_and_unexpected_exit_end_every_process_and_reap_orphans() {
     });
     assert!(alive(keep_harness) && alive(keep_child), "other thread untouched");
 
-    // Stop survivor cleanly.
     assert_eq!(
         ask_lever(&mut peer, json!({ "op": "stop", "thread": keep_thread })),
         json!({ "reply": "ok" })
@@ -428,7 +407,6 @@ fn external_session_started_by_hand_is_listed_and_its_process_is_not_moved_or_en
     )
     .unwrap();
 
-    // Represent the person's terminal-started harness process running independently.
     let mut external_cmd = Command::new("/bin/sleep");
     external_cmd.arg("60");
     // SAFETY: `setpgid(0, 0)` is async-signal-safe.
@@ -491,7 +469,6 @@ fn external_session_started_by_hand_is_listed_and_its_process_is_not_moved_or_en
         "deleted"
     );
 
-    // The external process was neither moved nor ended.
     assert!(alive(external_pid), "external process must still run");
     assert_eq!(proc_cgroup_path(external_pid), cgroup_before);
 
@@ -530,7 +507,7 @@ fn unavailable_cgroup_logs_reason_and_still_runs_each_thread_on_its_own_harness(
     let extra = stub_args(&script, &stub_log, &["--cgroup-dir", missing_cg.to_str().unwrap()]);
     let mut lever = RunningLever::start_with_extra(&dir.0, my_uid(), my_uid(), &extra);
 
-    // Lever writes this line after it starts listening, so wait for it.
+    // Polled because Lever logs the cgroup fallback after binding sockets.
     let missing = missing_cg.display().to_string();
     let explains = |log: &str| log.contains("control group") && log.contains(&missing);
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -557,7 +534,6 @@ fn unavailable_cgroup_logs_reason_and_still_runs_each_thread_on_its_own_harness(
     let det_pid = read_pid_file(&det_pid_file);
     assert!(alive(det_pid));
 
-    // Archiving t1 kills t1's fallback process group while leaving t2 alive.
     assert_eq!(
         ask_lever(&mut peer, json!({ "op": "archive", "thread": t1 }))["reply"],
         "archived"
@@ -599,7 +575,7 @@ impl DelegatedCgroupGuard {
         if meta.uid() != uid {
             return None;
         }
-        // Check that moving from `own` to a sibling under `parent` is permitted.
+        // Cgroup v2 migration requires write access to both own and parent cgroup.procs.
         std::fs::OpenOptions::new()
             .write(true)
             .open(own.join("cgroup.procs"))
@@ -819,8 +795,6 @@ fn real_cgroup_v2_isolates_each_threads_process_tree_and_kills_it_on_archive_or_
     let subtree = crowbar_ipc::cgroup::cgroup_path_from_dir(&cg.root)
         .expect("delegated test cgroup root maps to cgroup v2 subtree path");
 
-    // Lever itself runs in `<subtree>/lever`, and this test process runs
-    // outside Lever's subtree: neither maps to a thread.
     assert_eq!(
         crowbar_ipc::cgroup::thread_id_for_pid_under(lever.pid(), &subtree).unwrap(),
         None,
@@ -832,8 +806,6 @@ fn real_cgroup_v2_isolates_each_threads_process_tree_and_kills_it_on_archive_or_
         "non-thread process outside Lever's subtree must not map to a thread"
     );
 
-    // Every process of thread A (harness, child, detached grandchild) lives in
-    // thread A's cgroup and not thread B's; same for thread B.
     let harness_a = *harnesses
         .iter()
         .find(|&&pid| proc_cgroup_path(pid).is_some_and(|p| p.ends_with(&expected_a_suffix)))
@@ -869,8 +841,6 @@ fn real_cgroup_v2_isolates_each_threads_process_tree_and_kills_it_on_archive_or_
         );
     }
 
-    // A process placed in a nested subgroup under thread A's cgroup still
-    // resolves back to thread A via the shared parser.
     let nested_dir = cg.root.join("threads").join(&thread_a).join("nested");
     std::fs::create_dir(&nested_dir).expect("create nested subgroup under thread A");
     let mut nested_proc = Command::new("/bin/sleep").arg("60").spawn().expect("spawn nested proc");
@@ -902,8 +872,6 @@ fn real_cgroup_v2_isolates_each_threads_process_tree_and_kills_it_on_archive_or_
         "nested subgroup under thread A must still map to {thread_a}"
     );
 
-    // Archiving thread A kills its entire cgroup and removes its directory while
-    // leaving thread B's cgroup and processes alive.
     assert_eq!(
         ask_lever(&mut peer, json!({ "op": "archive", "thread": thread_a }))["reply"],
         "archived"
@@ -915,8 +883,6 @@ fn real_cgroup_v2_isolates_each_threads_process_tree_and_kills_it_on_archive_or_
         assert!(alive(pid), "thread B process {pid} must remain alive");
     }
 
-    // Killing thread B's harness directly (unexpected crash) causes Lever to kill
-    // thread B's cgroup, ending both its child and detached grandchild.
     // SAFETY: `harness_b` is a child of this test's Lever.
     assert_eq!(unsafe { libc::kill(harness_b as libc::pid_t, libc::SIGKILL) }, 0);
     read_until(&mut peer, |f| f["event"] == "interrupted" && f["thread"] == thread_b);
@@ -955,14 +921,12 @@ fn archiving_a_thread_with_queued_messages_drops_them_and_spawns_no_new_harness(
     let (thread, _) = send(&mut peer, None, "first");
     read_until(&mut peer, |f| f["event"] == "text" && f["thread"] == thread);
 
-    // Steering is not supported by this script, so the second message queues.
     let queued = ask_lever(
         &mut admin,
         json!({ "op": "send", "thread": thread, "text": "queued-followup" }),
     );
     assert_eq!(queued["reply"], "queued", "{queued}");
 
-    // Archiving drops queued messages, ends the harness, and spawns no new one.
     assert_eq!(
         ask_lever(&mut admin, json!({ "op": "archive", "thread": thread }))["reply"],
         "archived"
@@ -1010,7 +974,6 @@ fn a_deleted_threads_own_files_go_with_it_and_an_archived_ones_stay() {
     turn_events(&mut peer, &gone, gone_turn);
     let (kept, kept_turn) = send(&mut peer, None, "second");
     turn_events(&mut peer, &kept, kept_turn);
-    // What a thread's Chromium leaves: a profile in the thread's directory.
     for thread in [&gone, &kept] {
         let profile = files.join(thread).join("chromium/Default");
         std::fs::create_dir_all(&profile).unwrap();

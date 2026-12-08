@@ -557,8 +557,6 @@ pub fn extract_version_string(output: &str) -> Option<String> {
             return Some(candidate.to_string());
         }
     }
-    // Fall back to a bounded first line when the program outputs a non-semver
-    // version string.
     let truncated: String = first_line.chars().take(64).collect();
     (!truncated.is_empty()).then_some(truncated)
 }
@@ -584,7 +582,6 @@ pub fn parse_semver(s: &str) -> Option<(u64, u64, u64)> {
 /// Returns `Some(signed_in_as)` when signed in / configured, or `None` when
 /// not signed in.
 fn detect_opencode_signin(env: &[(String, String)], sensitive_env_set: &[String]) -> Option<Option<String>> {
-    // 1. Check OpenCode's SQLite database read-only when it already exists.
     if let Some(db_path) = opencode::database_path(env)
         && db_path.is_file()
         && let Ok(conn) = Connection::open_with_flags(
@@ -608,7 +605,6 @@ fn detect_opencode_signin(env: &[(String, String)], sensitive_env_set: &[String]
         }
     }
 
-    // 2. Check legacy `auth.json` in OpenCode's data directory.
     if let Some(data_dir) = opencode::data_dir(env) {
         let auth_json = data_dir.join("auth.json");
         if let Ok(raw) = std::fs::read_to_string(&auth_json)
@@ -619,8 +615,6 @@ fn detect_opencode_signin(env: &[(String, String)], sensitive_env_set: &[String]
         }
     }
 
-    // 3. Check configured providers in `opencode.json` / `opencode.jsonc` /
-    //    `OPENCODE_CONFIG`.
     let docs = opencode::person_settings(env, None);
     for doc in &docs {
         if let Some(serde_json::Value::Object(providers)) = doc.get("provider")
@@ -630,9 +624,6 @@ fn detect_opencode_signin(env: &[(String, String)], sensitive_env_set: &[String]
         }
     }
 
-    // 4. Check standard provider API key environment variables (sensitive
-    //    keys set in the unlocked keyring, explicit on the instance, or
-    //    inherited by Lever).
     for &key in OPENCODE_API_KEY_VARS {
         if sensitive_env_set.iter().any(|k| k == key) {
             return Some(None);
@@ -851,8 +842,7 @@ impl ProbeRunner {
                 }
             });
         if spawned.is_err() {
-            // Wake the poll loop with an empty batch so callers waiting on
-            // `generation` are never stranded if thread creation fails.
+            // Notify poll loop on spawn failure so waiting callers are never stranded.
             if let Ok(mut guard) = self.pending.lock() {
                 *guard = Some(ProbeBatch {
                     generation,
@@ -1062,12 +1052,10 @@ mod tests {
         };
 
         let _g1 = runner.request_probe(vec![a.clone()]);
-        // While g1 is blocked in SlowProber, queue [a, b] and then [c]; all three must run.
         let _g2 = runner.request_probe(vec![a.clone(), b.clone()]);
         let g3 = runner.request_probe(vec![c.clone()]);
         assert_eq!(runner.queued.as_ref().map(|(_, v)| v.len()), Some(3));
 
-        // Release g1, take g1 (which starts the merged batch), then release the 3 probes in the merged batch.
         barrier.wait();
         let mut got1 = None;
         for _ in 0..100 {
@@ -1113,7 +1101,6 @@ mod tests {
         perms.set_mode(0o700);
         std::fs::set_permissions(&script, perms).unwrap();
 
-        // Even if an instance's env carries CROWBAR_MCP_AUTH or CLAUDECODE, probe_program_version scrubs it.
         let env = vec![
             (crate::mcp::ENV_MCP_AUTH.to_string(), "leaked-secret".to_string()),
             ("CLAUDECODE".to_string(), "1".to_string()),

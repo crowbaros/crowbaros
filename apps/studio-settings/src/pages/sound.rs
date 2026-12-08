@@ -602,15 +602,12 @@ mod tests {
         state.finish_refresh(audio.fetch());
         assert_eq!(state.footer_status(), "Output: Studio Monitors · 80%");
 
-        // Duplicate watcher snapshot does not trigger redraw.
         assert!(!state.apply_synced_snapshot(audio.fetch().unwrap()));
 
-        // External mute change updates state and footer.
         audio.set_mute(32, true).unwrap();
         assert!(state.apply_synced_snapshot(audio.fetch().unwrap()));
         assert_eq!(state.footer_status(), "Output: Studio Monitors · Muted");
 
-        // Mutation busy-lock survives watcher snapshots triggered mid-mutation.
         assert!(state.begin_mutation());
         assert!(!state.begin_mutation());
         assert!(!state.begin_refresh());

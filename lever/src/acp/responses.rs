@@ -154,7 +154,7 @@ impl AcpHarness {
             }
             PendingRpc::LoadHistory { thread_id, session_id } => {
                 self.history_loads.remove(&session_id);
-                // The session is not yet the thread's, so it is named here.
+                // Redact `session_id` explicitly since an un-imported history load is not yet bound to `thread_id`.
                 let message = redact_ids(
                     &self.redact_for_thread(Some(&thread_id), &raw_msg),
                     vec![session_id.as_str()],
@@ -208,9 +208,7 @@ impl AcpHarness {
                     result: Err(self.redact_for_thread(None, &raw_msg)),
                 });
             }
-            // The harness says the turn was cancelled, with an error
-            // where ACP has `StopReason::Cancelled`. Any other error is
-            // a failure, whether or not a stop was asked for.
+            // Only JSON-RPC RequestCancelled maps to Stopped (unless a transport failure triggered cancel); other errors fail.
             PendingRpc::Prompt { thread_id, turn } if cancelled => {
                 let outcome = match self.transport_failures.remove(&thread_id) {
                     Some(message) => TurnOutcome::Failed(message),
@@ -295,8 +293,7 @@ impl AcpHarness {
                 if let Some(cid) = model_cid {
                     self.model_config_id = Some(cid);
                 }
-                // The session is at the harness's default Model, so
-                // its options say that Model's effort levels too.
+                // The probe session starts on the default Model, so its options also supply that Model's efforts.
                 let efforts = catalog.default_model.clone().map(|model| HarnessEvent::EffortsProbed {
                     model,
                     result: Ok(resp
@@ -334,8 +331,7 @@ impl AcpHarness {
             return;
         }
         match serde_json::from_value::<NewSessionResponse>(result) {
-            // A session with no ID is no session: Lever could neither
-            // tell it from another nor load it again.
+            // Reject empty session IDs because sessions must be uniquely identifiable and reloadable.
             Ok(resp) if !resp.session_id.0.is_empty() => {
                 let sid = resp.session_id.0.as_ref().to_string();
                 let extracted = resp
@@ -467,8 +463,7 @@ impl AcpHarness {
                 }
                 self.take_effort(&session_id, resp.config_options.as_deref().unwrap_or(&[]));
                 let effort = self.session_efforts.get(&session_id).map(|e| e.current.clone());
-                // The mode it reports is its own default, not the session's:
-                // the thread keeps its own.
+                // `session/load` reports the harness default mode rather than the session's, so keep the thread's mode.
                 let modes = self.take_modes(&session_id, resp.config_options.as_deref());
                 if let (Some(cat), Some(selector)) = (catalog.as_mut(), modes.as_ref()) {
                     cat.modes = selector.modes.clone();
@@ -613,8 +608,7 @@ impl AcpHarness {
     ) {
         match serde_json::from_value::<SetSessionConfigOptionResponse>(result) {
             Ok(resp) => {
-                // What the harness says the mode is now is what it is. A
-                // harness that says nothing of it took what was asked.
+                // If `session/set_config_option` omits the mode option, treat the requested mode as accepted.
                 self.take_effort(&session_id, &resp.config_options);
                 let selector = self.take_modes(&session_id, Some(&resp.config_options));
                 match selector {
@@ -650,12 +644,7 @@ impl AcpHarness {
     ) {
         match serde_json::from_value::<SetSessionConfigOptionResponse>(result) {
             Ok(resp) => {
-                // A harness that answers with no error took the effort.
-                // What its answer says the effort is does not decide
-                // it: OpenCode, while another of its sessions works,
-                // answers with the effort the session was at, and says
-                // the new one in an update that follows. That update,
-                // as any does, says what the session is at from then on.
+                // Trust ok response for effort because OpenCode replies with the stale effort while another session runs, updating via notification.
                 self.take_modes(&session_id, Some(&resp.config_options));
                 let told = match extract_effort(&resp.config_options) {
                     Some((selector, cid)) => {

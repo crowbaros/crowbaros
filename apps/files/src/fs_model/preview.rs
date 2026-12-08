@@ -244,10 +244,8 @@ pub fn thumbnail_choices(
 }
 
 pub fn read_text_preview(path: &Path, max_bytes: usize, max_lines: usize) -> Option<String> {
-    // Opening without blocking, then checking the kind, keeps a pipe named like a text file
-    // from freezing the window.
+    // Use a non-blocking regular-file read so a FIFO named like text never stalls the preview.
     let buf = crowbar_fs::read_regular_prefix(path, max_bytes as u64).ok()?;
-    // Reject binary files containing NUL bytes.
     if buf.contains(&0) {
         return None;
     }
@@ -306,10 +304,10 @@ mod tests {
         .map(image_entry)
         .collect();
         let size_of = |e: &Entry| match e.name.as_str() {
-            "a.jpg" | "c.png" | "d.jpg" => Some((6_000, 5_000)), // 30 MP each
+            "a.jpg" | "c.png" | "d.jpg" => Some((6_000, 5_000)),
             "e.png" => Some((2_000, 2_000)),
-            "tall.png" => Some((100, 20_000)), // too tall for a texture
-            _ => None,                         // b.png and f.png: not decodable here
+            "tall.png" => Some((100, 20_000)),
+            _ => None,
         };
         assert_eq!(
             thumbnail_choices(&entries, THUMBNAIL_BUDGET_PIXELS, size_of),
@@ -326,7 +324,6 @@ mod tests {
         image::RgbaImage::new(3, 2).save(root.join("tiny.png")).unwrap();
         assert_eq!(still_image_size(&root.join("tiny.png")), Some((3, 2)));
 
-        // A large photo's size is read without reading the photo.
         image::RgbImage::new(5, 4).save(root.join("photo.jpg")).unwrap();
         let mut photo = fs::OpenOptions::new()
             .append(true)
@@ -335,11 +332,9 @@ mod tests {
         photo.write_all(&vec![0u8; 4 << 20]).unwrap();
         assert_eq!(still_image_size(&root.join("photo.jpg")), Some((5, 4)));
 
-        // A GIF decodes every frame, so Files never decodes one.
         image::RgbaImage::new(3, 2).save(root.join("loop.gif")).unwrap();
         assert_eq!(still_image_size(&root.join("loop.gif")), None);
 
-        // A pipe in a picture's place is passed over without blocking.
         mkfifo(&root.join("pipe.png"));
         assert_eq!(still_image_size(&root.join("pipe.png")), None);
 
@@ -359,10 +354,10 @@ mod tests {
     #[test]
     fn a_webp_size_comes_from_its_first_chunk_and_animations_are_refused() {
         let root = temp_dir("webp");
-        // Still, with EXIF (0x08) after more image data than Files reads.
+        // VP8X EXIF flag (0x08) with payload larger than IMAGE_HEADER_BYTES.
         fs::write(root.join("photo.webp"), extended_webp(4000, 3000, 0x08, 400 << 10)).unwrap();
         assert_eq!(still_image_size(&root.join("photo.webp")), Some((4000, 3000)));
-        // Animated (0x02).
+        // VP8X animation flag (0x02).
         fs::write(root.join("loop.webp"), extended_webp(640, 480, 0x02, 1024)).unwrap();
         assert_eq!(still_image_size(&root.join("loop.webp")), None);
         assert_eq!(riff_webp_first_chunk(b"RIFF\0\0\0\0WEBPVP8L"), Some(WebPStart::Simple));
@@ -376,7 +371,6 @@ mod tests {
         let root = temp_dir("fifo-preview");
         let pipe = root.join("notes.txt");
         mkfifo(&pipe);
-        // Opening a pipe with no writer would block forever without O_NONBLOCK.
         assert!(read_text_preview(&pipe, 1024, 10).is_none());
         let entry = build_entry(pipe, false).unwrap();
         assert!(!entry.is_previewable_text());
@@ -401,7 +395,6 @@ mod tests {
         }
         assert_eq!(reads, 5_000);
 
-        // A file that changed is read again, and said to have changed.
         let (_, changed) = cache.get(&paths[0], (0, 0, 2, None, 0, 0), listed, || Some((2, 2)));
         assert!(changed);
     }
@@ -410,7 +403,6 @@ mod tests {
     fn only_images_that_were_shown_are_released() {
         let set = |names: &[&str]| names.iter().map(PathBuf::from).collect::<HashSet<_>>();
         let released = images_to_release(&set(&["a", "b", "c"]), &set(&["b", "c", "d"]), &set(&["c", "gif"]));
-        // a left the screen; c changed while shown; gif changed but was never decoded.
         assert_eq!(released, set(&["a", "c"]));
     }
 

@@ -82,8 +82,6 @@ mod tests {
         assert!(!said(b"", COMPOSITOR));
     }
 
-    /// Serves one connection at a fresh socket, from a peer that sends
-    /// `data`, and says whether it rebooted.
     fn rebooted_over_socket(data: &'static [u8], compositor_uid: u32) -> bool {
         let dir = crate::sys::tests::TempDir::new();
         let path = dir.0.join("socket");

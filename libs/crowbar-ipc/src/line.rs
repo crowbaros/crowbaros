@@ -237,13 +237,10 @@ mod tests {
 
     #[test]
     fn read_bounded_line_classifies_oversized_multibyte_utf8_as_oversized() {
-        // Each 'é' is 2 bytes (0xC3 0xA9). A 9-byte limit splits the 5th 'é'
-        // at byte 10, which must report Oversized rather than an I/O UTF-8 error.
         let payload = "ééééé\n";
         let err = read_bounded_line(payload.as_bytes(), 9).unwrap_err();
         assert!(matches!(err, LineError::Oversized { limit: 9 }), "{err:?}");
 
-        // usize::MAX limit must not overflow when computing the take bound.
         let ok = read_bounded_line(b"{\"ok\":true}\n".as_slice(), usize::MAX).unwrap();
         assert_eq!(ok, "{\"ok\":true}");
     }

@@ -22,8 +22,7 @@ pub(crate) fn identity(edid: &[u8]) -> Option<String> {
     let maker: String = [letter(10)?, letter(5)?, letter(0)?].into_iter().collect();
     let product = u16::from_le_bytes([edid[10], edid[11]]);
     let serial = u32::from_le_bytes([edid[12], edid[13], edid[14], edid[15]]);
-    // The four display descriptors: 0xfc names the model, 0xff gives the
-    // serial as text.
+    // EDID display descriptors: 0xfc is model name, 0xff is serial string.
     let text = |kind: u8| {
         (0..4).find_map(|index| {
             let block = &edid[54 + 18 * index..54 + 18 * (index + 1)];

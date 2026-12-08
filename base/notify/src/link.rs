@@ -134,8 +134,7 @@ fn connect(path: &Path) -> Result<UnixStream, crowbar_ipc::frames::FrameError> {
     let mut framed = FramedStream::connect_before(path, MAX_FRAME, deadline)?;
     framed.handshake_before(VERSION_1, deadline)?;
     let stream = framed.into_inner();
-    // The handshake left its deadline on the socket. The shell may send
-    // nothing for a long time, and that is no reason to go.
+    // Clear the read timeout left by handshake_before so an idle shell does not disconnect.
     stream.set_read_timeout(None)?;
     Ok(stream)
 }
@@ -277,7 +276,6 @@ mod tests {
         let path = temp_sock("shell");
         let (on_closed, seen) = recorder();
         let link = Link::start(path.clone(), on_closed);
-        // The shell starts after the service, and then restarts.
         std::thread::sleep(Duration::from_millis(300));
         for round in 0..2u32 {
             let _ = std::fs::remove_file(&path);
@@ -321,7 +319,6 @@ mod tests {
         let _ = read_frame_bytes(&mut peer, 64).unwrap();
         write_frame(&mut peer, &json!({ "version": VERSION_1 })).unwrap();
         wait_for(|| link.connected.load(Ordering::Acquire));
-        // Longer than the handshake may take, with nothing from the shell.
         std::thread::sleep(DEADLINE + Duration::from_millis(500));
         assert!(
             link.connected.load(Ordering::Acquire),

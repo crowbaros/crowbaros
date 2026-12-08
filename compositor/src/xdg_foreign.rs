@@ -215,13 +215,10 @@ impl State {
             .get(&import)
             .and_then(|import| self.foreign.parent_given_by(import))
         else {
-            // The handle named nothing, or no longer does: the import was
-            // told so, and the request does nothing.
+            // Unknown/expired handles already notified the importer via destroyed, so ignore cleanly.
             return Ok(());
         };
-        // A toplevel may not be its own ancestor. The other client's
-        // windows decide part of the chain, so a link that would close a
-        // loop is not made, and no client is ended for it.
+        // Ignore cyclic parents without kicking the client because another client's windows form part of the chain.
         if self.is_ancestor_or_self(child, parent) {
             crate::log::debug!("xdg-foreign: surface {child} would be its own ancestor; parent not set");
             return Ok(());
@@ -230,9 +227,7 @@ impl State {
             return Ok(());
         };
         let had = xdg.toplevel.parent.replace(parent);
-        // Imports of the same window that gave this parent before hold it
-        // too. A different parent before was someone else's doing, and no
-        // import holds what replaced it.
+        // Keep prior holders only if the parent did not change; a new parent supersedes older imports.
         let holders = self.foreign.given.entry(child).or_default();
         if had != Some(parent) {
             holders.clear();

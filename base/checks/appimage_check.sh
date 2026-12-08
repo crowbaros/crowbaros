@@ -1,11 +1,4 @@
 #!/bin/sh
-# Guest script for the AppImage boot check, run as the person over SSH. It
-# makes a small AppImage the way a vendor does: the lab's pinned AppImage
-# runtime, then a squashfs of an AppDir. Then it runs it as the person. The
-# runtime mounts the squashfs through FUSE, with Base's setuid fusermount,
-# and runs the AppRun inside, which prints where it runs from and a file it
-# reads from the mount. Nothing comes from a vendor, and nothing asks for a
-# password. It leaves the home as it found it.
 
 RUNTIME=/usr/local/lib/crowbar-lab/appimage-runtime
 w=$(mktemp -d)
@@ -30,8 +23,6 @@ cat "$RUNTIME" "$w/squashfs" > "$w/check.AppImage"
 chmod 755 "$w/check.AppImage"
 echo "file $w/check.AppImage"
 
-# The runtime unmounts the squashfs when AppRun ends, so the mount it used is
-# gone after.
 out=$(timeout 60 "$w/check.AppImage" </dev/null 2>&1)
 echo "rc $?"
 printf '%s\n' "$out" | sed 's/^/run /'

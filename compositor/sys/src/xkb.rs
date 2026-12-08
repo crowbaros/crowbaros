@@ -508,7 +508,6 @@ mod tests {
                 level3: false
             })
         );
-        // Verify level 2 (AltGr) lookup works on a layout that defines level 2 symbols.
         if let Ok(intl) = Keyboard::new(&KeymapNames {
             layout: "us".into(),
             variant: "altgr-intl".into(),

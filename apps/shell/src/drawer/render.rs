@@ -520,7 +520,6 @@ impl AgentSurface {
             }))
     }
 
-    /// One folder in the project form's list of folders.
     #[allow(clippy::too_many_arguments)]
     fn folder_row(
         &self,
@@ -2015,9 +2014,6 @@ impl AgentSurface {
                     );
                 }
             }
-            // As in a turn: what the subagent said before an act shows
-            // among its acts, small and muted, and what it said after its
-            // last act is its answer.
             let parts = sub.parts();
             if !parts.work.is_empty() {
                 let mut acts_col = div().w_full().flex().flex_col().gap(px(3.));
@@ -2127,7 +2123,6 @@ impl AgentSurface {
                                 .child(tag),
                         )
                     })
-                    // The value in use has a tick, here as in the picker.
                     .when(item.current, |r| {
                         r.child(div().flex_none().child(icon("check", p.focus, 14.)))
                     })
@@ -2393,7 +2388,6 @@ impl AgentSurface {
                     .text_color(rgb(p.muted))
                     .hover(move |s| s.text_color(rgb(p.text)))
                     .when(self.picker_open, |c| c.text_color(rgb(p.text)))
-                    // The harness the thread runs on, before its Model.
                     .when_some(harness, |c, mark| {
                         c.child(thread_list::harness_icon(&mark, 14., fill, p))
                     })
@@ -2403,7 +2397,6 @@ impl AgentSurface {
             .when_some(mode, |row, mode| {
                 let name = agent::mode_name(&mode, &state.modes);
                 row.child(if full_access {
-                    // A thread that asks nothing says so where the person types.
                     chip("agent-picker-mode", "mode")
                         .flex_none()
                         .bg(rgb(style::mix(p.canvas, p.warning(), 0.16)))
@@ -2624,7 +2617,6 @@ impl AgentSurface {
         };
         let mut chips: Vec<Div> = Vec::new();
 
-        // Active Clipboard Share
         match controller.clipboard_share {
             ClipboardShareMode::Off => {}
             ClipboardShareMode::Once | ClipboardShareMode::Allowance => {
@@ -2647,7 +2639,6 @@ impl AgentSurface {
             }
         }
 
-        // Active Visual Allowances: one chip per allowance up to 2; collapse at 3+.
         let visual_open = controller.share_menu == Some(ShareMenuKind::Visual);
         if controller.visual_allowances.len() >= 3 {
             let all_windows = controller
@@ -2727,7 +2718,6 @@ impl AgentSurface {
             ));
         }
 
-        // If a one-shot visual share is also staged while allowances exist, show it too.
         if !controller.visual_allowances.is_empty()
             && let VisualShareMode::Once(target) = &controller.visual_share
         {
@@ -2753,7 +2743,6 @@ impl AgentSurface {
             ));
         }
 
-        // Active Use Shares: Allowances, live turn-uses, and staged once use share.
         let use_open = controller.share_menu == Some(ShareMenuKind::Use);
         let has_staged_once_use = controller
             .staged_once_use
@@ -2814,7 +2803,6 @@ impl AgentSurface {
             }
         }
 
-        // Live turn-scoped (`once`) use shares confirmed in Fulcrum (switch off in one click).
         for (idx, target) in controller.live_turn_uses.iter().enumerate() {
             let label = format!("Use {}", Self::visual_target_short_label(controller, target));
             let revoke = ThreadAction::RevokeUseShare(target.clone());
@@ -2847,7 +2835,6 @@ impl AgentSurface {
             ));
         }
 
-        // Staged one-shot use share (for next message) not already shown as live turn-use or allowance.
         if let Some(target) = controller.staged_once_use.as_ref()
             && !controller.use_allowances.contains(target)
             && !controller.live_turn_uses.contains(target)
@@ -4070,7 +4057,6 @@ impl AgentSurface {
         let query = self.picker_search.read(cx).text().trim().to_lowercase();
         let searching = !query.is_empty();
         let harnesses = state.picker_instances();
-        // The harnesses whose Models can be picked: a thread's own alone.
         let offering: Vec<_> = harnesses
             .iter()
             .copied()
@@ -4081,8 +4067,7 @@ impl AgentSurface {
         let active = state.active_instance();
         // The thread's Model is ticked only among the Models of its harness.
         let on_active = harness_id.is_none() || harness_id == active;
-        // What the harness the rail is on offers, once Lever has said. With
-        // no harness known, the picker lists what the drawer holds.
+        // Use the selected harness's offered models once known, or the drawer's model list if none.
         let offered: Option<&[agent::types::ModelInfo]> = match harness_id {
             Some(id) => state.offer_models(id),
             None => Some(state.models.as_slice()),
@@ -4101,8 +4086,6 @@ impl AgentSurface {
             })
             .or_else(|| providers.first().map(|each| each.id.clone()))
             .unwrap_or_default();
-        // A pick for a new thread names its harness where the person has
-        // more than one to start it on.
         let names_harness = state.thread.is_none() && offering.len() > 1;
         let pick = |instance: Option<&str>, model: &str| match instance {
             Some(instance) if names_harness => Run::PickInstanceModel {
@@ -4131,8 +4114,6 @@ impl AgentSurface {
                 .text_color(rgb(p.muted))
                 .child(text)
         };
-        // One row of a list in the picker, with a tick on the one in use
-        // and, in a search, the Model's provider after its name.
         let row = |id: String,
                    control: String,
                    label: String,
@@ -4186,11 +4167,9 @@ impl AgentSurface {
                 }))
         };
 
-        // The room each list has under its heading, past which it scrolls.
         let lists_room = picker_lists_room(window.viewport_size().height.into());
         let list_room = picker_list_room(lists_room);
-        // The harnesses, each as its icon: the picker starts here, since two
-        // harnesses may each have Models of one provider.
+        // Harness rail comes first because multiple harnesses can expose the same provider.
         let mut harness_rail = div()
             .flex_none()
             .pr(px(6.))
@@ -4200,7 +4179,6 @@ impl AgentSurface {
             .gap(px(2.))
             // Level with the first row of the lists beside it.
             .child(div().h(px(PICKER_HEADING + 4.)));
-        // What a thread runs on, for the harnesses it cannot move to.
         let stays_on = state
             .thread_harness_name
             .clone()
@@ -4267,8 +4245,6 @@ impl AgentSurface {
             );
         }
 
-        // The providers the harness has Models from. A harness that names
-        // no provider has no column of them.
         let show_providers = !(providers.len() == 1 && providers[0].id.is_empty());
         let rail = div()
             .flex_none()
@@ -4330,7 +4306,6 @@ impl AgentSurface {
         let rail = rail.child(provider_list);
 
         let search_focused = self.picker_search.focus_handle(cx).is_focused(window);
-        // The Models scroll under their heading, however many there are.
         let mut models = div()
             .id("agent-picker-models")
             .w_full()
@@ -4360,8 +4335,6 @@ impl AgentSurface {
                 .child(div().flex_1().min_w_0().child(self.picker_search.clone())),
         );
         if searching {
-            // A search looks through every harness on the rail, and says
-            // which harness and provider each Model it finds is of.
             let groups: Vec<(
                 Option<&crowbar_ipc::protocol::HarnessInstanceStatus>,
                 &[agent::types::ModelInfo],
@@ -4412,8 +4385,7 @@ impl AgentSurface {
                     );
                 }
                 for model in hits {
-                    // A Model of a harness the rail is not on is named with
-                    // its harness, since two harnesses may offer one Model.
+                    // Scope element IDs by harness when off the active rail because two harnesses can share a model ID.
                     let (id, control) = match of.filter(|of| Some(*of) != harness_id) {
                         Some(of) => (
                             format!("picker-model-{of}-{}", model.id),
@@ -4471,8 +4443,6 @@ impl AgentSurface {
             }
         }
 
-        // One of a few choices in a row: effort levels, and modes. The one in
-        // use is filled and ticked; full access is in the warning colour.
         let choice =
             |id: String, control: String, label: String, on: bool, caution: bool, run: Run, cx: &mut Context<Self>| {
                 let ink = if on && caution { p.warning() } else { p.text };
@@ -4624,7 +4594,6 @@ impl AgentSurface {
                     })),
             );
         let rule = style::hairline(p);
-        // Beside the Models where there is room, and under them where not.
         let (beside, below) = if wide {
             (Some(efforts), None)
         } else {
@@ -4939,7 +4908,6 @@ fn bubble_fill(p: Palette) -> u32 {
     }
 }
 
-/// The fill of the message box.
 fn field_fill(p: Palette) -> u32 {
     if p.is_dark() {
         style::mix(p.canvas, p.surface, 0.6)
@@ -4994,7 +4962,7 @@ fn message_bubble(text: String, p: Palette) -> Div {
         .text_size(px(style::BODY))
         .line_height(px(style::BODY_LINE))
         .text_color(rgb(p.text));
-    // Code in the bubble sits on the canvas, not on the bubble's own fill.
+    // Treat bubble fill as canvas so inline code spans contrast against the bubble.
     let mut within = p;
     within.canvas = bubble_fill(p);
     within.surface = style::mix(bubble_fill(p), p.text, 0.22);
@@ -5084,9 +5052,7 @@ pub(crate) fn act_says<'a>(outcome: Option<&'a str>, stands: &'a str) -> Vec<Act
 /// folders whose name has what the person typed. Each is its name, whether
 /// it is the way up, and its path.
 pub(crate) fn folder_rows(proj: &agent::controller::ProjectFormState, query: &str) -> Vec<(String, bool, String)> {
-    // A path typed in full is somewhere to go, not a name to narrow by: it
-    // reaches a folder the list leaves out, as a hidden one, or one past
-    // the most Lever lists.
+    // Full paths bypass list filtering so hidden folders and entries past Lever's cap remain reachable.
     if let Some(path) = typed_path(query, proj.browse_home.as_deref()) {
         return vec![(format!("Go to {}", query.trim()), false, path)];
     }
@@ -5479,8 +5445,6 @@ pub(crate) fn table_cells(rows: &[String]) -> (bool, Vec<Vec<String>>) {
         .map(|(_, row)| {
             let row = row.trim();
             let row = row.strip_prefix('|').unwrap_or(row);
-            // The pipe that ends the row, unless it is an escaped one of
-            // the last cell's.
             let row = match row.strip_suffix('|') {
                 Some(rest) if !rest.ends_with('\\') => rest,
                 _ => row,
@@ -5636,7 +5600,6 @@ fn code_block(id: String, language: Option<&str>, text: String, p: Palette, view
         )
 }
 
-/// An answer's blocks with its paragraphs at the body's size.
 fn answer_blocks(prefix: &str, text: &str, p: Palette, code: &CodeView) -> Div {
     answer_blocks_at(prefix, text, p, style::BODY, style::BODY_LINE, code)
 }
@@ -5652,7 +5615,6 @@ fn said_blocks(prefix: &str, text: &str, p: Palette, code: &CodeView) -> Div {
 /// The line height of what the Agent said between its acts.
 const SAID_LINE: f32 = 18.;
 
-/// An answer's blocks with its paragraphs at a size and line height.
 fn answer_blocks_at(prefix: &str, text: &str, p: Palette, size: f32, line: f32, code: &CodeView) -> Div {
     let mut out = div()
         .w_full()
@@ -5816,7 +5778,6 @@ impl AgentSurface {
 
     /// The mark and a name, at the start of a bar.
     fn brand(&self, name: &'static str, state: &agent::AgentState, mark: ImageSource, p: Palette) -> Div {
-        // The threads that wait for the person, as the list has them.
         let waiting = state.threads.iter().filter(|t| t.waiting && !t.archived).count();
         let trouble = if !state.configured || !state.connected {
             Some("Not reachable")
@@ -5948,10 +5909,7 @@ impl AgentSurface {
                         })),
                 );
             }
-            // A thread that is not a project works in the person's home,
-            // which is no folder worth a line under its title.
-            // The delete question may be about another thread than the one
-            // in front: the bar then names that one.
+            // Show the targeted thread when confirming deletion of a non-active thread.
             let asked = controller
                 .delete_target
                 .as_deref()
@@ -5964,6 +5922,7 @@ impl AgentSurface {
                     state.cwd.as_deref(),
                 ),
             };
+            // Omit "~" subtitle because non-project threads run in home.
             let folder = cwd
                 .filter(|cwd| !cwd.is_empty())
                 .map(|cwd| display_folder_path(cwd, controller.project.browse_home.as_deref()))
@@ -6003,8 +5962,6 @@ impl AgentSurface {
         if bar_offers_new_thread(view, layout) {
             bar = bar.child(self.new_thread_button(free, p, cx));
         }
-        // A thread with a window has an Agent's workspace the person can go
-        // to and watch.
         let workspace_thread = state
             .thread
             .clone()
@@ -6042,8 +5999,7 @@ impl AgentSurface {
             );
         }
         let popped = self.popped;
-        // YOLO mode is for the whole machine: it sits apart from the thread's
-        // controls, beside the surface's own.
+        // Separate machine-wide YOLO/surface controls from thread-scoped controls.
         bar = bar
             .child(
                 div()
@@ -6203,7 +6159,6 @@ impl AgentSurface {
     /// that asks Fulcrum for its ask; on, an amber `Root ✕` that turns it off
     /// at once.
     fn root_allowance_control(&self, state: &agent::AgentState, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        // The thread's ID, as Fulcrum's ask names it.
         let thread = state.thread.clone().unwrap_or_default();
         if state.thread_has_root_allowance() {
             let amber = yolo_amber(p);
@@ -6383,7 +6338,6 @@ impl AgentSurface {
                 .text_color(rgb(p.muted))
                 .child(text)
         };
-        // A field of the popup, with an edge that shows it has the keyboard.
         let field = |input: Entity<crowbar_ui::TextInput>, control: &'static str, glyph: Option<&'static str>| {
             let focused = input.focus_handle(cx).is_focused(window);
             div()
@@ -6740,7 +6694,6 @@ impl AgentSurface {
                     ProjectStep::Folder => "↑↓ move   Enter open   Ctrl+Enter use   Esc back",
                 }),
         );
-        // A veil over the thread, which stays where it was underneath.
         div()
             .absolute()
             .top_0()
@@ -6790,8 +6743,7 @@ impl AgentSurface {
                     .child("The Agent went on after a subagent reported"),
             );
         } else if turn.from_wait {
-            // Lever wrote this message, for a wait the thread set: it is
-            // not the person's, so it is not in a bubble of theirs.
+            // Wait-triggered turns are Lever system prompts, not user messages, so omit the user bubble.
             turn_col = turn_col.child(
                 div()
                     .w_full()
@@ -6994,8 +6946,7 @@ impl AgentSurface {
             }
             turn_col = turn_col.child(list);
         } else {
-            // What the person said into the turn never folds away with
-            // the acts around it.
+            // Keep user-steered messages visible even when acts are folded.
             for part in &parts.work {
                 if let agent::WorkPart::Steered(steer) = part {
                     turn_col = turn_col.child(message_bubble(steer.text.clone(), p));
@@ -7013,9 +6964,7 @@ impl AgentSurface {
         for sub in &turn.subagents {
             turn_col = turn_col.child(self.subagent_section(controller, turn, sub, p, cx));
         }
-        // Waiting / sending requests and Share requests dock directly above the
-        // composer; completed or withdrawn ones that have no act row to fold
-        // into keep a compact historical card in the turn.
+        // Active requests dock above the composer; only unattached finished ones render inline here.
         let is_active_req = |req: &agent::Request| {
             matches!(
                 agent::request_view(&turn.state, req),
@@ -7178,7 +7127,6 @@ impl AgentSurface {
         }
         let enabled = state.connected;
         let today = chrono::Local::now().date_naive();
-        // More than the strip shows at once: the heading says how many.
         let heading = match waits.len() {
             n if n > 3 => format!("Waiting for · {n}"),
             _ => "Waiting for".to_string(),
@@ -7254,8 +7202,6 @@ impl AgentSurface {
                         .text_color(rgb(p.muted))
                         .child(heading),
                 )
-                // Up to eight waits: past three, the rows scroll, so the
-                // message box stays in reach in the smallest window.
                 .child(
                     div()
                         .id("agent-waits-rows")
@@ -7438,9 +7384,7 @@ impl AgentSurface {
                 .flex_col()
                 .gap(px(8.))
                 .when(!self.reachable, |d| d.opacity(0.6))
-                // The picker the person just opened shows over a list a
-                // slash in the message box would bring up: the keys are in
-                // the picker's search, so the picker must be what shows.
+                // Suppress the slash menu while the picker or share menu owns keyboard input.
                 .when_some(
                     shown_list(
                         self.picker_open || controller.share_menu.is_some(),
@@ -7648,7 +7592,6 @@ impl AgentSurface {
         }
     }
 
-    /// The edge the person drags to make the drawer wider or narrower.
     fn resize_handle(&self, recessed: bool, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let grabbed = self.resize_grab.is_some();
         div()
@@ -7728,7 +7671,6 @@ impl Render for AgentSurface {
                 })
                 .collect()
         };
-        // How the person left a thread's blocks of code is that thread's.
         if self.code_thread != state.thread {
             self.code_thread = state.thread.clone();
             self.unwrapped_code.clear();
@@ -7777,8 +7719,7 @@ impl Render for AgentSurface {
         };
         let in_thread = view == View::Thread;
 
-        // The column's width is said outright: a share of a width that has a
-        // most is not laid out as that most.
+        // Compute pixel column width explicitly because GPUI percentage widths do not respect max_w alone.
         let viewport_width: f32 = window.viewport_size().width.into();
         let main_width = if split {
             viewport_width - style::SIDEBAR_WIDTH
@@ -7803,8 +7744,6 @@ impl Render for AgentSurface {
             }));
 
         if controller.confirm_delete {
-            // The thread asked about: the one in front, or the one whose row
-            // the person took Delete from.
             let target = controller.delete_target.as_deref().or(state.thread.as_deref());
             let named = target
                 .and_then(|id| state.threads.iter().find(|t| t.thread == id))
@@ -8304,8 +8243,7 @@ impl Render for AgentSurface {
             .flex()
             .key_context("AgentSurface")
             .track_focus(&self.focus)
-            // While a row's menu is up the keyboard stays with it: Tab moves
-            // to nothing behind the menu.
+            // Trap Tab navigation while a thread row menu is open.
             .on_action(cx.listener(|this, _: &Next, w, cx| {
                 if this.thread_menu.is_none() {
                     w.focus_next(cx);
@@ -8337,8 +8275,7 @@ impl Render for AgentSurface {
                     this.dispatch_intent(AgentIntent::TakeMenuRow, w, cx);
                 }
             }))
-            // Enter is bound to an action here, which comes before the keys:
-            // a row's menu and the field a title is named in take it first.
+            // GPUI dispatches bound actions (SendMessage) before on_key_down, so intercept menu/rename first.
             .on_action(cx.listener(|this, _: &SendMessage, w, cx| {
                 if this.thread_menu.is_some() {
                     this.thread_menu_key("enter", w, cx);
@@ -8354,8 +8291,6 @@ impl Render for AgentSurface {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
                 let key = event.keystroke.key.as_str();
                 let modifiers = &event.keystroke.modifiers;
-                // A row's menu takes the keys while it is up, and the field a
-                // title is named in takes Enter and Escape.
                 if this.thread_menu.is_some() {
                     if this.thread_menu_key(key, w, cx) {
                         cx.stop_propagation();
@@ -8394,11 +8329,8 @@ impl Render for AgentSurface {
                 }
                 if form_open {
                     let plain = should_take_composer_enter(event.is_held, &event.keystroke.modifiers, true);
-                    // A key the popup takes goes no further. Any other is
-                    // the field's: a letter typed, or a move of its caret.
                     let mut taken = true;
                     match (this.project_step, key) {
-                        // Escape is a step back, and out of the popup from its first.
                         (_, "escape") => this.project_back(w, cx),
                         (ProjectStep::Sources | ProjectStep::Folder, "up" | "down") => {
                             let rows = if this.project_step == ProjectStep::Sources {
@@ -8409,7 +8341,6 @@ impl Render for AgentSurface {
                             };
                             if rows > 0 {
                                 this.project_row = stepped_row(this.project_row, rows, key == "up");
-                                // The row the keys are on is always in view.
                                 if this.project_step == ProjectStep::Folder {
                                     this.project_scroll.scroll_to_item(this.project_row);
                                 }
@@ -8569,8 +8500,7 @@ impl Render for AgentSurface {
                 root.child(self.resize_handle(controller.share_menu.is_some() || self.picker_open, p, cx))
             })
             .when(resizing, |root| {
-                // While the edge is held, the pointer is followed wherever it
-                // goes on the display, not only over the edge.
+                // Capture window-wide mouse moves while resizing so drags off the thin handle keep tracking.
                 root.child(
                     canvas(
                         |_, _, _| {},
@@ -8663,14 +8593,11 @@ mod tests {
             Some("Unsupported version")
         );
         assert_eq!(says("claude-code", "not-signed-in", false), Some("Not signed in"));
-        // Lever listed its Models all the same: there is something to pick.
         assert_eq!(says("claude-code", "not-signed-in", true), None);
-        // OpenCode's free hosted Models need no sign-in.
         assert_eq!(
             instance_trouble(&instance("opencode", "not-signed-in", true, true), false),
             None
         );
-        // A thread's harness that was switched off, on the thread's rail.
         assert_eq!(
             instance_trouble(&instance("opencode", "signed-in", false, false), true),
             Some("Off")
@@ -8688,7 +8615,6 @@ mod tests {
             starred: false,
             added: false,
         };
-        // The picker lowers what was typed before it looks.
         assert!(model_matches(&model, Some("Claude Work"), "opus"));
         assert!(model_matches(&model, Some("Claude Work"), "claude-opus"));
         assert!(model_matches(&model, Some("Claude Work"), "anthropic"));
@@ -8733,7 +8659,6 @@ mod tests {
             requests: vec![
                 request("r1", Some("a1"), RequestState::Answered),
                 request("r2", Some("a1"), RequestState::Waiting),
-                // No act the thread shows: it keeps its card.
                 request("r3", Some("gone"), RequestState::Answered),
                 request("r4", None, RequestState::Withdrawn),
             ],
@@ -8855,18 +8780,14 @@ mod tests {
             queued: Vec::new(),
         };
         assert!(offers_send_again(&failed, true, true, ""));
-        // Nor a turn a wait started: its message is Lever's, not the person's.
         let from_wait = Turn {
             from_wait: true,
             ..failed.clone()
         };
         assert!(!offers_send_again(&from_wait, true, true, ""));
-        // Not an earlier turn, not while nothing can be sent, and not over
-        // what the person has begun to type.
         assert!(!offers_send_again(&failed, false, true, ""));
         assert!(!offers_send_again(&failed, true, false, ""));
         assert!(!offers_send_again(&failed, true, true, "something else"));
-        // Not a turn the harness began, or one that did not fail.
         let harness = Turn {
             from_harness: true,
             from_wait: false,
@@ -8888,7 +8809,6 @@ mod tests {
         assert_eq!(&line.text[line.spans[0].range.clone()], "cargo build --release");
         assert!(line.spans[0].look.code);
 
-        // One backtick alone, and two with nothing between, stay as typed.
         assert_eq!(code_spans("a ` b").text, "a ` b");
         assert!(code_spans("a ` b").spans.is_empty());
         assert_eq!(code_spans("a `` b").text, "a `` b");
@@ -8996,8 +8916,6 @@ mod tests {
         assert_eq!(working_act.display_kind_label(), "Desktop");
         assert_eq!(working_act.display_title(), "Checking desktop context");
 
-        // Non-MCP acts whose path or command happens to end with `desktop_context`
-        // must not be rewritten.
         let file_read = Act {
             id: "a-read".into(),
             kind: "read".into(),
@@ -9021,8 +8939,6 @@ mod tests {
         assert!(!shell_cmd.is_desktop_context());
         assert_eq!(shell_cmd.display_kind_label(), "Command");
 
-        // `kind == "read"` matches only `crowbar`-prefixed MCP names (not plain files),
-        // and failed desktop_context acts avoid past-tense "Checked".
         let read_mcp = Act {
             id: "a-mcp-read".into(),
             kind: "read".into(),
@@ -9222,7 +9138,6 @@ mod tests {
             Some("Desktop · 1 change")
         );
 
-        // When both initial turn baseline and steer delta are present, both are listed in order.
         turn.context = Some(DesktopContext {
             workspace: 1,
             active: None,
@@ -9284,12 +9199,9 @@ mod tests {
         let places =
             |folded: usize| -> Vec<usize> { work_shown(&work, folded).into_iter().map(|(ix, _)| ix).collect() };
         assert_eq!(places(0), vec![0, 1, 2, 3, 4, 5], "with none folded, all of it shows");
-        // The words before a folded act fold with it; the person's message
-        // stays, and so do the words before the first act that shows.
         assert_eq!(places(1), vec![2, 3, 4, 5]);
         assert_eq!(places(2), vec![2, 4, 5]);
         assert_eq!(places(3), vec![2]);
-        // Each part keeps its place in the work, whatever is folded.
         assert_eq!(work_shown(&work, 2)[1], (4, agent::WorkPart::Said("Third.")));
     }
 
@@ -9316,7 +9228,6 @@ mod tests {
         assert_eq!(typed_path(" /srv/data ", home).as_deref(), Some("/srv/data"));
         assert_eq!(typed_path("~/.config", home).as_deref(), Some("/home/crowbar/.config"));
         assert_eq!(typed_path("~", home).as_deref(), Some("/home/crowbar"));
-        // A name is a name: part of one, a `~` in one, and `~` with no home known.
         assert_eq!(typed_path("code", home), None);
         assert_eq!(typed_path("~backup", home), None);
         assert_eq!(typed_path("~/.config", None), None);
@@ -9337,14 +9248,12 @@ mod tests {
             ],
             ..ProjectFormState::default()
         };
-        // Words narrow the list; the way up stays.
         let narrowed = folder_rows(&proj, "co");
         assert_eq!(narrowed.len(), 2);
         assert_eq!(
             narrowed[1],
             ("Code/".to_string(), false, "/home/crowbar/Code".to_string())
         );
-        // A hidden folder is not listed, and a path to it is one row that goes there.
         assert_eq!(
             folder_rows(&proj, "~/.config"),
             [(
@@ -9361,7 +9270,6 @@ mod tests {
         assert_eq!(settings_line(false, false, true), SettingsLine::Nothing);
         assert_eq!(settings_line(true, true, true), SettingsLine::Status);
         assert_eq!(settings_line(true, false, true), SettingsLine::Controls { live: true });
-        // Out of reach, the Model and mode still show, and open nothing.
         assert_eq!(
             settings_line(true, false, false),
             SettingsLine::Controls { live: false }
@@ -9371,19 +9279,15 @@ mod tests {
     #[test]
     fn the_pickers_lists_fit_a_small_window_and_the_keys_go_round_a_list() {
         use super::{picker_list_room, picker_lists_room, stepped_row};
-        // The least window the surface has, 480 tall: three rows, and the rest scrolls.
         assert_eq!(picker_lists_room(480.), 106.);
         assert!(picker_lists_room(760.) > picker_lists_room(480.));
         assert_eq!(picker_lists_room(4000.), 420.);
-        // Each list scrolls under its own heading: a long provider's Models
-        // are all there, twelve and more, in the room the picker has.
         assert_eq!(picker_list_room(picker_lists_room(480.)), 70.);
         assert_eq!(picker_list_room(picker_lists_room(4000.)), 384.);
 
         assert_eq!(stepped_row(0, 5, false), 1);
         assert_eq!(stepped_row(4, 5, false), 0);
         assert_eq!(stepped_row(0, 5, true), 4);
-        // A row past the end, as after the list was narrowed, counts as the last.
         assert_eq!(stepped_row(9, 5, true), 3);
         assert_eq!(stepped_row(3, 0, false), 0);
     }
@@ -9403,11 +9307,8 @@ mod tests {
             .map(String::from)
             .to_vec();
         let (_, cells) = table_cells(&rows);
-        // The pipe stays escaped: the line's own reading shows it as a pipe.
         assert_eq!(cells[0], [r"`a\|b`", "matches either letter"]);
-        // A backslash that is itself escaped does not escape the pipe after it.
         assert_eq!(cells[1], [r"a\\", "b"]);
-        // An escaped pipe that ends the last cell is not the row's end.
         let (_, cells) = table_cells(&[r"| a | b\|".to_string()]);
         assert_eq!(cells[0], ["a", r"b\|"]);
     }
@@ -9437,13 +9338,10 @@ mod tests {
         let d1 = VisualShareTarget::Display("Virtual-1".into());
         let targets = vec![w1.clone(), w2.clone(), d1.clone()];
 
-        // ADR 0044: with multiple unshared windows and no pending request,
-        // highlight the active window (`visual_picker_target`), not row 0.
         let mut snap = AgentController::new(true).render_snapshot();
         snap.visual_picker_target = Some(w2.clone());
         assert_eq!(initial_visual_share_row(&snap, &targets), 1);
 
-        // A pending unshared Requested target takes precedence over the active window.
         snap.state.turns.push(Turn {
             turn: 1,
             message: "check display".into(),
@@ -9475,11 +9373,9 @@ mod tests {
         });
         assert_eq!(initial_visual_share_row(&snap, &targets), 2);
 
-        // Once the requested target is already allowed, fall back to the active window.
         snap.visual_allowances.push(d1);
         assert_eq!(initial_visual_share_row(&snap, &targets), 1);
 
-        // Scroll child index skips section headings for both windows and displays.
         assert_eq!(visual_share_scroll_child_index(2, 0), 1);
         assert_eq!(visual_share_scroll_child_index(2, 1), 2);
         assert_eq!(visual_share_scroll_child_index(2, 2), 4);

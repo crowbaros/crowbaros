@@ -120,8 +120,7 @@ impl DirFileWatcher {
                 } else if self.wd == Some(event.wd) {
                     if event.mask & (libc::IN_DELETE_SELF | libc::IN_MOVE_SELF | libc::IN_IGNORED) != 0 {
                         needs_rearm = true;
-                        // Force `rearm()` to reinstall on the current inode even if the
-                        // directory was moved aside and recreated at the same pathname.
+                        // Clear watched_path so rearm() re-attaches even if the dir was recreated at the same path.
                         self.watched_path = None;
                         if event.mask & libc::IN_IGNORED != 0 {
                             self.wd = None;
@@ -323,7 +322,6 @@ fn wait_change_generic<W: SnapshotWatcher>(instance: &mut W, timeout: Duration) 
         if !instance.watcher_mut().drain_changed() {
             continue;
         }
-        // Brief coalescing window so paired writes collapse into one snapshot.
         let settle_until = Instant::now() + COALESCE_WINDOW;
         while let Some(rem) = settle_until.checked_duration_since(Instant::now()) {
             let ms = rem.as_millis().min(i32::MAX as u128) as libc::c_int;
@@ -719,7 +717,6 @@ mod tests {
         assert_eq!(app1.wallpaper, Wallpaper::Nightwatch);
         assert_eq!(snap1.active_theme.theme_id, "nullkeel-light");
 
-        // Changing reduced_motion alone also triggers a watcher update.
         set(
             &paths,
             &AppearanceSetArgs {
@@ -754,15 +751,11 @@ mod tests {
 
         let mut watcher = AppearanceWatcher::new(paths.clone()).unwrap();
 
-        // Move the watched directory aside and immediately recreate a fresh directory
-        // at the exact same pathname before the watcher drains inotify events.
         let moved = root.join("xdg/crowbaros-old");
         fs::rename(paths.config_dir(), &moved).unwrap();
         fs::create_dir_all(paths.config_dir()).unwrap();
 
-        // Drain the IN_MOVE_SELF rearm; this may or may not produce an immediate
-        // snapshot depending on timing, so ignore any intermediate snapshot and
-        // verify a subsequent write into the replacement directory is observed.
+        // Drain any timing-dependent IN_MOVE_SELF snapshot before testing writes to the new directory.
         let _ = watcher.wait_change(Duration::from_millis(200));
 
         set(

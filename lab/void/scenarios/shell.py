@@ -12,10 +12,7 @@ import guest
 def boot_lock_and_base_checks(session, built):
     """Verify locked boot, run Base boot checks, check binaries, and unlock."""
     shell_log = session.shell_log
-    # The session starts locked, and only the unlock helper's word, on the
-    # person's password, unlocks it. The lock screen takes the password
-    # at once, with no chord first. Seen before Base's checks, which
-    # restart the compositor's service.
+    # Check locked boot and stillness before session.base_checks(), which restarts the compositor service.
     session.wait('the session starts locked',
                  lambda: session.snapshot().get('locked') and 'SHELL lock open=true' in shell_log())
     session.capture('00-locked-at-boot')
@@ -217,8 +214,7 @@ def launcher_popovers_and_locks(session):
     session.wait('the launcher takes the keyboard without a click', lambda: not session.snapshot()['active']['address'])
     session.type('studiosettings')
     session.capture('01-launcher-filtered')
-    # Chromium sorts ahead of Studio Settings when the query is empty.
-    # Enter must launch Studio Settings from the filtered list.
+    # Chromium sorts ahead of Studio Settings when unfiltered, so Enter proves filtering took effect.
     session.key('ret')
     settings = session.wait('the launcher query starts Studio Settings',
                             lambda: next((c for c in session.snapshot()['clients'] if c['class'] == settings_class), None))
@@ -228,10 +224,9 @@ def launcher_popovers_and_locks(session):
     session.key('ctrl', 'q')
     session.wait('Studio Settings closes after the launcher check',
                  lambda: not any(c['class'] == settings_class for c in session.snapshot()['clients']))
-    session.click(680, 935)  # Return focus to Terminal before checking the lock.
+    session.click(680, 935)
     session.wait('Terminal has the keyboard again',
                  lambda: session.snapshot()['active']['address'] == terminal['address'])
-    # Quick Settings and Calendar popovers in Dark theme, verifying focus restoration.
     qs_opens = shell_log().count('SHELL quick-settings open=true')
     session.click(1259, 12)  # Top-right Quick Settings control
     session.wait('Quick Settings opens from the bar',
@@ -269,8 +264,7 @@ def launcher_popovers_and_locks(session):
     session.capture('01-locked')
     session.check('Super+L locks the session and shows the lock screen',
                   session.snapshot()['locked'] and 'SHELL lock open=true' in shell_log())
-    # With the right password typed, the chord's Enter would send it, if
-    # it reached the lock screen.
+    # Type the real password first so Ctrl+Alt+Enter would unlock if Enter leaked to the lock screen.
     session.type('crowbar')
     session.key('ctrl', 'alt', 'ret')
     time.sleep(1)
@@ -334,8 +328,7 @@ def reboot_persistence_and_light_popovers(session, saved):
     session.check("the person writes a file in their home",
                   session.run(f"stat -c %U {kept}").strip() == person)
     followed = session.shell_log().count('SHELL appearance theme=Light')
-    # Persist non-default values without applying them. Only startup
-    # restoration can make these live after the compositor is recreated.
+    # Write non-default JSON files without calling configure_* so only reboot startup restoration can apply them.
     saved_input = {'schema_version': 1, 'layout': 'gb', 'repeat_rate': 40,
                    'repeat_delay': 300, 'pointer_speed': 4, 'natural_scroll': True}
     saved_power = {'schema_version': 1, 'lock_after_secs': 600, 'suspend_after_secs': 1800}
@@ -390,7 +383,6 @@ for name, original in {original_files!r}.items():
     session.check('the shell follows the saved appearance after the reboot', True)
     session.check("the file in the person's home survives the reboot",
                   session.run(f'cat {kept}').strip() == token)
-    # Verify Quick Settings, OSD auto-dismiss, Calendar, and zero idle frames in Light theme
     qs_light = session.shell_log().count('SHELL quick-settings open=true')
     session.click(1259, 12)
     session.wait('Quick Settings opens in Light theme',

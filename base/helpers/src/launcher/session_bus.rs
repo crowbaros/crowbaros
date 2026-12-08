@@ -270,8 +270,7 @@ mod tests {
         let _ = std::fs::remove_file(&socket);
         let _listener = UnixListener::bind(&socket).unwrap();
         std::thread::sleep(Duration::from_secs_f64(seconds));
-        // Ends while it still listens, as a bus does, and not after the
-        // test harness has closed the socket and reported.
+        // Exit while still listening like a real bus, before the test harness drops the socket.
         std::process::exit(0);
     }
 
@@ -289,7 +288,6 @@ mod tests {
     fn an_older_bus_that_still_answers_is_not_taken_for_the_new_one() {
         let dir = TempDir::new();
         let path = dir.0.join("bus");
-        // An older bus, shutting down, still answers at the socket.
         let _older = UnixListener::bind(&path).unwrap();
         let short = Duration::from_millis(200);
         let mut silent = Command::new("/bin/sleep").arg("5").spawn().unwrap();
@@ -298,7 +296,7 @@ mod tests {
         let _ = silent.kill();
         let _ = silent.wait();
         let mut failed = Command::new("/bin/false").spawn().unwrap();
-        // Until it has exited, and is not yet reaped.
+        // Wait until /bin/false becomes a zombie so try_wait observes its exit without racing.
         let stat = format!("/proc/{}/stat", failed.id());
         while !std::fs::read_to_string(&stat).is_ok_and(|s| s.rsplit(") ").next().is_some_and(|f| f.starts_with('Z'))) {
             std::thread::sleep(Duration::from_millis(10));
@@ -311,8 +309,6 @@ mod tests {
     fn a_new_bus_starts_once_an_older_one_that_still_answers_has_gone() {
         let dir = TempDir::new();
         let path = dir.0.join("bus");
-        // An older bus, shutting down: it answers for a moment, and then
-        // deletes its socket on its way out.
         let older = UnixListener::bind(&path).unwrap();
         let going = {
             let path = path.clone();
@@ -346,8 +342,7 @@ mod tests {
         let path = dir.0.join("bus");
         drop(UnixListener::bind(&path).unwrap());
         assert!(path.exists());
-        // Another test's fork may hold the listener for a moment, until it
-        // runs its program.
+        // Wait out any parallel test's fork holding the inherited socket fd before exec closes it.
         let refused = Instant::now() + Duration::from_secs(2);
         while UnixStream::connect(&path).is_ok() && Instant::now() < refused {
             std::thread::sleep(Duration::from_millis(10));
@@ -381,7 +376,6 @@ mod tests {
         )
         .unwrap_err();
         assert!(never.contains("did not answer"), "{never}");
-        // Stopped, and reaped: the process is gone.
         assert!(!Path::new(&format!("/proc/{}", pid.unwrap())).exists());
         let missing = start(&mut || Command::new("/nonexistent/dbus-daemon").spawn(), &path, QUICK).unwrap_err();
         assert!(missing.starts_with("The session bus could not start"), "{missing}");
@@ -391,7 +385,6 @@ mod tests {
     fn a_bus_that_exits_is_started_again_and_each_restart_is_logged() {
         let dir = TempDir::new();
         let path = dir.0.join("bus");
-        // Stand-in buses that answer, and exit a moment later.
         let mut starts = 0;
         let mut start_bus = || {
             starts += 1;
@@ -409,8 +402,7 @@ mod tests {
         );
         let _ = last.unwrap().wait();
         assert_eq!(starts, 3);
-        // A bus that is exiting has closed its socket a moment before it
-        // can be reaped, so the watcher may find it silent rather than gone.
+        // An exiting bus closes its socket before reaping, so watch may log exit or silent-stop; both end with exit status: 0.
         let exits = logged.iter().filter(|l| l.ends_with(": exit status: 0")).count();
         let again = logged
             .iter()
@@ -423,11 +415,9 @@ mod tests {
     fn a_bus_whose_socket_is_taken_from_it_is_stopped_and_started_again() {
         let dir = TempDir::new();
         let path = dir.0.join("bus");
-        // Stand-in buses that run until stopped.
         let mut spawn = || stand_in(&path, 30.0);
         let first = start(&mut spawn, &path, QUICK).unwrap();
         let pid = first.id();
-        // An older bus, shutting down, deletes the socket the new one bound.
         std::fs::remove_file(&path).unwrap();
         let mut logged = Vec::new();
         let mut last = keep_running(
@@ -504,7 +494,6 @@ mod tests {
         .unwrap();
         let mut alex = person(&home.0);
         alex.uid = sys::uid();
-        // As `daemon_command`, with the test's configuration for `--session`.
         let mut start_bus = || {
             let mut command = app::app_command(DAEMON, &alex, "C.UTF-8");
             command

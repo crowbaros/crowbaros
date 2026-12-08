@@ -117,8 +117,7 @@ fn inline(source: &str, look: &Look, out: &mut Line) {
             b'`' => {
                 let ticks = rest.bytes().take_while(|b| *b == b'`').count();
                 let fence = &rest[..ticks];
-                // Code closes on as many ticks as opened it, and holds
-                // whatever is between as it is.
+                // CommonMark: close only on an exact-length run of backticks.
                 let close = rest[ticks..].match_indices(fence).map(|(i, _)| i).find(|i| {
                     let after = ticks + i + ticks;
                     !rest[after..].starts_with('`') && !rest[..ticks + i].ends_with('`')
@@ -204,7 +203,6 @@ fn inline(source: &str, look: &Look, out: &mut Line) {
                 let end = rest
                     .find(|c: char| c.is_whitespace() || c == '<' || c == '>')
                     .unwrap_or(rest.len());
-                // What ends a sentence is not part of the address.
                 let address = rest[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', '\'', '"']);
                 if address.len() > "https://".len() {
                     flush!(at);
@@ -303,7 +301,6 @@ pub fn blocks(source: &str) -> Vec<Block> {
             end_paragraph(&mut paragraph, &mut out);
             let mut text = String::new();
             for inner in lines.by_ref() {
-                // A fence closes on a line of its own mark, as long or longer.
                 if fence(inner).is_some_and(|(close, rest)| close.starts_with(mark) && rest.is_empty()) {
                     break;
                 }
@@ -327,8 +324,6 @@ pub fn blocks(source: &str) -> Vec<Block> {
         } else if let Some((depth, marker, text)) = list_item(raw) {
             end_paragraph(&mut paragraph, &mut out);
             let mut said = text.to_string();
-            // What follows an item, further in and with no marker of its
-            // own, is more of the item.
             while let Some(next) = lines.peek() {
                 if next.trim().is_empty()
                     || !next.starts_with(' ')
@@ -426,7 +421,6 @@ mod tests {
         );
         assert_eq!(spans("__strong__ and _soft_"), [pair("strong", "s"), pair("soft", "e")]);
         assert_eq!(spans("~~gone~~"), [pair("gone", "k")]);
-        // One look inside another has both.
         assert_eq!(
             spans("**a *b* c**"),
             [pair("a ", "s"), pair("b", "se"), pair(" c", "s")]
@@ -441,7 +435,6 @@ mod tests {
             ("run ls -la now".into(), vec![pair("ls -la", "c")])
         );
         assert_eq!(spans("`a **b** _c_`"), [pair("a **b** _c_", "c")]);
-        // Two ticks hold a tick, and a space each side is the fence's.
         assert_eq!(spans("`` a`b ``"), [pair("a`b", "c")]);
         assert_eq!(spans("**`bold code`**"), [pair("bold code", "sc")]);
     }
@@ -462,7 +455,6 @@ mod tests {
                 ("https://example.org/b", "https://example.org/b")
             ]
         );
-        // Brackets that are no link are brackets.
         assert_eq!(super::line("an [aside] and a[0](x y)").spans, []);
     }
 
@@ -539,7 +531,6 @@ mod tests {
                 Block::Paragraph(line("Done.")),
             ]
         );
-        // An answer still being written: the fence is not closed yet.
         assert_eq!(
             blocks("```\nfn main() {"),
             [Block::Code {
@@ -547,7 +538,6 @@ mod tests {
                 text: "fn main() {".into()
             }]
         );
-        // A longer fence holds a shorter one, and tildes fence too.
         assert_eq!(
             blocks("````md\n```\ninner\n```\n````\n~~~\ntilde\n~~~"),
             [

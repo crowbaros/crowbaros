@@ -540,8 +540,7 @@ pub(crate) fn format_tool_result_detail(title: &str, content: Option<&Value>, is
     if trimmed.is_empty() {
         return None;
     }
-    // Keep non-error details bounded so massive file reads/outputs don't bloat SQLite,
-    // while preserving error explanations.
+    // Bound non-error details so huge reads do not bloat SQLite while keeping error messages intact.
     let bounded = if !is_error && trimmed.len() > 16 * 1024 {
         let prefix: String = trimmed.chars().take(4096).collect();
         format!("{prefix}\n…")

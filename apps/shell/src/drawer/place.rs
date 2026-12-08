@@ -260,7 +260,6 @@ mod tests {
         assert_eq!(clamp_width(1280., 100.), MIN_WIDTH);
         assert_eq!(clamp_width(1280., 5000.), 1280. - ROOM_BESIDE);
         assert_eq!(clamp_width(1280., 900.4), 900.);
-        // A display narrower than the least: the drawer is as wide as it.
         assert_eq!(clamp_width(300., 900.), 300.);
         assert_eq!(drawer_width(1280., Some(0.01)), MIN_WIDTH);
         assert_eq!(drawer_width(1280., Some(1.)), 1160.);
@@ -270,8 +269,6 @@ mod tests {
     fn dragging_the_edge_left_widens_the_drawer_by_as_far_as_the_pointer_moved() {
         assert_eq!(dragged_width(427., -200.), 627.);
         assert_eq!(dragged_width(427., 40.), 387.);
-        // Each move is measured from the press, so one far move and many
-        // small ones to the same place give the same width.
         let steps = [-50., -120., -200.].map(|moved| dragged_width(427., moved));
         assert_eq!(steps[2], dragged_width(427., -200.));
         assert_eq!(clamp_width(1280., dragged_width(427., 400.)), MIN_WIDTH);
@@ -279,13 +276,9 @@ mod tests {
 
     #[test]
     fn the_drawers_limit_follows_a_display_that_changed_its_size() {
-        // The display went from 1920 to 1280 wide while the drawer was up:
-        // the widest the drawer may be is from the display as it is now.
         let now = display_width_now(1920., Some(1280.));
         assert_eq!(now, 1280.);
         assert_eq!(clamp_width(now, 1800.), 1280. - ROOM_BESIDE);
-        // With nothing reported, or nothing a display could be, the width
-        // the summon said stands.
         assert_eq!(display_width_now(1920., None), 1920.);
         assert_eq!(display_width_now(1920., Some(0.)), 1920.);
         assert_eq!(display_width_now(1920., Some(f32::NAN)), 1920.);
@@ -296,7 +289,6 @@ mod tests {
         assert_eq!(fraction_for(1280., 427.), None);
         assert_eq!(fraction_for(1280., 640.), Some(0.5));
         assert_eq!(fraction_for(0., 640.), None);
-        // On another display the same part gives the same share.
         assert_eq!(drawer_width(2560., fraction_for(1280., 640.)), 1280.);
     }
 
@@ -310,9 +302,7 @@ mod tests {
                 popped: true
             }
         );
-        // Nothing saved, as the launcher service says it.
         assert_eq!(from_value(&serde_json::Value::Null), DrawerPlace::default());
-        // A width that is no part of a display is dropped; the rest stands.
         let place = from_value(&serde_json::json!({"fraction": 7, "popped": true}));
         assert_eq!(
             place,
@@ -321,7 +311,6 @@ mod tests {
                 popped: true
             }
         );
-        // With no launcher service and no file, nothing is kept or read.
         let nowhere = Keeper::Nowhere;
         nowhere.keep(place);
         assert_eq!(nowhere.read(), DrawerPlace::default());
@@ -342,7 +331,6 @@ mod tests {
             let _ = gate.recv();
         });
 
-        // The first save is slow. Three more widths are left while it runs.
         assert_eq!(saver.generation(), 0);
         saver.save(wide(0.3));
         assert_eq!(saver.generation(), 1);
@@ -353,7 +341,6 @@ mod tests {
         assert_eq!(saver.generation(), 4);
         go.send(()).unwrap();
 
-        // The next save is the last width left, and no older one follows it.
         assert_eq!(saved.recv_timeout(Duration::from_secs(5)), Ok(wide(0.6)));
         go.send(()).unwrap();
         assert!(saved.recv_timeout(Duration::from_millis(150)).is_err());

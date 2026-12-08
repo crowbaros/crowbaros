@@ -715,7 +715,6 @@ impl ThreadWayland {
     }
 
     pub fn bind_new_outputs(&mut self) -> Result<(), WireFailure> {
-        // Bind any wl_output global we haven't bound yet by checking total count.
         let output_globals: Vec<Global> = self
             .raw
             .globals

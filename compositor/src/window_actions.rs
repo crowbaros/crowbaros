@@ -308,9 +308,7 @@ impl State {
         let keyboard = self.keyboard_windows();
         match *action {
             Action::Show(workspace) => {
-                // Showing any of the nine ends the person's visit to an
-                // Agent's workspace, which takes the keyboard from a window
-                // there.
+                // Showing a workspace ends any agent-workspace visit and takes keyboard focus from windows there.
                 let ends_visit = self.agent_workspaces.visit.is_some_and(|visit| {
                     keyboard
                         .iter()
@@ -324,8 +322,7 @@ impl State {
                 keyboard.contains(&window) && self.workspace_of(window) != Some(workspace)
             }
             Action::Focus(window) => self.seat.keyboard_focus.map(|focus| self.root_of(focus)) != Some(window),
-            // A close is the app's to answer, and its answer may be a window
-            // of its own that takes the keyboard, as "Save changes?" does.
+            // Count Close as moving keyboard because apps may open a prompt (e.g. "Save changes?") that takes focus.
             Action::Close(_) => true,
         }
     }
@@ -344,7 +341,6 @@ impl State {
         }
     }
 
-    /// Carries out one action for a client, or says why not.
     fn carry_out(&mut self, client_id: ClientId, action: Action) -> Result<(), (Refusal, &'static str)> {
         if self.locked() {
             return Err(LOCKED);

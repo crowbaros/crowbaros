@@ -59,10 +59,7 @@ BOOT_ROOT_EXACT = {
 SAFE_LOG_RE = re.compile(rb"[^A-Za-z0-9._/-]")
 
 
-# Surfaces whose production Rust source is scanned directly by
-# `libs/crowbar-actions/tests/suite/parity.rs`. Changes to any of these apps
-# must also run `crowbar-actions` tests (without pulling in unrelated
-# reverse-dependents of `crowbar-actions`).
+# Surfaces scanned by libs/crowbar-actions/tests/suite/parity.rs must trigger crowbar-actions without its unrelated dependents.
 PARITY_SCANNED_APPS = (
     "crowbaros-monitor",
     "crowbaros-shell",
@@ -93,7 +90,6 @@ def load_workspace_graph(repo_root):
     workspace = tomllib.loads(root_manifest.read_text()).get("workspace", {})
     members = workspace.get("members", [])
 
-    # member_dir (posix str) -> package name, and package name -> member_dir
     dir_to_pkg = {}
     pkg_to_dir = {}
     raw_manifests = {}
@@ -110,8 +106,6 @@ def load_workspace_graph(repo_root):
         pkg_to_dir[pkg] = norm
         raw_manifests[pkg] = data
 
-    # Build forward and reverse dependency edges among workspace packages
-    # plus external sentinel "fulcrum-wire" for compositor/wire and compositor/protocols.
     rev_deps = {pkg: set() for pkg in pkg_to_dir}
     rev_deps["fulcrum-wire"] = set()
     direct_gpui = set()
@@ -127,7 +121,6 @@ def load_workspace_graph(repo_root):
             if dep_name in rev_deps:
                 rev_deps[dep_name].add(pkg)
             elif isinstance(spec, dict) and "path" in spec:
-                # Resolve path dependency in case crate key differs from package name.
                 target_dir = (repo_root / pkg_to_dir[pkg] / spec["path"]).resolve()
                 try:
                     rel = target_dir.relative_to(repo_root.resolve()).as_posix()
@@ -138,13 +131,10 @@ def load_workspace_graph(repo_root):
                 elif rel == "compositor/wire":
                     rev_deps["fulcrum-wire"].add(pkg)
 
-    # `crowbar-agent`'s integration test spawns the built `crowbar-lever` and
-    # `crowbar-stub-harness` binaries, so changes to `crowbar-lever` must test
-    # `crowbar-agent` too.
+    # crowbar-agent integration tests spawn crowbar-lever and crowbar-stub-harness binaries.
     if "crowbar-lever" in rev_deps and "crowbar-agent" in rev_deps:
         rev_deps["crowbar-lever"].add("crowbar-agent")
 
-    # Transitive closure of GPUI-dependent packages.
     gpui_pkgs = set()
     queue = deque(direct_gpui)
     while queue:
@@ -156,7 +146,6 @@ def load_workspace_graph(repo_root):
             if dependent not in gpui_pkgs:
                 queue.append(dependent)
 
-    # Packages whose binaries or code go into Base's image.
     boot_pkgs = set(pkg_to_dir)
     return dir_to_pkg, rev_deps, gpui_pkgs, boot_pkgs
 
@@ -208,7 +197,7 @@ def classify(repo_root, env):
     all_pkgs = set(dir_to_pkg.values())
     non_gpui_all = sorted(all_pkgs - gpui_pkgs)
     gpui_all = sorted(gpui_pkgs)
-    # Longest member path first so lever/client matches before lever.
+    # Match longest member path first so lever/client precedes lever.
     member_prefixes = sorted(
         ((f"{d}/".encode("ascii"), pkg) for d, pkg in dir_to_pkg.items()),
         key=lambda item: len(item[0]),
@@ -246,9 +235,6 @@ def classify(repo_root, env):
             lab_scripts = True
             boot = True
             seed_pkgs |= all_pkgs
-            if f in (b".github/workflows/ci.yml", b".github/workflows/classify.py"):
-                # Workflow edits validate lab scripts, workspace crates, and boot.
-                pass
             matched = True
 
         if f in BOOT_ROOT_EXACT:
@@ -293,7 +279,7 @@ def classify(repo_root, env):
                 break
 
         if not matched:
-            # Unknown non-doc file: fail safe by running lab scripts and all workspace crates.
+            # Fail safe on unknown non-doc files by running lab scripts and all workspace crates.
             lab_scripts = True
             seed_pkgs |= all_pkgs
 

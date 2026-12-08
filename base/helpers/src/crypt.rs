@@ -59,7 +59,6 @@ pub fn crypt(password: &[u8], setting: &[u8]) -> Option<Vec<u8>> {
     }
     // SAFETY: on success `out` is a NUL-ended string inside `data`.
     let hashed = unsafe { CStr::from_ptr(out) }.to_bytes().to_vec();
-    // `phrase` and `data` are zeroed as they drop here.
     // libcrypt's failure token starts with `*`; no hash does.
     (!hashed.starts_with(b"*")).then_some(hashed)
 }

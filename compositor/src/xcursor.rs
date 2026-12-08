@@ -61,8 +61,7 @@ pub(crate) fn parse(bytes: &[u8], size: u32) -> Option<CursorImage> {
     let (_, _, position) = entries
         .filter(|(kind, _, _)| *kind == IMAGE_TYPE)
         .min_by_key(|(_, nominal, _)| nominal.abs_diff(size))?;
-    // The image's own header: its size, type, nominal size, version,
-    // width, height, hotspot, and delay.
+    // Image chunk header fields: size, type, nominal size, version, w, h, hotspot, delay.
     let chunk = word(position)? as usize;
     if word(position + 4)? != IMAGE_TYPE {
         return None;
@@ -348,7 +347,6 @@ mod tests {
             assert!(parse(&file[..length], 24).is_none(), "a file cut at {length}");
         }
         let mut huge = file.clone();
-        // The image says it is 100000 pixels wide.
         let at = 16 + 12 + 16;
         huge[at..at + 4].copy_from_slice(&100_000u32.to_le_bytes());
         assert!(parse(&huge, 24).is_none());

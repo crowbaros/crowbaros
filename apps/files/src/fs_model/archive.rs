@@ -177,8 +177,7 @@ pub fn run(action: Action, sources: &[PathBuf], progress: &Progress) -> io::Resu
     }
 }
 
-// Pin the actual inode before opening it for data. No link is followed or device opened,
-// even if a directory entry is replaced while the worker is walking the tree.
+// Pin the inode via O_PATH | O_NOFOLLOW before opening data so symlink/device swaps cannot race.
 fn open_source(parent: &File, name: &OsStr) -> io::Result<File> {
     let fd = openat(
         parent,
@@ -343,8 +342,7 @@ fn append(
     Ok(())
 }
 
-// Like crowbar-install's tar reader, bound what tar may buffer for a PAX or GNU
-// extension before it returns the next entry. Payloads are streamed separately.
+// Bound tar header/extension buffering per entry while streaming payloads separately.
 struct TarReader<'a, R> {
     reader: R,
     remaining: &'a Cell<u64>,

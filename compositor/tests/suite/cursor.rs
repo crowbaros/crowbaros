@@ -67,7 +67,6 @@ fn the_client_with_the_pointer_sets_its_image_at_its_hotspot() {
     set_cursor(&mut client, pointer, RED);
 
     let screen = screen(&compositor);
-    // From 118,88 to 133,103.
     assert_eq!(screen.pixel(118, 88), Some(RED));
     assert_eq!(screen.pixel(133, 103), Some(RED));
     assert_eq!(screen.pixel(134, 104), Some(GREEN), "the window under it");
@@ -120,8 +119,6 @@ fn a_null_surface_hides_the_pointer_until_it_leaves() {
 fn a_cursor_image_covers_no_frame() {
     let compositor = Compositor::start();
     let (mut client, _window, pointer) = window(&compositor);
-    // Just inside the window's left edge: the image's left part is over the
-    // frame, at 46 and 47.
     compositor.pointer(52, 90);
     set_cursor(&mut client, pointer, RED);
 

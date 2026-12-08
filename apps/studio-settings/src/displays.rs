@@ -379,7 +379,7 @@ mod tests {
     #[test]
     fn arrange_relative_normalizes_negative_origins() {
         let out0 = sample_output("DP-1", 1920, 1080, 0, 0, 120);
-        let out1 = sample_output("HDMI-A-1", 2560, 1440, 1920, 0, 240); // logical 1280x720
+        let out1 = sample_output("HDMI-A-1", 2560, 1440, 1920, 0, 240);
         let mut drafts = vec![OutputDraft::from_output(&out0), OutputDraft::from_output(&out1)];
 
         arrange_relative(&mut drafts, 1, RelativeSide::Left);

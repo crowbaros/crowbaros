@@ -1254,8 +1254,6 @@ impl AgentController {
         })
     }
 
-    /// Resets transient per-drawer-session UI state while preserving `state`,
-    /// `drafts`, and `submitted`.
     fn reset_ephemeral_drawer_ui(&mut self) {
         self.take_pending_question(true);
         self.collapsed_ask_id = None;
@@ -1295,13 +1293,9 @@ impl AgentController {
     /// Handles an event arriving from Lever's surface socket.
     pub fn handle_event(&mut self, event: AgentEvent) -> Vec<AgentEffect> {
         let mut effects = Vec::new();
-        // A refused archive or delete is the thread in front's error, or a
-        // row's, from here on.
+        // Reclassify `EndRefused` as an open-thread `Error` or `RowRefused` before handling.
         let event = self.state.placed(event);
-        // A thread Lever archived or deleted keeps nothing here: not its
-        // draft, not what was picked to share with its next message, and no
-        // Share. Until Lever says so the thread may yet stay, so all of it
-        // is kept while the answer is awaited.
+        // Wait for Lever's `Lifecycle` confirmation before dropping drafts/shares (archive/delete may be refused).
         if let AgentEvent::Lifecycle { thread, .. } = &event {
             self.forget_ended_thread(thread, &mut effects);
         }
@@ -1313,18 +1307,15 @@ impl AgentController {
         let is_lifecycle = matches!(event, AgentEvent::Lifecycle { .. });
         let is_project_made = matches!(event, AgentEvent::ProjectMade { .. });
         let is_error = matches!(event, AgentEvent::Error { .. });
-        // Whether Lever heard that a thread was looked at is not known
-        // across a lost connection: it is told again.
+        // Re-announce seen state across reconnects in case the prior command was lost.
         if matches!(event, AgentEvent::Connected { .. } | AgentEvent::Disconnected) {
             self.seen_sent = None;
         }
-        // What the drawer shows of a thread once Lever is out of reach is
-        // what it had: the thread is looked at again when Lever gives it.
+        // Clear `opened` offline so turns finishing while disconnected wait until Lever re-delivers the thread.
         if matches!(event, AgentEvent::Disconnected) {
             self.opened = None;
         }
-        // Lever gave the thread, or took the message that began it: the
-        // drawer shows it now.
+        // Mark `opened` on thread delivery or `Sent` (new threads skip `Resumed`).
         match &event {
             AgentEvent::Resumed(thread) | AgentEvent::Recovered(thread) => self.opened = Some(thread.thread.clone()),
             AgentEvent::Connected {
@@ -1333,7 +1324,6 @@ impl AgentController {
             AgentEvent::Sent { thread, .. } => self.opened = Some(thread.clone()),
             _ => {}
         }
-        // A thread the person asked to copy goes to the clipboard as it comes.
         if let AgentEvent::Transcript { thread, markdown } = &event
             && self.copying.remove(thread)
         {
@@ -1431,8 +1421,7 @@ impl AgentController {
                 notify_drawer = true;
             }
         }
-        // A list of folders says where home is, whether or not the drawer is
-        // up to show it: the next thing drawn shows folders under it as `~`.
+        // Refresh view when `browse_home` is learned even if the folder popup is closed (`~` formatting).
         if let Some(listing) = dirs_listing {
             let learned = self.project.browse_home.as_deref() != Some(listing.home.as_str());
             if self.on_dirs_listed(listing) || learned {
@@ -1450,10 +1439,7 @@ impl AgentController {
                 // Card succeeded with an Allowance: any prior deferred orphan is now owned by this card.
                 self.orphaned_allowances.remove(&key);
             } else if !matches!(key.kind.as_str(), "use_window" | "use_display") {
-                // A one-time share serves its card alone, so it goes once Lever
-                // answers the card, used or not: Lever answers a card though
-                // the act it let through failed and left the share unused.
-                // A use share lasts the turn instead.
+                // Revoke one-time card grants on resolution (even if unused); `use_*` grants last the turn.
                 effects.push(AgentEffect::RevokeShare {
                     thread: key.thread,
                     kind: Some(key.kind),
@@ -1499,9 +1485,7 @@ impl AgentController {
         }
         if is_error {
             if let Some(req_id) = error_request.as_deref() {
-                // Error belongs to a specific `answer-share` request: correlate
-                // by exact request ID and release this card's holder so an
-                // orphaned grant is revoked iff no other holder owns an Allowance.
+                // Correlate request-scoped errors to their share card rather than revoking unsent composer shares.
                 if let Some((key, is_allowance)) = self.pending_share_answers.remove(req_id) {
                     let should_cleanup = error_code.as_deref() != Some("not-shared");
                     self.release_failed_share_card(&key, req_id, is_allowance, should_cleanup, &mut effects);
@@ -1802,9 +1786,7 @@ impl AgentController {
             AgentIntent::StopTurn => {
                 self.stop_turn(&mut effects);
             }
-            // Fulcrum already stopped for its key, but a resume still queued
-            // on the share worker could clear that stop, so both paths tell
-            // Fulcrum again, in order behind it.
+            // Re-send stop even on `StopAllFromCompositor` so it queues behind any in-flight share-worker resume.
             AgentIntent::StopAllFromMark | AgentIntent::StopAllFromCompositor => {
                 self.stop_all_hands(&mut effects);
             }
@@ -2048,13 +2030,9 @@ impl AgentController {
                 }
             }
             AgentIntent::SendNotSent { message } => {
-                // Held back by a Stop, or Fulcrum kept the hands: either way
-                // they stay stopped, so the next message resumes them first.
+                // Keep `hands_stopped` true so the retry resumes Fulcrum before sending.
                 self.state.hands_stopped = true;
                 self.submitted = None;
-                // The message stays in the composer with the shares picked
-                // for it, so sending it again carries them; the grants made
-                // for this attempt go.
                 self.restore_unsent_picks();
                 self.revoke_unsent_shares(&mut effects);
                 self.state.share_grant_failed(None, message);
@@ -2080,8 +2058,6 @@ impl AgentController {
             }
             AgentIntent::PickerClosed => {
                 self.picker_open = false;
-                // What could not be had while the picker was up is asked
-                // for again the next time it opens.
                 if self.state.modes_error.is_some() || self.state.models.is_empty() || self.state.modes.is_empty() {
                     self.asked_offer = false;
                 }
@@ -2121,9 +2097,7 @@ impl AgentController {
         stopped: bool,
         effects: &mut Vec<AgentEffect>,
     ) {
-        // Only clear pending allowances that Fulcrum has actually confirmed
-        // in this snapshot so a stale earlier `SharesChanged` (e.g. from a
-        // prior revoke or another thread) cannot defeat a queued grant.
+        // Retain unconfirmed pending allowances so a stale `SharesChanged` cannot defeat a queued grant.
         let before_clip_len = self.pending_clipboard_allowance.len();
         let mut confirmed_keys = Vec::new();
         self.pending_clipboard_allowance.retain(|tid| {
@@ -2168,10 +2142,6 @@ impl AgentController {
             // Composer Allowance confirmed: any deferred orphan is now owned by Composer.
             self.orphaned_allowances.remove(key);
         }
-        // Keep `allowance_holders` synchronized with Fulcrum's snapshot:
-        // adopt externally/pre-existing allowances as `Composer` when no
-        // card holds them, and drop confirmed holders no longer present
-        // unless they are still provisional/in-flight.
         for a in &allowances {
             if !a.turn_only
                 && matches!(
@@ -2215,6 +2185,19 @@ impl AgentController {
             }
             !holders.is_empty()
         });
+        debug_assert!(self.allowance_holders.values().all(|holders| !holders.is_empty()));
+        debug_assert!(allowances.iter().all(|a| {
+            a.turn_only
+                || !matches!(
+                    a.kind.as_str(),
+                    "clipboard" | "window" | "display" | "use_window" | "use_display"
+                )
+                || self.has_allowance_holder(&AllowanceKey {
+                    thread: a.thread.clone(),
+                    kind: a.kind.clone(),
+                    target: a.target.clone(),
+                })
+        }));
         let prev_mark = self.state.mark;
         let prev_stream_active = self.state.any_capture_stream_active();
         if stopped {
@@ -2263,8 +2246,6 @@ impl AgentController {
         }));
     }
 
-    /// Drops what the shell kept for a thread that Lever archived or
-    /// deleted, and ends its Shares.
     fn forget_ended_thread(&mut self, thread: &str, effects: &mut Vec<AgentEffect>) {
         self.drafts.remove(thread);
         self.pending_once_clipboard.remove(thread);
@@ -2378,10 +2359,6 @@ impl AgentController {
         }
     }
 
-    /// Reconciles onboarding focus, post-`/model` `/effort ` autofill,
-    /// `catalog_epoch` fetch-guard invalidation, menu close resets, highlight
-    /// initialization, and on-demand Lever catalog fetches (`models`, `efforts`,
-    /// `commands`). Previously lived inside `AgentSurface::render`.
     /// Asks Lever for what the open picker lists and does not have yet:
     /// what the harness offers, and the effort levels of the thread's
     /// Model. Each is asked for once.
@@ -2402,8 +2379,6 @@ impl AgentController {
                 }));
             }
         }
-        // Ask Lever for each enabled instance's Models so the picker lists
-        // every enabled instance with its Models.
         let active = self.state.active_instance().map(str::to_string);
         let extra_instances: Vec<String> = self
             .state
@@ -2447,8 +2422,6 @@ impl AgentController {
             effects.push(AgentEffect::Focus(FocusTarget::Surface));
         }
 
-        // The Model just picked is at hand, and Lever has said its effort
-        // levels: they are offered next, in the message box that is empty.
         if let Some(model) = self.effort_after.clone() {
             if self.state.error.is_some() {
                 self.effort_after = None;
@@ -2463,8 +2436,6 @@ impl AgentController {
             }
         }
 
-        // Reset cached fetch guards whenever Lever connects, disconnects, or
-        // changes free hosted Models / harness availability.
         if self.seen_catalog_epoch != self.state.catalog_epoch {
             self.seen_catalog_epoch = self.state.catalog_epoch;
             self.asked_offer = false;
@@ -2477,9 +2448,7 @@ impl AgentController {
             self.asked_home = false;
         }
 
-        // Where the person's home is, so that a folder under it shows as
-        // `~`: Lever says with any list of folders, so one is asked for,
-        // once a connection.
+        // Fetch one `ListDirs` per connection so Lever reports `home` for `~` path formatting.
         if self.state.configured && self.state.connected && !self.asked_home && self.project.browse_home.is_none() {
             self.asked_home = true;
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::ListDirs { path: None }));
@@ -2503,8 +2472,6 @@ impl AgentController {
             self.last_menu_kind = menu_kind;
         }
 
-        // The list starts on the choice the thread is at each time it is a
-        // list of something else, or once its choices arrive from Lever.
         let list_for = menu
             .as_ref()
             .map(|menu| list_for_key(menu, &self.current_draft))
@@ -2514,8 +2481,7 @@ impl AgentController {
             self.list_for = list_for;
         }
 
-        // A harness that is running says what it offers without being
-        // started for it, so the thread's Model shows by its name.
+        // Prefetch models only when a harness is already running so human model names load without cold-starting it.
         if self.state.configured
             && !self.asked_offer
             && self.state.connected
@@ -2531,13 +2497,11 @@ impl AgentController {
             }
         }
 
-        // The picker that is up learns the thread's Model when the harness
-        // says what it offers, and needs that Model's effort levels then.
+        // Re-check picker fetches while open as offers and models arrive asynchronously.
         if self.picker_open {
             self.ask_for_picker(effects);
         }
 
-        // What the open list needs of Lever is asked for once.
         if let Some(menu) = &menu
             && self.state.configured
         {
@@ -2624,8 +2588,6 @@ impl AgentController {
             self.shareable_displays = next_displays;
             changed = true;
         }
-        // Update the default active window behind the Agent's surface without
-        // ever moving an already-pinned visual Share target.
         if !snapshot.active.address.is_empty() && snapshot.active.class != WINDOW_APP_ID {
             let next_active = Some(snapshot.active.address);
             if self.last_active_window != next_active {
@@ -2669,8 +2631,6 @@ impl AgentController {
 
     fn prune_stale_visual_targets(&mut self) -> bool {
         let mut changed = false;
-        // Automatically clear any staged/pending visual share whose pinned
-        // window closed or display disconnected.
         let live_windows: HashSet<&str> = self.shareable_windows.iter().map(|w| w.id.as_str()).collect();
         let live_displays: HashSet<&str> = self.shareable_displays.iter().map(String::as_str).collect();
         let is_live = |target: &VisualShareTarget| match target {
@@ -2829,9 +2789,7 @@ impl AgentController {
                     }
                 };
                 if self.state.select_thread(thread.clone()) {
-                    // A thread that is picked is read from Lever again, the
-                    // one in front too when it is picked from the list: it
-                    // is not shown until Lever has given it.
+                    // Clear `opened` until Lever delivers the selected thread so seen-marking waits for display.
                     self.opened = None;
                     if self.state.configured {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread }));
@@ -2961,7 +2919,7 @@ impl AgentController {
                 self.project.close();
                 self.share_menu = None;
                 self.confirm_delete = true;
-                // The thread in front is asked about as it always was.
+                // Use `delete_target: None` when confirming the open thread to match `AskDelete`.
                 self.delete_target = (self.state.thread.as_deref() != Some(thread.as_str())).then_some(thread);
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
@@ -3213,7 +3171,6 @@ impl AgentController {
                         }
                         (Some(tid), ShareScope::Allowance) => {
                             self.pending_once_visual.remove(&tid);
-                            // Revoke any previous visual Allowance on a different target before pinning the new one.
                             self.revoke_visual_allowance_for_thread(&tid, Some(&target), effects);
                             let key = AllowanceKey::visual(tid.clone(), &target);
                             self.add_allowance_holder(key, AllowanceHolder::Composer);
@@ -3787,8 +3744,7 @@ impl AgentController {
             return;
         }
         let thread = self.state.thread.clone();
-        // Validate any staged visual attachment before consuming it or starting
-        // a send so switching workspaces keeps the attachment intact to retry.
+        // Validate staged visual targets before consuming them so workspace switches preserve them for retry.
         let staged_visual_to_attach: Option<VisualShareTarget> = match thread.as_deref() {
             None => self
                 .new_thread_visual
@@ -3878,8 +3834,6 @@ impl AgentController {
         self.share_menu = None;
         self.visual_picker_target = None;
 
-        // Determine whether this send carries explicit Clipboard and/or Visual
-        // shares and whether Fulcrum must receive human-verified grant(s) first.
         let mut shares = Vec::new();
         let mut grants_before_send: Vec<ShareGrant> = Vec::new();
         let mut route_via_share_worker = false;
@@ -4026,8 +3980,7 @@ impl AgentController {
                             share_thread: None,
                             token: None,
                         });
-                        // Ensure the queued `GrantShare(allowance)` finishes in
-                        // Fulcrum before Lever receives this `Send`.
+                        // Serialize `Send` on the share worker so a pending `GrantShare` finishes in Fulcrum first.
                         route_via_share_worker |= pending_allow;
                     }
                 }
@@ -4130,10 +4083,7 @@ impl AgentController {
             shares,
         };
         if self.state.hands_stopped {
-            // Leave `hands_stopped` set until Fulcrum confirms `stopped: false`
-            // via `shares_changed`, so a transient `resume_agent` failure is
-            // retried automatically on the next message. The resume is queued
-            // behind the stop, so Fulcrum's next `stopped: false` is its answer.
+            // Keep `hands_stopped` until Fulcrum confirms `stopped: false` so a failed resume retries on next send.
             self.stop_unconfirmed = false;
             effects.push(AgentEffect::ResumeAndSend {
                 grants: grants_before_send,
@@ -4400,8 +4350,6 @@ impl AgentController {
     }
 
     fn sync_pending_question(&mut self, effects: &mut Vec<AgentEffect>) {
-        // Drop saved progress for any request known in the current thread that is
-        // no longer waiting or sending.
         self.saved_question_progress.retain(|req_id, _| {
             !self.state.turns.iter().any(|turn| {
                 turn.requests.iter().any(|r| {
@@ -4665,9 +4613,7 @@ impl AgentController {
                 // Thread already had a confirmed Composer Allowance; keep it and do not mark orphaned.
                 self.orphaned_allowances.remove(key);
             } else if other_holder {
-                // Another provisional holder is still active; remember that an
-                // Allowance was granted so if that holder is later rejected we
-                // still revoke the orphaned Allowance.
+                // Track as orphaned so if the remaining provisional holder fails we still revoke the grant.
                 self.orphaned_allowances.insert(key.clone());
             } else {
                 self.orphaned_allowances.remove(key);
@@ -4679,9 +4625,7 @@ impl AgentController {
                 });
             }
         } else {
-            // One-shot card grants are token-scoped (`token: Some(request)`), so
-            // revoking this token removes only this unused one-shot entry without
-            // disturbing any live Allowance or concurrent one-shot grant.
+            // Scope revoke by request token so concurrent one-shot or Allowance grants stay untouched.
             effects.push(AgentEffect::RevokeShare {
                 thread: key.thread.clone(),
                 kind: Some(key.kind.clone()),
@@ -4696,9 +4640,7 @@ impl AgentController {
             && self.state.configured
         {
             effects.push(AgentEffect::LogRequestAnswer(format!("share:{answer}")));
-            // Both `clipboard` and `selection` MCP reads are unlocked by a Fulcrum
-            // `clipboard` share grant; `window`, `display`, `use_window`, and
-            // `use_display` use their own kind and target (ADR 0044, ADR 0046).
+            // Both `clipboard` and `selection` map to Fulcrum `clipboard` grants (ADR 0044, ADR 0046).
             let (fulcrum_kind, fulcrum_target) = match req_kind.as_str() {
                 "window" => ("window".to_string(), req_target),
                 "display" => ("display".to_string(), req_target),

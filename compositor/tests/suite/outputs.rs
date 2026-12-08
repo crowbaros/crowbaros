@@ -83,7 +83,6 @@ fn the_outputs_to_the_right_of_one_that_grows_move_along() {
     assert_eq!(positions, [((0, 0), (1600, 900)), ((1600, 0), (1024, 768))]);
 }
 
-/// A window on the part of an output that is gone comes back onto it.
 #[test]
 fn a_window_an_output_shrinks_away_from_comes_back_onto_it() {
     let compositor = Compositor::start();
@@ -101,7 +100,6 @@ fn a_window_an_output_shrinks_away_from_comes_back_onto_it() {
     let before = compositor.with(|state| state.window_rects());
     assert_eq!(corners(before), [(48, 48), (80, 80)]);
 
-    // The second window's corner is past the smaller output's edge.
     let after = compositor.with(|state| {
         let number = state.outputs()[0].number;
         state.resize_output(number, (70, 70));

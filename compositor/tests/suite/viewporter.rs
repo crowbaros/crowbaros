@@ -100,7 +100,6 @@ fn a_viewport_shows_only_its_source_and_takes_its_size() {
     let window = halves(&mut client);
     let viewport = viewport(&mut client, window.surface);
 
-    // The right half: blue alone.
     set_source(&mut client, viewport, (50.0, 0.0, 50.0, 50.0));
     client.request(window.surface, wl_surface::Request::Commit).unwrap();
     client.roundtrip().unwrap();
@@ -146,7 +145,6 @@ fn refused(code: u32, send: impl FnOnce(&mut Client, u32) -> u32) {
 
 #[test]
 fn the_viewport_errors() {
-    // A second viewport for one surface.
     refused(wp_viewporter::error::VIEWPORT_EXISTS, |client, surface| {
         viewport(client, surface);
         let viewporter = client.bind(wp_viewporter::NAME, 1).unwrap();
@@ -162,7 +160,6 @@ fn the_viewport_errors() {
             .unwrap();
         viewporter
     });
-    // Sizes that are not sizes.
     refused(wp_viewport::error::BAD_VALUE, |client, surface| {
         let viewport = viewport(client, surface);
         set_destination(client, viewport, (0, 10));
@@ -173,14 +170,12 @@ fn the_viewport_errors() {
         set_source(client, viewport, (-2.0, 0.0, 10.0, 10.0));
         viewport
     });
-    // A crop that reaches past the buffer, found at the commit.
     refused(wp_viewport::error::OUT_OF_BUFFER, |client, surface| {
         let viewport = viewport(client, surface);
         set_source(client, viewport, (60.0, 0.0, 50.0, 50.0));
         client.request(surface, wl_surface::Request::Commit).unwrap();
         viewport
     });
-    // A crop of a size that is not whole, with no destination to scale to.
     refused(wp_viewport::error::BAD_SIZE, |client, surface| {
         let viewport = viewport(client, surface);
         set_source(client, viewport, (0.0, 0.0, 10.5, 10.0));

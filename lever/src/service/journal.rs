@@ -142,9 +142,7 @@ impl WriteBehindJournal {
         has_working_subagent: bool,
         has_waiting_request: bool,
     ) {
-        // A turn that has ended is said to have ended, though the database has
-        // yet to take its end. A thread's turns are numbered from one, so its
-        // newest is its count of them.
+        // Turns are 1-based, so `thread.turns` is the newest turn; overlay its unsaved ending.
         if let Some(ending) = self
             .unsaved_endings
             .iter()
@@ -157,8 +155,7 @@ impl WriteBehindJournal {
             thread.working = true;
             thread.state = "working".to_string();
         } else if thread.working && !has_working_turn {
-            // Every subagent of this thread has ended, though the database may
-            // not have taken its end yet.
+            // No working turn or subagent remains; DB shows working only because subagent endings are unsaved.
             if self.unsaved_subagent_endings.iter().any(|e| e.thread_id == thread.id) {
                 thread.working = false;
                 if thread.state == "working" {
@@ -166,8 +163,6 @@ impl WriteBehindJournal {
                 }
             }
         }
-        // What waits is what Lever holds: a request whose end the database has
-        // yet to take waits no longer.
         thread.waiting = has_waiting_request;
     }
 

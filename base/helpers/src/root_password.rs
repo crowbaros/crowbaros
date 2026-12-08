@@ -212,7 +212,6 @@ mod tests {
                 Taken::Gone
             }
         };
-        // A caller that guesses and then hangs up leaves its guess counted.
         let taking = take_word(&mut take, &|_| false, &pause);
         assert_eq!(
             taking.outcome(false),
@@ -223,8 +222,6 @@ mod tests {
 
     #[test]
     fn one_password_is_checked_at_a_time_on_the_whole_machine() {
-        // Two callers' wrong passwords, at once: their checks and pauses
-        // never overlap, so two connections guess no faster than one.
         let spans = Arc::new(Mutex::new(Vec::new()));
         let callers: Vec<_> = (0..2)
             .map(|_| {
@@ -248,7 +245,6 @@ mod tests {
         }
         let mut spans = spans.lock().unwrap().clone();
         spans.sort_by_key(|(at, _)| *at);
-        // Each check is followed by its own pause before any other check.
         let kinds: Vec<bool> = spans.iter().map(|(_, check)| *check).collect();
         assert_eq!(kinds, [true, false].repeat(2 * PASSWORD_TRIES as usize));
     }

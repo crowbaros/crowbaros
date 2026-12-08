@@ -1,24 +1,13 @@
 name: CI
 
-# Every pull request and every push to main runs this workflow, so "CI passed"
-# is always reported: it is the one check main's ruleset requires (ADR 0033).
-# A pull request runs only the quick jobs the changed files need: lab scripts,
-# affected Rust workspace crates (with cached dependencies), and Fulcrum when
-# compositor/ changes. Base boots only on main, after each merge that changes
-# what goes into the image, and as each week starts, with every job: that run
-# installs the week's Void root and saves it, and shows what a week of Void's
-# updates did to main (ADR 0056).
-# A required check that a path filter skips would leave a pull request waiting
-# on it forever, so the filtering happens in the `changes` job instead, and
-# each job runs only when the change needs it. A change to docs alone runs
-# `changes` and the gate, and nothing else.
+# Path filtering runs in `changes` rather than workflow path filters so "CI passed" gate always reports (ADR 0033, ADR 0056).
 
 on:
   pull_request:
   push:
     branches: [main]
   schedule:
-    # Monday, just after the week the Void root's cache key names begins (UTC).
+    # Runs Monday shortly after the Void root cache week key rolls (UTC).
     - cron: "7 0 * * 1"
 
 permissions:
@@ -28,9 +17,7 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# CI builds each project once and keeps nothing, so it needs neither
-# incremental builds nor debug info, which take most of a test build's time
-# to write and link.
+# Single-use runners need neither incremental builds nor debug info.
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
@@ -55,8 +42,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # Classifies changed files using the real Cargo workspace dependency
-      # graph (.github/workflows/classify.py). test_ci.py tests this script.
       - name: Classify the changed files
         id: classify
         env:
@@ -90,18 +75,32 @@ jobs:
           sh -n base/checks/crowbar_install_check.sh
           sh -n base/checks/appimage_check.sh
           sh -n base/checks/keyring_check.sh
+          sh -n base/checks/lever_sensitive_env_check.sh
           sh -n base/checks/root_helper_password_check.sh
+          sh -n base/system/04-crowbar-snapshots.sh
+          sh -n base/system/grow-root
+          sh -n base/system/snapshot-mounts
+          sh -n base/desktop/crowbar-session.sh
+          sh -n base/desktop/chromium-wrapper
+          sh -n base/desktop/compositor-finish
+          sh -n base/desktop/compositor-run
+          sh -n base/desktop/crowbar-foot-pipe
+          sh -n base/desktop/ctrl-alt-del-run
+          sh -n base/desktop/launcher-run
+          sh -n base/desktop/lever-run
+          sh -n base/desktop/monitor-status-run
+          sh -n base/desktop/pipewire-run
+          sh -n base/desktop/power
+          sh -n base/desktop/root-helper-run
+          sh -n base/desktop/shell-run
+          sh -n base/desktop/unlock-run
+          sh -n base/desktop/zzz-lock
           python3 -m unittest discover -s base -p "test_*.py"
           python3 -m unittest discover -s lab/void -p "test_*.py"
           python3 -m unittest discover -s .github/workflows -p "test_*.py"
           python3 -m unittest discover -s apps/shell/packaging -p "test_*.py"
 
-  # Lever, Base's services, and the libraries with no GPUI.
-  # Runs only when at least one non-GPUI workspace crate (or its dependency,
-  # including compositor/wire or compositor/protocols) changed. Shares one
-  # Cargo target cached on main by Cargo.lock + rustc version.
-  # The helpers' and the portal's bus tests start the runner's own dbus-daemon
-  # only where CROWBAR_HOST_BUS_TESTS=1 is set.
+  # Non-GPUI crates; bus tests start dbus-daemon only when CROWBAR_HOST_BUS_TESTS=1.
   rust:
     name: Rust
     needs: changes
@@ -138,9 +137,7 @@ jobs:
             ci-rust-${{ hashFiles('Cargo.lock') }}-
             ci-rust-
 
-      # Root Cargo.toml patches gpui-pre to apps/shell/gpui-source, so Cargo
-      # requires those directories to exist on disk even when building non-GPUI
-      # crates (takes ~1s from cache and needs no C dev libraries).
+      # Root Cargo.toml patches gpui-pre to apps/shell/gpui-source, which Cargo requires on disk for any workspace build.
       - name: Prepare GPUI
         run: python3 apps/shell/packaging/prepare-gpui.py
 
@@ -172,7 +169,7 @@ jobs:
           CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
         run: |
           cargo fmt --all --check
-          # On a main cache miss, warm every non-GPUI crate so PRs hit cache.
+          # Warm all non-GPUI crates on main cache misses so PRs hit cache.
           pkgs="$AFFECTED"
           if [ "$EVENT" != pull_request ] && [ "$CACHE_HIT" != true ]; then
             pkgs="$RUST_PACKAGES_ALL"
@@ -221,10 +218,7 @@ jobs:
             target
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
-  # The GPUI apps and crowbar-ui. Runs only when a GPUI crate or any of its
-  # dependencies changed. Compiling all 11 GPUI crates together in one cached
-  # workspace job keeps one feature hash for GPUI and gpui-component so PRs
-  # get a 100% cache hit on external crates and unchanged apps.
+  # Compile all 11 GPUI crates together so external crate feature hashes stay shared across PR caches.
   shell:
     name: Interface
     needs: changes
@@ -246,8 +240,7 @@ jobs:
           rustup default stable
           echo "key=$(rustc -Vv | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
-      # What GPUI links. It links libxkbcommon-x11 even though the shell only
-      # runs on Wayland. The tests open no window.
+      # GPUI links libxkbcommon-x11 at build time even on Wayland-only targets.
       - name: Install libraries
         run: |
           sudo apt-get update
@@ -269,8 +262,6 @@ jobs:
             ci-interface-${{ hashFiles('Cargo.lock', 'apps/shell/patches/*', 'apps/shell/packaging/prepare-gpui.py') }}-
             ci-interface-
 
-      # Rebuilds the patched GPUI source from the pinned crate and checks its
-      # checksum. The apps build with it. See apps/shell/README.md.
       - name: Prepare GPUI
         run: python3 apps/shell/packaging/prepare-gpui.py
 
@@ -327,21 +318,13 @@ jobs:
             target
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
-  # The compositor's own workflow (ADR 0031), run when its code changes.
   compositor:
     name: Compositor
     needs: changes
     if: needs.changes.outputs.compositor == 'true'
     uses: ./.github/workflows/compositor.yml
 
-  # Base's boot check, the same command a person runs: build Base and its
-  # desktop, boot the image under UEFI with KVM, check it, and power it off.
-  # GitHub's runners offer /dev/kvm, but GitHub does not support a VM inside
-  # them (ADR 0033). It runs on main alone (ADR 0056): a pull request is
-  # checked by the quick jobs, and a boot that fails on main is fixed first.
-  # The Void packages, the crates, and the desktop's Cargo build are cached
-  # from main's last boot, so a run reinstalls the Void roots from the cached
-  # packages and rebuilds only what changed.
+  # Boot checks run only on main/weekly schedules because GitHub runners disallow nested VMs on PRs (ADR 0033, ADR 0056).
   boot:
     name: Base boots
     needs: changes
@@ -354,13 +337,11 @@ jobs:
         with:
           persist-credentials: false
 
-      # The Void roots, the build, the image, and the disk take about 25 GB,
-      # and the runner has far more free, so nothing is deleted to make room.
-      # Deleting the runner's unused toolchains took over two minutes.
+      # Runner disk easily fits the ~25 GB build; deleting unused toolchains took over 2 minutes.
       - name: Show the free space
         run: df -h / | tail -n 1
 
-      # The host's Cargo only fetches the crates; Base's pinned Rust builds them.
+      # Host Cargo only fetches crates; Base's pinned Rust builds them.
       - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal
@@ -372,9 +353,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends uidmap btrfs-progs dosfstools fdisk \
             qemu-system-x86 ovmf openssh-client patch
 
-      # What README.md asks of a host: user namespaces (Ubuntu limits them
-      # with AppArmor), subordinate IDs, /dev/kvm, and the firmware at the
-      # paths config.json names, which are Arch's.
+      # Satisfy base/README.md host prerequisites (unprivileged userns, subuid/subgid, /dev/kvm, Arch OVMF paths).
       - name: Let the check run as this user
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -386,17 +365,7 @@ jobs:
           sudo ln -sf /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/edk2/x64/OVMF_CODE.4m.fd
           sudo ln -sf /usr/share/OVMF/OVMF_VARS_4M.fd /usr/share/edk2/x64/OVMF_VARS.4m.fd
 
-      # The build copies the Void root to make the image, and the boot copies
-      # the image to make its disk: 3.5 GB each time. On Btrfs, where a
-      # person's checkout usually is, `cp --reflink` shares the data and
-      # copies nothing. The runner's disk is ext4, so the build's work
-      # directory gets a Btrfs of its own, in a sparse file that takes only
-      # the space written to it, and with `discard` gives back what is
-      # deleted. It is mounted outside the checkout, with `.lab/base` a link
-      # to it: the build binds the checkout into its Void build root from
-      # inside a user namespace, which may not bind a directory that has a
-      # mount of the runner's own under it. The link is made before anything
-      # is restored into it.
+      # Loop-mounted Btrfs outside the checkout gives reflink copies without blocking userns bind mounts.
       - name: Give the build a filesystem that copies by reference
         run: |
           sudo truncate -s 60G "$RUNNER_TEMP/lab.btrfs"
@@ -407,18 +376,7 @@ jobs:
           ln -s "$RUNNER_TEMP/lab" .lab/base
           df -h / .lab/base/
 
-      # The Void root takes about two and a half minutes to install, most of
-      # it NVIDIA's DKMS build. Main saves the root it installed, keyed on
-      # what decides the root and on the week, so a cached root is never more
-      # than a week behind Void. `root key` hashes `base/rootfs.py`, the
-      # `config.json` keys it reads, and `host/rootfs.sh`, and nothing else,
-      # so a change to a boot check or image script restores the same root.
-      # Only that exact key is restored, never a root installed from
-      # anything else. The digest is read on a line of its own, so a
-      # `root key` that fails stops the job and names no root. void_base.py
-      # packs and unpacks the root in its user namespace, so owners and
-      # groups hold, and the build checks a restored root as it checks any
-      # other.
+      # Cache the Void root by rootfs inputs and week; void_base.py preserves userns owners/groups.
       - name: Name the Void root
         id: name
         run: |
@@ -458,17 +416,7 @@ jobs:
             base-build-${{ hashFiles('base/config.json', 'Cargo.lock', 'compositor/Cargo.lock') }}-
             base-build-
 
-      # Cargo rebuilds a crate whose files are newer than its last build, and
-      # the checkout gives every file the time it was written, so the cached
-      # build would all be built again. That build was made from the main
-      # commit its key ends with. Every file but those that differ from that
-      # commit gets one old time, and Cargo rebuilds only what changed. GPUI's
-      # source is made from prepare-gpui.py and the patches, so it gets the
-      # old time too unless either changed. With no build restored, or that
-      # commit out of reach, every file keeps its new time and all of it
-      # builds. The changed files are listed before any time is set, so a Git
-      # that fails leaves nothing looking older than it is. test_ci.py runs
-      # this script.
+      # Reset unchanged file mtimes to @946684800 so Cargo reuses restored target artifacts (tested in test_ci.py).
       - name: Give the files the cached build was made from an old time
         env:
           RESTORED: ${{ steps.build.outputs.cache-matched-key }}
@@ -506,7 +454,6 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
 
-      # Only main boots, so only main saves, on a push or as the week starts.
       - name: Save the Void packages
         if: steps.packages.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -514,8 +461,7 @@ jobs:
           path: ~/.cache/crowbaros/void
           key: ${{ steps.packages.outputs.cache-primary-key }}
 
-      # Saved only when the check passed, so a cached root is one Base booted
-      # from.
+      # Saved only after boot checks pass so cached roots are known-good.
       - name: Pack the Void root
         if: steps.root.outputs.cache-hit != 'true'
         run: python3 base/void_base.py root save ~/.cache/crowbaros/root.tar.zst
@@ -527,7 +473,7 @@ jobs:
           path: ~/.cache/crowbaros/root.tar.zst
           key: ${{ steps.root.outputs.cache-primary-key }}
 
-      # The week's run may find the build of its own commit already saved.
+      # Weekly runs may hit an already-saved build key for the same commit.
       - name: Save the desktop's build
         if: steps.build.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -539,15 +485,7 @@ jobs:
             .lab/base/target
           key: ${{ steps.build.outputs.cache-primary-key }}
 
-  # Every boot on main saves the desktop's build under its own commit. Past
-  # 10 GB GitHub drops the caches used longest ago, which may be the Void root
-  # or the packages. So main keeps its newest two builds: two, for a run on
-  # main that is restoring one as the next is saved. Two runs on main may
-  # delete the same build, and the one that finds it gone goes on; a delete
-  # that fails for any other reason leaves more builds than main keeps, which
-  # fails the job. Three may be left, as another run may save one meanwhile.
-  # A job of its own, as no other job's token can write, and it checks out and
-  # runs nothing from the repository.
+  # Prune main's build caches to newest 2-3 to stay under GitHub's 10 GB cap in a separate write-scoped job.
   prune:
     name: Old builds
     needs: boot
@@ -571,8 +509,6 @@ jobs:
           echo "Builds main keeps: $left"
           [ "$left" -le 3 ]
 
-  # The one required check. It passes when every job the change needed
-  # passed, and a job the change did not need counts as passed.
   gate:
     name: CI passed
     if: always()

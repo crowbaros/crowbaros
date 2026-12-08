@@ -164,7 +164,6 @@ impl StoreWatcher {
                                 changed = true;
                             }
                         } else {
-                            // Ancestor watch: a directory may have appeared along the path.
                             needs_rearm = true;
                         }
                     }
@@ -198,7 +197,6 @@ impl StoreWatcher {
                 }
             }
 
-            // Collect watch masks per path; a single directory may back multiple targets.
             let mut new_wds: HashMap<PathBuf, (libc::c_int, u32)> = HashMap::new();
             for &(idx, ref path, at_target) in &desired {
                 let mask = if at_target { TARGET_MASK } else { ANCESTOR_MASK };
@@ -209,7 +207,6 @@ impl StoreWatcher {
                 }
             }
 
-            // Collect currently active wds before adding/updating.
             let old_wds: Vec<libc::c_int> = self.by_wd.keys().copied().collect();
             let mut active_wds: HashMap<libc::c_int, Vec<usize>> = HashMap::new();
 
@@ -248,8 +245,7 @@ impl StoreWatcher {
 
             self.by_wd = active_wds;
 
-            // Re-check after installing watches: if a deeper directory appeared
-            // while we were attaching a parent watch, promote immediately.
+            // Re-check deepest existing dir after adding watches to close the creation TOCTOU window.
             let settled = self.targets.iter().all(|t| {
                 let current = deepest_existing_dir(&t.spec.dir).map(|(p, _)| p);
                 current == t.watched_path
@@ -324,7 +320,6 @@ mod tests {
         let mut watcher = StoreWatcher::new(vec![spec]).unwrap().unwrap();
         assert!(!watcher.drain_changed());
 
-        // Create intermediate directory, then target directory with file.
         std::fs::create_dir_all(&nested).unwrap();
         assert!(
             watcher.drain_changed(),
@@ -334,10 +329,7 @@ mod tests {
         std::fs::write(nested.join("sessions.db"), "v1").unwrap();
         assert!(watcher.drain_changed());
 
-        // Delete the directory and recreate it later (as tests or resets do).
-        // The kernel tells of a directory's own removal only once nothing
-        // holds it open, and a process another test forks meanwhile holds a
-        // copy of every descriptor until it runs its program: wait for it.
+        // Wait up to 5s for IN_DELETE_SELF because inherited fds in parallel test forks delay kernel notification.
         let held = std::fs::File::open(&nested).unwrap();
         std::fs::remove_dir_all(&nested).unwrap();
         std::thread::spawn(move || {

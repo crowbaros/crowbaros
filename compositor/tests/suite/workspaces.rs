@@ -23,7 +23,7 @@ fn workspace(n: u32) -> u32 {
 fn window(compositor: &Compositor) -> (Client, crowbar_probe::Toplevel) {
     let mut client = compositor.app();
     client.listen_to_keyboard().unwrap();
-    // `enter` and `leave` name the client's own outputs.
+    // Bind wl_output so wl_surface.enter/leave events are emitted.
     client.bind(wl_output::NAME, 4).unwrap();
     let window = client.open_toplevel("one", "test.one", (200, 100), RED).unwrap();
     (client, window)

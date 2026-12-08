@@ -20,7 +20,6 @@ class ChromiumWrapper(unittest.TestCase):
         root = Path(temporary.name)
         self.home = root / 'home'
         self.home.mkdir()
-        # A Chromium that prints what it was started with, one argument a line.
         fake = root / 'chromium'
         fake.write_text('#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done\n')
         fake.chmod(0o755)
@@ -63,10 +62,18 @@ class ChromiumWrapper(unittest.TestCase):
         self.assertEqual(after.stdout.splitlines(), BASE_FLAGS)
 
     def test_lever_removes_the_directory_the_wrapper_keeps_a_threads_profile_in(self):
-        # Lever, as the person, deletes `<thread files>/<thread>` with the thread.
         lever_run = (Path(__file__).parent / 'desktop/lever-run').read_text()
         self.assertIn('--thread-files "$PERSON_HOME/.local/state/crowbaros/threads"', lever_run)
         self.assertIn('profile="$HOME/.local/state/crowbaros/threads/$thread/chromium"', WRAPPER.read_text())
+
+    def test_caller_user_data_dir_overrides_thread_profile(self):
+        result = self.start('--user-data-dir=/tmp/custom', thread='t-0123456789ab')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        profile = self.threads / 't-0123456789ab/chromium'
+        self.assertEqual(
+            result.stdout.splitlines(),
+            [f'--user-data-dir={profile}', FLAG, *BASE_FLAGS, '--user-data-dir=/tmp/custom'],
+        )
 
     def test_a_thread_with_no_home_starts_nothing(self):
         env = {'PATH': os.environ['PATH'], 'CROWBAR_THREAD_ID': 't-0123456789ab'}

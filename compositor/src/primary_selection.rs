@@ -199,9 +199,7 @@ impl State {
                     return Ok(());
                 }
                 let (client_id, object) = (data.client, data.object);
-                // As for the selection: the descriptor is passed on to the
-                // source's client only while that leaves the shell's reserve
-                // whole (see `data_device.rs`).
+                // Check fd reserve before passing the descriptor on to the source client (`data_device.rs`).
                 self.may_hold_descriptor(receiver).map_err(|over| ProtocolError {
                     object: 1,
                     code: fulcrum_wire::protocol::wayland::wl_display::error::NO_MEMORY,

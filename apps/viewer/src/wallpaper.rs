@@ -41,8 +41,7 @@ fn save_in(dir: &Path, image: &LoadedImage, turns: u8) -> Result<(), String> {
         .map_err(|e| format!("Could not create a wallpaper revision: {e}"))?;
     let bytes = wallpaper::encode(pixels.width(), pixels.height(), revision, pixels.as_raw())?;
     fs::create_dir_all(dir).map_err(|e| format!("Could not create the appearance folder: {e}"))?;
-    // The launcher also refuses symlinked configuration directories. Do not save
-    // a preference there that the shell would be unable to read.
+    // Match the shell launcher's refusal of symlinked configuration directories.
     for path in [Some(dir), dir.parent()].into_iter().flatten() {
         if !fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
             return Err("The appearance folder must be a real directory".into());
@@ -123,5 +122,18 @@ mod tests {
         invalid.rgba.clear();
         assert!(save_in(tmp.path(), &invalid, 0).is_err());
         assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    #[test]
+    fn refuses_symlinked_configuration_directories() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real_dir = tmp.path().join("real");
+        fs::create_dir(&real_dir).unwrap();
+        let linked_dir = tmp.path().join("linked");
+        std::os::unix::fs::symlink(&real_dir, &linked_dir).unwrap();
+        assert!(save_in(&linked_dir, &example(), 0).is_err());
+        assert_eq!(fs::read_dir(&real_dir).unwrap().count(), 0);
+        let nested = linked_dir.join("appearance");
+        assert!(save_in(&nested, &example(), 0).is_err());
+        assert!(!real_dir.join("appearance").join(wallpaper::FILE_NAME).exists());
     }
 }

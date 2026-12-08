@@ -290,8 +290,7 @@ fn deliver_broadcasts(broadcasts: &[Broadcast], peers: &mut [Peer], keep: &[bool
             peer.queue_event(snapshot);
             queued = true;
         }
-        // A peer that cannot be sent to is dropped at its next turn in the
-        // loop, where what it had sent is carried out first.
+        // Defer dropping unwriteable peers to the next loop turn so queued incoming requests run first.
         if queued && !(peer.on_writable() && peer.keeps_up(log)) {
             peer.on_gone(log);
             peer.lose();
@@ -327,6 +326,7 @@ fn run(options: Options) -> Result<(), String> {
 /// Conservative maximum byte length for a Unix domain socket path, leaving
 /// headroom below Linux's 108-byte `sockaddr_un.sun_path` (matching BSD/macOS).
 const MAX_UNIX_SOCKET_PATH: usize = 104;
+const _: () = assert!(MAX_UNIX_SOCKET_PATH < 108);
 
 /// Canonicalizes `socket`'s parent directory (or joins with `current_dir` if
 /// it does not exist yet) and reattaches `socket`'s file name so endpoint
@@ -364,6 +364,7 @@ fn bind_exclusive_socket(path: &Path, mode: u32) -> std::io::Result<UnixListener
 
 /// Builds a unique private filename that fits within `avail` bytes (`avail >= 2`).
 fn sized_unique_socket_name(pid: u32, suffix: &str, avail: usize) -> String {
+    debug_assert!(avail >= 2);
     let full = format!("lever-tools-{pid}-{suffix}.sock");
     if full.len() <= avail {
         return full;
@@ -608,9 +609,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
     if let Some(dir) = options.thread_files {
         service.set_thread_files(dir);
     }
-    // The tree bridge reads the person's accessibility bus, which Base keeps
-    // beside the session bus (#530). It connects when Fulcrum first asks for
-    // a window's tree.
+    // Lazily connect the accessibility-bus tree bridge on Fulcrum's first tree request (#530).
     service.set_tree_bus(Box::new(|events| {
         crowbar_lever::tree::dbus::connect(events)
             .map(|bus| Box::new(bus) as Box<dyn crowbar_lever::tree::bridge::Bus + Send>)
@@ -779,10 +778,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
             });
             i
         });
-        // Watch Fulcrum's persistent Wayland manager socket for context/closed
-        // events (`POLLIN`) and peer hangup (`POLLRDHUP` / `POLLHUP`) so an
-        // otherwise idle Lever drains events and wakes immediately if Fulcrum
-        // restarts.
+        // Poll Fulcrum's manager fd (POLLIN | POLLRDHUP) so idle Lever wakes on events or compositor restart.
         let fulcrum_wayland_idx = service.fulcrum_wayland_fd().map(|fd| {
             let i = pollfds.len();
             pollfds.push(libc::pollfd {
@@ -803,8 +799,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         }
         let wait_fd_end = pollfds.len();
 
-        // A peer whose requests wait, and who has made room for their
-        // replies, is answered now and not at the next thing that happens.
+        // Use a zero poll timeout when any peer has held requests or a fatal write fault pending.
         let timeout_ms = if peers.iter().any(|peer| peer.is_held() || peer.is_lost()) {
             0
         } else {
@@ -831,10 +826,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
 
         let mut keep = vec![true; peers.len()];
 
-        // Harnesses first, and what they said to who is watching, before any
-        // peer is heard: an update that is already here belongs to the turn
-        // it came in, not to one a peer is about to begin, and a peer that
-        // resumes a thread reads the record with that update in it once.
+        // Drain harness stdout before peer requests so updates commit to their current turn before peers resume/start turns.
         let mut effects = Effects::default();
         for (key, i) in harness_stdout {
             let revents = pollfds[i].revents;
@@ -849,8 +841,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
             effects.broadcasts.extend(got.broadcasts);
             effects.replies.extend(got.replies);
         }
-        // Their input next, while these are still the harnesses that were
-        // polled: a peer below may have Lever start another.
+        // Flush harness stdin before polling peers, since peers below may spawn new harnesses whose fds were not polled.
         for (key, i) in harness_stdin {
             let revents = pollfds[i].revents;
             if revents & (libc::POLLOUT | libc::POLLERR | libc::POLLHUP) != 0 {
@@ -928,10 +919,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         deliver_broadcasts(&effects.broadcasts, &mut peers, &keep, log, &service);
         let mut broadcasts: Vec<Broadcast> = Vec::new();
 
-        // Process existing peers, keeping newly accepted peers. What one
-        // peer's request has to tell who is watching is told before the next
-        // peer is heard, so a peer that resumes a thread is not then told of a
-        // turn its record has.
+        // Flush broadcasts after each peer so subsequent peers resuming a thread do not see duplicate turn events.
         for (idx, pfd) in pollfds[peer_start..peer_start + existing_len].iter().enumerate() {
             let revents = pfd.revents;
             let peer = &mut peers[idx];
@@ -948,9 +936,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
             if alive && (revents & libc::POLLOUT != 0) && peer.wants_write() {
                 alive = peer.on_writable();
             }
-            // Not while this peer has something to tell who is watching:
-            // that is told first, and its next request is answered at the
-            // next pass.
+            // Defer held requests when broadcasts are queued so watchers receive them before the next dispatch.
             if alive && broadcasts.is_empty() && peer.is_held() {
                 broadcasts.extend(peer.dispatch(&mut service, log));
                 alive = peer.on_writable();
@@ -976,8 +962,6 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         peers.retain(|_| iter.next().unwrap_or(true));
     };
 
-    // Clean stop: close active peers, stop harness, stop listening, remove sockets,
-    // close DB, remove running marker, and log the stop signal.
     peers.clear();
     drop(tool_listener);
     drop(surface_listener);
@@ -1059,7 +1043,6 @@ mod tests {
         let canon_short = std::fs::canonicalize(&short_state).unwrap();
         let canon_sock = std::fs::canonicalize(&sock_dir).unwrap();
 
-        // Relative state path binds an absolute path at <canonical state>/tools.sock.
         let cwd = std::env::current_dir().unwrap();
         let rel = if let Ok(r) = short_state.strip_prefix(&cwd) {
             r.to_path_buf()
@@ -1075,9 +1058,6 @@ mod tests {
         assert!(resolved_rel.is_absolute(), "{}", resolved_rel.display());
         assert_eq!(resolved_rel, canon_short.join("tools.sock"));
 
-        // An occupied live socket at <state>/tools.sock is never probed or
-        // unlinked; Lever binds <state>/lever-tools-<pid>.sock instead and the
-        // live listener stays up.
         let (resolved_live_state, live_state_listener) =
             bind_tool_socket(&short_state, &person_sock, &surface_sock, None).unwrap();
         assert_eq!(resolved_live_state, canon_short.join(&pid_name));
@@ -1085,9 +1065,6 @@ mod tests {
         drop(live_state_listener);
         let _ = std::fs::remove_file(&resolved_live_state);
 
-        // Even an existing socket that returns ECONNREFUSED (such as one bound
-        // just before `listen()` or left behind) is never probed or unlinked;
-        // Lever falls back to an exclusive name in <state>.
         drop(rel_listener);
         let (resolved_existing_sock, existing_sock_listener) =
             bind_tool_socket(&short_state, &person_sock, &surface_sock, None).unwrap();
@@ -1097,7 +1074,6 @@ mod tests {
         let _ = std::fs::remove_file(&resolved_existing_sock);
         let _ = std::fs::remove_file(&resolved_rel);
 
-        // A regular file at <state>/tools.sock is left intact.
         let state_file = short_state.join("tools.sock");
         std::fs::write(&state_file, b"keep-me").unwrap();
         let (resolved_file_state, file_state_listener) =
@@ -1108,7 +1084,6 @@ mod tests {
         let _ = std::fs::remove_file(&resolved_file_state);
         let _ = std::fs::remove_file(&state_file);
 
-        // Never collides with person_socket, surface_socket, or fulcrum_socket.
         let colliding_surface = short_state.join("tools.sock");
         let (resolved_no_collide_surface, l1) =
             bind_tool_socket(&short_state, &person_sock, &colliding_surface, None).unwrap();
@@ -1122,8 +1097,6 @@ mod tests {
         drop(l2);
         let _ = std::fs::remove_file(&resolved_no_collide_fulcrum);
 
-        // Long state path (> SUN_LEN) falls back to a unique private socket beside
-        // person_socket, never touching a generic tools.sock there.
         let long_state = base.join("a".repeat(40)).join("b".repeat(40)).join("c".repeat(40));
         std::fs::create_dir_all(&long_state).unwrap();
         let (resolved_long, long_listener) = bind_tool_socket(&long_state, &person_sock, &surface_sock, None).unwrap();
@@ -1137,9 +1110,6 @@ mod tests {
         drop(long_listener);
         let _ = std::fs::remove_file(&resolved_long);
 
-        // Occupied fallback directory: an unrelated live socket at <sock_dir>/tools.sock
-        // and a regular file at <sock_dir>/lever-tools-<pid>.sock are both left intact,
-        // and Lever picks a fresh unique name beside person_socket.
         let unrelated_path = sock_dir.join("tools.sock");
         let unrelated_listener = UnixListener::bind(&unrelated_path).unwrap();
         let pid_blocker = sock_dir.join(&pid_name);
@@ -1155,8 +1125,6 @@ mod tests {
         drop(occupied_listener);
         drop(unrelated_listener);
 
-        // Tight 93-byte fallback directory boundary (10 bytes left under 104):
-        // sized unique filename still fits and leaves an occupied tools.sock intact.
         let canon_base = std::fs::canonicalize(&base).unwrap();
         let pad_len = 93usize.saturating_sub(canon_base.as_os_str().as_encoded_bytes().len() + 1);
         let tight_dir = canon_base.join("d".repeat(pad_len));
@@ -1202,16 +1170,13 @@ mod tests {
             args
         };
 
-        // Omitted --settings leaves settings as None (default path under ~/.config/crowbaros/).
         let default_opts = parse_options(&base(&[])).unwrap();
         assert_eq!(default_opts.settings, None);
 
-        // Explicit --settings parses cleanly and rejects duplicates.
         let custom = parse_options(&base(&["--settings", "/tmp/lever.json"])).unwrap();
         assert_eq!(custom.settings, Some(PathBuf::from("/tmp/lever.json")));
         assert!(parse_options(&base(&["--settings", "/tmp/a.json", "--settings", "/tmp/b.json"])).is_none());
 
-        // Legacy command-line harness flags are no longer accepted.
         assert!(parse_options(&base(&["--harness", "/bin/agent"])).is_none());
         assert!(parse_options(&base(&["--harness-name", "OpenCode"])).is_none());
         assert!(parse_options(&base(&["--harness-dialect", "opencode-acp"])).is_none());
@@ -1251,10 +1216,8 @@ mod tests {
         let custom = parse_options(&base(&["--cgroup-dir", "/tmp/my-cg"])).unwrap();
         assert_eq!(custom.cgroup_dir, PathBuf::from("/tmp/my-cg"));
 
-        // Duplicate --cgroup-dir is rejected.
         assert!(parse_options(&base(&["--cgroup-dir", "/tmp/a", "--cgroup-dir", "/tmp/b"])).is_none());
 
-        // --fulcrum-wayland-socket parses cleanly and rejects duplicates.
         let wl = parse_options(&base(&[
             "--fulcrum-wayland-socket",
             "/run/crowbar-trusted/agent/wayland",
@@ -1273,5 +1236,13 @@ mod tests {
             ]))
             .is_none()
         );
+    }
+
+    #[test]
+    fn sized_unique_socket_name_fits_every_valid_budget() {
+        for avail in 2..=64 {
+            let name = sized_unique_socket_name(123_456, "deadbeef", avail);
+            assert!(name.len() <= avail, "avail={avail}, name={name}");
+        }
     }
 }

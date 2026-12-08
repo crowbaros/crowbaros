@@ -296,8 +296,7 @@ impl Service {
         if affected.is_empty() {
             return Effects::default();
         }
-        // In-process tests without a background D-Bus daemon update
-        // synchronously via `quick_probe` and broadcast immediately on change.
+        // Without dynamic_discovery (in-process tests), update synchronously via quick_probe.
         let mut changed = false;
         for inst in &affected {
             if let Some(runner) = self.instances.probe_runner.as_ref() {
@@ -541,8 +540,6 @@ impl Service {
             }
         }
 
-        // Refresh quick probe state for every current instance and kick off a
-        // full background probe.
         let mut new_probed = HashMap::new();
         for inst in &next.instances {
             let old = prev.instance(&inst.id);
@@ -567,12 +564,7 @@ impl Service {
                         quick.signed_in_as = existing.signed_in_as.clone();
                     }
                 }
-                // `SystemInstanceProber::quick_probe` skips D-Bus on the event
-                // loop and defaults to `keyring_locked = true` whenever
-                // `sensitive_env` is non-empty. If this instance already had a
-                // probed unlocked keyring, keep that unlocked state and the
-                // surviving `sensitive_env_set` entries until the background
-                // probe finishes instead of transiently flashing `Locked`.
+                // Preserve an already-probed unlocked keyring across quick_probe (which skips D-Bus) until background probe finishes.
                 if quick.keyring_locked
                     && !inst.sensitive_env.is_empty()
                     && old.is_some_and(|o| !o.sensitive_env.is_empty())
@@ -611,8 +603,7 @@ impl Service {
             self.instances.settings_probe_gen = generation;
         }
 
-        // Stop idle slots for affected instances; mark active ones stale so
-        // no turn in flight is interrupted (ADR 0062).
+        // Mark changed slots stale (stopping idle ones) so in-flight turns are never interrupted (ADR 0062).
         for id in &stale_ids {
             self.mark_instance_slots_stale(id, log);
         }
@@ -750,9 +741,7 @@ impl Service {
                 state_detail = Some(KEYRING_LOCKED_DETAIL.to_string());
             }
         }
-        // If we have already seen non-empty Models from a live OpenCode session
-        // (with free hosted Models off), reflect it as signed in even if the
-        // DB/config check didn't see credentials yet.
+        // Treat OpenCode as signed in once a live session reports non-empty Models, even before disk credentials appear.
         if inst.kind == HarnessKind::OpenCode
             && state == InstanceState::NotSignedIn
             && self.instance_provider_models_seen(&inst.id)
@@ -1159,11 +1148,8 @@ impl Service {
         models
     }
 
-    // ---- Wire operations ----
-
     pub(super) fn handle_instances(&mut self, peer_id: u64, is_person: bool) -> RequestOutcome {
-        // If an initial or reload probe is currently in flight, defer the
-        // reply until it lands so callers immediately see accurate versions.
+        // Defer reply while a probe is in flight so callers see settled versions.
         if self.instances.probe_runner.as_ref().is_some_and(ProbeRunner::in_flight)
             && self.instances.completed_gen < self.instances.requested_gen
         {
@@ -1367,10 +1353,7 @@ impl Service {
                 &format!("Cannot change the kind of built-in harness instance '{}'.", inst.id),
             );
         }
-        // Sensitive variable names are managed exclusively via
-        // `set-instance-secret` / `remove-instance-secret` (or hand-editing
-        // `lever.json`), so a stale snapshot or client omitting `sensitive_env`
-        // can never accidentally delete saved keyring values.
+        // Preserve saved sensitive_env across edits so stale snapshots or clients cannot accidentally drop keyring keys.
         inst.sensitive_env = prev.instances[pos].sensitive_env.clone();
         if let Err(err) = settings::validate_instance(&inst) {
             return error_outcome("invalid-request", &err);
@@ -1547,9 +1530,7 @@ impl Service {
         );
 
         let mut effects = self.apply_settings_diff(&prev, false, log);
-        // Even if `name` was already listed in `sensitive_env` (value rotated),
-        // stop idle slots and mark active slots stale so the next process reads
-        // the new secret.
+        // Mark slots stale even on secret rotation (when apply_settings_diff sees no config diff) so new processes read it.
         self.mark_instance_slots_stale(instance_id, log);
         self.catalog.clear_instance_catalog(instance_id);
         self.apply_unlocked_secret_probe(instance_id, &[name.to_string()], None);

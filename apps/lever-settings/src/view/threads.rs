@@ -13,7 +13,6 @@ use crowbar_ipc::protocol::{HarnessKind, InstanceState};
 use crowbar_ui::{TEXT_SECTION, TEXT_SUPPORTING, UiPalette};
 use gpui::{Context, FontWeight, IntoElement, Window, div, prelude::*, px, rgb};
 
-/// The Titles harness picker's first choice: no instance is set.
 const TITLES_OWN_HARNESS: &str = "The thread's own harness";
 const TITLES_SUPPORTING: &str = "The harness and Model that write a thread's title: a new thread's first title where \
                                  its harness writes none, and any thread's when you pick Regenerate title.";
@@ -38,8 +37,6 @@ pub fn render_threads(
         .or_else(|| chosen_instance.clone())
         .unwrap_or_else(|| "Last picked".into());
 
-    // Use live resolved Models and exclude hidden ones so external edits to
-    // lever.json (order, starred, hidden, added) reflect here immediately.
     let models: Vec<_> = chosen_instance
         .as_deref()
         .map(|id| {
@@ -104,27 +101,25 @@ pub fn render_threads(
 
     let harness_focus = view.focus_for("threads-harness-select", cx);
     let harness_focused = harness_focus.is_focused(window);
-    let mut group = settings_group(palette)
-        // Row 1: Harness
-        .child(settings_row(
-            "Harness",
-            Some("Which harness a new thread starts on."),
-            select_trigger(
-                "threads-harness-select",
-                "Default harness for new threads",
-                harness_label,
-                open == Some(Dropdown::ThreadsHarness),
-                enabled,
-                &harness_focus,
-                harness_focused,
-                palette,
-                view.action_cb(cx, |this, _, cx| {
-                    this.toggle_dropdown(Dropdown::ThreadsHarness);
-                    cx.notify();
-                }),
-            ),
+    let mut group = settings_group(palette).child(settings_row(
+        "Harness",
+        Some("Which harness a new thread starts on."),
+        select_trigger(
+            "threads-harness-select",
+            "Default harness for new threads",
+            harness_label,
+            open == Some(Dropdown::ThreadsHarness),
+            enabled,
+            &harness_focus,
+            harness_focused,
             palette,
-        ));
+            view.action_cb(cx, |this, _, cx| {
+                this.toggle_dropdown(Dropdown::ThreadsHarness);
+                cx.notify();
+            }),
+        ),
+        palette,
+    ));
 
     if open == Some(Dropdown::ThreadsHarness) && enabled {
         let last_focus = view.focus_for("threads-harness-opt-last", cx);
@@ -171,7 +166,6 @@ pub fn render_threads(
         group = group.child(dropdown_wrap(opts));
     }
 
-    // Row 2: Model
     let model_enabled = enabled && chosen_instance.is_some();
     let model_focus = view.focus_for("threads-model-select", cx);
     let model_focused = model_focus.is_focused(window);
@@ -250,7 +244,6 @@ pub fn render_threads(
         group = group.child(dropdown_wrap(opts));
     }
 
-    // Row 3: Effort
     let effort_enabled = enabled && chosen_instance.is_some() && chosen_model.is_some() && !efforts.is_empty();
     let effort_focus = view.focus_for("threads-effort-select", cx);
     let effort_focused = effort_focus.is_focused(window);
@@ -321,7 +314,6 @@ pub fn render_threads(
         group = group.child(dropdown_wrap(opts));
     }
 
-    // Row 4: Mode (clean Select dropdown)
     let mode_label = STARTING_MODES
         .iter()
         .find(|(id, _)| *id == effective_mode)
@@ -375,7 +367,6 @@ pub fn render_threads(
         group = group.child(dropdown_wrap(opts));
     }
 
-    // Titles: which harness instance and Model write a thread's title.
     let titles = state.effective_titles();
     let title_instance = titles.instance.as_deref().and_then(|id| state.instance(id));
     let title_instance_id = titles.instance.clone();
@@ -385,8 +376,7 @@ pub fn render_threads(
         .map(|i| i.config.name.clone())
         .unwrap_or_else(|| TITLES_OWN_HARNESS.into());
 
-    // The instance's own choice of Model: Lever knows a small Model for Claude
-    // Code, and uses the harness's default Model for the others.
+    // Lever picks a small Model for Claude Code and the harness default for others.
     let title_default_model_label = match title_instance.map(|i| i.config.kind) {
         Some(HarnessKind::ClaudeCode) => "Its small Model",
         _ => "Its default Model",
@@ -420,7 +410,6 @@ pub fn render_threads(
         })
         .unwrap_or_else(|| title_default_model_label.into());
 
-    // Lever falls back to the thread's own harness while the chosen one is off.
     let title_fallback_note = title_instance
         .filter(|i| !i.config.enabled || matches!(i.state, InstanceState::NotInstalled | InstanceState::Off))
         .map(|i| {
@@ -468,8 +457,7 @@ pub fn render_threads(
                 cx.notify();
             }),
         ));
-        // The instances that are on, as for new threads, and the chosen one
-        // even while it is off, so the list always shows what is picked.
+        // Include the chosen instance even when off so the dropdown always shows the active pick.
         for inst in state
             .instances
             .iter()

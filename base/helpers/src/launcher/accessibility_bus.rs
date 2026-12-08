@@ -126,12 +126,10 @@ pub fn enable_status(person: &Account, locale: &str) -> Result<(), String> {
     }
 }
 
-/// Whether a bus answers at `socket`.
 fn answers(socket: &Path) -> bool {
     UnixStream::connect(socket).is_ok()
 }
 
-/// Waits until a bus answers at `socket`, while `child` still runs.
 fn wait_until_it_answers(child: &mut Child, socket: &Path, timeout: Duration) -> Result<(), String> {
     let deadline = Instant::now() + timeout;
     loop {
@@ -302,7 +300,6 @@ mod tests {
                 "{name}={value} is missing from {apps:?}"
             );
         }
-        // Nothing turns GTK's or AT-SPI's own bridge off.
         assert!(
             !apps
                 .iter()
@@ -416,7 +413,6 @@ mod tests {
     fn no_bus_is_started_while_one_answers_and_status_is_enabled_once() {
         let dir = TempDir::new();
         let path = dir.0.join("bus");
-        // One that D-Bus activation started when an app asked first.
         let _activated = UnixListener::bind(&path).unwrap();
         let mut started = 0;
         let mut enabled = 0;

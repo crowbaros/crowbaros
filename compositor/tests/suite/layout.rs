@@ -25,12 +25,12 @@ fn layout_file(name: &str) -> PathBuf {
 fn plugged(file: PathBuf) -> Compositor {
     Compositor::start_with(own_uid(), own_uid(), move |state| {
         state.keep_layout_in(&file);
-        // As a backend does, the monitor is lit in the mode the layout keeps.
+        // Light the monitor in its saved mode as a real DRM backend does.
         let size = state
             .saved_mode(MONITOR)
             .map_or((2560, 1440), |(width, height, _)| (width, height));
         let output = state.add_output("DP-1", size, 60_000);
-        // 27 inches: at 2560x1440 a scale of 1 suits it.
+        // 27" at 2560x1440 yields a default 1x scale.
         state.identify_output(
             output,
             MONITOR,
@@ -68,7 +68,6 @@ fn the_shell_sets_a_mode_a_place_and_a_scale_and_the_monitor_keeps_them() {
             r#"{"op":"configure_output","name":"DP-1","width":1920,"height":1080,"refresh":60000,"x":1920,"y":0,"scale":180}"#,
         );
         assert_eq!(reply, OK);
-        // 1920x1080 at 1.5 covers 1280x720, to the right of the other.
         let ok = control.ask(r#"{"op":"configure_output","name":"HDMI-A-1","x":0,"y":0}"#);
         assert_eq!(ok, OK);
         assert_eq!(
@@ -77,7 +76,6 @@ fn the_shell_sets_a_mode_a_place_and_a_scale_and_the_monitor_keeps_them() {
         );
     }
 
-    // The compositor starts again: the monitor takes what it was given.
     let compositor = plugged(file);
     let (size, rect) = compositor.with(|state| (state.outputs()[0].size, state.outputs()[0].rect()));
     assert_eq!(rect, Rect::new(1920, 0, 1280, 720));
@@ -150,7 +148,6 @@ fn a_dense_monitor_the_layout_does_not_name_starts_at_a_readable_scale() {
     let compositor = dense(file.clone());
 
     assert_eq!(scales(&compositor), [180]);
-    // 3840x2160 at 1.5 covers 2560x1440.
     assert_eq!(rects(&compositor), [Rect::new(0, 0, 2560, 1440)]);
     assert!(!file.exists(), "a scale the person did not set is not kept");
 }
@@ -194,7 +191,6 @@ fn a_monitor_plugged_in_again_keeps_the_scale_the_person_set() {
     let scale = compositor.with(|state| {
         let number = state.outputs()[0].number;
         state.remove_output(number);
-        // Another port this time.
         let output = plug(state, "HDMI-A-1", DENSE, FOUR_K, DENSE_MM);
         state.outputs().iter().find(|o| o.number == output).unwrap().scale_120
     });

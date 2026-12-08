@@ -83,7 +83,6 @@ impl State {
     pub(crate) fn queue_redraw_for(&mut self, surface: SurfaceId) {
         let root = self.root_of(surface);
         if self.cursor_surface() == Some(root) || self.drag_icon() == Some(root) {
-            // An image that follows the person's pointer changed.
             self.queue_redraw_all();
             return;
         }
@@ -221,8 +220,7 @@ impl State {
         }
         match output.redraw {
             Redraw::Waiting { again: true } => {
-                // At the end of the turn, when the backend is free to draw:
-                // this may run while the backend handles its own events.
+                // Defer redraw to end of turn so we do not draw re-entrantly while backend events run.
                 output.redraw = Redraw::Queued;
                 self.draws_due.push(number);
             }

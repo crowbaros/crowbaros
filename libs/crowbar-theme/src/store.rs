@@ -108,18 +108,15 @@ impl ThemeStore {
     pub fn list_themes(&self) -> Vec<Theme> {
         let mut by_id: BTreeMap<String, Theme> = BTreeMap::new();
 
-        // 1. Embedded built-ins.
         for theme in builtin_themes() {
             by_id.insert(theme.id.clone(), theme);
         }
 
-        // 2. System-installed themes (may supply root_dir or additional system themes).
         for mut theme in scan_theme_dir(&self.system_dir) {
             theme.builtin = true;
             by_id.insert(theme.id.clone(), theme);
         }
 
-        // 3. User custom themes / overrides.
         for mut theme in scan_theme_dir(&self.user_themes_dir()) {
             theme.builtin = is_builtin_id(&theme.id);
             by_id.insert(theme.id.clone(), theme);
@@ -170,7 +167,6 @@ impl ThemeStore {
             return None;
         }
 
-        // 1. Theme's own directory.
         if let Some(root) = &theme.root_dir {
             let candidate = root.join("backgrounds").join(filename);
             if candidate.is_file() && contained(&candidate, root) {
@@ -178,13 +174,11 @@ impl ThemeStore {
             }
         }
 
-        // 2. Configured system_dir.
         let sys_candidate = self.system_dir.join(&theme.id).join("backgrounds").join(filename);
         if sys_candidate.is_file() {
             return Some(sys_candidate);
         }
 
-        // 3. Standard installed system themes directory.
         let installed_theme_bg = PathBuf::from("/usr/share/crowbaros/themes")
             .join(&theme.id)
             .join("backgrounds")
@@ -193,13 +187,11 @@ impl ThemeStore {
             return Some(installed_theme_bg);
         }
 
-        // 4. Installed shell assets directory (mapping signal-feather.png -> wallpaper.png).
         let shell_dir = Path::new("/usr/share/crowbaros-shell");
         if let Some(found) = check_shell_asset_dir(shell_dir, filename) {
             return Some(found);
         }
 
-        // 5. Repo fallback: apps/shell/assets and docs/branding/crowbaros-brand-kit/wallpapers.
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let repo_shell_assets = manifest_dir.join("../../apps/shell/assets");
         if let Some(found) = check_shell_asset_dir(&repo_shell_assets, filename) {
@@ -270,7 +262,6 @@ impl ThemeStore {
         };
 
         if !legacy_is_newer && let Some(mut active) = self.read_current_theme() {
-            // Re-resolve background path if missing or stale on disk.
             let needs_resolve = active.background_path.as_ref().map(|p| !p.is_file()).unwrap_or(true);
             if needs_resolve
                 && let Some(bg) = active.background.as_deref()
@@ -435,20 +426,18 @@ impl ThemeStore {
             generation,
         };
 
-        // 1. Sync strict schema-1 appearance.json first (exact 5 fields for studio-settings compatibility).
         let legacy = build_legacy_appearance(&active, prev_legacy.as_ref());
         let mut legacy_bytes =
             serde_json::to_vec_pretty(&legacy).map_err(|e| format!("Failed to serialize appearance.json: {e}"))?;
         legacy_bytes.push(b'\n');
         atomic_write(&self.appearance_path(), &legacy_bytes)?;
 
-        // 2. Atomically write current-theme.json last so its mtime is always >= appearance.json.
+        // Write current-theme.json after appearance.json so its mtime stays >= appearance.json for load_active().
         let mut active_bytes =
             serde_json::to_vec_pretty(&active).map_err(|e| format!("Failed to serialize active theme: {e}"))?;
         active_bytes.push(b'\n');
         atomic_write(&self.current_theme_path(), &active_bytes)?;
 
-        // 3. Generate Omarchy-style per-app config files.
         let foot_ini = render_foot_ini(&active);
         atomic_write(&self.xdg_config_dir.join("foot/theme.ini"), foot_ini.as_bytes())?;
 

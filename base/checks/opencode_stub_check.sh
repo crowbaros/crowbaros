@@ -1,8 +1,4 @@
 #!/bin/sh
-# Guest script for the OpenCode + stub Model boot check. Runs in the lab guest
-# against `/usr/local/lib/crowbar-lab/stub-model.py`, with OpenCode's other
-# Models and catalogue fetch switched off, and cleans up back to a pristine
-# idle Lever afterwards.
 
 PERSON_UID="${PERSON_UID:-1003}"
 LEVER_PERSON_SOCKET="/run/user/$PERSON_UID/crowbar-lever/person"

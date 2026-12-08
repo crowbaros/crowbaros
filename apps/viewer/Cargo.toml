@@ -20,3 +20,6 @@ gpui-kit-assets = "=0.12.0"
 crowbar-fs = { path = "../../libs/crowbar-fs" }
 crowbar-ui = { path = "../../libs/crowbar-ui", features = ["gpui-component"] }
 crowbar-theme = { path = "../../libs/crowbar-theme" }
+
+[lints]
+workspace = true

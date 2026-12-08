@@ -492,7 +492,6 @@ mod tests {
             assert_eq!(decoded, req);
         }
 
-        // Omitting `args` on an Action defaults to `{}`.
         let omitted_args: RootRequest = serde_json::from_value(json!({
             "op": "act",
             "act": { "kind": "action", "thing": "snapshots", "act": "list" }
@@ -733,7 +732,6 @@ mod tests {
             password_from_frame(longest.as_bytes()).unwrap().len(),
             MAX_PASSWORD_BYTES
         );
-        // A frame carrying one byte more than any password is refused.
         let mut too_long = PASSWORD_FRAME_START.to_vec();
         too_long.extend(std::iter::repeat_n(b'6', 2 * (MAX_PASSWORD_BYTES + 1)));
         too_long.extend_from_slice(PASSWORD_FRAME_END);

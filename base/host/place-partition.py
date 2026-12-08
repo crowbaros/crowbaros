@@ -10,7 +10,6 @@ import errno
 import os
 import sys
 
-# Chunk size for copy_file_range (128 MiB, 4 KiB-aligned).
 CHUNK = 128 * 1024 * 1024
 
 
@@ -25,7 +24,6 @@ def copy_extent(src_fd, dst_fd, src_off, dst_off, length):
         except OSError as err:
             if err.errno not in (errno.EXDEV, errno.ENOSYS, errno.EOPNOTSUPP, errno.EINVAL):
                 raise
-            # Fallback to userspace pread/pwrite when copy_file_range is unavailable.
             buf = os.pread(src_fd, min(step, 4 * 1024 * 1024), s_off)
             if not buf:
                 break
@@ -52,8 +50,8 @@ def place(src_path, dst_path, offset_mib):
                 data_start = os.lseek(src_fd, pos, os.SEEK_DATA)
             except OSError as err:
                 if err.errno == errno.ENXIO:
-                    break  # Remaining tail is all sparse holes.
-                # Filesystem does not support SEEK_DATA: copy the rest straight through.
+                    break  # SEEK_DATA raises ENXIO at trailing sparse holes.
+                # Filesystem lacks SEEK_DATA; copy the remaining range sequentially.
                 copy_extent(src_fd, dst_fd, pos, dst_base + pos, size - pos)
                 break
             if data_start >= size:

@@ -86,9 +86,6 @@ fn claude_effective_env(instance: &HarnessInstanceConfig) -> Vec<(String, String
     env
 }
 
-/// Resolves which harness instance `login` should target from Lever's
-/// `InstancesSnapshot`: an explicit `requested` ID matches any configured
-/// instance; otherwise falls back to the active OpenCode instance.
 fn resolve_login_instance<'a>(
     snapshot: &'a InstancesSnapshot,
     requested: Option<&str>,
@@ -99,11 +96,6 @@ fn resolve_login_instance<'a>(
     resolve_opencode_instance(snapshot, None)
 }
 
-/// Resolves which OpenCode instance `login` or onboarding sign-in should target
-/// from Lever's `InstancesSnapshot`: explicit `requested` ID if given, else
-/// `new_thread.instance` (if enabled OpenCode), else `last_pick.instance` (if
-/// enabled OpenCode), else built-in `opencode` (if enabled), else first enabled
-/// OpenCode instance.
 fn resolve_opencode_instance<'a>(
     snapshot: &'a InstancesSnapshot,
     requested: Option<&str>,
@@ -191,10 +183,6 @@ fn build_sign_in_command(instance: Option<&HarnessInstanceConfig>) -> std::resul
     }
 }
 
-/// Runs the harness's own sign-in directly in this terminal against `instance`
-/// (using its configured program and isolated config environment when present),
-/// or the default `opencode` binary on `PATH` if Lever is not reachable.
-/// Lever holds no credential and relays none.
 fn run_harness_login(instance: Option<&HarnessInstanceConfig>) -> ExitCode {
     let mut cmd = match build_sign_in_command(instance) {
         Ok(c) => c,
@@ -485,7 +473,6 @@ mod tests {
         let err = validate_requested_target(Some("missing"), true, None).unwrap_err();
         assert!(err.contains("missing"), "{err}");
 
-        // Unnamed login still falls back when Lever is down.
         assert!(validate_requested_target(None, false, None).is_ok());
     }
 }

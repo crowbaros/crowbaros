@@ -860,7 +860,6 @@ mod tests {
         assert!(!state.undo(), "undo on clean appearance must be a no-op");
         assert_eq!(state.footer_status(), "Saved.");
 
-        // External reload picks up persisted values cleanly.
         assert!(state.select_theme(Theme::Light));
         assert!(state.reload());
         assert_eq!(state.draft.theme, Theme::WarmPaper);
@@ -936,7 +935,6 @@ mod tests {
     #[test]
     fn finish_save_with_theme_sync_warning_commits_saved_state_and_avoids_conflict() {
         let fx = TempAppearance::new("theme-sync-warn");
-        // Block `gtk-4.0/colors.css` with a directory so theme sync fails after commit.
         fs::create_dir_all(fx.paths.xdg_config_dir().join("gtk-4.0/colors.css")).unwrap();
 
         let mut state = AppearanceState::load(fx.paths.clone());
@@ -949,7 +947,6 @@ mod tests {
         assert!(!state.has_unsaved_edits());
         assert!(state.error.is_some());
 
-        // A watcher self-echo with the same saved preferences must keep the warning visible.
         let echo = crowbar_actions::watch::AppearanceSnapshot {
             preferences: Ok(Some(draft.clone())),
             appearance: Ok(crowbar_actions::appearance::Appearance::from_preferences(&draft, false)),
@@ -961,7 +958,6 @@ mod tests {
             "watcher self-echo must not clear post-commit warning banner"
         );
 
-        // A second save must succeed (no stale Conflict).
         assert!(state.select_theme(Theme::WarmPaper));
         let (paths2, expected2, draft2, builtin2) = state.begin_save().unwrap();
         let res2 = appearance::save_checked(&paths2, &draft2, &expected2, builtin2, &motion).map_err(|e| e.message);

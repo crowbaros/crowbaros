@@ -528,8 +528,6 @@ impl Service {
     }
 
     pub(super) fn trigger_discovery_for(&mut self, instance_id: &str, log: &mut Log) {
-        // Never start a discovery harness process for an instance whose keyring
-        // secrets are currently locked (ADR 0062).
         if self
             .instance_config(instance_id)
             .is_some_and(|inst| !inst.sensitive_env.is_empty() && self.instance_status(inst).keyring_locked)
@@ -600,6 +598,12 @@ impl Service {
         let Some(known) = self.known_sessions_for_discovery(instance_id, log) else {
             return;
         };
+        debug_assert!(
+            !self
+                .instance_config(instance_id)
+                .is_some_and(|inst| !inst.sensitive_env.is_empty() && self.instance_status(inst).keyring_locked),
+            "must never start discovery for a keyring-locked instance (ADR 0062)"
+        );
         if let Some(runner) = self
             .discovery
             .by_instance

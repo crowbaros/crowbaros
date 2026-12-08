@@ -286,8 +286,7 @@ impl Drop for Compositor {
             let _ = thread.join();
         }
         let _ = std::fs::remove_dir_all(&self.dir);
-        // A test that failed while it held this lock leaves it poisoned, and
-        // the count is still right.
+        // Recover poisoned lock so a panicked test still decrements RUNNING.
         let mut running = RUNNING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         *running -= 1;
         if *running == 0 {

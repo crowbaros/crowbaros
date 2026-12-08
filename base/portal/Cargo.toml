@@ -14,3 +14,6 @@ path = "src/main.rs"
 crowbar-theme = { path = "../../libs/crowbar-theme" }
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 zvariant = "5"
+
+[lints]
+workspace = true

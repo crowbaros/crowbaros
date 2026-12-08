@@ -23,7 +23,6 @@ import threading
 import time
 
 
-# How long a call held for a file is held at most.
 HOLD_LIMIT_S = 120
 SYSTEM_REMINDER_RE = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL)
 
@@ -217,8 +216,7 @@ def _match_rule(script, *, model, prompt, tool_output, has_tools, default_tool_i
         if matched.get("tool_call") and tool_output is None and has_tools:
             call = matched["tool_call"]
             args = call.get("arguments", {})
-            # Arguments a check learns only while it runs, such as the ID of
-            # a window that opened, are read from a file when the call is made.
+            # Read arguments written at runtime (e.g. dynamically assigned window IDs).
             args_file = call.get("arguments_file")
             if args_file and Path(args_file).exists():
                 args = Path(args_file).read_text(encoding="utf-8").strip()
@@ -229,8 +227,7 @@ def _match_rule(script, *, model, prompt, tool_output, has_tools, default_tool_i
                 "name": str(call["name"]),
                 "arguments": args_json,
                 "reasoning": matched.get("reasoning"),
-                # A file whose being there lets the call go out: a check
-                # holds the call until what it waits for has happened.
+                # Gate releasing the tool call until the test creates this sentinel file.
                 "hold_until": matched.get("hold_until"),
             }
         if tool_output is not None and "after_tool" in matched:
@@ -552,8 +549,6 @@ def make_handler(script, log_path=None, forbidden=None):
                 "model": model,
                 "stream": stream,
                 "has_tools": bool(body.get("tools")),
-                # The effort the harness asks of the Model, as the
-                # OpenAI-compatible API carries it, when it asks one.
                 "effort": body.get("reasoning_effort"),
                 "prompt": prompt,
                 "tool_output": tool_output,

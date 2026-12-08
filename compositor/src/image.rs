@@ -187,7 +187,6 @@ mod tests {
 
     #[test]
     fn half_alpha_blends_premultiplied() {
-        // 50% white over opaque black is opaque middle grey.
         assert_eq!(over(0x8080_8080, 0xff00_0000), 0xff80_8080);
     }
 

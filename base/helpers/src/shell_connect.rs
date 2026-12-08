@@ -103,7 +103,6 @@ mod tests {
         let started = std::time::Instant::now();
         assert!(connect(&path, crate::sys::uid(), 3, QUICK).is_err());
         assert!(started.elapsed() >= QUICK * 3);
-        // A socket that appears while the shell waits is taken.
         let late = path.clone();
         let server = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(50));

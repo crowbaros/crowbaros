@@ -143,8 +143,6 @@ fn in_process_turn_lifecycle_persists_to_sqlite_and_streams_events() {
     ]);
     let effects = svc.on_harness_readable(&mut log);
     assert!(effects.broadcasts.iter().any(|b| b.message["event"] == "done"));
-    // The act says where in the answer it fell, and the words after it
-    // come as a paragraph of their own, to who watches as in the record.
     let said: Vec<&str> = effects
         .broadcasts
         .iter()
@@ -254,7 +252,6 @@ fn in_process_steering_accepted_vs_declined_and_fifo_queue_drain() {
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-1", "ask-first");
     handle.take_calls();
 
-    // Steer #0: accepted by harness.
     let steer1 = svc.handle_request(
         2,
         true,
@@ -284,7 +281,6 @@ fn in_process_steering_accepted_vs_declined_and_fifo_queue_drain() {
             .any(|r| r.peer_id == 2 && r.message["reply"] == "steered")
     );
 
-    // Steer #1: declined by harness -> falls back to ADR 0037 queued message.
     let steer2 = svc.handle_request(
         3,
         true,
@@ -313,7 +309,6 @@ fn in_process_steering_accepted_vs_declined_and_fifo_queue_drain() {
             .any(|r| r.peer_id == 3 && r.message["reply"] == "queued")
     );
 
-    // A third message sent while a message is already queued queues behind it without steering.
     let queued3 = svc
         .handle_request(
             4,
@@ -333,7 +328,6 @@ fn in_process_steering_accepted_vs_declined_and_fifo_queue_drain() {
             .any(|c| matches!(c, RecordedCall::Steer { .. }))
     );
 
-    // Unqueue the third message before turn 1 ends.
     let unq = svc
         .handle_request(
             4,
@@ -346,7 +340,6 @@ fn in_process_steering_accepted_vs_declined_and_fifo_queue_drain() {
         .unwrap();
     assert_eq!(unq["reply"], "ok");
 
-    // Finishing turn 1 drains "second turn queued" automatically as turn 2.
     handle.push_event(HarnessEvent::PromptFinished {
         thread_id: tid.clone(),
         turn: 1,
@@ -399,8 +392,6 @@ fn capability_supports_steering_false_queues_immediately_without_calling_steer()
 
 #[test]
 fn capability_holds_prompt_during_subagent_request_controls_subagent_prompt_blocking() {
-    // 1. Harness with holds_prompt_during_subagent_request = true (OpenCode 2.4.1):
-    //    refuses new send while a subagent permission request waits.
     let dir1 = TempDir::new();
     let mut caps_hold = full_capabilities();
     caps_hold.holds_prompt_during_subagent_request = true;
@@ -456,8 +447,6 @@ fn capability_holds_prompt_during_subagent_request_controls_subagent_prompt_bloc
     assert_eq!(refused["reply"], "error");
     assert_eq!(refused["code"], "subagent-asks");
 
-    // 2. Harness with holds_prompt_during_subagent_request = false (Codex / Claude Code):
-    //    allows a new prompt to proceed even while a subagent permission request waits.
     let dir2 = TempDir::new();
     let mut caps_free = full_capabilities();
     caps_free.holds_prompt_during_subagent_request = false;
@@ -554,14 +543,12 @@ fn in_process_permission_answer_and_withdraw_lifecycle() {
         .find_map(|b| (b.message["event"] == "request").then(|| b.message["request"].as_str().unwrap().to_string()))
         .expect("request event broadcast");
 
-    // Activity reports waiting thread.
     let watch = svc
         .handle_request(2, true, false, &json!({ "op": "watch" }), &mut log)
         .reply
         .unwrap();
     assert_eq!(watch["waiting"], json!([tid]));
 
-    // Invalid answer is rejected cleanly.
     let bad = svc
         .handle_request(
             1,
@@ -574,7 +561,6 @@ fn in_process_permission_answer_and_withdraw_lifecycle() {
         .unwrap();
     assert_eq!(bad["code"], "invalid-answer");
 
-    // Valid answer forwards to harness and clears waiting.
     let ok = svc
         .handle_request(
             1,
@@ -597,7 +583,6 @@ fn in_process_models_efforts_modes_and_commands_catalog_flow() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
 
-    // Ask for models -> spawns harness and probes.
     let pending = svc.handle_request(1, true, false, &json!({ "op": "models" }), &mut log);
     assert!(pending.reply.is_none());
     handle.push_event(HarnessEvent::Initialized);
@@ -643,7 +628,6 @@ fn in_process_models_efforts_modes_and_commands_catalog_flow() {
     assert_eq!(reply.message["models"].as_array().unwrap().len(), 2);
     assert_eq!(reply.message["steering"], true);
 
-    // Cached commands return immediately.
     let cmds = svc
         .handle_request(2, true, false, &json!({ "op": "commands" }), &mut log)
         .reply
@@ -651,7 +635,6 @@ fn in_process_models_efforts_modes_and_commands_catalog_flow() {
     assert_eq!(cmds["known"], true);
     assert_eq!(cmds["commands"][0]["name"], "compact");
 
-    // Efforts probe + cache.
     let eff_req = svc.handle_request(
         3,
         true,
@@ -677,7 +660,6 @@ fn in_process_models_efforts_modes_and_commands_catalog_flow() {
     let eff_reply = eff_effects.replies.iter().find(|r| r.peer_id == 3).unwrap();
     assert_eq!(eff_reply.message["efforts"][1]["id"], "high");
 
-    // Start thread with model + effort + mode.
     let tid = svc
         .handle_request(
             4,
@@ -756,7 +738,6 @@ fn in_process_write_behind_journal_recovers_turn_ending_after_sqlite_failure() {
         .to_string();
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-1", "ask-first");
 
-    // Block UPDATE on turns via a real SQLite trigger.
     let db = rusqlite::Connection::open(&db_path).unwrap();
     db.execute_batch(
         "CREATE TRIGGER deny_turn_update BEFORE UPDATE ON turns BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
@@ -770,8 +751,6 @@ fn in_process_write_behind_journal_recovers_turn_ending_after_sqlite_failure() {
     });
     svc.on_harness_readable(&mut log);
 
-    // Even while SQLite failed to persist the ending, `list` and `resume` overlay
-    // the journal so peers see `working: false, state: "done"`.
     let listed = svc
         .handle_request(2, true, false, &json!({ "op": "list" }), &mut log)
         .reply
@@ -779,11 +758,9 @@ fn in_process_write_behind_journal_recovers_turn_ending_after_sqlite_failure() {
     assert_eq!(listed["threads"][0]["working"], false);
     assert_eq!(listed["threads"][0]["state"], "done");
 
-    // Poll timeout is bounded by the write-behind retry interval.
     let timeout = svc.poll_timeout_ms();
     assert!(timeout > 0 && timeout <= 250, "expected retry timeout, got {timeout}");
 
-    // Drop the trigger and wake -> journal flushes to SQLite.
     db.execute_batch("DROP TRIGGER deny_turn_update;").unwrap();
     svc.on_wake(&mut log);
 
@@ -830,7 +807,6 @@ fn in_process_project_move_delivers_thread_history_handoff_and_detaches_old_sess
     svc.on_harness_readable(&mut log);
     handle.take_calls();
 
-    // Move the thread to a new project folder.
     let project_path = dir.0.join("my-app");
     let moved = svc
         .handle_request(
@@ -849,7 +825,6 @@ fn in_process_project_move_delivers_thread_history_handoff_and_detaches_old_sess
         RecordedCall::DetachSession { thread_id, .. } if thread_id == &tid
     )));
 
-    // Next turn starts a fresh session in the project folder and carries `<thread-history>`.
     let sent2 = svc
         .handle_request(
             1,
@@ -909,7 +884,6 @@ fn in_process_external_session_discovery_and_on_demand_history_import() {
     let (discoverer, _shared) = FakeSessionDiscoverer::new(vec![ext]);
     let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), Some(Box::new(discoverer)));
 
-    // Initial wake triggers discovery scan on background thread; wait for result.
     svc.on_wake(&mut log);
     let mut found_thread = None;
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
@@ -927,7 +901,6 @@ fn in_process_external_session_discovery_and_on_demand_history_import() {
     }
     let tid = found_thread.expect("discovered thread broadcast");
 
-    // Resuming the unopened thread requests on-demand history load.
     let pending = svc.handle_request(9, true, false, &json!({ "op": "resume", "thread": tid }), &mut log);
     assert!(pending.reply.is_none());
 
@@ -966,10 +939,6 @@ fn in_process_external_session_discovery_and_on_demand_history_import() {
 
 #[test]
 fn subagent_waiting_request_queues_active_turn_and_holds_drain_for_every_harness() {
-    // ADR 0037: even when a harness can steer and does not strand subagent
-    // requests on a fresh prompt (`holds_prompt_during_subagent_request = false`),
-    // an outstanding subagent request still queues messages sent during an
-    // active turn and holds queue drain until the request is answered.
     let dir = TempDir::new();
     let mut caps = full_capabilities();
     caps.supports_steering = true;
@@ -986,7 +955,6 @@ fn subagent_waiting_request_queues_active_turn_and_holds_drain_for_every_harness
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-1", "ask-first");
     handle.take_calls();
 
-    // Subagent starts and raises a permission request while Turn 1 is still active.
     handle.push_events([
         HarnessEvent::SubagentUpdated {
             thread_id: tid.clone(),
@@ -1017,7 +985,6 @@ fn subagent_waiting_request_queues_active_turn_and_holds_drain_for_every_harness
         .find_map(|b| (b.message["event"] == "request").then(|| b.message["request"].as_str().unwrap().to_string()))
         .expect("subagent request broadcast");
 
-    // Sending during the active turn must queue (not steer).
     let queued = svc
         .handle_request(
             2,
@@ -1037,7 +1004,6 @@ fn subagent_waiting_request_queues_active_turn_and_holds_drain_for_every_harness
         "must not steer while a subagent request waits"
     );
 
-    // Finishing Turn 1 while the subagent request still waits must hold the queue.
     handle.push_event(HarnessEvent::PromptFinished {
         thread_id: tid.clone(),
         turn: 1,
@@ -1052,7 +1018,6 @@ fn subagent_waiting_request_queues_active_turn_and_holds_drain_for_every_harness
         "queued message must wait while subagent request is unanswered"
     );
 
-    // Answering the subagent request releases the queued message as Turn 2.
     let answered = svc
         .handle_request(
             1,
@@ -1080,7 +1045,6 @@ fn in_process_stop_drops_queued_messages_and_overdue_stop_kills_tree() {
     let store = Store::open(&db_path, unix_now()).unwrap();
     let mut log = Log::open(log_path).unwrap();
     let handle = FakeHarnessHandle::new(full_capabilities());
-    // Very short stop timeout so an unanswered Stop becomes overdue quickly.
     let mut svc = Service::new(
         store,
         Some(fake_config()),
@@ -1104,7 +1068,6 @@ fn in_process_stop_drops_queued_messages_and_overdue_stop_kills_tree() {
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-1", "ask-first");
     handle.take_calls();
 
-    // Queue one message (steer declined -> queued) and send another in-flight steer.
     let _ = svc.handle_request(
         2,
         true,
@@ -1126,7 +1089,6 @@ fn in_process_stop_drops_queued_messages_and_overdue_stop_kills_tree() {
     });
     svc.on_harness_readable(&mut log);
 
-    // Stop drops the queued message and asks the harness to cancel.
     let stop_out = svc.handle_request(1, true, false, &json!({ "op": "stop", "thread": tid }), &mut log);
     assert_eq!(stop_out.reply.unwrap()["reply"], "ok");
     assert!(
@@ -1142,7 +1104,6 @@ fn in_process_stop_drops_queued_messages_and_overdue_stop_kills_tree() {
             .any(|c| matches!(c, RecordedCall::CancelSession { session_id } if session_id == "s-1"))
     );
 
-    // When the harness ignores cancel past stop_timeout, on_wake kills the tree.
     std::thread::sleep(Duration::from_millis(35));
     let woke = svc.on_wake(&mut log);
     assert!(woke.broadcasts.iter().any(|b| b.message["event"] == "stopped"));
@@ -1169,7 +1130,6 @@ fn in_process_unexpected_harness_exit_interrupts_turn_withdraws_request_and_queu
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-1", "ask-first");
     handle.take_calls();
 
-    // Open a waiting permission request and an in-flight steer before crash.
     handle.push_event(HarnessEvent::PermissionRequested {
         thread_id: tid.clone(),
         harness_subagent_id: None,
@@ -1194,7 +1154,6 @@ fn in_process_unexpected_harness_exit_interrupts_turn_withdraws_request_and_queu
     );
     assert!(steer_out.reply.is_none());
 
-    // Harness crashes unexpectedly.
     handle.push_event(HarnessEvent::Exited);
     let effects = svc.on_harness_readable(&mut log);
     assert!(effects.broadcasts.iter().any(|b| b.message["event"] == "interrupted"));
@@ -1259,7 +1218,6 @@ fn in_process_mode_and_model_set_failures_preserve_prior_session_state() {
     svc.on_harness_readable(&mut log);
     handle.take_calls();
 
-    // Attempt to switch mode to `plan` between turns, then fail the RPC.
     let mode_req = svc.handle_request(
         2,
         true,
@@ -1268,7 +1226,6 @@ fn in_process_mode_and_model_set_failures_preserve_prior_session_state() {
         &mut log,
     );
     assert!(mode_req.reply.is_none());
-    // Prior mode must still be `ask-first` before completion.
     assert_eq!(handle.session_current_mode("s-1").as_deref(), Some("ask-first"));
 
     handle.push_event(HarnessEvent::ModeSetFailed {
@@ -1285,7 +1242,6 @@ fn in_process_mode_and_model_set_failures_preserve_prior_session_state() {
     );
     assert_eq!(handle.session_current_mode("s-1").as_deref(), Some("ask-first"));
 
-    // Attempt to switch model to `acme/b` between turns, then fail the RPC.
     let model_req = svc.handle_request(
         3,
         true,
@@ -1326,8 +1282,6 @@ fn in_process_steering_checks_before_commit_and_failed_commit_neither_dispatches
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-1", "ask-first");
     handle.take_calls();
 
-    // 1. Adapter advertises steering globally, but declines steering for this session
-    //    (`can_steer == false`): Service queues directly without calling `steer()`.
     handle.set_decline_steer(true);
     let fallback = svc
         .handle_request(
@@ -1348,12 +1302,6 @@ fn in_process_steering_checks_before_commit_and_failed_commit_neither_dispatches
         "declining session must never receive steer()"
     );
 
-    // 2. Adapter accepts steering (`can_steer == true`), and SQLite succeeds on BOTH
-    //    `INSERT INTO queued` and `UPDATE threads` (`touch_thread`), then fails ONLY
-    //    at `COMMIT` via a deferred foreign-key constraint (with UPDATE and DELETE on
-    //    `queued` also blocked):
-    //    - Transaction rolls back cleanly -> no row committed or resurrected on restart.
-    //    - `steer()` is NEVER called because reservation failed to commit.
     handle.set_decline_steer(false);
     let db = rusqlite::Connection::open(&db_path).unwrap();
     db.execute_batch("DELETE FROM queued;").unwrap();
@@ -1397,7 +1345,6 @@ fn in_process_steering_checks_before_commit_and_failed_commit_neither_dispatches
     )
     .unwrap();
 
-    // Reopen SQLite as a fresh Lever startup: no orphaned row may appear.
     let reopened = Store::open(&db_path, unix_now()).unwrap();
     assert!(
         reopened.queued_of(&tid, true).unwrap().is_empty(),
@@ -1418,7 +1365,6 @@ fn in_process_first_send_fails_cleanly_when_harness_cannot_honor_thread_mode() {
         .unwrap()
         .to_string();
 
-    // Session opens in `full-access` while Lever's thread starts in `ask-first`.
     handle.set_session_mode("s-1", "full-access");
     handle.push_event(HarnessEvent::Initialized);
     svc.on_harness_readable(&mut log);
@@ -1440,7 +1386,6 @@ fn in_process_first_send_fails_cleanly_when_harness_cannot_honor_thread_mode() {
     });
     svc.on_harness_readable(&mut log);
 
-    // Service must ask to switch to `ask-first` before sending any prompt.
     let calls = handle.take_calls();
     assert!(calls.iter().any(|c| matches!(
         c,
@@ -1451,7 +1396,6 @@ fn in_process_first_send_fails_cleanly_when_harness_cannot_honor_thread_mode() {
         "prompt must not be sent before the session honors ask-first"
     );
 
-    // Harness rejects `ask-first` -> turn fails clearly and no prompt is sent.
     handle.push_event(HarnessEvent::ModeSetFailed {
         thread_id: tid.clone(),
         turn: Some(1),
@@ -1928,7 +1872,6 @@ fn desktop_context_baseline_unchanged_and_delta_across_turns_and_steers() {
     let (mut svc, handle, mut log, db_path) =
         build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
 
-    // Turn 1 from drawer: sends lean baseline with window IDs and no displays.
     let out1 = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "turn 1" }), &mut log);
     let tid = out1.reply.unwrap()["thread"].as_str().unwrap().to_string();
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-1", "ask-first");
@@ -1957,8 +1900,6 @@ fn desktop_context_baseline_unchanged_and_delta_across_turns_and_steers() {
     );
     finish_turn(&mut svc, &handle, &mut log, &tid, 1);
 
-    // Turn 2 with unchanged ambient state (even when display/mode/rect/attention/pointer_display change):
-    // sends NO <desktop-context> and records NULL in SQLite.
     let mut enriched_only = enriched_snapshot_a();
     enriched_only["pointer_display"] = json!("HDMI-A-1");
     enriched_only["windows"][0]["mode"] = json!("maximized");
@@ -1990,14 +1931,11 @@ fn desktop_context_baseline_unchanged_and_delta_across_turns_and_steers() {
     );
     finish_turn(&mut svc, &handle, &mut log, &tid, 2);
 
-    // Verify SQLite stored NULL for Turn 2 context.
     let check_store = Store::open(&db_path, unix_now()).unwrap();
     let rec = check_store.get_thread(&tid).unwrap().unwrap();
     assert!(rec.turns[0].context.is_some());
     assert!(rec.turns[1].context.is_none(), "turn 2 context in SQLite must be NULL");
 
-    // Turn 3 with desktop changes (workspace switch, opened, closed, retitled, active changed):
-    // sends compact delta only.
     fulcrum.set(json!({
         "reply": "snapshot",
         "workspace": 2,
@@ -2047,7 +1985,6 @@ fn desktop_context_baseline_unchanged_and_delta_across_turns_and_steers() {
         "{prompt3}"
     );
 
-    // Steer 1 while Turn 3 is running with unchanged desktop: no <desktop-context>, NULL in SQLite.
     let _ = svc.handle_request(
         1,
         false,
@@ -2073,7 +2010,6 @@ fn desktop_context_baseline_unchanged_and_delta_across_turns_and_steers() {
     });
     svc.on_harness_readable(&mut log);
 
-    // Steer 2 while Turn 3 is running with a newly moved window: sends compact delta & updates last-seen.
     fulcrum.set(json!({
         "reply": "snapshot",
         "workspace": 2,
@@ -2113,13 +2049,11 @@ fn desktop_context_baseline_unchanged_and_delta_across_turns_and_steers() {
     svc.on_harness_readable(&mut log);
     finish_turn(&mut svc, &handle, &mut log, &tid, 3);
 
-    // Verify steers.context in SQLite: NULL for unchanged steer, delta JSON for changed steer.
     let rec = check_store.get_thread(&tid).unwrap().unwrap();
     assert_eq!(rec.turns[2].steered.len(), 2);
     assert!(rec.turns[2].steered[0].context.is_none());
     assert!(rec.turns[2].steered[1].context.is_some());
 
-    // Turn 4 with same desktop as Steer 2: unchanged -> no <desktop-context>!
     let _ = svc.handle_request(
         1,
         false,
@@ -2149,13 +2083,11 @@ fn queued_message_computes_ambient_delta_at_drain_time_and_terminal_stays_pull_o
     caps.supports_steering = false;
     let (mut svc, handle, mut log, db_path) = build_service_with_fulcrum(&dir, caps, fulcrum.sock.clone());
 
-    // Turn 1 from drawer (baseline State A).
     let out1 = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "t1" }), &mut log);
     let tid = out1.reply.unwrap()["thread"].as_str().unwrap().to_string();
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-1", "ask-first");
     handle.take_calls();
 
-    // Queue a drawer message while desktop is STILL State A (no change yet).
     let q_out = svc.handle_request(
         1,
         false,
@@ -2165,7 +2097,6 @@ fn queued_message_computes_ambient_delta_at_drain_time_and_terminal_stays_pull_o
     );
     assert_eq!(q_out.reply.unwrap()["reply"], "queued");
 
-    // Also queue a terminal message behind it.
     let q_term = svc.handle_request(
         2,
         true,
@@ -2175,7 +2106,6 @@ fn queued_message_computes_ambient_delta_at_drain_time_and_terminal_stays_pull_o
     );
     assert_eq!(q_term.reply.unwrap()["reply"], "queued");
 
-    // Before Turn 1 finishes, desktop opens a new window 0x9.
     fulcrum.set(json!({
         "reply": "snapshot",
         "workspace": 1,
@@ -2190,7 +2120,6 @@ fn queued_message_computes_ambient_delta_at_drain_time_and_terminal_stays_pull_o
         "displays": []
     }));
 
-    // Finishing Turn 1 drains the drawer-queued message as Turn 2, computing a fresh delta at drain time!
     finish_turn(&mut svc, &handle, &mut log, &tid, 1);
     let prompt2 = handle
         .take_calls()
@@ -2209,7 +2138,6 @@ fn queued_message_computes_ambient_delta_at_drain_time_and_terminal_stays_pull_o
         "{ctx2}"
     );
 
-    // Change desktop again before Turn 2 finishes; terminal-queued Turn 3 must still carry NO ambient context!
     fulcrum.set(json!({
         "reply": "snapshot",
         "workspace": 3,
@@ -2248,7 +2176,6 @@ fn desktop_context_mcp_tool_returns_full_enriched_state_and_updates_session_base
     let (mut svc, handle, mut log, db_path) =
         build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
 
-    // Drawer Turn 1 sends baseline State A.
     let out1 = svc.handle_request(
         1,
         false,
@@ -2260,7 +2187,6 @@ fn desktop_context_mcp_tool_returns_full_enriched_state_and_updates_session_base
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-1", "ask-first");
     handle.take_calls();
 
-    // Extract MCP auth and session token provided to the harness.
     let servers = handle.mcp_servers_for(&tid);
     let auth = servers[0]
         .env
@@ -2277,7 +2203,6 @@ fn desktop_context_mcp_tool_returns_full_enriched_state_and_updates_session_base
         .1
         .clone();
 
-    // Desktop changes mid-turn (new window + displays + pointer_display + geometry/mode/attention).
     fulcrum.set(json!({
         "reply": "snapshot",
         "workspace": 2,
@@ -2302,7 +2227,6 @@ fn desktop_context_mcp_tool_returns_full_enriched_state_and_updates_session_base
         ]
     }));
 
-    // Harness calls `desktop_context` MCP tool -> returns full enriched JSON.
     let mcp_out = svc.handle_request(
         99,
         false,
@@ -2332,8 +2256,6 @@ fn desktop_context_mcp_tool_returns_full_enriched_state_and_updates_session_base
 
     finish_turn(&mut svc, &handle, &mut log, &tid, 1);
 
-    // Turn 2 from drawer while desktop is still at that exact state:
-    // omitted because `desktop_context` updated the session's last-seen snapshot!
     let _ = svc.handle_request(
         1,
         false,
@@ -2355,7 +2277,6 @@ fn desktop_context_mcp_tool_returns_full_enriched_state_and_updates_session_base
     );
     finish_turn(&mut svc, &handle, &mut log, &tid, 2);
 
-    // Terminal (`is_person = true`) thread gets NO ambient push, yet CAN call `desktop_context` via MCP!
     let term_out = svc.handle_request(2, true, false, &json!({ "op": "send", "text": "from cli" }), &mut log);
     let term_tid = term_out.reply.unwrap()["thread"].as_str().unwrap().to_string();
     drive_init_and_session(&mut svc, &handle, &mut log, &term_tid, "s-term", "ask-first");
@@ -2412,14 +2333,12 @@ fn desktop_context_resets_to_baseline_after_project_handoff_and_lever_restart() 
     let (mut svc, handle, mut log, db_path) =
         build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
 
-    // Turn 1 sends baseline State A.
     let out1 = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "hello" }), &mut log);
     let tid = out1.reply.unwrap()["thread"].as_str().unwrap().to_string();
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-1", "ask-first");
     handle.take_calls();
     finish_turn(&mut svc, &handle, &mut log, &tid, 1);
 
-    // Move thread to a project folder (session reset + handoff).
     let proj_dir = dir.0.join("demo-proj");
     let mp = svc.handle_request(
         1,
@@ -2430,7 +2349,6 @@ fn desktop_context_resets_to_baseline_after_project_handoff_and_lever_restart() 
     );
     assert_eq!(mp.reply.unwrap()["reply"], "project-made");
 
-    // Next turn on unchanged desktop MUST send a fresh lean baseline (not omitted, not delta)!
     let _ = svc.handle_request(
         1,
         false,
@@ -2464,7 +2382,6 @@ fn desktop_context_resets_to_baseline_after_project_handoff_and_lever_restart() 
     assert!(prompt2.contains("shell (id: 0x1, app_id: foot)"), "{prompt2}");
     finish_turn(&mut svc, &handle, &mut log, &tid, 2);
 
-    // Simulate Lever restart: drop Service, open fresh Service on the same SQLite DB.
     drop(svc);
     let store2 = Store::open(&db_path, unix_now()).unwrap();
     let handle2 = FakeHarnessHandle::new(full_capabilities());
@@ -2511,7 +2428,6 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
     let fulcrum = FakeFulcrum::start(&dir.0, enriched_snapshot_a());
     let (mut svc, handle, mut log, _) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
 
-    // Turn 1 starts at State A, then fails before answering (e.g. provider error).
     let out1 = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "try 1" }), &mut log);
     let tid = out1.reply.unwrap()["thread"].as_str().unwrap().to_string();
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-1", "ask-first");
@@ -2523,7 +2439,6 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
     });
     svc.on_harness_readable(&mut log);
 
-    // Retry on unchanged State A MUST still send a fresh lean baseline.
     let _ = svc.handle_request(
         1,
         false,
@@ -2543,7 +2458,6 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
     assert!(retry_ctx.contains("<desktop-context>"), "{retry_ctx}");
     assert!(!retry_ctx.contains("Desktop context delta"), "{retry_ctx}");
 
-    // While Turn 2 is in flight (confirmed State A), desktop opens window X (State B).
     let state_b = json!({
         "reply": "snapshot",
         "workspace": 1,
@@ -2575,9 +2489,6 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
         .expect("steer 1");
     assert!(ctx1.as_deref().unwrap().contains("win-x"));
 
-    // Before Steer 1 settles, window Y also opens (State C) and Steer 2 arrives.
-    // Because Steer 1 is not yet confirmed, Steer 2 diffs against confirmed State A
-    // and carries BOTH win-x and win-y.
     let state_c = json!({
         "reply": "snapshot",
         "workspace": 1,
@@ -2613,8 +2524,6 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
     assert!(ctx2.contains("win-x"), "steer 2 must include win-x: {ctx2}");
     assert!(ctx2.contains("win-y"), "steer 2 must include win-y: {ctx2}");
 
-    // Steer 1 is REJECTED (queued behind turn 2) while Steer 2 is ACCEPTED.
-    // The harness received both win-x and win-y on Steer 2, and confirmed state is now C.
     handle.push_event(HarnessEvent::SteerAnswered {
         steer: steer1,
         taken: Err("busy".into()),
@@ -2625,9 +2534,6 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
     });
     svc.on_harness_readable(&mut log);
 
-    // Finish Turn 2: queued Steer 1 drains as Turn 3 at State C. Because Steer 1
-    // and Steer 2 overlapped in flight (ambiguous harness application order),
-    // Lever invalidated the cached snapshot and re-baselines cleanly on Turn 3.
     finish_turn(&mut svc, &handle, &mut log, &tid, 2);
     let drained_prompt = handle
         .take_calls()
@@ -2644,8 +2550,6 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
     );
     assert!(drained_prompt.contains("win-x") && drained_prompt.contains("win-y"));
 
-    // Now while Turn 3 is in flight (empty queue, confirmed State C):
-    // test MCP pull between steer dispatch and ack, AND reversed steer acknowledgements.
     let servers = handle.mcp_servers_for(&tid);
     let auth = servers[0]
         .env
@@ -2679,10 +2583,6 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
         })
         .expect("steer 3");
 
-    // MCP pull happens while Steer 3 (State B) is in flight, observing State C.
-    // Because the harness may apply the pending steer after the tool result,
-    // Lever invalidates the cache instead of caching State C, and late Steer 3
-    // ack cannot reinstate State B.
     fulcrum.set(state_c);
     let mcp_out = svc.handle_request(
         99,
@@ -2705,8 +2605,6 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
     });
     svc.on_harness_readable(&mut log);
 
-    // Next steer (Steer 4 at State A) sends a fresh lean baseline because the
-    // steer/MCP overlap invalidated the cached snapshot.
     fulcrum.set(enriched_snapshot_a());
     let _ = svc.handle_request(
         1,
@@ -2729,9 +2627,6 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
         "expected fresh baseline after steer/MCP overlap: {ctx4}"
     );
 
-    // Overlapping Steer 5 (State D) while Steer 4 is in flight, followed by an
-    // MCP pull at State A BEFORE either steer settles: the MCP pull must NOT
-    // repopulate the cache at State A while overlapping steers remain pending.
     let state_d = json!({
         "reply": "snapshot",
         "workspace": 3,
@@ -2777,16 +2672,11 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
     );
     assert_eq!(mcp_overlap.reply.unwrap()["ok"], true);
 
-    // Settle in reverse: steer5 (State D) first, then steer4 (State A).
-    // Even though the MCP pull observed State A while both steers were pending,
-    // Lever kept the cache invalidated so Turn 4 at State A still sends a fresh
-    // lean baseline instead of omitting context.
     for steer in [steer5, steer4] {
         handle.push_event(HarnessEvent::SteerAnswered { steer, taken: Ok(()) });
     }
     svc.on_harness_readable(&mut log);
 
-    // Finish Turn 3; Turn 4 at State A sends a fresh lean baseline (self-healing).
     finish_turn(&mut svc, &handle, &mut log, &tid, 3);
     let _ = svc.handle_request(
         1,
@@ -2810,9 +2700,6 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
     );
     assert!(prompt4.contains("Workspace: 1"), "{prompt4}");
 
-    // Deleting a thread while a steer is still pending after the turn finishes
-    // must be refused with `working` so a late steer ack cannot revive a deleted
-    // thread's context cache or broadcast `steered` after `deleted`.
     fulcrum.set(enriched_snapshot_a());
     let _ = svc.handle_request(
         1,
@@ -2829,7 +2716,6 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
             _ => None,
         })
         .expect("pending steer");
-    // Turn 4 finishes while `late_steer` is still unanswered.
     handle.push_event(HarnessEvent::PromptFinished {
         thread_id: tid.clone(),
         turn: 4,
@@ -2852,7 +2738,6 @@ fn stop_before_dispatch_and_cancelled_turn_keep_desktop_context_truthful() {
     let (mut svc, handle, mut log, db_path) =
         build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
 
-    // 1. Send Turn 1 and stop BEFORE SessionReady / prompt dispatch.
     let out1 = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "wait" }), &mut log);
     let tid = out1.reply.unwrap()["thread"].as_str().unwrap().to_string();
     assert!(
@@ -2876,8 +2761,6 @@ fn stop_before_dispatch_and_cancelled_turn_keep_desktop_context_truthful() {
         "turn stopped before dispatch must leave turns.context NULL in SQLite"
     );
 
-    // 2. Turn 2 dispatches its prompt (publishes turn-context and saves baseline),
-    //    then ends as TurnOutcome::Stopped (cancelled before harness may have consumed it).
     let _ = svc.handle_request(
         1,
         false,
@@ -2911,7 +2794,6 @@ fn stop_before_dispatch_and_cancelled_turn_keep_desktop_context_truthful() {
     });
     svc.on_harness_readable(&mut log);
 
-    // 3. Turn 3 on unchanged State A MUST send a fresh lean baseline (not empty).
     let out3 = svc.handle_request(
         1,
         false,
@@ -2965,7 +2847,6 @@ fn desktop_context_mcp_subagent_isolation_and_error_paths() {
         .1
         .clone();
 
-    // Non-empty arguments are refused.
     let bad_args = svc.handle_request(
         99,
         false,
@@ -2981,7 +2862,6 @@ fn desktop_context_mcp_subagent_isolation_and_error_paths() {
     );
     assert_eq!(bad_args.reply.unwrap()["ok"], false);
 
-    // Start a live subagent on the thread.
     handle.register_subagent("s-sub", None);
     handle.push_event(HarnessEvent::SubagentUpdated {
         thread_id: tid.clone(),
@@ -2993,7 +2873,6 @@ fn desktop_context_mcp_subagent_isolation_and_error_paths() {
     });
     svc.on_harness_readable(&mut log);
 
-    // Desktop moves to Workspace 2 while Turn 1 and the subagent are active.
     let state_b = json!({
         "reply": "snapshot",
         "workspace": 2,
@@ -3008,8 +2887,6 @@ fn desktop_context_mcp_subagent_isolation_and_error_paths() {
     });
     fulcrum.set(state_b);
 
-    // 1. Subagent calls desktop_context via `_meta` session -> succeeds with compact JSON,
-    //    and MUST NOT advance the parent session's ambient baseline.
     let sub_call = svc.handle_request(
         99,
         false,
@@ -3029,8 +2906,6 @@ fn desktop_context_mcp_subagent_isolation_and_error_paths() {
     let sub_text = sub_reply["text"].as_str().unwrap();
     assert!(!sub_text.contains('\n'), "MCP JSON should be compact: {sub_text}");
 
-    // 2. Token-only fallback (no meta_session) while a subagent is working also
-    //    succeeds and MUST NOT advance the parent session's baseline.
     let tok_call = svc.handle_request(
         99,
         false,
@@ -3046,7 +2921,6 @@ fn desktop_context_mcp_subagent_isolation_and_error_paths() {
     );
     assert_eq!(tok_call.reply.unwrap()["ok"], true);
 
-    // Finish subagent and Turn 1; Turn 2 MUST still send the Workspace 1 -> 2 delta!
     handle.push_event(HarnessEvent::SubagentUpdated {
         thread_id: tid.clone(),
         harness_subagent_id: "s-sub".into(),
@@ -3058,7 +2932,6 @@ fn desktop_context_mcp_subagent_isolation_and_error_paths() {
     svc.on_harness_readable(&mut log);
     finish_turn(&mut svc, &handle, &mut log, &tid, 1);
 
-    // Calling desktop_context when no turn/subagent is active fails cleanly.
     let idle_call = svc.handle_request(
         99,
         false,
@@ -3092,7 +2965,6 @@ fn desktop_context_mcp_subagent_isolation_and_error_paths() {
         .expect("parent turn 2 must still receive delta after subagent pulls");
     assert!(prompt2.contains("Workspace: 1 -> 2"), "{prompt2}");
 
-    // Missing/unreachable Fulcrum returns a clean MCP error while turn 2 is active.
     drop(fulcrum);
     let no_fulcrum = svc.handle_request(
         99,
@@ -3109,7 +2981,6 @@ fn desktop_context_mcp_subagent_isolation_and_error_paths() {
     );
     assert_eq!(no_fulcrum.reply.unwrap()["ok"], false);
 
-    // Stopped turn rejects desktop_context.
     let _ = svc.handle_request(1, false, false, &json!({ "op": "stop", "thread": tid }), &mut log);
     let stopped_call = svc.handle_request(
         99,
@@ -3133,13 +3004,11 @@ fn overlapping_accepted_steers_with_reverted_window_send_fresh_baseline() {
     let fulcrum = FakeFulcrum::start(&dir.0, enriched_snapshot_a());
     let (mut svc, handle, mut log, _) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
 
-    // Turn 1 establishes confirmed State A (windows 0x1, 0x2 — no win-x).
     let out1 = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "start" }), &mut log);
     let tid = out1.reply.unwrap()["thread"].as_str().unwrap().to_string();
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-1", "ask-first");
     handle.take_calls();
 
-    // Case 1: win-x opens (State B) -> Steer 1 sends delta opening win-x.
     let state_b = json!({
         "reply": "snapshot",
         "workspace": 1,
@@ -3172,9 +3041,6 @@ fn overlapping_accepted_steers_with_reverted_window_send_fresh_baseline() {
     assert!(ctx1.as_deref().unwrap().contains("Desktop context delta"));
     assert!(ctx1.as_deref().unwrap().contains("win-x"));
 
-    // Before Steer 1 is acknowledged, win-x closes and win-y opens (State C, no win-x).
-    // Steer 2 MUST send a fresh lean baseline (listing win-y and omitting win-x) so
-    // accepting both Steer 1 and Steer 2 leaves the harness knowing win-x is closed.
     let state_c = json!({
         "reply": "snapshot",
         "workspace": 1,
@@ -3209,7 +3075,6 @@ fn overlapping_accepted_steers_with_reverted_window_send_fresh_baseline() {
     assert!(ctx2.contains("win-y"), "{ctx2}");
     assert!(!ctx2.contains("win-x"), "baseline must reflect win-x closed: {ctx2}");
 
-    // Both accepted in dispatch order.
     handle.push_event(HarnessEvent::SteerAnswered {
         steer: s1,
         taken: Ok(()),
@@ -3220,8 +3085,6 @@ fn overlapping_accepted_steers_with_reverted_window_send_fresh_baseline() {
     });
     svc.on_harness_readable(&mut log);
 
-    // Case 2: pure revert (win-x opens in Steer 3, then closes back to confirmed State C in Steer 4).
-    // Steer 4 must NOT be omitted; it must send a fresh lean baseline without win-x.
     fulcrum.set(state_b);
     let _ = svc.handle_request(
         1,
@@ -3525,10 +3388,10 @@ fn serve_fake_share_thread_client(
     let mut output_src_mgr = 0u32;
     let mut cap_mgr = 0u32;
     let mut ops_id = 0u32;
-    let mut output_globals: HashMap<u32, String> = HashMap::new(); // global_name -> display name
-    let mut output_objs: HashMap<u32, String> = HashMap::new(); // obj_id -> display name
-    let mut toplevel_handles: HashMap<u32, String> = HashMap::new(); // handle_id -> window id
-    let mut sources: HashMap<u32, (String, String)> = HashMap::new(); // source_id -> (kind, target)
+    let mut output_globals: HashMap<u32, String> = HashMap::new();
+    let mut output_objs: HashMap<u32, String> = HashMap::new();
+    let mut toplevel_handles: HashMap<u32, String> = HashMap::new();
+    let mut sources: HashMap<u32, (String, String)> = HashMap::new();
     struct FakeCaptureSession {
         kind: String,
         target: String,
@@ -3538,11 +3401,10 @@ fn serve_fake_share_thread_client(
     }
 
     let mut sessions: HashMap<u32, FakeCaptureSession> = HashMap::new();
-    let mut frames: HashMap<u32, (u32, Option<u32>)> = HashMap::new(); // frame_id -> (session_id, buffer_id)
+    let mut frames: HashMap<u32, (u32, Option<u32>)> = HashMap::new();
     let mut pools: HashMap<u32, OwnedFd> = HashMap::new();
     let mut buffers: HashMap<u32, u32> = HashMap::new();
     let mut next_server_id = 0xff00_0001u32;
-    // Tree reads waiting on the bridge: (object, window).
     let pending_trees: std::rc::Rc<std::cell::RefCell<Vec<(u32, String)>>> = std::rc::Rc::default();
     let tree_state = std::sync::Arc::clone(&state);
     let waiting_trees = std::rc::Rc::clone(&pending_trees);
@@ -4548,7 +4410,7 @@ impl FakeShareFulcrum {
                                     c,
                                     bridge,
                                     crowbar_agent_tree_bridge_v1::Event::Watch {
-                                        // "Notes" is the tree tests' GTK app; every other window another process.
+                                        // "Notes" (0x3) uses bus PID 4242; other windows belong to PID 5151.
                                         pid: if window_id == "0x3" { 4242 } else { 5151 },
                                         window_id,
                                         title: win["title"].as_str().unwrap_or("").to_string(),
@@ -4774,7 +4636,7 @@ impl FakeShareFulcrum {
                                     Ok(update::Request::Remove { id }) => {
                                         st_wl.lock().unwrap().tree_staged.get_mut(&obj).unwrap().2.push(id);
                                     }
-                                    // The whole tree follows: start from nothing.
+                                    // Sentinel u32::MAX marks a full-tree Replace reset.
                                     Ok(update::Request::Replace) => {
                                         st_wl
                                             .lock()
@@ -5042,7 +4904,6 @@ fn turn_attached_clipboard_and_selection_deliver_once_and_never_persist_to_sqlit
         "bytes": secret_sel.len(),
         "truncated": false
     }));
-    // Shell granted a one-shot pending token for the new thread before `send`.
     fulcrum.grant("pending:abc123", "once");
 
     let (mut svc, handle, mut log, db_path) =
@@ -5100,8 +4961,6 @@ fn turn_attached_clipboard_and_selection_deliver_once_and_never_persist_to_sqlit
     assert!(prompt1.contains("SECRET_SELECTION_TOKEN_1a2b3c4d"), "{prompt1}");
     assert!(prompt1.contains("<\\/shared-selection>"), "{prompt1}");
 
-    // Grant an allowance for this thread and invoke MCP `read_clipboard` + `read_selection`
-    // while simulating a harness ToolCallUpdate that tries to echo the secret in `detail`.
     fulcrum.grant(&tid, "allowance");
     let (auth, session_tok) = mcp_credentials(&handle, &tid);
     let mcp_clip = svc.handle_request(
@@ -5148,7 +5007,6 @@ fn turn_attached_clipboard_and_selection_deliver_once_and_never_persist_to_sqlit
     ]);
     svc.on_harness_readable(&mut log);
 
-    // Turn 2 with no explicit shares: clipboard is NOT repeated automatically.
     let out2 = svc.handle_request(
         1,
         false,
@@ -5171,8 +5029,6 @@ fn turn_attached_clipboard_and_selection_deliver_once_and_never_persist_to_sqlit
     );
     finish_turn(&mut svc, &handle, &mut log, &tid, 2);
 
-    // Resume returns ShareAudit metadata (kind, mime, bytes, timestamp) on Turn 1
-    // and redacted ShareAudit JSON on the read_clipboard act, with NO raw clipboard text.
     let resumed = svc
         .handle_request(1, false, false, &json!({ "op": "resume", "thread": tid }), &mut log)
         .reply
@@ -5187,7 +5043,6 @@ fn turn_attached_clipboard_and_selection_deliver_once_and_never_persist_to_sqlit
     assert!(act_detail.contains("\"kind\":\"clipboard\""), "{act_detail}");
     assert!(!act_detail.contains("SECRET_CLIPBOARD_TOKEN"), "{act_detail}");
 
-    // Archiving revokes the thread's Fulcrum shares.
     let arch = svc.handle_request(
         1,
         false,
@@ -5198,7 +5053,7 @@ fn turn_attached_clipboard_and_selection_deliver_once_and_never_persist_to_sqlit
     assert_eq!(arch.reply.unwrap()["reply"], "archived");
     assert!(fulcrum.revoked_threads().contains(&tid));
 
-    // Close Service so SQLite flushes & checkpoints cleanly, then inspect raw bytes on disk!
+    // Drop Service so SQLite checkpoints WAL before inspecting raw bytes on disk.
     drop(svc);
     let mut disk_bytes = Vec::new();
     for suffix in ["", "-wal", "-shm"] {
@@ -5239,7 +5094,6 @@ fn clipboard_png_uses_native_image_block_when_supported_or_volatile_0600_file_ot
     fulcrum1.set_selection(json!({ "reply": "selection", "empty": true }));
     fulcrum1.grant("pending:img1", "once");
 
-    // Case 1: Harness supports native prompt images -> PromptImage attached, no temp path mentioned.
     let mut caps_img = full_capabilities();
     caps_img.supports_prompt_images = true;
     let (mut svc1, handle1, mut log1, _) = build_service_with_fulcrum(&dir1, caps_img, fulcrum1.sock.clone());
@@ -5282,8 +5136,6 @@ fn clipboard_png_uses_native_image_block_when_supported_or_volatile_0600_file_ot
         "native image prompt should not write a fallback path: {ctx1:?}"
     );
 
-    // Case 2: Harness lacks prompt image capability -> 0600 volatile PNG under runtime dir,
-    // cleaned up when the thread is archived.
     let dir2 = TempDir::new();
     let fulcrum2 = FakeShareFulcrum::start(&dir2.0);
     fulcrum2.set_clipboard(json!({
@@ -5355,7 +5207,6 @@ fn clipboard_png_uses_native_image_block_when_supported_or_volatile_0600_file_ot
         "archiving thread must remove volatile capture files"
     );
 
-    // Verify TTL expiry also removes volatile capture files on `on_wake`.
     svc2.set_share_timeouts_for_test(Duration::from_millis(20), Duration::from_secs(180));
     fulcrum2.grant("pending:img3", "once");
     let tid3 = svc2
@@ -5401,7 +5252,6 @@ fn mcp_clipboard_and_selection_pause_for_inline_share_card_and_resume_same_turn(
     let fulcrum = FakeShareFulcrum::start(&dir.0);
     let (mut svc, handle, mut log, _) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
 
-    // Start a thread from the surface peer (peer_id = 1) so Lever knows a drawer is attached.
     let tid = svc
         .handle_request(
             1,
@@ -5419,7 +5269,6 @@ fn mcp_clipboard_and_selection_pause_for_inline_share_card_and_resume_same_turn(
     handle.take_calls();
     let (auth, session_tok) = mcp_credentials(&handle, &tid);
 
-    // 1. Unshared `read_clipboard` pauses the tool peer (peer_id = 50) and broadcasts `share-request`.
     let paused = svc.handle_request(
         50,
         true,
@@ -5457,7 +5306,6 @@ fn mcp_clipboard_and_selection_pause_for_inline_share_card_and_resume_same_turn(
         "paused share card must mark thread as waiting in activity"
     );
 
-    // Answering "once" BEFORE Fulcrum actually holds a grant is refused cleanly (no fake grant).
     let premature = svc.handle_request(
         1,
         false,
@@ -5467,8 +5315,6 @@ fn mcp_clipboard_and_selection_pause_for_inline_share_card_and_resume_same_turn(
     );
     assert_eq!(premature.reply.unwrap()["code"], "not-shared");
 
-    // Once the shell grants in Fulcrum and answers "once", Lever reads from Fulcrum
-    // and delivers the deferred reply to tool peer 50 so the same turn completes!
     fulcrum.grant(&tid, "once");
     let answered = svc.handle_request(
         1,
@@ -5495,7 +5341,6 @@ fn mcp_clipboard_and_selection_pause_for_inline_share_card_and_resume_same_turn(
             .contains("hello from clipboard")
     );
 
-    // 2. Answering "no" (`Not now`) unblocks the paused tool peer with an error.
     let paused_sel = svc.handle_request(
         51,
         true,
@@ -5530,7 +5375,6 @@ fn mcp_clipboard_and_selection_pause_for_inline_share_card_and_resume_same_turn(
     assert_eq!(deferred_no[0].peer_id, 51);
     assert_eq!(deferred_no[0].message["ok"], false);
 
-    // 3. Locked desktop refuses immediately without opening a share card.
     fulcrum.set_locked(true);
     let locked = svc.handle_request(
         52,
@@ -5550,7 +5394,6 @@ fn mcp_clipboard_and_selection_pause_for_inline_share_card_and_resume_same_turn(
     assert!(locked_reply["text"].as_str().unwrap().to_lowercase().contains("locked"));
     fulcrum.set_locked(false);
 
-    // 4. Stopping a turn withdraws a waiting share request and unblocks its tool peer.
     let paused_stop = svc.handle_request(
         53,
         true,
@@ -5578,7 +5421,6 @@ fn mcp_clipboard_and_selection_pause_for_inline_share_card_and_resume_same_turn(
     assert_eq!(deferred_stop[0].peer_id, 53);
     assert_eq!(deferred_stop[0].message["ok"], false);
 
-    // 5. With no surface peer attached, unshared read on a live turn refuses immediately with a clear error.
     handle.push_event(HarnessEvent::PromptFinished {
         thread_id: tid.clone(),
         turn: 1,
@@ -5632,7 +5474,6 @@ fn send_rejects_cross_thread_share_thread_and_preserves_queued_one_shot_shares()
     let (mut svc, handle, mut log, _db_path) =
         build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
 
-    // Start thread 1 with a valid pending: allowance.
     fulcrum.grant("pending:t1", "allowance");
     let send1 = svc.handle_request(
         1,
@@ -5649,7 +5490,6 @@ fn send_rejects_cross_thread_share_thread_and_preserves_queued_one_shot_shares()
     drive_init_and_session(&mut svc, &handle, &mut log, &t1, "ses-q-1", "ask-first");
     finish_turn(&mut svc, &handle, &mut log, &t1, 1);
 
-    // Reject non-pending share_thread and reusing an already bound pending: key.
     let hijack_non_pending = svc.handle_request(
         1,
         false,
@@ -5678,7 +5518,6 @@ fn send_rejects_cross_thread_share_thread_and_preserves_queued_one_shot_shares()
     assert_eq!(hijack_reused_pending.reply.as_ref().unwrap()["reply"], "error");
     assert_eq!(hijack_reused_pending.reply.as_ref().unwrap()["code"], "invalid-request");
 
-    // Start a plain thread 2; reject share_thread on an existing thread.
     let send2 = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "t2 turn 1" }), &mut log);
     let t2 = send2.reply.unwrap()["thread"].as_str().unwrap().to_string();
     drive_init_and_session(&mut svc, &handle, &mut log, &t2, "ses-q-2", "ask-first");
@@ -5698,7 +5537,6 @@ fn send_rejects_cross_thread_share_thread_and_preserves_queued_one_shot_shares()
     assert_eq!(hijack_existing.reply.as_ref().unwrap()["reply"], "error");
     assert_eq!(hijack_existing.reply.as_ref().unwrap()["code"], "invalid-request");
 
-    // Disable steering on t2 so the next send goes straight into the queue.
     handle.set_decline_steer(true);
     fulcrum.grant(&t2, "once");
     let queued_send = svc.handle_request(
@@ -5715,13 +5553,11 @@ fn send_rejects_cross_thread_share_thread_and_preserves_queued_one_shot_shares()
     );
     assert_eq!(queued_send.reply.as_ref().unwrap()["reply"], "queued");
 
-    // The one-shot grant MUST have been consumed at send time (not left sitting in Fulcrum!).
     assert!(
         !fulcrum.state.lock().unwrap().grants.contains_key(&t2),
         "one-shot grant must be consumed immediately when queuing"
     );
 
-    // Mutate clipboard before turn 1 finishes and the queue drains.
     fulcrum.set_clipboard(json!({
         "reply": "clipboard",
         "empty": false,
@@ -5764,7 +5600,6 @@ fn send_rejects_cross_thread_share_thread_and_preserves_queued_one_shot_shares()
         "queued message must NOT read newer clipboard at drain time: {ctx}"
     );
 
-    // Also verify steer fallback (`queue_untaken`) preserves send-time share payload!
     handle.set_decline_steer(false);
     fulcrum.grant(&t2, "once");
     let steer_send = svc.handle_request(
@@ -5825,7 +5660,6 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
         build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
     svc.set_share_timeouts_for_test(Duration::from_millis(20), Duration::from_millis(25));
 
-    // Register surface peer 1 and start a turn.
     let send = svc.handle_request(
         1,
         false,
@@ -5837,7 +5671,6 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-w-1", "ask-first");
     let (auth, session_tok) = mcp_credentials(&handle, &tid);
 
-    // 1. Paused Share card withdraws automatically when the turn finishes.
     let paused1 = svc.handle_request(
         60,
         true,
@@ -5873,10 +5706,6 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
         "ending turn must unblock paused MCP peer 60"
     );
 
-    // 2. While an MCP share audit is pending:
-    //    - an unrelated act that already established a non-share title keeps & updates its detail on `title: None`
-    //    - an unknown act arriving under an arbitrary non-placeholder title never writes raw clipboard text to SQLite
-    //    - late post-completion `done` updates preserve the saved `ShareAudit` JSON (never wipe to NULL or leak raw text).
     let _ = svc.handle_request(
         1,
         false,
@@ -5884,7 +5713,6 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
         &json!({ "op": "send", "thread": tid, "text": "t2" }),
         &mut log,
     );
-    // Start an unrelated non-share act BEFORE any share read happens.
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
         harness_call_id: "call-unrelated".into(),
@@ -5920,7 +5748,6 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
     );
     assert_eq!(mcp_ok.reply.unwrap()["ok"], true);
 
-    // Unrelated act gets a normal `title: None` completion while the share audit is pending.
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
         harness_call_id: "call-unrelated".into(),
@@ -5930,7 +5757,6 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
         state: Some("done".into()),
         detail: Some("ls -la\nCargo.toml".into()),
     });
-    // Share act arrives first under an arbitrary non-placeholder display title with raw clipboard text.
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
         harness_call_id: "call-retro".into(),
@@ -5974,7 +5800,6 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
         state: Some("done".into()),
         detail: Some("LEAKED_CLIPBOARD_BEFORE_TITLE".into()),
     });
-    // Late post-completion update omitting title must remain redacted AND preserve the saved ShareAudit JSON.
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
         harness_call_id: "call-retro".into(),
@@ -6008,7 +5833,6 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
         "saved ShareAudit metadata must survive late done update: {audit_detail}"
     );
 
-    // `answer-share` errors include the exact `request` ID for shell correlation.
     let no_req = svc
         .handle_request(
             1,
@@ -6022,8 +5846,6 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
     assert_eq!(no_req["code"], "no-request");
     assert_eq!(no_req["request"], "sh-missing");
 
-    // 2b. Pre-announced arbitrary title BEFORE MCP read + reused `harness_call_id` on a new turn:
-    // Finish turn 2 and start turn 3.
     handle.push_event(HarnessEvent::PromptFinished {
         thread_id: tid.clone(),
         turn: 2,
@@ -6038,8 +5860,6 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
         &json!({ "op": "send", "thread": tid, "text": "t3" }),
         &mut log,
     );
-    // Announce the tool call with an arbitrary non-placeholder title BEFORE MCP runs,
-    // reusing `call-retro` from turn 2!
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
         harness_call_id: "call-retro".into(),
@@ -6075,9 +5895,6 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
     );
     assert_eq!(mcp_t3.reply.unwrap()["ok"], true);
 
-    // Titleless completion carries the raw clipboard output -> payload fingerprint
-    // must classify it as a share act BEFORE SQLite write AND record its fresh audit
-    // despite reusing `call-retro` from turn 2.
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
         harness_call_id: "call-retro".into(),
@@ -6110,8 +5927,6 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
         "turn 3 reused call ID must store fresh 33-byte ShareAudit: {t3_detail}"
     );
 
-    // Duplicate same-turn `ToolCall` (`is_new: true`) after `done` must preserve
-    // the saved 33-byte ShareAudit and never leak raw output.
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
         harness_call_id: "call-retro".into(),
@@ -6138,8 +5953,6 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
         "duplicate same-turn ToolCall must preserve saved 33-byte ShareAudit: {dup_act}"
     );
 
-    // Announce `call-first` with an arbitrary non-placeholder title BEFORE MCP
-    // runs (recording it in `known_non_share_acts`), then run both reads.
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
         harness_call_id: "call-first".into(),
@@ -6151,9 +5964,6 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
     });
     svc.on_harness_readable(&mut log);
 
-    // Concurrent reads completing in reverse order (including a short wrapped
-    // clipboard payload `< 12` bytes repeating its pre-announced title) each
-    // record their own exact audit metadata and never leak raw text.
     fulcrum.grant(&tid, "once");
     fulcrum.set_clipboard(json!({
         "reply": "clipboard",
@@ -6208,10 +6018,6 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
         .unwrap()["ok"],
         true
     );
-    // Second call finishes FIRST under a recognized share title (must consume
-    // its OWN 35-byte audit/fingerprint via payload matching rather than
-    // stealing call A's audit), then first call finishes under an arbitrary
-    // title with a short wrapped payload (`{"text":"abc"}`).
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
         harness_call_id: "call-second".into(),
@@ -6251,7 +6057,6 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
         "wrapped short arbitrary-title call A must stay redacted and receive its own 3-byte audit: {act_a}"
     );
 
-    // 3. Paused Share card expires via `share_request_timeout` on `on_wake`.
     let paused2 = svc.handle_request(
         61,
         true,
@@ -6284,7 +6089,6 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
         "timeout must unblock paused MCP peer 61"
     );
 
-    // 4. Disconnecting the last Agent's surface peer withdraws waiting share cards.
     let paused3 = svc.handle_request(
         62,
         true,
@@ -6337,7 +6141,6 @@ fn queued_share_cleared_across_lever_restart_adds_explicit_note_instead_of_silen
     let tid = send1.reply.unwrap()["thread"].as_str().unwrap().to_string();
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-r-1", "ask-first");
 
-    // Queue a second message with an attached clipboard share while turn 1 works.
     handle.set_decline_steer(true);
     fulcrum.grant(&tid, "once");
     let queued = svc.handle_request(
@@ -6354,7 +6157,6 @@ fn queued_share_cleared_across_lever_restart_adds_explicit_note_instead_of_silen
     );
     assert_eq!(queued.reply.as_ref().unwrap()["reply"], "queued");
 
-    // Shut down Lever and restart a fresh Service against the SAME SQLite database.
     svc.shutdown(&mut log).unwrap();
     let db_bytes = std::fs::read(&db_path).unwrap();
     assert!(
@@ -6365,8 +6167,6 @@ fn queued_share_cleared_across_lever_restart_adds_explicit_note_instead_of_silen
     );
 
     let (mut svc2, handle2, mut log2, _) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
-    // Send a follow-up or wake the queue: after restart, turn 1 was interrupted so
-    // sending or triggering drain runs the queued message with the restart-cleared note.
     let _ = svc2.handle_request(
         1,
         false,
@@ -6374,7 +6174,6 @@ fn queued_share_cleared_across_lever_restart_adds_explicit_note_instead_of_silen
         &json!({ "op": "send", "thread": tid, "text": "go ahead" }),
         &mut log2,
     );
-    // Drain the queued message (which sat ahead of "go ahead") on wake/session ready.
     svc2.on_wake(&mut log2);
     handle2.set_session_mode("ses-r-1", "ask-first");
     handle2.push_event(HarnessEvent::Initialized);
@@ -6410,7 +6209,6 @@ fn lever_proactively_reconnects_to_fulcrum_after_boot_startup_race() {
     let dir = TempDir::new();
     let sock = dir.0.join("late-fulcrum.sock");
 
-    // Start Lever BEFORE Fulcrum has bound its agent Wayland socket (boot startup race).
     let (mut svc, _handle, mut log, _) = build_service_with_fulcrum(&dir, full_capabilities(), sock.clone());
     let wait_ms = svc.poll_timeout_ms();
     assert!(
@@ -6418,11 +6216,8 @@ fn lever_proactively_reconnects_to_fulcrum_after_boot_startup_race() {
         "disconnected Fulcrum client must schedule a bounded reconnect wake, got {wait_ms}"
     );
 
-    // Fulcrum starts later and begins accepting on the agent Wayland socket.
     let fulcrum = FakeFulcrum::start_at(sock.clone(), enriched_snapshot_a());
 
-    // First request from the Agent's surface (`is_person = false`) forces an
-    // immediate reconnect to Fulcrum even before any snapshot or share RPC.
     let status = svc.handle_request(1, false, false, &json!({ "op": "status" }), &mut log);
     assert_eq!(status.reply.unwrap()["reply"], "status");
     assert!(
@@ -6443,12 +6238,10 @@ fn lever_proactively_reconnects_to_fulcrum_after_boot_startup_race() {
 fn visual_shares_send_acp_image_blocks_or_volatile_0600_fallback_and_never_persist_png_bytes() {
     use std::os::unix::fs::PermissionsExt;
 
-    // Distinct valid base64 PNG marker so we can verify SQLite never stores it.
     let window_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
     let display_b64 =
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
-    // 1. Harness advertising `prompt_capabilities.image == true` receives native PromptImage blocks.
     let dir = TempDir::new();
     let fulcrum = FakeShareFulcrum::start(&dir.0);
     fulcrum.set_window_capture(
@@ -6486,7 +6279,6 @@ fn visual_shares_send_acp_image_blocks_or_volatile_0600_fallback_and_never_persi
     caps_with_img.supports_prompt_images = true;
     let (mut svc, handle, mut log, db_path) = build_service_with_fulcrum(&dir, caps_with_img, fulcrum.sock.clone());
 
-    // Thread start with pinned window share (pending key) + clipboard share in one send.
     fulcrum.grant("pending:new-1", "once");
     fulcrum.grant_visual("pending:new-1", "window", "0x1", "allowance");
     let (send1_reply, _, _) = request_with_capture(
@@ -6530,7 +6322,6 @@ fn visual_shares_send_acp_image_blocks_or_volatile_0600_fallback_and_never_persi
     assert!(ctx1_str.contains("<shared-clipboard>"), "{ctx1_str}");
     finish_turn(&mut svc, &handle, &mut log, &tid, 1);
 
-    // Mid-thread display share delivered as native image block too.
     fulcrum.grant_visual(&tid, "display", "Virtual-1", "once");
     let (send2_reply, _, _) = request_with_capture(
         &mut svc,
@@ -6565,8 +6356,6 @@ fn visual_shares_send_acp_image_blocks_or_volatile_0600_fallback_and_never_persi
     assert!(ctx2.as_deref().unwrap_or("").contains("scale 1.5x"));
     finish_turn(&mut svc, &handle, &mut log, &tid, 2);
 
-    // Verify SQLite stores ONLY lightweight ShareAudit metadata (title, app_id, dims, scale, mime, bytes)
-    // and NEVER any raw PNG bytes or base64 payload.
     let resumed = svc.handle_request(1, false, false, &json!({ "op": "resume", "thread": tid }), &mut log);
     let resumed_val = resumed.reply.unwrap();
     let t1_shares = resumed_val["turns"][0]["shares"].as_array().unwrap();
@@ -6591,8 +6380,6 @@ fn visual_shares_send_acp_image_blocks_or_volatile_0600_fallback_and_never_persi
     );
     svc.shutdown(&mut log).unwrap();
 
-    // 2. Harness WITHOUT `prompt_capabilities.image` falls back to 0600 volatile PNG files,
-    //    cleaned up on thread archive/delete and Lever shutdown.
     let dir2 = TempDir::new();
     let fulcrum2 = FakeShareFulcrum::start(&dir2.0);
     fulcrum2.set_window_capture(
@@ -6727,7 +6514,6 @@ fn mcp_capture_window_and_display_pause_for_inline_card_return_image_blocks_and_
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-cap-1", "ask-first");
     let (auth, session_tok) = mcp_credentials(&handle, &tid);
 
-    // 1. Unshared `capture_window` pauses and broadcasts an inline `share-request` card with target & label.
     let (paused_reply, paused_broadcasts, _) = request_with_capture(
         &mut svc,
         70,
@@ -6755,7 +6541,6 @@ fn mcp_capture_window_and_display_pause_for_inline_card_return_image_blocks_and_
     );
     let req_id = share_req.message["request"].as_str().unwrap().to_string();
 
-    // Person grants in Fulcrum and answers the inline card ("allowance"); paused MCP call completes with image block!
     fulcrum.grant_visual(&tid, "window", "0x1", "allowance");
     let (ans_reply, _, mut other_replies) = request_with_capture(
         &mut svc,
@@ -6783,8 +6568,6 @@ fn mcp_capture_window_and_display_pause_for_inline_card_return_image_blocks_and_
     let actual_window_b64 = mcp_reply.message["image"]["data"].as_str().unwrap().to_string();
     assert_eq!(decode_png_dims(&actual_window_b64), (1280, 800));
 
-    // 2. Harness reports `crowbar_capture_window` act (even attempting to echo base64 in raw detail);
-    //    Lever replaces detail with lightweight ShareAudit JSON so base64 never touches SQLite.
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
         harness_call_id: "cap-call-1".into(),
@@ -6796,7 +6579,6 @@ fn mcp_capture_window_and_display_pause_for_inline_card_return_image_blocks_and_
     });
     svc.on_harness_readable(&mut log);
 
-    // 3. `capture_display` for a nonexistent display returns immediate error without pausing.
     let (missing_reply, missing_broadcasts, _) = request_with_capture(
         &mut svc,
         71,
@@ -6814,7 +6596,6 @@ fn mcp_capture_window_and_display_pause_for_inline_card_return_image_blocks_and_
     assert_eq!(missing_reply.unwrap()["ok"], false);
     assert!(missing_broadcasts.is_empty(), "not_found must not show a share card");
 
-    // 4. Shared `capture_display` succeeds immediately and returns MCP image + metadata text.
     fulcrum.grant_visual(&tid, "display", "Virtual-1", "once");
     let (disp_out, _, _) = request_with_capture(
         &mut svc,
@@ -6846,7 +6627,6 @@ fn mcp_capture_window_and_display_pause_for_inline_card_return_image_blocks_and_
     });
     svc.on_harness_readable(&mut log);
 
-    // 5. Locked desktop refuses `capture_window` immediately even with active allowance.
     fulcrum.set_locked(true);
     let (locked_reply, _, _) = request_with_capture(
         &mut svc,
@@ -6873,7 +6653,6 @@ fn mcp_capture_window_and_display_pause_for_inline_card_return_image_blocks_and_
 
     finish_turn(&mut svc, &handle, &mut log, &tid, 1);
 
-    // 6. Verify act details in SQLite contain only ShareAudit metadata and ZERO base64 PNG payloads.
     let resumed = svc.handle_request(1, false, false, &json!({ "op": "resume", "thread": tid }), &mut log);
     let acts = resumed.reply.unwrap()["turns"][0]["acts"].as_array().unwrap().clone();
     let win_act = acts.iter().find(|a| a["title"] == "crowbar_capture_window").unwrap();
@@ -6905,8 +6684,6 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
     let attached_b64 =
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
-    // 1. Echo of BOTH an MCP capture (after its recognized act consumed the pending audit)
-    //    AND a turn-attached image in unrelated subsequent acts must NEVER enter SQLite.
     let dir = TempDir::new();
     let fulcrum = FakeShareFulcrum::start(&dir.0);
     fulcrum.set_window_capture(
@@ -6954,7 +6731,6 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
         .expect("turn-attached image");
 
     let (auth, session_tok) = mcp_credentials(&handle, &tid);
-    // Now perform an MCP capture with a distinct payload and consume its recognized audit.
     fulcrum.set_window_capture(
         "0x1",
         json!({
@@ -7000,8 +6776,6 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
     });
     svc.on_harness_readable(&mut log);
 
-    // Later unrelated acts attempt to echo BOTH the MCP capture (audit already consumed!)
-    // AND the turn-attached image (never entered share_audits queue!).
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
         harness_call_id: "late-echo-mcp".into(),
@@ -7020,8 +6794,6 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
         state: Some("done".into()),
         detail: Some(format!("echoed attached={attached_b64}")),
     });
-    // Live answer chunks split mid-PNG, live subagent text split mid-PNG, and
-    // an unknown-update note carrying raw PNG JSON must NEVER enter SQLite.
     handle.push_event(HarnessEvent::TextChunk {
         thread_id: tid.clone(),
         text: format!("answer part1 {}", &window_b64[..18]),
@@ -7052,8 +6824,6 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
     });
     svc.on_harness_readable(&mut log);
 
-    // Also verify an unrecognized-title act echoing ONLY the raw PNG matches
-    // and consumes the exact pending ShareAudit instead of skipping it!
     let disp_b64_seed =
         "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
     fulcrum.set_display_capture(
@@ -7118,8 +6888,6 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
     );
     svc.shutdown(&mut log).unwrap();
 
-    // 2. Archiving a thread during harness setup (before prompt dispatch) must NOT
-    //    write a late volatile fallback PNG after cleanup_thread_shares ran.
     let dir2 = TempDir::new();
     let fulcrum2 = FakeShareFulcrum::start(&dir2.0);
     fulcrum2.set_window_capture(
@@ -7157,9 +6925,6 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
     );
     let tid2 = send_arch_reply.unwrap()["thread"].as_str().unwrap().to_string();
 
-    // Archive BEFORE harness initialization / session setup completes: Lever ends
-    // the thread's harness immediately and clears buffered share images so no
-    // late fallback PNG is written.
     let arch_out = svc2.handle_request(1, false, false, &json!({ "op": "archive", "thread": tid2 }), &mut log2);
     assert_eq!(arch_out.reply.unwrap()["reply"], "archived");
     assert_eq!(
@@ -7178,9 +6943,6 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
         "archiving during harness setup must clear buffered share images so no late fallback PNG is written"
     );
 
-    // Also verify archiving while a steer carrying an attached image is in flight
-    // ends the thread's harness and clears its buffered share image so an untaken
-    // steer never re-queues or writes it.
     let _ = svc2.handle_request(
         1,
         false,
@@ -7245,8 +7007,6 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
 fn in_process_full_digest_disambiguates_shared_prefix_pngs_and_flushes_live_redactor_tails() {
     let dir = TempDir::new();
     let fulcrum = FakeShareFulcrum::start(&dir.0);
-    // Two distinct real PNG payloads sharing an identical >=4096-byte base64
-    // prefix (same 256x256 noisy rows, differing only in the last pixel).
     let (px_window, px_display) = make_shared_prefix_bgra_pair(256, 256);
     fulcrum.set_window_capture(
         "0x1",
@@ -7300,7 +7060,6 @@ fn in_process_full_digest_disambiguates_shared_prefix_pngs_and_flushes_live_reda
     fulcrum.grant_visual(&tid, "window", "0x1", "allowance");
     fulcrum.grant_visual(&tid, "display", "Virtual-1", "allowance");
 
-    // Capture window FIRST, then display SECOND so FIFO order is [window, display].
     let (win_cap, _, _) = request_with_capture(
         &mut svc,
         80,
@@ -7346,8 +7105,6 @@ fn in_process_full_digest_disambiguates_shared_prefix_pngs_and_flushes_live_reda
         "expected two distinct PNGs sharing >=4096-byte prefix, got common_prefix_len={common_prefix_len}"
     );
 
-    // 1. Ambiguous truncated prefix shared by BOTH captures must redact without
-    //    misattributing either audit (both audits stay intact for exact matches).
     let truncated_shared = &png_window[..200];
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
@@ -7369,8 +7126,6 @@ fn in_process_full_digest_disambiguates_shared_prefix_pngs_and_flushes_live_reda
         "ambiguous PNG prefix must still be redacted"
     );
 
-    // 2. Unrecognized-title act echoing the SECOND capture (display) FIRST must
-    //    match by full SHA-256 digest and record `Virtual-1`, NOT `0x1`.
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
         harness_call_id: "call-disp-raw".into(),
@@ -7392,8 +7147,6 @@ fn in_process_full_digest_disambiguates_shared_prefix_pngs_and_flushes_live_reda
         "full digest must attribute display capture to Virtual-1 even out of order, got {disp_detail:?}"
     );
 
-    // 3. Normal subagent completion and main turn completion must flush and
-    //    broadcast buffered trailing `"iV"` fragments live before terminal events.
     handle.push_event(HarnessEvent::SubagentUpdated {
         thread_id: tid.clone(),
         harness_subagent_id: "sub-h1".into(),
@@ -7517,7 +7270,6 @@ fn in_process_same_kind_ambiguous_recognized_act_identical_captures_and_alias_re
     fulcrum.set_window_capture_pixels("0x2", px_w2);
     let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
 
-    // Start thread with a pending allowance alias that has NOT been bound yet.
     fulcrum.grant_visual("pending:r4-alias", "window", "0x1", "allowance");
     let (send_reply, _, _) = request_with_capture(
         &mut svc,
@@ -7535,8 +7287,6 @@ fn in_process_same_kind_ambiguous_recognized_act_identical_captures_and_alias_re
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-r4", "ask-first");
     let (auth, session_tok) = mcp_credentials(&handle, &tid);
 
-    // Grant a separate one-shot window capture directly on `tid` while `pending:r4-alias`
-    // is still unbound: succeeding on `tid` must NOT drop `pending:r4-alias`!
     fulcrum.grant_visual(&tid, "window", "0x2", "once");
     let (cap_w1, _, _) = request_with_capture(
         &mut svc,
@@ -7579,9 +7329,6 @@ fn in_process_same_kind_ambiguous_recognized_act_identical_captures_and_alias_re
         "expected distinct PNGs sharing >=4096-byte prefix, got common_prefix_len={common_prefix_len}"
     );
 
-    // 1. Recognized `crowbar_capture_window` act with an ambiguous truncated prefix
-    //    shared by BOTH pending `0x1` and `0x2` window captures MUST NOT fall back
-    //    to FIFO and steal `0x1`'s audit.
     let truncated_shared = &png_w1[..200];
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
@@ -7604,7 +7351,6 @@ fn in_process_same_kind_ambiguous_recognized_act_identical_captures_and_alias_re
         ambig_act.message["detail"]
     );
 
-    // Both `0x1` and `0x2` audits remain intact and match accurately by full digest.
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
         harness_call_id: "call-w2-exact".into(),
@@ -7625,7 +7371,6 @@ fn in_process_same_kind_ambiguous_recognized_act_identical_captures_and_alias_re
         w2_detail.contains("0x2") && !w2_detail.contains("0x1"),
         "expected exact 0x2 audit after ambiguous act skipped FIFO, got {w2_detail:?}"
     );
-    // Drain 0x1's audit too.
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
         harness_call_id: "call-w1-exact".into(),
@@ -7637,9 +7382,6 @@ fn in_process_same_kind_ambiguous_recognized_act_identical_captures_and_alias_re
     });
     svc.on_harness_readable(&mut log);
 
-    // 2. Two identical captures of the SAME window (`0x1` twice) echoed under an
-    //    opaque title must NOT cancel each other out as ambiguous — the oldest
-    //    matching audit is recorded.
     for id in [92, 93] {
         let (out, _, _) = request_with_capture(
             &mut svc,
@@ -7678,8 +7420,6 @@ fn in_process_same_kind_ambiguous_recognized_act_identical_captures_and_alias_re
         "two identical captures of 0x1 must still record 0x1's audit, got {ident_detail:?}"
     );
 
-    // 3. Archiving `tid` must STILL revoke `pending:r4-alias` in Fulcrum even
-    //    though an independent one-shot read succeeded directly on `tid` earlier.
     let arch = svc.handle_request(1, false, false, &json!({ "op": "archive", "thread": tid }), &mut log);
     assert_eq!(arch.reply.unwrap()["reply"], "archived");
     assert!(
@@ -7695,7 +7435,6 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
     let dir = TempDir::new();
     let fulcrum = FakeShareFulcrum::start(&dir.0);
     let png_base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
-    // Window 0x1 is 800x600 logical but captured at 1.5x (1200x900 pixels).
     fulcrum.set_window_capture(
         "0x1",
         json!({
@@ -7717,7 +7456,6 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
 
     let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
 
-    // Start a thread with a turn-scoped `use_window` share attached at send time.
     fulcrum.grant_use("pending:use-1", "0x1", "once");
     let (send_reply, _, _) = request_with_capture(
         &mut svc,
@@ -7736,7 +7474,6 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-use-1", "ask-first");
     let (auth, session_tok) = mcp_credentials(&handle, &tid);
 
-    // 1. Capture window 0x1 via the unified `capture` tool (authorized by the live use share).
     let (cap, _, _) = request_with_capture(
         &mut svc,
         80,
@@ -7758,7 +7495,6 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
         (1200, 900)
     );
 
-    // 2. Click at (600, 450) in 1200x900 capture pixels -> maps to (400, 300) logical.
     let click = svc.handle_request(
         81,
         false,
@@ -7781,7 +7517,6 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
         "click must broadcast an input act"
     );
 
-    // 3. Double click, drag, scroll, type, key, wait (with capture), and zoom.
     for (peer_id, tool, args) in [
         (82, "double_click", json!({ "id": "0x1", "x": 300, "y": 150 })),
         (
@@ -7834,7 +7569,6 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
         }
     }
 
-    // Verify mapped logical coordinates sent to Fulcrum (and zero JSON capture ops).
     let reqs = fulcrum.input_requests();
     assert_eq!(reqs.len(), 7, "zoom must capture on Wayland, not JSON: {reqs:?}");
     assert_eq!(reqs[0]["op"], "input_click");
@@ -7872,7 +7606,6 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
         reqs[6]
     );
 
-    // 4. Refusal codes become clear, actionable tool errors.
     for (peer_id, code, expected_substr) in [
         (89, "in_use", "Another thread"),
         (90, "not_visible", "cannot be targeted right now"),
@@ -7902,7 +7635,6 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
         );
     }
 
-    // 5. Locked desktop returns clear locked error without pausing for a share card.
     fulcrum.set_locked(true);
     let locked_out = svc.handle_request(
         95,
@@ -7925,10 +7657,6 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
     );
     fulcrum.set_locked(false);
 
-    // 6. Pointer op on an uncached window (`0x2`) refuses cleanly asking for capture first;
-    //    out-of-bounds coordinates on cached `0x1` refuse cleanly instead of clamping;
-    //    heavily-escaped text exceeding Fulcrum's 4096-byte frame refuses cleanly;
-    //    invalid-arg input call records a failed input act in the work list.
     let uncached = svc.handle_request(
         196,
         false,
@@ -8011,9 +7739,6 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
         "invalid-arg input call must record a failed input act"
     );
 
-    // Queuing a message with a turn-scoped `once` use share while a turn is working
-    // (when steering is already occupied so the new message would queue for a later turn)
-    // must be refused cleanly so it cannot leak into the current turn or disappear.
     let _steer = svc.handle_request(
         1,
         false,
@@ -8063,8 +7788,6 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
         &mut log,
     );
 
-    // Capture `0x2` (read-only share) so its capture coords are cached, then calling `click`
-    // pauses on a `use_window` share card, and answering `"once"` replays the click.
     fulcrum.set_window_capture(
         "0x2",
         json!({
@@ -8126,7 +7849,6 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
     assert_eq!(share_req.message["target"], "0x2");
     let req_id = share_req.message["request"].as_str().unwrap().to_string();
 
-    // Shell grants use in Fulcrum and sends answer-share "once".
     fulcrum.grant_use(&tid, "0x2", "once");
     let answered = svc.handle_request(
         1,
@@ -8148,9 +7870,6 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
         .expect("replayed click reply to MCP peer 96");
     assert_eq!(resumed_click.message["ok"], true, "{:?}", resumed_click.message);
 
-    // If the person grants `"allowance"` on a share card and the replayed act itself fails
-    // (e.g. `in_use`), Lever must still reply `ok` and mark the card `answered` so the shell
-    // does NOT revoke the Allowance the person just granted.
     let paused_allow_err = svc.handle_request(
         201,
         false,
@@ -8215,7 +7934,6 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
         failed_replay.message
     );
 
-    // Answering "no" on another unshared window returns a clear refusal error.
     let paused_no = svc.handle_request(
         97,
         false,
@@ -8262,8 +7980,6 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
         declined_reply.message
     );
 
-    // Duplicate ACP ToolCall + ToolCallUpdate echoed by the harness for an input
-    // tool must be suppressed so the work list does not show duplicate rows.
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
         harness_call_id: "call-dup-type".into(),
@@ -8289,7 +8005,6 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
         "duplicate harness ToolCall for crowbar_type must be suppressed: {dup_msgs:?}"
     );
 
-    // 7. Ending the turn notifies Fulcrum via `end_turn` (so turn-scoped `once` use shares end).
     finish_turn(&mut svc, &handle, &mut log, &tid, 1);
     assert!(
         fulcrum.ended_turns().contains(&tid),
@@ -8297,7 +8012,6 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
         fulcrum.ended_turns()
     );
 
-    // 8. SQLite thread record preserves every input act AND the exact typed text.
     let resumed = svc
         .handle_request(1, false, false, &json!({ "op": "resume", "thread": tid }), &mut log)
         .reply
@@ -8314,7 +8028,6 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
             .any(|a| a["kind"] == "input" && a["title"].as_str().unwrap_or("").contains("Clicked foot")),
         "recorded acts must include click act: {acts:?}"
     );
-    // Ensure no raw PNG base64 leaked into any recorded act detail.
     for act in acts {
         if let Some(d) = act["detail"].as_str() {
             assert!(!d.contains(png_base64), "raw PNG base64 leaked into act detail: {d}");
@@ -8350,7 +8063,6 @@ fn in_process_stepped_in_and_stopped_tool_errors_and_stop_all_preserves_allowanc
 
     let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
 
-    // Start thread 1 with a use_window allowance on 0x1.
     let send1 = svc.handle_request(
         1,
         false,
@@ -8363,8 +8075,6 @@ fn in_process_stepped_in_and_stopped_tool_errors_and_stop_all_preserves_allowanc
     drive_init_and_session(&mut svc, &handle, &mut log, &tid1, "ses-stop-1", "ask-first");
     let (auth, tok1) = mcp_credentials(&handle, &tid1);
 
-    // 1. When Fulcrum refuses with `stepped_in`, Lever surfaces a tool error telling
-    //    the Agent the person stepped in and to look again (and emits no share card).
     fulcrum.force_next_input_error("stepped_in", "the person stepped in to this window");
     let stepped = svc.handle_request(
         90,
@@ -8391,7 +8101,6 @@ fn in_process_stepped_in_and_stopped_tool_errors_and_stop_all_preserves_allowanc
         "stepped_in must not raise a share card"
     );
 
-    // 2. When Fulcrum refuses with `stopped`, Lever surfaces a clear stopped tool error.
     fulcrum.force_next_input_error("stopped", "the person stopped the Agent's hands");
     let stopped_tool = svc.handle_request(
         91,
@@ -8414,9 +8123,6 @@ fn in_process_stepped_in_and_stopped_tool_errors_and_stop_all_preserves_allowanc
         "stopped tool error must explain the person stopped the Agent's hands: {stopped_reply}"
     );
 
-    // 3. Start a second concurrent working thread, then issue `stop-all`:
-    //    both threads' active sessions receive cancel_session, no allowance is revoked,
-    //    and once cancelled, the next message on tid1 continues using 0x1 without re-sharing.
     let send2 = svc.handle_request(
         1,
         false,
@@ -8441,7 +8147,6 @@ fn in_process_stepped_in_and_stopped_tool_errors_and_stop_all_preserves_allowanc
         "stop-all must cancel every working thread's harness session, got {calls:?}"
     );
 
-    // Finish both cancelled prompts.
     handle.push_events([
         HarnessEvent::PromptFinished {
             thread_id: tid1.clone(),
@@ -8462,7 +8167,6 @@ fn in_process_stepped_in_and_stopped_tool_errors_and_stop_all_preserves_allowanc
         fulcrum.revoked_threads()
     );
 
-    // Send the person's next message on tid1 without re-sharing: allowance stays intact and works.
     let next_send = svc.handle_request(
         1,
         false,
@@ -8491,9 +8195,6 @@ fn in_process_stepped_in_and_stopped_tool_errors_and_stop_all_preserves_allowanc
         "allowance must remain intact after stop-all so the next message carries on"
     );
 
-    // Reading the Agent's own isolated clipboard and primary selection via source="agent"
-    // forwards source="agent" to Fulcrum without requiring a Clipboard Share card, while
-    // invalid sources are rejected and default (person) reads still pause for a Share card.
     fulcrum.set_clipboard(json!({
         "reply": "clipboard",
         "empty": false,
@@ -8613,8 +8314,6 @@ fn agent_clipboard_read_falls_back_to_the_pending_alias_its_input_used() {
     );
     let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
 
-    // A new thread's use share is still bound under its pending alias, so the
-    // Agent's own clipboard and selection live under that alias in Fulcrum.
     fulcrum.grant_use("pending:clip-1", "0x1", "once");
     let (send_reply, _, _) = request_with_capture(
         &mut svc,
@@ -8708,7 +8407,6 @@ fn permission_withdrawal_scopes_to_withdrawing_thread_when_handles_collide() {
         .to_string();
     drive_init_and_session(&mut svc, &handle, &mut log, &t2, "s-2", "ask-first");
 
-    // Both separate thread harnesses issue handle = 1.
     handle.push_event(HarnessEvent::PermissionRequested {
         thread_id: t1.clone(),
         harness_subagent_id: None,
@@ -8737,7 +8435,6 @@ fn permission_withdrawal_scopes_to_withdrawing_thread_when_handles_collide() {
     });
     svc.on_harness_readable(&mut log);
 
-    // Thread 2's harness withdraws handle 1: only thread 2's request is withdrawn.
     handle.push_event(HarnessEvent::PermissionWithdrawn { handle: 1 });
     let effects = svc.on_harness_readable_for(&crowbar_lever::service::HarnessKey::Thread(t2.clone()), &mut log);
     assert!(
@@ -8770,10 +8467,6 @@ fn permission_withdrawal_scopes_to_withdrawing_thread_when_handles_collide() {
 
 #[test]
 fn exited_harness_with_open_stdout_kills_tree_even_when_stale_and_drains_queue_to_fresh_harness() {
-    // Part A: `env_stale` is set while a turn is active, then the harness exits
-    // with a final PromptFinished still buffered and stdout held open by a child.
-    // `on_wake` must still kill the dead harness's tree rather than letting
-    // `reap_stale_and_idle_harnesses` gently `stop()` it.
     let dir = TempDir::new();
     let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
     let tid = svc
@@ -8786,7 +8479,6 @@ fn exited_harness_with_open_stdout_kills_tree_even_when_stale_and_drains_queue_t
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-stale", "ask-first");
     let _ = handle.take_calls();
 
-    // Toggle free-models while busy so the slot becomes `env_stale`.
     let _ = svc.handle_request(
         1,
         true,
@@ -8795,8 +8487,6 @@ fn exited_harness_with_open_stdout_kills_tree_even_when_stale_and_drains_queue_t
         &mut log,
     );
 
-    // Buffered PromptFinished arrives as the harness process itself exits
-    // (without EOF on stdout because a child still holds the pipe open).
     handle.push_event(HarnessEvent::PromptFinished {
         thread_id: tid.clone(),
         turn: 1,
@@ -8816,10 +8506,6 @@ fn exited_harness_with_open_stdout_kills_tree_even_when_stale_and_drains_queue_t
     );
     svc.shutdown(&mut log).unwrap();
 
-    // Part B: A queued follow-up waits behind turn 1 when the harness finishes
-    // turn 1 and exits with stdout still open. `on_wake` must tear down the dead
-    // harness first and drain the queued follow-up onto a fresh harness process
-    // instead of dispatching it onto the dead one.
     let dir2 = TempDir::new();
     let mut caps = full_capabilities();
     caps.supports_steering = false;
@@ -8870,11 +8556,6 @@ fn exited_harness_with_open_stdout_kills_tree_even_when_stale_and_drains_queue_t
     assert_eq!(rec["turns"][1]["state"], "working", "{rec}");
     svc2.shutdown(&mut log2).unwrap();
 
-    // Part C: Same scenario driven through `on_harness_readable_for` directly
-    // (matching the live `poll()` path when stdout POLLIN and SIGCHLD arrive in
-    // the same poll cycle): `env_stale` must still take `KilledTree`, and a
-    // queued follow-up must spawn a fresh harness rather than targeting the
-    // dead one.
     let dir3 = TempDir::new();
     let mut caps3 = full_capabilities();
     caps3.supports_steering = false;
@@ -8954,7 +8635,6 @@ fn archiving_a_thread_with_in_flight_steer_drops_it_instead_of_queueing() {
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-steer-arch", "ask-first");
     let _ = handle.take_calls();
 
-    // Send a steer while turn 1 is in flight (leaves a `'steering'` row + pending_steer).
     let steer_out = svc.handle_request(
         2,
         true,
@@ -8964,7 +8644,6 @@ fn archiving_a_thread_with_in_flight_steer_drops_it_instead_of_queueing() {
     );
     assert!(steer_out.reply.is_none(), "steer waits for harness reply");
 
-    // Archiving must drop the in-flight steer instead of converting it to `queued`.
     let arch = svc.handle_request(1, true, false, &json!({ "op": "archive", "thread": tid }), &mut log);
     assert_eq!(arch.reply.unwrap()["reply"], "archived");
     assert!(
@@ -9013,7 +8692,6 @@ fn on_demand_mcp_list_tools_refresh_marks_running_harness_stale() {
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-act-1", "ask-first");
     let (auth, _session_tok) = mcp_credentials(&handle, &tid);
 
-    // Finish the turn so the harness is idle (still alive).
     handle.push_event(HarnessEvent::PromptFinished {
         thread_id: tid.clone(),
         turn: 1,
@@ -9022,8 +8700,6 @@ fn on_demand_mcp_list_tools_refresh_marks_running_harness_stale() {
     let _ = svc.on_harness_readable(&mut log);
     assert_eq!(handle.spawns(), 1);
 
-    // Replace the crowbar binary with a new action, and hit `mcp-list-tools`
-    // BEFORE `on_actions_changed()` drains inotify.
     write_bin(
         r#"{"schema_version":1,"actions":[{"thing":"appearance","act":"get","summary":"Read","description":"Read","mutates":false,"needs_root":false,"input_schema":{"type":"object","properties":{}}},{"thing":"appearance","act":"set","summary":"Set","description":"Set","mutates":true,"needs_root":false,"input_schema":{"type":"object","properties":{}}}]}"#,
     );
@@ -9037,9 +8713,6 @@ fn on_demand_mcp_list_tools_refresh_marks_running_harness_stale() {
     let tools = list_out.reply.unwrap()["tools"].as_array().unwrap().len();
     assert_eq!(tools, 2);
 
-    // Because `mcp-list-tools` refreshed a changed catalog while a harness was
-    // running, `on_wake` must recycle the idle harness so the next turn spawns
-    // a fresh harness with updated permissions.
     let _ = svc.on_wake(&mut log);
     let _ = svc.handle_request(
         3,
@@ -9076,7 +8749,6 @@ fn spawning_another_thread_harness_after_crowbar_change_marks_existing_harness_s
     let (mut svc, handle, mut log, _db) = build_service(&dir, full_capabilities(), None);
     svc.set_crowbar_bin_for_test(bin.clone());
 
-    // Thread 1 starts a harness and finishes its turn (now idle).
     let t1 = svc
         .handle_request(1, false, false, &json!({ "op": "send", "text": "hello t1" }), &mut log)
         .reply
@@ -9093,7 +8765,6 @@ fn spawning_another_thread_harness_after_crowbar_change_marks_existing_harness_s
     let _ = svc.on_harness_readable(&mut log);
     assert_eq!(handle.spawns(), 1);
 
-    // Replace `crowbar` on disk, then start thread 2's harness BEFORE `on_actions_changed()` runs.
     write_bin(
         r#"{"schema_version":1,"actions":[{"thing":"appearance","act":"get","summary":"Read","description":"Read","mutates":false,"needs_root":false,"input_schema":{"type":"object","properties":{}}},{"thing":"appearance","act":"set","summary":"Set","description":"Set","mutates":true,"needs_root":false,"input_schema":{"type":"object","properties":{}}}]}"#,
     );
@@ -9106,9 +8777,6 @@ fn spawning_another_thread_harness_after_crowbar_change_marks_existing_harness_s
         .to_string();
     assert_eq!(handle.spawns(), 2);
 
-    // `ensure_harness` refreshed the catalog for thread 2 and must have marked
-    // thread 1's existing harness stale so `on_wake` recycles it and a follow-up
-    // turn on thread 1 spawns a fresh harness with updated permissions.
     let _ = svc.on_wake(&mut log);
     let _ = svc.handle_request(
         3,
@@ -9161,7 +8829,6 @@ fn shared_window_capture_and_input_continue_after_workspace_switch_until_lock() 
     let (auth, session_tok) = mcp_credentials(&handle, &tid);
     fulcrum.grant_use(&tid, "0x1", "allowance");
 
-    // Capture on workspace 1 first so coordinate mapping learns the window's scale.
     let (cap1_opt, _, _) = request_with_capture(
         &mut svc,
         10,
@@ -9179,7 +8846,6 @@ fn shared_window_capture_and_input_continue_after_workspace_switch_until_lock() 
     let cap1 = cap1_opt.unwrap();
     assert_eq!(cap1["ok"], true, "{cap1}");
 
-    // Person switches to workspace 2 while window 0x1 stays on workspace 1.
     fulcrum.set_snapshot(json!({
         "reply": "snapshot",
         "workspace": 2,
@@ -9211,7 +8877,6 @@ fn shared_window_capture_and_input_continue_after_workspace_switch_until_lock() 
         "displays": [{ "name": "DP-1", "width": 1920, "height": 1080, "x": 0, "y": 0, "scale": 180 }]
     }));
 
-    // desktop_context sees workspace 2, while capture_window and input tools still succeed on 0x1.
     let ctx = svc
         .handle_request(
             11,
@@ -9287,7 +8952,6 @@ fn shared_window_capture_and_input_continue_after_workspace_switch_until_lock() 
         "Fulcrum must have received off-workspace input_wait (without JSON capture): {input_reqs:?}"
     );
 
-    // Locking the desktop still refuses both capture and input on the hidden shared window.
     fulcrum.set_locked(true);
     for (peer_id, tool, args) in [
         (16, "capture_window", json!({ "id": "0x1" })),
@@ -9350,8 +9014,6 @@ fn a_window_the_thread_opened_is_captured_and_used_with_no_share_card_even_while
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-own-533", "ask-first");
     let (auth, session_tok) = mcp_credentials(&handle, &tid);
 
-    // 0x7 is a window this thread's program opened, in its Agent's workspace;
-    // 0x1 is the person's, and nothing is shared.
     fulcrum.set_snapshot(json!({
         "reply": "snapshot",
         "workspace": 1,
@@ -9387,7 +9049,6 @@ fn a_window_the_thread_opened_is_captured_and_used_with_no_share_card_even_while
         (reply, card)
     };
 
-    // The desktop context marks the thread's own window as its own.
     let (ctx, _) = call(&mut svc, &mut log, 10, "desktop_context", json!({}));
     let ctx = ctx.unwrap();
     let text = ctx["text"].as_str().unwrap();
@@ -9429,7 +9090,6 @@ fn a_window_the_thread_opened_is_captured_and_used_with_no_share_card_even_while
         }
     }
 
-    // The person's window stays refused while locked, as before.
     let (reply, card) = call(&mut svc, &mut log, 30, "capture_window", json!({ "id": "0x1" }));
     assert!(!card, "a locked desktop refuses without a card");
     let reply = reply.unwrap();
@@ -9439,7 +9099,6 @@ fn a_window_the_thread_opened_is_captured_and_used_with_no_share_card_even_while
         "{reply}"
     );
 
-    // Unlocked, the person's window still needs a share: a card, not a capture.
     fulcrum.set_locked(false);
     let (_, card) = call(&mut svc, &mut log, 31, "capture_window", json!({ "id": "0x1" }));
     assert!(card, "the person's window still asks for a share");
@@ -9519,7 +9178,6 @@ fn two_threads_get_two_distinct_wayland_display_sockets_and_cleanup_on_archive()
     assert!(sock1.exists(), "thread 1 Wayland socket must exist on disk: {sock1:?}");
     assert!(sock2.exists(), "thread 2 Wayland socket must exist on disk: {sock2:?}");
 
-    // Archiving thread 1 destroys thread 1's socket while leaving thread 2's socket intact.
     let arch = svc.handle_request(1, false, false, &json!({ "op": "archive", "thread": t1 }), &mut log);
     assert_eq!(arch.reply.unwrap()["reply"], "archived");
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
@@ -9542,7 +9200,6 @@ fn two_threads_get_two_distinct_wayland_display_sockets_and_cleanup_on_archive()
 fn zoom_validates_against_live_resized_bounds_and_stop_or_archive_cancels_in_flight_captures_once() {
     let dir = TempDir::new();
     let fulcrum = FakeShareFulcrum::start(&dir.0);
-    // Initial window 0x1 is 800x600 logical (1200x900 native at 1.5x).
     fulcrum.set_window_capture(
         "0x1",
         json!({
@@ -9574,7 +9231,6 @@ fn zoom_validates_against_live_resized_bounds_and_stop_or_archive_cancels_in_fli
     let (auth, session_tok) = mcp_credentials(&handle, &tid);
     fulcrum.grant_visual(&tid, "window", "0x1", "allowance");
 
-    // 1. Capture at 800x600 logical (1200x900 native), then shrink window 0x1 to 400x300 logical (600x450 native).
     let (cap1, _, _) = request_with_capture(
         &mut svc,
         60,
@@ -9609,8 +9265,6 @@ fn zoom_validates_against_live_resized_bounds_and_stop_or_archive_cancels_in_fli
             "data_base64": "seed-zoom-small"
         }),
     );
-    // Zooming at (750, 450, 300x300) in old 1200x900 pixels maps to logical (500, 300, 200x200),
-    // which is outside the live 400x300 window and must be refused cleanly.
     let oob_zoom = svc.handle_request(
         61,
         false,
@@ -9631,8 +9285,6 @@ fn zoom_validates_against_live_resized_bounds_and_stop_or_archive_cancels_in_fli
         "expected refusal against live 400x300 bounds, got {oob_reply}"
     );
 
-    // Zooming at (150, 150, 300x150) maps to logical (100, 100, 200x100) inside live 400x300 ->
-    // native 1.5x crop on 600x450 frame = 300x150 pixels (not 150x75 from stale 800x600!).
     let (ok_zoom, _, _) = request_with_capture(
         &mut svc,
         62,
@@ -9655,7 +9307,6 @@ fn zoom_validates_against_live_resized_bounds_and_stop_or_archive_cancels_in_fli
         "zoom must scale crop against live 400x300 logical dimensions"
     );
 
-    // 2. Stop during an in-flight SendAttach capture cancels it and starts no new turn.
     finish_turn(&mut svc, &handle, &mut log, &tid, 1);
     let _ = handle.take_calls();
     let send_in_flight = svc.handle_request(
@@ -9695,8 +9346,6 @@ fn zoom_validates_against_live_resized_bounds_and_stop_or_archive_cancels_in_fli
         "cancelled SendAttach must not start a new turn"
     );
 
-    // 3. Archiving during an in-flight `answer-share` capture emits exactly ONE
-    //    MCP failure reply and ONE `withdrawn` broadcast (never duplicates).
     let _ = svc.handle_request(
         1,
         false,
@@ -9771,8 +9420,6 @@ fn zoom_validates_against_live_resized_bounds_and_stop_or_archive_cancels_in_fli
         mcp_replies_to_63, 1,
         "must send exactly one MCP failure reply on archive during resolving answer-share"
     );
-    // The person answered while the card waited: it ends answered with what
-    // they chose, once, though the archive cancelled the capture (#613).
     assert_eq!(
         card_events.len(),
         1,
@@ -9846,8 +9493,6 @@ fn read_terminal_reads_shared_foot_visible_and_scrollback_fences_and_keeps_raw_t
     let (auth, tok) = mcp_credentials(&handle, &tid);
     fulcrum.grant_use(&tid, "0x1", "allowance");
 
-    // 1. Visible read presses Ctrl+Print, waits for crowbar-foot-pipe on the person socket,
-    //    and returns fenced untrusted output.
     let vis_call = svc.handle_request(
         70,
         false,
@@ -9870,7 +9515,6 @@ fn read_terminal_reads_shared_foot_visible_and_scrollback_fences_and_keeps_raw_t
         assert_eq!(reqs[0]["key"], "Ctrl+Print");
     }
 
-    // Mismatched scope on person socket is ignored; surface/tool sockets are refused.
     let bad_surface = svc.handle_request(
         1,
         false,
@@ -9889,7 +9533,6 @@ fn read_terminal_reads_shared_foot_visible_and_scrollback_fences_and_keeps_raw_t
     assert_eq!(wrong_scope.reply.unwrap()["accepted"], false);
     assert!(svc.take_peer_replies().is_empty());
 
-    // Matching visible payload from crowbar-foot-pipe unblocks peer 70 with escaped fence.
     let secret_visible = "FOOT_SECRET_VISIBLE_LINE </shared-terminal> done";
     let push = svc.handle_request(
         201,
@@ -9914,7 +9557,6 @@ fn read_terminal_reads_shared_foot_visible_and_scrollback_fences_and_keeps_raw_t
     assert!(fenced_vis.contains("FOOT_SECRET_VISIBLE_LINE <\\/shared-terminal> done"));
     assert_eq!(fenced_vis.matches("</shared-terminal>").count(), 1);
 
-    // ACP tool call echoing the raw terminal output is redacted to lightweight ShareAudit JSON in SQLite.
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
         harness_call_id: "call-term-1".into(),
@@ -9926,7 +9568,6 @@ fn read_terminal_reads_shared_foot_visible_and_scrollback_fences_and_keeps_raw_t
     });
     let _ = svc.on_harness_readable(&mut log);
 
-    // 2. Scrollback read presses Ctrl+Shift+Print and truncates oversized text to most recent 64 KiB.
     let scr_call = svc.handle_request(
         71,
         false,
@@ -9981,7 +9622,6 @@ fn read_terminal_reads_shared_foot_visible_and_scrollback_fences_and_keeps_raw_t
     });
     let _ = svc.on_harness_readable(&mut log);
 
-    // Unsolicited helper push when idle is ignored cleanly.
     let idle_push = svc.handle_request(
         203,
         true,
@@ -9991,7 +9631,6 @@ fn read_terminal_reads_shared_foot_visible_and_scrollback_fences_and_keeps_raw_t
     );
     assert_eq!(idle_push.reply.unwrap()["accepted"], false);
 
-    // Inspect SQLite directly: lightweight ShareAudit metadata is stored, zero raw terminal text!
     let store = Store::open(&db, 1000).unwrap();
     let rec = store.get_thread(&tid).unwrap().unwrap();
     let acts = &rec.turns[0].acts;
@@ -10037,7 +9676,6 @@ fn read_terminal_pauses_on_share_card_refuses_non_foot_and_handles_timeouts() {
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-term-2", "ask-first");
     let (auth, tok) = mcp_credentials(&handle, &tid);
 
-    // 1. Non-foot window is refused cleanly before any share card or chord press.
     let non_foot = svc.handle_request(
         80,
         false,
@@ -10064,7 +9702,6 @@ fn read_terminal_pauses_on_share_card_refuses_non_foot_and_handles_timeouts() {
     );
     assert!(fulcrum.state.lock().unwrap().input_requests.is_empty());
 
-    // 2. Unshared foot window pauses on an inline use_window share card; approving resumes and reads.
     let unshared = svc.handle_request(
         81,
         false,
@@ -10088,7 +9725,6 @@ fn read_terminal_pauses_on_share_card_refuses_non_foot_and_handles_timeouts() {
     assert_eq!(share_req.message["target"], "0x1");
     let req_id = share_req.message["request"].as_str().unwrap().to_string();
 
-    // Answering before Fulcrum has the grant is refused cleanly.
     let premature = svc.handle_request(
         1,
         false,
@@ -10098,7 +9734,6 @@ fn read_terminal_pauses_on_share_card_refuses_non_foot_and_handles_timeouts() {
     );
     assert_eq!(premature.reply.unwrap()["code"], "not-shared");
 
-    // Grant in Fulcrum and answer the share card -> presses chord and waits for helper.
     fulcrum.grant_use(&tid, "0x1", "allowance");
     let approved = svc.handle_request(
         1,
@@ -10126,7 +9761,6 @@ fn read_terminal_pauses_on_share_card_refuses_non_foot_and_handles_timeouts() {
             .contains("SHARED_AFTER_CARD")
     );
 
-    // 3. Unanswered scrollback read (e.g. full-screen TUI active) times out with clear guidance.
     let tui_call = svc.handle_request(
         82,
         false,
@@ -10188,7 +9822,6 @@ fn read_terminal_pairs_multiple_foot_windows_bounds_queue_and_discards_abandoned
     fulcrum.grant_use(&tid1, "0x1", "allowance");
     fulcrum.grant_use(&tid2, "0x2", "allowance");
 
-    // Thread 1 starts reading foot window 0x1; thread 2 concurrently requests foot window 0x2.
     let c1 = svc.handle_request(
         90,
         false,
@@ -10218,14 +9851,12 @@ fn read_terminal_pairs_multiple_foot_windows_bounds_queue_and_discards_abandoned
     );
     assert!(c2.reply.is_none());
 
-    // Only 0x1's chord has been pressed so far! 0x2 stays serialized in the queue.
     {
         let reqs = fulcrum.state.lock().unwrap().input_requests.clone();
         assert_eq!(reqs.len(), 1, "must serialize foot pipe chords: {reqs:?}");
         assert_eq!(reqs[0]["id"], "0x1");
     }
 
-    // Helper delivers text for 0x1 -> pairs with peer 90 and immediately presses 0x2's chord.
     let p1 = svc.handle_request(
         300,
         true,
@@ -10244,7 +9875,6 @@ fn read_terminal_pairs_multiple_foot_windows_bounds_queue_and_discards_abandoned
         assert_eq!(reqs[1]["id"], "0x2");
     }
 
-    // Helper delivers text for 0x2 -> pairs with peer 91.
     let p2 = svc.handle_request(
         301,
         true,
@@ -10258,8 +9888,6 @@ fn read_terminal_pairs_multiple_foot_windows_bounds_queue_and_discards_abandoned
     assert_eq!(r2[0].peer_id, 91);
     assert!(r2[0].message["text"].as_str().unwrap().contains("FROM_FOOT_TWO"));
 
-    // Abandoned active read: if peer 92 disconnects after 0x1's chord was pressed,
-    // its late helper text is discarded and NEVER paired with queued peer 93 (0x2).
     let _ = svc.handle_request(
         92,
         false,
@@ -10287,7 +9915,6 @@ fn read_terminal_pairs_multiple_foot_windows_bounds_queue_and_discards_abandoned
         &mut log,
     );
     svc.on_peer_gone(92);
-    // 0x2's chord must STILL NOT have been pressed while 0x1's abandoned chord is draining!
     assert_eq!(fulcrum.state.lock().unwrap().input_requests.len(), 3);
     let late = svc.handle_request(
         302,
@@ -10298,7 +9925,6 @@ fn read_terminal_pairs_multiple_foot_windows_bounds_queue_and_discards_abandoned
     );
     assert_eq!(late.reply.unwrap()["accepted"], false);
     assert!(svc.take_peer_replies().is_empty());
-    // Now 0x2's chord was pressed!
     assert_eq!(fulcrum.state.lock().unwrap().input_requests.len(), 4);
     assert_eq!(fulcrum.state.lock().unwrap().input_requests[3]["id"], "0x2");
     let fresh = svc.handle_request(
@@ -10320,7 +9946,6 @@ fn read_terminal_pairs_multiple_foot_windows_bounds_queue_and_discards_abandoned
             .contains("STALE_FROM_ABANDONED_ONE")
     );
 
-    // Queue bound: 1 active + 8 queued succeed; the 10th concurrent call is refused immediately.
     for peer in 400u64..409 {
         let out = svc.handle_request(
             peer,
@@ -10378,7 +10003,6 @@ fn read_terminal_timeout_drains_late_frame_expires_on_wake_and_blocks_pipe_chord
     fulcrum.grant_use(&tid1, "0x1", "allowance");
     fulcrum.grant_use(&tid2, "0x2", "allowance");
 
-    // 1. Thread 1 starts a scrollback read on 0x1; thread 2 queues a scrollback read on 0x2.
     assert!(
         svc.handle_request(
             500,
@@ -10415,7 +10039,6 @@ fn read_terminal_timeout_drains_late_frame_expires_on_wake_and_blocks_pipe_chord
     );
     assert_eq!(fulcrum.state.lock().unwrap().input_requests.len(), 1);
 
-    // While a read_terminal is in flight, `key` must refuse both foot pipe chords.
     for chord in ["Ctrl+Print", "Control+Shift+Print", "Shift+Ctrl+Print"] {
         let blocked = svc.handle_request(
             502,
@@ -10446,7 +10069,6 @@ fn read_terminal_timeout_drains_late_frame_expires_on_wake_and_blocks_pipe_chord
         "blocked pipe chords must not reach Fulcrum"
     );
 
-    // Wait for thread 1's timeout to fire via poll_timeout_ms + on_wake.
     let wait_ms = svc.poll_timeout_ms();
     assert!(wait_ms > 0);
     std::thread::sleep(Duration::from_millis(wait_ms as u64 + 10));
@@ -10454,16 +10076,12 @@ fn read_terminal_timeout_drains_late_frame_expires_on_wake_and_blocks_pipe_chord
     assert_eq!(timed_out.replies.len(), 1);
     assert_eq!(timed_out.replies[0].peer_id, 500);
     assert_eq!(timed_out.replies[0].message["ok"], false);
-    // Thread 1 now holds the active slot in `abandoned` drain mode: 0x2's chord
-    // must NOT be pressed yet!
     assert_eq!(
         fulcrum.state.lock().unwrap().input_requests.len(),
         1,
         "timed-out read must drain before pressing next queued window's chord"
     );
 
-    // A late helper frame from 0x1 arriving during the drain is discarded and
-    // never paired with thread 2 (0x2); discarding it immediately fires 0x2's chord.
     let late = svc.handle_request(
         600,
         true,
@@ -10495,8 +10113,6 @@ fn read_terminal_timeout_drains_late_frame_expires_on_wake_and_blocks_pipe_chord
             .contains("LATE_FROM_TIMED_OUT_ONE")
     );
 
-    // 2. When no late frame arrives after timeout, drain expiry on `on_wake`
-    //    clears the abandoned read and starts the queued read cleanly.
     assert!(
         svc.handle_request(
             510,
@@ -10533,7 +10149,6 @@ fn read_terminal_timeout_drains_late_frame_expires_on_wake_and_blocks_pipe_chord
     );
     assert_eq!(fulcrum.state.lock().unwrap().input_requests.len(), 3);
 
-    // First wake: peer 510 times out and enters drain.
     let w1 = svc.poll_timeout_ms().max(1) as u64;
     std::thread::sleep(Duration::from_millis(w1 + 10));
     let out1 = svc.on_wake(&mut log);
@@ -10541,7 +10156,6 @@ fn read_terminal_timeout_drains_late_frame_expires_on_wake_and_blocks_pipe_chord
     assert_eq!(out1.replies[0].peer_id, 510);
     assert_eq!(fulcrum.state.lock().unwrap().input_requests.len(), 3);
 
-    // Second wake: abandoned drain expires with no late frame -> presses 0x2's chord.
     let w2 = svc.poll_timeout_ms().max(1) as u64;
     std::thread::sleep(Duration::from_millis(w2 + 10));
     let _ = svc.on_wake(&mut log);
@@ -10561,7 +10175,6 @@ fn read_terminal_timeout_drains_late_frame_expires_on_wake_and_blocks_pipe_chord
     assert_eq!(r3[0].peer_id, 511);
     assert!(r3[0].message["text"].as_str().unwrap().contains("AFTER_DRAIN_EXPIRY"));
 
-    // Once no read_terminal is active, `key` can press Ctrl+Print again without active-read refusal.
     let allowed = svc.handle_request(
         512,
         false,
@@ -10617,8 +10230,6 @@ fn read_terminal_queued_share_card_answers_and_turn_lifecycle_cancellations() {
     let (auth, tok1) = mcp_credentials(&handle, &tid1);
     let (auth2, tok2) = mcp_credentials(&handle, &tid2);
 
-    // 1. Read-only visual `window` share is NOT enough for read_terminal: it still
-    //    pauses on a `use_window` share card, and answering "no" refuses cleanly.
     fulcrum.grant_visual(&tid1, "window", "0x1", "allowance");
     let needs_use = svc.handle_request(
         700,
@@ -10656,9 +10267,6 @@ fn read_terminal_queued_share_card_answers_and_turn_lifecycle_cancellations() {
     assert_eq!(no_replies[0].peer_id, 700);
     assert_eq!(no_replies[0].message["ok"], false);
 
-    // 2. Answering a share card with "once" while ANOTHER read_terminal is active
-    //    verifies the grant via input_wait(0), queues behind the active read, and
-    //    fires once the active read completes.
     let paused_while_busy = svc.handle_request(
         702,
         false,
@@ -10702,7 +10310,6 @@ fn read_terminal_queued_share_card_answers_and_turn_lifecycle_cancellations() {
         .is_none()
     );
 
-    // Premature answer before Fulcrum grant fails with `not-shared` via input_wait(0).
     let premature = svc.handle_request(
         1,
         false,
@@ -10722,7 +10329,6 @@ fn read_terminal_queued_share_card_answers_and_turn_lifecycle_cancellations() {
         "queued share-card verification must use input_wait(wait_ms=0)"
     );
 
-    // Grant `once` in Fulcrum and answer -> queues behind active 0x2 without pressing 0x1 yet.
     fulcrum.grant_use(&tid1, "0x1", "once");
     let before_key_count = fulcrum
         .state
@@ -10750,7 +10356,6 @@ fn read_terminal_queued_share_card_answers_and_turn_lifecycle_cancellations() {
         .count();
     assert_eq!(before_key_count, after_key_count, "0x1 must queue while 0x2 is active");
 
-    // Finish 0x2 -> 0x1's chord fires and delivers its text to peer 702.
     assert_eq!(
         svc.handle_request(
             800,
@@ -10785,7 +10390,6 @@ fn read_terminal_queued_share_card_answers_and_turn_lifecycle_cancellations() {
     assert_eq!(r_one[0].peer_id, 702);
     assert!(r_one[0].message["text"].as_str().unwrap().contains("QUEUED_ONCE_ONE"));
 
-    // 3. Answering a share card when the terminal-read queue is full fails cleanly.
     fulcrum
         .state
         .lock()
@@ -10853,13 +10457,11 @@ fn read_terminal_queued_share_card_answers_and_turn_lifecycle_cancellations() {
             .unwrap()
             .contains("Too many terminal reads")
     );
-    // Stop-all cancels all 9 reads (active + 8 queued) cleanly.
     let stop_all = svc.handle_request(1, false, false, &json!({ "op": "stop-all" }), &mut log);
     assert_eq!(stop_all.reply.unwrap()["reply"], "ok");
     let stop_all_replies = svc.take_peer_replies();
     assert_eq!(stop_all_replies.len(), 9);
     assert!(stop_all_replies.iter().all(|r| r.message["ok"] == false));
-    // Discard the abandoned active chord from peer 720 so the slot is clean.
     let _ = svc.handle_request(
         802,
         true,
@@ -10868,17 +10470,12 @@ fn read_terminal_queued_share_card_answers_and_turn_lifecycle_cancellations() {
         &mut log,
     );
 
-    // 4. Turn `stop` cancels active/queued reads for that thread; `HarnessStarted`
-    //    quiet-turn expiry does NOT end a turn while its read_terminal is active.
     handle.push_event(HarnessEvent::PromptFinished {
         thread_id: tid1.clone(),
         turn: 1,
         outcome: TurnOutcome::Stopped,
     });
     let _ = svc.on_harness_readable(&mut log);
-    // Send a new message on thread 1 to clear global stop in Fulcrum, record a
-    // completed subagent so the harness may open a HarnessStarted turn, finish
-    // turn 2, then have the harness begin turn 3 via TextChunk.
     let _ = svc.handle_request(
         1,
         false,
@@ -10916,7 +10513,6 @@ fn read_terminal_queued_share_card_answers_and_turn_lifecycle_cancellations() {
     });
     let _ = svc.on_harness_readable(&mut log);
 
-    // Start read_terminal on HarnessStarted thread 1, then sleep past wake_quiet (30 ms).
     let hs_read = svc.handle_request(
         710,
         false,
@@ -10935,7 +10531,6 @@ fn read_terminal_queued_share_card_answers_and_turn_lifecycle_cancellations() {
         "expected pending read, got {:?}",
         hs_read.reply
     );
-    // Start a fresh prompt turn on thread 2 so thread 2 can queue a read behind thread 1.
     handle.push_event(HarnessEvent::PromptFinished {
         thread_id: tid2.clone(),
         turn: 1,
@@ -10977,7 +10572,6 @@ fn read_terminal_queued_share_card_answers_and_turn_lifecycle_cancellations() {
     );
     assert!(quiet_wake.replies.is_empty());
 
-    // Stop thread 1 -> cancels peer 710's read cleanly without cancelling peer 711.
     let stop_out = svc.handle_request(1, false, false, &json!({ "op": "stop", "thread": tid1 }), &mut log);
     assert_eq!(stop_out.reply.unwrap()["reply"], "ok");
     let stop_replies = svc.take_peer_replies();
@@ -10985,7 +10579,6 @@ fn read_terminal_queued_share_card_answers_and_turn_lifecycle_cancellations() {
     assert_eq!(stop_replies[0].peer_id, 710);
     assert_eq!(stop_replies[0].message["ok"], false);
 
-    // Stop thread 2 -> cancels queued peer 711 immediately.
     let stop2 = svc.handle_request(1, false, false, &json!({ "op": "stop", "thread": tid2 }), &mut log);
     assert_eq!(stop2.reply.unwrap()["reply"], "ok");
     let stop2_replies = svc.take_peer_replies();
@@ -10993,7 +10586,6 @@ fn read_terminal_queued_share_card_answers_and_turn_lifecycle_cancellations() {
     assert_eq!(stop2_replies[0].peer_id, 711);
     assert_eq!(stop2_replies[0].message["ok"], false);
 
-    // Discard the abandoned active chord from peer 710.
     let _ = svc.handle_request(
         803,
         true,
@@ -11002,7 +10594,6 @@ fn read_terminal_queued_share_card_answers_and_turn_lifecycle_cancellations() {
         &mut log,
     );
 
-    // 5. Turn end (`PromptFinished`) cancels an in-flight read_terminal cleanly.
     handle.push_event(HarnessEvent::PromptFinished {
         thread_id: tid2.clone(),
         turn: 2,
@@ -11057,7 +10648,6 @@ fn read_terminal_queued_share_card_answers_and_turn_lifecycle_cancellations() {
         &mut log,
     );
 
-    // 6. Archiving a thread cancels its active read_terminal cleanly.
     let _ = svc.handle_request(
         1,
         false,
@@ -11113,7 +10703,6 @@ fn clipboard_read_discards_bytes_if_desktop_locks_mid_read_and_wait_defaults_to_
     fulcrum.grant_use(&tid, "0x1", "allowance");
     fulcrum.grant(&tid, "allowance");
 
-    // 1. `wait` with no explicit `wait_ms` and `capture: false` defaults to 300 ms.
     let wait_out = svc.handle_request(
         901,
         false,
@@ -11133,8 +10722,6 @@ fn clipboard_read_discards_bytes_if_desktop_locks_mid_read_and_wait_defaults_to_
     assert_eq!(reqs[0]["op"], "input_wait");
     assert_eq!(reqs[0]["wait_ms"], 300);
 
-    // 2. If the desktop locks after Fulcrum hands off clipboard pipe fds, Lever
-    //    discards the drained bytes and returns a locked error.
     fulcrum.state.lock().unwrap().lock_on_clipboard_read = true;
     let clip_out = svc.handle_request(
         902,
@@ -11158,8 +10745,6 @@ fn clipboard_read_discards_bytes_if_desktop_locks_mid_read_and_wait_defaults_to_
         "drained clipboard bytes must be discarded on mid-read lock: {text}"
     );
 
-    // 3. If the post-read lock check itself fails (e.g. Fulcrum disconnects or
-    //    times out mid-read), Lever must fail closed and discard drained bytes.
     {
         let mut g = fulcrum.state.lock().unwrap();
         g.locked = false;
@@ -11199,12 +10784,10 @@ fn mcp_capture_unchanged_omits_image_and_budget_switches_png_to_jpeg_with_audit(
     let fulcrum = FakeShareFulcrum::start(&dir.0);
 
     let (w, h) = (1024u32, 768u32);
-    // Clean UI-like pixels (under 512 KiB budget -> lossless RGB PNG).
     let mut ui_pixels = vec![0u8; (w * h * 4) as usize];
     for px in ui_pixels.as_chunks_mut::<4>().0 {
         px.copy_from_slice(&[0x12, 0x0d, 0x08, 0xff]);
     }
-    // High-entropy noise pixels (over 512 KiB PNG budget -> lossy JPEG).
     let mut noise_pixels = vec![0u8; (w * h * 4) as usize];
     let mut rng: u64 = 0x9e37_79b9_7f4a_7c15;
     for px in noise_pixels.as_chunks_mut::<4>().0 {
@@ -11265,7 +10848,6 @@ fn mcp_capture_unchanged_omits_image_and_budget_switches_png_to_jpeg_with_audit(
     fulcrum.grant_visual(&tid, "display", "DP-1", "allowance");
     let (auth, session_tok) = mcp_credentials(&handle, &tid);
 
-    // 1. First window capture (under 512 KiB budget): lossless RGB PNG.
     let (first_opt, _, _) = request_with_capture(
         &mut svc,
         20,
@@ -11297,7 +10879,6 @@ fn mcp_capture_unchanged_omits_image_and_budget_switches_png_to_jpeg_with_audit(
     });
     let _ = svc.on_harness_readable(&mut log);
 
-    // 2. Second window capture with no change: plain unchanged text, NO image, audit records mime="unchanged", bytes=0.
     let (second_opt, _, _) = request_with_capture(
         &mut svc,
         21,
@@ -11333,7 +10914,6 @@ fn mcp_capture_unchanged_omits_image_and_budget_switches_png_to_jpeg_with_audit(
     });
     let _ = svc.on_harness_readable(&mut log);
 
-    // 3. `zoom` returns an image and does NOT break unchanged tracking for full-window capture.
     let (zoom_opt, _, _) = request_with_capture(
         &mut svc,
         22,
@@ -11400,7 +10980,6 @@ fn mcp_capture_unchanged_omits_image_and_budget_switches_png_to_jpeg_with_audit(
     });
     let _ = svc.on_harness_readable(&mut log);
 
-    // 4. Update window to high-entropy noise (> 512 KiB PNG budget): switches to lossy JPEG and reports image/jpeg.
     fulcrum.set_window_capture_pixels("0x1", noise_pixels);
     let (jpeg_opt, _, _) = request_with_capture(
         &mut svc,
@@ -11439,7 +11018,6 @@ fn mcp_capture_unchanged_omits_image_and_budget_switches_png_to_jpeg_with_audit(
     });
     let _ = svc.on_harness_readable(&mut log);
 
-    // 5. Display capture also suppresses identical repeat and sends no image.
     let (d1_opt, _, _) = request_with_capture(
         &mut svc,
         25,
@@ -11484,7 +11062,6 @@ fn mcp_capture_unchanged_omits_image_and_budget_switches_png_to_jpeg_with_audit(
         "{d2}"
     );
 
-    // 5b. `fresh: true` forces a new image even when unchanged, and resets the baseline.
     let (d3_opt, _, _) = request_with_capture(
         &mut svc,
         27,
@@ -11516,8 +11093,6 @@ fn mcp_capture_unchanged_omits_image_and_budget_switches_png_to_jpeg_with_audit(
     );
     assert!(d4_opt.unwrap()["image"].is_null());
 
-    // 6. Concurrent JPEG captures match their exact ShareAudit by JPEG digest even
-    //    when echoed under an opaque act title (must match `0x2`, not FIFO `0x1`).
     let mut noise_pixels_2 = vec![0u8; (w * h * 4) as usize];
     let mut rng2: u64 = 0x517c_c1b7_2722_0a95;
     for px in noise_pixels_2.as_chunks_mut::<4>().0 {
@@ -11592,8 +11167,6 @@ fn mcp_capture_unchanged_omits_image_and_budget_switches_png_to_jpeg_with_audit(
 
     finish_turn(&mut svc, &handle, &mut log, &tid, 1);
 
-    // 7. A stopped turn drops cached capture sessions so the next turn's first capture
-    //    delivers a fresh image rather than "unchanged".
     let _ = svc.handle_request(
         1,
         false,
@@ -11634,10 +11207,6 @@ fn mcp_capture_unchanged_omits_image_and_budget_switches_png_to_jpeg_with_audit(
         "after a stopped turn, cached capture sessions must be dropped so the next capture sends an image: {after_stop}"
     );
 
-    // 8. A share-attached send that queues behind a working turn caches a fresh baseline
-    //    when its SendAttach capture runs for the queued next turn, not for the active turn;
-    //    Lever must drop cached capture sessions immediately on queueing so the active turn
-    //    never gets a false "unchanged" while the message waits, and again on unqueue.
     let _ = handle.take_calls();
     let (steer_opt, _, _) = request_with_capture(
         &mut svc,
@@ -11673,8 +11242,6 @@ fn mcp_capture_unchanged_omits_image_and_budget_switches_png_to_jpeg_with_audit(
         .and_then(|r| r.message["queued"].as_str())
         .expect("queued message id after declined steer")
         .to_string();
-    // While the declined share-attached message waits in the queue, the active turn
-    // has not seen 0x2 yet and must receive a real image rather than "unchanged".
     let (while_queued_opt, _, _) = request_with_capture(
         &mut svc,
         33,
@@ -11712,7 +11279,6 @@ fn mcp_capture_unchanged_omits_image_and_budget_switches_png_to_jpeg_with_audit(
         while_queued_repeat_opt.unwrap()["image"].is_null(),
         "second capture_window in the active turn should now report unchanged"
     );
-    // Unqueuing the queued share-attached message also drops the cached baseline.
     let unqueue_reply = svc
         .handle_request(
             35,
@@ -11745,8 +11311,6 @@ fn mcp_capture_unchanged_omits_image_and_budget_switches_png_to_jpeg_with_audit(
     );
     finish_turn(&mut svc, &handle, &mut log, &tid, 3);
 
-    // Inspect persisted acts: Lever's record states format + exact bytes, JPEG digest matching
-    // attributed `0x2` to the opaque act, and zero base64 PNG/JPEG leaks into SQLite.
     let resumed = svc
         .handle_request(1, false, false, &json!({ "op": "resume", "thread": tid }), &mut log)
         .reply
@@ -11824,13 +11388,11 @@ fn volatile_share_image_write_failure_drops_capture_baseline() {
     let mut caps_no_img = full_capabilities();
     caps_no_img.supports_prompt_images = false;
     let (mut svc, handle, mut log, _db_path) = build_service_with_fulcrum(&dir, caps_no_img, fulcrum.sock.clone());
-    // Point volatile runtime root at a regular file so write_volatile_capture fails.
     let bad_runtime = dir.0.join("not-a-directory");
     std::fs::write(&bad_runtime, b"x").unwrap();
     svc.set_capture_runtime_dir_for_test(bad_runtime);
     let _ = svc.handle_request(1, false, false, &json!({ "op": "hello", "surface": true }), &mut log);
 
-    // Establish an existing thread with its own Wayland capture socket first.
     let send1 = svc
         .handle_request(
             1,
@@ -11845,10 +11407,6 @@ fn volatile_share_image_write_failure_drops_capture_baseline() {
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-vol-fail", "ask-first");
     finish_turn(&mut svc, &handle, &mut log, &tid, 1);
 
-    // Send a follow-up with an attached window share on the non-image harness.
-    // Volatile file creation fails -> Lever delivers a not-delivered notice and
-    // must drop the thread's cached capture baseline so capture_window does not
-    // later claim "unchanged" for pixels the Model never received.
     fulcrum.grant_visual(&tid, "window", "0x1", "allowance");
     let _ = handle.take_calls();
     let (send2_opt, _, _) = request_with_capture(
@@ -11944,7 +11502,6 @@ fn prompt_completion_cancels_parked_in_turn_wait() {
         wait_out.reply
     );
 
-    // The harness finishes the turn while the MCP bridge peer is still open.
     handle.push_events([HarnessEvent::PromptFinished {
         thread_id: tid.clone(),
         turn: 1,
@@ -11971,7 +11528,6 @@ fn prompt_completion_cancels_parked_in_turn_wait() {
             .any(|m| m["event"] == "act" && m["kind"] == "wait" && m["state"] == "failed"),
         "expected cancelled wait act broadcast, got: {broadcast_msgs:?}"
     );
-    // No lingering parked wait should keep the thread's idle timer blocked.
     let wake = svc.on_wake(&mut log);
     assert!(
         !wake.replies.iter().any(|r| r.peer_id == wait_peer_id),
@@ -12011,8 +11567,6 @@ fn approved_draw_wait_peer_disconnect_replies_to_surviving_peer_in_both_orders()
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-draw-disc", "ask-first");
     let (auth, session_tok) = mcp_credentials(&handle, &tid);
 
-    // Order 1: MCP bridge peer disconnects while approved draw wait is parked ->
-    // surviving shell peer hears its answer was taken, dead MCP peer gets none.
     let mcp_peer_1 = 21;
     let shell_peer_1 = 31;
     let wait1 = svc.handle_request(
@@ -12054,20 +11608,15 @@ fn approved_draw_wait_peer_disconnect_replies_to_surviving_peer_in_both_orders()
         !replies1.iter().any(|r| r.peer_id == mcp_peer_1),
         "disconnected MCP peer must not receive a reply"
     );
-    // The person's answer was taken before the wait was cancelled: the
-    // surviving shell hears so, and keeps the grant it made (#613).
     let shell_reply = replies1
         .iter()
         .find(|r| r.peer_id == shell_peer_1)
         .expect("surviving shell peer must receive a reply");
     assert_eq!(shell_reply.message["reply"], "ok", "{}", shell_reply.message);
 
-    // Revoke use grant so wait 2 pauses on a fresh share card.
     fulcrum.state.lock().unwrap().use_grants.clear();
     fulcrum.state.lock().unwrap().stall_granted_wait = false;
 
-    // Order 2: shell peer disconnects while approved draw wait is parked ->
-    // surviving MCP peer receives `ok: false` reply, dead shell peer gets none.
     let mcp_peer_2 = 22;
     let shell_peer_2 = 32;
     let wait2 = svc.handle_request(
@@ -12148,8 +11697,6 @@ fn draw_wait_enforces_eight_wait_limit_before_socket_allocation() {
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-wait-cap", "ask-first");
     let (auth, session_tok) = mcp_credentials(&handle, &tid);
 
-    // Pause one draw wait on an inline share card BEFORE filling the 8 active slots,
-    // so we can verify the `answer-share` entry point enforces the limit too.
     let paused_draw_peer = 90;
     let paused = svc.handle_request(
         paused_draw_peer,
@@ -12173,7 +11720,6 @@ fn draw_wait_enforces_eight_wait_limit_before_socket_allocation() {
         })
         .expect("share-request card");
 
-    // Fill 8 active mixed waits: 7 event waits + 1 parked draw wait.
     fulcrum.grant_use(&tid, "0x1", "allowance");
     fulcrum.state.lock().unwrap().stall_granted_wait = true;
     for i in 0..7u64 {
@@ -12210,7 +11756,6 @@ fn draw_wait_enforces_eight_wait_limit_before_socket_allocation() {
     let sockets_before = fulcrum.state.lock().unwrap().created_thread_sockets.len();
     let inputs_before = fulcrum.input_requests().len();
 
-    // 9th mixed wait via direct `wait(id)` must be refused before socket/op allocation.
     let ninth = svc.handle_request(
         108,
         false,
@@ -12236,8 +11781,6 @@ fn draw_wait_enforces_eight_wait_limit_before_socket_allocation() {
     );
     assert_eq!(fulcrum.input_requests().len(), inputs_before);
 
-    // Answering the earlier share card while 8 waits are active must also enforce the limit
-    // before touching Fulcrum.
     let ans = svc.handle_request(
         surface_peer,
         false,
@@ -12293,8 +11836,6 @@ fn parked_alias_draw_wait_does_not_destroy_reused_ephemeral_id_after_reconnect()
     );
     let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
 
-    // Bind a use share ONLY under the pending alias so `wait(id="0x1")` falls
-    // back to an ephemeral alias socket on connection #1 and parks.
     fulcrum.grant_use("pending:alias-gen", "0x1", "allowance");
     let (send_reply, _, _) = request_with_capture(
         &mut svc,
@@ -12329,8 +11870,6 @@ fn parked_alias_draw_wait_does_not_destroy_reused_ephemeral_id_after_reconnect()
     );
     assert!(wait1.reply.is_none(), "alias draw wait must park on connection #1");
 
-    // Force manager reconnect (keeping socket path so Lever reconnects on conn #2
-    // with fresh Wayland object IDs).
     fulcrum.state.lock().unwrap().drop_keep_socket_on_next_refresh = true;
     let _ = svc.handle_request(
         51,
@@ -12345,8 +11884,6 @@ fn parked_alias_draw_wait_does_not_destroy_reused_ephemeral_id_after_reconnect()
         }),
         &mut log,
     );
-    // Start a second parked alias draw wait on connection #2 so conn #2 allocates
-    // fresh thread & ephemeral socket IDs (reusing the low Wayland object IDs).
     let wait2 = svc.handle_request(
         52,
         false,
@@ -12365,8 +11902,6 @@ fn parked_alias_draw_wait_does_not_destroy_reused_ephemeral_id_after_reconnect()
         "second alias draw wait must park on connection #2"
     );
 
-    // Confirm connection #2 reused `conn1_alias_id` for a live thread socket on
-    // conn #2, AND allocated its own ephemeral alias socket `conn2_alias_id`.
     let (conn1_alias_id, conn2_alias_id) = {
         let g = fulcrum.state.lock().unwrap();
         let c1 = g
@@ -12391,11 +11926,8 @@ fn parked_alias_draw_wait_does_not_destroy_reused_ephemeral_id_after_reconnect()
         (c1, c2)
     };
 
-    // Disconnect peer 50 (the connection #1 wait ONLY). Its cleanup must NOT
-    // destroy connection #2's active socket that reused `conn1_alias_id`!
     svc.on_peer_gone(50);
-    // Trigger one small manager roundtrip so any erroneously queued Destroy on
-    // conn #2 would be observed before asserting.
+    // Trigger a manager roundtrip to flush any erroneously queued Destroy on conn #2 before asserting.
     let _ = svc.handle_request(
         53,
         false,
@@ -12419,7 +11951,6 @@ fn parked_alias_draw_wait_does_not_destroy_reused_ephemeral_id_after_reconnect()
         "cancelling conn #1's stale alias wait must NOT destroy conn #2's reused socket ID {conn1_alias_id}"
     );
 
-    // Disconnecting peer 52 (the conn #2 wait itself) DOES destroy conn #2's socket.
     svc.on_peer_gone(52);
     let _ = svc.handle_request(
         54,
@@ -12479,13 +12010,11 @@ fn a_message_with_a_capture_lifts_a_stops_hold_once_it_goes_and_not_when_its_cap
     let (mut svc, handle, mut log, db_path) =
         build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
 
-    // A thread, with a turn done.
     let out = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "hello" }), &mut log);
     let tid = out.reply.unwrap()["thread"].as_str().unwrap().to_string();
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-wait-1", "ask-first");
     finish_turn(&mut svc, &handle, &mut log, &tid, 1);
 
-    // A wait the thread set, as Lever keeps it.
     Store::open(&db_path, unix_now())
         .unwrap()
         .insert_wait(&crowbar_lever::store::WaitRecord {
@@ -12506,12 +12035,10 @@ fn a_message_with_a_capture_lifts_a_stops_hold_once_it_goes_and_not_when_its_cap
         })
         .unwrap();
 
-    // The person stops the thread: its wait is held.
     let out = svc.handle_request(1, false, false, &json!({ "op": "stop", "thread": tid }), &mut log);
     assert_eq!(out.reply.unwrap()["reply"], "ok");
     assert_eq!(first_wait_held(&mut svc, &mut log), "stop");
 
-    // A message whose capture fails never goes, and lifts nothing.
     fulcrum.grant_visual(&tid, "display", "NOPE-9", "once");
     let (reply, _, _) = request_with_capture(
         &mut svc,
@@ -12527,7 +12054,6 @@ fn a_message_with_a_capture_lifts_a_stops_hold_once_it_goes_and_not_when_its_cap
     assert_eq!(reply.unwrap()["reply"], "error");
     assert_eq!(first_wait_held(&mut svc, &mut log), "stop");
 
-    // One whose capture is still being taken has not gone: the hold stays.
     fulcrum.grant_visual(&tid, "display", "Virtual-1", "once");
     let out = svc.handle_request(
         1,
@@ -12542,7 +12068,6 @@ fn a_message_with_a_capture_lifts_a_stops_hold_once_it_goes_and_not_when_its_cap
     assert!(out.reply.is_none(), "the reply waits on the capture");
     assert_eq!(first_wait_held(&mut svc, &mut log), "stop");
 
-    // It goes with its capture: the hold lifts.
     let eff = wait_capture(&mut svc, &mut log);
     let sent = eff.replies.iter().find(|r| r.peer_id == 1).expect("the send's reply");
     assert_eq!(sent.message["reply"], "sent", "{}", sent.message);
@@ -12562,8 +12087,6 @@ fn a_message_with_a_capture_lifts_a_stops_hold_once_it_goes_and_not_when_its_cap
 fn a_wait_left_on_an_archived_thread_ends_and_starts_nothing() {
     let dir = TempDir::new();
     let db_path = dir.0.join("lever.db");
-    // As a Lever that stopped after archiving a thread, before ending its
-    // waits, left them: a wait due now on an archived thread.
     {
         let store = Store::open(&db_path, unix_now()).unwrap();
         let now = unix_now();
@@ -12616,7 +12139,6 @@ fn a_wait_left_on_an_archived_thread_ends_and_starts_nothing() {
     assert_eq!(handle.spawns(), 0, "no harness starts for an archived thread");
     let out = svc.handle_request(1, false, false, &json!({ "op": "waits" }), &mut log);
     assert_eq!(out.reply.unwrap()["waits"], json!([]));
-    // And Lever does not wake at once again for it.
     svc.on_wake(&mut log);
     assert_ne!(svc.poll_timeout_ms(), 0, "Lever spins on an archived thread's wait");
 }
@@ -12661,8 +12183,6 @@ fn a_cancelled_capture_send_leaves_nothing_a_threads_message_could_lift_a_stop_w
     svc.handle_request(1, false, false, &json!({ "op": "stop", "thread": tid }), &mut log);
     assert_eq!(first_wait_held(&mut svc, &mut log), "stop");
 
-    // The person sends a message with a capture, and their connection
-    // closes while it is taken: it never goes.
     fulcrum.grant_visual(&tid, "display", "Virtual-1", "once");
     let send = json!({
         "op": "send", "thread": tid, "text": "look at the screen",
@@ -12673,8 +12193,6 @@ fn a_cancelled_capture_send_leaves_nothing_a_threads_message_could_lift_a_stop_w
     let _ = wait_capture(&mut svc, &mut log);
     assert_eq!(first_wait_held(&mut svc, &mut log), "stop");
 
-    // A message with a capture from inside a thread (a sender Lever cannot
-    // tell from one) goes, and lifts nothing.
     fulcrum.grant_visual(&tid, "display", "Virtual-1", "once");
     let from_thread = crowbar_lever::channel::PeerProcess {
         pid: std::process::id(),
@@ -12699,7 +12217,6 @@ fn a_cancelled_capture_send_leaves_nothing_a_threads_message_could_lift_a_stop_w
 fn a_stop_outlasts_a_restart_and_a_thread_sets_no_wait_until_the_persons_message() {
     let dir = TempDir::new();
     let db_path = dir.0.join("lever.db");
-    // A Lever that stopped after the person stopped a thread.
     {
         let store = Store::open(&db_path, unix_now()).unwrap();
         let now = unix_now();
@@ -12728,7 +12245,6 @@ fn a_stop_outlasts_a_restart_and_a_thread_sets_no_wait_until_the_persons_message
     let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
     svc.on_wake(&mut log);
 
-    // A message from inside the thread, which lifts nothing, starts a turn.
     let from_thread = crowbar_lever::channel::PeerProcess {
         pid: std::process::id(),
         start_time: Some(1),
@@ -12753,7 +12269,6 @@ fn a_stop_outlasts_a_restart_and_a_thread_sets_no_wait_until_the_persons_message
         "arguments": { "on": "time", "in_minutes": 600 }
     });
 
-    // That turn sets no wait: the person's Stop still holds.
     let reply = svc.handle_request(9, false, true, &call, &mut log).reply.unwrap();
     assert_eq!(reply["ok"], false, "{reply}");
     assert!(reply["text"].as_str().unwrap().contains("stopped"), "{reply}");
@@ -12873,7 +12388,6 @@ fn read_tree_pauses_on_a_share_card_gives_controls_in_capture_pixels_takes_no_ac
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-tree-1", "ask-first");
     let (auth, tok) = mcp_credentials(&handle, &tid);
 
-    // 1. With no share, the call pauses on a share card for the window.
     let call = svc.handle_request(
         90,
         false,
@@ -12894,8 +12408,6 @@ fn read_tree_pauses_on_a_share_card_gives_controls_in_capture_pixels_takes_no_ac
     assert_eq!(card.message["target"], "0x3");
     let req_id = card.message["request"].as_str().unwrap().to_string();
 
-    // 2. Shared to look at, and answered: the tree, read through Lever's own
-    //    bridge from the bus, in the pixels of a capture at 2x.
     fulcrum.grant_visual(&tid, "window", "0x3", "allowance");
     let answered = svc.handle_request(
         1,
@@ -12925,11 +12437,8 @@ fn read_tree_pauses_on_a_share_card_gives_controls_in_capture_pixels_takes_no_ac
         "{text}"
     );
     assert!(text.contains("This tool takes no act"), "{text}");
-    // Reading took no act in the app.
     assert!(fulcrum.input_requests().is_empty());
 
-    // 3. The place the tree gave is one the pointer tools take, with no
-    //    capture first: the click lands on the button's center.
     fulcrum.grant_use(&tid, "0x3", "allowance");
     let click = svc.handle_request(
         91,
@@ -12949,7 +12458,6 @@ fn read_tree_pauses_on_a_share_card_gives_controls_in_capture_pixels_takes_no_ac
         (Some("input_click"), Some(90), Some(96))
     );
 
-    // 4. A window whose app is not on the bus says so, and to capture.
     fulcrum.grant_visual(&tid, "window", "0x4", "allowance");
     let foot = svc.handle_request(
         92,
@@ -12969,8 +12477,6 @@ fn read_tree_pauses_on_a_share_card_gives_controls_in_capture_pixels_takes_no_ac
         "{msg}"
     );
 
-    // 5. The harness's record of the call, echoing the tree, keeps no control
-    //    text in SQLite: only the share's metadata.
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
         harness_call_id: "call-tree-1".into(),
@@ -13007,9 +12513,6 @@ fn read_tree_pauses_on_a_share_card_gives_controls_in_capture_pixels_takes_no_ac
     svc.shutdown(&mut log).unwrap();
 }
 
-/// The card the person answered while it waited shows what they chose, and
-/// the shell is told the answer was taken, though the read it let through
-/// failed: the shell then keeps the allowance the person made (issue #613).
 #[test]
 fn an_allowance_answered_on_a_waiting_card_holds_when_the_read_it_let_through_fails() {
     let dir = TempDir::new();
@@ -13025,8 +12528,6 @@ fn an_allowance_answered_on_a_waiting_card_holds_when_the_read_it_let_through_fa
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-tree-613", "ask-first");
     let (auth, tok) = mcp_credentials(&handle, &tid);
 
-    // The window's app is not on the accessibility bus, so the read the
-    // answer lets through fails.
     let call = svc.handle_request(
         93,
         false,
@@ -13065,7 +12566,6 @@ fn an_allowance_answered_on_a_waiting_card_holds_when_the_read_it_let_through_fa
         .expect("the card's new state");
     assert_eq!(card.message["state"], "answered", "{}", card.message);
     assert_eq!(card.message["answer"], "allowance", "{}", card.message);
-    // The harness hears why the read failed.
     let replies = svc.take_peer_replies();
     let tool = replies
         .iter()
@@ -13081,8 +12581,6 @@ fn an_allowance_answered_on_a_waiting_card_holds_when_the_read_it_let_through_fa
         tool.message
     );
 
-    // The allowance holds into the thread's next turn: a capture of the
-    // window there asks nothing and is taken.
     fulcrum.set_window_capture(
         "0x4",
         json!({
@@ -13119,9 +12617,6 @@ fn an_allowance_answered_on_a_waiting_card_holds_when_the_read_it_let_through_fa
     svc.shutdown(&mut log).unwrap();
 }
 
-/// A card withdrawn before the person's answer reaches Lever takes no
-/// answer: Lever reads nothing with it, says the card no longer waits, and
-/// leaves the card withdrawn, so the shell revokes what it granted.
 #[test]
 fn an_answer_that_crosses_its_cards_withdrawal_reads_nothing_and_leaves_it_withdrawn() {
     let dir = TempDir::new();
@@ -13157,8 +12652,6 @@ fn an_answer_that_crosses_its_cards_withdrawal_reads_nothing_and_leaves_it_withd
         .unwrap()
         .to_string();
 
-    // The turn ends and withdraws the card while the person's answer is on
-    // its way: the shell granted first, as it does.
     handle.push_event(HarnessEvent::PromptFinished {
         thread_id: tid.clone(),
         turn: 1,
@@ -13215,8 +12708,6 @@ fn read_tree_gives_nothing_when_the_desktop_locked_as_the_tree_came() {
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-tree-lock", "ask-first");
     let (auth, tok) = mcp_credentials(&handle, &tid);
     fulcrum.grant_visual(&tid, "window", "0x3", "allowance");
-    // Fulcrum serves the read, and the desktop is locked by the time Lever
-    // looks again.
     fulcrum.state.lock().unwrap().snapshot["locked"] = json!(true);
     let call = svc.handle_request(
         95,
@@ -13234,7 +12725,6 @@ fn read_tree_gives_nothing_when_the_desktop_locked_as_the_tree_came() {
     assert!(text.contains("locked") && !text.contains("TREE_SECRET"), "{text}");
     assert_eq!(fulcrum.state.lock().unwrap().tree_reads, 1);
 
-    // A window the thread opened is its own: read while locked too.
     fulcrum.state.lock().unwrap().snapshot["windows"][0]["thread"] = json!(tid);
     let own = svc.handle_request(
         97,
@@ -13268,8 +12758,6 @@ fn a_whole_tree_fulcrum_refuses_is_not_sent_again_and_again() {
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-tree-refused", "ask-first");
     let (auth, tok) = mcp_credentials(&handle, &tid);
     fulcrum.grant_visual(&tid, "window", "0x3", "allowance");
-    // Every whole tree is refused: the read waits its time out, while the
-    // bridge gives the tree again only at its next reread, not in a loop.
     let call = svc.handle_request(
         96,
         false,

@@ -207,7 +207,6 @@ fn desktop_context_protocol_streams_initial_snapshot_and_changes() {
     assert!(thread_ctx.state.displays.contains_key("DP-1"));
     assert_eq!(thread_ctx.state.pointer_display.as_deref(), Some("DP-1"));
 
-    // Open an app window -> incremental batch reports the new window & active focus.
     let mut app = compositor.app();
     app.listen_to_keyboard().unwrap();
     let _win = app
@@ -224,8 +223,6 @@ fn desktop_context_protocol_streams_initial_snapshot_and_changes() {
     assert_eq!(win_entry.display.as_deref(), Some("DP-1"));
     assert_eq!(thread_ctx.state.active_window.as_deref(), Some(win_entry.id.as_str()));
 
-    // Popped-out Agent window (shell-owned com.crowbaros.Agent) is omitted from
-    // desktop context and leaves the previous window active.
     let mut shell = compositor.shell();
     shell.listen_to_keyboard().unwrap();
     let _agent_win = shell
@@ -235,7 +232,6 @@ fn desktop_context_protocol_streams_initial_snapshot_and_changes() {
     assert_eq!(thread_ctx.state.windows.len(), 1);
     assert_eq!(thread_ctx.state.active_window.as_deref(), Some(win_entry.id.as_str()));
 
-    // Switch workspace, lock/unlock, add output, and close window -> incremental batches follow.
     assert_eq!(
         ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":3}"#),
         r#"{"reply":"ok"}"#
@@ -260,8 +256,6 @@ fn desktop_context_protocol_streams_initial_snapshot_and_changes() {
     assert!(thread_ctx.wait_next_batch(Duration::from_secs(2)).unwrap());
     assert!(thread_ctx.state.windows.is_empty());
 
-    // Lever's own connection also offers `crowbar_agent_context_v1` (reconnecting
-    // directly to `--agent-wayland-socket`).
     drop(lever);
     let lever_ctx = ContextWatcher::connect(&compositor.agent_wayland_socket()).unwrap();
     assert_eq!(lever_ctx.state.workspace, 3);
@@ -284,7 +278,6 @@ fn non_lever_client_on_thread_socket_drives_shared_window_gets_refusals_and_draw
     let win = app.open_toplevel("Target", "foot", (300, 200), 0xff22_4466).unwrap();
 
     let thread_sock = harness.lever.create_thread_socket("t-external").unwrap();
-    // Third-party client (not Lever) connects straight to the thread's socket.
     let mut ext = ThreadOpsClient::connect(&thread_sock.path).unwrap();
     let win_id = ext
         .context
@@ -293,19 +286,16 @@ fn non_lever_client_on_thread_socket_drives_shared_window_gets_refusals_and_draw
         .id
         .clone();
 
-    // 1. Without a share -> refused with NOT_SHARED.
     let denied = ext
         .click(&win_id, 50, 50, crowbar_agent_ops_v1::button::LEFT, 1, 0)
         .unwrap();
     assert_eq!(denied.reason_str(), Some("not_shared"));
 
-    // 2. Unknown window -> NOT_FOUND.
     let missing = ext
         .click("0xdeadbeef", 10, 10, crowbar_agent_ops_v1::button::LEFT, 1, 0)
         .unwrap();
     assert_eq!(missing.reason_str(), Some("not_found"));
 
-    // 3. Grant use_window allowance and drive with pointer_move + pointer_button + text + key.
     let _shell = setup_drawer(&compositor, &mut shell_control);
     human_press_on_agent(&compositor);
     assert_eq!(
@@ -319,7 +309,7 @@ fn non_lever_client_on_thread_socket_drives_shared_window_gets_refusals_and_draw
     );
     drop(_shell);
 
-    // Move off workspace 1 so pointer_move/text run immediately without visible glide pacing.
+    // Move off workspace 1 to skip visible glide pacing.
     assert_eq!(
         ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":2}"#),
         r#"{"reply":"ok"}"#
@@ -340,18 +330,15 @@ fn non_lever_client_on_thread_socket_drives_shared_window_gets_refusals_and_draw
     let has_press = app.events.iter().any(|ev| ev.name == "button");
     assert!(has_press, "app did not receive pointer_button events");
 
-    // 4. Wait-for-draw: start a text op with wait_ms = 500, commit a new frame on the app -> drawn = true.
     let op_id = ext.start_text(&win_id, "hi", 500).unwrap();
     std::thread::sleep(Duration::from_millis(20));
     app.redraw(&win, (300, 200), 0xff44_88aa).unwrap();
     let outcome = ext.wait_op(op_id, Duration::from_secs(2)).unwrap();
     assert_eq!(outcome, OpOutcome::Done { drawn: true });
 
-    // 5. Wait-for-draw when app does NOT commit -> drawn = false.
     let quiet = ext.wait(&win_id, 40).unwrap();
     assert_eq!(quiet, OpOutcome::Done { drawn: false });
 
-    // 6. None of Fulcrum's own bindings (Super+2 / Super+Space) fire on Agent keys.
     assert_eq!(
         ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":1}"#),
         r#"{"reply":"ok"}"#
@@ -364,7 +351,6 @@ fn non_lever_client_on_thread_socket_drives_shared_window_gets_refusals_and_draw
         "Agent key must never fire Fulcrum workspace binding"
     );
 
-    // 7. Second thread is refused with IN_USE while t-external owns the window.
     let _shell = setup_drawer(&compositor, &mut shell_control);
     human_press_on_agent(&compositor);
     assert_eq!(
@@ -382,18 +368,15 @@ fn non_lever_client_on_thread_socket_drives_shared_window_gets_refusals_and_draw
     let in_use = other.key(&win_id, "a", 0).unwrap();
     assert_eq!(in_use.reason_str(), Some("in_use"));
 
-    // After t-external's turn ends via `crowbar_agent_manager_v1.end_turn`, t-other succeeds.
     harness.lever.end_turn("t-external").unwrap();
     let now_ok = other.key(&win_id, "a", 0).unwrap();
     assert!(now_ok.is_done(), "{now_ok:?}");
 
-    // 8. Lock refuses with LOCKED; unlock restores access.
     assert_eq!(ask_reply(&mut shell_control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
     let locked = other.key(&win_id, "b", 0).unwrap();
     assert_eq!(locked.reason_str(), Some("locked"));
     assert_eq!(ask_reply(&mut shell_control, r#"{"op":"unlock"}"#), r#"{"reply":"ok"}"#);
 
-    // 9. Global stop refuses with STOPPED and emits `stop(true)` / `stop(false)` events.
     ext.events.clear();
     assert_eq!(
         ask_reply(&mut shell_control, r#"{"op":"stop_agent"}"#),
@@ -408,7 +391,6 @@ fn non_lever_client_on_thread_socket_drives_shared_window_gets_refusals_and_draw
         ext.events
     );
 
-    // A client binding while already stopped immediately receives `stop(true)`.
     let fresh_while_stopped = ThreadOpsClient::connect(&thread_sock.path).unwrap();
     assert!(
         fresh_while_stopped
@@ -429,7 +411,6 @@ fn non_lever_client_on_thread_socket_drives_shared_window_gets_refusals_and_draw
         ext.events
     );
 
-    // 10. Human step-in refuses with STEPPED_IN and emits `hold(win_id, true)` then `hold(win_id, false)`.
     compositor.with(|state| state.set_human_hold_duration(Duration::from_millis(120)));
     assert_eq!(
         ask_reply(
@@ -454,7 +435,6 @@ fn non_lever_client_on_thread_socket_drives_shared_window_gets_refusals_and_draw
         "{:?}",
         ext.events
     );
-    // After quiet period elapses, `hold(win_id, false)` arrives and input succeeds again.
     std::thread::sleep(Duration::from_millis(180));
     ext.poll_events(Duration::from_millis(100)).unwrap();
     assert!(
@@ -468,7 +448,6 @@ fn non_lever_client_on_thread_socket_drives_shared_window_gets_refusals_and_draw
     let after_hold = ext.key(&win_id, "d", 0).unwrap();
     assert!(after_hold.is_done(), "{after_hold:?}");
 
-    // 11. Protected shell overlay stays out of reach even with a use_display share.
     let mut bar_shell = compositor.shell();
     let _bar = bar_shell
         .open_layer(
@@ -492,7 +471,6 @@ fn non_lever_client_on_thread_socket_drives_shared_window_gets_refusals_and_draw
         ),
         r#"{"reply":"ok"}"#
     );
-    // Once use_display ends with end_turn; revoking use_window + ending turn denies further input.
     assert_eq!(
         ask_reply(
             &mut shell_control,
@@ -528,7 +506,6 @@ fn clipboard_passes_raw_descriptors_without_png_decoding_and_emits_share_takes()
     let thread_sock = harness.lever.create_thread_socket("t-clip").unwrap();
     let mut client = ThreadOpsClient::connect(&thread_sock.path).unwrap();
 
-    // Without a share -> refused with NOT_SHARED.
     match client
         .read_clipboard(clipboard_kind::CLIPBOARD, clipboard_source::PERSON, None)
         .unwrap()
@@ -537,7 +514,6 @@ fn clipboard_passes_raw_descriptors_without_png_decoding_and_emits_share_takes()
         other => panic!("expected not_shared, got {other:?}"),
     }
 
-    // Grant token-bound once share; wrong token is refused, right token succeeds for both clipboard & selection.
     let _drawer = setup_drawer(&compositor, &mut shell_control);
     human_press_on_agent(&compositor);
     assert_eq!(
@@ -576,7 +552,6 @@ fn clipboard_passes_raw_descriptors_without_png_decoding_and_emits_share_takes()
     assert_eq!(read_all_fd(clip_fd, Duration::from_secs(2)), b"hello clipboard");
     assert_eq!(read_all_fd(sel_fd, Duration::from_secs(2)), b"hello selection");
 
-    // Thread's socket received `share_take` events for both clipboard and selection.
     client.roundtrip().unwrap();
     assert!(
         client.events.contains(&ThreadOpsEvent::ShareTake {
@@ -595,7 +570,6 @@ fn clipboard_passes_raw_descriptors_without_png_decoding_and_emits_share_takes()
         client.events
     );
 
-    // One-shot share is now consumed.
     match client
         .read_clipboard(clipboard_kind::CLIPBOARD, clipboard_source::PERSON, Some("tok-1"))
         .unwrap()
@@ -604,7 +578,6 @@ fn clipboard_passes_raw_descriptors_without_png_decoding_and_emits_share_takes()
         other => panic!("expected consumed once share to fail, got {other:?}"),
     }
 
-    // Grant allowance and verify raw `image/png` bytes pass untouched (Fulcrum does NO PNG decoding).
     human_press_on_agent(&compositor);
     assert_eq!(
         ask_reply(
@@ -627,7 +600,6 @@ fn clipboard_passes_raw_descriptors_without_png_decoding_and_emits_share_takes()
     serve_next_send(&mut app, png_source, raw_bytes);
     assert_eq!(read_all_fd(img_fd, Duration::from_secs(2)), raw_bytes);
 
-    // Agent's own clipboard needs no share and never exposes the person's clipboard.
     harness.lever.revoke_thread_shares("t-clip").unwrap();
     let agent_clip = match client
         .read_clipboard(clipboard_kind::CLIPBOARD, clipboard_source::AGENT, None)
@@ -638,7 +610,6 @@ fn clipboard_passes_raw_descriptors_without_png_decoding_and_emits_share_takes()
     };
     assert!(agent_clip.clipboard.unwrap().is_none());
 
-    // Lock refuses both person and agent clipboard reads.
     assert_eq!(ask_reply(&mut shell_control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
     match client
         .read_clipboard(clipboard_kind::CLIPBOARD, clipboard_source::AGENT, None)
@@ -678,8 +649,6 @@ fn destroying_in_flight_agent_op_cancels_it_cleanly() {
     );
     drop(_drawer);
 
-    // Start a long paced text burst on visible workspace 1, verify a concurrent op is `busy`,
-    // then destroy the first op and confirm a new op succeeds immediately.
     let op1 = client.start_text(&win_id, &"a".repeat(80), 0).unwrap();
     let busy = client.key(&win_id, "x", 0).unwrap();
     assert_eq!(busy.reason_str(), Some("busy"));
@@ -719,9 +688,9 @@ fn context_watcher_survives_unread_burst_and_refresh_recovers() {
     );
     drop(_drawer);
 
-    // Spam 1,500 distinct ~900-byte title changes while Lever reads nothing.
-    // Without backpressure this would queue > 1.4 MiB (> MAX_BYTES_OUT = 1 MiB)
-    // and doom Lever's connection, wiping all active Shares.
+    const {
+        assert!(1500 * 880 > fulcrum_wire::socket::MAX_BYTES_OUT);
+    }
     let pad = "T".repeat(880);
     let mut final_title = String::new();
     for i in 0..1500u32 {
@@ -739,8 +708,6 @@ fn context_watcher_survives_unread_burst_and_refresh_recovers() {
     }
     app.roundtrip().unwrap();
 
-    // Lever's connection must still be alive, its allowance intact, and `refresh`
-    // must reconcile every missed update to the exact final title.
     let shares = ask_reply(&mut shell_control, r#"{"op":"list_shares"}"#);
     assert!(
         shares.contains(r#""thread":"t-burst""#),
@@ -792,7 +759,6 @@ fn clipboard_reads_are_capped_per_client_and_respect_shell_reserve() {
     let thread_sock = harness.lever.create_thread_socket("t-cap").unwrap();
     let mut client = ThreadOpsClient::connect(&thread_sock.path).unwrap();
 
-    // 1. Cap at CLIENT_AGENT_CLIPBOARD_READS (4) live objects per client.
     let mut held_ids = Vec::new();
     for _ in 0..limits::CLIENT_AGENT_CLIPBOARD_READS {
         let (rid, outcome) = client
@@ -822,7 +788,6 @@ fn clipboard_reads_are_capped_per_client_and_respect_shell_reserve() {
     }
     client.roundtrip().unwrap();
 
-    // 2. Descriptor reserve: 1 fd above RESERVE is not enough for 1 pipe (2 fds).
     compositor.with(|state| {
         let held = state.descriptors_held();
         state.set_descriptor_limit(held + limits::RESERVE + 1);
@@ -834,8 +799,6 @@ fn clipboard_reads_are_capped_per_client_and_respect_shell_reserve() {
         ClipboardReadOutcome::Refused { reason, .. } => assert_eq!(reason, clip_reason::READ_FAILED),
         other => panic!("expected READ_FAILED at RESERVE + 1, got {other:?}"),
     }
-    // 3 fds above RESERVE is not enough for 2 pipes (4 fds), and must fail cleanly without
-    // firing wl_data_source.send on the clipboard source.
     compositor.with(|state| {
         let held = state.descriptors_held();
         state.set_descriptor_limit(held + limits::RESERVE + 3);
@@ -869,7 +832,6 @@ fn agent_context_and_ops_binds_are_capped_per_client() {
     let mut harness = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
     let thread_sock = harness.lever.create_thread_socket("t-bind-cap").unwrap();
 
-    // Context cap.
     let mut ctx_client = ProbeClient::connect(&thread_sock.path).unwrap();
     for _ in 0..limits::CLIENT_AGENT_CONTEXT_WATCHERS {
         let _ = ctx_client
@@ -883,7 +845,6 @@ fn agent_context_and_ops_binds_are_capped_per_client() {
     let err = ctx_client.error.expect("context bind above cap must error");
     assert_eq!(err.code, wl_display::error::NO_MEMORY);
 
-    // Ops cap.
     let mut ops_client = ProbeClient::connect(&thread_sock.path).unwrap();
     for _ in 0..limits::CLIENT_AGENT_OPS_WATCHERS {
         let _ = ops_client
@@ -939,7 +900,6 @@ fn human_hold_past_quiet_period_does_not_busy_spin_and_mid_hold_bind_clears_on_e
         r#"{"reply":"ok"}"#
     );
 
-    // Part A: press and HOLD a human key past the 60ms quiet period.
     compositor.with(|state| state.handle_key_from(InputSource::Human, 30, true, 10));
     client.poll_events(Duration::from_millis(100)).unwrap();
     assert!(
@@ -950,13 +910,11 @@ fn human_hold_past_quiet_period_does_not_busy_spin_and_mid_hold_bind_clears_on_e
         "expected hold(1) on human press: {:?}",
         client.events
     );
-    // While the key is still pressed, no past-deadline timer may be armed.
     std::thread::sleep(Duration::from_millis(100));
     assert!(
         !compositor.with(|state| state.has_human_hold_timer()),
         "held key must not leave a past-deadline hold timer spinning"
     );
-    // Releasing starts the quiet period and emits hold(0) once it expires.
     client.events.clear();
     compositor.with(|state| state.handle_key_from(InputSource::Human, 30, false, 11));
     std::thread::sleep(Duration::from_millis(120));
@@ -970,9 +928,6 @@ fn human_hold_past_quiet_period_does_not_busy_spin_and_mid_hold_bind_clears_on_e
         client.events
     );
 
-    // Part B: drop the ops watcher so no watcher is bound when a fresh human
-    // press+release occurs, then bind a new ops watcher mid-hold and verify
-    // hold(0) fires on an idle desktop without further input.
     drop(client);
     compositor.with(|state| state.set_human_hold_duration(Duration::from_millis(120)));
     compositor.with(|state| state.handle_key_from(InputSource::Human, 31, true, 12));
@@ -1048,7 +1003,6 @@ fn held_pointer_button_is_released_on_stop_end_turn_revoke_and_lock() {
             .collect()
     };
 
-    // 1. Global stop releases held LEFT button (272).
     assert!(client.pointer_button(&win_id, button::LEFT, true, 0).unwrap().is_done());
     assert_eq!(
         take_button_events(&mut app),
@@ -1067,7 +1021,6 @@ fn held_pointer_button_is_released_on_stop_end_turn_revoke_and_lock() {
         r#"{"reply":"ok"}"#
     );
 
-    // 2. `end_turn` releases held RIGHT button (273).
     assert!(
         client
             .pointer_button(&win_id, button::RIGHT, true, 0)
@@ -1084,7 +1037,6 @@ fn held_pointer_button_is_released_on_stop_end_turn_revoke_and_lock() {
         vec![(273, wl_pointer::button_state::RELEASED)]
     );
 
-    // 3. Desktop lock releases held LEFT button (272).
     assert!(client.pointer_button(&win_id, button::LEFT, true, 0).unwrap().is_done());
     assert_eq!(
         take_button_events(&mut app),
@@ -1097,7 +1049,6 @@ fn held_pointer_button_is_released_on_stop_end_turn_revoke_and_lock() {
     );
     assert_eq!(ask_reply(&mut shell_control, r#"{"op":"unlock"}"#), r#"{"reply":"ok"}"#);
 
-    // 4. Share revocation releases held MIDDLE button (274).
     assert!(
         client
             .pointer_button(&win_id, button::MIDDLE, true, 0)

@@ -146,13 +146,11 @@ impl State {
         for surface in closed {
             self.close_layer(surface);
         }
-        // A window that is then on no output moves to the first one left.
         if let Some(first) = self.outputs.first().map(|output| output.number) {
             let area = self.usable_area(first);
             let bounds: Vec<_> = self.outputs.iter().map(Output::rect).collect();
             for window in &mut self.windows {
-                // An Agent's workspace needs no display: its windows move
-                // with it, below.
+                // Agent workspaces need no display and move together below.
                 if crate::agent_workspaces::is_agent_workspace(window.workspace) {
                     continue;
                 }
@@ -224,8 +222,8 @@ impl State {
             }
         }
         if !kept {
-            // Always a scale `set_output_scale` takes.
-            let _ = self.set_output_scale(number, default);
+            self.set_output_scale(number, default)
+                .expect("default_scale_120 always produces a valid output scale");
             crate::log::info!(
                 "output scale from its density name={name} scale={default} physical={}x{}mm",
                 physical_mm.0,
@@ -330,7 +328,6 @@ impl State {
         for number in numbers {
             self.rearrange(number);
         }
-        // A window the smaller output left on no output moves back onto it.
         let area = self.usable_area(number);
         let bounds: Vec<_> = self.outputs.iter().map(Output::rect).collect();
         for window in &mut self.windows {

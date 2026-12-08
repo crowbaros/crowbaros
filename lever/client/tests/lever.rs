@@ -32,7 +32,6 @@ fn workspace_bin(name: &str) -> PathBuf {
     bin
 }
 
-/// Waits for `met`, for as long as ten seconds.
 fn wait_for(what: &str, mut met: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !met() {
@@ -85,7 +84,6 @@ impl Lab {
         self.directory.join("rpc.jsonl")
     }
 
-    /// Starts `crowbar-lever`, optionally wired to `crowbar-stub-harness` with `script`.
     fn start_lever(&mut self, person_uid: u32, script: Option<&Value>) {
         let mut cmd = Command::new(workspace_bin("crowbar-lever"));
         cmd.arg("--state")
@@ -96,7 +94,7 @@ impl Lab {
             .arg("--person-socket")
             .arg(self.directory.join("runtime/crowbar-lever/person"))
             .args(["--person-uid", &person_uid.to_string()])
-            // A turn the harness began ends once it has been quiet this long.
+            // Use a short 300ms quiet window so harness-initiated turns end promptly in tests.
             .args(["--wake-quiet-ms", "300"]);
 
         let settings_path = self.directory.join("lever-settings.json");
@@ -129,8 +127,7 @@ impl Lab {
         fs::write(&settings_path, serde_json::to_vec(&settings).unwrap()).expect("write settings");
         cmd.arg("--settings").arg(&settings_path);
 
-        // Lever reads the person's OpenCode settings and store: here the person has none.
-        // Also isolate D-Bus/runtime so host tests never touch the host's session bus.
+        // Isolate HOME/XDG/OpenCode/D-Bus env so tests never read host configs or touch the host session bus.
         let home = self.directory.join("home");
         cmd.env("HOME", &home)
             .env("XDG_CONFIG_HOME", home.join(".config"))
@@ -341,15 +338,10 @@ fn an_act_in_the_middle_of_a_line_adds_nothing_to_a_piped_answer_and_ends_the_li
         ]
     }));
 
-    // Down a pipe, standard output is the answer and nothing else: as Lever
-    // keeps it, with the words after the act a paragraph of their own.
     let piped = lab.run(&["Hello?"], "");
     assert_eq!((piped.status, piped.out.as_str()), (0, "Hel\n\nlo.\n"), "{piped:?}");
     assert_eq!(piped.err, "[act] Look (done)\n[update] Halfway\n", "{piped:?}");
 
-    // On one terminal the act would land in the answer's open line, so that
-    // line is ended first, and the words after the act stand one blank line
-    // below it.
     let (mut keys, screen) = terminal();
     let mut on_terminal = lab.agent(&["Hello again?"]);
     on_terminal
@@ -357,11 +349,11 @@ fn an_act_in_the_middle_of_a_line_adds_nothing_to_a_piped_answer_and_ends_the_li
         .stdout(screen.try_clone().expect("the terminal again"))
         .stderr(screen);
     let mut child = on_terminal.spawn().expect("crowbar-agent runs");
-    // The command holds the terminal's other end until it is dropped.
+    // Drop Command so it releases the PTY slave fd and keys.read() can finish when the child exits.
     drop(on_terminal);
     let mut shown = Vec::new();
     let mut bytes = [0u8; 4096];
-    // Reading ends with an error when the last holder of the terminal has gone.
+    // Linux PTY master reads end with EIO rather than EOF once all slave fds close.
     while let Ok(count @ 1..) = keys.read(&mut bytes) {
         shown.extend_from_slice(&bytes[..count]);
     }
@@ -411,7 +403,6 @@ fn a_thread_goes_a_line_at_a_time_and_is_listed_and_resumed() {
         ]
     }));
 
-    // Leaving the REPL immediately starts no thread.
     assert_eq!(lab.run(&[], "").status, 0);
     let none = lab.run(&["--list"], "");
     assert_eq!(
@@ -458,7 +449,6 @@ fn stop_flag_and_ctrl_c_stop_working_turns_and_a_departing_client_does_not() {
         ]
     }));
 
-    // A client killed by SIGTERM does not stop the turn.
     let mut gone = Running::start(lab.agent(&["Count."]));
     gone.wait_for_out("One");
     gone.signal(libc::SIGTERM);
@@ -466,7 +456,6 @@ fn stop_flag_and_ctrl_c_stop_working_turns_and_a_departing_client_does_not() {
     std::thread::sleep(Duration::from_millis(150));
     assert!(lab.run(&["--list"], "").out.ends_with("(working)\n"));
 
-    // `--stop ID` stops the working turn from another terminal.
     let thread = only_thread(&lab);
     let stopped = lab.run(&["--stop", &thread], "");
     assert_eq!(
@@ -477,7 +466,6 @@ fn stop_flag_and_ctrl_c_stop_working_turns_and_a_departing_client_does_not() {
         lab.run(&["--list"], "").out.contains("(stopped)")
     });
 
-    // Ctrl-C in a client's own turn stops it with exit status 130.
     let mut own = Running::start(lab.agent(&["--resume", &thread, "Count on."]));
     own.wait_for_out("Two");
     own.signal(libc::SIGINT);
@@ -503,7 +491,6 @@ fn two_threads_work_at_the_same_time_from_separate_clients() {
     let mut first = Running::start(lab.agent(&["Start alpha"]));
     first.wait_for_out("Alpha started");
 
-    // While alpha is working, beta runs to completion on its own thread.
     let second = lab.run(&["Run beta"], "");
     assert_eq!(
         (second.status, second.out.as_str()),
@@ -560,7 +547,6 @@ fn another_clients_turn_streams_live_and_ctrl_d_leaves_without_stopping_it() {
     let mut other = Running::start(lab.agent(&["--resume", &thread, "Count."]));
     shown.wait_for_out("\n> Count.\nOne two");
 
-    // Ctrl-D leaves without stopping the other client's turn.
     keys.write_all(&[0x04]).expect("Ctrl-D");
     wait_for("resumed client to exit", || {
         shown.child.try_wait().expect("try_wait").is_some()
@@ -588,7 +574,6 @@ fn ctrl_d_leaves_a_turn_that_was_working_when_its_thread_was_resumed() {
     let mut shown = Running::start(shown);
     shown.wait_for_out("> Count.\nOne two");
 
-    // Ctrl-D leaves, and the turn goes on.
     keys.write_all(&[0x04]).expect("Ctrl-D");
     wait_for("resumed client to exit", || {
         shown.child.try_wait().expect("try_wait").is_some()
@@ -612,7 +597,6 @@ fn lever_killed_mid_turn_leaves_turn_interrupted_in_client() {
     let mut active = Running::start(lab.agent(&["Long job"]));
     active.wait_for_out("Halfway");
 
-    // Kill Lever mid-turn, then restart it against the same state directory.
     let mut old_lever = lab.children.pop().expect("Lever child");
     let _ = old_lever.kill();
     let _ = old_lever.wait();
@@ -637,13 +621,11 @@ fn lever_killed_mid_turn_leaves_turn_interrupted_in_client() {
 
 #[test]
 fn refused_account_missing_lever_no_harness_and_errors_are_reported_clearly() {
-    // Missing Lever starts nothing.
     let empty = Lab::empty();
     let missing = empty.run(&["Hello?"], "");
     assert_eq!(missing.status, 1);
     assert!(missing.err.contains("Lever is not running"), "{missing:?}");
 
-    // Lever serving another UID refuses the connection.
     let mut wrong = Lab::empty();
     wrong.start_lever(uid() + 1, None);
     UnixStream::connect(wrong.directory.join("runtime/crowbar-lever/person")).expect("person socket exists");
@@ -654,7 +636,6 @@ fn refused_account_missing_lever_no_harness_and_errors_are_reported_clearly() {
         "{refused:?}"
     );
 
-    // Lever running with no harness configured.
     let mut no_harness = Lab::empty();
     no_harness.start_lever(uid(), None);
     let st = no_harness.run(&["status"], "");
@@ -667,7 +648,6 @@ fn refused_account_missing_lever_no_harness_and_errors_are_reported_clearly() {
         "{refused_send:?}"
     );
 
-    // Harness error and recovery on the next turn.
     let lab = Lab::with_script(json!({
         "turns": [
             { "error": { "code": -32000, "message": "Backend unavailable" } },
@@ -686,7 +666,6 @@ fn refused_account_missing_lever_no_harness_and_errors_are_reported_clearly() {
     assert!(status.out.contains("Stub"), "{status:?}");
 }
 
-/// Extracts every fenced ```json block from `lever/README.md`.
 fn readme_json_blocks() -> Vec<Value> {
     let readme_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -737,8 +716,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     use std::os::unix::net::UnixListener;
 
     let blocks = readme_json_blocks();
-    // `notified` is the shell's alone, on the surface socket: the terminal
-    // client never sends it.
+    // Exclude `notified`: it belongs to the shell's surface socket, not `crowbar-agent`.
     let doc_ops: BTreeSet<String> = blocks
         .iter()
         .filter_map(|v| v.get("op").and_then(Value::as_str).map(str::to_string))
@@ -802,7 +780,6 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let ev_queued = find_event("queued");
 
     let server_ops = doc_ops.clone();
-    // Serve 27 short connections exercising every documented op, reply (including error), and event.
     let server = std::thread::spawn(move || {
         for turn_case in 0..27 {
             let (mut stream, _) = listener.accept().expect("accept client");
@@ -853,7 +830,6 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                     write_framed(&mut stream, &ev_interrupted);
                 }
                 (8, "resume") => write_framed(&mut stream, &reply_error),
-                // One more turn of a thread is sent to it at once: its record is not asked for first.
                 (9, "send") => {
                     assert_eq!(req["thread"], "t-01a2b3c4d5e6");
                     write_framed(&mut stream, &reply_sent);
@@ -871,14 +847,12 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                 (18, "efforts") => write_framed(&mut stream, &reply_efforts),
                 (19, "set-effort") => write_framed(&mut stream, &reply_effort_set),
                 (20, "commands") => write_framed(&mut stream, &reply_commands),
-                // A message for a thread that works is taken into its turn.
                 (21, "send") => {
                     write_framed(&mut stream, &reply_steered);
                     write_framed(&mut stream, &ev_steered);
                     write_framed(&mut stream, &ev_text);
                     write_framed(&mut stream, &ev_done);
                 }
-                // One for a thread that works waits, then goes as its own turn.
                 (22, "send") => {
                     write_framed(&mut stream, &reply_queued);
                     write_framed(&mut stream, &ev_queued);
@@ -1073,7 +1047,6 @@ fn choice_of_free_models_model_selection_and_login_work_from_the_terminal() {
         ]
     }));
 
-    // Before choosing, free hosted Models are off, no Models are listed, and a message is refused.
     let before = lab.run(&["free-models"], "");
     assert_eq!((before.status, before.out.as_str()), (0, "Free hosted Models: off.\n"));
 
@@ -1085,7 +1058,6 @@ fn choice_of_free_models_model_selection_and_login_work_from_the_terminal() {
     assert_eq!(refused.status, 1, "{refused:?}");
     assert!(refused.err.contains("No Model is available"), "{refused:?}");
 
-    // Piped stdin must never be interpreted as opting into hosted Models.
     let piped = lab.run(&[], "1\nHello\n");
     assert_eq!(piped.status, 1, "{piped:?}");
     assert!(piped.err.contains("No Model is available"), "{piped:?}");
@@ -1095,7 +1067,6 @@ fn choice_of_free_models_model_selection_and_login_work_from_the_terminal() {
         (0, "Free hosted Models: off.\n")
     );
 
-    // Interactive `crowbar-agent` on a terminal offers the choice; picking 1 enables free hosted Models and answers.
     let (mut keys, screen) = terminal();
     let mut cmd = lab.agent(&[]);
     cmd.stdin(Stdio::from(screen));
@@ -1117,13 +1088,11 @@ fn choice_of_free_models_model_selection_and_login_work_from_the_terminal() {
     assert_eq!(running.ended(), 0);
     assert_eq!(*running.out.lock().unwrap(), "Reply from stub/stub-1\n");
 
-    // `models` now lists both Models and marks the default.
     let listed = lab.run(&["models"], "");
     assert_eq!(listed.status, 0, "{listed:?}");
     assert!(listed.out.contains("stub/stub-1  Stub One  (default)"), "{listed:?}");
     assert!(listed.out.contains("stub/stub-2  Stub Two"), "{listed:?}");
 
-    // Switch the thread's Model and verify the next turn uses it.
     let thread = only_thread(&lab);
     let set = lab.run(&["--resume", &thread, "--model", "stub/stub-2"], "");
     assert_eq!(set.status, 0, "{set:?}");
@@ -1134,8 +1103,6 @@ fn choice_of_free_models_model_selection_and_login_work_from_the_terminal() {
         "{next:?}"
     );
 
-    // `crowbar-agent login` runs the active OpenCode instance's `auth login`
-    // directly, holding and relaying no credential.
     let fake_bin = lab.directory.join("bin");
     fs::create_dir_all(&fake_bin).unwrap();
     let login_log = lab.directory.join("login-args.txt");
@@ -1250,7 +1217,6 @@ fn a_request_is_answered_at_the_prompt_on_a_terminal() {
         }
     };
     read_until(&mut keys, &mut shown, &mut bytes, "Answer [once/always/no]: ");
-    // Something it does not offer is asked again; then always.
     keys.write_all(b"maybe\n").unwrap();
     read_until(&mut keys, &mut shown, &mut bytes, "maybe\r\nAnswer [once/always/no]: ");
     keys.write_all(b"always\n").unwrap();
@@ -1270,7 +1236,6 @@ fn a_thread_s_mode_and_the_starting_mode_are_set_from_the_terminal() {
         (0, "New threads start in Ask first.\n")
     );
 
-    // A thread started in Full access asks nothing.
     let full = lab.run(&["--mode", "full-access", "please run it"], "");
     assert_eq!((full.status, full.out.as_str()), (0, "Ran.\n"), "{full:?}");
     assert!(!full.err.contains("[request]"), "{full:?}");
@@ -1296,7 +1261,6 @@ fn a_thread_s_mode_and_the_starting_mode_are_set_from_the_terminal() {
     assert_eq!(bad.status, 1, "{bad:?}");
 }
 
-/// Reads what the terminal shows until it shows `text`, for ten seconds at most.
 fn screen_until(keys: &mut fs::File, shown: &mut Vec<u8>, text: &str) {
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut bytes = [0u8; 4096];
@@ -1340,7 +1304,6 @@ fn requests_that_wait_after_their_turn_are_each_asked_for_and_then_the_thread_ta
         request("r-1", "make", "waiting"),
         request("r-2", "make test", "waiting"),
     ];
-    // A thread whose turn is done, and two requests that came after it.
     let lever = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().expect("crowbar-agent connects");
         assert_eq!(read_framed(&mut stream), json!({ "version": 1 }));
@@ -1370,7 +1333,7 @@ fn requests_that_wait_after_their_turn_are_each_asked_for_and_then_the_thread_ta
             write_framed(&mut stream, &ended);
             answers.push((id, answer["answer"].as_str().unwrap().to_string()));
         }
-        // Lever stays until crowbar-agent leaves.
+        // Hold the mock connection open until crowbar-agent disconnects.
         let mut rest = Vec::new();
         let _ = stream.read_to_end(&mut rest);
         answers
@@ -1387,7 +1350,6 @@ fn requests_that_wait_after_their_turn_are_each_asked_for_and_then_the_thread_ta
     let mut shown = Vec::new();
     screen_until(&mut keys, &mut shown, "[request] Run: make\r\nAnswer [once/no]: ");
     keys.write_all(b"once\n").unwrap();
-    // The next is asked for when Lever has the answer to the one before.
     screen_until(
         &mut keys,
         &mut shown,
@@ -1429,7 +1391,6 @@ fn a_request_that_comes_while_the_prompt_waits_is_asked_for_there() {
     let mut shown = Vec::new();
     screen_until(&mut keys, &mut shown, "> ");
     keys.write_all(b"hello\n").unwrap();
-    // The turn ends, the prompt comes back, and then the harness asks.
     screen_until(
         &mut keys,
         &mut shown,
@@ -1439,8 +1400,7 @@ fn a_request_that_comes_while_the_prompt_waits_is_asked_for_there() {
     screen_until(&mut keys, &mut shown, "[request] answered: once\r\n> ");
     keys.write_all(&[4]).unwrap();
     assert_eq!(child.wait().expect("crowbar-agent ends").code(), Some(0));
-    // Lever says the request is answered as it hands the answer to the
-    // harness, which takes it in its own time: the client may be gone first.
+    // Lever forwards answers asynchronously, so the harness RPC may arrive after client exit.
     wait_for("the harness to take the answer", || {
         lab.rpc_messages().contains(r#""optionId":"once""#)
     });
@@ -1472,7 +1432,6 @@ fn a_request_that_waits_when_its_turn_ends_is_still_asked_for_before_the_prompt(
         );
         assert_eq!(read_framed(&mut stream)["op"], "send");
         write_framed(&mut stream, &json!({ "reply": "sent", "thread": "t-1", "turn": 1 }));
-        // The harness asks, and its turn ends while the request waits.
         write_framed(&mut stream, &request("waiting"));
         write_framed(&mut stream, &json!({ "event": "done", "thread": "t-1", "turn": 1 }));
         let answer = read_framed(&mut stream);
@@ -1542,7 +1501,6 @@ fn a_turn_another_client_begins_while_a_request_is_asked_shows_and_ctrl_c_stops_
                             "acts": [], "requests": [waiting], "notes": [] }]
             }),
         );
-        // Another client begins turn 2 while the request is asked for.
         std::thread::sleep(Duration::from_millis(300));
         for event in [
             json!({ "event": "message", "thread": "t-1", "turn": 2, "text": "from elsewhere" }),
@@ -1556,10 +1514,8 @@ fn a_turn_another_client_begins_while_a_request_is_asked_shows_and_ctrl_c_stops_
         let mut answered = request("r-1", 1, "answered");
         answered["answer"] = json!("once");
         write_framed(&mut stream, &answered);
-        // At the prompt, a request of turn 2 comes, and Ctrl-C stops only that turn.
         std::thread::sleep(Duration::from_millis(300));
         write_framed(&mut stream, &request("r-2", 2, "waiting"));
-        // And turn 3 begins elsewhere and fails while it is asked for.
         std::thread::sleep(Duration::from_millis(200));
         write_framed(
             &mut stream,
@@ -1599,7 +1555,6 @@ fn a_turn_another_client_begins_while_a_request_is_asked_shows_and_ctrl_c_stops_
     keys.write_all(&[4]).unwrap();
     let mut out = String::new();
     child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
-    // The newest turn, followed while the request was asked for, failed.
     assert_eq!(child.wait().expect("crowbar-agent ends").code(), Some(1));
     let (answer, stop) = lever.join().unwrap();
     assert_eq!(answer["answer"], "once");
@@ -1646,9 +1601,7 @@ fn ctrl_c_turns_down_the_request_asked_by_stopping_its_turn_and_says_how_to_answ
                 "turns": [turn(1, "r-1"), turn(2, "r-2")]
             }),
         );
-        // Turn 1 asked twice; r-1b waits behind r-2.
         write_framed(&mut stream, &request("r-1b", 1, "waiting"));
-        // Another client begins turn 3 while r-1 is asked for.
         std::thread::sleep(Duration::from_millis(300));
         write_framed(
             &mut stream,
@@ -1658,7 +1611,6 @@ fn ctrl_c_turns_down_the_request_asked_by_stopping_its_turn_and_says_how_to_answ
         write_framed(&mut stream, &json!({ "reply": "ok" }));
         write_framed(&mut stream, &request("r-1", 1, "withdrawn"));
         write_framed(&mut stream, &request("r-1b", 1, "withdrawn"));
-        // Turn 3 goes on after the Ctrl-C, and fails.
         write_framed(
             &mut stream,
             &json!({ "event": "text", "thread": "t-1", "turn": 3, "text": "Three." }),
@@ -1685,8 +1637,6 @@ fn ctrl_c_turns_down_the_request_asked_by_stopping_its_turn_and_says_how_to_answ
     std::thread::sleep(Duration::from_millis(600));
     // SAFETY: sending Ctrl-C's signal to our own child process.
     unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) };
-    // The other turn's request says how to answer it; turn 3 is followed
-    // to its end, and then the prompt comes back.
     screen_until(
         &mut keys,
         &mut shown,
@@ -1794,7 +1744,6 @@ fn ctrl_c_on_a_followed_turn_with_nothing_asked_stops_it_and_waits_for_its_end()
             &mut stream,
             &json!({ "event": "message", "thread": "t-1", "turn": 2, "text": "elsewhere" }),
         );
-        // r-1 is answered; turn 2 still works.
         assert_eq!(read_framed(&mut stream)["op"], "answer");
         write_framed(&mut stream, &json!({ "reply": "ok" }));
         write_framed(
@@ -1804,7 +1753,6 @@ fn ctrl_c_on_a_followed_turn_with_nothing_asked_stops_it_and_waits_for_its_end()
                      "answers": [{ "answer": "once", "name": "Allow once" }] }),
         );
         let stop = read_framed(&mut stream);
-        // A request of turn 2 was already on its way; the Stop withdraws it.
         let late = |state: &str| {
             json!({ "event": "request", "thread": "t-1", "turn": 2, "request": "r-2", "kind": "command",
                     "title": "make", "detail": "make", "state": state,
@@ -1896,7 +1844,6 @@ fn ctrl_c_just_after_an_answer_stops_the_turn_followed_and_not_the_answered_requ
     let sock_dir = lab.directory.join("runtime/crowbar-lever");
     fs::create_dir_all(&sock_dir).unwrap();
     let listener = UnixListener::bind(sock_dir.join("person")).expect("bind a Lever of the test's");
-    // The test is told when Lever has the answer, and presses Ctrl-C then.
     let (has_answer, answer_came) = std::sync::mpsc::channel();
     let lever = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().expect("crowbar-agent connects");
@@ -1914,12 +1861,10 @@ fn ctrl_c_just_after_an_answer_stops_the_turn_followed_and_not_the_answered_requ
                             "acts": [], "requests": [waiting], "notes": [] }]
             }),
         );
-        // Another client begins turn 2.
         write_framed(
             &mut stream,
             &json!({ "event": "message", "thread": "t-1", "turn": 2, "text": "elsewhere" }),
         );
-        // The answer comes, and Ctrl-C comes before Lever confirms it.
         assert_eq!(read_framed(&mut stream)["op"], "answer");
         has_answer.send(()).unwrap();
         let stop = read_framed(&mut stream);
@@ -2007,8 +1952,6 @@ fn a_request_on_its_way_when_ctrl_c_returns_to_the_prompt_is_not_asked_for_there
     let lab = Lab::empty();
     let lever = lever_resumed_with_r1(&lab, |stream| {
         assert_eq!(read_framed(stream), json!({ "op": "stop", "thread": "t-1", "turn": 1 }));
-        // r-2 and r-3 of turn 1 were sent before Lever took the Stop, and r-3
-        // was answered from another terminal before it did.
         write_framed(stream, &request_event("r-2", 1, "waiting"));
         write_framed(stream, &request_event("r-3", 1, "waiting"));
         let mut answered = request_event("r-3", 1, "answered");
@@ -2017,7 +1960,7 @@ fn a_request_on_its_way_when_ctrl_c_returns_to_the_prompt_is_not_asked_for_there
         write_framed(stream, &json!({ "reply": "ok" }));
         write_framed(stream, &request_event("r-1", 1, "withdrawn"));
         write_framed(stream, &request_event("r-2", 1, "withdrawn"));
-        // Something to show after all of it, so the test knows it has it.
+        // Trailing sentinel event so the test knows prior suppressed withdrawals were processed.
         write_framed(
             stream,
             &json!({ "event": "note", "thread": "t-1", "turn": 1, "note": "n-1", "text": "MARK" }),
@@ -2037,8 +1980,6 @@ fn a_request_on_its_way_when_ctrl_c_returns_to_the_prompt_is_not_asked_for_there
     unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) };
     screen_until(&mut keys, &mut shown, "[update] MARK");
     let screen = String::from_utf8_lossy(&shown).into_owned();
-    // Neither r-2 nor r-3 is asked for at the prompt; r-2's withdrawal is not
-    // shown, r-1's is, and the answer given elsewhere to r-3 is.
     assert!(!screen.contains("make r-2") && !screen.contains("make r-3"), "{screen}");
     assert_eq!(screen.matches("[request] withdrawn").count(), 1, "{screen}");
     assert_eq!(screen.matches("[request] answered: once").count(), 1, "{screen}");
@@ -2054,8 +1995,6 @@ fn a_request_lever_takes_after_it_took_a_stop_is_asked_for() {
         assert_eq!(read_framed(stream), json!({ "op": "stop", "thread": "t-1", "turn": 1 }));
         write_framed(stream, &json!({ "reply": "ok" }));
         write_framed(stream, &request_event("r-1", 1, "withdrawn"));
-        // After the Stop, the harness asks again; turn 1 is still the
-        // thread's newest, so the request is turn 1's, and it waits.
         write_framed(stream, &request_event("r-4", 1, "waiting"));
         assert_eq!(read_framed(stream)["request"], "r-4");
         write_framed(stream, &json!({ "reply": "ok" }));
@@ -2075,7 +2014,6 @@ fn a_request_lever_takes_after_it_took_a_stop_is_asked_for() {
     screen_until(&mut keys, &mut shown, "[request] Run: make r-1\r\nAnswer [once]: ");
     // SAFETY: sending Ctrl-C's signal to our own child process.
     unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) };
-    // The prompt asks for it: the Stop sets nothing aside once Lever replied.
     screen_until(&mut keys, &mut shown, "[request] Run: make r-4\r\nAnswer [once]: ");
     keys.write_all(b"once\n").unwrap();
     screen_until(&mut keys, &mut shown, "[request] answered: once\r\n> ");
@@ -2138,8 +2076,6 @@ fn subagents_show_in_list_resume_and_live_and_their_requests_are_answered() {
         }]
     }));
 
-    // Non-terminal run stays open while the subagent outlives its turn and prints
-    // how to answer the subagent's request from another terminal.
     let mut running = Running::start(lab.agent(&["check config"]));
     running.wait_for_err("[subagent] Inspect config (working)");
     running.wait_for_err("[request (Inspect config)] Read: /tmp/.env");
@@ -2156,15 +2092,12 @@ fn subagents_show_in_list_resume_and_live_and_their_requests_are_answered() {
     let words: Vec<&str> = hint.split_whitespace().collect();
     let (thread, request) = (words[4].to_string(), words[6].to_string());
 
-    // `--list` shows the thread has 1 subagent and is waiting for the person,
-    // and never lists the subagent session as its own thread.
     let listed = lab.run(&["--list"], "");
     assert_eq!(listed.status, 0, "{listed:?}");
     assert_eq!(listed.out.lines().count(), 1, "{listed:?}");
     assert!(listed.out.contains("(1 subagent)"), "{listed:?}");
     assert!(listed.out.contains("(waiting for you)"), "{listed:?}");
 
-    // Answer the subagent's request with `--answer`.
     let answered = lab.run(&["--resume", &thread, "--answer", &request, "once"], "");
     assert_eq!(
         (answered.status, answered.err.as_str()),
@@ -2181,7 +2114,6 @@ fn subagents_show_in_list_resume_and_live_and_their_requests_are_answered() {
     );
     assert!(err_out.contains("[subagent] Inspect config (done)"), "{err_out}");
 
-    // `--resume` shows the subagent, its act, and its answer.
     let resumed = lab.run(&["--resume", &thread], "");
     assert_eq!(resumed.status, 0, "{resumed:?}");
     assert!(resumed.err.contains("[subagent] Inspect config (done)"), "{resumed:?}");
@@ -2213,8 +2145,6 @@ fn a_turn_the_harness_begins_after_a_subagent_reports_is_shown_as_its_own() {
         }]
     }));
 
-    // The run follows the person's turn and its subagent; the turn the
-    // harness begins after is the thread's next.
     let ran = lab.run(&["go"], "");
     assert_eq!((ran.status, ran.out.as_str()), (0, "Delegated.\n"), "{ran:?}");
 
@@ -2264,8 +2194,6 @@ fn ctrl_c_once_a_newer_turn_ended_stops_an_older_turns_subagent() {
             { "match": "second", "steps": [{ "kind": "pause_ms", "ms": 1200 }, { "kind": "text", "text": "Second." }] }
         ]
     }));
-    // Turn 1 leaves its subagent working, and turn 2 is working: neither
-    // client that sent them stops them by leaving.
     let first = Running::start(lab.agent(&["first"]));
     first.wait_for_err("[subagent] Older (working)");
     first.signal(libc::SIGTERM);
@@ -2274,9 +2202,6 @@ fn ctrl_c_once_a_newer_turn_ended_stops_an_older_turns_subagent() {
     std::thread::sleep(Duration::from_millis(200));
     second.signal(libc::SIGTERM);
 
-    // Resumed, the thread is watched through turn 2's end, and on, for
-    // turn 1's subagent. Ctrl-C then stops that subagent, and the prompt
-    // comes back.
     let (mut keys, screen) = terminal();
     let mut shown = lab.agent(&["--resume", &thread]);
     shown.stdin(screen);
@@ -2316,9 +2241,6 @@ fn ctrl_c_during_a_newer_turn_stops_it_and_then_an_older_turns_subagent() {
     std::thread::sleep(Duration::from_millis(200));
     second.signal(libc::SIGTERM);
 
-    // Resumed while turn 2 works, the thread is watched through turn 2 and
-    // on, for turn 1's subagent. Ctrl-C while turn 2 works stops turn 2, and
-    // then that subagent: the watch does not wait on it.
     let (mut keys, screen) = terminal();
     let mut shown = lab.agent(&["--resume", &thread]);
     shown.stdin(screen);
@@ -2343,8 +2265,6 @@ fn a_run_says_how_its_own_turn_ended_though_the_harness_goes_on_after_it() {
                 { "kind": "subagent_start", "id": "ses_cli_longer", "title": "Longer", "prompt": "Wait" },
                 { "kind": "text", "text": "Started." }
             ],
-            // The person's turn fails; one subagent reports, and the turn the
-            // harness then begins ends well while the other still works.
             "error": { "code": -32603, "message": "Stub turn failed" },
             "after": [
                 { "kind": "pause_ms", "ms": 100 },
@@ -2379,17 +2299,14 @@ fn a_message_sent_while_the_agent_works_is_taken_into_its_turn_and_shown_where_i
     first.wait_for_out("Looking. ");
     let thread = only_thread(&lab);
 
-    // From another terminal, a message for the thread while it works.
     let steered = lab.run(&["--resume", &thread, "Also the docs."], "");
     assert_eq!(steered.status, 0, "{steered:?}");
     assert_eq!(steered.out, "> Also the docs.\nTook: Also the docs.\n", "{steered:?}");
     assert!(steered.err.contains("took your message into the turn"), "{steered:?}");
 
-    // The client that began the turn shows it where the Agent took it.
     first.wait_for_out("Looking. \n> Also the docs.\nTook: Also the docs.\n");
     assert_eq!(first.ended(), 0);
 
-    // And so does the thread's record.
     let shown = lab.run(&["--resume", &thread], "");
     assert_eq!(
         shown.out, "> Look around.\nLooking. \n> Also the docs.\nTook: Also the docs.\n",
@@ -2433,7 +2350,6 @@ fn a_message_that_waits_is_taken_back_or_dropped_by_a_stop() {
     first.wait_for_out("Working.");
     let thread = only_thread(&lab);
 
-    // Ctrl-C while it waits takes it back.
     let mut waiting = Running::start(lab.agent(&["--resume", &thread, "Change of plan."]));
     waiting.wait_for_err("Your message waits");
     first.wait_for_err("[waiting] Change of plan.");
@@ -2442,7 +2358,6 @@ fn a_message_that_waits_is_taken_back_or_dropped_by_a_stop() {
     assert_eq!(waiting.ended(), 130);
     first.wait_for_err("[taken back] Change of plan.");
 
-    // Taken back by its ID from another terminal.
     let mut again = Running::start(lab.agent(&["--resume", &thread, "Another plan."]));
     first.wait_for_err("[waiting] Another plan.");
     let id = {
@@ -2455,7 +2370,6 @@ fn a_message_that_waits_is_taken_back_or_dropped_by_a_stop() {
     again.wait_for_err("Taken back.");
     assert_eq!(again.ended(), 130);
 
-    // A Stop drops what waits, and the record says it was not sent.
     let mut third = Running::start(lab.agent(&["--resume", &thread, "Third plan."]));
     first.wait_for_err("[waiting] Third plan.");
     first.signal(libc::SIGINT);
@@ -2560,7 +2474,6 @@ fn harnesses_command_lists_states_and_starts_thread_on_named_instance() {
         UnixStream::connect(lab.directory.join("runtime/crowbar-lever/person")).is_ok()
     });
 
-    // `crowbar-agent harnesses check` lists each instance with its probed state.
     let mut listed = lab.run(&["harnesses", "check"], "");
     wait_for("unsupported-version probe", || {
         listed = lab.run(&["harnesses"], "");
@@ -2580,12 +2493,10 @@ fn harnesses_command_lists_states_and_starts_thread_on_named_instance() {
         "{listed:?}"
     );
 
-    // `crowbar-agent --harness secondary "<msg>"` starts a thread on `secondary`.
     let sent = lab.run(&["--harness", "secondary", "hi there"], "");
     assert_eq!(sent.status, 0, "{sent:?}");
     assert_eq!(sent.out, "hello from secondary\n", "{sent:?}");
 
-    // `crowbar-agent harnesses add`, `set`, `remove`, and `default-start` work end-to-end.
     let added = lab.run(
         &[
             "harnesses",
@@ -2647,10 +2558,6 @@ fn onboarding_sign_in_runs_selected_opencode_instance_with_isolated_env() {
     )
     .unwrap();
 
-    // Wrapper acts as both the work OpenCode binary (`--version`, `auth login`,
-    // and ACP server): before `auth login` runs with the isolated XDG_DATA_HOME,
-    // it serves the unsigned script; once `auth login` writes the marker under
-    // XDG_DATA_HOME, it serves the signed-in script.
     let work_wrapper = lab.directory.join("work-opencode.sh");
     fs::write(
         &work_wrapper,
@@ -2720,7 +2627,6 @@ fn onboarding_sign_in_runs_selected_opencode_instance_with_isolated_env() {
         lab.directory.join("runtime/crowbar-lever/person").exists()
     });
 
-    // Run `crowbar-agent --harness work` interactively and pick 2 (sign in).
     let (mut keys, screen) = terminal();
     let mut cmd = lab.agent(&["--harness", "work"]);
     cmd.stdin(Stdio::from(screen));

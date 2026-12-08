@@ -22,9 +22,7 @@ impl Service {
             .working_subagents
             .get(&record.id)
             .is_some_and(|existing| existing.title != record.title);
-        // A subagent first heard of after the person stopped the work it
-        // belongs to is stopped too: the harness may say of a subagent only
-        // after its turn has ended.
+        // Apply Stop to subagents first reported after their parent turn or thread was already stopped.
         let stop_asked = stop_asked.or_else(|| {
             is_new
                 .then(|| self.stop_for_new_subagent(thread_id, harness_subagent_id, recorded_turn))
@@ -62,12 +60,10 @@ impl Service {
         harness_subagent_id: &str,
         recorded_turn: u64,
     ) -> Option<Instant> {
-        // A nested subagent is stopped as the subagent that launched it is.
         if let Some(launcher) = self.launcher(thread_id, harness_subagent_id) {
             return launcher.stop_asked;
         }
-        // A Stop that holds stops what the harness starts after it, though
-        // it starts it before it says anything.
+        // Apply held Stops even to subagents started silently after Stop.
         if self.turns.held_stops.contains(thread_id) {
             return Some(Instant::now());
         }
@@ -143,20 +139,16 @@ impl Service {
         if self.turns.deleting(thread_id) || self.subagent_owned_by_other_in_instance(thread_id, harness_subagent_id) {
             return Effects::default();
         }
-        // What the record said before, so an update that changes nothing,
-        // as a harness that says a subagent ended twice sends, says nothing.
+        // Snapshot prior DB state so duplicate terminal updates emit no redundant broadcast.
         let before = self
             .store
             .subagent_summary(thread_id, harness_subagent_id)
             .ok()
             .flatten();
-        // OpenCode follows a subagent it saw begin. One from before the
-        // harness last started, that the thread's session takes up again, is
-        // named by its launcher alone: nothing it does or asks comes to
-        // Lever, so it is not shown as working on.
+        // Mark pre-restart subagents resumed only via launcher as failed (UNFOLLOWED_MESSAGE) since Lever gets no events.
         let first_heard = self.turns.insert_harness_child(thread_id, harness_subagent_id);
         let (state, error) = if from_launcher && first_heard && before.is_some() && state == Some("working") {
-            // It may go on, and report to the thread's session as any does.
+            // Keep thread marked in subagent_threads so a late parent wake from this subagent is still accepted.
             self.turns.subagent_threads.insert(thread_id.to_string());
             (Some("failed"), Some(UNFOLLOWED_MESSAGE))
         } else {
@@ -171,8 +163,7 @@ impl Service {
             .values()
             .find(|s| s.thread_id == thread_id && s.harness_session_id == harness_subagent_id)
             .map(|s| s.subagent_id.clone());
-        // A subagent Lever knows keeps its own Stop: a Stop of a newer turn
-        // was not for it. One it has yet to hear of is of the turn it joins.
+        // Known subagents keep their own stop_asked so a later turn's Stop does not catch older subagents.
         let stop_asked = match existing_id
             .as_deref()
             .and_then(|id| self.turns.working_subagents.get(id))
@@ -203,9 +194,7 @@ impl Service {
                 {
                     self.stop_untracked_subagent(thread_id, harness_subagent_id, turn);
                 }
-                // On a terminal state, still release the in-memory subagent,
-                // withdraw any requests waiting on it, and queue the ending
-                // for retry so the thread and harness do not wedge.
+                // Release terminal subagents and queue their ending in journal on store error so the thread never wedges.
                 if let Some(terminal) = match effective_state {
                     Some("done") => Some("done"),
                     Some("stopped") => Some("stopped"),
@@ -259,8 +248,7 @@ impl Service {
                 };
             }
         };
-        // An end the database has yet to take is how the subagent ended,
-        // whatever the record still says.
+        // Overlay unsaved endings so `before` compares against logical state rather than stale DB rows.
         let before = if self.journal.overlay_subagent(&mut record) {
             before.map(|(title, _, _)| (title, record.state.clone(), record.error.clone()))
         } else {

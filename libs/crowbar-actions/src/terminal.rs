@@ -84,8 +84,7 @@ impl LineEditor {
             CTRL_D if self.password.is_empty() => Fed::Cancel,
             CTRL_D => Fed::More,
             BACKSPACE | DELETE => {
-                // One character, not one byte: a UTF-8 character's
-                // continuation bytes go with it.
+                // Pop UTF-8 continuation bytes so backspace removes one whole character.
                 while let Some(&last) = self.password.as_bytes().last() {
                     self.password.pop();
                     if !(0x80..=0xbf).contains(&last) {
@@ -188,9 +187,7 @@ extern "C" fn note_signal(signal: libc::c_int) {
     let wake = WAKE.load(Ordering::SeqCst);
     if wake >= 0 {
         let byte = 1u8;
-        // SAFETY: one byte from a live local to a pipe the holder keeps
-        // open while WAKE names it; the pipe does not block. errno, which
-        // the write may set, is put back for the code it interrupted.
+        // SAFETY: `wake` is a live non-blocking pipe kept open while >= 0; `byte` is live; saved `errno` is restored.
         unsafe {
             let errno = *libc::__errno_location();
             libc::write(wake, (&raw const byte).cast(), 1);
@@ -212,8 +209,7 @@ pub fn caught_signal() -> Option<i32> {
 /// nothing when none was caught.
 pub fn reraise_caught_signal() {
     if let Some(signal) = caught_signal() {
-        // SAFETY: restoring a signal's default action and raising it are
-        // plain syscalls on this process, with no memory passed.
+        // SAFETY: `signal` and `raise` are plain syscalls on this process with no pointers passed.
         unsafe {
             libc::signal(signal, libc::SIG_DFL);
             libc::raise(signal);
@@ -236,10 +232,7 @@ impl CaughtSignals {
         WAKE.store(wake_write.as_raw_fd(), Ordering::SeqCst);
         let mut old = Vec::with_capacity(CAUGHT_SIGNALS.len());
         for signal in CAUGHT_SIGNALS {
-            // SAFETY: both `sigaction` structs are valid and zero-initialised
-            // (an empty mask), the handler only stores to an atomic and
-            // writes to a pipe, and with no SA_RESTART a blocking poll
-            // returns EINTR to see it.
+            // SAFETY: zeroed sigaction with empty mask; `note_signal` is async-signal-safe and no SA_RESTART lets poll return EINTR.
             unsafe {
                 let mut action: libc::sigaction = std::mem::zeroed();
                 action.sa_sigaction = note_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
@@ -301,8 +294,7 @@ impl PasswordTerminal {
         let signals = CaughtSignals::catch()?;
         let mut quiet = saved.clone();
         quiet.local_modes &= !(LocalModes::ECHO | LocalModes::ICANON | LocalModes::ISIG | LocalModes::IEXTEN);
-        // No flow control: Ctrl+S could otherwise stop the prompt's own
-        // output, and so its cancel and the terminal's restore.
+        // Disable IXON flow control so Ctrl+S cannot freeze prompt output or cancel/restore.
         quiet.input_modes &= !termios::InputModes::IXON;
         quiet.special_codes[SpecialCodeIndex::VMIN] = 1;
         quiet.special_codes[SpecialCodeIndex::VTIME] = 0;
@@ -314,8 +306,7 @@ impl PasswordTerminal {
     /// the act and the prompt, and reads the password, until Enter, a
     /// cancel, a word from `helper`, or a caught signal.
     pub fn ask(&mut self, act: &str, account: &str, wrong: bool, helper: BorrowedFd<'_>) -> PasswordAnswer {
-        // Typed while the last one was checked, or before the prompt: not
-        // this password.
+        // Discard typeahead typed before the prompt or while checking the previous attempt.
         let _ = termios::tcflush(&self.tty, QueueSelector::IFlush);
         if (&self.tty)
             .write_all(prompt_text(act, account, wrong).as_bytes())
@@ -396,19 +387,16 @@ impl PasswordTerminal {
             if !fds[1].revents().is_empty() {
                 break Waited::Signal;
             }
-            // What the person typed counts before the helper's word that came
-            // with it: a Ctrl+C already typed cancels.
+            // Check tty input before helper reply so an already-typed Ctrl+C still cancels.
             if fds[2].revents().contains(PollFlags::IN) {
                 match (&self.tty).read(&mut byte) {
                     Ok(1) if byte[0] == CTRL_C => break Waited::Cancelled,
-                    // The terminal hung up: there is no one left to wait for.
                     Ok(0) => break Waited::Cancelled,
                     Ok(_) => continue,
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                     Err(_) => {}
                 }
             } else if !fds[2].revents().is_empty() {
-                // The terminal went: there is no one left to wait for.
                 break Waited::Cancelled;
             }
             if !fds[0].revents().is_empty() {
@@ -434,9 +422,7 @@ impl AsFd for PasswordTerminal {
 
 impl Drop for PasswordTerminal {
     fn drop(&mut self) {
-        // Back as it was, before the signals are given their handlers back,
-        // with what was typed and not read dropped: no part of a password
-        // the prompt stopped reading reaches the shell.
+        // Flush unread input on restore (before `signals` drops) so partial passwords never reach the shell.
         while let Err(Errno::INTR) = termios::tcsetattr(&self.tty, OptionalActions::Flush, &self.saved) {}
     }
 }
@@ -478,8 +464,6 @@ mod tests {
             password(typed("pässwörd\r".as_bytes())).as_bytes(),
             "pässwörd".as_bytes()
         );
-        // Backspace takes off a whole character, however many bytes it is,
-        // and leaves none of them behind.
         let secret = password(typed("pä\x7fx\r".as_bytes()));
         assert_eq!(secret.as_bytes(), b"px");
         assert!(secret.backing_for_tests()[2..].iter().all(|b| *b == 0));
@@ -581,7 +565,6 @@ mod tests {
         let before = modes(&tty);
         assert!(before.1.contains(LocalModes::ECHO), "a pty starts with echo on");
         let (_helper, helper_end) = UnixStream::pair().unwrap();
-        // Typed before the prompt: dropped, not taken as the password.
         (&master).write_all(b"typed-before").unwrap();
         let mut terminal = PasswordTerminal::on(tty.try_clone().unwrap()).unwrap();
         let quiet = modes(terminal.tty());
@@ -609,7 +592,6 @@ mod tests {
         );
         typist.join().unwrap();
         assert_eq!(password(answer).as_bytes(), b"test-only-pw");
-        // Between tries, as while the root helper checks it, echo stays off.
         assert_eq!(modes(terminal.tty()), quiet);
         let screen = shown(&master);
         assert!(screen.contains("This act as root takes your password:"), "{screen:?}");
@@ -640,7 +622,6 @@ mod tests {
         drop(terminal);
         assert_eq!(modes(&tty), before);
 
-        // The root helper gives up waiting and says so: the prompt ends.
         let (helper, helper_end) = UnixStream::pair().unwrap();
         let mut terminal = PasswordTerminal::on(tty.try_clone().unwrap()).unwrap();
         let speaker = std::thread::spawn(move || {
@@ -660,7 +641,6 @@ mod tests {
         let _one = lock_signal_handlers();
         let (master, tty) = pty();
         let terminal = PasswordTerminal::on(tty.try_clone().unwrap()).unwrap();
-        // Half a password, typed as the root helper gave up waiting.
         (&master).write_all(b"half-a-pass").unwrap();
         std::thread::sleep(Duration::from_millis(100));
         drop(terminal);
@@ -679,8 +659,7 @@ mod tests {
         let before = modes(&tty);
         let (_helper, helper_end) = UnixStream::pair().unwrap();
         let mut terminal = PasswordTerminal::on(tty.try_clone().unwrap()).unwrap();
-        // The handler runs between the flag's check and the wait: only its
-        // byte in the pipe is left to end the wait.
+        // Clear CAUGHT after note_signal so only the wake pipe byte remains to interrupt the wait.
         note_signal(libc::SIGTERM);
         CAUGHT.store(0, Ordering::SeqCst);
         let answer = terminal.ask("act", "crowbar", false, helper_end.as_fd());
@@ -709,8 +688,6 @@ mod tests {
         );
         drop(terminal);
 
-        // Ctrl+C while the helper checks the password cancels; other keys
-        // typed meanwhile are dropped.
         let (_helper, helper_end) = UnixStream::pair().unwrap();
         let mut terminal = PasswordTerminal::on(tty.try_clone().unwrap()).unwrap();
         let typist = {
@@ -724,7 +701,6 @@ mod tests {
         typist.join().unwrap();
         drop(terminal);
 
-        // Ctrl+C already typed when the helper's word comes still cancels.
         let (helper, helper_end) = UnixStream::pair().unwrap();
         let mut terminal = PasswordTerminal::on(tty.try_clone().unwrap()).unwrap();
         (&master).write_all(b"\x03").unwrap();
@@ -743,8 +719,7 @@ mod tests {
         });
         let waiting = ready_rx.recv().unwrap();
         std::thread::sleep(Duration::from_millis(200));
-        // SAFETY: the waiting thread is alive and catches SIGHUP while it
-        // holds the terminal.
+        // SAFETY: the waiting thread is alive and catches SIGHUP while holding the terminal.
         unsafe {
             libc::pthread_kill(waiting, libc::SIGHUP);
         }
@@ -791,8 +766,7 @@ mod tests {
         });
         let asking = ready_rx.recv().unwrap();
         std::thread::sleep(Duration::from_millis(200));
-        // SAFETY: the asking thread is alive, waiting at the prompt, and
-        // catches SIGTERM while it does.
+        // SAFETY: the asking thread is alive, waiting at the prompt, and catches SIGTERM while it does.
         unsafe {
             libc::pthread_kill(asking, libc::SIGTERM);
         }

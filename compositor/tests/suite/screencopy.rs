@@ -35,7 +35,6 @@ fn a_clipped_region_copies_native_pixels_at_fractional_scale() {
     let _window = client
         .open_toplevel("region", "probe", (100, 100), 0xff12_3456)
         .unwrap();
-    // The selection crosses the left output edge and the window's left edge.
     let frame = region(&mut client, manager, output, (-8, 80, 88, 8));
     client.roundtrip().unwrap();
     assert!(client.take_event(frame, "buffer").is_some());

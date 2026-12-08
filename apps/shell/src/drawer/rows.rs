@@ -131,8 +131,6 @@ fn name_letters(name: &str) -> String {
     let mut letters = String::new();
     let mut before: Option<char> = None;
     for c in name.chars() {
-        // A word starts after what is not a letter or a digit, and at a
-        // capital that follows a small letter, as in OpenCode.
         let starts = c.is_alphanumeric()
             && before.is_none_or(|b| !b.is_alphanumeric() || (b.is_lowercase() && c.is_uppercase()));
         if starts && letters.chars().count() < 3 {
@@ -208,14 +206,12 @@ fn harness_mark(thread: &ThreadSummary, instances: &[HarnessInstanceStatus]) -> 
                 .unwrap_or("Unknown harness")
                 .to_string();
             HarnessMark {
-                // The record names the instance and not its kind, so one
-                // that is gone has letters and no mark.
+                // Thread records omit HarnessKind, so a removed instance shows initials without an icon.
                 kind: None,
                 letters: name_letters(&name),
                 accent: None,
                 twin: false,
-                // An instance is known gone only once Lever has said which
-                // there are, and only for a thread that names one.
+                // Only mark Removed after Lever reports instances so startup does not dim every thread.
                 dimmed: (thread.instance.is_some() && !instances.is_empty()).then_some(Dimmed::Removed),
                 name,
             }
@@ -528,13 +524,9 @@ mod tests {
             assert!(!row.has_project, "{cwd:?}");
             assert!(row.name().contains(", no project, "), "{}", row.name());
         }
-        // Before Lever has said where home is, a folder right under /home is
-        // taken for it, and a folder inside it is still a project.
         let unknown = |cwd: &str| thread_row(&thread("x", cwd), &instances(), None, None, None, false, NOW);
         assert!(!unknown("/home/someone").has_project);
         assert_eq!(unknown("/home/someone/Projects/site").project, "site");
-        // A thread at the root of the machine is in a folder with no name
-        // but its own.
         assert_eq!(unknown("/").project, "/");
         assert_eq!(unknown("/srv/").project, "srv");
     }
@@ -546,7 +538,6 @@ mod tests {
         let row = row(&thread(long, "/home/crowbar/Code/crowbaros"));
         assert_eq!(row.title, long);
         assert!(row.name().starts_with(long), "{}", row.name());
-        // A thread with no title yet still has a row to pick.
         assert_eq!(super::row_title_or_untitled(" "), "Untitled thread");
     }
 
@@ -561,8 +552,6 @@ mod tests {
         assert_eq!(off.harness.accent, Some(0xd97757), "its colour stays, dimmed");
         assert!(off.name().contains("on Claude Work, which is off"), "{}", off.name());
 
-        // The instance is gone from Lever Settings: the thread's record
-        // still names its harness.
         list.remove(1);
         let removed = thread_row(&t, &list, None, Some("/home/crowbar"), None, false, NOW);
         assert_eq!(removed.harness.dimmed, Some(Dimmed::Removed));
@@ -579,7 +568,6 @@ mod tests {
             removed.name()
         );
 
-        // Until Lever has said which instances there are, none is taken for gone.
         let early = thread_row(&t, &[], None, Some("/home/crowbar"), None, false, NOW);
         assert_eq!(early.harness.dimmed, None);
         assert_eq!(early.harness.name, "Claude Code");
@@ -605,7 +593,6 @@ mod tests {
         assert_eq!(stand(|t| t.unread = true), Stand::Done);
         assert_eq!(stand(|t| t.updated = NOW - 30), Stand::Ago("now".into()));
 
-        // The thread the drawer is showing is one the person is looking at.
         let mut unread = base.clone();
         unread.unread = true;
         let shown = thread_row(&unread, &instances(), None, Some("/home/crowbar"), None, true, NOW);
@@ -653,12 +640,10 @@ mod tests {
         assert_eq!(opencode.asset(), Some(crowbar_ui::harness_marks::OPENCODE.path));
         assert_eq!(opencode.colour(true), 0xf1ecec, "light ink on a dark theme");
         assert_eq!(opencode.colour(false), 0x211e1e, "dark ink on a light one");
-        // Each mark is among the shell's icons.
         for mark in [&claude, &opencode] {
             let bytes = gpui::AssetSource::load(&crate::ui::Assets, mark.asset().unwrap()).unwrap();
             assert!(bytes.is_some_and(|bytes| bytes.starts_with(b"<svg")), "{}", mark.name);
         }
-        // A harness CrowbarOS has no mark for keeps its letters on its accent.
         let acp = instance("local", HarnessKind::Acp, "Local ACP", "#74b49b", true);
         let mark = instance_mark(&acp, std::slice::from_ref(&acp));
         assert_eq!(mark.asset(), None);
@@ -669,7 +654,6 @@ mod tests {
     #[test]
     fn two_instances_of_one_kind_each_carry_their_accent_beside_the_mark() {
         let mut list = instances();
-        // One of each kind: the mark alone says which harness it is.
         assert_eq!(instance_mark(&list[1], &list).badge(), None);
         list.push(instance(
             "claude-home",
@@ -685,14 +669,11 @@ mod tests {
             None,
             "OpenCode is still the only one"
         );
-        // An instance that is off still counts: its threads stay in the list.
         list[2] = instance("claude-home", HarnessKind::ClaudeCode, "Claude Home", "#6e9cd8", false);
         assert_eq!(instance_mark(&list[1], &list).badge(), Some(0xd97757));
-        // Letters are already on the accent, and take no badge.
         list.push(instance("a", HarnessKind::Acp, "A", "#111111", true));
         list.push(instance("b", HarnessKind::Acp, "B", "#222222", true));
         assert_eq!(instance_mark(&list[3], &list).badge(), None);
-        // A thread's row shows it too.
         let mut t = thread("Fix the drawer flicker", "/home/crowbar/Code/crowbaros");
         t.instance = Some("claude-home".into());
         let row = thread_row(&t, &list, None, Some("/home/crowbar"), None, false, NOW);
@@ -765,24 +746,19 @@ mod tests {
         let off = |items: &[(MenuItem, bool)]| -> Vec<MenuItem> {
             items.iter().filter(|(_, on)| !on).map(|(item, _)| *item).collect()
         };
-        // A thread at work is not marked unread or deleted until it stops.
         assert_eq!(
             off(&enabled(|t| t.working = true, true)),
             vec![MenuItem::MarkUnread, MenuItem::Delete]
         );
-        // One that is unread already has nothing to mark.
         assert_eq!(off(&enabled(|t| t.unread = true, true)), vec![MenuItem::MarkUnread]);
-        // While a Model writes the title, the item says so.
         let mut titling = base.clone();
         titling.titling = true;
         let item = &thread_menu(&titling, true)[0][1];
         assert_eq!((item.label, item.enabled), ("Writing a title…", false));
-        // A thread with no turn has nothing to title, mark, or copy as text.
         assert_eq!(
             off(&enabled(|t| t.turns = 0, true)),
             vec![MenuItem::RegenerateTitle, MenuItem::MarkUnread, MenuItem::CopyThread]
         );
-        // With Lever out of reach, what the shell can do alone still works.
         assert_eq!(
             enabled(|_| {}, false)
                 .into_iter()

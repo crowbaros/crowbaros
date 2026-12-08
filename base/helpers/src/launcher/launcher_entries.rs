@@ -666,7 +666,6 @@ impl<'a> Lookup<'a> {
             match known {
                 Some((seen, Known::Drawn(Some(pixels)))) if seen == stamp => return Some(pixels),
                 Some((seen, Known::Drawn(None))) if seen == stamp => continue,
-                // Drawing for an earlier reply: it is not started again.
                 Some((seen, Known::Drawing)) if seen == stamp => {
                     self.deferred += 1;
                     return None;
@@ -702,8 +701,7 @@ impl<'a> Lookup<'a> {
         if left.is_zero() || late.load(Ordering::Acquire) >= MAX_LATE {
             return Drawing::NotStarted;
         }
-        // Waiting, given up on, or finished: whichever of the reply and the
-        // drawing's thread comes second knows a late drawing has ended.
+        // Caller and worker handshake: whichever transitions second decrements late.
         const WAITING: u8 = 0;
         const GIVEN_UP: u8 = 1;
         const FINISHED: u8 = 2;
@@ -767,7 +765,6 @@ impl<'a> Lookup<'a> {
                     .compare_exchange(WAITING, GIVEN_UP, Ordering::AcqRel, Ordering::Acquire)
                     .is_err()
                 {
-                    // It was drawn just now, after all.
                     late.fetch_sub(1, Ordering::AcqRel);
                     return rx.try_recv().map_or(Drawing::Done(None), Drawing::Done);
                 }
@@ -817,7 +814,6 @@ fn draw_svg(bytes: &[u8]) -> Option<Vec<u8>> {
     let text = std::str::from_utf8(bytes).ok()?;
     let options = usvg::Options {
         resources_dir: None,
-        // An icon draws itself alone: no file, and no image, it links to.
         image_href_resolver: usvg::ImageHrefResolver {
             resolve_data: Box::new(|_, _, _| None),
             resolve_string: Box::new(|_, _| None),
@@ -974,7 +970,6 @@ mod tests {
         );
         let rgba = pixels(&home.reply(), "wide");
         assert_eq!(centre(&rgba), [0, 255, 0, 255]);
-        // A wide icon leaves the top row clear.
         assert_eq!(rgba[3], 0);
     }
 
@@ -999,7 +994,6 @@ mod tests {
         assert_eq!(centre(&pixels(&reply, "system")), [1, 2, 3, 255]);
         assert_eq!(centre(&pixels(&reply, "legacy")), [4, 5, 6, 255]);
         assert_eq!(centre(&pixels(&reply, "named.svg")), [255, 0, 0, 255]);
-        // A full path outside the person's home and the system's icon folders is not read.
         assert_eq!(reply["icons"].get(elsewhere.to_str().unwrap()), None);
     }
 
@@ -1103,7 +1097,6 @@ mod tests {
             .map(|e| e["id"].clone())
             .collect();
         assert_eq!(ids, [json!("good.desktop")]);
-        // A folder that is not the person's own holds none of their entries.
         let mut places = home.places();
         places.uid += 1;
         assert_eq!(super::reply(&places, PATH).unwrap()["entries"], json!([]));
@@ -1132,7 +1125,6 @@ mod tests {
         home.write("moved/icons/hicolor/scalable/apps/mine.svg", RED_SVG);
         std::os::unix::fs::symlink(home.dir.0.join("moved/icons"), share.join("icons")).unwrap();
         assert_eq!(home.reply()["icons"].get("mine"), None);
-        // Nor is a link to an icon file in the person's folder.
         std::fs::remove_file(share.join("icons")).unwrap();
         std::fs::create_dir_all(share.join("icons/hicolor/scalable/apps")).unwrap();
         std::os::unix::fs::symlink(
@@ -1162,7 +1154,6 @@ mod tests {
         let reply = home.reply();
         assert_eq!(centre(&pixels(&reply, "linked")), [255, 0, 0, 255]);
         assert_eq!(centre(&pixels(&reply, "pix")), [255, 0, 0, 255]);
-        // A link there to a file that is not the system's is not drawn.
         let mut places = home.places();
         places.system_uid += 1;
         assert_eq!(reply_icons(&places), json!({}));
@@ -1216,7 +1207,6 @@ mod tests {
         assert_eq!(reply["omitted"], 3);
         let icons = reply["icons"].as_object().unwrap();
         assert_eq!(icons.len(), MAX_ICONS);
-        // The person's entries' icons come first.
         assert!(icons.contains_key("i063") && !icons.contains_key("i064"));
         assert!(reply.to_string().len() < MAX_REPLY_BYTES);
     }
@@ -1342,7 +1332,6 @@ mod tests {
         assert!(entries.last().unwrap()["text"].is_string());
         assert_eq!(reply["omitted"], 0);
         assert_eq!(centre(&pixels(&reply, "new")), [255, 0, 0, 255]);
-        // A hidden entry's icon is not looked up.
         assert_eq!(reply["icons"].get("nothing"), None);
     }
 
@@ -1404,7 +1393,6 @@ mod tests {
             };
             assert_eq!(centre(&pixels(&home.reply(), "sized"))[0], expected, "{size}");
         }
-        // A bare file in the person's icon folder is still found.
         home.entry("bare.desktop", "Icon=bare\n");
         home.write("home/.local/share/icons/bare.png", png(8, 8, [5, 5, 5, 255]));
         assert_eq!(centre(&pixels(&home.reply(), "bare")), [5, 5, 5, 255]);
@@ -1425,7 +1413,6 @@ mod tests {
         let before = probes();
         assert_eq!(home.reply()["icons"], json!({}));
         assert_eq!(probes() - before, 0);
-        // An icon put in place is found by the next reply.
         home.write(
             "home/.local/share/icons/hicolor/48x48/apps/crowbar-missing-icon.png",
             png(8, 8, [3, 3, 3, 255]),
@@ -1449,7 +1436,6 @@ mod tests {
         let first = home.reply();
         assert!(probes() - before <= MAX_ICON_LOOKUPS * per_name);
         assert_eq!(first["icons"], json!({}));
-        // The names found in no folder cost nothing the next time.
         let second = home.reply();
         assert_eq!(centre(&pixels(&second, "zz-present")), [255, 0, 0, 255]);
     }
@@ -1491,17 +1477,13 @@ mod tests {
         let mut places = home.places();
         places.draw_budget = Duration::from_millis(200);
         places.draw = slow;
-        // The slow one runs on past the reply, and the fast one is left for later.
         let first = quick_reply(&places);
         assert_eq!(first["icons"], json!({}));
         assert_eq!(first["deferred"], 2);
-        // The slow one, still drawing, is not started again.
         let second = quick_reply(&places);
         assert_eq!(second["icons"].get("a-slow"), None);
         assert_eq!(centre(&pixels(&second, "b-fast")), [255, 0, 0, 255]);
         assert_eq!(second["deferred"], 1);
-        // Once it ends, having taken longer than a reply waits in all, it is
-        // known not to draw, and is not tried again.
         std::thread::sleep(Duration::from_millis(2300));
         let third = quick_reply(&places);
         assert_eq!(third["icons"].get("a-slow"), None);
@@ -1529,14 +1511,11 @@ mod tests {
         let mut places = home.places();
         places.draw_budget = Duration::from_millis(500);
         places.draw = timed;
-        // The first takes 300 ms of the 500; the second, started with 200 left,
-        // runs on past the reply.
         let first = quick_reply(&places);
         assert_eq!(centre(&pixels(&first, "a-300")), [255, 0, 0, 255]);
         assert_eq!(first["icons"].get("b-300"), None);
         assert_eq!(first["deferred"], 1);
         std::thread::sleep(Duration::from_millis(500));
-        // It recorded what it drew, and both come back.
         let second = quick_reply(&places);
         assert_eq!(centre(&pixels(&second, "a-300")), [255, 0, 0, 255]);
         assert_eq!(centre(&pixels(&second, "b-300")), [255, 0, 0, 255]);
@@ -1576,7 +1555,6 @@ mod tests {
             "home/.local/share/icons/hicolor/scalable/apps/breaks.svg",
             RED_SVG.replace("<rect", "<!-- PANIC --><rect"),
         );
-        // A second file of the same name, which a failed one falls back to.
         home.write("pixmaps/breaks.png", png(8, 8, [6, 6, 6, 255]));
         let mut places = home.places();
         places.draw = panics;
@@ -1585,7 +1563,6 @@ mod tests {
         let key = home.home().join(".local/share/icons/hicolor/scalable/apps/breaks.svg");
         let known = DRAWN.lock().unwrap().get_or_insert_default().get(&key).cloned();
         assert!(matches!(known, Some((_, Known::Drawn(None)))), "not recorded as failed");
-        // Not in flight: nothing is deferred, and the fallback still comes.
         let second = reply(&places, PATH).unwrap();
         assert_eq!(second["deferred"], 0);
         assert_eq!(centre(&pixels(&second, "breaks")), [6, 6, 6, 255]);
@@ -1614,7 +1591,6 @@ mod tests {
         let first = quick_reply(&places);
         assert_eq!(first["icons"], json!({}));
         assert_eq!(first["deferred"], 2);
-        // The next request is answered at once, and the stalled read is not started again.
         let second = quick_reply(&places);
         assert_eq!(second["icons"].get(stalled.to_str().unwrap()), None);
         assert_eq!(centre(&pixels(&second, "fine")), [255, 0, 0, 255]);
@@ -1648,11 +1624,9 @@ mod tests {
     fn a_try_exec_program_where_a_look_may_hang_holds_no_reply_and_is_taken_to_be_there() {
         let home = Fixture::new();
         home.entry("mounted.desktop", "TryExec=/mnt/crowbar-stalls/tool\n");
-        // A way out of the quick folders by `..`.
         home.entry("dotdot.desktop", "TryExec=/usr/../mnt/crowbar-stalls/tool\n");
         let inside = home.home().join("bin/../../mnt/crowbar-stalls/tool");
         home.entry("homedotdot.desktop", &format!("TryExec={}\n", inside.display()));
-        // In the home a program is looked for, and missing, hides its entry.
         home.entry(
             "missing.desktop",
             &format!("TryExec={}\n", home.home().join("bin/none").display()),
@@ -1672,7 +1646,6 @@ mod tests {
                     .contains(&json!({"id": "missing.desktop", "hidden": true}))
             );
         }
-        // A folder on the PATH elsewhere, or with `..` in it, is passed over.
         home.entry("bare.desktop", "TryExec=tool\n");
         let reply = quick_reply_with(&places, "/mnt/crowbar-stalls/bin:/usr/../mnt/crowbar-stalls/bin");
         assert_eq!(reply["entries"][0], json!({"id": "bare.desktop", "hidden": true}));
@@ -1684,16 +1657,12 @@ mod tests {
         let home = Fixture::new();
         let bin = home.home().join(".local/bin");
         std::fs::create_dir_all(&bin).unwrap();
-        // A link to a program on a mount that hangs: taken to be there.
         std::os::unix::fs::symlink("/mnt/crowbar-stalls/tool", bin.join("away")).unwrap();
-        // A link onward, by a name with `..` in it: not followed either.
         std::os::unix::fs::symlink("../../../../mnt/crowbar-stalls/tool", bin.join("up")).unwrap();
-        // A link to a program in the home is looked for there, once.
         let real = home.write("home/apps/tool", "#!/bin/sh\n");
         std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::os::unix::fs::symlink(&real, bin.join("here")).unwrap();
         std::os::unix::fs::symlink(home.home().join("apps/gone"), bin.join("gone")).unwrap();
-        // A link to a link is not followed twice.
         std::os::unix::fs::symlink(bin.join("away"), bin.join("twice")).unwrap();
         for name in ["away", "up", "here", "gone", "twice"] {
             home.entry(
@@ -1706,7 +1675,6 @@ mod tests {
         let mut places = home.places();
         places.lstat = stalled_lstat;
         let reply = quick_reply_with(&places, &bin.display().to_string());
-        // On the PATH only a program found counts; by full path, one not known is taken to be there.
         assert_eq!(
             listed_ids(&reply),
             [
@@ -1733,25 +1701,18 @@ mod tests {
         let home = Fixture::new();
         let bin = home.home().join(".local/bin");
         std::fs::create_dir_all(&bin).unwrap();
-        // As /usr/bin/foo -> ../lib/foo/foo: a program found through it counts on the PATH.
         let real = home.write("home/.local/lib/app/app", "#!/bin/sh\n");
         std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::os::unix::fs::symlink("../lib/app/app", bin.join("app")).unwrap();
         std::os::unix::fs::symlink("../lib/app/gone", bin.join("gone")).unwrap();
-        // Out of the quick folders by `..`: never looked at, and not found.
-        // Up to `/`, then down to /mnt: a path out of the quick folders.
         let ups = "../".repeat(bin.components().count() - 1);
         std::os::unix::fs::symlink(format!("{ups}mnt/crowbar-stalls/tool"), bin.join("out")).unwrap();
-        // A `..` after a name, which might itself be a link, is not resolved.
         std::os::unix::fs::symlink("../lib/../lib/app/app", bin.join("twisty")).unwrap();
-        // A target ending in `/` or `/.` names a folder, so the program does not run through it.
         std::os::unix::fs::symlink("../lib/app/app/", bin.join("slash")).unwrap();
         std::os::unix::fs::symlink("../lib/app/app/.", bin.join("dot")).unwrap();
         for name in ["app", "gone", "out", "twisty", "slash", "dot"] {
             home.entry(&format!("bare-{name}.desktop"), &format!("TryExec={name}\n"));
         }
-        // The same by full path: only a path to a program counts, and one only a
-        // folder answers to is hidden, wherever it is, with no look.
         let full = |name: &str, try_exec: String| {
             home.entry(&format!("full-{name}.desktop"), &format!("TryExec={try_exec}\n"))
         };
@@ -1808,13 +1769,11 @@ mod tests {
         }
 
         let person_apps = home.home().join(".local/share/applications");
-        // Personal symlink for foot.desktop: must be skipped and keep System Foot in both callers.
         let outside = home.write(
             "outside-foot.desktop",
             "[Desktop Entry]\nType=Application\nName=Symlink Foot\nExec=fake\n",
         );
         std::os::unix::fs::symlink(&outside, person_apps.join("foot.desktop")).unwrap();
-        // Personal hard-linked entry: must be skipped and keep System Hardlink in both callers.
         let hl = person_apps.join("hardlink-target.desktop");
         std::fs::write(
             &hl,
@@ -1822,31 +1781,26 @@ mod tests {
         )
         .unwrap();
         std::fs::hard_link(&hl, home.dir.0.join("second-link")).unwrap();
-        // Personal override for editor.desktop.
         std::fs::write(
             person_apps.join("editor.desktop"),
             "[Desktop Entry]\nType=Application\nName=Personal Editor\nExec=my-editor %F\n",
         )
         .unwrap();
-        // Personal Hidden=true masks System Masked.
         std::fs::write(
             person_apps.join("masked.desktop"),
             "[Desktop Entry]\nType=Application\nName=Masked\nExec=masked\nHidden=true\n",
         )
         .unwrap();
-        // Personal failed TryExec masks System Try.
         std::fs::write(
             person_apps.join("try-masked.desktop"),
             "[Desktop Entry]\nType=Application\nName=Broken Try\nExec=try\nTryExec=no-such-crowbar-tool\n",
         )
         .unwrap();
-        // Personal relative TryExec with slash is hidden.
         std::fs::write(
             person_apps.join("try-relative.desktop"),
             "[Desktop Entry]\nType=Application\nName=Relative Try\nExec=try\nTryExec=bin/tool\n",
         )
         .unwrap();
-        // Personal TryExec=tool present on PATH is shown.
         std::fs::write(
             person_apps.join("my-tool.desktop"),
             "[Desktop Entry]\nType=Application\nName=My Tool\nExec=tool\nTryExec=tool\n",
@@ -1888,7 +1842,6 @@ mod tests {
                 "system-only.desktop",
             ]
         );
-        // Verify foot.desktop kept the system entry and editor.desktop took the personal entry.
         assert_eq!(
             cli_catalog.iter().find(|e| e.id == "foot.desktop").unwrap().path,
             sys_apps.join("foot.desktop")

@@ -14,8 +14,7 @@ import guest
 void_base = guest.void_base
 
 APP_ID = 'com.crowbaros.LeverSettings'
-# The lab display is 1280 by 960. Fulcrum centres Lever Settings' 980 by 720
-# window below the bar, so its top left corner lands here.
+# Fulcrum centres 980x720 Lever Settings below the bar on the 1280x960 display.
 ORIGIN = (150, 108)
 # Where controls sit in the window, from its top left corner.
 CLAUDE_CODE_ROW = (290, 208)

@@ -442,7 +442,6 @@ pub fn run_stream_watch(
     let (cap_mgr_name, _) = get_global(ext_image_copy_capture_manager_v1::NAME)?;
     let cap_mgr_id = wire.bind(registry, cap_mgr_name, ext_image_copy_capture_manager_v1::NAME, 1)?;
 
-    // Resolve the target capture source (either a 0x... foreign toplevel or a wl_output name).
     let source_id = if target.starts_with("0x") {
         let (list_name, _) = get_global(ext_foreign_toplevel_list_v1::NAME)?;
         let list_id = wire.bind(registry, list_name, ext_foreign_toplevel_list_v1::NAME, 1)?;
@@ -634,7 +633,7 @@ pub fn run_stream_watch(
     };
 
     let full_rect = [(0i32, 0i32, width as i32, height as i32)];
-    // Frame 1 warmup into slot 0 (initial full frame).
+    // Warm up slot 0 with an initial capture so quiet/hold/timed loops start quiescent.
     let f1 = submit_frame(&mut wire, ring.ids()[0], &full_rect)?;
     let mut f1_damage = 0u64;
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -766,8 +765,6 @@ pub fn run_stream_watch(
         return Ok(());
     }
 
-    // Timed streaming benchmark over `seconds`, rotating through both ring buffers
-    // and passing each buffer's accumulated client damage rects.
     let start = Instant::now();
     let end = start + Duration::from_secs_f64(seconds.max(0.1));
     let mut frames = 0u64;

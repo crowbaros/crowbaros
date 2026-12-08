@@ -94,14 +94,12 @@ fn no_settings_file_uses_fresh_install_defaults_and_protects_builtins() {
     assert_eq!(cc["state"], "off");
     assert_eq!(cc["builtin"], true);
 
-    // Status exposes only enabled instances.
     write_frame(&mut person, &json!({ "op": "status" })).unwrap();
     let status = read_reply(&mut person);
     assert_eq!(status["reply"], "status");
     assert_eq!(status["harnesses"].as_array().unwrap().len(), 1, "{status}");
     assert_eq!(status["harnesses"][0]["id"], "opencode");
 
-    // Built-in instances cannot be removed.
     for id in ["opencode", "claude-code"] {
         write_frame(&mut person, &json!({ "op": "remove-instance", "id": id })).unwrap();
         let err = read_reply(&mut person);
@@ -109,8 +107,6 @@ fn no_settings_file_uses_fresh_install_defaults_and_protects_builtins() {
         assert_eq!(err["code"], "refused", "{err}");
     }
 
-    // Built-in instance can be switched off and edited (writing a 0600 file),
-    // and then reset back to its built-in defaults.
     let mut edited = oc.clone();
     edited["enabled"] = json!(false);
     edited["name"] = json!("Renamed OpenCode");
@@ -207,7 +203,6 @@ fn two_instances_run_concurrent_threads_with_own_catalogs_and_persist_across_res
     let mut p1 = handshake(&lever.person);
     let mut p2 = handshake(&lever.person);
 
-    // Per-instance models, efforts, and commands catalogs stay distinct.
     write_frame(&mut p1, &json!({ "op": "models", "instance": "oc-work" })).unwrap();
     let m_work = read_reply(&mut p1);
     assert_eq!(m_work["reply"], "models", "{m_work}");
@@ -246,7 +241,6 @@ fn two_instances_run_concurrent_threads_with_own_catalogs_and_persist_across_res
         "{e_acp}"
     );
 
-    // Start a turn on oc-work that pauses on a permission request.
     write_frame(
         &mut p1,
         &json!({ "op": "send", "thread": null, "instance": "oc-work", "text": "hold on work" }),
@@ -258,7 +252,6 @@ fn two_instances_run_concurrent_threads_with_own_catalogs_and_persist_across_res
     let req_ev = read_until(&mut p1, |ev| ev["event"] == "request");
     let req_id = req_ev["request"].as_str().unwrap().to_string();
 
-    // While oc-work is mid-turn, start and complete a full turn on custom-acp concurrently!
     write_frame(
         &mut p2,
         &json!({ "op": "send", "thread": null, "instance": "custom-acp", "text": "hello acp" }),
@@ -270,7 +263,6 @@ fn two_instances_run_concurrent_threads_with_own_catalogs_and_persist_across_res
     let evs_b = turn_events(&mut p2, &tid_b, 1);
     assert_eq!(text_of(&evs_b), "answer from acp");
 
-    // Now answer oc-work's request and finish its turn cleanly.
     write_frame(
         &mut p1,
         &json!({ "op": "answer", "thread": tid_a, "request": req_id, "answer": "once" }),
@@ -281,7 +273,6 @@ fn two_instances_run_concurrent_threads_with_own_catalogs_and_persist_across_res
     let evs_a = turn_events(&mut p1, &tid_a, 1);
     assert_eq!(text_of(&evs_a), "answer from work");
 
-    // Both list and resume record each thread's instance and harness_name.
     write_frame(&mut p1, &json!({ "op": "list" })).unwrap();
     let listed = read_reply(&mut p1);
     let threads = listed["threads"].as_array().unwrap();
@@ -292,7 +283,6 @@ fn two_instances_run_concurrent_threads_with_own_catalogs_and_persist_across_res
     assert_eq!(sum_b["instance"], "custom-acp");
     assert_eq!(sum_b["harness_name"], "Custom ACP");
 
-    // Restart Lever and verify thread instance persistence and routing.
     drop(p1);
     drop(p2);
     lever.signal(libc::SIGTERM);
@@ -307,8 +297,6 @@ fn two_instances_run_concurrent_threads_with_own_catalogs_and_persist_across_res
     assert_eq!(rec_b["instance"], "custom-acp");
     assert_eq!(rec_b["harness_name"], "Custom ACP");
 
-    // Sending turn 2 on tid_b without naming an instance routes to custom-acp
-    // (a fresh stub process starts at script_b's turn 0, distinct from oc-work).
     let (_, t2) = send(&mut p, Some(&tid_b), "turn two");
     assert_eq!(t2, 2);
     let evs_b2 = turn_events(&mut p, &tid_b, 2);
@@ -383,13 +371,11 @@ fn live_file_change_applies_to_next_process_without_stopping_turn_and_bad_file_k
     let mut p1 = handshake(&lever.person);
     let mut p2 = handshake(&lever.person);
 
-    // Start turn 1 on alpha (pauses at ask step).
     let (tid, t1) = send(&mut p1, None, "turn one");
     assert_eq!(t1, 1);
     let req_ev = read_until(&mut p1, |ev| ev["event"] == "request");
     let req_id = req_ev["request"].as_str().unwrap().to_string();
 
-    // Update lever.json on disk while turn 1 is active: change alpha's script to v2 and add beta.
     let v2_cfg = json!({
         "version": 1,
         "instances": [
@@ -416,7 +402,6 @@ fn live_file_change_applies_to_next_process_without_stopping_turn_and_bad_file_k
     });
     write_atomic(&settings_path, &serde_json::to_vec_pretty(&v2_cfg).unwrap());
 
-    // Lever watches the file and applies the change without restart.
     let reloaded = wait_for_instances(&mut p2, |reply| {
         reply["instances"].as_array().is_some_and(|arr| {
             arr.iter().any(|i| i["id"] == "alpha" && i["name"] == "Alpha v2") && arr.iter().any(|i| i["id"] == "beta")
@@ -424,7 +409,6 @@ fn live_file_change_applies_to_next_process_without_stopping_turn_and_bad_file_k
     });
     assert!(reloaded.get("settings_error").is_none(), "{reloaded}");
 
-    // Active turn 1 was NOT stopped by the reload — answering the ask finishes it on v1.
     write_frame(
         &mut p1,
         &json!({ "op": "answer", "thread": tid, "request": req_id, "answer": "once" }),
@@ -434,14 +418,11 @@ fn live_file_change_applies_to_next_process_without_stopping_turn_and_bad_file_k
     let evs1 = turn_events(&mut p1, &tid, 1);
     assert_eq!(text_of(&evs1), "from-v1");
 
-    // Next turn on alpha starts a new process with the new v2 settings!
     let (_, t2) = send(&mut p1, Some(&tid), "turn two");
     assert_eq!(t2, 2);
     let evs2 = turn_events(&mut p1, &tid, 2);
     assert_eq!(text_of(&evs2), "from-v2");
 
-    // Overwrite lever.json with invalid JSON: last good settings stay in place
-    // and Lever reports why in `instances` and `status`.
     write_atomic(&settings_path, b"{ not valid json");
     let bad = wait_for_instances(&mut p2, |reply| {
         reply.get("settings_error").and_then(Value::as_str).is_some()
@@ -454,12 +435,10 @@ fn live_file_change_applies_to_next_process_without_stopping_turn_and_bad_file_k
     let st = read_reply(&mut p2);
     assert!(st.get("settings_error").and_then(Value::as_str).is_some(), "{st}");
 
-    // Even while the file on disk is bad, the last good instance still runs turns.
     let (tid_beta, _) = send_on(&mut p2, "beta", "still works");
     let evs_beta = turn_events(&mut p2, &tid_beta, 1);
     assert_eq!(text_of(&evs_beta), "from-beta");
 
-    // Fixing the file clears `settings_error`.
     write_atomic(&settings_path, &serde_json::to_vec_pretty(&v2_cfg).unwrap());
     let fixed = wait_for_instances(&mut p2, |reply| reply.get("settings_error").is_none());
     assert!(fixed.get("settings_error").is_none(), "{fixed}");
@@ -538,7 +517,6 @@ fn refusals_for_off_removed_not_installed_unsupported_version_and_missing_instan
     let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
     let mut person = handshake(&lever.person);
 
-    // Wait for background version probe to detect old-oc and older claude-code as unsupported-version.
     let probed = wait_for_instances(&mut person, |reply| {
         find_instance(reply, "old-oc")["state"] == "unsupported-version"
             && find_instance(reply, "claude-code")["state"] == "unsupported-version"
@@ -548,7 +526,6 @@ fn refusals_for_off_removed_not_installed_unsupported_version_and_missing_instan
     assert_eq!(find_instance(&probed, "old-oc")["version"], "1.5.0");
     assert_eq!(find_instance(&probed, "claude-code")["version"], "2.1.0");
 
-    // 1. not-installed refusal.
     write_frame(
         &mut person,
         &json!({ "op": "send", "thread": null, "instance": "missing", "text": "hi" }),
@@ -558,7 +535,6 @@ fn refusals_for_off_removed_not_installed_unsupported_version_and_missing_instan
     assert_eq!(err["reply"], "error");
     assert_eq!(err["code"], "not-installed", "{err}");
 
-    // 2. unsupported-version refusal.
     write_frame(
         &mut person,
         &json!({ "op": "send", "thread": null, "instance": "old-oc", "text": "hi" }),
@@ -568,7 +544,6 @@ fn refusals_for_off_removed_not_installed_unsupported_version_and_missing_instan
     assert_eq!(err["reply"], "error");
     assert_eq!(err["code"], "unsupported-version", "{err}");
 
-    // 3. nonexistent instance refusal.
     write_frame(
         &mut person,
         &json!({ "op": "send", "thread": null, "instance": "ghost", "text": "hi" }),
@@ -578,7 +553,6 @@ fn refusals_for_off_removed_not_installed_unsupported_version_and_missing_instan
     assert_eq!(err["reply"], "error");
     assert_eq!(err["code"], "no-instance", "{err}");
 
-    // 4. claude-code with an older version (2.1.0 < 2.1.285) refusal.
     write_frame(
         &mut person,
         &json!({ "op": "send", "thread": null, "instance": "claude-code", "text": "hi" }),
@@ -588,8 +562,6 @@ fn refusals_for_off_removed_not_installed_unsupported_version_and_missing_instan
     assert_eq!(err["reply"], "error");
     assert_eq!(err["code"], "unsupported-version", "{err}");
 
-    // 5. Create a thread on alpha, then switch alpha off -> refused with instance-off,
-    //    while thread stays in list and remains readable.
     let (tid, _) = send_on(&mut person, "alpha", "hello alpha");
     let evs = turn_events(&mut person, &tid, 1);
     assert_eq!(text_of(&evs), "ok");
@@ -606,7 +578,6 @@ fn refusals_for_off_removed_not_installed_unsupported_version_and_missing_instan
     let rec = resume(&mut person, &tid);
     assert_eq!(rec["turns"][0]["answer"], "ok");
 
-    // 6. Remove alpha -> refused with instance-removed, while thread STILL stays readable.
     write_frame(&mut person, &json!({ "op": "remove-instance", "id": "alpha" })).unwrap();
     assert_eq!(read_reply(&mut person)["reply"], "ok");
 
@@ -676,7 +647,6 @@ fn new_thread_uses_configured_start_or_persisted_last_pick_across_restart() {
     write_atomic(&settings_path, &serde_json::to_vec_pretty(&cfg).unwrap());
     let extra = vec!["--settings".into(), settings_path.to_str().unwrap().into()];
 
-    // Run 1: record last_pick = two / two/m2 / high, then restart.
     {
         let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
         let mut person = handshake(&lever.person);
@@ -694,7 +664,6 @@ fn new_thread_uses_configured_start_or_persisted_last_pick_across_restart() {
         assert_eq!(lever.wait().code(), Some(0));
     }
 
-    // Run 2: new thread with no explicit instance uses persisted last_pick ("two").
     {
         let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
         let mut person = handshake(&lever.person);
@@ -710,7 +679,6 @@ fn new_thread_uses_configured_start_or_persisted_last_pick_across_restart() {
         let rec = resume(&mut person, &tid);
         assert_eq!(rec["instance"], "two");
 
-        // Now configure explicit new_thread start = "one" / "one/m1" / "full-access".
         write_frame(
             &mut person,
             &json!({
@@ -724,7 +692,6 @@ fn new_thread_uses_configured_start_or_persisted_last_pick_across_restart() {
         assert_eq!(lever.wait().code(), Some(0));
     }
 
-    // Run 3: configured new_thread overrides last_pick across restart.
     {
         let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
         let mut person = handshake(&lever.person);
@@ -846,7 +813,6 @@ fn surface_socket_sanitizes_instances_reply_and_broadcast() {
     let mut person = handshake(&lever.person);
     let mut surface = handshake(&lever.surface);
 
-    // Person sees full config and settings_path.
     write_frame(&mut person, &json!({ "op": "instances" })).unwrap();
     let p_reply = read_reply(&mut person);
     assert!(p_reply["settings_path"].is_string(), "{p_reply}");
@@ -854,7 +820,6 @@ fn surface_socket_sanitizes_instances_reply_and_broadcast() {
     assert_eq!(p_inst["env"]["API_TOKEN"], "top-secret-token");
     assert_eq!(p_inst["config_dir"], "/tmp/private-config");
 
-    // Surface receives sanitized reply with no secrets, paths, args, or program.
     write_frame(&mut surface, &json!({ "op": "instances" })).unwrap();
     let s_reply = read_reply(&mut surface);
     assert!(s_reply.get("settings_path").is_none(), "{s_reply}");
@@ -878,7 +843,6 @@ fn surface_socket_sanitizes_instances_reply_and_broadcast() {
     );
     assert!(s_inst.get("signed_in_as").is_none(), "{s_inst}");
 
-    // Surface watching activity also gets sanitized Event::Instances broadcasts.
     write_frame(&mut surface, &json!({ "op": "watch" })).unwrap();
     assert_eq!(read_reply(&mut surface)["reply"], "activity");
 
@@ -943,7 +907,6 @@ fn clearing_full_access_in_new_thread_starts_next_thread_in_ask_first() {
     write_frame(&mut person, &json!({ "op": "set-default-mode", "mode": "full-access" })).unwrap();
     assert_eq!(read_reply(&mut person)["reply"], "default-mode");
 
-    // Clear new_thread defaults (leaving mode unset).
     write_frame(&mut person, &json!({ "op": "set-new-thread", "new_thread": {} })).unwrap();
     assert_eq!(read_reply(&mut person)["reply"], "new-thread");
 
@@ -1020,15 +983,12 @@ fn mid_reload_new_thread_starts_with_new_settings_while_active_thread_finishes()
     let mut person_a = handshake(&lever.person);
     let mut person_b = handshake(&lever.person);
 
-    // Thread 1 pauses at its permission ask on v1.
     let (t1, _) = send_on(&mut person_a, "oc-1", "first");
     let req1 = wait_for_request(&mut person_a, &t1);
 
-    // Edit lever.json to v2 while Thread 1 is active.
     write_atomic(&settings_path, &serde_json::to_vec_pretty(&make_cfg("v2")).unwrap());
     wait_for_instances(&mut person_b, |r| find_instance(r, "oc-1")["env"]["ENV_TAG"] == "v2");
 
-    // Thread 2 starts immediately on the same instance with v2 (not blocked!).
     let (t2, _) = send_on(&mut person_b, "oc-1", "second");
     let req2 = wait_for_request(&mut person_b, &t2);
     write_frame(
@@ -1039,7 +999,6 @@ fn mid_reload_new_thread_starts_with_new_settings_while_active_thread_finishes()
     assert_eq!(read_reply(&mut person_b)["reply"], "ok");
     assert_eq!(text_of(&turn_events(&mut person_b, &t2, 1)), "done");
 
-    // Thread 1 finishes cleanly on v1.
     write_frame(
         &mut person_a,
         &json!({ "op": "answer", "thread": t1, "request": req1, "answer": "once" }),
@@ -1121,15 +1080,12 @@ fn disabling_new_thread_instance_falls_through_and_independent_instances_share_s
     let mut person_a = handshake(&lever.person);
     let mut person_b = handshake(&lever.person);
 
-    // Start a thread on inst-a (session ID "shared-ses-1") and pause it at ask.
     let (ta, _) = send_on(&mut person_a, "inst-a", "hi a");
     let req_a = wait_for_request(&mut person_a, &ta);
 
-    // Concurrently run a thread on inst-b that ALSO returns "shared-ses-1": must succeed!
     let (tb, _) = send_on(&mut person_b, "inst-b", "hi b");
     assert_eq!(text_of(&turn_events(&mut person_b, &tb, 1)), "from-b-1");
 
-    // Finish inst-a's turn cleanly.
     write_frame(
         &mut person_a,
         &json!({ "op": "answer", "thread": ta, "request": req_a, "answer": "once" }),
@@ -1138,13 +1094,9 @@ fn disabling_new_thread_instance_falls_through_and_independent_instances_share_s
     assert_eq!(read_reply(&mut person_a)["reply"], "ok");
     assert_eq!(text_of(&turn_events(&mut person_a, &ta, 1)), "from-a");
 
-    // Delete tb on inst-b so inst-b can issue "shared-ses-1" again on a new thread,
-    // and verify inst-a's thread is untouched.
     write_frame(&mut person_b, &json!({ "op": "delete", "thread": tb })).unwrap();
     assert_eq!(read_reply(&mut person_b)["reply"], "deleted");
 
-    // Now switch off inst-a (which is new_thread.instance) and send with no explicit instance:
-    // Lever must fall through to enabled inst-b instead of failing with instance-off.
     write_frame(&mut person_b, &json!({ "op": "instances" })).unwrap();
     let insts = read_until(&mut person_b, |f| f["reply"] == "instances");
     let mut inst_a = find_instance(&insts, "inst-a").clone();
@@ -1160,7 +1112,6 @@ fn disabling_new_thread_instance_falls_through_and_independent_instances_share_s
     let tc = sent["thread"].as_str().unwrap().to_string();
     assert_eq!(text_of(&turn_events(&mut person_b, &tc, 1)), "from-b-1");
 
-    // Also verify ta on inst-a can still be read even while inst-a is switched off.
     write_frame(&mut person_a, &json!({ "op": "resume", "thread": ta })).unwrap();
     let resumed_a = read_until(&mut person_a, |f| f["reply"] == "resumed");
     assert_eq!(resumed_a["instance"], "inst-a");
@@ -1204,9 +1155,7 @@ fn removing_instance_unblocks_pending_models_and_bad_settings_blocks_writes() {
     let mut waiter = handshake(&lever.person);
     let mut admin = handshake(&lever.person);
 
-    // Start a slow `models` query on slow-acp, then remove slow-acp before it finishes.
     write_frame(&mut waiter, &json!({ "op": "models", "instance": "slow-acp" })).unwrap();
-    // Give Lever a moment to start the probe and register the waiter.
     std::thread::sleep(Duration::from_millis(100));
     write_frame(&mut admin, &json!({ "op": "remove-instance", "id": "slow-acp" })).unwrap();
     assert_eq!(read_reply(&mut admin)["reply"], "ok");
@@ -1216,7 +1165,6 @@ fn removing_instance_unblocks_pending_models_and_bad_settings_blocks_writes() {
     assert_eq!(err["reply"], "error", "{err}");
     assert_eq!(err["code"], "instance-removed", "{err}");
 
-    // Break lever.json on disk; IPC writes must be refused so Lever does not clobber it.
     write_atomic(&settings_path, b"{ broken");
     wait_for_instances(&mut admin, |r| {
         r.get("settings_error").and_then(Value::as_str).is_some()
@@ -1371,12 +1319,9 @@ fn live_subagent_child_session_on_one_instance_does_not_hide_discovery_on_anothe
     write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();
     assert_eq!(read_reply(&mut watcher)["reply"], "list");
 
-    // Start thread on inst-a whose live subagent owns child session ID "sub-shared-1".
     let (ta, _) = send_on(&mut person_a, "inst-a", "run helper");
     let req_id = wait_for_request(&mut person_a, &ta);
 
-    // While inst-a's subagent "sub-shared-1" is live, write an independent
-    // top-level session with the exact same ID "sub-shared-1" into inst-b's store.
     write_atomic(
         &sessions_b,
         &serde_json::to_vec(&json!([
@@ -1404,7 +1349,6 @@ fn live_subagent_child_session_on_one_instance_does_not_hide_discovery_on_anothe
     };
     assert!(found_on_b);
 
-    // Answer inst-a's subagent request so Lever shuts down cleanly.
     write_frame(
         &mut person_a,
         &json!({ "op": "answer", "thread": ta, "request": req_id, "answer": "once" }),
@@ -1449,7 +1393,6 @@ fn off_instance_says_whether_its_program_is_installed_and_a_terminal_install_swi
         "an off instance with no program is not installed: {before}"
     );
 
-    // The person installs it at a terminal: the program appears at its path.
     std::fs::create_dir_all(program.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(STUB_BIN, &program).unwrap();
 

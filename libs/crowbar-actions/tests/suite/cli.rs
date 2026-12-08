@@ -104,7 +104,6 @@ fn describe_prints_valid_catalog_covering_every_action_id() {
 fn appearance_get_and_set_work_for_person_and_json_and_stdin() {
     let home = TempHome::new("get-set");
 
-    // Default human output.
     let get_human = home.run(&["appearance", "get"], None);
     assert!(get_human.status.success());
     let text = String::from_utf8(get_human.stdout).unwrap();
@@ -113,7 +112,6 @@ fn appearance_get_and_set_work_for_person_and_json_and_stdin() {
     assert!(text.contains("studio: false"), "{text}");
     assert!(text.contains("reduced-motion: true"), "{text}");
 
-    // Set with CLI flags + --json.
     let set_out = home.run(
         &[
             "appearance",
@@ -148,7 +146,6 @@ fn appearance_get_and_set_work_for_person_and_json_and_stdin() {
     assert!(home.xdg_config.join("gtk-3.0/colors.css").is_file());
     assert!(home.xdg_config.join("gtk-4.0/colors.css").is_file());
 
-    // Set via --input - (the path Lever uses generically for all OS actions).
     let stdin_out = home.run(
         &["appearance", "set", "--json", "--input", "-"],
         Some(r#"{"theme":"warm-paper","studio":true}"#),
@@ -164,7 +161,6 @@ fn appearance_get_and_set_work_for_person_and_json_and_stdin() {
     assert_eq!(val2["studio"], true);
     assert_eq!(val2["reduced_motion"], false);
 
-    // Get with --json matches what was set.
     let get_json = home.run(&["appearance", "get", "--json"], None);
     assert!(get_json.status.success());
     let val3: Value = serde_json::from_slice(&get_json.stdout).unwrap();
@@ -175,12 +171,10 @@ fn appearance_get_and_set_work_for_person_and_json_and_stdin() {
 fn bad_values_and_corrupt_state_report_error_kind_exit_status_and_change_nothing() {
     let home = TempHome::new("errors");
 
-    // Seed valid state first.
     let ok = home.run(&["appearance", "set", "--theme", "light", "--json"], None);
     assert!(ok.status.success());
     let before = fs::read(home.appearance_json()).unwrap();
 
-    // Bad enum value -> exit 2 (invalid-input), JSON error on stderr, file untouched.
     let bad_theme = home.run(&["appearance", "set", "--theme", "neon", "--json"], None);
     assert_eq!(
         bad_theme.status.code(),
@@ -191,7 +185,6 @@ fn bad_values_and_corrupt_state_report_error_kind_exit_status_and_change_nothing
     assert_eq!(err_json["error"]["kind"], "invalid-input");
     assert_eq!(fs::read(home.appearance_json()).unwrap(), before);
 
-    // Action flag placed before `<thing> <act>` must not misparse its value as an action name.
     let misplaced = home.run(&["--theme", "light", "appearance", "set", "--json"], None);
     assert_eq!(
         misplaced.status.code(),
@@ -208,7 +201,6 @@ fn bad_values_and_corrupt_state_report_error_kind_exit_status_and_change_nothing
     );
     assert_eq!(fs::read(home.appearance_json()).unwrap(), before);
 
-    // Unknown action -> exit 2 (invalid-input).
     let unknown = home.run(&["appearance", "explode", "--json"], None);
     assert_eq!(
         unknown.status.code(),
@@ -217,7 +209,6 @@ fn bad_values_and_corrupt_state_report_error_kind_exit_status_and_change_nothing
     let err_json: Value = serde_json::from_slice(&unknown.stderr).unwrap();
     assert_eq!(err_json["error"]["kind"], "invalid-input");
 
-    // Empty set -> exit 2 (invalid-input), file untouched.
     let empty = home.run(&["appearance", "set", "--json", "--input", "{}"], None);
     assert_eq!(
         empty.status.code(),
@@ -225,7 +216,6 @@ fn bad_values_and_corrupt_state_report_error_kind_exit_status_and_change_nothing
     );
     assert_eq!(fs::read(home.appearance_json()).unwrap(), before);
 
-    // Corrupt appearance.json -> exit 6 (corrupt-state), file left unchanged.
     fs::write(home.appearance_json(), b"{broken").unwrap();
     let corrupt = home.run(&["appearance", "get", "--json"], None);
     assert_eq!(
@@ -236,7 +226,6 @@ fn bad_values_and_corrupt_state_report_error_kind_exit_status_and_change_nothing
     assert_eq!(err_json["error"]["kind"], "corrupt-state");
     assert_eq!(fs::read(home.appearance_json()).unwrap(), b"{broken");
 
-    // Human error output includes kind and message.
     let human_err = home.run(&["appearance", "get"], None);
     assert_eq!(
         human_err.status.code(),
@@ -266,7 +255,6 @@ fn snapshots_list_calls_root_helper_forwards_thread_id_and_maps_errors() {
     let _ = fs::remove_file(&sock_path);
     let listener = UnixListener::bind(&sock_path).unwrap();
 
-    // Serve three requests: person (human), thread (json + stdin), empty thread id (treated as unset).
     let server = std::thread::spawn(move || {
         let mut seen = Vec::new();
         for _ in 0..3 {
@@ -303,7 +291,6 @@ fn snapshots_list_calls_root_helper_forwards_thread_id_and_maps_errors() {
 
     let sock_str = sock_path.to_str().unwrap();
 
-    // 1. Human output as the person (no CROWBAR_THREAD_ID).
     let human = home.run_with_env(&["snapshots", "list"], None, &[(ENV_SOCKET_PATH, sock_str)]);
     assert!(
         human.status.success(),
@@ -314,7 +301,6 @@ fn snapshots_list_calls_root_helper_forwards_thread_id_and_maps_errors() {
     assert!(text.contains("before-upgrade"), "{text}");
     assert!(text.contains("2048 bytes exclusive"), "{text}");
 
-    // 2. JSON output via --input - with CROWBAR_THREAD_ID set (as Lever runs it).
     let thread_json = home.run_with_env(
         &["snapshots", "list", "--json", "--input", "-"],
         Some("{}"),
@@ -329,7 +315,6 @@ fn snapshots_list_calls_root_helper_forwards_thread_id_and_maps_errors() {
     assert_eq!(val["pending"], Value::Null);
     assert_eq!(val["snapshots"][0]["label"], "before-upgrade");
 
-    // 3. Empty CROWBAR_THREAD_ID is treated as unset (None).
     let empty_tid = home.run_with_env(
         &["snapshots", "list", "--json"],
         None,
@@ -370,7 +355,6 @@ fn snapshots_list_calls_root_helper_forwards_thread_id_and_maps_errors() {
 
     let _ = fs::remove_file(&sock_path);
 
-    // 4. Missing root helper socket exits 4 (unavailable).
     let missing = home.run_with_env(&["snapshots", "list", "--json"], None, &[(ENV_SOCKET_PATH, sock_str)]);
     assert_eq!(
         missing.status.code(),
@@ -379,7 +363,6 @@ fn snapshots_list_calls_root_helper_forwards_thread_id_and_maps_errors() {
     let err_json: Value = serde_json::from_slice(&missing.stderr).unwrap();
     assert_eq!(err_json["error"]["kind"], "unavailable");
 
-    // 5. Unexpected argument exits 2 (invalid-input).
     let extra = home.run_with_env(
         &["snapshots", "list", "extra", "--json"],
         None,
@@ -395,7 +378,6 @@ fn snapshots_list_calls_root_helper_forwards_thread_id_and_maps_errors() {
 fn input_and_power_get_set_work_offline_reject_bad_values_and_preserve_files() {
     let home = TempHome::new("input-power-offline");
 
-    // Defaults for a person.
     let in_human = home.run(&["input", "get"], None);
     assert!(in_human.status.success());
     let in_text = String::from_utf8(in_human.stdout).unwrap();
@@ -410,7 +392,6 @@ fn input_and_power_get_set_work_offline_reject_bad_values_and_preserve_files() {
     assert!(pw_text.contains("lock-after: 5 minutes (300s)"), "{pw_text}");
     assert!(pw_text.contains("suspend-after: Never (0s)"), "{pw_text}");
 
-    // Set input with CLI flags including negative pointer speed.
     let set_in = home.run(
         &[
             "input",
@@ -443,14 +424,12 @@ fn input_and_power_get_set_work_offline_reject_bad_values_and_preserve_files() {
     assert_eq!(in_val["live"], false);
     assert!(home.input_json().is_file());
 
-    // Inline negative value `--pointer-speed=-3` also parses cleanly.
     let set_in_inline = home.run(&["input", "set", "--pointer-speed=-3", "--json"], None);
     assert!(set_in_inline.status.success());
     let in_val2: Value = serde_json::from_slice(&set_in_inline.stdout).unwrap();
     assert_eq!(in_val2["pointer_speed"], -3);
     assert_eq!(in_val2["layout"], "de");
 
-    // Set power via --input - (Lever path).
     let set_pw = home.run(
         &["power", "set", "--json", "--input", "-"],
         Some(r#"{"lock_after_secs":900,"suspend_after_secs":3600}"#),
@@ -469,8 +448,6 @@ fn input_and_power_get_set_work_offline_reject_bad_values_and_preserve_files() {
     let before_input = fs::read(home.input_json()).unwrap();
     let before_power = fs::read(home.power_json()).unwrap();
 
-    // Bad input and power values (including unknown XKB layouts and explicit JSON nulls)
-    // exit 2 (invalid-input) and change neither file.
     for args in [
         vec!["input", "set", "--layout", "BAD!", "--json"],
         vec!["input", "set", "--layout", "definitely-not-a-layout", "--json"],
@@ -510,7 +487,6 @@ fn input_and_power_get_set_work_offline_reject_bad_values_and_preserve_files() {
         assert_eq!(fs::read(home.power_json()).unwrap(), before_power);
     }
 
-    // Corrupt files exit 6 (corrupt-state) and stay untouched.
     fs::write(home.input_json(), b"{bad").unwrap();
     let corrupt_in = home.run(&["input", "get", "--json"], None);
     assert_eq!(
@@ -543,7 +519,6 @@ fn input_and_power_apply_live_through_fulcrum_settings_bridge() {
     let _ = fs::remove_file(&sock_path);
     let listener = UnixListener::bind(&sock_path).unwrap();
 
-    // Serve: input get, input set (probe + configure), power get, power set (probe + configure).
     let server = std::thread::spawn(move || {
         let mut input_state = serde_json::json!({
             "reply": "input_config",
@@ -744,7 +719,6 @@ fn apps_list_and_start_work_for_cli_and_stdin_and_report_errors() {
         (ENV_LAUNCH_SOCKET, sock_str),
     ];
 
-    // 1. `crowbar apps list --json` returns system + personal override with MIME types.
     let list_out = home.run_with_env(&["apps", "list", "--json"], None, &env);
     assert!(
         list_out.status.success(),
@@ -762,7 +736,6 @@ fn apps_list_and_start_work_for_cli_and_stdin_and_report_errors() {
     assert_eq!(apps[2]["id"], "browser.desktop");
     assert_eq!(apps[2]["name"], "Web Browser");
 
-    // 2. Human `crowbar apps list` formats IDs, names, and MIME types.
     let list_human = home.run_with_env(&["apps", "list"], None, &env);
     assert!(list_human.status.success());
     let human_text = String::from_utf8(list_human.stdout).unwrap();
@@ -772,7 +745,6 @@ fn apps_list_and_start_work_for_cli_and_stdin_and_report_errors() {
     );
     assert!(human_text.contains("foot.desktop\tPersonal Foot"), "{human_text}");
 
-    // 3. `crowbar apps start` via CLI with positional ID and link on a %U entry.
     let start_link = home.run_with_env(&["apps", "start", "browser.desktop", "https://example.org"], None, &env);
     assert!(
         start_link.status.success(),
@@ -785,7 +757,6 @@ fn apps_list_and_start_work_for_cli_and_stdin_and_report_errors() {
         "{start_human}"
     );
 
-    // 3b. Passing a link to a %F-only or no-placeholder entry exits 2 (invalid-input).
     for id in ["com.crowbaros.Editor.desktop", "foot.desktop"] {
         let bad = home.run_with_env(&["apps", "start", id, "https://example.org", "--json"], None, &env);
         assert_eq!(
@@ -798,7 +769,6 @@ fn apps_list_and_start_work_for_cli_and_stdin_and_report_errors() {
         assert_eq!(bad_json["error"]["kind"], "invalid-input");
     }
 
-    // 4. `crowbar apps start` via --json --input - (Lever's generic path) with files.
     let start_stdin = home.run_with_env(
         &["apps", "start", "--json", "--input", "-"],
         Some(r#"{"id":"com.crowbaros.Editor.desktop","files":["/tmp/doc.md"]}"#),
@@ -815,7 +785,6 @@ fn apps_list_and_start_work_for_cli_and_stdin_and_report_errors() {
         json!({"id": "com.crowbaros.Editor.desktop", "name": "Editor", "started": true, "for": "person"})
     );
 
-    // 5. `crowbar apps start` with `--` passes a leading-dash filename safely.
     let start_dash = home.run_with_env(
         &["apps", "start", "com.crowbaros.Editor.desktop", "--", "/tmp/-weird.txt"],
         None,
@@ -827,7 +796,6 @@ fn apps_list_and_start_work_for_cli_and_stdin_and_report_errors() {
         String::from_utf8_lossy(&start_dash.stderr)
     );
 
-    // 6. Launcher refusal returns non-zero with the launcher's diagnostic message.
     let refused = home.run_with_env(&["apps", "start", "foot.desktop", "--json"], None, &env);
     assert!(!refused.status.success());
     let refused_json: Value = serde_json::from_slice(&refused.stderr).unwrap();
@@ -867,7 +835,6 @@ fn apps_list_and_start_work_for_cli_and_stdin_and_report_errors() {
 
     let _ = fs::remove_file(&sock_path);
 
-    // 7. Unknown ID exits 2 (invalid-input).
     let unknown = home.run_with_env(&["apps", "start", "nope.desktop", "--json"], None, &env);
     assert_eq!(
         unknown.status.code(),
@@ -876,7 +843,6 @@ fn apps_list_and_start_work_for_cli_and_stdin_and_report_errors() {
     let err_json: Value = serde_json::from_slice(&unknown.stderr).unwrap();
     assert_eq!(err_json["error"]["kind"], "invalid-input");
 
-    // 8. Missing launcher socket exits 4 (unavailable).
     let missing = home.run_with_env(&["apps", "start", "foot.desktop", "--json"], None, &env);
     assert_eq!(
         missing.status.code(),
@@ -975,7 +941,6 @@ fn software_install_and_remove_stream_output_and_support_json() {
 
     let sock_str = sock_path.to_str().unwrap();
 
-    // 1. Human install streams output and prints summary.
     let install = home.run_with_env(&["software", "install", "tree"], None, &[(ENV_SOCKET_PATH, sock_str)]);
     assert!(
         install.status.success(),
@@ -986,7 +951,6 @@ fn software_install_and_remove_stream_output_and_support_json() {
     assert!(out.contains("Installing tree..."), "{out}");
     assert!(out.contains("Installed: tree"), "{out}");
 
-    // 2. JSON remove returns pure JSON on stdout.
     let remove = home.run_with_env(
         &["software", "remove", "tree", "--json"],
         None,
@@ -997,7 +961,6 @@ fn software_install_and_remove_stream_output_and_support_json() {
     assert_eq!(val["action"], "remove");
     assert_eq!(val["packages"], json!(["tree"]));
 
-    // 3. Refused ask exits with PermissionDenied exit code.
     let refused = home.run_with_env(
         &["software", "install", "ripgrep", "--json"],
         None,
@@ -1093,7 +1056,6 @@ fn power_and_snapshot_changes_reach_the_root_helper_and_refuse_bad_arguments_fir
     let sock_str = sock_path.to_str().unwrap();
     let env = [(ENV_SOCKET_PATH, sock_str)];
 
-    // Refused before anything reaches the root helper: the server sees none of these.
     for bad in [
         &["snapshots", "restore", "-r", "--json"][..],
         &["snapshots", "create", "a", "b", "--json"],
@@ -1260,7 +1222,6 @@ fn services_read_the_report_and_change_one_through_the_root_helper() {
     let val: Value = serde_json::from_slice(&show.stdout).unwrap();
     assert_eq!((val["state"].as_str(), val["pid"].as_u64()), (Some("run"), Some(812)));
 
-    // Refused before anything reaches the root helper: the server sees none of these.
     for (bad, kind) in [
         (&["services", "show", "no-such", "--json"][..], ErrorKind::InvalidInput),
         (&["services", "stop", "../sshd", "--json"], ErrorKind::InvalidInput),
@@ -1419,7 +1380,6 @@ esac
 
     let env = [(ENV_XBPS_QUERY, script_path.to_str().unwrap())];
 
-    // 1. `crowbar describe` lists `software search` and `software show` with no root and no mutation.
     let desc_out = home.run(&["describe"], None);
     assert!(desc_out.status.success());
     let catalog: CatalogDescription = serde_json::from_slice(&desc_out.stdout).unwrap();
@@ -1433,7 +1393,6 @@ esac
         assert!(!entry.needs_root, "software {act}");
     }
 
-    // 2. Human search output.
     let search_human = home.run_with_env(&["software", "search", "ripgrep"], None, &env);
     assert!(
         search_human.status.success(),
@@ -1446,7 +1405,6 @@ esac
     assert!(human_text.contains("ripgrep-all-0.10.10_1"), "{human_text}");
     assert!(human_text.contains("available"), "{human_text}");
 
-    // 3. JSON search via --limit and via --input -.
     let search_limit = home.run_with_env(&["software", "search", "ripgrep", "--limit", "1", "--json"], None, &env);
     assert!(search_limit.status.success());
     let val: Value = serde_json::from_slice(&search_limit.stdout).unwrap();
@@ -1466,7 +1424,6 @@ esac
     assert_eq!(val["total"], 2);
     assert_eq!(val["truncated"], false);
 
-    // 4. Leading-dash query via `--` separator and no-results search.
     let search_dash = home.run_with_env(&["software", "search", "--json", "--", "-dash"], None, &env);
     assert!(
         search_dash.status.success(),
@@ -1494,7 +1451,6 @@ esac
         json!({ "query": "nonexistent", "packages": [], "total": 0, "truncated": false })
     );
 
-    // 5. `crowbar software show` for installed and available packages, human and JSON.
     let show_rg = home.run_with_env(&["software", "show", "ripgrep", "--json"], None, &env);
     assert!(
         show_rg.status.success(),
@@ -1538,7 +1494,6 @@ esac
     assert_eq!(val["version"], "2.0~pre9_1");
     assert_eq!(val["installed"], false);
 
-    // 6. Missing package exits 2 (invalid-input); invalid flag/name rejected before calling xbps-query.
     let show_missing = home.run_with_env(&["software", "show", "nonexistent", "--json"], None, &env);
     assert_eq!(
         show_missing.status.code(),
@@ -1555,7 +1510,6 @@ esac
     );
     assert_eq!(fs::read_to_string(&log_path).unwrap(), log_before);
 
-    // 7. `--help` works for both actions.
     let help_search = home.run(&["software", "search", "--help"], None);
     assert!(help_search.status.success());
     assert!(

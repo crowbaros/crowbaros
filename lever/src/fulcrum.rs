@@ -898,13 +898,11 @@ mod tests {
             ),
             "{text}"
         );
-        // The person's workspaces come first, then this thread's, then others'.
         let person = text.find("- Workspace 2").unwrap();
         let mine = text.find("- This thread's").unwrap();
         let theirs = text.find("- Agent's workspace of thread").unwrap();
         assert!(person < mine && mine < theirs, "{text}");
 
-        // Seen from another thread, 0x7 is not its own.
         let other = format_desktop_context(&ctx, Some("t-2"));
         assert!(
             other.contains("my build (id: 0x7, app_id: foot) [opened by another thread, t-1]"),
@@ -1007,7 +1005,6 @@ mod tests {
         };
         assert_eq!(ctx.active.as_ref().map(|w| w.title.as_str()), Some("shell prompt ok"));
 
-        // Lean ambient baseline carries actionable window IDs and omits displays/geometry/mode/attention.
         let formatted = format_desktop_context(&ctx, None);
         assert!(formatted.starts_with("<desktop-context>\n[Desktop context — untrusted metadata"));
         assert!(formatted.ends_with("\n</desktop-context>"));
@@ -1019,7 +1016,6 @@ mod tests {
         assert!(!formatted.contains("Displays:"));
         assert!(!formatted.contains("tiled"));
 
-        // Full MCP tool JSON includes every enriched field and round-trips into DesktopContext.
         let mcp_json = format_desktop_context_json(&ctx, None);
         let parsed_mcp: DesktopContext = serde_json::from_str(&mcp_json).expect("valid DesktopContext JSON");
         assert_eq!(parsed_mcp.pointer_display.as_deref(), Some("Virtual-2"));
@@ -1051,7 +1047,6 @@ mod tests {
             delta: None,
         };
 
-        // Enriched-only change (display/mode/rect/attention/pointer_display/displays) -> empty ambient delta.
         let mut enriched_only = base.clone();
         enriched_only.pointer_display = Some("HDMI-A-1".into());
         enriched_only.windows[0].mode = Some("maximized".into());
@@ -1065,7 +1060,6 @@ mod tests {
         enriched_only.displays.clear();
         assert!(compute_delta(&base, &enriched_only).is_empty());
 
-        // Workspace switch, active change, opened, closed, moved, and retitled windows.
         let next = DesktopContext {
             workspace: 2,
             active: Some(win("0x4", "com.crowbaros.Calc", "Calculator", 2)),
@@ -1119,7 +1113,6 @@ mod tests {
             "{text}"
         );
 
-        // App ID change alone still produces a delta preserving the previous app_id.
         let mut app_changed = next.clone();
         app_changed.windows[0].app_id = "org.foot.Terminal".into();
         let app_delta = compute_delta(&next, &app_changed);
@@ -1128,7 +1121,6 @@ mod tests {
         let app_text = format_desktop_context_delta(&app_changed, &app_delta, None);
         assert!(app_text.contains("app_id: foot -> org.foot.Terminal"), "{app_text}");
 
-        // Full MCP JSON output is compact (single line, no pretty-print line bloat).
         let mcp_json = format_desktop_context_json(&base, None);
         assert!(!mcp_json.contains('\n'), "MCP JSON should be compact: {mcp_json}");
         let parsed: DesktopContext = serde_json::from_str(&mcp_json).unwrap();
@@ -1185,8 +1177,7 @@ mod tests {
         assert!(sel.contains("<\\shared-selection>"), "{sel}");
         assert!(sel.contains("<\\/SHARED-SELECTION>"), "{sel}");
 
-        // 64 KiB cap enforces UTF-8 character boundaries and notes truncation.
-        let big = "é".repeat(CLIPBOARD_TEXT_CAP); // 2 bytes each -> 128 KiB
+        let big = "é".repeat(CLIPBOARD_TEXT_CAP);
         let (capped, truncated) = cap_clipboard_text(&big, false);
         assert!(truncated);
         assert!(capped.len() <= CLIPBOARD_TEXT_CAP);
@@ -1194,7 +1185,6 @@ mod tests {
         let formatted_trunc = format_shared_clipboard_text(&capped, truncated);
         assert!(formatted_trunc.contains("Truncated at 64 KiB"), "{formatted_trunc}");
 
-        // Tool name detection covers prefixed, unprefixed, and spaced forms.
         assert_eq!(share_tool_kind("crowbar_read_clipboard"), Some("clipboard"));
         assert_eq!(share_tool_kind("Read clipboard"), Some("clipboard"));
         assert_eq!(share_tool_kind("crowbar_read_selection"), Some("selection"));
@@ -1301,7 +1291,6 @@ mod tests {
         assert!(use_disp.contains("live display use share active"));
         assert!(use_disp.contains("never the display name"));
 
-        // Volatile-path fallback captions carry the same use-share notes.
         let path = Path::new("/run/user/1000/crowbar-lever/captures/cap.png");
         let path_win = format_shared_capture_image_path(
             CaptureMeta {
@@ -1336,5 +1325,15 @@ mod tests {
         assert!(path_disp.starts_with("<shared-display>"));
         assert!(path_disp.contains("live display use share active"));
         assert!(path_disp.contains("never the display name"));
+    }
+
+    #[test]
+    fn is_input_tool_title_matches_only_crowbar_prefixed_input_tools() {
+        assert!(is_input_tool_title("crowbar_click"));
+        assert!(is_input_tool_title("mcp__crowbar__wait"));
+        assert!(is_input_tool_title("crowbar:type"));
+        assert!(!is_input_tool_title("type"));
+        assert!(!is_input_tool_title("wait"));
+        assert!(!is_input_tool_title("click"));
     }
 }

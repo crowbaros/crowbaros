@@ -46,7 +46,7 @@ fn sorted_window_ids(lever: &mut LeverWayland) -> Vec<String> {
 
 #[test]
 fn the_harness_socket_refuses_any_user_id_but_the_persons() {
-    // Our process has the shell's user ID, not the person's (apps_uid).
+    // This process runs as shell_uid, not apps_uid.
     let compositor = Compositor::start_trusting(own_uid(), another_uid());
     let path = compositor.dir.join("agent-wl");
     assert!(
@@ -61,7 +61,6 @@ fn a_new_harness_connection_replaces_the_old_one() {
     let mut first = compositor.lever_wayland();
     assert!(first.desktop_context().is_ok());
 
-    // Connecting a second peer from the person's UID replaces the first.
     let mut second = compositor.lever_wayland();
     assert!(
         first.desktop_context().is_err(),
@@ -99,9 +98,7 @@ fn the_harness_snapshot_lists_active_window_windows_by_workspace_and_displays() 
             .any(|w| w.app_id == "com.crowbaros.StudioSettings" && w.title == "Studio Settings" && w.workspace == 2),
         "{ctx:?}"
     );
-    // Active points to the window on workspace 2 with the keyboard.
     assert!(ctx.active_window.is_some(), "{ctx:?}");
-    // Displays are included.
     let dp1 = ctx.displays.get("DP-1").expect("DP-1 display");
     assert_eq!((dp1.width, dp1.height), (1280, 800));
     let hdmi = ctx.displays.get("HDMI-A-1").expect("HDMI-A-1 display");
@@ -121,7 +118,6 @@ fn the_harness_snapshot_keeps_the_active_window_while_the_agents_surface_has_the
         .clone()
         .expect("foot should be active before summoning");
 
-    // Open the Agent's surface and give it the keyboard, as the shell does on Super+Space.
     let mut shell = compositor.shell();
     shell.listen_to_keyboard().unwrap();
     let _drawer = shell
@@ -148,8 +144,6 @@ fn the_harness_snapshot_keeps_the_active_window_while_the_agents_surface_has_the
         "Agent's surface did not take the keyboard"
     );
 
-    // The shell's snapshot has active:null (the drawer holds focus), while
-    // Lever's desktop context still names foot as the window with the keyboard.
     let shell_snap = shell_control.ask(r#"{"op":"snapshot"}"#);
     assert!(shell_snap.contains(r#""active":null"#), "{shell_snap}");
     let after = lever.desktop_context().expect("desktop_context after");
@@ -215,7 +209,6 @@ fn the_shell_snapshot_reports_when_a_window_is_fullscreen_and_its_output() {
     assert!(before.contains(r#""fullscreen":false"#), "{before}");
     assert!(before.contains(r#""output":"TEST-1""#), "{before}");
 
-    // Super+F makes the active window fullscreen and pushes a snapshot event.
     compositor.key(KEY_LEFTMETA, true);
     compositor.key(KEY_F, true);
     compositor.key(KEY_F, false);
@@ -224,7 +217,6 @@ fn the_shell_snapshot_reports_when_a_window_is_fullscreen_and_its_output() {
     let after = shell.ask(r#"{"op":"snapshot"}"#);
     assert!(after.contains(r#""fullscreen":true"#), "{after}");
 
-    // Super+F again leaves fullscreen.
     compositor.key(KEY_LEFTMETA, true);
     compositor.key(KEY_F, true);
     compositor.key(KEY_F, false);
@@ -245,8 +237,7 @@ fn the_mark_overlay_lands_on_the_fullscreen_windows_display() {
         state.set_backend(crowbar_compositor::backend::headless::Headless::default());
     });
     let mut shell_control = Control::connect(&compositor);
-    // Put the pointer on HDMI-A-1 (to the right of DP-1 at x=1280) so the new
-    // window opens and goes fullscreen on the second display.
+    // Place pointer on HDMI-A-1 (right of DP-1 at x=1280) so new windows and layers open there.
     compositor.pointer(1280 + 300, 200);
     let _win = open_window(&compositor, "foot", "second-display");
     compositor.key(KEY_LEFTMETA, true);
@@ -260,7 +251,6 @@ fn the_mark_overlay_lands_on_the_fullscreen_windows_display() {
         "expected fullscreen window on HDMI-A-1: {snap}"
     );
 
-    // Opening the mark overlay with no explicit output puts it on HDMI-A-1.
     let mut shell = compositor.shell();
     let _mark = shell
         .open_layer(
@@ -277,8 +267,6 @@ fn the_mark_overlay_lands_on_the_fullscreen_windows_display() {
         .unwrap();
     shell.roundtrip().unwrap();
 
-    // The top-right corner of HDMI-A-1 (pixel (1024 - 20, 10) on output 1)
-    // should show the mark overlay's green color, while DP-1's top-right does not.
     assert_eq!(
         compositor.screen(1).pixel(1024 - 20, 10),
         Some(0xff20_c080),
@@ -314,7 +302,6 @@ fn the_harness_snapshot_reports_pointer_display_and_enriched_window_fields() {
         compositor.key(KEY_LEFTMETA, false);
     };
 
-    // Pointer starts on DP-1.
     let _first = open_window(&compositor, "foot", "left-term");
     let ctx = lever.desktop_context().expect("desktop_context floating");
     assert_eq!(ctx.pointer_display.as_deref(), Some("DP-1"), "{ctx:?}");
@@ -332,12 +319,10 @@ fn the_harness_snapshot_reports_pointer_display_and_enriched_window_fields() {
     );
     assert!(!first_win.attention);
 
-    // Tile left (Super+Left) -> mode TILED.
     press_super(KEY_LEFT);
     let ctx = lever.desktop_context().expect("desktop_context tiled");
     assert!(ctx.windows.values().any(|w| w.mode == window_mode::TILED), "{ctx:?}");
 
-    // Maximize (Super+Up) -> mode MAXIMIZED.
     press_super(KEY_UP);
     let ctx = lever.desktop_context().expect("desktop_context maximized");
     assert!(
@@ -345,7 +330,6 @@ fn the_harness_snapshot_reports_pointer_display_and_enriched_window_fields() {
         "{ctx:?}"
     );
 
-    // Fullscreen (Super+F) -> mode FULLSCREEN.
     press_super(KEY_F);
     let ctx = lever.desktop_context().expect("desktop_context fullscreen");
     assert!(
@@ -353,7 +337,6 @@ fn the_harness_snapshot_reports_pointer_display_and_enriched_window_fields() {
         "{ctx:?}"
     );
 
-    // Move pointer to HDMI-A-1 and open a second window there; it gets display "HDMI-A-1".
     compositor.pointer(1280 + 200, 150);
     let _second = open_window(&compositor, "com.crowbaros.Files", "Home");
     let ctx = lever.desktop_context().expect("desktop_context second display");
@@ -368,7 +351,6 @@ fn the_harness_snapshot_reports_pointer_display_and_enriched_window_fields() {
     assert_eq!(home.mode, window_mode::FLOATING);
     assert!(!home.attention);
 
-    // A window mapped while locked does not get keyboard focus and sets attention:true.
     press_super(KEY_L);
     let _unfocused = open_window(&compositor, "com.crowbaros.Editor", "Draft");
     let ctx = lever.desktop_context().expect("desktop_context locked");
@@ -384,7 +366,6 @@ fn the_harness_snapshot_reports_pointer_display_and_enriched_window_fields() {
     let ctx = lever.desktop_context().expect("desktop_context unlocked");
     assert!(!ctx.locked, "{ctx:?}");
 
-    // Agent's popped-out window is still excluded even with enriched fields.
     let mut shell = compositor.shell();
     let _agent_win = shell
         .open_toplevel("Agent", AGENT_APP_ID, (300, 200), 0xff10_2030)
@@ -570,17 +551,14 @@ fn share_grants_require_real_human_input_on_the_agents_surface() {
     let lever = compositor.lever_wayland();
     let _app = open_window(&compositor, "foot", "work");
 
-    // Without the Agent's surface mapped, granting fails.
     let err = shell_control.ask(r#"{"op":"grant_share","thread":"t-1","kind":"clipboard","scope":"once"}"#);
     assert!(err.starts_with(r#"{"reply":"error","#), "{err}");
 
     let (_shell, _drawer) = open_agent_drawer(&compositor, &mut shell_control);
 
-    // Without recent human input on the Agent's surface, granting fails.
     let err = shell_control.ask(r#"{"op":"grant_share","thread":"t-1","kind":"clipboard","scope":"once"}"#);
     assert!(err.starts_with(r#"{"reply":"error","#), "{err}");
 
-    // Synthetic Agent pointer and keyboard input on the Agent's surface are rejected.
     compositor.pointer(1100, 300);
     compositor.with(|state| {
         state.pointer_button_from(InputSource::Agent, BTN_LEFT, true, 1);
@@ -594,7 +572,6 @@ fn share_grants_require_real_human_input_on_the_agents_surface() {
         "synthetic Agent input must not authorize grant_share: {err}"
     );
 
-    // Real human pointer click on the Agent's surface authorizes ONE grant_share.
     compositor.with(|state| {
         state.pointer_button_from(InputSource::Human, BTN_LEFT, true, 10);
         state.pointer_button_from(InputSource::Human, BTN_LEFT, false, 11);
@@ -604,14 +581,12 @@ fn share_grants_require_real_human_input_on_the_agents_surface() {
         r#"{"reply":"ok"}"#
     );
 
-    // Replaying a second grant without a new real human press is rejected.
     let replay = shell_control.ask(r#"{"op":"grant_share","thread":"t-replay","kind":"clipboard","scope":"once"}"#);
     assert!(
         replay.starts_with(r#"{"reply":"error","#),
         "single-use human input must not authorize a second grant: {replay}"
     );
 
-    // Mixed real + synthetic input: synthetic Agent input after a real press invalidates it.
     compositor.with(|state| {
         state.pointer_button_from(InputSource::Human, BTN_LEFT, true, 12);
         state.pointer_button_from(InputSource::Agent, BTN_LEFT, true, 13);
@@ -622,7 +597,6 @@ fn share_grants_require_real_human_input_on_the_agents_surface() {
         "synthetic input must invalidate prior human input: {after_synth}"
     );
 
-    // A bare modifier release (e.g. releasing Super after Super+Space) never authorizes a grant.
     const KEY_LEFTMETA: u32 = 125;
     compositor.with(|state| {
         state.handle_key_from(InputSource::Human, KEY_LEFTMETA, false, 14);
@@ -635,7 +609,6 @@ fn share_grants_require_real_human_input_on_the_agents_surface() {
         "key/button releases alone must not authorize grant_share: {after_release}"
     );
 
-    // Real human click outside the Agent's surface clears verification.
     compositor.with(|state| {
         state.pointer_button_from(InputSource::Human, BTN_LEFT, true, 18);
         state.pointer_button_from(InputSource::Human, BTN_LEFT, false, 19);
@@ -648,7 +621,6 @@ fn share_grants_require_real_human_input_on_the_agents_surface() {
     let err = shell_control.ask(r#"{"op":"grant_share","thread":"t-2","kind":"clipboard","scope":"once"}"#);
     assert!(err.starts_with(r#"{"reply":"error","#), "{err}");
 
-    // Focus back to Agent's surface + real human keyboard press authorizes grant_share.
     assert_eq!(shell_control.ask(r#"{"op":"focus_agent"}"#), r#"{"reply":"ok"}"#);
     compositor.with(|state| {
         state.handle_key_from(InputSource::Human, KEY_ENTER, true, 30);
@@ -659,7 +631,6 @@ fn share_grants_require_real_human_input_on_the_agents_surface() {
         r#"{"reply":"ok"}"#
     );
 
-    // Without a connected Lever Wayland manager, grant_share is refused even with fresh human input.
     drop(lever);
     let mut refused_disconnected = false;
     for _ in 0..40 {
@@ -694,7 +665,6 @@ fn clipboard_and_selection_enforcement_caps_images_lock_and_lifecycle() {
     let clip_source = set_clipboard_source(&mut app, "text/plain;charset=utf-8");
     let prim_source = set_primary_source(&mut app, "text/plain;charset=utf-8");
 
-    // Without a share, both clipboard and primary selection reads are refused.
     let denied = t1
         .read_clipboard(
             crowbar_agent_ops_v1::clipboard_kind::CLIPBOARD,
@@ -738,8 +708,6 @@ fn clipboard_and_selection_enforcement_caps_images_lock_and_lifecycle() {
         });
     };
 
-    // Grant once on a pending thread key -> CLIPBOARD_AND_SELECTION returns both
-    // raw descriptors and consumes the one-shot grant.
     human_key();
     assert_eq!(
         shell_control.ask(r#"{"op":"grant_share","thread":"pending:abc","kind":"clipboard","scope":"once"}"#),
@@ -770,7 +738,6 @@ fn clipboard_and_selection_enforcement_caps_images_lock_and_lifecycle() {
     j1.join().unwrap();
     j2.join().unwrap();
 
-    // Second read on the consumed once share is refused.
     let after_once = pending_client
         .read_clipboard(
             crowbar_agent_ops_v1::clipboard_kind::CLIPBOARD,
@@ -791,7 +758,6 @@ fn clipboard_and_selection_enforcement_caps_images_lock_and_lifecycle() {
     drop(pending_client);
     lever.destroy_thread_socket(&pending_sock).unwrap();
 
-    // Grant allowance on pending:def, then bind_share to t-1.
     human_key();
     assert_eq!(
         ask_reply(
@@ -811,7 +777,6 @@ fn clipboard_and_selection_enforcement_caps_images_lock_and_lifecycle() {
     assert!(listed.contains(r#""thread":"t-1","kind":"clipboard""#), "{listed}");
     assert!(!listed.contains("pending:def"), "{listed}");
 
-    // Large UTF-8 payload (> 64 KiB) passes raw over the descriptor; Lever enforces caps.
     let big = "a".repeat(70 * 1024);
     let big_res = t1
         .read_clipboard(
@@ -830,7 +795,6 @@ fn clipboard_and_selection_enforcement_caps_images_lock_and_lifecycle() {
     }
     j_big.join().unwrap();
 
-    // Allowance also unlocks primary selection reads repeatedly.
     let sel_res = t1
         .read_clipboard(
             crowbar_agent_ops_v1::clipboard_kind::PRIMARY_SELECTION,
@@ -848,7 +812,6 @@ fn clipboard_and_selection_enforcement_caps_images_lock_and_lifecycle() {
     }
     j_sel.join().unwrap();
 
-    // Shell receives share_take events.
     let mut saw_take = false;
     while let Some(msg) = shell_control.frame_within(Duration::from_millis(50)) {
         if msg.contains(r#""event":"share_take""#) {
@@ -857,7 +820,6 @@ fn clipboard_and_selection_enforcement_caps_images_lock_and_lifecycle() {
     }
     assert!(saw_take, "shell did not receive share_take event");
 
-    // Raw PNG bytes pass untouched through Fulcrum's pipe without Fulcrum decoding PNGs.
     let png_source = set_clipboard_source(&mut app, "image/png");
     let valid_png: &[u8] = &[
         0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00,
@@ -883,7 +845,6 @@ fn clipboard_and_selection_enforcement_caps_images_lock_and_lifecycle() {
     }
     j_png.join().unwrap();
 
-    // Locking ALWAYS refuses reads — even with an active allowance and YOLO mode enabled.
     compositor.with(|state| state.set_yolo_mode(true));
     assert_eq!(ask_reply(&mut shell_control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
     let locked_clip = t1
@@ -923,7 +884,6 @@ fn clipboard_and_selection_enforcement_caps_images_lock_and_lifecycle() {
     assert_eq!(ask_reply(&mut shell_control, r#"{"op":"unlock"}"#), r#"{"reply":"ok"}"#);
     compositor.with(|state| state.set_yolo_mode(false));
 
-    // Lever manager revoke_thread_shares ends the thread's allowance.
     lever.revoke_thread_shares("t-1").expect("revoke_thread_shares");
     let revoked = t1
         .read_clipboard(
@@ -943,7 +903,6 @@ fn clipboard_and_selection_enforcement_caps_images_lock_and_lifecycle() {
         "{revoked:?}"
     );
 
-    // Window allowance ends when the pinned window closes, and all allowances end when Lever disconnects.
     let win_id = sorted_window_ids(&mut lever)[0].clone();
     human_key();
     assert_eq!(
@@ -964,7 +923,6 @@ fn clipboard_and_selection_enforcement_caps_images_lock_and_lifecycle() {
         r#"{"reply":"ok"}"#
     );
     drop(app);
-    // Wait until Fulcrum processes the window disconnect and drops the window allowance.
     let mut cleared_window = false;
     for _ in 0..40 {
         let shares = ask_reply(&mut shell_control, r#"{"op":"list_shares"}"#);
@@ -977,7 +935,6 @@ fn clipboard_and_selection_enforcement_caps_images_lock_and_lifecycle() {
     }
     assert!(cleared_window, "window allowance did not end when pinned window closed");
 
-    // Connecting a second Lever manager replaces the first and wipes existing allowances.
     let mut replacement = compositor.lever_wayland();
     let repl_sock = replacement.create_thread_socket("t-1").expect("replacement t-1 socket");
     let mut repl_t1 = ThreadOpsClient::connect(&repl_sock.path).expect("connect replacement t-1");
@@ -1001,7 +958,6 @@ fn clipboard_and_selection_enforcement_caps_images_lock_and_lifecycle() {
     drop(t1);
     drop(lever);
 
-    // Granting a fresh allowance on the replacement peer and then disconnecting clears all allowances.
     human_key();
     assert_eq!(
         ask_reply(
@@ -1074,19 +1030,16 @@ fn capture_window_and_display_enforce_shares_exclude_agent_draw_outline_and_deli
     let t1_sock = lever.create_thread_socket("t-1").expect("create t-1 socket");
     let mut t1 = ThreadWayland::connect(&t1_sock.path).expect("connect t-1");
 
-    // Open two distinct colored app windows (red Editor and green Terminal).
     let (red_app, _red_win) =
         open_colored_window(&compositor, "com.crowbaros.Editor", "notes.md", (300, 200), 0xffff_2020);
     let (green_app, _green_win) = open_colored_window(&compositor, "foot", "shell", (300, 200), 0xff20_ff20);
 
-    // Also open a popped-out Agent window (bright cyan-purple) to verify it is excluded from display captures.
     let mut agent_win_shell = compositor.shell();
     let _popped_agent = agent_win_shell
         .open_toplevel("Agent", AGENT_APP_ID, (320, 240), 0xffaa_00ff)
         .unwrap();
     agent_win_shell.roundtrip().unwrap();
 
-    // Map the Agent drawer, mark overlay (bright yellow), and an ask card (bright blue).
     let (_drawer_shell, _drawer) = open_agent_drawer(&compositor, &mut shell_control);
     let (_mark_shell, _mark) = open_shell_layer(
         &compositor,
@@ -1109,8 +1062,6 @@ fn capture_window_and_display_enforce_shares_exclude_agent_draw_outline_and_deli
     assert_eq!(ids.len(), 2, "expected 2 non-agent app windows: {ids:?}");
     let (red_id, green_id) = (&ids[0], &ids[1]);
 
-    // Unshared captures are refused on the thread's Wayland socket: unshared windows are omitted
-    // from ext_foreign_toplevel_list_v1 and unshared displays stop the session immediately.
     assert!(t1.visible_window_ids().unwrap().is_empty());
     assert!(matches!(t1.capture_window(red_id), Err(CaptureFailure::NotListed)));
     assert!(matches!(
@@ -1125,7 +1076,6 @@ fn capture_window_and_display_enforce_shares_exclude_agent_draw_outline_and_deli
         });
     };
 
-    // Grant a pinned Window Allowance for red_id ONLY.
     human_key();
     assert_eq!(
         ask_reply(
@@ -1137,14 +1087,12 @@ fn capture_window_and_display_enforce_shares_exclude_agent_draw_outline_and_deli
         r#"{"reply":"ok"}"#
     );
 
-    // Only red_id appears in t-1's toplevel list; green_id is still hidden.
     assert_eq!(t1.visible_window_ids().unwrap(), vec![red_id.clone()]);
     let red_info = t1.toplevel_by_id(red_id).expect("red_id handle");
     assert_eq!(red_info.app_id.as_deref(), Some("com.crowbaros.Editor"));
     assert_eq!(red_info.title.as_deref(), Some("notes.md"));
     assert!(matches!(t1.capture_window(green_id), Err(CaptureFailure::NotListed)));
 
-    // Capturing red_id succeeds with valid red pixels and activates the capture outline.
     let cap_win = t1.capture_window(red_id).expect("capture shared red_id");
     assert!(cap_win.width > 0 && cap_win.height > 0);
     assert_eq!(
@@ -1156,7 +1104,6 @@ fn capture_window_and_display_enforce_shares_exclude_agent_draw_outline_and_deli
         "window capture must activate the transient capture outline"
     );
 
-    // Confirm shell receives a share_take event for window capture.
     let mut saw_take = false;
     for _ in 0..10 {
         let ev = shell_control.message();
@@ -1167,7 +1114,6 @@ fn capture_window_and_display_enforce_shares_exclude_agent_draw_outline_and_deli
     }
     assert!(saw_take, "shell must receive share_take event for window capture");
 
-    // Grant a one-shot display Share and capture the primary display.
     human_key();
     assert_eq!(
         ask_reply(
@@ -1181,8 +1127,6 @@ fn capture_window_and_display_enforce_shares_exclude_agent_draw_outline_and_deli
         (cap_disp.width, cap_disp.height),
         (OUTPUT_SIZE.0 as u32, OUTPUT_SIZE.1 as u32)
     );
-    // Display capture must exclude popped-out Agent window (0xaa,0x00,0xff), mark overlay (0xff,0xff,0x00),
-    // ask card (0x00,0x00,0xff), and active cyan capture outline.
     let has_pixel = |target: [u8; 4]| {
         (0..cap_disp.height).any(|y| (0..cap_disp.width).any(|x| cap_disp.pixel_rgba(x, y) == target))
     };
@@ -1198,8 +1142,6 @@ fn capture_window_and_display_enforce_shares_exclude_agent_draw_outline_and_deli
         !has_pixel([0x00, 0x00, 0xff, 0xff]),
         "display capture must exclude ask cards"
     );
-    // Corner pixel of the live rendered frame HAS the accent capture outline (FRAME_FOCUSED),
-    // while the captured display frame does NOT include the capture outline.
     let live_corner = compositor.with(|state| {
         let out = state.outputs()[0].number;
         state.render_output(out).unwrap().pixel(0, 0)
@@ -1215,13 +1157,11 @@ fn capture_window_and_display_enforce_shares_exclude_agent_draw_outline_and_deli
         "display capture itself must not include the capture outline"
     );
 
-    // One-shot display share was consumed by that single take.
     assert!(matches!(
         t1.capture_display(&disp_name),
         Err(CaptureFailure::SessionStopped)
     ));
 
-    // Locking ALWAYS refuses captures, even with active Allowance and YOLO mode enabled.
     compositor.with(|state| state.set_yolo_mode(true));
     assert_eq!(ask_reply(&mut shell_control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
     assert!(t1.visible_window_ids().unwrap().is_empty());
@@ -1233,7 +1173,6 @@ fn capture_window_and_display_enforce_shares_exclude_agent_draw_outline_and_deli
     assert_eq!(ask_reply(&mut shell_control, r#"{"op":"unlock"}"#), r#"{"reply":"ok"}"#);
     compositor.with(|state| state.set_yolo_mode(false));
 
-    // Closing the pinned window auto-revokes its allowance and removes it from the toplevel list.
     drop(red_app);
     let mut revoked = false;
     for _ in 0..40 {
@@ -1247,7 +1186,6 @@ fn capture_window_and_display_enforce_shares_exclude_agent_draw_outline_and_deli
     assert!(revoked, "closing pinned window must auto-revoke its Window Allowance");
     assert!(matches!(t1.capture_window(red_id), Err(CaptureFailure::NotListed)));
 
-    // Oversized display (>1920px) is delivered at native 2560x1440 resolution (Lever scales to <=1920px).
     compositor.with(|state| {
         state.add_output("BIG-1", (2560, 1440), 60_000);
     });
@@ -1266,7 +1204,6 @@ fn capture_window_and_display_enforce_shares_exclude_agent_draw_outline_and_deli
         "2560x1440 display must capture at native 2560x1440 resolution"
     );
 
-    // Atomic batch grant_shares grants both clipboard + window on one real human press and consumes the token.
     human_key();
     assert_eq!(
         ask_reply(
@@ -1293,7 +1230,6 @@ fn capture_window_and_display_enforce_shares_exclude_agent_draw_outline_and_deli
         [0x20, 0xff, 0x20, 0xff]
     );
 
-    // Wait for the ~1.5s capture outline timer to expire cleanly.
     let deadline = std::time::Instant::now() + Duration::from_millis(2200);
     while std::time::Instant::now() < deadline {
         if !compositor.with(|state| state.has_active_capture_outline()) {
@@ -1324,7 +1260,6 @@ fn capture_outline_above_overlay_hidden_workspace_refusal_token_scoping_and_boun
     let mut shell_control = Control::connect(&compositor);
     let mut lever = compositor.lever_wayland();
 
-    // Open a window and a fullscreen-sized Agent drawer overlay right over it.
     let (mut app, win) = open_colored_window(
         &compositor,
         "com.crowbaros.Editor",
@@ -1332,7 +1267,6 @@ fn capture_outline_above_overlay_hidden_workspace_refusal_token_scoping_and_boun
         (300, 200),
         0xffff_3030,
     );
-    // Also open a popped-out Agent window and confirm it never appears in a thread's toplevel list.
     let mut agent_win_shell = compositor.shell();
     let popped_agent = agent_win_shell
         .open_toplevel("Agent", AGENT_APP_ID, (220, 160), 0xffaa_00ff)
@@ -1346,7 +1280,6 @@ fn capture_outline_above_overlay_hidden_workspace_refusal_token_scoping_and_boun
         Err(CaptureFailure::NotListed)
     ));
 
-    // Full-screen overlay drawer covers the entire output (including the window behind it).
     let mut drawer_shell = compositor.shell();
     drawer_shell.listen_to_keyboard().unwrap();
     let _drawer = drawer_shell
@@ -1377,7 +1310,6 @@ fn capture_outline_above_overlay_hidden_workspace_refusal_token_scoping_and_boun
         });
     };
 
-    // Token-bound one-shot grants: revoking tok-2 leaves tok-1 intact, and one capture consumes tok-1.
     human_key();
     assert_eq!(
         ask_reply(
@@ -1414,10 +1346,8 @@ fn capture_outline_above_overlay_hidden_workspace_refusal_token_scoping_and_boun
         matched.pixel_rgba(matched.width / 2, matched.height / 2),
         [0xff, 0x30, 0x30, 0xff]
     );
-    // Consuming tok-1 leaves no remaining grant for t-tok.
     assert!(matches!(t_tok.capture_window(&win_id), Err(CaptureFailure::NotListed)));
 
-    // Live frame MUST show the capture outline ABOVE the overlay drawer!
     let live = compositor.with(|state| {
         let out = state.outputs()[0].number;
         state.render_output(out).unwrap()
@@ -1431,8 +1361,6 @@ fn capture_outline_above_overlay_hidden_workspace_refusal_token_scoping_and_boun
         "window capture outline must render its distinct inner highlight ring above OVERLAY layers"
     );
 
-    // Capturing a shared window on another (hidden) workspace continues to work (#532),
-    // while an unshared thread is still refused.
     human_key();
     assert_eq!(
         ask_reply(
@@ -1464,8 +1392,6 @@ fn capture_outline_above_overlay_hidden_workspace_refusal_token_scoping_and_boun
         r#"{"reply":"ok"}"#
     );
 
-    // Oversized client window geometry + oversized wp_viewport destination (20000x10000)
-    // is bounded to MAX_CAPTURE_EDGE (8192x4096) BEFORE rendering without allocating 20000x10000.
     let viewporter = app.bind(wp_viewporter::NAME, 1).unwrap();
     let viewport = app.new_id(wp_viewport::NAME);
     app.request(
@@ -1506,7 +1432,6 @@ fn capture_outline_above_overlay_hidden_workspace_refusal_token_scoping_and_boun
     );
     t_ws.close_session(&huge_session).unwrap();
 
-    // Fractional output scale (1.5x = 180) scales window capture cleanly to 450x300.
     app.request(
         viewport.0,
         wp_viewport::Request::SetDestination {
@@ -1540,8 +1465,6 @@ fn capture_outline_above_overlay_hidden_workspace_refusal_token_scoping_and_boun
         "300x200 window at 1.5x scale must capture at 450x300"
     );
 
-    // Idle output hotplug pushes `{"event":"outputs",...}` immediately, and unplugging
-    // a pinned display pushes the updated list + auto-revokes its Display Allowance.
     let extra_output = compositor.with(|state| state.add_output("EXT-1", (1280, 720), 60_000));
     let mut saw_added_event = false;
     for _ in 0..16 {
@@ -1601,8 +1524,7 @@ fn native_window_capture_preserves_full_resolution_on_oversized_and_scaled_windo
     let mut lever = compositor.lever_wayland();
 
     let mut app = compositor.app();
-    // 3840x1200 logical window (red background), wider than 1920,
-    // via wp_viewport so we don't allocate a huge SHM buffer for the app.
+    // Use wp_viewport for 3840x1200 logical size without allocating a huge SHM buffer.
     let win = app.open_toplevel("WideZoom", "editor", (120, 60), 0xffcc_2211).unwrap();
     let viewporter = app.bind(wp_viewporter::NAME, 1).unwrap();
     let viewport = app.new_id(wp_viewport::NAME);
@@ -1633,7 +1555,6 @@ fn native_window_capture_preserves_full_resolution_on_oversized_and_scaled_windo
     )
     .unwrap();
 
-    // Place a green 200x150 subsurface at logical (2400, 300) inside the wide window.
     let child_surface = app.create_surface().unwrap();
     let child_sub = app.subsurface(child_surface, win.surface).unwrap();
     app.request(child_sub, wl_subsurface::Request::SetDesync).unwrap();
@@ -1644,7 +1565,6 @@ fn native_window_capture_preserves_full_resolution_on_oversized_and_scaled_windo
     app.request(win.surface, wl_surface::Request::Commit).unwrap();
     app.roundtrip().unwrap();
 
-    // Focus the Agent drawer so human_key() satisfies the share-grant gate.
     let mut drawer_shell = compositor.shell();
     drawer_shell.listen_to_keyboard().unwrap();
     let _drawer = drawer_shell
@@ -1668,7 +1588,6 @@ fn native_window_capture_preserves_full_resolution_on_oversized_and_scaled_windo
 
     let win_id = sorted_window_ids(&mut lever)[0].clone();
 
-    // Grant a window allowance to take multiple captures.
     compositor.with(|state| {
         state.handle_key_from(InputSource::Human, 28, true, 1);
         state.handle_key_from(InputSource::Human, 28, false, 2);
@@ -1686,15 +1605,11 @@ fn native_window_capture_preserves_full_resolution_on_oversized_and_scaled_windo
     let zoom_sock = lever.create_thread_socket("t-zoom").unwrap();
     let mut t_zoom = ThreadWayland::connect(&zoom_sock.path).unwrap();
 
-    // 1. Full capture of 3840x1200 window delivers native 3840x1200 pixels so Lever can crop
-    //    zoomed regions without losing resolution before its 1920px downscale.
     let full = t_zoom.capture_window(&win_id).expect("native 3840x1200 capture");
     assert_eq!((full.width, full.height), (3840, 1200));
     assert_eq!(full.pixel_rgba(2350, 250), [0xcc, 0x22, 0x11, 0xff]);
     assert_eq!(full.pixel_rgba(2500, 375), [0x11, 0xaa, 0x33, 0xff]);
 
-    // 2. At 1.5x fractional output scale (scale_120 = 180), native capture is 5760x1800 and
-    //    the subsurface at logical (2400, 300) aligns at physical (3600, 450).
     compositor.with(|state| {
         let out = state.outputs()[0].number;
         state.set_output_scale(out, 180).unwrap();

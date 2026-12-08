@@ -235,8 +235,7 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
                 popped: options.window,
             };
         });
-        // The shell always has its bar; the gallery has this, so that it
-        // goes on while the surface moves between the drawer and a window.
+        // Keep a dummy background layer open so GPUI does not exit while switching between drawer and window.
         let _ = cx.open_window(
             layer(
                 "gallery",
@@ -368,7 +367,7 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
             }
         }
         cx.refresh_windows();
-        // The thread is laid out by now: settle where it shows from.
+        // Defer scroll placement until initial layout completes.
         let place = if options.top {
             AgentEffect::ResetScroll
         } else {
@@ -665,7 +664,6 @@ fn after(said: &str, acts: Vec<Act>) -> Vec<Act> {
 }
 
 fn chrome_thread() -> ResumedThread {
-    // What the Agent said before it looked folds away with its acts.
     let looking = "I'll check which browser is the default now, and where that is set.";
     let mut first = turn(
         1,
@@ -762,7 +760,6 @@ fn request_act_thread() -> ResumedThread {
 }
 
 fn request_thread() -> ResumedThread {
-    // What the Agent says between its acts shows among them while it works.
     let looking = "I'll look at how your prompt is set.";
     let found = "The prompt comes from bash, not from the terminal, and Base uses Void's default. \
                  I'll set a shorter one in your `~/.bashrc`.";
@@ -876,7 +873,6 @@ fn trouble_thread() -> ResumedThread {
                 text: format!("{SUBAGENT_LOOKING}\n\n{SUBAGENT_FOUND}"),
             },
         ],
-        // What the subagent said before it searched shows among its acts.
         acts: vec![
             act("s1", "read", "/var/log/socklog/cron/current", ActState::Done, None),
             act("s2", "search", "restic in /var/log/socklog", ActState::Working, None),
@@ -1210,8 +1206,6 @@ fn home() -> AgentEvent {
 }
 
 fn dirs() -> AgentEvent {
-    // Lever lists the nearest folder that exists: for a project to be made
-    // in ~/Projects, that is ~/Projects.
     let entry = |name: &str| DirEntry {
         name: name.into(),
         path: format!("{HOME}/Projects/{name}"),
@@ -1337,7 +1331,6 @@ fn scene(name: &str) -> Scene {
                 TurnState::Working,
                 (12, 0),
             );
-            // Desktop did not change since Turn 1's baseline; unchanged turns carry no context chrome.
             second.context = None;
             second.share_requests = vec![ShareRequest {
                 id: "sh-1".into(),
@@ -2292,7 +2285,6 @@ fn scene(name: &str) -> Scene {
                     efforts(),
                     commands("t-site"),
                 ];
-                // As many waits as a thread may have.
                 let AgentEvent::Waits(mut many) = waits() else {
                     unreachable!("waits lists waits");
                 };
@@ -2367,8 +2359,7 @@ fn bar_options(args: Vec<String>) -> anyhow::Result<BarOptions> {
                     other => bail!("No theme {other}: dark, light, or warm-paper"),
                 }
             }
-            // The bar spans whatever display it is on; the flag is taken so a
-            // capture script can pass the drawer gallery's flags unchanged.
+            // Accept and ignore --display-width so capture scripts can share flags between bar and drawer.
             "--display-width" => {
                 let _: f32 = value.parse().context("--display-width takes pixels")?;
             }
@@ -2515,10 +2506,7 @@ pub fn run_bar(args: Vec<String>) -> anyhow::Result<()> {
             move |_, cx| cx.new(|_| chrome::Bar { model: bar_model }),
         );
         if scene == "menu" {
-            // Under t-build's chip, the second, since chips go in the order
-            // of their threads' IDs: past the bar's padding, the
-            // applications button, two dividers, the four numbered chips,
-            // and t-bank's chip.
+            // X offset (172px) aligns under the second workspace chip (t-build).
             crate::agent_workspaces::toggle_menu(model.clone(), "t-build".into(), 172., cx);
         }
         if scene == "themes" {
@@ -2560,8 +2548,7 @@ mod tests {
                     }
                     Then::ProjectSource(_) => AgentIntent::Action(ThreadAction::ToggleProjectBrowse),
                     Then::ProjectName(text) => AgentIntent::ProjectNameChanged(text.into()),
-                    // A row's menu and the field its title is named in are
-                    // the view's: the controller hears of neither.
+                    // ThreadMenu and Rename are view-local; verify the target thread exists without controller dispatch.
                     Then::ThreadMenu { thread, .. } | Then::Rename(thread) => {
                         assert!(
                             controller.state().threads.iter().any(|t| t.thread == thread),

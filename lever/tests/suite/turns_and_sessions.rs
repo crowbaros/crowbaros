@@ -43,7 +43,6 @@ fn thread_streams_answer_and_acts_and_persists_across_restart() {
 
     let mut lever = RunningLever::start_with_stub(&dir.0, uid, &script, None, None);
 
-    // Before any thread runs, harness is configured but not started.
     let mut peer = handshake(&lever.person);
     write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
     let status = read_frame(&mut peer).unwrap();
@@ -51,7 +50,6 @@ fn thread_streams_answer_and_acts_and_persists_across_restart() {
     assert_eq!(status["harness_started"], false);
     assert_eq!(status["harnesses"][0]["name"], "Stub");
 
-    // Start a thread with a message.
     write_frame(
         &mut peer,
         &json!({ "op": "send", "text": "List the files", "cwd": dir.0.to_str().unwrap() }),
@@ -86,14 +84,11 @@ fn thread_streams_answer_and_acts_and_persists_across_restart() {
         .filter(|e| e["event"] == "text")
         .filter_map(|e| e["text"].as_str())
         .collect();
-    // The words after the act come as a paragraph of their own.
     assert_eq!(combined, "Checking \n\ndone.");
 
-    // Harness is now started.
     write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
     assert_eq!(read_frame(&mut peer).unwrap()["harness_started"], true);
 
-    // List shows the thread with its updated title.
     write_frame(&mut peer, &json!({ "op": "list" })).unwrap();
     let listed = read_frame(&mut peer).unwrap();
     assert_eq!(listed["reply"], "list");
@@ -103,7 +98,6 @@ fn thread_streams_answer_and_acts_and_persists_across_restart() {
     assert_eq!(listed["threads"][0]["state"], "done");
     assert_eq!(listed["threads"][0]["working"], false);
 
-    // Stop Lever cleanly, restart, and read the thread from the database with no harness running.
     drop(peer);
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
@@ -123,7 +117,6 @@ fn thread_streams_answer_and_acts_and_persists_across_restart() {
     assert_eq!(turn["acts"][0]["state"], "done");
     assert_eq!(turn["acts"][0]["detail"], "Cargo.toml\nsrc");
 
-    // Reading the record did not start the harness.
     write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
     assert_eq!(read_frame(&mut peer).unwrap()["harness_started"], false);
 
@@ -175,7 +168,6 @@ fn unknown_update_is_kept_as_json_and_shown_plainly_and_post_turn_updates_are_re
     let sent = read_frame(&mut peer).unwrap();
     let thread_id = sent["thread"].as_str().unwrap().to_string();
 
-    // Collect live events through `done` and the two post-turn updates.
     let mut saw_during_note = false;
     let mut saw_done = false;
     let mut saw_after_note = false;
@@ -196,7 +188,6 @@ fn unknown_update_is_kept_as_json_and_shown_plainly_and_post_turn_updates_are_re
     }
     assert!(saw_during_note);
 
-    // Resume returns both notes and the post-turn act update.
     write_frame(&mut peer, &json!({ "op": "resume", "thread": thread_id })).unwrap();
     let resumed = read_frame(&mut peer).unwrap();
     let turn = &resumed["turns"][0];
@@ -206,7 +197,6 @@ fn unknown_update_is_kept_as_json_and_shown_plainly_and_post_turn_updates_are_re
     assert_eq!(turn["acts"][0]["state"], "done");
     assert_eq!(turn["acts"][0]["detail"], "finished after turn");
 
-    // Verify the database kept the JSON of each unknown update.
     let conn = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
     let mut stmt = conn
         .prepare("SELECT raw_json, plain_text, after_turn FROM notes WHERE thread_id = ?1 ORDER BY seq ASC")
@@ -257,7 +247,6 @@ fn two_threads_work_concurrently_on_two_harnesses_and_stop_cancels_the_turn() {
     let mut peer_a = handshake(&lever.person);
     let mut peer_b = handshake(&lever.person);
 
-    // Thread A starts and stalls mid-turn.
     write_frame(
         &mut peer_a,
         &json!({ "op": "send", "text": "Run slow task", "cwd": dir.0.to_str().unwrap() }),
@@ -272,7 +261,6 @@ fn two_threads_work_concurrently_on_two_harnesses_and_stop_cancels_the_turn() {
         }
     }
 
-    // While Thread A is still working, Thread B starts and finishes independently.
     write_frame(
         &mut peer_b,
         &json!({ "op": "send", "text": "Run fast task", "cwd": dir.0.to_str().unwrap() }),
@@ -294,7 +282,6 @@ fn two_threads_work_concurrently_on_two_harnesses_and_stop_cancels_the_turn() {
     }
     assert_eq!(b_text, "Fast result.");
 
-    // List shows Thread A working and Thread B done.
     write_frame(&mut peer_b, &json!({ "op": "list" })).unwrap();
     let listed = read_frame(&mut peer_b).unwrap();
     let threads = listed["threads"].as_array().unwrap();
@@ -303,7 +290,6 @@ fn two_threads_work_concurrently_on_two_harnesses_and_stop_cancels_the_turn() {
     assert_eq!(row_a["working"], true);
     assert_eq!(row_b["working"], false);
 
-    // Stop Thread A and verify it finishes as `stopped` and sent `session/cancel` to the harness.
     write_frame(&mut peer_a, &json!({ "op": "stop", "thread": thread_a, "turn": 1 })).unwrap();
     let mut saw_ok = false;
     let mut saw_stopped = false;
@@ -316,7 +302,6 @@ fn two_threads_work_concurrently_on_two_harnesses_and_stop_cancels_the_turn() {
         }
     }
 
-    // Verify two harness processes served the two threads and received `session/cancel`.
     let rpc_lines: Vec<Value> = std::fs::read_to_string(&rpc_log)
         .unwrap()
         .lines()
@@ -362,12 +347,9 @@ fn no_harness_id_or_message_type_appears_on_levers_sockets() {
         "in_progress",
         "vendor_secret_tag",
         "acp-secret-tool-99-zzz",
-        // What follows the ID Lever knows, were only that part taken out.
-        // Not hex, so none of Lever's own IDs can hold it by chance.
         "-zzz",
     ];
-    // Lever names notes, acts, and threads with random hex after a dash, so
-    // a fragment that a dash and hex alone make could be one of those.
+    // Non-hex suffix prevents false matches against Lever's dash-hex generated IDs.
     for bad in &forbidden {
         if let Some(rest) = bad.strip_prefix('-') {
             assert!(
@@ -385,12 +367,9 @@ fn no_harness_id_or_message_type_appears_on_levers_sockets() {
                     "steps": [
                         { "kind": "act", "id": "acp-secret-tool-99", "tool_kind": "execute", "title": "Run check", "status": "in_progress" },
                         { "kind": "act_update", "id": "acp-secret-tool-99", "status": "completed", "content": "ok" },
-                        // An act with nothing to show but the harness's own raw value.
                         { "kind": "act", "id": "acp-secret-tool-100", "tool_kind": "other", "title": "Probe", "status": "completed",
                           "raw_output": { "sessionId": "acp-secret-session-1", "toolCallId": "acp-secret-tool-100", "exit": 0 } },
                         { "kind": "unknown", "update": { "sessionUpdate": "vendor_secret_tag", "summary": "Plain note" } },
-                        // An update that names a tool call Lever has seen no act for.
-                        // Its ID begins with one Lever does know, and all of it is taken out.
                         { "kind": "unknown", "update": { "sessionUpdate": "vendor_secret_tag", "toolCallId": "acp-secret-tool-99-zzz",
                           "message": "Waiting on acp-secret-tool-99-zzz" } },
                         { "kind": "text", "text": "All good." }
@@ -430,7 +409,6 @@ fn no_harness_id_or_message_type_appears_on_levers_sockets() {
         }
     }
 
-    // Trigger an error whose raw message mentions harness IDs.
     write_frame(
         &mut peer,
         &json!({ "op": "send", "thread": thread_id, "text": "Second" }),
@@ -479,8 +457,6 @@ fn harness_starts_on_demand_stops_when_idle_and_restarts_for_next_turn() {
     std::fs::write(
         &script,
         serde_json::to_string(&json!({
-            // What the harness replays of a session as it loads it. Lever has
-            // all of it in its own record already.
             "load_replay": [
                 { "kind": "text", "text": "REPLAYED ANSWER" },
                 { "kind": "act", "id": "acp-replayed-call", "title": "Replayed act", "status": "completed" },
@@ -501,7 +477,6 @@ fn harness_starts_on_demand_stops_when_idle_and_restarts_for_next_turn() {
     write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
     assert_eq!(read_frame(&mut peer).unwrap()["harness_started"], false);
 
-    // Turn 1 starts the harness.
     write_frame(
         &mut peer,
         &json!({ "op": "send", "text": "SUPER_SECRET_PERSON_TEXT", "cwd": dir.0.to_str().unwrap() }),
@@ -514,7 +489,6 @@ fn harness_starts_on_demand_stops_when_idle_and_restarts_for_next_turn() {
     write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
     assert_eq!(read_frame(&mut peer).unwrap()["harness_started"], true);
 
-    // Wait for the idle timeout to stop the harness.
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
         write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
@@ -525,7 +499,6 @@ fn harness_starts_on_demand_stops_when_idle_and_restarts_for_next_turn() {
         std::thread::sleep(Duration::from_millis(30));
     }
 
-    // Turn 2 on the same thread starts a fresh harness and loads the session.
     write_frame(
         &mut peer,
         &json!({ "op": "send", "thread": thread_id, "text": "Again" }),
@@ -546,12 +519,8 @@ fn harness_starts_on_demand_stops_when_idle_and_restarts_for_next_turn() {
         "resuming on a restarted harness should call session/load: {rpc_text}"
     );
 
-    // The session was picked up again, so nothing says it began afresh, and
-    // what the harness replayed as it loaded is in the record once.
     write_frame(&mut peer, &json!({ "op": "resume", "thread": thread_id })).unwrap();
     let resumed = read_frame(&mut peer).unwrap();
-    // A stub that starts again begins its script again, so both turns got
-    // the script's first answer.
     for turn in resumed["turns"].as_array().unwrap() {
         assert_eq!(turn["answer"], "First turn.", "{resumed}");
         assert_eq!(turn["acts"], json!([]), "{resumed}");
@@ -597,7 +566,6 @@ fn harness_crash_and_lever_kill_record_interrupted_turns() {
     let mut lever = RunningLever::start_with_stub(&dir.0, uid, &script, None, None);
     let mut peer = handshake(&lever.person);
 
-    // Case 1: harness crashes mid-turn.
     write_frame(
         &mut peer,
         &json!({ "op": "send", "text": "Please crash now", "cwd": dir.0.to_str().unwrap() }),
@@ -614,7 +582,6 @@ fn harness_crash_and_lever_kill_record_interrupted_turns() {
     write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
     assert_eq!(read_frame(&mut peer).unwrap()["harness_started"], false);
 
-    // Case 2: Lever itself is killed mid-turn.
     write_frame(
         &mut peer,
         &json!({ "op": "send", "thread": thread_id, "text": "Please stall for kill" }),
@@ -631,7 +598,6 @@ fn harness_crash_and_lever_kill_record_interrupted_turns() {
     drop(peer);
     lever.kill_and_wait();
 
-    // Restart Lever: turn 2 is recorded as interrupted, and turn 1 remains interrupted.
     let mut restarted = RunningLever::start_with_stub(&dir.0, uid, &script, None, None);
     let mut peer = handshake(&restarted.person);
     write_frame(&mut peer, &json!({ "op": "resume", "thread": thread_id })).unwrap();
@@ -785,8 +751,6 @@ fn lever_speaks_every_message_documented_in_readme() {
         )
     );
 
-    // Exercise Lever against the stub harness and verify it produces every
-    // documented reply and event.
     let dir = TempDir::new();
     let uid = my_uid();
     let script = dir.0.join("script.json");
@@ -973,9 +937,6 @@ fn lever_speaks_every_message_documented_in_readme() {
                   replies: &mut std::collections::BTreeMap<String, Value>,
                   events: &mut std::collections::BTreeMap<String, Value>|
      -> Value {
-        // The first of each is kept. Of `thread-updated` and `commands`, it
-        // is the first that says what the README's says: the title, and a
-        // thread's commands.
         if let Some(r) = v.get("reply").and_then(Value::as_str) {
             replies.entry(r.to_string()).or_insert_with(|| v.clone());
         }
@@ -992,7 +953,6 @@ fn lever_speaks_every_message_documented_in_readme() {
         v
     };
 
-    // status + error + set-free-models + models
     write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
     record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
     write_frame(&mut peer, &json!({ "op": "unsupported-op" })).unwrap();
@@ -1001,8 +961,7 @@ fn lever_speaks_every_message_documented_in_readme() {
     record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
     write_frame(&mut peer, &json!({ "op": "models" })).unwrap();
     record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
-    // efforts + commands, asked until the harness has named its commands, so
-    // none comes as an event of its own once this peer watches.
+    // Poll `commands` until known so a delayed `commands` event does not fire after `watch`.
     write_frame(&mut peer, &json!({ "op": "efforts", "model": "stub/stub-1" })).unwrap();
     record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
     wait_until("the harness to name its commands", || {
@@ -1022,7 +981,6 @@ fn lever_speaks_every_message_documented_in_readme() {
         record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
     }
 
-    // Turn 1: send -> message, commands, act, note, thread-updated, text, done
     write_frame(
         &mut peer,
         &json!({ "op": "send", "thread": null, "text": "List the files", "cwd": dir.0.to_str().unwrap() }),
@@ -1042,7 +1000,6 @@ fn lever_speaks_every_message_documented_in_readme() {
         }
     }
 
-    // A turn that asks: request, answer -> ok, done
     write_frame(
         &mut peer,
         &json!({ "op": "send", "thread": thread_id, "text": "Ask first" }),
@@ -1067,7 +1024,6 @@ fn lever_speaks_every_message_documented_in_readme() {
         }
     }
 
-    // set-effort + set-model + set-mode + set-default-mode + list + resume
     write_frame(
         &mut peer,
         &json!({ "op": "set-effort", "thread": thread_id, "effort": "high" }),
@@ -1103,8 +1059,6 @@ fn lever_speaks_every_message_documented_in_readme() {
         record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
     }
 
-    // The thread sets a wait that outlasts its turn: waits + wait, and the
-    // person ends it: end-wait -> ok.
     write_frame(&mut peer, &json!({ "op": "waits", "watch": true })).unwrap();
     while !seen_replies.contains_key("waits") {
         record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
@@ -1132,7 +1086,6 @@ fn lever_speaks_every_message_documented_in_readme() {
         }
     }
 
-    // Turn 4: stop -> ok + stopped
     write_frame(
         &mut peer,
         &json!({ "op": "send", "thread": thread_id, "text": "Stall" }),
@@ -1144,7 +1097,6 @@ fn lever_speaks_every_message_documented_in_readme() {
             break;
         }
     }
-    // A message sent while it works is steered into it: steered + steered.
     write_frame(
         &mut peer,
         &json!({ "op": "send", "thread": thread_id, "text": "Also check the docs" }),
@@ -1153,8 +1105,6 @@ fn lever_speaks_every_message_documented_in_readme() {
     while !seen_replies.contains_key("steered") || !seen_events.contains_key("steered") {
         record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
     }
-    // One the harness does not take waits behind the turn: queued + queued,
-    // and the person takes it back: unqueue -> ok.
     write_frame(
         &mut peer,
         &json!({ "op": "send", "thread": thread_id, "text": "Then run the tests" }),
@@ -1175,20 +1125,17 @@ fn lever_speaks_every_message_documented_in_readme() {
             break;
         }
     }
-    // Turn 4, after the turn that set a wait.
     write_frame(&mut peer, &json!({ "op": "stop", "thread": thread_id, "turn": 4 })).unwrap();
     while !seen_replies.contains_key("ok") || !seen_events.contains_key("stopped") {
         record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
     }
 
-    // Turn 3: failed
     write_frame(&mut peer, &json!({ "op": "send", "thread": thread_id, "text": "Fail" })).unwrap();
     record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
     while !seen_events.contains_key("failed") {
         record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
     }
 
-    // Turn 4: interrupted
     write_frame(
         &mut peer,
         &json!({ "op": "send", "thread": thread_id, "text": "Crash" }),
@@ -1225,7 +1172,6 @@ fn lever_speaks_every_message_documented_in_readme() {
     assert_eq!(seen_reply_names, doc_replies);
     assert_eq!(seen_event_names, doc_events);
 
-    // Every documented reply and event block's top-level keys must match what Lever emits.
     for block in &blocks {
         if let Some(name) = block.get("reply").and_then(Value::as_str) {
             let actual = &seen_replies[name];
@@ -1287,7 +1233,6 @@ fn reused_tool_call_id_short_id_in_answer_and_error_on_cancel_are_handled_correc
     let mut lever = RunningLever::start_with_stub(&dir.0, uid, &script, None, None);
     let mut peer = handshake(&lever.person);
 
-    // Turn 1: short tool ID "c1" must not corrupt "vec1" in the answer.
     write_frame(
         &mut peer,
         &json!({ "op": "send", "text": "One", "cwd": dir.0.to_str().unwrap() }),
@@ -1309,7 +1254,6 @@ fn reused_tool_call_id_short_id_in_answer_and_error_on_cancel_are_handled_correc
     }
     assert_eq!(t1_text, "Use vec1 here.");
 
-    // Turn 2: reusing harness tool call ID "c1" creates a new act on turn 2 without overwriting turn 1's act.
     write_frame(&mut peer, &json!({ "op": "send", "thread": thread_id, "text": "Two" })).unwrap();
     assert_eq!(read_frame(&mut peer).unwrap()["turn"], 2);
     let mut t2_act_id = String::new();
@@ -1324,7 +1268,6 @@ fn reused_tool_call_id_short_id_in_answer_and_error_on_cancel_are_handled_correc
     }
     assert_ne!(t1_act_id, t2_act_id, "turn 2 must get its own Lever act ID");
 
-    // Turn 3: harness answering `session/cancel` with a JSON-RPC error still finishes as `stopped`.
     write_frame(
         &mut peer,
         &json!({ "op": "send", "thread": thread_id, "text": "Three" }),
@@ -1349,7 +1292,6 @@ fn reused_tool_call_id_short_id_in_answer_and_error_on_cancel_are_handled_correc
         }
     }
 
-    // Verify all three turns and both acts are intact in the resumed record.
     write_frame(&mut peer, &json!({ "op": "resume", "thread": thread_id })).unwrap();
     let resumed = read_frame(&mut peer).unwrap();
     assert_eq!(resumed["turns"][0]["acts"][0]["title"], "First act");
@@ -1365,8 +1307,6 @@ fn reused_tool_call_id_short_id_in_answer_and_error_on_cancel_are_handled_correc
 #[test]
 fn a_session_id_the_harness_gives_twice_is_one_threads_alone() {
     let dir = TempDir::new();
-    // A prefix of the script's own has every stub process count its sessions
-    // from one, so a harness started again gives out IDs it gave before.
     let script = write_script(
         &dir.0,
         &json!({
@@ -1386,15 +1326,10 @@ fn a_session_id_the_harness_gives_twice_is_one_threads_alone() {
     let mut lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, None);
     let mut peer = handshake(&lever.person);
 
-    // The first harness gives thread A session 1, then ends.
     let (a, turn) = send(&mut peer, None, "A one");
     assert_eq!(text_of(&turn_events(&mut peer, &a, turn)), "A1.");
     end_thread_harness(&mut peer, &a);
 
-    // Thread B's harness gives session 1 to thread B (which is now live on B).
-    // Thread A cannot load session 1 while B holds it; because A's own new
-    // harness also starts counting at 1 and hands out session 1 again, Lever
-    // refuses the duplicate across harnesses rather than sharing B's session.
     let (b, turn) = send(&mut peer, None, "B one");
     assert_eq!(text_of(&turn_events(&mut peer, &b, turn)), "B1.");
     let (_, turn) = send(&mut peer, Some(&a), "A two");
@@ -1406,7 +1341,6 @@ fn a_session_id_the_harness_gives_twice_is_one_threads_alone() {
         "{end}"
     );
 
-    // B's next answer is still its own, untouched.
     let (_, turn) = send(&mut peer, Some(&b), "B two");
     assert_eq!(text_of(&turn_events(&mut peer, &b, turn)), "B2.");
     let record_b = resume(&mut peer, &b);
@@ -1414,10 +1348,6 @@ fn a_session_id_the_harness_gives_twice_is_one_threads_alone() {
     assert_eq!(record_b["turns"][1]["answer"], "B2.", "{record_b}");
     assert_eq!(record_b["turns"][1]["notes"], json!([]), "{record_b}");
 
-    // Once B's and A's harnesses end, A starts a fresh harness: A cannot load
-    // session 1 (it is shared with B in the record) so A starts afresh with a
-    // note and gets session 1; then a new thread C whose harness also hands out
-    // session 1 fails while A holds it.
     assert_eq!(
         ask_lever(&mut peer, json!({ "op": "archive", "thread": b }))["reply"],
         "archived"
@@ -1520,10 +1450,6 @@ fn a_session_that_fails_after_its_turn_was_stopped_fails_the_turn_that_waits_and
             .count()
     };
 
-    // A turn is stopped while the harness still has its request for a
-    // session, and nothing more is sent. When the harness says there is no
-    // session, no turn waits for one: the turn stays stopped, and nobody is
-    // told it failed.
     let (alone, _) = send(&mut peer, None, "Alone");
     wait_until("the harness to be asked for a session", || session_requests() == 1);
     write_frame(&mut peer, &json!({ "op": "stop", "thread": alone, "turn": 1 })).unwrap();
@@ -1536,14 +1462,11 @@ fn a_session_that_fails_after_its_turn_was_stopped_fails_the_turn_that_waits_and
     });
     assert_eq!(record["turns"][0]["state"], "stopped", "{record}");
 
-    // Turn 1 of another thread is stopped in the same way.
     let (thread, _) = send(&mut peer, None, "One");
     wait_until("the harness to be asked for a session", || session_requests() == 2);
     write_frame(&mut peer, &json!({ "op": "stop", "thread": thread, "turn": 1 })).unwrap();
     read_until(&mut peer, |frame| frame["event"] == "stopped" && frame["turn"] == 1);
 
-    // Turn 2 waits for that same session. When the harness says there is
-    // none, turn 2 fails, and turn 1 stays as the person left it.
     let (_, turn) = send(&mut peer, Some(&thread), "Two");
     assert_eq!(turn, 2);
     let failed = read_until(&mut peer, |frame| frame["event"] == "failed");
@@ -1555,7 +1478,6 @@ fn a_session_that_fails_after_its_turn_was_stopped_fails_the_turn_that_waits_and
     assert_eq!(record["turns"][1]["state"], "failed", "{record}");
     assert_eq!(record["working"], false, "{record}");
 
-    // The thread takes another message: no turn of it was left working.
     let (_, turn) = send(&mut peer, Some(&thread), "Three");
     assert_eq!(turn_events(&mut peer, &thread, turn).last().unwrap()["event"], "failed");
 
@@ -1573,8 +1495,6 @@ fn a_peer_that_reads_none_of_a_threads_events_is_closed_and_the_thread_goes_on()
     let script = write_script(&dir.0, &json!({ "turns": [{ "steps": steps }] }));
     let mut lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, None);
 
-    // One peer begins the turn and reads nothing more. Another watches the
-    // same thread and reads all of it.
     let mut stalled = handshake(&lever.person);
     let (thread, turn) = send(&mut stalled, None, "Say a great deal");
     let mut reader = handshake(&lever.person);
@@ -1583,8 +1503,6 @@ fn a_peer_that_reads_none_of_a_threads_events_is_closed_and_the_thread_goes_on()
     assert_eq!(events.last().unwrap()["event"], "done");
     assert_eq!(text_of(&events).len(), PIECE * PIECES);
 
-    // Lever did not keep the whole answer in memory for the peer that read
-    // nothing: it closed it, and said why.
     wait_until("the stalled peer to be closed", || {
         lever
             .log_text()
@@ -1605,7 +1523,6 @@ fn a_peer_that_reads_none_of_a_threads_events_is_closed_and_the_thread_goes_on()
         "the stalled peer was sent everything: {got} bytes"
     );
 
-    // The record has what that peer missed, for when it comes back.
     let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
     let (state, saved): (String, i64) = db
         .query_row("SELECT state, length(answer) FROM turns", [], |row| {
@@ -1640,13 +1557,10 @@ fn a_turn_the_database_did_not_take_fails_and_its_end_is_saved_when_the_database
     let (thread, turn) = send(&mut peer, None, "Say two things");
     read_until(&mut peer, |frame| frame["event"] == "text");
 
-    // The database stops taking writes to its turns partway through the answer.
     let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
     db.busy_timeout(Duration::from_secs(5)).unwrap();
     db.execute_batch("ALTER TABLE turns RENAME TO turns_away").unwrap();
 
-    // The rest of the answer still reaches who is watching, and the turn
-    // ends as failed, because the record does not have all of it.
     let events = turn_events(&mut peer, &thread, turn);
     assert_eq!(text_of(&events), "Lost.", "{events:?}");
     let end = events.last().unwrap();
@@ -1656,8 +1570,6 @@ fn a_turn_the_database_did_not_take_fails_and_its_end_is_saved_when_the_database
         lever.log_text().contains(" error: storage: ")
     });
 
-    // When the database takes writes again, Lever saves how the turn ended,
-    // and the thread is not left working.
     db.execute_batch("ALTER TABLE turns_away RENAME TO turns").unwrap();
     wait_until("the turn's end to be saved", || {
         resume(&mut peer, &thread)["turns"][0]["state"] == "failed"
@@ -1694,7 +1606,6 @@ fn a_turn_working_when_lever_is_told_to_stop_is_interrupted_in_the_record_it_lea
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 
-    // Read with no Lever running: the database it closed says how the turn ended.
     let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
     let (state, ended): (String, Option<i64>) = db
         .query_row("SELECT state, ended_at FROM turns", [], |row| {
@@ -1723,7 +1634,6 @@ fn a_harness_failure_is_a_failure_though_the_person_had_asked_to_stop() {
     let (thread, turn) = send(&mut peer, None, "Work");
     read_until(&mut peer, |frame| frame["event"] == "text");
 
-    // The harness answers the stop with an error that is not a cancellation.
     write_frame(&mut peer, &json!({ "op": "stop", "thread": thread, "turn": turn })).unwrap();
     let end = turn_events(&mut peer, &thread, turn).pop().unwrap();
     assert_eq!(end["event"], "failed", "{end}");
@@ -1774,8 +1684,6 @@ fn a_session_id_the_record_has_for_two_threads_is_loaded_for_neither() {
     let mut lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, Some(&rpc_log), None);
     let mut peer = handshake(&lever.person);
 
-    // One harness gives thread A session 1, and after it ends the next gives
-    // thread B the same ID, then ends too.
     let (a, turn) = send(&mut peer, None, "A one");
     assert_eq!(text_of(&turn_events(&mut peer, &a, turn)), "A1.");
     end_thread_harness(&mut peer, &a);
@@ -1783,9 +1691,6 @@ fn a_session_id_the_record_has_for_two_threads_is_loaded_for_neither() {
     assert_eq!(text_of(&turn_events(&mut peer, &b, turn)), "B1.");
     end_thread_harness(&mut peer, &b);
 
-    // What a harness holds under that ID now is B's, if it is anyone's. A
-    // does not load it: A is given a new session, and a note that says so.
-    // Once A's harness ends, that ID was given to A, so B has lost it in turn.
     for (thread, message, answer) in [(&a, "A two", "A2."), (&b, "B two", "B2.")] {
         let (_, turn) = send(&mut peer, Some(thread), message);
         let events = turn_events(&mut peer, thread, turn);
@@ -1830,9 +1735,6 @@ fn a_session_id_one_thread_is_loading_is_not_given_to_another() {
     assert_eq!(text_of(&turn_events(&mut peer, &a, turn)), "A1.");
     end_thread_harness(&mut peer, &a);
 
-    // A's new harness is slow to load A's session, 1, and meanwhile B's
-    // harness gives the same ID to a new thread. That thread's turn fails:
-    // the session is A's, and while it loads Lever takes none of its updates.
     let (_, turn_a) = send(&mut peer, Some(&a), "A two");
     wait_until("the harness to be asked to load A's session", || {
         std::fs::read_to_string(&rpc_log)
@@ -1899,14 +1801,11 @@ fn a_harness_that_ends_while_the_database_takes_no_writes_still_interrupts_its_t
     let (thread, turn) = send(&mut peer, None, "Now crash");
     read_until(&mut peer, |frame| frame["event"] == "text");
 
-    // No turn's state can be written when the harness ends.
     let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
     refuse_writes(&db, "UPDATE OF state ON turns");
     let end = turn_events(&mut peer, &thread, turn).pop().unwrap();
     assert_eq!(end["event"], "interrupted", "who is watching is told all the same");
 
-    // When the database takes writes again, the record gets the turn's end,
-    // and the thread takes another message.
     db.execute_batch("DROP TRIGGER refused").unwrap();
     wait_until("the turn's end to be saved", || {
         resume(&mut peer, &thread)["turns"][0]["state"] == "interrupted"
@@ -1927,8 +1826,6 @@ fn a_message_the_database_takes_only_part_of_begins_no_turn() {
     let (thread, turn) = send(&mut peer, None, "First");
     turn_events(&mut peer, &thread, turn);
 
-    // The database takes a new turn and a new thread, and refuses the
-    // timestamp that is written after them.
     let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
     refuse_writes(&db, "UPDATE OF updated_at ON threads");
     for request in [
@@ -1941,8 +1838,6 @@ fn a_message_the_database_takes_only_part_of_begins_no_turn() {
     }
     db.execute_batch("DROP TRIGGER refused").unwrap();
 
-    // Neither left anything behind: no second thread, and no turn that is
-    // working in the record with nothing working on it.
     write_frame(&mut peer, &json!({ "op": "list" })).unwrap();
     let listed = read_until(&mut peer, |frame| frame.get("reply").is_some());
     assert_eq!(listed["threads"].as_array().unwrap().len(), 1, "{listed}");
@@ -1984,20 +1879,15 @@ fn many_requests_for_a_long_record_from_a_peer_that_reads_nothing_are_answered_a
     assert_eq!(turn_events(&mut first, &thread, turn).last().unwrap()["event"], "done");
     drop(first);
 
-    // A peer asks for the 1.5 MiB record many times over in one write, says
-    // it will send no more, and reads nothing. The replies come to 96 MiB.
     let mut peer = handshake(&lever.person);
     let request = encode_frame(&json!({ "op": "resume", "thread": thread }));
     peer.write_all(&request.repeat(REQUESTS)).unwrap();
     peer.shutdown(std::net::Shutdown::Write).unwrap();
     std::thread::sleep(Duration::from_millis(500));
 
-    // Lever has answered only as far as the mark, and holds the rest of the
-    // requests, not their replies.
     let held = resident_kib(lever.pid());
     assert!(held < 40 * 1024, "Lever holds {held} KiB for a peer that reads nothing");
 
-    // Every request is answered as the peer reads, and then Lever closes.
     for n in 0..REQUESTS {
         let reply = read_frame(&mut peer).unwrap_or_else(|err| panic!("reply {n} was lost: {err}"));
         assert_eq!(reply["reply"], "resumed", "reply {n}");
@@ -2026,8 +1916,6 @@ fn a_harness_that_writes_a_line_with_no_end_is_stopped_and_its_turn_interrupted(
                     "stall": true
                 },
                 {
-                    // As long a line as Lever takes with no end, and then,
-                    // once Lever has read that, an update that ends it.
                     "match": "To the brim",
                     "steps": [
                         { "kind": "flood", "bytes": MAX_LINE },
@@ -2057,8 +1945,6 @@ fn a_harness_that_writes_a_line_with_no_end_is_stopped_and_its_turn_interrupted(
     assert!(resident_kib(lever.pid()) < 60 * 1024, "Lever kept the line");
     assert_eq!(stopped_for_it(&lever), 1, "{}", lever.log_text());
 
-    // A line that is too long is too long wherever its end falls in what
-    // Lever reads.
     let (thread, turn) = send(&mut peer, None, "To the brim");
     let events = turn_events(&mut peer, &thread, turn);
     assert_eq!(events.last().unwrap()["event"], "interrupted", "{events:?}");
@@ -2080,7 +1966,6 @@ fn one_event_longer_than_the_backlog_reaches_a_peer_that_reads() {
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Say it all at once");
 
-    // The peer reads as fast as it is sent to. It is behind on nothing.
     let mut got = 0;
     loop {
         let frame = read_frame_up_to(&mut peer, 2 * LONG)
@@ -2126,10 +2011,6 @@ fn a_session_the_record_did_not_take_is_not_used() {
     assert_eq!(text_of(&turn_events(&mut peer, &a, turn)), "A1.");
     end_thread_harness(&mut peer, &a);
 
-    // The next harness gives thread B the ID the record has for A, and the
-    // database does not take the write that makes it B's. B's turn fails,
-    // and its message never reaches the harness: with the ID still A's in
-    // the record, A would load at a later start what B had said.
     let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
     refuse_writes(&db, "UPDATE OF harness_session_id ON threads");
     let (b, turn) = send(&mut peer, None, "B unsaved");
@@ -2139,8 +2020,6 @@ fn a_session_the_record_did_not_take_is_not_used() {
     db.execute_batch("DROP TRIGGER refused").unwrap();
     assert!(!std::fs::read_to_string(&rpc_log).unwrap().contains("B unsaved"));
 
-    // B's next turn is given a session the record takes (acp-twice-2 on B's
-    // harness), and A loads its own (acp-twice-1).
     let (_, turn) = send(&mut peer, Some(&b), "B saved");
     assert_eq!(text_of(&turn_events(&mut peer, &b, turn)), "B1.");
     end_thread_harness(&mut peer, &b);
@@ -2165,14 +2044,11 @@ fn a_turn_whose_end_waits_to_be_saved_has_ended_for_whoever_asks() {
     let (thread, turn) = send(&mut peer, None, "Wait");
     read_until(&mut peer, |frame| frame["event"] == "text");
 
-    // The turn is stopped while the database takes no turn's state.
     let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
     refuse_writes(&db, "UPDATE OF state ON turns");
     write_frame(&mut peer, &json!({ "op": "stop", "thread": thread, "turn": turn })).unwrap();
     assert_eq!(turn_events(&mut peer, &thread, turn).pop().unwrap()["event"], "stopped");
 
-    // A peer that comes now was not there for that event, and none will say
-    // it again: the record it is given, and the list, say the turn stopped.
     let mut late = handshake(&lever.person);
     let record = resume(&mut late, &thread);
     assert_eq!(record["turns"][0]["state"], "stopped", "{record}");
@@ -2182,8 +2058,6 @@ fn a_turn_whose_end_waits_to_be_saved_has_ended_for_whoever_asks() {
     assert_eq!(listed["threads"][0]["state"], "stopped", "{listed}");
     assert_eq!(listed["threads"][0]["working"], false, "{listed}");
 
-    // The thread is not working, and its next message is not taken either
-    // until the record has how the turn ended. Lever says which it is.
     write_frame(&mut late, &json!({ "op": "send", "thread": thread, "text": "Go on" })).unwrap();
     let refused = read_frame(&mut late).unwrap();
     assert_eq!(refused["code"], "storage-error", "{refused}");
@@ -2192,8 +2066,6 @@ fn a_turn_whose_end_waits_to_be_saved_has_ended_for_whoever_asks() {
         "Lever is still saving how this thread's last turn ended."
     );
 
-    // Once the database takes writes, the next message is taken at once,
-    // with no wait for Lever to try the save again on its own.
     db.execute_batch("DROP TRIGGER refused").unwrap();
     let (_, turn) = send(&mut late, Some(&thread), "Go on");
     assert_eq!(turn, 2);
@@ -2212,7 +2084,6 @@ fn a_peer_that_sends_and_resumes_at_once_is_told_of_the_new_turn_once() {
     let (thread, turn) = send(&mut peer, None, "One");
     turn_events(&mut peer, &thread, turn);
 
-    // A message and a request for the record, in one write.
     let mut both = encode_frame(&json!({ "op": "send", "thread": thread, "text": "Two" }));
     both.extend(encode_frame(&json!({ "op": "resume", "thread": thread })));
     peer.write_all(&both).unwrap();
@@ -2223,8 +2094,6 @@ fn a_peer_that_sends_and_resumes_at_once_is_told_of_the_new_turn_once() {
         frames.push(read_frame(&mut peer).unwrap());
     }
 
-    // The new turn's message comes as an event before the record that has
-    // it, and not again after.
     let at = |found: &dyn Fn(&Value) -> bool| frames.iter().position(found);
     let messages = frames.iter().filter(|frame| frame["event"] == "message").count();
     let message = at(&|frame| frame["event"] == "message").expect("the message");
@@ -2233,8 +2102,6 @@ fn a_peer_that_sends_and_resumes_at_once_is_told_of_the_new_turn_once() {
     assert!(message < record, "the record came before the event it has: {frames:?}");
     assert_eq!(frames[record]["turns"][1]["message"], "Two", "{frames:?}");
 
-    // So with the answer, however much of it the harness had given by then:
-    // what the record has and what comes after it are the answer, once.
     let after: String = text_of(&frames[record..]);
     let in_record = frames[record]["turns"][1]["answer"].as_str().unwrap();
     assert_eq!(format!("{in_record}{after}"), "stub echo: Two", "{frames:?}");
@@ -2318,15 +2185,12 @@ fn a_long_event_a_peer_has_read_gives_it_no_more_room_to_fall_behind() {
             .contains("connection: closed, the person left more than 4 MiB of events unread")
     };
 
-    // A peer lets a 6 MiB event and three of 1 MiB wait for it. That is
-    // within 4 MiB over the longest of them, so it is kept.
+    // Within 4 MiB over the longest queued event (6 MiB), so Lever keeps the peer.
     let mut peer = handshake(&lever.person);
     send(&mut peer, None, "Say a great deal");
     std::thread::sleep(Duration::from_millis(700));
     assert!(!closed(&lever), "{}", lever.log_text());
 
-    // It reads the long event, and then nothing. Events were waiting behind
-    // that one all along, so it never had none waiting.
     loop {
         let frame = read_frame_up_to(&mut peer, 8 * MIB).unwrap();
         if frame["event"] == "text" {
@@ -2335,9 +2199,7 @@ fn a_long_event_a_peer_has_read_gives_it_no_more_room_to_fall_behind() {
         }
     }
 
-    // Four more events of 1 MiB come. With the three it left, that is more
-    // than 4 MiB over the longest still waiting, which is 1 MiB: the event
-    // it has taken no longer counts for it.
+    // Once 6 MiB is read, 7 MiB of 1 MiB events exceeds 4 MiB over the new longest (1 MiB).
     wait_until("the peer that stopped reading to be closed", || closed(&lever));
 
     lever.signal(libc::SIGTERM);
@@ -2350,10 +2212,7 @@ fn what_a_peer_sent_before_it_went_is_carried_out() {
     let script = write_script(&dir.0, &json!({ "turns": [] }));
     let mut lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, None);
 
-    // A peer states its version, sends two messages, and is gone, all
-    // before Lever has read a byte of it.
-    // The second is longer than Lever takes in one read, so part of it is
-    // still to be read when Lever finds the peer gone.
+    // Longer than a single read chunk so part remains unread when the peer closes.
     let second = format!("second {}", "x".repeat(12 * 1024));
     let mut all = encode_frame(&json!({ "version": 1 }));
     all.extend(encode_frame(&json!({ "op": "send", "text": "first", "cwd": "/tmp" })));
@@ -2362,7 +2221,6 @@ fn what_a_peer_sent_before_it_went_is_carried_out() {
     gone.write_all(&all).unwrap();
     drop(gone);
 
-    // Both messages began their threads, and both were answered.
     let mut peer = handshake(&lever.person);
     wait_until("both threads to be done", || {
         write_frame(&mut peer, &json!({ "op": "list" })).unwrap();
@@ -2400,7 +2258,6 @@ fn a_harness_started_again_has_the_ids_of_earlier_acts_taken_out_of_what_it_says
     assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "Looked.");
     end_thread_harness(&mut peer, &thread);
 
-    // The new harness has shown Lever no act, and names the old one.
     let (_, turn) = send(&mut peer, Some(&thread), "Fail");
     let end = turn_events(&mut peer, &thread, turn).pop().unwrap();
     assert_eq!(end["event"], "failed", "{end}");
@@ -2454,14 +2311,12 @@ fn harness_env_disables_autoupdate_and_free_models_until_chosen_and_selects_mode
     let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
     let mut peer = handshake(&lever.person);
 
-    // Idle Lever starts no harness and has free_hosted_models = false.
     write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
     let status = read_frame(&mut peer).unwrap();
     assert_eq!(status["harness_started"], false);
     assert_eq!(status["free_hosted_models"], false);
     assert!(!env_out.exists(), "idle Lever must not start the harness");
 
-    // Before the person chooses, models is empty and OPENCODE_DISABLE_FREE_MODELS=1 + update:disable are passed.
     write_frame(&mut peer, &json!({ "op": "models" })).unwrap();
     let models = read_frame(&mut peer).unwrap();
     assert_eq!(models["reply"], "models");
@@ -2475,14 +2330,12 @@ fn harness_env_disables_autoupdate_and_free_models_until_chosen_and_selects_mode
     let cfg1: Value = serde_json::from_str(env1["OPENCODE_CONFIG_CONTENT"].as_str().unwrap()).unwrap();
     assert_eq!(cfg1["update"], "disable");
 
-    // Sending a message with no Models available is refused with `no-model` and the reason.
     write_frame(&mut peer, &json!({ "op": "send", "text": "Hello" })).unwrap();
     let refused = read_frame(&mut peer).unwrap();
     assert_eq!(refused["reply"], "error");
     assert_eq!(refused["code"], "no-model");
     assert!(refused["message"].as_str().unwrap().contains("No Model is available"));
 
-    // Enabling free hosted Models stops the idle harness and restarts without OPENCODE_DISABLE_FREE_MODELS.
     write_frame(&mut peer, &json!({ "op": "set-free-models", "enabled": true })).unwrap();
     let toggled = read_frame(&mut peer).unwrap();
     assert_eq!(
@@ -2501,12 +2354,10 @@ fn harness_env_disables_autoupdate_and_free_models_until_chosen_and_selects_mode
     let cfg2: Value = serde_json::from_str(env2["OPENCODE_CONFIG_CONTENT"].as_str().unwrap()).unwrap();
     assert_eq!(cfg2["update"], "disable");
 
-    // Turn 1 uses default model stub/stub-1.
     let (tid, turn1) = send(&mut peer, None, "one");
     let ev1 = turn_events(&mut peer, &tid, turn1);
     assert_eq!(text_of(&ev1), "first on stub/stub-1");
 
-    // Invalid Model is rejected cleanly.
     write_frame(
         &mut peer,
         &json!({ "op": "set-model", "thread": tid, "model": "stub/missing" }),
@@ -2516,7 +2367,6 @@ fn harness_env_disables_autoupdate_and_free_models_until_chosen_and_selects_mode
     assert_eq!(bad["reply"], "error");
     assert_eq!(bad["code"], "invalid-model");
 
-    // Switch thread to stub/stub-2 and run turn 2.
     write_frame(
         &mut peer,
         &json!({ "op": "set-model", "thread": tid, "model": "stub/stub-2" }),
@@ -2531,7 +2381,6 @@ fn harness_env_disables_autoupdate_and_free_models_until_chosen_and_selects_mode
     let ev2 = turn_events(&mut peer, &tid, turn2);
     assert_eq!(text_of(&ev2), "second on stub/stub-2");
 
-    // Restart Lever: free_hosted_models and the thread's chosen Model persist and apply on turn 3.
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
     drop(peer);
@@ -2639,22 +2488,16 @@ fn idle_lever_main_poll_loop_wakes_and_reconnects_after_fulcrum_restart() {
         conn
     };
 
-    // 1. Lever connects eagerly at startup with zero client peers connected.
     let conn1 = accept_and_handshake(&listener1, "initial Fulcrum connection");
 
-    // Give Lever a moment to enter its idle `poll(2)` sleep (`timeout = -1`).
     std::thread::sleep(Duration::from_millis(80));
 
-    // 2. Simulate Fulcrum restarting: drop conn1 + listener1 and bind a fresh
-    //    listener at the same socket path while Lever stays completely idle.
     drop(conn1);
     drop(listener1);
     let _ = std::fs::remove_file(&fulcrum_sock);
     let listener2 = UnixListener::bind(&fulcrum_sock).unwrap();
     listener2.set_nonblocking(true).unwrap();
 
-    // 3. Lever's main poll loop must wake on `POLLRDHUP` and reconnect with no
-    //    peer activity or RPCs.
     let conn2 = accept_and_handshake(&listener2, "idle reconnect after Fulcrum restart");
     drop(conn2);
     lever.signal(libc::SIGTERM);

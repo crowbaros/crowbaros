@@ -162,7 +162,6 @@ fn log_window_input(title: &str, app_id: &str, with_pointer: bool) -> Result<(),
 
 fn layer() -> Result<(), Error> {
     let mut client = client()?;
-    // An overlay bar across the top that takes the keyboard on a click.
     let window = client.open_layer(
         LayerRequest {
             namespace: "crowbar-probe",

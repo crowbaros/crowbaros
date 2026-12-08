@@ -77,8 +77,7 @@ fn unpack_with_limits(
             }
             first = false;
         } else if let Some(compression) = name.strip_prefix("data.tar") {
-            // What the package puts in /etc, such as a job that adds the
-            // vendor's repository to apt, is not the app's.
+            // Exclude /etc entries (e.g. vendor apt repo configs) when unpacking a .deb.
             let keep = |path: &Path| !path.starts_with("etc");
             match compression {
                 ".xz" => {
@@ -545,7 +544,6 @@ pub mod tests {
     #[test]
     fn oversized_debian_binary_and_etc_bomb_and_symlinked_applications_are_refused() {
         let dir = TestDir::new();
-        // First member claims 100 MiB; refused before reading body.
         let mut fake = MAGIC.to_vec();
         fake.extend(
             format!(
@@ -562,14 +560,12 @@ pub mod tests {
                 .contains("format 2")
         );
 
-        // Skipped ./etc/bomb still counts against the unpacked byte limit.
         let bomb_deb = deb(&[("./etc/bomb", 0o644, &[0u8; 2000])]);
         let bomb_path = dir.path().join("bomb.deb");
         std::fs::write(&bomb_path, bomb_deb).unwrap();
         let err = unpack_at_most(&bomb_path, &dir.path().join("out2"), 1000).unwrap_err();
         assert!(err.contains("more than 1000 bytes"), "{err}");
 
-        // Symlinked usr/share/applications is refused without scanning outside.
         let app = dir.path().join("symlinked-app");
         std::fs::create_dir_all(app.join("usr/share")).unwrap();
         std::os::unix::fs::symlink("/etc", app.join(APPLICATIONS)).unwrap();
@@ -595,12 +591,11 @@ pub mod tests {
     fn xz_256mib_dictionary_unpacks_and_tight_limit_reports_memory_limit() {
         let dir = TestDir::new();
         let mut compressed = xz(&tar(&[("./opt/app/bin", 0o755, b"ok")]));
-        // Patch the first block header's LZMA2 dictionary property byte (offset 16)
-        // to 32 (256 MiB, matching Google Chrome's data.tar.xz) and recompute CRC32.
+        // Patch LZMA2 dict prop at offset 16 to 32 (256 MiB, matching Chrome) and recompute header CRC32.
         let header_len = (usize::from(compressed[12]) + 1) * 4;
         assert_eq!(compressed[14], 0x21, "expected LZMA2 filter id");
         assert_eq!(compressed[15], 0x01, "expected 1-byte LZMA2 properties");
-        compressed[16] = 32; // (2 | 0) << (32/2 + 11) = 256 MiB
+        compressed[16] = 32;
         let crc = crc32_ieee(&compressed[12..12 + header_len - 4]);
         compressed[12 + header_len - 4..12 + header_len].copy_from_slice(&crc.to_le_bytes());
 
@@ -619,7 +614,6 @@ pub mod tests {
         .unwrap_err();
         assert!(err.contains("decoder memory limit"), "{err}");
 
-        // The real XZ_MEMORY_LIMIT unpacks it cleanly.
         let out = dir.path().join("ok");
         unpack(&path, &out).unwrap();
         assert_eq!(std::fs::read(out.join("opt/app/bin")).unwrap(), b"ok");

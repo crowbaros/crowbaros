@@ -93,9 +93,7 @@ impl SignalPipe {
             let mut chld_action: libc::sigaction = std::mem::zeroed();
             chld_action.sa_sigaction = handle_sigchld as *const () as libc::sighandler_t;
             libc::sigemptyset(&mut chld_action.sa_mask);
-            // SA_RESTART prevents SIGCHLD from interrupting unrelated blocking
-            // syscalls (such as Fulcrum connect/read or worker I/O) while still
-            // waking `poll(2)` via `chld_fd`.
+            // Use SA_RESTART so SIGCHLD does not EINTR blocking I/O while still waking poll(2) via chld_fd.
             chld_action.sa_flags = libc::SA_NOCLDSTOP | libc::SA_RESTART;
             if libc::sigaction(libc::SIGCHLD, &chld_action, std::ptr::null_mut()) != 0 {
                 SIGNAL_PIPE_WRITE.store(-1, Ordering::Release);
@@ -241,9 +239,7 @@ pub fn random_hex(bytes: usize) -> String {
             if err.kind() == io::ErrorKind::Interrupted {
                 continue;
             }
-            // The kernel gave no random bytes. An ID must still differ from
-            // the one before it, so the rest comes from the process ID, the
-            // time, and a count of the IDs made this way.
+            // Fallback unique-byte generator if getrandom fails.
             static MADE: AtomicU64 = AtomicU64::new(0);
             let nanos = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -308,10 +304,7 @@ fn spawn_command_with_cgroup(mut cmd: Command, cgroup: Option<PreparedCgroup>) -
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
                 return Err(io::Error::last_os_error());
             }
-            // Lever died before the kernel was asked to tell this child, so
-            // nothing will. The child still has Lever's own handler for
-            // `SIGTERM`, which only writes to a pipe, so raising the signal
-            // would end nothing: the child ends itself.
+            // Exit directly if parent already died because Lever's SIGTERM handler only writes to a pipe.
             if libc::getppid() != parent_pid {
                 libc::_exit(128 + libc::SIGTERM);
             }
@@ -491,8 +484,6 @@ impl WorkerChild {
         self.done = true;
         let group = -(self.child.id() as libc::pid_t);
         if let Some(status) = wait_until(&mut self.child, Instant::now() + grace) {
-            // What it started and left behind has the same grace to end on
-            // its own, and is then ended.
             let deadline = Instant::now() + grace;
             // SAFETY: probing the child's own process group with no signal.
             let left = || unsafe { libc::kill(group, 0) } == 0;
@@ -509,8 +500,7 @@ impl WorkerChild {
         // SAFETY: signalling the child's own process group.
         unsafe { libc::kill(group, libc::SIGTERM) };
         let status = wait_until(&mut self.child, Instant::now() + grace);
-        // Whatever of its group is left, the child gone or not, is ended
-        // with it: one that ignores `SIGTERM` does not outlive the timeout.
+        // SIGKILL the whole process group after grace so SIGTERM-ignoring descendants do not survive.
         // SAFETY: signalling the child's own process group.
         unsafe { libc::kill(group, libc::SIGKILL) };
         let status = status.or_else(|| self.child.wait().ok());
@@ -606,8 +596,7 @@ pub fn descendants(pid: u32) -> Vec<u32> {
         let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
             continue;
         };
-        // The command name is in parentheses and may hold anything, so the
-        // fields are read from after its last closing parenthesis.
+        // Parse /proc/<pid>/stat after the last ')' because comm may contain spaces or ')'.
         let Some(rest) = stat.rfind(')').map(|at| &stat[at + 1..]) else {
             continue;
         };
@@ -765,18 +754,14 @@ pub struct ReapedOrphan {
 /// whose end is their own to wait for, returning metadata and exit status for
 /// every reaped orphan.
 pub fn reap_orphans_with_info(keep: &[u32]) -> Vec<ReapedOrphan> {
-    // Held while reaping, so a worker's child is known before it can be seen.
+    // Hold WORKER_CHILDREN lock across reaping so newly spawned worker children are not misclassified.
     let workers = worker_children();
     let mut reaped = Vec::new();
     for pid in own_children() {
         if keep.contains(&pid) || workers.contains(&pid) {
             continue;
         }
-        // Snapshot `/proc/<pid>` while the exited child is still a zombie (so
-        // its cgroup, process group, start time, and command remain readable)
-        // only when it has actually reached zombie/dead state, or before
-        // calling `waitpid(WNOHANG)` so a child that exits in the gap is still
-        // captured cleanly.
+        // Snapshot /proc/<pid> before waitpid(WNOHANG) while the process is still a zombie so metadata remains readable.
         let command = process_command(pid);
         let fields = stat_fields(pid);
         let pgrp = fields.as_ref().and_then(|f| f.get(2)).and_then(|p| p.parse().ok());
@@ -849,6 +834,7 @@ struct PidfdInfoV0 {
 }
 
 const PIDFD_INFO_EXIT: u64 = 1 << 3;
+const _: () = assert!(std::mem::size_of::<PidfdInfoV0>() == 64);
 // `_IOWR(0xFF, 11, sizeof(PidfdInfoV0))` on Linux asm-generic ioctl encoding.
 const PIDFD_GET_INFO_VER0: libc::c_ulong =
     (3u64 << 30 | (std::mem::size_of::<PidfdInfoV0>() as u64) << 16 | (0xFFu64 << 8) | 11u64) as libc::c_ulong;
@@ -955,6 +941,7 @@ const PROC_EVENT_EXEC: u32 = 0x2;
 const PROC_EVENT_EXIT: u32 = 0x8000_0000;
 /// `struct nlmsghdr`, then `struct cn_msg`, come before each `struct proc_event`.
 const NLMSG_HEADER_LEN: usize = 16;
+const _: () = assert!(NLMSG_HEADER_LEN == std::mem::size_of::<libc::nlmsghdr>());
 const CN_MSG_HEADER_LEN: usize = 20;
 /// `what`, `cpu` and `timestamp_ns` come before a `struct proc_event`'s data.
 const PROC_EVENT_DATA_OFFSET: usize = 16;
@@ -1012,13 +999,11 @@ impl ProcEvents {
     /// Sends the kernel `op`: to listen, or to stop.
     fn send_op(&self, op: u32) -> io::Result<()> {
         let mut msg = Vec::with_capacity(NLMSG_HEADER_LEN + CN_MSG_HEADER_LEN + 4);
-        // `struct nlmsghdr`: length, type, flags, sequence, sender.
         msg.extend_from_slice(&((NLMSG_HEADER_LEN + CN_MSG_HEADER_LEN + 4) as u32).to_ne_bytes());
         msg.extend_from_slice(&(libc::NLMSG_DONE as u16).to_ne_bytes());
         msg.extend_from_slice(&0u16.to_ne_bytes());
         msg.extend_from_slice(&0u32.to_ne_bytes());
         msg.extend_from_slice(&std::process::id().to_ne_bytes());
-        // `struct cn_msg`: id, sequence, ack, length of what follows, flags.
         msg.extend_from_slice(&CN_IDX_PROC.to_ne_bytes());
         msg.extend_from_slice(&CN_VAL_PROC.to_ne_bytes());
         msg.extend_from_slice(&0u32.to_ne_bytes());
@@ -1062,11 +1047,10 @@ impl ProcEvents {
                         continue;
                     }
                     Some(libc::EINTR) => continue,
-                    // Nothing more waits.
                     _ => return batch,
                 }
             }
-            // Only the kernel's own messages count: its port ID is 0.
+            // Ignore non-kernel netlink senders (kernel port ID is 0).
             if from.nl_pid != 0 {
                 continue;
             }
@@ -1077,8 +1061,7 @@ impl ProcEvents {
 
 impl Drop for ProcEvents {
     fn drop(&mut self) {
-        // The kernel counts listeners and does not take one off when its
-        // socket closes, so say so.
+        // Kernel proc-connector reference-counts listeners across socket close, so send IGNORE explicitly.
         let _ = self.send_op(PROC_CN_MCAST_IGNORE);
     }
 }
@@ -1097,8 +1080,7 @@ fn parse_proc_events(mut datagram: &[u8], out: &mut Vec<ProcEvent>) {
             .unwrap_or_default();
         let data = |at: usize| u32_at(event, PROC_EVENT_DATA_OFFSET + at);
         match u32_at(event, 0) {
-            // `fork`: parent_pid, parent_tgid, child_pid, child_tgid. A new
-            // thread has a child_pid of its own and its process's child_tgid.
+            // fork event: parent_pid, parent_tgid, child_pid, child_tgid; only processes have child_pid == child_tgid.
             Some(PROC_EVENT_FORK) => {
                 if let (Some(parent), Some(child_pid), Some(child)) = (data(4), data(8), data(12))
                     && child_pid == child
@@ -1282,8 +1264,7 @@ fn hold_and_kill(mut find_live: impl FnMut() -> Vec<u32>) {
         for &pid in &new {
             signal_pid(pid, libc::SIGSTOP);
         }
-        // A process stops when the signal reaches it, not when it is sent:
-        // one in the middle of a fork finishes it first.
+        // Wait for newly found descendants to enter stopped state ('T'/'t') before killing so mid-fork children cannot escape.
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
         while new
             .iter()
@@ -1335,7 +1316,6 @@ mod tests {
         cmd.args(["-c", "exit 7"]);
         let mut child = WorkerChild::spawn(cmd).unwrap();
         let pid = child.child().id();
-        // Wait for it to end without reaping it.
         let deadline = Instant::now() + Duration::from_secs(5);
         while process_state(pid) != Some('Z') && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
@@ -1343,7 +1323,6 @@ mod tests {
         assert_eq!(process_state(pid), Some('Z'));
         reap_orphans(&[]);
         assert!(!live_of_harness(u32::MAX, 0, &[]).contains(&pid));
-        // Still its own to wait for, with its own exit status.
         let status = child.finish(Duration::from_secs(1)).unwrap();
         assert_eq!(status.code(), Some(7));
     }
@@ -1485,7 +1464,6 @@ mod tests {
         let pid = child.id();
         let real_started = start_time(pid).expect("child start time");
         assert!(has_live_in_process_group(pid, real_started, &[]));
-        // A different start time simulates an unrelated process that reused `pid` as its PGID.
         assert!(!has_live_in_process_group(pid, real_started.saturating_sub(1), &[]));
         assert!(!has_live_in_process_group(pid, real_started.saturating_add(1), &[]));
         assert!(!has_live_in_process_group(pid, 0, &[]));
@@ -1499,7 +1477,6 @@ mod tests {
         let pid = child.id();
         let real_started = start_time(pid).expect("child start time");
         assert!(live_of_harness(pid, real_started, &[]).contains(&pid));
-        // A mismatched or zero start time must never match a live process that reused `pid`.
         assert!(live_of_harness(pid, real_started.saturating_sub(1), &[]).is_empty());
         assert!(live_of_harness(pid, real_started.saturating_add(1), &[]).is_empty());
         assert!(live_of_harness(pid, 0, &[]).is_empty());
@@ -1562,15 +1539,12 @@ mod tests {
     #[test]
     fn process_events_are_read_for_processes_and_not_for_their_threads() {
         let mut datagram = Vec::new();
-        // A process forks a process, and then starts a thread.
         datagram.extend(proc_event_message(PROC_EVENT_FORK, &[100, 100, 200, 200]));
         datagram.extend(proc_event_message(PROC_EVENT_FORK, &[200, 200, 201, 200]));
         datagram.extend(proc_event_message(PROC_EVENT_EXEC, &[200, 200]));
-        // The thread ends, then the process with status 7, then one by SIGKILL.
         datagram.extend(proc_event_message(PROC_EVENT_EXIT, &[201, 200, 0, 17, 100, 100]));
         datagram.extend(proc_event_message(PROC_EVENT_EXIT, &[200, 200, 7 << 8, 17, 100, 100]));
         datagram.extend(proc_event_message(PROC_EVENT_EXIT, &[300, 300, 9, 17, 100, 100]));
-        // A kind Lever does not read, and a message cut short.
         datagram.extend(proc_event_message(0x200, &[200, 200]));
         datagram.extend_from_slice(&proc_event_message(PROC_EVENT_EXIT, &[400, 400, 0, 17])[..40]);
 

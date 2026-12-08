@@ -199,8 +199,7 @@ impl App {
 
     fn handle(&mut self, event: Event, say: &mut dyn FnMut(&str)) -> Result<(), Error> {
         match (event.interface, event.name, event.args) {
-            // The compositor gave the window a new size, as when it is
-            // snapped: draw it at that size.
+            // Redraw to match the compositor's new configure size (e.g., when snapped).
             ("xdg_surface", "configure", _) if event.object == self.window.xdg_surface => {
                 self.client.redraw(&self.window, FALLBACK_SIZE, self.role.fill())?;
             }

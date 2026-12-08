@@ -25,8 +25,6 @@ pub const IMAGE_PROBE_BATCH_SIZE: usize = 32;
 
 const BUSY_MUTATION_ERROR: &str = "Wait for the current file operation to finish.";
 
-// ── Background jobs & results ─────────────────────────────────────────────────
-
 pub struct InitialOpenJob {
     pane_id: u64,
     generation: u64,
@@ -662,8 +660,6 @@ pub enum PromptSubmitAction {
     Mutation(MutationJob),
 }
 
-// ── Coordinator ───────────────────────────────────────────────────────────────
-
 pub struct FilesController {
     pub home: PathBuf,
     pub saved: SavedState,
@@ -900,8 +896,7 @@ impl FilesController {
             selected_target = true;
         }
         let follow_up = if result.listing != current_listing {
-            // Once `select_file` is already selected in the pane, use KeepCurrent (`None`) so any
-            // selection change the person makes while the follow-up reload runs is preserved.
+            // Preserve user selection changes during the follow-up reload once the initial target is selected.
             let prefer = if selected_target { None } else { result.select_file };
             let next_gen = self.panes[idx].begin_reload(prefer);
             Some(self.pane_load_job(&self.panes[idx], next_gen))
@@ -972,9 +967,7 @@ impl FilesController {
         let listing = self.listing_options();
         let initial_pending = self.initial_open_pending;
         for pane in &mut self.panes {
-            // Do not supersede startup's InitialOpenJob (which resolves a file CLI argument to
-            // its parent directory and initial selection) with a raw directory read. Explicit
-            // navigation still clears `initial_open_pending` and recovers if startup hangs.
+            // Let InitialOpenJob finish resolving a file argument before reloads read this pane.
             if initial_pending == Some((pane.id, pane.load_generation)) {
                 continue;
             }
@@ -1015,9 +1008,7 @@ impl FilesController {
         if !self.panes[idx].apply_load(result.generation, result.entries) {
             return false;
         }
-        // Any previewable image in the newly loaded pane that is not already decoded on screen
-        // must be re-probed before it can be newly admitted to Grid thumbnails, Inspector, or
-        // Quick Preview (e.g. an over-budget tile from another pane that now fits this pane).
+        // Re-probe newly loaded off-screen images so stale verification from another pane cannot authorize a decode.
         let to_unverify: Vec<PathBuf> = self.panes[idx]
             .entries
             .iter()
@@ -1482,8 +1473,7 @@ impl FilesController {
                 self.dismiss_overlay();
                 return None;
             }
-            // Space while a context menu is open previews the menu's captured entry, not active
-            // selection (which could have changed if a refresh removed the original item).
+            // Preview the menu's captured entry in case a background refresh changed active selection.
             Some(Overlay::ContextMenu(entry)) => entry.clone(),
             _ => self.pane().selected_entry().cloned()?,
         };
@@ -1491,8 +1481,7 @@ impl FilesController {
     }
 
     pub fn open_quick_preview_for(&mut self, entry: Entry) -> Option<QuickPreviewJob> {
-        // An image not currently decoded on screen (for example an over-budget Grid tile) must be
-        // re-probed before Quick Preview authorizes a fresh GPUI decode.
+        // Re-probe off-screen images (e.g. over-budget Grid tiles) before authorizing a fresh decode.
         if entry.is_previewable_image() && !self.images_on_screen.contains(&entry.path) {
             self.image_probe.unverify(&entry.path);
         }
@@ -1524,8 +1513,6 @@ impl FilesController {
         }
         false
     }
-
-    // ── Async cache synchronization (zero disk I/O on UI thread) ──────────────
 
     pub fn sync_columns_job(&mut self) -> Option<ColumnsJob> {
         if self.saved.view_mode != ViewMode::Columns {
@@ -1608,8 +1595,6 @@ impl FilesController {
     pub fn apply_inspector_preview_result(&mut self, result: TextPreviewResult) -> bool {
         self.inspector_preview.finish(&result.request, result.text)
     }
-
-    // ── Pure in-memory read helpers for Render::render() ──────────────────────
 
     /// Pure in-memory check whether the inspector or quick preview may decode this image.
     pub fn can_preview_image(&self, entry: &Entry) -> bool {
@@ -1803,7 +1788,6 @@ mod tests {
             vec![LaunchCall::File(note), LaunchCall::Terminal(dir.path().to_path_buf()),]
         );
 
-        // Failure path propagates launcher error to controller error notice.
         let failing = MockLauncher::failing("xdg-open missing");
         let (mut ctrl_err, init_err, _sidebar_err) = FilesController::new(
             dir.path().to_path_buf(),
@@ -1942,7 +1926,6 @@ mod tests {
         ctrl.set_trash_root_override(trash.clone());
         ctrl.apply_initial_open(init.run());
 
-        // Create a folder via prompt mutation.
         ctrl.begin_prompt(PromptMode::NewFolder(dir.path().to_path_buf()));
         let mk_job = match ctrl.submit_prompt("alpha".into()) {
             PromptSubmitAction::Mutation(job) => job,
@@ -1952,7 +1935,6 @@ mod tests {
         ctrl.dismiss_notice();
         assert_eq!(ctrl.active_operation, Some("Creating folder…"));
 
-        // Overlapping mutations surface a busy notice and keep prompt / confirm overlay intact.
         assert!(ctrl.start_duplicate().is_none());
         assert_eq!(ctrl.error.as_deref(), Some(BUSY_MUTATION_ERROR));
 
@@ -1983,7 +1965,6 @@ mod tests {
         drain_reload(&mut ctrl, reload);
         assert_eq!(ctrl.pane().selected_entry().unwrap().name, "alpha");
 
-        // Select notes.txt, cut it, navigate into dest, and paste.
         let idx = ctrl.pane().entries.iter().position(|e| e.name == "notes.txt").unwrap();
         ctrl.pane_mut().selected = Some(idx);
         assert!(ctrl.cut_selected());
@@ -1998,7 +1979,6 @@ mod tests {
         assert!(sub.join("notes.txt").exists());
         assert!(!file.exists());
 
-        // Trash round-trip through controller jobs.
         let moved_entry = ctrl.pane().selected_entry().unwrap().clone();
         let trash_job = ctrl.start_trash(moved_entry).unwrap();
         let reload = ctrl.apply_mutation_result(trash_job.run()).unwrap();
@@ -2027,7 +2007,6 @@ mod tests {
             FilesController::new(dir.path().to_path_buf(), saved, child.clone(), MockLauncher::ok());
         ctrl.apply_initial_open(init.run());
 
-        // Columns cache populates ancestor directory asynchronously.
         assert!(ctrl.columns_cache.get(dir.path()).is_none());
         let col_job = ctrl.sync_columns_job().unwrap();
         assert!(ctrl.apply_columns_result(col_job.run()));
@@ -2035,7 +2014,6 @@ mod tests {
         assert_eq!(anc.len(), 1);
         assert_eq!(anc[0].name, "photos");
 
-        // Switch to Grid and run async image probe; before probing, can_preview_image is false.
         ctrl.set_view_mode(ViewMode::Grid);
         let pic_idx = ctrl.pane().entries.iter().position(|e| e.name == "sample.png").unwrap();
         ctrl.pane_mut().selected = Some(pic_idx);
@@ -2045,11 +2023,9 @@ mod tests {
         assert!(ctrl.apply_image_probe_result(probe_job.run()));
         assert!(ctrl.can_preview_image(&ctrl.pane().entries[pic_idx]));
 
-        // Frame image tracking picks up sample.png and releases it when replaced on disk.
         assert!(ctrl.plan_image_release().is_empty());
         assert!(ctrl.grid_thumbnails[0].contains(&pic));
 
-        // Replace sample.png with a different size and re-probe after invalidation.
         image::RgbaImage::new(32, 24).save(&pic).unwrap();
         let reload = ctrl.reload_all(None);
         drain_reload(&mut ctrl, reload);
@@ -2061,7 +2037,6 @@ mod tests {
             "changed image must be released so GPUI re-decodes"
         );
 
-        // Quick preview loads text asynchronously, and dismissing invalidates late results.
         let txt_idx = ctrl.pane().entries.iter().position(|e| e.name == "notes.txt").unwrap();
         ctrl.pane_mut().selected = Some(txt_idx);
         let qp_job = ctrl.toggle_quick_preview().unwrap();
@@ -2075,7 +2050,6 @@ mod tests {
             Some(Overlay::QuickPreview(_, QuickPreviewContent::Ready(Some(t)))) if t == "line 1\nline 2"
         ));
 
-        // Closing quick preview rejects a late completion from an earlier open.
         ctrl.dismiss_overlay();
         let stale_qp = ctrl.toggle_quick_preview().unwrap();
         ctrl.dismiss_overlay();
@@ -2162,14 +2136,12 @@ mod tests {
         );
         ctrl.apply_initial_open(init.run());
 
-        // Cut doc.txt, then replace it on disk before pasting.
         let idx = ctrl.pane().entries.iter().position(|e| e.name == "doc.txt").unwrap();
         ctrl.pane_mut().selected = Some(idx);
         assert!(ctrl.cut_selected());
         fs::write(dir.path().join("doc.txt.new"), "v2").unwrap();
         fs::rename(dir.path().join("doc.txt.new"), &file).unwrap();
 
-        // Navigate via Path prompt resolved off-thread into `sub`.
         ctrl.begin_prompt(PromptMode::Path);
         let resolve_job = match ctrl.submit_prompt("sub".into()) {
             PromptSubmitAction::ResolvePath(job) => job,
@@ -2179,7 +2151,6 @@ mod tests {
         assert!(ctrl.apply_pane_load(pane_job.run()));
         assert_eq!(ctrl.pane().location, Location::Directory(sub.clone()));
 
-        // Paste refuses because inode changed after cut, clears clipboard, and does not move the new file.
         let paste_job = ctrl.start_paste(1).unwrap();
         let reload = ctrl.apply_mutation_result(paste_job.run()).unwrap();
         drain_reload(&mut ctrl, reload);
@@ -2205,12 +2176,9 @@ mod tests {
         );
         ctrl.apply_initial_open(init.run());
 
-        // External process replaces draft.txt with a new inode after the folder was listed.
         fs::write(dir.path().join("draft.txt.tmp"), "v2").unwrap();
         fs::rename(dir.path().join("draft.txt.tmp"), &file).unwrap();
 
-        // Cutting uses the listed inode (zero UI-thread stat, zero post-Ctrl+X race that could
-        // adopt a replacement file), so pasting refuses to move the unexpected replacement.
         let idx = ctrl.pane().entries.iter().position(|e| e.name == "draft.txt").unwrap();
         ctrl.pane_mut().selected = Some(idx);
         assert!(ctrl.cut_selected());
@@ -2247,21 +2215,17 @@ mod tests {
         let entry_b = ctrl.pane().entries[idx_b].clone();
         ctrl.pane_mut().selected = Some(idx_a);
 
-        // Start a slow refresh with A selected, then right-click B before the refresh completes.
         let reload = ctrl.reload_all(None);
         ctrl.open_context_menu_for(0, idx_b, entry_b.clone());
         drain_reload(&mut ctrl, reload);
 
-        // Reload must preserve B as selected rather than snapping back to A.
         assert_eq!(ctrl.pane().selected_entry().map(|e| e.name.as_str()), Some("b.txt"));
 
-        // Even if selection moves back to A while ContextMenu(B) is open, Space previews B.
         ctrl.pane_mut().selected = Some(idx_a);
         let qp_job = ctrl.toggle_quick_preview().unwrap();
         assert_eq!(qp_job.entry.path, file_b);
         ctrl.dismiss_overlay();
 
-        // Invoking context-menu actions on captured B acts on B even when A is selected.
         ctrl.copy_entry(entry_b.clone());
         assert_eq!(ctrl.clipboard.first().map(|c| c.path.as_path()), Some(file_b.as_path()));
         assert!(ctrl.cut_entry(entry_b.clone()));
@@ -2287,18 +2251,15 @@ mod tests {
         );
         ctrl.apply_initial_open(init.run());
 
-        // Idle: quit is allowed immediately.
         assert!(ctrl.request_quit(false));
         assert!(!ctrl.quit_requested);
 
-        // Preference save in flight: quit is deferred until save clears.
         assert!(!ctrl.request_quit(true));
         assert!(ctrl.quit_requested);
         assert!(!ctrl.should_finish_quit(true));
         assert!(ctrl.should_finish_quit(false));
         ctrl.quit_requested = false;
 
-        // Mutation in flight: quit is deferred, new mutations are refused, and finishing completes quit.
         let dup = ctrl.start_duplicate().unwrap();
         assert!(!ctrl.request_quit(false));
         assert!(ctrl.quit_requested);
@@ -2308,7 +2269,6 @@ mod tests {
             "no new mutation once quit is requested"
         );
 
-        // Completing the mutation while quit_requested skips reload and lets quit proceed.
         assert!(ctrl.apply_mutation_result(dup.run()).is_none());
         assert!(ctrl.should_finish_quit(false));
         assert!(!ctrl.should_finish_quit(true));
@@ -2330,7 +2290,6 @@ mod tests {
             buf
         };
 
-        // Initially a small still WebP in Grid view.
         fs::write(&pic, make_vp8x(false, 64, 64)).unwrap();
         let saved = SavedState {
             view_mode: ViewMode::Grid,
@@ -2350,16 +2309,13 @@ mod tests {
         assert!(ctrl.plan_image_release().is_empty());
         assert!(ctrl.grid_thumbnails[0].contains(&pic));
 
-        // Leave Grid: GPUI drops the decoded asset and verified drops the path.
         ctrl.set_view_mode(ViewMode::List);
         assert!(ctrl.sync_image_probe_job().is_none());
         let released = ctrl.plan_image_release();
         assert!(released.contains(&pic));
 
-        // While off-screen, the still WebP is replaced with an animated WebP.
         fs::write(&pic, make_vp8x(true, 64, 64)).unwrap();
 
-        // Return to Grid: schedule the re-probe, but render a frame BEFORE the probe completes.
         ctrl.set_view_mode(ViewMode::Grid);
         let reprobe = ctrl.sync_image_probe_job().unwrap();
         let _ = ctrl.plan_image_release();
@@ -2369,7 +2325,6 @@ mod tests {
         );
         assert!(!ctrl.can_preview_image(&ctrl.pane().entries[0]));
 
-        // After the re-probe completes, animated WebP stays rejected.
         assert!(ctrl.apply_image_probe_result(reprobe.run()));
         let _ = ctrl.plan_image_release();
         assert!(!ctrl.grid_thumbnails[0].contains(&pic));
@@ -2398,7 +2353,6 @@ mod tests {
             _ => panic!("expected PathResolveJob"),
         };
 
-        // User opens Rename before the earlier PathResolveJob completes.
         ctrl.begin_prompt(PromptMode::Rename(file.clone()));
         assert!(ctrl.apply_path_resolve(resolve_job.run()).is_none());
         assert_eq!(ctrl.prompt, Some(PromptMode::Rename(file)));
@@ -2423,7 +2377,6 @@ mod tests {
         );
         ctrl.apply_initial_open(init.run());
 
-        // Open a second pane on dir_b and select second.txt.
         let split_job = ctrl.toggle_split().unwrap();
         ctrl.apply_pane_load(split_job.run());
         let nav_b = ctrl.navigate_active(Location::Directory(dir_b.clone()), None);
@@ -2431,8 +2384,6 @@ mod tests {
         let second_idx = ctrl.pane().entries.iter().position(|e| e.name == "second.txt").unwrap();
         ctrl.pane_mut().selected = Some(second_idx);
 
-        // Switch back to pane 0 (dir_a) and start creating a new folder, then switch to pane 1
-        // before the mutation finishes.
         ctrl.activate_pane(0);
         ctrl.begin_prompt(PromptMode::NewFolder(dir_a.clone()));
         let mk_job = match ctrl.submit_prompt("created".into()) {
@@ -2444,8 +2395,6 @@ mod tests {
         let reload = ctrl.apply_mutation_result(mk_job.run()).unwrap();
         drain_reload(&mut ctrl, reload);
 
-        // Pane 1 must retain its selection of second.txt (not reset to first.txt), while pane 0
-        // selects the newly created folder.
         assert_eq!(
             ctrl.panes[1].selected_entry().map(|e| e.name.as_str()),
             Some("second.txt")
@@ -2467,9 +2416,6 @@ mod tests {
             buf
         };
 
-        // Two 6000x6000 images (36 MP each, <= 40 MP preview limit) fill the 64 MP Grid budget:
-        // the first fits (36 MP), leaving 28 MP; the second (36 MP) exceeds the remaining budget,
-        // so it is probed in Grid but never decoded into `images_on_screen`.
         let first = dir.path().join("01_first.webp");
         let second = dir.path().join("02_second.webp");
         fs::write(&first, make_vp8x(false, 6000, 6000)).unwrap();
@@ -2488,17 +2434,14 @@ mod tests {
         );
         ctrl.apply_initial_open(init.run());
 
-        // Probe both images in Grid and render a frame: only `first` is decoded on screen.
         let probe = ctrl.sync_image_probe_job().unwrap();
         assert!(ctrl.apply_image_probe_result(probe.run()));
         assert!(ctrl.plan_image_release().is_empty());
         assert!(ctrl.grid_thumbnails[0].contains(&first));
         assert!(!ctrl.grid_thumbnails[0].contains(&second));
 
-        // While staying in Grid, replace the off-budget `second` with an animated WebP.
         fs::write(&second, make_vp8x(true, 64, 64)).unwrap();
 
-        // Opening Quick Preview on `second` must unverify it and refuse decoding before re-probe.
         let second_idx = ctrl.pane().entries.iter().position(|e| e.path == second).unwrap();
         ctrl.pane_mut().selected = Some(second_idx);
         assert!(ctrl.toggle_quick_preview().is_none());
@@ -2511,7 +2454,6 @@ mod tests {
             "must not authorize fresh decode of unverified replacement before re-probe completes"
         );
 
-        // Once re-probe finishes, the animated WebP stays rejected.
         assert!(ctrl.apply_image_probe_result(reprobe.run()));
         let _ = ctrl.plan_image_release();
         assert!(!ctrl.can_preview_image(&ctrl.pane().entries[second_idx]));
@@ -2530,7 +2472,6 @@ mod tests {
             MockLauncher::ok(),
         );
 
-        // Press F5 before the initial startup job resolves the file argument.
         let reload = ctrl.reload_all(None);
         assert!(
             reload.pane_jobs.is_empty(),
@@ -2538,7 +2479,6 @@ mod tests {
         );
         drain_reload(&mut ctrl, reload);
 
-        // Startup still finishes, opens the parent folder, and selects target.txt.
         let (changed, follow_up) = ctrl.apply_initial_open(init.run());
         assert!(changed);
         assert!(follow_up.is_none());
@@ -2549,9 +2489,6 @@ mod tests {
         );
         assert_eq!(ctrl.pane().error, None);
 
-        // If hidden-file visibility or sort changes during startup, apply_initial_open returns a
-        // follow-up reload using the updated options instead of leaving stale entries on screen,
-        // and preserves any selection change the person makes while that follow-up reload runs.
         let other = dir.path().join("other.txt");
         let hidden = dir.path().join(".secret.txt");
         fs::write(&other, "other").unwrap();
@@ -2567,7 +2504,6 @@ mod tests {
         let (changed2, follow_up2) = ctrl2.apply_initial_open(init2.run());
         assert!(changed2);
         let reload_job = follow_up2.expect("toggling hidden during startup must queue follow-up reload");
-        // User selects `other.txt` before the follow-up reload finishes.
         let other_idx = ctrl2.pane().entries.iter().position(|e| e.path == other).unwrap();
         ctrl2.pane_mut().selected = Some(other_idx);
         assert!(ctrl2.apply_pane_load(reload_job.run()));
@@ -2599,7 +2535,6 @@ mod tests {
         );
         ctrl.apply_initial_open(init.run());
 
-        // Search for "report" and rename report-old.txt -> report-new.txt.
         let search_job = ctrl.navigate_active(
             Location::Search {
                 root: dir.path().to_path_buf(),
@@ -2637,7 +2572,6 @@ mod tests {
         ctrl.apply_initial_open(init.run());
         let listed_entry = ctrl.pane().selected_entry().unwrap().clone();
 
-        // Confirm permanent delete, then replace the file on disk before the worker runs.
         ctrl.show_confirm_delete(listed_entry.clone());
         let del_job = ctrl.start_delete_permanent(listed_entry).unwrap();
         fs::write(dir.path().join("important.txt.tmp"), "replacement").unwrap();
@@ -2684,14 +2618,12 @@ mod tests {
         );
         ctrl.apply_initial_open(init.run());
 
-        // Probe both tiles; only `first` fits the thumbnail budget and is decoded on screen.
         let probe = ctrl.sync_image_probe_job().unwrap();
         assert!(ctrl.apply_image_probe_result(probe.run()));
         let _ = ctrl.plan_image_release();
         assert!(ctrl.grid_thumbnails[0].contains(&first));
         assert!(!ctrl.grid_thumbnails[0].contains(&second));
 
-        // Replace off-budget `second` with an animated WebP, then right-click it with Inspector open.
         fs::write(&second, make_vp8x(true, 64, 64)).unwrap();
         let second_idx = ctrl.pane().entries.iter().position(|e| e.path == second).unwrap();
         let second_entry = ctrl.pane().entries[second_idx].clone();
@@ -2705,8 +2637,6 @@ mod tests {
         let _ = ctrl.plan_image_release();
         assert!(!ctrl.can_preview_image(&ctrl.pane().entries[second_idx]));
 
-        // Reset `second` back to a still WebP, open a split pane with pane 1 selecting `second`,
-        // then switch active pane from 0 to 1 after replacing `second` with an animated WebP.
         fs::write(&second, make_vp8x(false, 6000, 6000)).unwrap();
         let reload = ctrl.reload_all(None);
         drain_reload(&mut ctrl, reload);
@@ -2764,15 +2694,12 @@ mod tests {
         );
         ctrl.apply_initial_open(init.run());
 
-        // Pane 0 probes both images in Grid; only `first` fits the 64 MP budget.
         let probe = ctrl.sync_image_probe_job().unwrap();
         assert!(ctrl.apply_image_probe_result(probe.run()));
         let _ = ctrl.plan_image_release();
         assert!(ctrl.grid_thumbnails[0].contains(&first));
         assert!(!ctrl.grid_thumbnails[0].contains(&second));
 
-        // Replace off-budget `second` with an animated WebP, then open a split pane searching
-        // solely for `second` while pane 0 keeps `second` in `wanted`.
         fs::write(&second, make_vp8x(true, 64, 64)).unwrap();
         let split_job = ctrl.toggle_split().unwrap();
         ctrl.apply_pane_load(split_job.run());
@@ -2785,7 +2712,6 @@ mod tests {
         );
         assert!(ctrl.apply_pane_load(search_job.run()));
 
-        // Before the re-probe completes, pane 1 must NOT admit `second` into its thumbnail budget.
         let reprobe = ctrl
             .sync_image_probe_job()
             .expect("off-screen image newly loaded in pane 1 must be re-probed");
@@ -2795,7 +2721,6 @@ mod tests {
             "stale verification from pane 0 must not authorize a fresh Grid decode in pane 1"
         );
 
-        // Once re-probe finishes, animated WebP remains rejected in both panes.
         assert!(ctrl.apply_image_probe_result(reprobe.run()));
         let _ = ctrl.plan_image_release();
         assert!(!ctrl.grid_thumbnails[1].contains(&second));
@@ -2805,7 +2730,6 @@ mod tests {
     fn blocked_or_oversized_pin_state_surfaces_error_and_unpin_clears_stale_error() {
         let dir = TempDir::new("pin-errors");
 
-        // Blocked startup state shows a startup error and refuses pin mutations immediately.
         let blocked_state = SavedState {
             persist_blocked: true,
             ..Default::default()
@@ -2825,7 +2749,6 @@ mod tests {
         assert!(blocked_ctrl.saved.pinned.is_empty());
         assert!(blocked_ctrl.status.is_none());
 
-        // Pinning past the 256 KiB limit sets error; unpinning an existing pin clears it.
         let mut full_state = SavedState::default();
         for i in 0..3 {
             full_state

@@ -88,8 +88,7 @@ fn connect_when_the_compositor_cannot_accept(compositor: &Compositor, socket: &P
         assert!(Instant::now() < deadline, "the compositor never failed to accept");
         std::thread::sleep(Duration::from_millis(10));
     }
-    // The connection it could not take stays ready. A compositor that does
-    // not wait tries again thousands of times in this long.
+    // Connection stays ready; verify accept backoff avoids busy-polling over 200ms.
     std::thread::sleep(Duration::from_millis(200));
     let tries = compositor.with(|state| state.failed_accepts()) - before;
     drop(all_but_one);
@@ -100,7 +99,6 @@ fn connect_when_the_compositor_cannot_accept(compositor: &Compositor, socket: &P
     pending
 }
 
-/// Whether a client of this socket gets an answer in ten seconds.
 fn answers(socket: &Path) -> bool {
     let (tx, rx) = mpsc::channel();
     let socket = socket.to_owned();
@@ -148,8 +146,7 @@ fn a_client_is_stopped_at_its_budget_of_pools() {
         client.shm_buffer((1, 1), 0).unwrap();
     }
     client.roundtrip().unwrap();
-    // The refusal can come back while the buffer's requests are still being
-    // sent, as the compositor closes the connection, or at the roundtrip.
+    // Refusal may arrive mid-send (socket close) or on the roundtrip.
     let refused = client.shm_buffer((1, 1), 0).and_then(|_| client.roundtrip());
     assert!(refused.is_err(), "the compositor took a pool over the budget");
     let error = client.error.clone().unwrap();
@@ -197,14 +194,12 @@ fn a_client_is_stopped_at_its_budget_of_buffers() {
         held.push(make_buf(&mut client).unwrap());
     }
     client.roundtrip().unwrap();
-    // Destroying one frees room for one more.
     client
         .request(held.pop().unwrap(), wl_buffer::Request::Destroy)
         .unwrap();
     make_buf(&mut client).unwrap();
     client.roundtrip().unwrap();
 
-    // Exceeding the buffer cap disconnects only this client with NO_MEMORY.
     let refused = make_buf(&mut client).and_then(|_| client.roundtrip());
     assert!(refused.is_err(), "the compositor took a buffer over the budget");
     let error = client.error.clone().unwrap();
@@ -219,8 +214,7 @@ fn a_client_is_stopped_at_its_budget_of_dmabuf_buffers() {
     let compositor = Compositor::start();
     let mut client = compositor.app();
     let dmabuf = client.bind(zwp_linux_dmabuf_v1::NAME, 4).unwrap();
-    // Fill up to CLIENT_BUFFERS - 1 with SHM buffers, then verify the dmabuf path
-    // enforces the exact same per-client buffer budget without needing 256 FDs.
+    // Pre-fill CLIENT_BUFFERS - 1 via SHM so the dmabuf check needs only one FD.
     let shm = client.bind(wl_shm::NAME, 1).unwrap();
     let shm_file = rustix::fs::memfd_create("many-buffers-shm", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
     rustix::fs::ftruncate(&shm_file, 4096).unwrap();
@@ -283,11 +277,9 @@ fn a_client_is_stopped_at_its_budget_of_dmabuf_buffers() {
         client.request(params.0, zwp_linux_buffer_params_v1::Request::Destroy)?;
         Ok::<u32, probe::Error>(buf.0)
     };
-    // The 256th buffer via linux-dmabuf fits in budget.
     make_dmabuf_buf(&mut client).unwrap();
     client.roundtrip().unwrap();
 
-    // The 257th buffer via linux-dmabuf fails with NO_MEMORY on wl_display and disconnects only this client.
     let refused = make_dmabuf_buf(&mut client).and_then(|_| client.roundtrip());
     assert!(refused.is_err(), "the compositor took a dmabuf buffer over the budget");
     let error = client.error.clone().unwrap();
@@ -324,7 +316,6 @@ fn a_client_is_stopped_at_its_budget_of_exported_windows() {
         held.push(export(&mut client).unwrap());
     }
     client.roundtrip().unwrap();
-    // One let go makes room for one more.
     client
         .request(held.pop().unwrap(), zxdg_exported_v2::Request::Destroy)
         .unwrap();
@@ -442,11 +433,9 @@ fn a_client_may_hold_sparse_pools_as_large_as_foots() {
 /// committed on many surfaces, so the copies have a budget of their own.
 #[test]
 fn a_client_is_stopped_at_its_budget_of_pixels() {
-    // Others lower the process's descriptor limit, which would refuse this
-    // test's connections.
+    // Serialize against tests that lower RLIMIT_NOFILE process-wide.
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let compositor = Compositor::start();
-    // Four buffers of 256x256.
     compositor.with(|state| state.set_pixel_budget(4 * 256 * 256 * 4));
     let mut client = compositor.app();
     let buffer = client.shm_buffer((256, 256), 0xffff_ffff).unwrap();
@@ -455,12 +444,10 @@ fn a_client_is_stopped_at_its_budget_of_pixels() {
     for surface in &surfaces[..4] {
         client.show(*surface, Some(&buffer)).unwrap();
     }
-    // A surface's new pixels replace its old ones.
     for _ in 0..3 {
         client.show(surfaces[0], Some(&buffer)).unwrap();
     }
     client.roundtrip().unwrap();
-    // A destroyed surface's pixels are let go.
     client.request(surfaces[3], wl_surface::Request::Destroy).unwrap();
     client.show(surfaces[4], Some(&buffer)).unwrap();
     client.roundtrip().unwrap();
@@ -480,7 +467,6 @@ fn a_client_is_stopped_at_its_budget_of_pixels() {
 fn the_reserve_is_kept_for_the_shell() {
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let compositor = Compositor::start();
-    // A limit that leaves room for two more connections above the reserve.
     compositor.with(|state| {
         let limit = state.descriptors_held() + limits::RESERVE + 2;
         state.set_descriptor_limit(limit);
@@ -492,7 +478,6 @@ fn the_reserve_is_kept_for_the_shell() {
     }
     assert_eq!(held.len(), 2);
 
-    // A connection that ends gives its place back.
     held.remove(0);
     let back = (0..200).any(|_| {
         std::thread::sleep(Duration::from_millis(5));
@@ -512,7 +497,6 @@ fn the_reserve_is_kept_for_the_shell() {
     held.last_mut().unwrap().roundtrip().unwrap();
 }
 
-/// Leaves the apps room for `more` descriptors before the shell's reserve.
 fn leave_apps_room_for(compositor: &Compositor, more: usize) {
     compositor.with(move |state| {
         let limit = state.descriptors_held() + limits::RESERVE + more;
@@ -524,7 +508,6 @@ fn held(compositor: &Compositor) -> usize {
     compositor.with(|state| state.descriptors_held())
 }
 
-/// A descriptor to send: it is never read.
 fn descriptor() -> OwnedFd {
     File::open("/dev/null").unwrap().into()
 }
@@ -552,7 +535,6 @@ fn assert_refused_for_the_reserve(client: &mut Client, sent: Result<(), probe::E
     assert!(error.message.contains("descriptors are left"), "{error:?}");
 }
 
-/// A `wl_display.sync` with descriptors beside it that no request takes.
 fn sync_with_descriptors(client: &mut Client, descriptors: usize) -> Result<(), probe::Error> {
     let callback = client.new_id("wl_callback");
     let (bytes, _) = wl_display::Request::Sync { callback }.to_message(1)?;
@@ -673,7 +655,6 @@ fn an_app_at_the_reserve_may_send_a_descriptor_in_place_of_one_it_lets_go() {
     swap(&mut app, params[0], params[1]);
     assert_eq!(held(&compositor), before + 1);
 
-    // The shell takes two descriptors from its reserve.
     compositor.with(|state| {
         let limit = state.descriptors_held() + limits::RESERVE - 2;
         state.set_descriptor_limit(limit);
@@ -681,7 +662,6 @@ fn an_app_at_the_reserve_may_send_a_descriptor_in_place_of_one_it_lets_go() {
     swap(&mut app, params[1], params[2]);
     assert_eq!(held(&compositor), before + 1);
 
-    // One more is still one too many.
     let sent = add_plane(&mut app, params[2], 1);
     assert_refused_for_the_reserve(&mut app, sent);
 }
@@ -715,7 +695,6 @@ fn an_app_at_the_reserve_may_make_a_pool_in_place_of_one_it_destroys() {
     app.roundtrip().unwrap();
     assert_eq!(held(&compositor), before + 1);
 
-    // At the reserve, and then with the shell two into it.
     for shell_took in [0, 2] {
         compositor.with(move |state| {
             let limit = state.descriptors_held() + limits::RESERVE - shell_took;
@@ -734,7 +713,6 @@ fn an_app_at_the_reserve_may_make_a_pool_in_place_of_one_it_destroys() {
     assert_refused_for_the_reserve(&mut app, sent);
 }
 
-/// The offer an app's device was last given of a selection.
 fn offered(client: &mut Client, device: u32) -> u32 {
     client.roundtrip().unwrap();
     client
@@ -829,7 +807,6 @@ fn an_app_cannot_pass_descriptors_to_another_app_out_of_the_reserve() {
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let compositor = Compositor::start();
     let (mut copier, _) = app_offered_its_own_selection(&compositor);
-    // A new window takes the keyboard, and is offered the selection.
     let mut paster = compositor.app();
     paster
         .open_toplevel("paster", "test.paster", (64, 48), 0xff00_ff00)
@@ -878,7 +855,6 @@ fn an_app_cannot_pass_descriptors_to_another_app_out_of_the_reserve() {
     compositor.shell().roundtrip().unwrap();
 }
 
-/// The primary selection's paste, under the same rule, from another app.
 #[test]
 fn an_app_cannot_paste_the_primary_selection_with_descriptors_out_of_the_reserve() {
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
@@ -919,8 +895,6 @@ fn an_app_cannot_paste_the_primary_selection_with_descriptors_out_of_the_reserve
     )
     .unwrap();
     app.roundtrip().unwrap();
-    // Another app's new window takes the keyboard, and is offered the
-    // primary selection: its pastes go on to the first app.
     let mut paster = compositor.app();
     paster
         .open_toplevel("paster", "test.paster", (64, 48), 0xff00_ff00)
@@ -1045,7 +1019,6 @@ fn an_app_cannot_be_sent_format_tables_out_of_the_reserve() {
     shell.roundtrip().unwrap();
 }
 
-/// How many descriptors this process has open.
 fn open_descriptors() -> usize {
     std::fs::read_dir("/proc/self/fd").unwrap().count()
 }

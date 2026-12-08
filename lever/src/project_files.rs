@@ -123,7 +123,6 @@ impl Scope {
         }
         match path.strip_prefix(&self.dir) {
             Ok(rest) => {
-                // Inside `.git` under the scope's folder is none of it.
                 let mut parts = rest.components();
                 parts.next_back();
                 !rest.as_os_str().is_empty() && !parts.any(|c| c.as_os_str() == SKIPPED)
@@ -175,7 +174,6 @@ impl ProjectFiles {
         if !meta.is_dir() {
             return Err(format!("{} is not a folder.", dir.display()));
         }
-        // No link on the way to it, either.
         if dir.canonicalize().ok().as_deref() != Some(dir) {
             return Err(format!("{} goes through a link. Lever watches no link.", dir.display()));
         }
@@ -217,11 +215,7 @@ impl ProjectFiles {
                         scope.root_wd = Some(wd);
                     }
                 }
-                // A folder that went while Lever walked is not watched, nor
-                // one the person's account may not read, as the Agent
-                // cannot either. Anything else, as the account's limit on
-                // watches, leaves part of the folder unheard, so the wait is
-                // refused.
+                // Ignore vanished/unreadable subdirs during walk, but fail on root errors or watch-limit exhaustion.
                 Err(err)
                     if i > 0
                         && (matches!(err.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied)
@@ -246,9 +240,7 @@ impl ProjectFiles {
     fn watch_dir(&mut self, path: &Path) -> io::Result<i32> {
         use std::os::fd::AsRawFd;
         use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-        // The folder is opened, never through a link at its end, and the
-        // watch is put on what was opened: what Lever records of it is the
-        // folder watched, whatever is put at its path meanwhile.
+        // Open with O_NOFOLLOW|O_DIRECTORY and watch /proc/self/fd/<fd> to prevent symlink/rename TOCTOU races.
         let folder = std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_PATH | libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC)
@@ -326,7 +318,6 @@ impl ProjectFiles {
             .collect();
         for owner in owners {
             let room = MAX_DIRS_PER_SCOPE.saturating_sub(self.scopes.get(&owner).map_or(0, |s| s.wds.len()));
-            // A scope that has no room for the whole new folder takes none of it.
             let Some(found) = walk(path, room) else {
                 continue;
             };
@@ -373,11 +364,10 @@ impl ProjectFiles {
     pub fn drain(&mut self) -> Drained {
         let batch = self.inotify.read(READ_BOUND);
         if batch.overflowed {
-            // The moves that would have told are lost: look at every folder.
+            // On inotify overflow, re-verify all watched directories since move events were dropped.
             self.forget_what_moved();
         }
         let mut out = Vec::new();
-        // Whether each folder an event came from is still what its path names.
         let mut checked: HashMap<i32, bool> = HashMap::new();
         for ev in batch.events {
             if ev.mask & libc::IN_IGNORED != 0 {
@@ -448,7 +438,7 @@ fn walk(dir: &Path, max: usize) -> Option<Vec<PathBuf>> {
             continue;
         };
         for entry in entries.flatten() {
-            // What the entry is, not what a link points at.
+            // Use file_type() (lstat) rather than metadata() so symlinks are not followed.
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
@@ -557,7 +547,6 @@ mod tests {
         let outside = temp_dir("parent-to");
         std::fs::create_dir_all(root.join("build/output")).unwrap();
         let mut files = ProjectFiles::new().unwrap();
-        // Only `output` is watched, not `build`.
         files.add_scope("w", &root.join("build/output"), true).unwrap();
         std::fs::rename(root.join("build"), outside.join("build")).unwrap();
         std::fs::write(outside.join("build/output/app"), "x").unwrap();
@@ -617,7 +606,6 @@ mod tests {
         assert_eq!(files.watched(), 2, "the project and a, not .git");
         std::fs::write(root.join(".git/index"), "x").unwrap();
         assert!(changes_for(&mut files, "w").is_empty());
-        // `.git` itself, named, is watched.
         files.add_scope("g", &root.join(".git"), false).unwrap();
         std::fs::write(root.join(".git/HEAD"), "x").unwrap();
         assert_eq!(

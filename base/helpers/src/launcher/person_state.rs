@@ -224,7 +224,6 @@ pub(super) fn apply_theme(person: &Account, id: &str, background: Option<&str>) 
     Ok(json!({"ok": true}))
 }
 
-/// Cycles the active theme's background image.
 pub(super) fn cycle_background(person: &Account) -> Result<Value, String> {
     crowbar_theme::images::cycle(&theme_store(person))?;
     Ok(json!({"ok": true}))

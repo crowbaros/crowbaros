@@ -301,7 +301,6 @@ fn score(query: &str, name: &str, description: &str, loose: bool) -> Option<u32>
             None
         }
     };
-    // Letters in order, with others between: `dfm` finds `default-mode`.
     let in_order = || {
         let mut letters = name.chars().flat_map(char::to_lowercase);
         query.chars().all(|wanted| letters.any(|c| c == wanted))
@@ -389,7 +388,7 @@ fn commands(query: &str, state: &AgentState) -> Menu {
     }
     let harness = state.active_harness_name().to_string();
     for command in state.harness_commands() {
-        // A command of the drawer's own keeps its name.
+        // Drawer-owned command names take precedence over harness commands.
         if Own::named(&command.name).is_some() {
             continue;
         }
@@ -446,8 +445,7 @@ fn models(query: &str, state: &AgentState, provider: Option<&str>) -> Menu {
         menu.note = Some(why);
         return menu;
     }
-    // Always ask Lever once when `/model` opens so reopening picks up any
-    // Models added out-of-band (for example after `crowbar-agent login`).
+    // Always refresh offer on /model open to pick up models added out-of-band (e.g. crowbar-agent login).
     menu.wants = Some(Wants::Offer);
     if !state.offer_known && state.models.is_empty() {
         menu.note = Some(
@@ -469,8 +467,6 @@ fn models(query: &str, state: &AgentState, provider: Option<&str>) -> Menu {
     }
     let current = state.shown_model();
     let rail = agent::providers(&state.models);
-    // The rail shows while nothing is searched for, and a search looks
-    // through every provider.
     let searching = !query.is_empty();
     let picked = provider
         .filter(|id| rail.iter().any(|p| p.id == *id))
@@ -503,7 +499,6 @@ fn models(query: &str, state: &AgentState, provider: Option<&str>) -> Menu {
                 Some(&m.id) == current.as_ref(),
                 Run::PickModel(m.id.clone()),
             );
-            // A search finds a Model by its name or by its ID.
             (item, format!("{} {}", m.label(), m.id))
         })
         .collect();
@@ -700,8 +695,6 @@ pub fn resolve(text: &str, state: &AgentState) -> Resolve {
     if arg.is_empty() {
         return Resolve::Fill(format!("/{} ", own.name()));
     }
-    // The choice named: by its ID or its name, whole, or else the one
-    // choice the words find.
     let Some(menu) = menu(text, state, None) else {
         return Resolve::Send;
     };
@@ -800,8 +793,6 @@ mod tests {
                 arg: "the last commit"
             }
         );
-        // A path is words, and so is a slash with a space after it, or a
-        // message of more than one line.
         assert_eq!(typed("/etc/hosts is wrong"), Typed::Words);
         assert_eq!(typed("/ what"), Typed::Words);
         assert_eq!(typed("/mode\nplan"), Typed::Words);
@@ -813,7 +804,6 @@ mod tests {
         let state = ready();
         let menu = menu("/", &state, None).unwrap();
         assert_eq!(menu.kind, MenuKind::Commands);
-        // A new thread has nothing to stop, archive, or delete.
         assert_eq!(
             labels(&menu),
             [
@@ -856,8 +846,6 @@ mod tests {
                 .map(|i| i.label)
                 .collect()
         };
-        // The start of a name comes before its middle.
-        // `/effort` and `/sign-in` are found last, by what they do: they say Model.
         assert_eq!(
             found("/mo"),
             [
@@ -881,10 +869,7 @@ mod tests {
             ]
         );
         assert_eq!(found("/MODEL"), ["/model", "/free-models", "/effort", "/sign-in"]);
-        // A word after a dash counts as a start, and letters in order find
-        // a name with others between.
         assert_eq!(found("/dfm"), ["/default-mode"]);
-        // What a command does is looked through too, after the names.
         assert_eq!(found("/session"), ["/compact"]);
         assert_eq!(found("/thread"), ["/threads", "/model", "/default-mode", "/new"]);
         let none = menu("/zzz", &state, None).unwrap();
@@ -905,7 +890,6 @@ mod tests {
         );
         assert!(!labels(&idle).contains(&"/stop"));
 
-        // While it works: Stop is offered, and the thread's settings rest.
         state.sending = true;
         let working = menu("/", &state, None).unwrap();
         let refused: Vec<&str> = working
@@ -921,7 +905,6 @@ mod tests {
             Resolve::Refuse(Own::Mode.refusal(&state).unwrap())
         );
 
-        // Out of reach, only the list of threads and Lever Settings are at hand.
         state.sending = false;
         state.connected = false;
         let away = menu("/", &state, None).unwrap();
@@ -944,7 +927,6 @@ mod tests {
                 description: String::new(),
                 hint: Some("where to".into()),
             },
-            // One named as a command of the drawer's is the drawer's.
             CommandInfo {
                 name: "new".into(),
                 description: "the harness's".into(),
@@ -970,7 +952,6 @@ mod tests {
             list.rail.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
             ["ACME", "OTHER"]
         );
-        // It opens on the provider of the Model the thread is at, on that Model.
         assert_eq!(list.provider.as_deref(), Some("acme"));
         assert_eq!(labels(&list), ["Small", "Large"]);
         assert_eq!(list.start(), 0);
@@ -983,7 +964,6 @@ mod tests {
             (Some("other"), vec!["Tiny"])
         );
 
-        // A search hides the rail, and says each Model's provider.
         let found = menu("/model ti", &state, Some("acme")).unwrap();
         assert!(found.rail.is_empty());
         assert_eq!(
@@ -996,7 +976,6 @@ mod tests {
             Some("No Model by that name.")
         );
 
-        // Before Lever has said what the harness offers, the list asks.
         state.offer_known = false;
         state.models.clear();
         let unread = menu("/model ", &state, None).unwrap();
@@ -1039,7 +1018,6 @@ mod tests {
             Resolve::Run(Run::PickEffort("low".into()))
         );
 
-        // A Model with none says so, in the list of commands too.
         state.efforts.insert("acme/small".into(), Vec::new());
         assert_eq!(
             menu("/effort ", &state, None).unwrap().note.as_deref(),
@@ -1061,7 +1039,6 @@ mod tests {
         );
         assert_eq!(list.items[0].detail, "Asks before a command or an edit");
         assert_eq!(labels(&menu("/mode fu", &state, None).unwrap()), ["Full access"]);
-        // New threads start in Ask first or Full access alone.
         let starting = menu("/default-mode ", &state, None).unwrap();
         assert_eq!(
             (labels(&starting), starting.start()),
@@ -1095,7 +1072,6 @@ mod tests {
             resolve("/mode Full Access", &state),
             Resolve::Run(Run::PickMode("full-access".into()))
         );
-        // The one choice the words find is the choice.
         assert_eq!(
             resolve("/mode fu", &state),
             Resolve::Run(Run::PickMode("full-access".into()))
@@ -1114,7 +1090,6 @@ mod tests {
         assert_eq!(resolve("/project", &state), Resolve::Run(Run::MakeProject));
         assert_eq!(resolve("/archive", &state), Resolve::Run(Run::Archive));
         assert_eq!(resolve("/delete", &state), Resolve::Run(Run::Delete));
-        // What cannot be carried out says why, and changes nothing.
         assert_eq!(
             resolve("/mode nope", &state),
             Resolve::Refuse("No mode by that name.".into())
@@ -1128,7 +1103,6 @@ mod tests {
             resolve("/new now", &state),
             Resolve::Refuse("/new takes nothing after it.".into())
         );
-        // What is no command of the drawer's is the harness's to read.
         assert_eq!(resolve("/review the last commit", &state), Resolve::Send);
         assert_eq!(resolve("/nothing-known", &state), Resolve::Send);
         assert_eq!(resolve("/etc/hosts is wrong", &state), Resolve::Send);
