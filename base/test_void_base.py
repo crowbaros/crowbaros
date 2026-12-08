@@ -630,13 +630,56 @@ class Desktop(BuildFixture):
         self.assertEqual(image.BASE_DISK.read_bytes(), b'the new image')
         self.assertEqual([path.name for path in self.work.glob('base.raw*')], ['base.raw'])
 
+    def image_programs(self):
+        img_cmd, _ = self.image_step()
+        return img_cmd[[a.endswith('host/image.sh') for a in img_cmd].index(True) + 1:]
+
+    def built(self, **kw):
+        """What a build prints, with every outside step recorded."""
+        self.root(['6.18.64_1'], nvidia=['6.18.64_1'])
+        with patch('sys.stdout', new_callable=io.StringIO) as printed, \
+                patch('sys.stderr', new_callable=io.StringIO):
+            image.build(**kw)
+        return printed.getvalue()
+
     def test_the_image_step_gets_each_program_whole(self):
         self.root(['6.18.64_1'], nvidia=['6.18.64_1'])
         image.build()
-        img_cmd, _ = self.image_step()
-        programs = img_cmd[[a.endswith('host/image.sh') for a in img_cmd].index(True) + 1:]
-        self.assertEqual(programs, [str(path) for path in image.binaries().values()])
+        programs = self.image_programs()
+        self.assertEqual(programs, [str(path) for path in image.image_binaries(lab_account=False).values()])
         self.assertTrue(all(' ' in path for path in programs))
+
+    def test_a_persons_image_is_not_given_fulcrums_test_client(self):
+        printed = self.built()
+        names = [Path(path).name for path in self.image_programs()]
+        self.assertNotIn('crowbar-probe', names)
+        self.assertEqual(names, [name for name in image.PROGRAMS if name != 'crowbar-probe'])
+        self.assertNotIn('crowbar-probe', printed)
+        self.assertIn('crowbar-compositor: sha256 digest\n', printed)
+
+    def test_an_account_file_does_not_bring_fulcrums_test_client(self):
+        image.ACCOUNT_FILE.write_text(json.dumps(
+            {'name': 'ada', 'password_hash': '$6$saltsalt$' + 'h' * 86}))
+        printed = self.built()
+        self.assertNotIn('crowbar-probe', [Path(path).name for path in self.image_programs()])
+        self.assertNotIn('crowbar-probe', printed)
+
+    def test_an_image_built_with_the_lab_account_is_given_fulcrums_test_client(self):
+        printed = self.built(lab_account=True)
+        programs = self.image_programs()
+        self.assertEqual(programs, [str(path) for path in image.binaries().values()])
+        self.assertEqual([Path(path).name for path in programs], list(image.PROGRAMS))
+        self.assertIn(str(image.TARGET / 'compositor/release/crowbar-probe'), programs)
+        self.assertIn('crowbar-probe: sha256 digest\n', printed)
+        self.assertIn('for path in "$@"; do install -D -m 755 "$path" "$R/usr/local/bin/$(basename "$path")"; done',
+                      (rootfs.HERE / 'host/image.sh').read_text())
+
+    def test_fulcrums_test_client_is_built_whichever_image_the_build_is_for(self):
+        self.assertEqual(image.LAB_PROGRAMS, ('crowbar-probe',))
+        self.assertEqual(list(image.binaries()), list(image.PROGRAMS))
+        for name in image.LAB_PROGRAMS:
+            self.assertEqual(image.PROGRAMS[name], 'compositor')
+            self.assertIn(f'--bin {name}', (rootfs.HERE / 'host/build.sh').read_text())
 
     def test_calculator_and_shared_evaluator_are_built_with_the_desktop(self):
         self.assertIn('apps/calc', dict(image.PROJECTS))

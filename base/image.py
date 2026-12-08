@@ -44,6 +44,7 @@ PROGRAMS = {
     "crowbar-install": "libs/crowbar-vendor-apps",
     "crowbar": "libs/crowbar-actions/cli",
 }
+LAB_PROGRAMS = ("crowbar-probe",)
 
 NEEDS = [
     ("unshare", "util-linux"), ("newuidmap", "shadow"), ("curl", "curl"),
@@ -98,9 +99,19 @@ def appimage_runtime():
 
 
 def binaries():
-    """The desktop's programs, and where the build leaves each."""
+    """Every program the build makes, and where it leaves each. The build
+    makes them all whichever image it is for."""
     parts = dict(PROJECTS)
     return {name: TARGET / parts[project] / "release" / name for name, project in PROGRAMS.items()}
+
+
+def image_binaries(lab_account):
+    """The programs an image holds, and where the build leaves each: the
+    desktop's, and in an image built with the lab account the lab's too
+    (`LAB_PROGRAMS`). The lab's checks run Fulcrum's test client inside the
+    guest and nothing in the desktop does, so a person's image has none."""
+    return {name: path for name, path in binaries().items()
+            if lab_account or name not in LAB_PROGRAMS}
 
 
 def rust_toolchain():
@@ -169,8 +180,6 @@ def compile_desktop(force):
                WORKSPACE_BINS=" ".join(workspace_bins),
                CARGO_REGISTRY=str(cargo_home / "registry"), CARGO_GIT=str(cargo_home / "git"))
     rootfs.run(*rootfs.userns(), "--mount", "sh", rootfs.HERE / "host/build.sh", env=env)
-    for name, path in binaries().items():
-        print(f"{name}: sha256 {rootfs.sha256(path)}")
 
 
 def warn_lab_account(why):
@@ -247,6 +256,9 @@ def build(force=False, lab_account=False):
     if not account["password"]:
         print(f"Building with the account `{account['name']}` from {ACCOUNT_FILE}")
     compile_desktop(force)
+    programs = image_binaries(lab_account)
+    for name, path in programs.items():
+        print(f"{name}: sha256 {rootfs.sha256(path)}")
     # Re-check cached roots on every build so an incomplete root never produces an image.
     if lack := rootfs.missing_from_root(rootfs.ROOTFS):
         raise SystemExit(f"The Void root at {rootfs.ROOTFS} has {lack}. Install it again with "
@@ -277,7 +289,7 @@ def build(force=False, lab_account=False):
                LAB_PACKAGES=" ".join(lab_packages), XBPS=str(xbps / "usr/bin") if xbps else "",
                REPOS=rootfs.CFG["void_repository"], PKGCACHE=str(rootfs.CACHE / "packages"))
     rootfs.run(*rootfs.userns(), "--mount", "sh", rootfs.HERE / "host/image.sh",
-               *binaries().values(), env=env)
+               *programs.values(), env=env)
     part.replace(BASE_DISK)
     print(f"Built {BASE_DISK} with kernel {env['KVER']}")
     lab = " (the lab account; see the warning above)" if account["password"] else ""
