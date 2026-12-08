@@ -4,14 +4,16 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fs,
     path::{Path, PathBuf},
 };
 
 use crate::source::{Token, read_code, read_rust_sources};
 
 /// Every file of both workspaces' crates that holds `unsafe` code outside
-/// tests, and why each must. No other file may hold any, and an entry that
-/// holds none now must leave the list. An entry that names a directory
+/// tests, and why each must: a file under a crate's `src`, or the build
+/// script at its root, which Cargo compiles too. No other file may hold
+/// any, and an entry that holds none now must leave the list. An entry that names a directory
 /// stands for the files inside it: `fulcrum-sys` alone has one, since the
 /// bindings are all that crate is.
 const UNSAFE_FILES: &[(&str, &str)] = &[
@@ -326,15 +328,40 @@ fn names_spelled_outside_their_owner(files: &[(String, String)], owners: &[(&str
     spelled
 }
 
+/// Reads what Cargo compiles of the crate at `manifest_path` outside its
+/// tests: every Rust file under its `src`, and a `build.rs` beside the
+/// manifest. Each path is from `repo_root`.
+fn read_member_sources(
+    repo_root: &Path,
+    manifest_path: &Path,
+    files: &mut Vec<(PathBuf, String)>,
+) -> Result<(), String> {
+    let Some(member) = manifest_path.parent() else {
+        return Ok(());
+    };
+    let src = member.join("src");
+    if src.is_dir() {
+        read_rust_sources(repo_root, &src, files)?;
+    }
+    let build_script = member.join("build.rs");
+    if build_script.is_file() {
+        let source = fs::read_to_string(&build_script)
+            .map_err(|err| format!("failed to read {}: {err}", build_script.display()))?;
+        files.push((
+            build_script
+                .strip_prefix(repo_root)
+                .unwrap_or(&build_script)
+                .to_path_buf(),
+            source,
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn check_unsafe_code(repo_root: &Path, member_manifests: &[PathBuf], errors: &mut Vec<String>) {
     let mut files = Vec::new();
     for manifest_path in member_manifests {
-        let Some(src) = manifest_path.parent().map(|dir| dir.join("src")) else {
-            continue;
-        };
-        if src.is_dir()
-            && let Err(err) = read_rust_sources(repo_root, &src, &mut files)
-        {
+        if let Err(err) = read_member_sources(repo_root, manifest_path, &mut files) {
             errors.push(err);
         }
     }
@@ -643,6 +670,66 @@ mod tests {
             errors[0].contains("`apps/viewer/src/page.rs`") && errors[0].contains("remove the entry"),
             "{errors:?}"
         );
+    }
+
+    #[test]
+    fn a_build_script_is_read_with_the_sources_it_is_compiled_beside() {
+        let root = std::env::temp_dir().join(format!("xtask-build-script-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let write = |path: &str, text: &str| -> PathBuf {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, text).unwrap();
+            path
+        };
+        let manifests = [
+            write("libs/probe/Cargo.toml", "[package]\nname = \"probe\"\n"),
+            write("libs/plain/Cargo.toml", "[package]\nname = \"plain\"\n"),
+        ];
+        write("libs/probe/src/lib.rs", "pub fn run() {}\n");
+        write("libs/probe/build.rs", "fn main() { unsafe { probe() } }\n");
+        write("libs/probe/tests/build.rs", "fn t() { unsafe { probe() } }\n");
+        write("libs/probe/src/build.rs", "pub fn plan() {}\n");
+        write("libs/plain/src/lib.rs", "pub fn run() {}\n");
+        write(
+            "libs/plain/build.rs",
+            "fn main() { println!(\"cargo::rerun-if-changed=build.rs\"); }\n",
+        );
+        write("libs/build.rs", "fn main() { unsafe { probe() } }\n");
+
+        let mut files = Vec::new();
+        for manifest in &manifests {
+            read_member_sources(&root, manifest, &mut files).unwrap();
+        }
+        let _ = fs::remove_dir_all(&root);
+        let mut files: Vec<(String, String)> = files
+            .into_iter()
+            .map(|(path, source)| (path.to_string_lossy().replace('\\', "/"), source))
+            .collect();
+        files.sort();
+        let read: Vec<&str> = files.iter().map(|(path, _)| path.as_str()).collect();
+        assert_eq!(
+            read,
+            [
+                "libs/plain/build.rs",
+                "libs/plain/src/lib.rs",
+                "libs/probe/build.rs",
+                "libs/probe/src/build.rs",
+                "libs/probe/src/lib.rs",
+            ]
+        );
+
+        let errors = unsafe_code_errors(&files, &[]);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0].starts_with("libs/probe/build.rs: a crate holds `unsafe` code only"),
+            "{errors:?}"
+        );
+        let named = [(
+            "libs/probe/build.rs",
+            "the library it links is probed through its C interface",
+        )];
+        assert_eq!(unsafe_code_errors(&files, &named), Vec::<String>::new());
     }
 
     #[test]
