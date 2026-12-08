@@ -72,6 +72,72 @@ mod tests {
         assert!(PUBLISHER.contains(&format!("head -c {MAX_BYTES} ")), "{PUBLISHER}");
     }
 
+    const LINES: [&str; 46] = [
+        "run: /var/service/sshd: (pid 812) 3600s",
+        "down: /var/service/cups: 5s",
+        "down: /var/service/cups: 5s, normally up",
+        "down: /var/service/cups: 5s, normally up, want up",
+        "run: /var/service/old: (pid 77) 3s, want down",
+        "run: /var/service/extra: (pid 1211) 50s, normally down",
+        "run: /var/service/iwd: (pid 900) 30s, paused",
+        "run: /var/service/iwd: (pid 900) 30s, paused, want down, got TERM",
+        "finish: /var/service/dhcpcd: (pid 77) 1s",
+        "finish: /var/service/dhcpcd: (pid 78) 0s, want down",
+        "run: /var/service/worker: metrics: (pid 7) 4s",
+        "down: /var/service/a: b: 2s, want up",
+        "down: /var/service/a: b;c: 2s, want up",
+        "run: /var/service/sshd: (pid 812) 3600s; run: log: (pid 811) 3600s",
+        "down: /var/service/cups: 5s, normally up; run: log: (pid 811) 3600s, want down",
+        "run: /var/service/x: (pid 5) 3s;, want down",
+        "",
+        "   ",
+        "fail: /var/service/gone: unable to change to service directory: file does not exist",
+        "warning: /var/service/odd: unable to open supervise/ok: file does not exist",
+        "timeout 3 got cut here",
+        "error: stray: words from sv's stderr",
+        "run: /var/service/x: (pid abc) 5s",
+        "run: /var/service/x: (pid 4294967296) 5s",
+        "run: /var/service/x: (pid 81",
+        "run: /var/service/x: (pid 812)",
+        "run: /var/service/x: (pid 812)3s",
+        "run: /var/service/x: (pid 5)) 3s",
+        "down: /var/service/x: abcs, want up",
+        "run: /var/service/x: (pid 5) 3",
+        "run: /var/service/x: (pid 5) 3s extra",
+        "down: /var/service/x: 5s, want upstairs",
+        "run: /var/service/x: (pid 5) 3s, want down, want up",
+        "run: /var/service/worker+metrics: (pid 6) 3s",
+        "run: /var/service/a b: (pid 6) 3s",
+        "run: /var/service/.hidden: (pid 6) 3s",
+        "run: sshd-bare: (pid 3) 1s",
+        "run: /etc/sv/dbus: (pid 4) 1s",
+        "run: /var/service/a/b: (pid 1) 1s",
+        "run: /var/service/../etc: (pid 1) 1s",
+        "run: /var/service/x",
+        "run: /var/service/x:",
+        "run: ",
+        " run: /var/service/x: (pid 1) 1s",
+        "down: /var/service/x: 5s ",
+        "run:/var/service/x: (pid 1) 1s",
+    ];
+
+    const READERS: [(&str, &str); 2] = [
+        ("Lever", include_str!("../../../lever/src/service_report.rs")),
+        ("crowbar-actions", include_str!("../../crowbar-actions/src/services.rs")),
+    ];
+
+    #[test]
+    fn each_reader_s_tests_say_what_it_yields_for_every_line_of_the_table() {
+        for (reader, source) in READERS {
+            for line in LINES {
+                assert!(
+                    source.contains(&format!("{line:?},")),
+                    "{reader} pins nothing for {line:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_line_gives_its_state_word_and_the_rest_as_written() {
         assert_eq!(

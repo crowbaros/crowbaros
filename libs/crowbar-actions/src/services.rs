@@ -533,6 +533,235 @@ run: /var/service/../etc: (pid 1) 1s
         assert_eq!(colon[0].seconds, Some(2));
     }
 
+    fn read(name: &str, state: ServiceState, pid: Option<u32>, seconds: Option<u64>, normally_up: bool) -> Service {
+        Service {
+            name: name.to_string(),
+            state,
+            pid,
+            seconds,
+            normally_up: Some(normally_up),
+            paused: false,
+            want: None,
+            kept_up: None,
+            detail: None,
+        }
+    }
+
+    fn unknown(name: &str, detail: &str) -> Service {
+        Service {
+            name: name.to_string(),
+            state: ServiceState::Unknown,
+            pid: None,
+            seconds: None,
+            normally_up: None,
+            paused: false,
+            want: None,
+            kept_up: None,
+            detail: Some(detail.to_string()),
+        }
+    }
+
+    fn paused(service: Service) -> Service {
+        Service {
+            paused: true,
+            ..service
+        }
+    }
+
+    fn want(want: &str, service: Service) -> Service {
+        Service {
+            want: Some(want.to_string()),
+            ..service
+        }
+    }
+
+    fn lines() -> [(&'static str, Option<Service>); 46] {
+        use ServiceState::{Down, Finish, Run};
+        [
+            (
+                "run: /var/service/sshd: (pid 812) 3600s",
+                Some(read("sshd", Run, Some(812), Some(3600), true)),
+            ),
+            (
+                "down: /var/service/cups: 5s",
+                Some(read("cups", Down, None, Some(5), false)),
+            ),
+            (
+                "down: /var/service/cups: 5s, normally up",
+                Some(read("cups", Down, None, Some(5), true)),
+            ),
+            (
+                "down: /var/service/cups: 5s, normally up, want up",
+                Some(want("up", read("cups", Down, None, Some(5), true))),
+            ),
+            (
+                "run: /var/service/old: (pid 77) 3s, want down",
+                Some(want("down", read("old", Run, Some(77), Some(3), true))),
+            ),
+            (
+                "run: /var/service/extra: (pid 1211) 50s, normally down",
+                Some(read("extra", Run, Some(1211), Some(50), false)),
+            ),
+            (
+                "run: /var/service/iwd: (pid 900) 30s, paused",
+                Some(paused(read("iwd", Run, Some(900), Some(30), true))),
+            ),
+            (
+                "run: /var/service/iwd: (pid 900) 30s, paused, want down, got TERM",
+                Some(want("down", paused(read("iwd", Run, Some(900), Some(30), true)))),
+            ),
+            (
+                "finish: /var/service/dhcpcd: (pid 77) 1s",
+                Some(read("dhcpcd", Finish, Some(77), Some(1), true)),
+            ),
+            (
+                "finish: /var/service/dhcpcd: (pid 78) 0s, want down",
+                Some(want("down", read("dhcpcd", Finish, Some(78), Some(0), true))),
+            ),
+            (
+                "run: /var/service/worker: metrics: (pid 7) 4s",
+                Some(read("worker: metrics", Run, Some(7), Some(4), true)),
+            ),
+            (
+                "down: /var/service/a: b: 2s, want up",
+                Some(want("up", read("a: b", Down, None, Some(2), false))),
+            ),
+            (
+                "down: /var/service/a: b;c: 2s, want up",
+                Some(want("up", read("a: b;c", Down, None, Some(2), false))),
+            ),
+            (
+                "run: /var/service/sshd: (pid 812) 3600s; run: log: (pid 811) 3600s",
+                Some(read("sshd", Run, Some(812), Some(3600), true)),
+            ),
+            (
+                "down: /var/service/cups: 5s, normally up; run: log: (pid 811) 3600s, want down",
+                Some(read("cups", Down, None, Some(5), true)),
+            ),
+            (
+                "run: /var/service/x: (pid 5) 3s;, want down",
+                Some(want("down", read("x", Run, Some(5), None, true))),
+            ),
+            ("", None),
+            ("   ", None),
+            (
+                "fail: /var/service/gone: unable to change to service directory: file does not exist",
+                Some(unknown(
+                    "gone",
+                    "fail: unable to change to service directory: file does not exist",
+                )),
+            ),
+            (
+                "warning: /var/service/odd: unable to open supervise/ok: file does not exist",
+                Some(unknown(
+                    "odd",
+                    "warning: unable to open supervise/ok: file does not exist",
+                )),
+            ),
+            ("timeout 3 got cut here", None),
+            ("error: stray: words from sv's stderr", None),
+            (
+                "run: /var/service/x: (pid abc) 5s",
+                Some(read("x", Run, None, Some(5), false)),
+            ),
+            (
+                "run: /var/service/x: (pid 4294967296) 5s",
+                Some(read("x", Run, None, Some(5), false)),
+            ),
+            ("run: /var/service/x: (pid 81", None),
+            ("run: /var/service/x: (pid 812)", None),
+            ("run: /var/service/x: (pid 812)3s", None),
+            (
+                "run: /var/service/x: (pid 5)) 3s",
+                Some(read("x", Run, None, Some(3), false)),
+            ),
+            (
+                "down: /var/service/x: abcs, want up",
+                Some(want("up", read("x", Down, None, None, false))),
+            ),
+            (
+                "run: /var/service/x: (pid 5) 3",
+                Some(read("x", Run, Some(5), None, true)),
+            ),
+            (
+                "run: /var/service/x: (pid 5) 3s extra",
+                Some(read("x", Run, Some(5), None, true)),
+            ),
+            (
+                "down: /var/service/x: 5s, want upstairs",
+                Some(read("x", Down, None, Some(5), false)),
+            ),
+            (
+                "run: /var/service/x: (pid 5) 3s, want down, want up",
+                Some(want("up", read("x", Run, Some(5), Some(3), true))),
+            ),
+            (
+                "run: /var/service/worker+metrics: (pid 6) 3s",
+                Some(read("worker+metrics", Run, Some(6), Some(3), true)),
+            ),
+            (
+                "run: /var/service/a b: (pid 6) 3s",
+                Some(read("a b", Run, Some(6), Some(3), true)),
+            ),
+            ("run: /var/service/.hidden: (pid 6) 3s", None),
+            ("run: sshd-bare: (pid 3) 1s", None),
+            ("run: /etc/sv/dbus: (pid 4) 1s", None),
+            ("run: /var/service/a/b: (pid 1) 1s", None),
+            ("run: /var/service/../etc: (pid 1) 1s", None),
+            ("run: /var/service/x", Some(read("x", Run, None, None, false))),
+            ("run: /var/service/x:", Some(read("x", Run, None, None, false))),
+            ("run: ", None),
+            (
+                " run: /var/service/x: (pid 1) 1s",
+                Some(unknown("x", " run: (pid 1) 1s")),
+            ),
+            ("down: /var/service/x: 5s ", Some(read("x", Down, None, None, false))),
+            ("run:/var/service/x: (pid 1) 1s", None),
+        ]
+    }
+
+    #[test]
+    fn each_line_of_the_table_yields_what_it_did() {
+        for (line, expected) in lines() {
+            let expected: Vec<Service> = expected.into_iter().collect();
+            assert_eq!(parse_report(&format!("{line}\n")), expected, "{line:?}");
+            assert!(parse_report(line).is_empty(), "{line:?} with no newline");
+        }
+    }
+
+    #[test]
+    fn a_name_is_taken_up_to_its_longest_and_no_longer() {
+        for (len, taken) in [(64, true), (65, true), (255, true), (256, false)] {
+            let name = "n".repeat(len);
+            let services = parse_report(&format!("run: /var/service/{name}: (pid 9) 1s\n"));
+            let names: Vec<&str> = services.iter().map(|s| s.name.as_str()).collect();
+            assert_eq!(names, if taken { vec![name.as_str()] } else { vec![] }, "{len}");
+        }
+    }
+
+    #[test]
+    fn a_report_is_read_up_to_what_base_publishes_and_refused_past_it() {
+        let report = Temp::new("long");
+        let line = |i: usize| format!("run: /var/service/s{i:05}: (pid {}) 1s\n", 10_000 + i);
+        let mut text = String::new();
+        let mut count = 0;
+        while text.len() + line(count).len() <= MAX_REPORT_BYTES as usize {
+            text.push_str(&line(count));
+            count += 1;
+        }
+        text.push_str(&" ".repeat(MAX_REPORT_BYTES as usize - text.len() - 1));
+        text.push('\n');
+        assert_eq!(text.len(), 64 * 1024);
+        std::fs::write(&report.0, &text).unwrap();
+        assert_eq!(list_from(&report.0).unwrap().services.len(), count);
+
+        text.push_str(&line(count));
+        std::fs::write(&report.0, &text).unwrap();
+        let err = list_from(&report.0).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::CorruptState);
+        assert_eq!(err.message, "Base's service report is longer than 64 KiB.");
+    }
+
     #[test]
     fn show_takes_every_name_list_shows() {
         let report = Temp::new("odd-names");
