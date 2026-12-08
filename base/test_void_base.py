@@ -3625,6 +3625,28 @@ class StatedInSeveralPlaces(unittest.TestCase):
             self.assertEqual(len(values), 1, f'{what} is not the same everywhere: {dict(places)}')
             agreed[what] = values.pop()
 
+        read_from_the_environment = r'env::var(?:_os)?\("(CROWBAR_\w+)"\)'
+        named = {
+            "the person's user ID": [
+                said('apps/shell/src/control_server.rs', read_from_the_environment),
+                said('apps/shell/src/notifications/link.rs', read_from_the_environment),
+            ],
+            "the unlock helper's socket": [said('apps/shell/src/unlock.rs', read_from_the_environment)],
+            "the launcher's socket for the shell": [const(launcher_rs, 'SOCKET_ENV')],
+            'the settings bridge socket': [const('libs/crowbar-ipc/src/settings_bridge.rs', 'SOCKET_ENV')],
+            'the notification socket': [const('libs/crowbar-protocol/src/notifications.rs', 'SOCKET_ENV')],
+            "Lever's socket for the shell": [const(lever_rs, 'LEVER_SOCKET_ENV')],
+        }
+        held = set()
+        for what, readers in named.items():
+            _, given = said(shell_run, rf'\b(CROWBAR_\w+)={re.escape(agreed[what])}(?!\S)')
+            read = set().union(*(found for _, found in readers))
+            self.assertEqual(given, read, f'{shell_run} gives the shell {what} in a variable '
+                                          f'that is not the one read: {dict(readers)}')
+            held |= given
+        given = set(re.findall(r'\b(CROWBAR_\w+)=', (rootfs.ROOT / shell_run).read_text()))
+        self.assertEqual(given, held, f'{shell_run} sets a variable whose name is held to no Rust source')
+
         made_by = {
             compositor_run: ["the shell's Wayland socket", "the shell's control socket", "the apps' Wayland socket",
                              "the person's actions socket", "the Agent's Wayland socket",
