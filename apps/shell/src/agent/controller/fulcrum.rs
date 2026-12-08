@@ -11,106 +11,7 @@ impl AgentController {
         stopped: bool,
         effects: &mut Vec<AgentEffect>,
     ) {
-        // Retain unconfirmed pending allowances so a stale `SharesChanged` cannot defeat a queued grant.
-        let before_clip_len = self.shares.pending_clipboard_allowance.len();
-        let mut confirmed_keys = Vec::new();
-        self.shares.pending_clipboard_allowance.retain(|tid| {
-            let confirmed = allowances
-                .iter()
-                .any(|a| a.thread == *tid && a.kind == ShareKind::Clipboard.as_str() && a.target.is_none());
-            if confirmed {
-                confirmed_keys.push(AllowanceKey::clipboard(tid.clone()));
-            }
-            !confirmed
-        });
-        let before_vis_len = self.shares.pending_visual_allowance.len();
-        self.shares.pending_visual_allowance.retain(|tid, target| {
-            let confirmed = allowances.iter().any(|a| {
-                !a.turn_only
-                    && a.thread == *tid
-                    && a.kind == target.kind().as_str()
-                    && a.target.as_deref() == Some(target.target())
-            });
-            if confirmed {
-                confirmed_keys.push(AllowanceKey::visual(tid.clone(), target));
-            }
-            !confirmed
-        });
-        let before_use_len = self.shares.pending_use_allowance.len();
-        self.shares.pending_use_allowance.retain(|tid, target| {
-            let confirmed = allowances.iter().any(|a| {
-                !a.turn_only
-                    && a.thread == *tid
-                    && a.kind == target.use_kind().as_str()
-                    && a.target.as_deref() == Some(target.target())
-            });
-            if confirmed {
-                confirmed_keys.push(AllowanceKey::use_target(tid.clone(), target));
-            }
-            !confirmed
-        });
-        let confirmed_pending = self.shares.pending_clipboard_allowance.len() != before_clip_len
-            || self.shares.pending_visual_allowance.len() != before_vis_len
-            || self.shares.pending_use_allowance.len() != before_use_len;
-        for key in &confirmed_keys {
-            // Composer Allowance confirmed: any deferred orphan is now owned by Composer.
-            self.shares.orphaned_allowances.remove(key);
-        }
-        for a in &allowances {
-            if !a.turn_only
-                && let Some(kind) = ShareKind::from_word(&a.kind)
-            {
-                let key = AllowanceKey {
-                    thread: a.thread.clone(),
-                    kind,
-                    target: a.target.clone(),
-                };
-                if !self.shares.has_allowance_holder(&key) {
-                    self.shares.add_allowance_holder(key, AllowanceHolder::Composer);
-                }
-            }
-        }
-        let pending_cards: HashSet<&str> = self.shares.pending_share_answers.keys().map(String::as_str).collect();
-        let pending_clip = &self.shares.pending_clipboard_allowance;
-        let pending_vis = &self.shares.pending_visual_allowance;
-        let pending_use = &self.shares.pending_use_allowance;
-        self.shares.allowance_holders.retain(|key, holders| {
-            let live_in_fulcrum = allowances.iter().any(|a| {
-                !a.turn_only && a.thread == key.thread && a.kind == key.kind.as_str() && a.target == key.target
-            });
-            if !live_in_fulcrum {
-                let composer_pending = match key.kind {
-                    ShareKind::Clipboard => key.target.is_none() && pending_clip.contains(&key.thread),
-                    ShareKind::Window | ShareKind::Display => pending_vis
-                        .get(&key.thread)
-                        .is_some_and(|t| t.kind() == key.kind && Some(t.target()) == key.target.as_deref()),
-                    ShareKind::UseWindow | ShareKind::UseDisplay => pending_use
-                        .get(&key.thread)
-                        .is_some_and(|t| t.use_kind() == key.kind && Some(t.target()) == key.target.as_deref()),
-                };
-                holders.retain(|h| match h {
-                    AllowanceHolder::Composer => composer_pending,
-                    AllowanceHolder::Card(req) => pending_cards.contains(req.as_str()),
-                });
-            }
-            !holders.is_empty()
-        });
-        debug_assert!(
-            self.shares
-                .allowance_holders
-                .values()
-                .all(|holders| !holders.is_empty())
-        );
-        debug_assert!(allowances.iter().all(|a| {
-            a.turn_only
-                || ShareKind::from_word(&a.kind).is_none_or(|kind| {
-                    self.shares.has_allowance_holder(&AllowanceKey {
-                        thread: a.thread.clone(),
-                        kind,
-                        target: a.target.clone(),
-                    })
-                })
-        }));
+        let confirmed_pending = self.shares.fulcrum_reported(&allowances);
         let prev_mark = self.state.mark;
         let prev_stream_active = self.state.any_capture_stream_active();
         if stopped {
@@ -140,52 +41,6 @@ impl AgentController {
         }
     }
 
-    pub(super) fn answer_share(&mut self, request: String, answer: String, effects: &mut Vec<AgentEffect>) {
-        if let Some((thread, req_kind, req_target)) = self.state.begin_answer_share(&request, &answer)
-            && self.state.configured
-        {
-            effects.push(AgentEffect::LogRequestAnswer(format!("share:{answer}")));
-            // Both `clipboard` and `selection` map to Fulcrum `clipboard` grants (ADR 0044, ADR 0046).
-            let (fulcrum_kind, fulcrum_target) = match ShareKind::from_word(&req_kind) {
-                Some(kind) if kind != ShareKind::Clipboard => (kind, req_target),
-                _ => (ShareKind::Clipboard, None),
-            };
-            let grant = match ShareScope::from_word(&answer) {
-                Some(scope) => {
-                    let is_allowance = scope == ShareScope::Allowance;
-                    let key = AllowanceKey {
-                        thread: thread.clone(),
-                        kind: fulcrum_kind,
-                        target: fulcrum_target.clone(),
-                    };
-                    if is_allowance {
-                        self.shares
-                            .add_allowance_holder(key.clone(), AllowanceHolder::Card(request.clone()));
-                    }
-                    self.shares
-                        .pending_share_answers
-                        .insert(request.clone(), (key, is_allowance));
-                    Some(ShareGrant {
-                        thread: thread.clone(),
-                        kind: fulcrum_kind,
-                        target: fulcrum_target,
-                        scope,
-                        token: (!is_allowance).then(|| request.clone()),
-                    })
-                }
-                None => None,
-            };
-            effects.push(AgentEffect::AnswerShareWithGrant {
-                grant,
-                thread,
-                request,
-                answer,
-            });
-        }
-        effects.push(AgentEffect::SyncAgentView);
-        effects.push(AgentEffect::NotifyDrawer);
-    }
-
     pub(super) fn answer_waiting(&mut self, place: usize, effects: &mut Vec<AgentEffect>) {
         if self.confirm_delete || self.project_form_open() {
             return;
@@ -212,37 +67,10 @@ impl AgentController {
                 const SHARE_ANSWERS: [&str; 3] = ["once", "allowance", "no"];
                 if let Some(&answer) = SHARE_ANSWERS.get(place) {
                     let req_id = request.id.clone();
-                    self.answer_share(req_id, answer.to_string(), effects);
+                    self.shares
+                        .answer_share(&mut self.state, req_id, answer.to_string(), effects);
                     self.sync_pending_question(effects);
                 }
-            }
-        }
-    }
-
-    /// Revokes the grants staged for a send Lever never took: a new thread's
-    /// pending shares and the one-shot grants of an existing thread's send.
-    pub(super) fn revoke_unsent_shares(&mut self, effects: &mut Vec<AgentEffect>) {
-        self.shares.unsent_attach = None;
-        if let Some(pending) = self.shares.pending_new_thread_shares.take() {
-            effects.push(AgentEffect::RevokeShare {
-                thread: pending.pending_key,
-                kind: None,
-                target: None,
-                token: None,
-            });
-        }
-        for (key, token) in std::mem::take(&mut self.shares.pending_once_sends) {
-            if token.is_some()
-                || (!self.state.has_allowance(&key.thread, key.kind, key.target.as_deref())
-                    && !self.shares.is_composer_allowance_pending(&key)
-                    && !self.shares.has_allowance_holder(&key))
-            {
-                effects.push(AgentEffect::RevokeShare {
-                    thread: key.thread,
-                    kind: Some(key.kind),
-                    target: key.target,
-                    token,
-                });
             }
         }
     }

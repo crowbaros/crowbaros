@@ -18,7 +18,7 @@ mod shares;
 mod types;
 
 use desktop::Desktop;
-use shares::{AllowanceHolder, AllowanceKey, PendingNewThreadShares, Shares, UnsentAttach};
+use shares::Shares;
 pub(crate) use types::*;
 use types::{DEFAULT_COMPOSER_PLACEHOLDER, PendingQuestionState, QueuedAsk, SavedQuestionProgress};
 
@@ -247,7 +247,7 @@ impl AgentController {
             use_allowances: self.active_use_allowances(),
             live_turn_uses: self.active_live_turn_uses(),
             staged_once_use: self.staged_once_use(),
-            share_menu: self.shares.share_menu,
+            share_menu: self.shares.share_menu(),
             visual_picker_target: self.shares.effective_visual_picker_target(&self.state, &self.desktop),
             shareable_windows: self.desktop.shareable_windows().to_vec(),
             shareable_displays: self.desktop.shareable_displays().to_vec(),
@@ -476,119 +476,20 @@ impl AgentController {
             }
         }
 
-        if let Some((req_id, withdrawn)) = resolved_share_request
-            && let Some((key, is_allowance)) = self.shares.pending_share_answers.remove(&req_id)
-        {
-            if withdrawn {
-                self.shares
-                    .release_failed_share_card(&key, &req_id, is_allowance, true, &mut effects);
-            } else if is_allowance {
-                // Card succeeded with an Allowance: any prior deferred orphan is now owned by this card.
-                self.shares.orphaned_allowances.remove(&key);
-            } else if !key.kind.is_use() {
-                // Revoke one-time card grants on resolution (even if unused); `use_*` grants last the turn.
-                effects.push(AgentEffect::RevokeShare {
-                    thread: key.thread,
-                    kind: Some(key.kind),
-                    target: key.target,
-                    token: Some(req_id),
-                });
-            }
-        }
+        self.shares.share_request_resolved(resolved_share_request, &mut effects);
 
         if is_disconnected {
             self.take_pending_question(true);
             self.submitted = None;
-            self.shares.unsent_attach = None;
-            self.shares.pending_clipboard_allowance.clear();
-            self.shares.pending_visual_allowance.clear();
-            self.shares.pending_use_allowance.clear();
-            self.shares.orphaned_allowances.clear();
-            if let Some(pending) = self.shares.pending_new_thread_shares.take() {
-                effects.push(AgentEffect::RevokeShare {
-                    thread: pending.pending_key,
-                    kind: None,
-                    target: None,
-                    token: None,
-                });
-            }
-            for (key, token) in std::mem::take(&mut self.shares.pending_once_sends) {
-                if token.is_some()
-                    || (!self.state.has_allowance(&key.thread, key.kind, key.target.as_deref())
-                        && !self.shares.has_allowance_holder(&key))
-                {
-                    effects.push(AgentEffect::RevokeShare {
-                        thread: key.thread,
-                        kind: Some(key.kind),
-                        target: key.target,
-                        token,
-                    });
-                }
-            }
-            let pending: Vec<_> = self.shares.pending_share_answers.drain().collect();
-            for (req_id, (key, is_allowance)) in pending {
-                self.shares
-                    .release_failed_share_card(&key, &req_id, is_allowance, true, &mut effects);
-            }
-        }
-        if is_error {
-            if let Some(req_id) = error_request.as_deref() {
-                // Correlate request-scoped errors to their share card rather than revoking unsent composer shares.
-                if let Some((key, is_allowance)) = self.shares.pending_share_answers.remove(req_id) {
-                    let should_cleanup = error_code.as_deref() != Some("not-shared");
-                    self.shares
-                        .release_failed_share_card(&key, req_id, is_allowance, should_cleanup, &mut effects);
-                }
-            } else {
-                self.revoke_unsent_shares(&mut effects);
-            }
+            self.shares.disconnected(&self.state, &mut effects);
         }
 
+        if is_error {
+            self.shares
+                .lever_refused(&self.state, &error_request, &error_code, &mut effects);
+        }
         if is_sent {
-            self.shares.pending_once_sends.clear();
-            self.shares.unsent_attach = None;
-            if let Some(pending) = self.shares.pending_new_thread_shares.take()
-                && let Some(thread) = self.state.thread.clone()
-            {
-                let mut any_bind = false;
-                for (kind, target, is_allowance) in pending.grants {
-                    if kind.is_use() {
-                        any_bind = true;
-                    }
-                    if is_allowance {
-                        any_bind = true;
-                        let key = AllowanceKey {
-                            thread: thread.clone(),
-                            kind,
-                            target: target.clone(),
-                        };
-                        self.shares.add_allowance_holder(key, AllowanceHolder::Composer);
-                        if kind == ShareKind::Clipboard {
-                            if !self.state.has_clipboard_allowance(&thread) {
-                                self.shares.pending_clipboard_allowance.insert(thread.clone());
-                            }
-                        } else if let Some(t) = target.clone()
-                            && let Some(parsed) = VisualShareTarget::from_kind_target(kind.as_str(), t)
-                            && !self.state.has_allowance(&thread, parsed.kind(), Some(parsed.target()))
-                        {
-                            self.shares.pending_visual_allowance.insert(thread.clone(), parsed);
-                        } else if let Some(t) = target
-                            && let Some(parsed) = VisualShareTarget::from_use_kind_target(kind.as_str(), t)
-                            && !self
-                                .state
-                                .has_allowance(&thread, parsed.use_kind(), Some(parsed.target()))
-                        {
-                            self.shares.pending_use_allowance.insert(thread.clone(), parsed);
-                        }
-                    }
-                }
-                if any_bind {
-                    effects.push(AgentEffect::BindShare {
-                        from: pending.pending_key,
-                        thread,
-                    });
-                }
-            }
+            self.shares.sent(&self.state, &mut effects);
             if let Some((key, submitted_text)) = self.submitted.take() {
                 let new_key = draft_key(&self.state);
                 let open_input = self.drawer_up.then_some(self.current_draft.as_str());
@@ -875,7 +776,7 @@ impl AgentController {
                 self.sync_pending_question(&mut effects);
             }
             AgentIntent::AnswerShare { request, answer } => {
-                self.answer_share(request, answer, &mut effects);
+                self.shares.answer_share(&mut self.state, request, answer, &mut effects);
                 self.sync_pending_question(&mut effects);
             }
             AgentIntent::AnswerWaiting(place) => {
@@ -969,116 +870,8 @@ impl AgentController {
                 target,
                 message,
             } => {
-                if let Some(req_id) = request.as_deref() {
-                    let removed = self.shares.pending_share_answers.remove(req_id);
-                    let card_key = removed.map(|(k, _)| k).or_else(|| {
-                        thread.as_ref().map(|tid| AllowanceKey {
-                            thread: tid.clone(),
-                            kind: kind.unwrap_or(ShareKind::Clipboard),
-                            target: target.clone(),
-                        })
-                    });
-                    if let Some(key) = card_key {
-                        self.shares
-                            .remove_allowance_holder(&key, &AllowanceHolder::Card(req_id.to_string()));
-                        if !self.shares.has_allowance_holder(&key) && self.shares.orphaned_allowances.remove(&key) {
-                            effects.push(AgentEffect::RevokeShare {
-                                thread: key.thread,
-                                kind: Some(key.kind),
-                                target: key.target,
-                                token: None,
-                            });
-                        }
-                    }
-                } else {
-                    if let Some(pending) = self.shares.pending_new_thread_shares.take() {
-                        effects.push(AgentEffect::RevokeShare {
-                            thread: pending.pending_key,
-                            kind: None,
-                            target: None,
-                            token: None,
-                        });
-                    }
-                    let failed_tid = thread.as_deref().or(self.state.thread.as_deref()).map(str::to_string);
-                    if let Some(tid) = failed_tid {
-                        let affects_clip = kind.is_none() || kind == Some(ShareKind::Clipboard);
-                        let affects_vis =
-                            kind.is_none() || matches!(kind, Some(ShareKind::Window | ShareKind::Display));
-                        let affects_use = kind.is_none() || kind.is_some_and(ShareKind::is_use);
-                        if affects_clip {
-                            let was_pending = self.shares.pending_clipboard_allowance.remove(&tid);
-                            self.shares.clipboard_attach_on_next_send.remove(&tid);
-                            if was_pending {
-                                let key = AllowanceKey::clipboard(tid.clone());
-                                self.shares.remove_allowance_holder(&key, &AllowanceHolder::Composer);
-                                if !self.shares.has_allowance_holder(&key)
-                                    && self.shares.orphaned_allowances.remove(&key)
-                                {
-                                    effects.push(AgentEffect::RevokeShare {
-                                        thread: key.thread,
-                                        kind: Some(key.kind),
-                                        target: key.target,
-                                        token: None,
-                                    });
-                                }
-                            }
-                        }
-                        if affects_vis {
-                            let matches_pending =
-                                self.shares.pending_visual_allowance.get(&tid).is_some_and(|pending| {
-                                    kind.is_none_or(|k| k == pending.kind())
-                                        && target.as_deref().is_none_or(|t| t == pending.target())
-                                });
-                            if matches_pending
-                                && let Some(pending_target) = self.shares.pending_visual_allowance.remove(&tid)
-                            {
-                                let key = AllowanceKey::visual(tid.clone(), &pending_target);
-                                self.shares.remove_allowance_holder(&key, &AllowanceHolder::Composer);
-                                if !self.shares.has_allowance_holder(&key)
-                                    && self.shares.orphaned_allowances.remove(&key)
-                                {
-                                    effects.push(AgentEffect::RevokeShare {
-                                        thread: key.thread,
-                                        kind: Some(key.kind),
-                                        target: key.target,
-                                        token: None,
-                                    });
-                                }
-                            }
-                            self.shares.visual_attach_on_next_send.remove(&tid);
-                        }
-                        if affects_use {
-                            let matches_pending = self.shares.pending_use_allowance.get(&tid).is_some_and(|pending| {
-                                kind.is_none_or(|k| k == pending.use_kind())
-                                    && target.as_deref().is_none_or(|t| t == pending.target())
-                            });
-                            if matches_pending
-                                && let Some(pending_target) = self.shares.pending_use_allowance.remove(&tid)
-                            {
-                                let key = AllowanceKey::use_target(tid.clone(), &pending_target);
-                                self.shares.remove_allowance_holder(&key, &AllowanceHolder::Composer);
-                                if !self.shares.has_allowance_holder(&key)
-                                    && self.shares.orphaned_allowances.remove(&key)
-                                {
-                                    effects.push(AgentEffect::RevokeShare {
-                                        thread: key.thread,
-                                        kind: Some(key.kind),
-                                        target: key.target,
-                                        token: None,
-                                    });
-                                }
-                            }
-                            self.shares.use_attach_on_next_send.remove(&tid);
-                        }
-                        self.shares.pending_once_sends.retain(|(k, _)| {
-                            !(k.thread == tid
-                                && kind.is_none_or(|kd| kd == k.kind)
-                                && target.as_deref().is_none_or(|t| Some(t) == k.target.as_deref()))
-                        });
-                    } else {
-                        self.shares.pending_once_sends.clear();
-                    }
-                }
+                self.shares
+                    .grant_failed(&self.state, &thread, &request, kind, &target, &mut effects);
                 self.state.share_grant_failed(request.as_deref(), message);
                 if request.is_none() {
                     self.on_agent_error();
@@ -1093,7 +886,7 @@ impl AgentController {
                 self.state.hands_stopped = true;
                 self.submitted = None;
                 self.shares.restore_unsent_picks();
-                self.revoke_unsent_shares(&mut effects);
+                self.shares.revoke_unsent_shares(&self.state, &mut effects);
                 self.state.share_grant_failed(None, message);
                 if self.drawer_up {
                     effects.push(AgentEffect::SyncAgentView);
@@ -1165,23 +958,7 @@ impl AgentController {
 
     fn forget_ended_thread(&mut self, thread: &str, effects: &mut Vec<AgentEffect>) {
         self.drafts.remove(thread);
-        self.shares.pending_once_clipboard.remove(thread);
-        self.shares.pending_once_visual.remove(thread);
-        self.shares.pending_once_use.remove(thread);
-        self.shares.pending_clipboard_allowance.remove(thread);
-        self.shares.pending_visual_allowance.remove(thread);
-        self.shares.pending_use_allowance.remove(thread);
-        self.shares.clipboard_attach_on_next_send.remove(thread);
-        self.shares.visual_attach_on_next_send.remove(thread);
-        self.shares.use_attach_on_next_send.remove(thread);
-        self.shares.allowance_holders.retain(|key, _| key.thread != thread);
-        self.shares.orphaned_allowances.retain(|key| key.thread != thread);
-        effects.push(AgentEffect::RevokeShare {
-            thread: thread.to_string(),
-            kind: None,
-            target: None,
-            token: None,
-        });
+        self.shares.forget_ended_thread(thread, effects);
     }
 
     /// Tells Lever the person has looked at the thread in front, once, when
@@ -1465,7 +1242,7 @@ impl AgentController {
 
     fn apply_desktop_snapshot(&mut self, snapshot: Snapshot, displays: Vec<String>) -> bool {
         let mut changed = self.desktop.apply_desktop_snapshot(snapshot, displays);
-        if self.prune_stale_visual_targets() {
+        if self.shares.prune_stale_visual_targets(&self.desktop) {
             changed = true;
         }
         changed
@@ -1473,97 +1250,8 @@ impl AgentController {
 
     fn apply_authoritative_displays(&mut self, displays: Vec<String>) -> bool {
         let mut changed = self.desktop.apply_authoritative_displays(displays);
-        if self.prune_stale_visual_targets() {
+        if self.shares.prune_stale_visual_targets(&self.desktop) {
             changed = true;
-        }
-        changed
-    }
-
-    fn prune_stale_visual_targets(&mut self) -> bool {
-        let mut changed = false;
-        let live_windows: HashSet<&str> = self.desktop.shareable_windows().iter().map(|w| w.id.as_str()).collect();
-        let live_displays: HashSet<&str> = self.desktop.shareable_displays().iter().map(String::as_str).collect();
-        let is_live = |target: &VisualShareTarget| match target {
-            VisualShareTarget::Window(id) => live_windows.contains(id.as_str()),
-            VisualShareTarget::Display(name) => live_displays.contains(name.as_str()),
-        };
-        if let Some(target) = self.shares.new_thread_visual.target()
-            && !is_live(target)
-        {
-            self.shares.new_thread_visual = VisualShareMode::Off;
-            changed = true;
-        }
-        if let Some(target) = self.shares.new_thread_use.target()
-            && !is_live(target)
-        {
-            self.shares.new_thread_use = VisualShareMode::Off;
-            changed = true;
-        }
-        if let Some(target) = self.shares.visual_picker_target.as_ref()
-            && !is_live(target)
-        {
-            self.shares.visual_picker_target = None;
-            changed = true;
-        }
-        let before_once = self.shares.pending_once_visual.len();
-        self.shares.pending_once_visual.retain(|_, target| is_live(target));
-        if self.shares.pending_once_visual.len() != before_once {
-            changed = true;
-        }
-        let before_once_use = self.shares.pending_once_use.len();
-        self.shares.pending_once_use.retain(|_, target| is_live(target));
-        if self.shares.pending_once_use.len() != before_once_use {
-            changed = true;
-        }
-        let mut stale_pending_visual = Vec::new();
-        self.shares.pending_visual_allowance.retain(|tid, target| {
-            let keep = is_live(target);
-            if !keep {
-                stale_pending_visual.push((tid.clone(), target.clone()));
-            }
-            keep
-        });
-        let mut stale_pending_use = Vec::new();
-        self.shares.pending_use_allowance.retain(|tid, target| {
-            let keep = is_live(target);
-            if !keep {
-                stale_pending_use.push((tid.clone(), target.clone()));
-            }
-            keep
-        });
-        let before_attach = self.shares.visual_attach_on_next_send.len();
-        self.shares
-            .visual_attach_on_next_send
-            .retain(|_, target| is_live(target));
-        if self.shares.visual_attach_on_next_send.len() != before_attach {
-            changed = true;
-        }
-        let before_use_attach = self.shares.use_attach_on_next_send.len();
-        self.shares.use_attach_on_next_send.retain(|_, target| is_live(target));
-        if self.shares.use_attach_on_next_send.len() != before_use_attach {
-            changed = true;
-        }
-        if !stale_pending_visual.is_empty() {
-            changed = true;
-            for (tid, target) in stale_pending_visual {
-                let key = AllowanceKey::visual(tid.clone(), &target);
-                self.shares.remove_allowance_holder(&key, &AllowanceHolder::Composer);
-                self.shares.orphaned_allowances.remove(&key);
-                if self.shares.visual_attach_on_next_send.get(&tid) == Some(&target) {
-                    self.shares.visual_attach_on_next_send.remove(&tid);
-                }
-            }
-        }
-        if !stale_pending_use.is_empty() {
-            changed = true;
-            for (tid, target) in stale_pending_use {
-                let key = AllowanceKey::use_target(tid.clone(), &target);
-                self.shares.remove_allowance_holder(&key, &AllowanceHolder::Composer);
-                self.shares.orphaned_allowances.remove(&key);
-                if self.shares.use_attach_on_next_send.get(&tid) == Some(&target) {
-                    self.shares.use_attach_on_next_send.remove(&tid);
-                }
-            }
         }
         changed
     }
