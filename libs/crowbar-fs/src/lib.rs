@@ -3,10 +3,13 @@
 //! - Private atomic XDG config writes (`0o700` dirs, `0o600` temp files, `fsync`, atomic rename).
 //! - FIFO-safe `O_NONBLOCK` regular-file opens and bounded reads.
 //! - Byte-preserving `file://` URI decoding and percent-encoding.
+//! - A non-blocking Linux `inotify` instance, with every call into the kernel interface behind it.
 
 #![deny(unsafe_code)]
 
 pub mod config;
+#[cfg(target_os = "linux")]
+pub mod inotify;
 pub mod read;
 pub mod screenshot;
 pub mod uri;

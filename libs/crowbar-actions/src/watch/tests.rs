@@ -160,3 +160,115 @@ fn input_and_power_watchers_detect_initial_creation_and_updates() {
     drop(power_handle);
     let _ = fs::remove_dir_all(&root);
 }
+
+fn temp_root(label: &str) -> PathBuf {
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let id = SEQ.fetch_add(1, Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!(
+        "cb-actions-dirwatch-{label}-{}-{stamp}-{id}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    root
+}
+
+fn changed_within(watcher: &mut DirFileWatcher, timeout: Duration) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if watcher.drain_changed() {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn dir_file_watcher_reports_only_the_files_it_was_given() {
+    let root = temp_root("filter");
+    let mut watcher = DirFileWatcher::new(root.clone(), vec!["wanted.json".to_string()]).unwrap();
+    assert!(!watcher.drain_changed());
+
+    fs::write(root.join("other.json"), "{}").unwrap();
+    assert!(!watcher.drain_changed(), "a file it was not given is no change");
+
+    fs::write(root.join("wanted.json"), "{}").unwrap();
+    assert!(watcher.drain_changed());
+    assert!(!watcher.drain_changed(), "a drain takes what it reports");
+
+    fs::remove_file(root.join("wanted.json")).unwrap();
+    assert!(watcher.drain_changed(), "removing a watched file is a change");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn dir_file_watcher_follows_a_directory_that_appears_is_removed_and_appears_again() {
+    let root = temp_root("follow");
+    let dir = root.join("xdg/crowbaros");
+    let mut watcher = DirFileWatcher::new(dir.clone(), vec!["wanted.json".to_string()]).unwrap();
+    assert!(!watcher.drain_changed());
+
+    fs::create_dir_all(&dir).unwrap();
+    assert!(watcher.drain_changed(), "the directory appearing is a change");
+    fs::write(dir.join("other.json"), "{}").unwrap();
+    assert!(!watcher.drain_changed());
+    fs::write(dir.join("wanted.json"), "{}").unwrap();
+    assert!(watcher.drain_changed());
+
+    fs::remove_file(dir.join("wanted.json")).unwrap();
+    assert!(watcher.drain_changed());
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(
+        changed_within(&mut watcher, Duration::from_secs(5)),
+        "the watched directory being removed is a change"
+    );
+
+    fs::write(root.join("xdg/wanted.json"), "{}").unwrap();
+    assert!(
+        !watcher.drain_changed(),
+        "a file beside the missing directory is no change"
+    );
+
+    fs::create_dir_all(&dir).unwrap();
+    assert!(watcher.drain_changed(), "the directory appearing again is a change");
+    fs::write(dir.join("wanted.json"), "{}").unwrap();
+    assert!(watcher.drain_changed());
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn dir_file_watcher_reports_a_change_when_the_kernel_queue_overflows() {
+    let queue_limit: usize = fs::read_to_string("/proc/sys/fs/inotify/max_queued_events")
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let root = temp_root("overflow");
+    let mut watcher = DirFileWatcher::new(root.clone(), vec!["wanted.json".to_string()]).unwrap();
+
+    let noise = root.join("noise");
+    for _ in 0..8 {
+        fs::File::create(&noise).unwrap();
+        fs::remove_file(&noise).unwrap();
+    }
+    assert!(!watcher.drain_changed(), "noise that fits the queue is no change");
+
+    for _ in 0..queue_limit {
+        fs::File::create(&noise).unwrap();
+        fs::remove_file(&noise).unwrap();
+    }
+    assert!(
+        watcher.drain_changed(),
+        "events were lost, and a watched file may have been among them"
+    );
+    assert!(!watcher.drain_changed());
+
+    fs::write(root.join("wanted.json"), "{}").unwrap();
+    assert!(watcher.drain_changed(), "the watch is still in place after an overflow");
+
+    let _ = fs::remove_dir_all(&root);
+}

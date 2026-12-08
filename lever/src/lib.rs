@@ -16,8 +16,7 @@ pub(crate) mod format;
 pub(crate) mod fulcrum;
 pub(crate) mod handoff;
 pub mod harness;
-#[expect(unsafe_code, reason = "Linux inotify FFI bindings use libc")]
-pub(crate) mod inotify;
+pub(crate) use crowbar_fs::inotify;
 pub mod keyring;
 pub mod log;
 pub mod mcp;

@@ -7,11 +7,11 @@
 //! directory and automatically promotes the watch as directories are created (or
 //! re-arms on an ancestor if a watched directory is removed).
 
-use crate::inotify::Inotify;
+use crowbar_fs::inotify::{ANCESTOR_MASK, Inotify, deepest_existing_dir};
 use std::collections::HashMap;
 use std::io;
 use std::os::fd::RawFd;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// One directory a harness stores sessions in, and optionally which filenames
 /// inside it signal a change.
@@ -35,10 +35,6 @@ impl WatchSpec {
 
     pub fn files(dir: PathBuf, filenames: Vec<String>) -> Self {
         Self { dir, filenames }
-    }
-
-    fn matches_name(&self, name: &str) -> bool {
-        self.filenames.is_empty() || self.filenames.iter().any(|wanted| wanted == name)
     }
 }
 
@@ -64,8 +60,6 @@ pub struct StoreWatcher {
 /// to read it, as a one-shot listing does, closes it as it ends.
 const TARGET_MASK: u32 =
     libc::IN_MODIFY | libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_DELETE | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF;
-
-const ANCESTOR_MASK: u32 = libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF;
 
 impl StoreWatcher {
     /// Creates an `inotify` watcher for `specs`. Returns `Ok(None)` when `specs`
@@ -113,27 +107,11 @@ impl StoreWatcher {
                 let Some(indices) = self.by_wd.get(&event.wd) else {
                     continue;
                 };
-                let name = event.name.as_deref().and_then(|n| n.to_str());
                 for &idx in indices {
                     let target = &self.targets[idx];
-                    if event.mask & (libc::IN_DELETE_SELF | libc::IN_MOVE_SELF | libc::IN_IGNORED) != 0 {
-                        needs_rearm = true;
-                        if target.at_target {
-                            changed = true;
-                        }
-                        continue;
-                    }
-                    if target.at_target {
-                        if let Some(name) = name {
-                            if target.spec.matches_name(name) {
-                                changed = true;
-                            }
-                        } else {
-                            changed = true;
-                        }
-                    } else {
-                        needs_rearm = true;
-                    }
+                    let reaction = event.reaction(target.at_target, &target.spec.filenames);
+                    changed |= reaction.changed;
+                    needs_rearm |= reaction.rearm;
                 }
             }
             if !batch.more {
@@ -151,10 +129,10 @@ impl StoreWatcher {
     /// existing ancestor. Returns `true` if any target promoted to its exact
     /// directory (which may already contain newly-created store files).
     ///
-    /// Loops until the deepest existing directory after `inotify_add_watch`
+    /// Loops until the deepest existing directory after the watch is added
     /// matches what was watched, closing the TOCTOU window where a nested
-    /// child directory is created between `deepest_existing_dir` and
-    /// `inotify_add_watch` on its parent.
+    /// child directory is created between `deepest_existing_dir` and the
+    /// watch being added on its parent.
     fn rearm_all(&mut self) -> bool {
         let mut promoted = false;
         for _ in 0..16 {
@@ -220,18 +198,6 @@ impl StoreWatcher {
             }
         }
         promoted
-    }
-}
-
-fn deepest_existing_dir(target: &Path) -> Option<(PathBuf, bool)> {
-    let mut cur = target;
-    let mut exact = true;
-    loop {
-        if cur.is_dir() {
-            return Some((cur.to_path_buf(), exact));
-        }
-        exact = false;
-        cur = cur.parent()?;
     }
 }
 
@@ -307,6 +273,40 @@ mod tests {
         assert!(watcher.drain_changed());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_kernel_queue_overflow_is_a_change_and_leaves_the_watch_in_place() {
+        let queue_limit: usize = std::fs::read_to_string("/proc/sys/fs/inotify/max_queued_events")
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let dir = temp_dir("overflow");
+        let spec = WatchSpec::files(dir.clone(), vec!["store.db".to_string()]);
+        let mut watcher = StoreWatcher::new(vec![spec]).unwrap().unwrap();
+
+        let noise = dir.join("noise");
+        for _ in 0..8 {
+            std::fs::File::create(&noise).unwrap();
+            std::fs::remove_file(&noise).unwrap();
+        }
+        assert!(!watcher.drain_changed(), "noise that fits the queue is no change");
+
+        for _ in 0..queue_limit {
+            std::fs::File::create(&noise).unwrap();
+            std::fs::remove_file(&noise).unwrap();
+        }
+        assert!(
+            watcher.drain_changed(),
+            "events were lost, and a store file may have been among them"
+        );
+        assert!(!watcher.drain_changed());
+
+        std::fs::write(dir.join("store.db"), "v1").unwrap();
+        assert!(watcher.drain_changed(), "the watch is still in place after an overflow");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
