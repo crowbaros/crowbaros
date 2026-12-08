@@ -42,6 +42,7 @@ mod frames;
 pub mod geometry;
 mod globals;
 mod grabs;
+mod hit;
 pub mod identity;
 mod idle_inhibit;
 pub mod image;

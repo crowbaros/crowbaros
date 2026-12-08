@@ -1,4 +1,4 @@
-use crate::{State, model::ids::SurfaceId};
+use crate::{State, geometry::Rect, model::ids::SurfaceId};
 
 impl State {
     /// The surface under a point of the desktop, and where its corner is:
@@ -106,5 +106,78 @@ impl State {
             }
         }
         None
+    }
+
+    /// Returns the topmost mapped window on `workspace` whose surface tree (or
+    /// mapped popup) hits `point`, matching `logical_scene` stacking order.
+    pub(crate) fn topmost_window_on_workspace_at(&self, workspace: u32, point: (i32, i32)) -> Option<SurfaceId> {
+        let on_ws: Vec<&crate::model::windows::Window> =
+            self.windows.iter().filter(|w| w.workspace == workspace).collect();
+        for window in on_ws.iter().rev() {
+            for popup in self.popups.iter().rev() {
+                if !self.xdg_surface(*popup).is_some_and(|xdg| xdg.mapped)
+                    || self.toplevel_of(*popup) != Some(window.surface)
+                {
+                    continue;
+                }
+                if let Some(corner) = self.xdg_location_any_workspace(*popup, 0) {
+                    let geometry = self.window_geometry(*popup);
+                    if self
+                        .tree_hit(*popup, (corner.0 - geometry.x, corner.1 - geometry.y), point, 0)
+                        .is_some()
+                    {
+                        return Some(window.surface);
+                    }
+                }
+            }
+            let origin = self.window_origin(window);
+            if self.tree_hit(window.surface, origin, point, 0).is_some() {
+                return Some(window.surface);
+            }
+        }
+        None
+    }
+
+    /// Resolves `(x, y)` in window-local logical coordinates to the hit surface
+    /// within `window`'s popups or surface tree, returning `(surface, surface_desktop_origin, (sx, sy))`.
+    pub(crate) fn hit_window_local(
+        &self,
+        window: SurfaceId,
+        rect: Rect,
+        local: (i32, i32),
+    ) -> (SurfaceId, (i32, i32), (f64, f64)) {
+        let desktop = (rect.x + local.0, rect.y + local.1);
+        for popup in self.popups.iter().rev() {
+            if !self.xdg_surface(*popup).is_some_and(|xdg| xdg.mapped) || self.toplevel_of(*popup) != Some(window) {
+                continue;
+            }
+            if let Some(corner) = self.xdg_location_any_workspace(*popup, 0) {
+                let geometry = self.window_geometry(*popup);
+                let pop_origin = (corner.0 - geometry.x, corner.1 - geometry.y);
+                if let Some((hit, hit_origin)) = self.tree_hit(*popup, pop_origin, desktop, 0) {
+                    return (
+                        hit,
+                        hit_origin,
+                        (f64::from(desktop.0 - hit_origin.0), f64::from(desktop.1 - hit_origin.1)),
+                    );
+                }
+            }
+        }
+        let Some(win) = self.windows.iter().find(|w| w.surface == window) else {
+            return (window, (rect.x, rect.y), (f64::from(local.0), f64::from(local.1)));
+        };
+        let origin = self.window_origin(win);
+        if let Some((hit, hit_origin)) = self.tree_hit(window, origin, desktop, 0) {
+            return (
+                hit,
+                hit_origin,
+                (f64::from(desktop.0 - hit_origin.0), f64::from(desktop.1 - hit_origin.1)),
+            );
+        }
+        (
+            window,
+            origin,
+            (f64::from(desktop.0 - origin.0), f64::from(desktop.1 - origin.1)),
+        )
     }
 }
