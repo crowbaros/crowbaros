@@ -60,3 +60,16 @@ cargo test --locked --all-features
 
 The tests serve stand-ins for each origin on the loopback address and run
 `crowbar-install` in a home of their own. They never reach the network.
+
+### The `test-stop-points` feature
+
+The feature is off by default, and Base builds every program without it. With
+it, `crowbar-install` and every program that links this crate end at once, as
+a kill would, at the point the environment variable
+`CROWBAR_INSTALL_TEST_STOP_AT` names. There is one point, `before-record`,
+just before an install's record is written. A build without the feature never
+reads that variable.
+
+Five tests in `tests/suite` use it to prove that the next run puts right an
+install that died there. They are compiled only with the feature, which
+`--all-features` turns on. No crate's manifest may turn it on.
