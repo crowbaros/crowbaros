@@ -1266,26 +1266,66 @@ fn root_reexports(tokens: &[Token], modules: &BTreeSet<String>) -> BTreeMap<Stri
             .iter()
             .position(|token| *token == Token::Punct(';'))
             .map_or(tokens.len(), |offset| i + offset);
-        let mut path = &tokens[i + 1..end];
-        if spells(path, &["crate", "::"]) || spells(path, &["self", "::"]) {
-            path = &path[2..];
-        }
-        if let Some(Token::Ident(module)) = path.first()
-            && modules.contains(module)
-        {
-            for (index, token) in path.iter().enumerate().skip(1) {
-                if let Token::Ident(name) = token
-                    && name != "as"
-                    && name != "self"
-                    && path.get(index + 1) != Some(&Token::PathSep)
-                {
-                    reexports.insert(name.clone(), module.clone());
-                }
+        let mut imports = Vec::new();
+        use_tree_imports(&tokens[i + 1..end], &[], &mut imports);
+        for (path, name) in imports {
+            let path = match path.first().map(String::as_str) {
+                Some("crate" | "self") => &path[1..],
+                _ => &path[..],
+            };
+            if let [module, _, ..] = path
+                && modules.contains(module)
+            {
+                reexports.insert(name, module.clone());
             }
         }
         i = end + 1;
     }
     reexports
+}
+
+/// Every name a `use` tree brings into scope, each with the full path it stands for.
+fn use_tree_imports(tokens: &[Token], prefix: &[String], imports: &mut Vec<(Vec<String>, String)>) {
+    let mut start = 0;
+    let mut depth = 0_usize;
+    for index in 0..=tokens.len() {
+        match tokens.get(index) {
+            Some(Token::Punct('{')) => depth += 1,
+            Some(Token::Punct('}')) => depth = depth.saturating_sub(1),
+            Some(Token::Punct(',')) | None if depth == 0 => {
+                use_branch_imports(&tokens[start..index], prefix, imports);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+}
+
+fn use_branch_imports(tokens: &[Token], prefix: &[String], imports: &mut Vec<(Vec<String>, String)>) {
+    let mut path = prefix.to_vec();
+    let mut alias = None;
+    for (index, token) in tokens.iter().enumerate() {
+        match token {
+            Token::Punct('{') => {
+                let end = group_end(tokens, index).saturating_sub(1).max(index + 1);
+                use_tree_imports(&tokens[index + 1..end], &path, imports);
+                return;
+            }
+            Token::Punct(_) => return,
+            Token::PathSep => {}
+            Token::Ident(word) if word == "as" => {
+                if let Some(Token::Ident(name)) = tokens.get(index + 1) {
+                    alias = Some(name.clone());
+                }
+                break;
+            }
+            Token::Ident(word) if word == "self" && !path.is_empty() => {}
+            Token::Ident(word) => path.push(word.clone()),
+        }
+    }
+    if let Some(name) = alias.or_else(|| path.last().cloned()) {
+        imports.push((path, name));
+    }
 }
 
 fn module_cycles(graph: &ModuleGraph) -> BTreeSet<Vec<String>> {
@@ -1939,6 +1979,20 @@ mod tests {
             ("b.rs", "use crate::a::One;\n"),
         ]);
         assert_eq!(cycles, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_name_the_crate_root_imports_in_a_group_stands_for_its_module() {
+        let cycles = cycles_in(&[
+            (
+                "lib.rs",
+                "pub mod a;\npub mod b;\npub mod c;\npub use crate::{b::Thing as Renamed, c::{self, deep::Other}};\n",
+            ),
+            ("a.rs", "use crate::{Renamed, Other};\n"),
+            ("b.rs", "use crate::a::One;\n"),
+            ("c.rs", "use crate::a::Two;\n"),
+        ]);
+        assert_eq!(cycles, ["a -> b -> a", "a -> c -> a"]);
     }
 
     #[test]
