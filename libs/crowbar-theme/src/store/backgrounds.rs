@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MIT
 
-use super::{ThemeStore, atomic_write, contained, read_bounded, refuse_symlink_ancestors};
-use crate::{ActiveTheme, Theme, slugify, validate_filename, validate_slug};
+use super::{ThemeStore, atomic_write, contained, read_bounded};
+use crate::{Theme, slugify, validate_filename, validate_slug};
 use std::{
-    collections::HashSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -75,118 +74,6 @@ impl ThemeStore {
 
         None
     }
-
-    /// Return all resolvable `(filename, path)` background entries for `theme`.
-    pub fn list_background_paths(&self, theme: &Theme) -> Vec<(String, PathBuf)> {
-        let mut seen = HashSet::new();
-        let mut names: Vec<String> = Vec::new();
-
-        for bg in &theme.backgrounds {
-            if validate_filename(bg).is_ok() && seen.insert(bg.clone()) {
-                names.push(bg.clone());
-            }
-        }
-
-        if let Some(root) = &theme.root_dir {
-            let bg_dir = root.join("backgrounds");
-            if let Ok(entries) = fs::read_dir(bg_dir) {
-                let mut extra: Vec<String> = entries
-                    .flatten()
-                    .filter(|e| e.path().is_file())
-                    .filter_map(|e| e.file_name().into_string().ok())
-                    .filter(|n| validate_filename(n).is_ok() && has_supported_image_ext(Path::new(n)))
-                    .collect();
-                extra.sort();
-                for name in extra {
-                    if seen.insert(name.clone()) {
-                        names.push(name);
-                    }
-                }
-            }
-        }
-
-        names
-            .into_iter()
-            .filter_map(|name| {
-                self.resolve_background_path(theme, Some(&name))
-                    .map(|path| (name, path))
-            })
-            .collect()
-    }
-
-    /// Advance to the next background in the active theme's `backgrounds` list and reapply.
-    pub fn cycle_background(&self) -> Result<ActiveTheme, String> {
-        let active = self.load_active();
-        let theme = self
-            .get_theme(&active.theme_id)
-            .ok_or_else(|| format!("Active theme '{}' no longer exists.", active.theme_id))?;
-
-        if theme.backgrounds.is_empty() {
-            return Err(format!("Theme '{}' has no backgrounds to cycle.", theme.id));
-        }
-
-        let next_idx = active
-            .background
-            .as_deref()
-            .and_then(|curr| theme.backgrounds.iter().position(|b| b == curr))
-            .map(|i| (i + 1) % theme.backgrounds.len())
-            .unwrap_or(0);
-        let next_bg = &theme.backgrounds[next_idx];
-
-        self.apply_theme(&theme.id, Some(next_bg), Some(active.studio))
-    }
-
-    /// Add a background image to an existing theme (creating a user override directory if needed).
-    pub fn add_background(&self, theme_id: &str, image_path: &Path) -> Result<Theme, String> {
-        validate_slug(theme_id)?;
-        let mut theme = self
-            .get_theme(theme_id)
-            .ok_or_else(|| format!("Theme '{theme_id}' not found."))?;
-
-        if theme.backgrounds.len() >= 16 {
-            return Err("A theme can hold at most 16 backgrounds.".into());
-        }
-        let theme_dir = self.user_themes_dir().join(theme_id);
-        let bg_dir = theme_dir.join("backgrounds");
-        refuse_symlink_ancestors(&bg_dir)?;
-        fs::create_dir_all(&bg_dir)
-            .map_err(|e| format!("Failed to create backgrounds directory '{}': {e}", bg_dir.display()))?;
-
-        let filename = copy_background_image(image_path, &bg_dir, &theme.backgrounds)?;
-        theme.backgrounds.push(filename);
-        theme.root_dir = Some(theme_dir.clone());
-        super::crud::write_theme_json(&theme_dir, &theme)?;
-        Ok(theme)
-    }
-
-    /// Remove a background filename from a theme and delete its copied file from the user theme
-    /// directory if present.
-    pub fn remove_background(&self, theme_id: &str, filename: &str) -> Result<Theme, String> {
-        validate_slug(theme_id)?;
-        validate_filename(filename)?;
-
-        let mut theme = self
-            .get_theme(theme_id)
-            .ok_or_else(|| format!("Theme '{theme_id}' not found."))?;
-
-        let pos = theme
-            .backgrounds
-            .iter()
-            .position(|b| b == filename)
-            .ok_or_else(|| format!("Background '{filename}' not found in theme '{theme_id}'."))?;
-        theme.backgrounds.remove(pos);
-
-        let theme_dir = self.user_themes_dir().join(theme_id);
-        refuse_symlink_ancestors(&theme_dir)?;
-        let bg_file = theme_dir.join("backgrounds").join(filename);
-        if bg_file.is_file() {
-            let _ = fs::remove_file(&bg_file);
-        }
-
-        theme.root_dir = Some(theme_dir.clone());
-        super::crud::write_theme_json(&theme_dir, &theme)?;
-        Ok(theme)
-    }
 }
 
 fn check_shell_asset_dir(dir: &Path, filename: &str) -> Option<PathBuf> {
@@ -201,13 +88,6 @@ fn check_shell_asset_dir(dir: &Path, filename: &str) -> Option<PathBuf> {
         }
     }
     None
-}
-
-fn has_supported_image_ext(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .map(|e| SUPPORTED_IMAGE_EXTS.contains(&e.to_ascii_lowercase().as_str()))
-        .unwrap_or(false)
 }
 
 pub(super) fn copy_background_image(src: &Path, dest_dir: &Path, existing: &[String]) -> Result<String, String> {

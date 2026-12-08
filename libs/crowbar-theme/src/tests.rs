@@ -164,7 +164,13 @@ fn builtin_themes_are_complete_and_match_repo_manifests() {
         .resolve_background_path(&dark, Some("signal-feather.png"))
         .expect("signal-feather resolves via repo fallback");
     assert!(resolved.is_file());
-    assert_eq!(fx.store.list_background_paths(&dark).len(), 3);
+    for background in &dark.backgrounds {
+        assert!(
+            fx.store.resolve_background_path(&dark, Some(background)).is_some(),
+            "{background} does not resolve"
+        );
+    }
+    assert_eq!(dark.backgrounds.len(), 3);
 }
 
 #[test]
@@ -209,7 +215,7 @@ fn custom_theme_save_list_and_delete() {
         .resolve_background_path(&saved, Some("ocean-wave.png"))
         .unwrap();
     assert!(resolved.is_file());
-    assert_eq!(fx.store.list_background_paths(&saved).len(), 2);
+    assert!(fx.store.resolve_background_path(&saved, Some("dusk.png")).is_some());
 
     let all = fx.store.list_themes();
     assert_eq!(all.len(), 8);
@@ -221,43 +227,6 @@ fn custom_theme_save_list_and_delete() {
     fx.store.delete_custom_theme("ocean-signal").unwrap();
     assert!(fx.store.get_theme("ocean-signal").is_none());
     assert_eq!(fx.store.list_themes().len(), 7);
-}
-
-#[test]
-fn multi_background_add_cycle_and_remove() {
-    let fx = TestFixture::new("multi-bg");
-    let bg1 = fx.write_stub_png("one.png", b"one");
-    let bg2 = fx.write_stub_png("two.png", b"two");
-    let bg3 = fx.write_stub_png("three.png", b"three");
-
-    let created = fx
-        .store
-        .save_custom_theme("Multi BG", builtin::tokyo_night().colors, Appearance::Dark, &[bg1])
-        .unwrap();
-    assert_eq!(created.backgrounds, vec!["one.png"]);
-
-    let added2 = fx.store.add_background("multi-bg", &bg2).unwrap();
-    assert_eq!(added2.backgrounds, vec!["one.png", "two.png"]);
-    let added3 = fx.store.add_background("multi-bg", &bg3).unwrap();
-    assert_eq!(added3.backgrounds, vec!["one.png", "two.png", "three.png"]);
-
-    let a1 = fx.store.apply_theme("multi-bg", None, Some(false)).unwrap();
-    assert_eq!(a1.background.as_deref(), Some("one.png"));
-    assert!(a1.background_path.as_ref().unwrap().is_file());
-
-    let a2 = fx.store.cycle_background().unwrap();
-    assert_eq!(a2.background.as_deref(), Some("two.png"));
-    assert!(a2.generation > a1.generation);
-
-    let a3 = fx.store.cycle_background().unwrap();
-    assert_eq!(a3.background.as_deref(), Some("three.png"));
-
-    let a4 = fx.store.cycle_background().unwrap();
-    assert_eq!(a4.background.as_deref(), Some("one.png"));
-
-    let updated = fx.store.remove_background("multi-bg", "two.png").unwrap();
-    assert_eq!(updated.backgrounds, vec!["one.png", "three.png"]);
-    assert!(!fx.store.user_themes_dir().join("multi-bg/backgrounds/two.png").exists());
 }
 
 #[test]
@@ -351,7 +320,6 @@ fn apply_theme_writes_current_theme_strict_appearance_foot_and_gtk() {
 #[test]
 fn path_traversal_and_invalid_inputs_are_rejected() {
     let fx = TestFixture::new("security");
-    let valid_img = fx.write_stub_png("good.png", b"good");
 
     assert!(fx.store.apply_theme("../etc", None, None).is_err());
     assert!(fx.store.apply_theme("a/b", None, None).is_err());
@@ -384,14 +352,15 @@ fn path_traversal_and_invalid_inputs_are_rejected() {
             .is_err()
     );
 
-    assert!(fx.store.add_background("../nord", &valid_img).is_err());
-    assert!(fx.store.remove_background("nullkeel-dark", "../passwd").is_err());
     assert!(fx.store.delete_custom_theme("../nord").is_err());
     assert!(fx.store.delete_custom_theme("a/b").is_err());
 
     let bad_file = fx.root.join("notes.txt");
     fs::write(&bad_file, b"hello").unwrap();
-    let bad_err = fx.store.add_background("nullkeel-dark", &bad_file).unwrap_err();
+    let bad_err = fx
+        .store
+        .save_custom_theme("Bad Format", builtin::nord().colors, Appearance::Dark, &[bad_file])
+        .unwrap_err();
     assert!(bad_err.contains("tiff"), "{bad_err}");
 
     let dark = fx.store.get_theme("nullkeel-dark").unwrap();

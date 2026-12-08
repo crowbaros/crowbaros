@@ -209,7 +209,7 @@ impl ThemeStore {
     }
 }
 
-pub(super) fn write_theme_json(theme_dir: &Path, theme: &Theme) -> Result<(), String> {
+fn write_theme_json(theme_dir: &Path, theme: &Theme) -> Result<(), String> {
     let mut bytes =
         serde_json::to_vec_pretty(theme).map_err(|e| format!("Failed to serialize theme '{}': {e}", theme.id))?;
     bytes.push(b'\n');
