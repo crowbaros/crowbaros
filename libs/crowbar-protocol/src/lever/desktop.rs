@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::serde_helpers::{default_waiting, is_false};
+use super::words::ShareRequestState;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::ffi::OsStr;
@@ -328,10 +329,14 @@ pub struct ShareRequestWire {
     pub target: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    #[serde(default = "default_waiting")]
-    pub state: String,
+    #[serde(default = "default_share_request_state")]
+    pub state: ShareRequestState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,
+}
+
+fn default_share_request_state() -> ShareRequestState {
+    ShareRequestState::from(default_waiting())
 }
 
 /// Base64-encoded image payload returned by an MCP tool call (for example a

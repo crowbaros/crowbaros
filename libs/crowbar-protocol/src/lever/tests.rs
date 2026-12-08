@@ -1251,7 +1251,31 @@ fn every_request_state_keeps_its_word_and_an_unknown_one_is_carried_through() {
     let stateless: RequestWire = serde_json::from_value(json!({ "request": "r-1" })).unwrap();
     assert_eq!(stateless.state, RequestState::Waiting);
     let share: ShareRequestWire = serde_json::from_value(json!({ "request": "s-1", "kind": "clipboard" })).unwrap();
-    assert_eq!(share.state, "waiting");
+    assert_eq!(share.state.as_str(), "waiting");
+}
+
+#[test]
+fn every_share_request_state_keeps_its_word_and_an_unknown_one_is_carried_through() {
+    let words = ["waiting", "answered", "withdrawn"];
+    words_keep_their_wire_form(ShareRequestState::KNOWN, &words);
+    for state in words.into_iter().chain(["a-word-of-a-later-build"]) {
+        let frame = format!(
+            r#"{{"request":"s-1","kind":"window","target":"0x5","label":"Editor","state":"{state}","answer":"once"}}"#
+        );
+        frame_is_written_as_it_was_read::<ShareRequestWire>(&frame);
+        frame_is_written_as_it_was_read::<Event>(&format!(
+            r#"{{"event":"share-request","thread":"t-1","turn":1,"request":"s-1","kind":"clipboard","state":"{state}"}}"#
+        ));
+        let share: ShareRequestWire = serde_json::from_str(&frame).unwrap();
+        assert_eq!(share.state, ShareRequestState::from(state));
+        assert_eq!(share.state.as_str(), state);
+    }
+    let stateless: ShareRequestWire = serde_json::from_value(json!({ "request": "s-1", "kind": "clipboard" })).unwrap();
+    assert_eq!(stateless.state, ShareRequestState::Waiting);
+    assert_eq!(
+        serde_json::to_string(&stateless).unwrap(),
+        r#"{"request":"s-1","kind":"clipboard","state":"waiting"}"#
+    );
 }
 
 #[test]

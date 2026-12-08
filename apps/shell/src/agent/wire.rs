@@ -5,9 +5,9 @@ use anyhow::Result;
 use crowbar_ipc::frames::{self, FrameError};
 use crowbar_protocol::lever::{
     ActState as WireActState, ActWire, Event as WireEvent, NoteWire, QueuedWire, Reply as WireReply,
-    RequestState as WireRequestState, RequestWire, ResumedWire, ServerMessage, ShareRequestWire, SteerWire,
-    SubagentEventWire, SubagentState as WireSubagentState, SubagentWire, TurnOrigin, TurnState as WireTurnState,
-    TurnWire,
+    RequestState as WireRequestState, RequestWire, ResumedWire, ServerMessage, ShareRequestState, ShareRequestWire,
+    SteerWire, SubagentEventWire, SubagentState as WireSubagentState, SubagentWire, TurnOrigin,
+    TurnState as WireTurnState, TurnWire,
 };
 use std::os::unix::net::UnixStream;
 
@@ -408,10 +408,10 @@ fn request_from_wire(r: RequestWire) -> Request {
 }
 
 fn share_request_from_wire(r: ShareRequestWire) -> ShareRequest {
-    let state = match r.state.as_str() {
-        "answered" => RequestState::Answered,
-        "withdrawn" => RequestState::Withdrawn,
-        _ => RequestState::Waiting,
+    let state = match r.state {
+        ShareRequestState::Answered => RequestState::Answered,
+        ShareRequestState::Withdrawn => RequestState::Withdrawn,
+        ShareRequestState::Waiting | ShareRequestState::Other(_) => RequestState::Waiting,
     };
     ShareRequest {
         id: r.id,

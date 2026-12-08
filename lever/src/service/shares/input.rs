@@ -12,7 +12,7 @@ use crate::mcp;
 use crate::store::{ActPatch, SubagentActPatch};
 use crate::sys;
 use crate::wayland::UnchangedCapture;
-use crowbar_protocol::lever::{ActState, McpImageBlock, ShareAudit, ShareRequestWire};
+use crowbar_protocol::lever::{ActState, McpImageBlock, ShareAudit, ShareRequestState, ShareRequestWire};
 use std::time::{Duration, Instant};
 
 /// A parsed input or zoom tool call stored while waiting on an inline Share card.
@@ -526,7 +526,7 @@ impl Service {
                     kind: kind.to_string(),
                     target: target.clone(),
                     label,
-                    state: "waiting".to_string(),
+                    state: ShareRequestState::Waiting,
                     answer: None,
                 };
                 self.turns.hold_share_request(
@@ -923,7 +923,7 @@ impl Service {
                     kind: kind.to_string(),
                     target: target.clone(),
                     label,
-                    state: "waiting".to_string(),
+                    state: ShareRequestState::Waiting,
                     answer: None,
                 };
                 self.turns.hold_share_request(

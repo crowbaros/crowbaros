@@ -20,7 +20,7 @@ use super::wire::{
 };
 use crate::fulcrum::{self, FulcrumError};
 use crate::mcp;
-use crowbar_protocol::lever::{ActState, ErrorCode, ShareRequestWire};
+use crowbar_protocol::lever::{ActState, ErrorCode, ShareRequestState, ShareRequestWire};
 use std::time::{Duration, Instant};
 
 pub(super) struct ShareActTarget<'a> {
@@ -244,7 +244,7 @@ impl Service {
                 subscribe: None,
             });
             let mut record = waiting.record;
-            record.state = "answered".to_string();
+            record.state = ShareRequestState::Answered;
             record.answer = Some("no".to_string());
             self.turns.heard_from(thread_id);
             broadcasts.push(Broadcast {
@@ -331,7 +331,7 @@ impl Service {
                         subscribe: None,
                     });
                     let mut record = waiting.record;
-                    record.state = "answered".to_string();
+                    record.state = ShareRequestState::Answered;
                     record.answer = Some(answer.to_string());
                     self.turns.heard_from(thread_id);
                     broadcasts.push(Broadcast {
@@ -366,7 +366,7 @@ impl Service {
                         subscribe: None,
                     });
                     let mut record = waiting.record;
-                    record.state = "answered".to_string();
+                    record.state = ShareRequestState::Answered;
                     record.answer = Some(answer.to_string());
                     self.turns.heard_from(thread_id);
                     broadcasts.push(Broadcast {
@@ -442,7 +442,7 @@ impl Service {
                     subscribe: None,
                 });
                 let mut record = waiting.record;
-                record.state = "answered".to_string();
+                record.state = ShareRequestState::Answered;
                 record.answer = Some(answer.to_string());
                 self.turns.heard_from(thread_id);
                 RequestOutcome {
@@ -497,7 +497,7 @@ impl Service {
     /// became of the act it let through: it shows what they chose.
     pub(super) fn answered_card_event(&mut self, waiting: WaitingShare, answer: &str) -> Broadcast {
         let mut record = waiting.record;
-        record.state = "answered".to_string();
+        record.state = ShareRequestState::Answered;
         record.answer = Some(answer.to_string());
         self.turns.heard_from(&waiting.thread_id);
         Broadcast {
@@ -540,7 +540,7 @@ impl Service {
                     message: mcp_result(false, reason.to_string(), None),
                     subscribe: None,
                 });
-                waiting.record.state = "withdrawn".to_string();
+                waiting.record.state = ShareRequestState::Withdrawn;
                 waiting.record.answer = None;
                 broadcasts.push(Broadcast {
                     thread_id: waiting.thread_id.clone(),

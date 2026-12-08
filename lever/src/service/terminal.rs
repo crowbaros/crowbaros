@@ -19,7 +19,7 @@ use crate::fulcrum::{self, DesktopWindow, FulcrumError};
 use crate::mcp;
 use crate::sys;
 use crate::terminal_pipe::{SCOPE_SCROLLBACK, SCOPE_VISIBLE};
-use crowbar_protocol::lever::{ErrorCode, ShareAudit, ShareRequestWire, TerminalTextTaken};
+use crowbar_protocol::lever::{ErrorCode, ShareAudit, ShareRequestState, ShareRequestWire, TerminalTextTaken};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -266,7 +266,7 @@ impl Service {
             kind: "use_window".to_string(),
             target: target.clone(),
             label,
-            state: "waiting".to_string(),
+            state: ShareRequestState::Waiting,
             answer: None,
         };
         let thread_id = req.thread_id.clone();
@@ -420,7 +420,7 @@ impl Service {
                     subscribe: None,
                 });
                 let mut record = waiting.record;
-                record.state = "answered".to_string();
+                record.state = ShareRequestState::Answered;
                 record.answer = Some(answer.to_string());
                 self.turns.heard_from(thread_id);
                 return RequestOutcome {
@@ -467,7 +467,7 @@ impl Service {
                         });
                     }
                     let mut record = waiting.record;
-                    record.state = "answered".to_string();
+                    record.state = ShareRequestState::Answered;
                     record.answer = Some(answer.to_string());
                     self.turns.heard_from(thread_id);
                     return RequestOutcome {
@@ -502,7 +502,7 @@ impl Service {
                         subscribe: None,
                     });
                     let mut record = waiting.record;
-                    record.state = "answered".to_string();
+                    record.state = ShareRequestState::Answered;
                     record.answer = Some(answer.to_string());
                     self.turns.heard_from(thread_id);
                     return RequestOutcome {
@@ -544,7 +544,7 @@ impl Service {
                     abandoned: false,
                 });
                 let mut record = waiting.record;
-                record.state = "answered".to_string();
+                record.state = ShareRequestState::Answered;
                 record.answer = Some(answer.to_string());
                 self.turns.heard_from(thread_id);
                 RequestOutcome {
@@ -577,7 +577,7 @@ impl Service {
                     subscribe: None,
                 });
                 let mut record = waiting.record;
-                record.state = "answered".to_string();
+                record.state = ShareRequestState::Answered;
                 record.answer = Some(answer.to_string());
                 self.turns.heard_from(thread_id);
                 RequestOutcome {

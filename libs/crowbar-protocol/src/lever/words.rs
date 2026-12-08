@@ -167,6 +167,18 @@ wire_word! {
 }
 
 wire_word! {
+    /// Where a share request is: the `state` of a share request in a turn
+    /// and of a `share-request` event.
+    ShareRequestState {
+        /// It waits for the person.
+        Waiting => "waiting",
+        Answered => "answered",
+        /// Lever took it back before the person answered.
+        Withdrawn => "withdrawn",
+    }
+}
+
+wire_word! {
     /// Where a message sent while a turn worked is: the `state` of a queued
     /// message in a turn and of a `queued` event.
     QueuedState {

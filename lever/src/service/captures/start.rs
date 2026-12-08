@@ -14,7 +14,7 @@ use super::super::wire::{
 use super::coordinator::{PendingCapture, PendingCaptureKind};
 use crate::fulcrum::{self, DesktopContext, FulcrumError};
 use crate::wayland::{CaptureOutcome, CaptureSpec, CaptureTarget, DamageMode, LogicalCrop};
-use crowbar_protocol::lever::{ErrorCode, SendShare};
+use crowbar_protocol::lever::{ErrorCode, SendShare, ShareRequestState};
 use std::path::PathBuf;
 
 impl Service {
@@ -282,7 +282,7 @@ impl Service {
                             subscribe: None,
                         });
                         let mut record = waiting.record;
-                        record.state = "answered".to_string();
+                        record.state = ShareRequestState::Answered;
                         record.answer = Some(ctx.answer);
                         self.turns.heard_from(thread_id);
                         return RequestOutcome {
@@ -347,7 +347,7 @@ impl Service {
                         subscribe: None,
                     });
                     let mut record = waiting.record;
-                    record.state = "answered".to_string();
+                    record.state = ShareRequestState::Answered;
                     record.answer = Some(ctx.answer);
                     self.turns.heard_from(thread_id);
                     return RequestOutcome {
@@ -435,7 +435,7 @@ impl Service {
                     subscribe: None,
                 });
                 let mut record = waiting.record;
-                record.state = "answered".to_string();
+                record.state = ShareRequestState::Answered;
                 record.answer = Some(ctx.answer);
                 self.turns.heard_from(thread_id);
                 return RequestOutcome {
@@ -569,7 +569,7 @@ impl Service {
                     subscribe: None,
                 });
                 let mut record = waiting.record;
-                record.state = "answered".to_string();
+                record.state = ShareRequestState::Answered;
                 record.answer = Some(ctx.answer);
                 self.turns.heard_from(thread_id);
                 broadcasts.push(Broadcast {

@@ -17,7 +17,7 @@ use crate::fulcrum::{FulcrumError, InputDonePayload};
 use crate::mcp;
 use crate::store::{ActPatch, SubagentActPatch};
 use crate::sys;
-use crowbar_protocol::lever::{ActState, ErrorCode};
+use crowbar_protocol::lever::{ActState, ErrorCode, ShareRequestState};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -304,7 +304,7 @@ impl Service {
                 subscribe: None,
             });
             let mut record = waiting.record;
-            record.state = "answered".to_string();
+            record.state = ShareRequestState::Answered;
             record.answer = Some(ctx.answer);
             self.turns.heard_from(thread_id);
             broadcasts.push(Broadcast {

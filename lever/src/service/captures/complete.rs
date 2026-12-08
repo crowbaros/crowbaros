@@ -16,7 +16,7 @@ use crate::harness::PromptImage;
 use crate::log::Log;
 use crate::sys;
 use crate::wayland::{CaptureOutcome, CaptureTarget};
-use crowbar_protocol::lever::{ErrorCode, ShareAudit, ShareRequestWire};
+use crowbar_protocol::lever::{ErrorCode, ShareAudit, ShareRequestState, ShareRequestWire};
 use std::time::Instant;
 
 impl Service {
@@ -422,7 +422,7 @@ impl Service {
                             subscribe: None,
                         });
                         let mut record = waiting.record;
-                        record.state = "answered".to_string();
+                        record.state = ShareRequestState::Answered;
                         record.answer = Some(ctx.answer);
                         self.turns.heard_from(thread_id);
                         effects.broadcasts.push(Broadcast {
@@ -550,7 +550,7 @@ impl Service {
                     kind: kind.to_string(),
                     target: Some(target.clone()),
                     label,
-                    state: "waiting".to_string(),
+                    state: ShareRequestState::Waiting,
                     answer: None,
                 };
                 self.turns.hold_share_request(
@@ -615,7 +615,7 @@ impl Service {
                             subscribe: None,
                         });
                         let mut record = waiting.record;
-                        record.state = "answered".to_string();
+                        record.state = ShareRequestState::Answered;
                         record.answer = Some(ctx.answer);
                         self.turns.heard_from(thread_id);
                         effects.broadcasts.push(Broadcast {
@@ -652,7 +652,7 @@ impl Service {
                             subscribe: None,
                         });
                         let mut record = waiting.record;
-                        record.state = "answered".to_string();
+                        record.state = ShareRequestState::Answered;
                         record.answer = Some(ctx.answer);
                         self.turns.heard_from(thread_id);
                         effects.broadcasts.push(Broadcast {
@@ -700,7 +700,7 @@ impl Service {
                     kind: "window".to_string(),
                     target: Some(id.clone()),
                     label,
-                    state: "waiting".to_string(),
+                    state: ShareRequestState::Waiting,
                     answer: None,
                 };
                 self.turns.hold_share_request(
