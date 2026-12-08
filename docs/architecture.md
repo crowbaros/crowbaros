@@ -28,7 +28,7 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
       │       │              │                       │
       ▼       ▼              ▼                       ▼
   Layer 2 (domain — headless, no UI crates)
-                           libs/crowbar-vendor-apps (apps and the crowbar command only)
+                           libs/crowbar-vendor-apps (Packages, Lever Settings, the crowbar command)
                              │
                              ▼
     libs/crowbar-theme     libs/crowbar-actions (also ──► fulcrum-wire)
@@ -127,11 +127,13 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   and its own contract and none of the desktop's contracts in
   `crowbar-protocol`; and it pins every crate Cargo resolves into
   `crowbar-helpers` when the whole workspace is built, so a feature another
-  crate turns on cannot add code to the root helper unseen. Inside Lever and
-  the actions library, it reads the source outside tests and fails when the
-  top-level modules of either depend on each other in a cycle, printed as
-  `a -> b -> a`, unless `ALLOWED_MODULE_CYCLES` in `xtask` names that cycle
-  and why it stays. Lever's own suite fails when one harness adapter names
+  crate turns on cannot add code to the root helper unseen. Inside every
+  crate of both workspaces, it reads the source outside tests and fails when
+  top-level modules depend on each other in a cycle, printed as
+  `a -> b -> a`. The one exception is Fulcrum, whose modules that are sets of
+  methods on its one `State` are listed in `MODULE_KNOTS` in `xtask`: a
+  module outside that list may be on no cycle, and a module in it that leaves
+  every cycle must leave the list, so the knot only shrinks. Lever's own suite fails when one harness adapter names
   another's module, and when a request its wire defines has no handler.
 - **Acts go through actions**: the parity test in `crowbar-actions` scans the
   sources of every app in the workspace and of Base's launcher for a setting

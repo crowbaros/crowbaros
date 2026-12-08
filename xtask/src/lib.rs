@@ -125,15 +125,73 @@ const ROOT_HELPER_CLOSURE: &[&str] = &[
     "zmij",
 ];
 
-const ACYCLIC_MODULE_ROOTS: &[&str] = &["lever/src", "libs/crowbar-actions/src"];
-
-struct AllowedModuleCycle {
+/// The top-level modules of one crate that still depend on each other in
+/// cycles, and why. In every crate of both workspaces a module outside its
+/// crate's knot may be on no cycle, and a module named here that has left
+/// every cycle must leave the list: a knot only shrinks.
+struct ModuleKnot {
     src_dir: &'static str,
-    cycle: &'static [&'static str],
+    modules: &'static [&'static str],
     reason: &'static str,
 }
 
-const ALLOWED_MODULE_CYCLES: &[AllowedModuleCycle] = &[];
+const MODULE_KNOTS: &[ModuleKnot] = &[ModuleKnot {
+    src_dir: "compositor/src",
+    modules: &[
+        "agent",
+        "agent_input",
+        "agent_ops",
+        "agent_workspaces",
+        "ask",
+        "backend",
+        "capture",
+        "client",
+        "clipboard",
+        "connections",
+        "control",
+        "cursor",
+        "cursor_shape",
+        "damage",
+        "data_device",
+        "default_scale",
+        "dmabuf",
+        "drag",
+        "evidence",
+        "explicit_sync",
+        "fractional_scale",
+        "globals",
+        "grabs",
+        "idle_inhibit",
+        "layer",
+        "limits",
+        "lock",
+        "modes",
+        "output",
+        "presentation",
+        "primary_selection",
+        "redraw",
+        "render",
+        "scene",
+        "screencopy",
+        "seat",
+        "shares",
+        "shm",
+        "state",
+        "surface",
+        "thread_sockets",
+        "trees",
+        "viewporter",
+        "virtual_input",
+        "window_actions",
+        "windows",
+        "wlr_toplevels",
+        "workspaces",
+        "xcursor",
+        "xdg",
+        "xdg_foreign",
+    ],
+    reason: "each is a set of methods on the one `State` in `state`, which holds a field from each of them",
+}];
 
 /// Resolves the repository root from the `xtask` manifest directory.
 pub fn repo_root() -> Option<PathBuf> {
@@ -370,7 +428,7 @@ pub fn check_repo(repo_root: &Path) -> Result<(), Vec<String>> {
     check_identical_clippy_configs(repo_root, &mut errors);
     check_root_excludes(repo_root, &mut errors);
     check_identical_workspace_lints(repo_root, &mut errors);
-    check_module_cycles(repo_root, &mut errors);
+    check_module_cycles(repo_root, &member_manifests, &mut errors);
 
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
@@ -855,17 +913,33 @@ enum Token {
     Punct(char),
 }
 
-fn check_module_cycles(repo_root: &Path, errors: &mut Vec<String>) {
-    for &src_dir in ACYCLIC_MODULE_ROOTS {
-        let root = repo_root.join(src_dir);
+fn check_module_cycles(repo_root: &Path, member_manifests: &[PathBuf], errors: &mut Vec<String>) {
+    let mut src_dirs = BTreeSet::new();
+    for manifest_path in member_manifests {
+        let Some(src) = manifest_path.parent().map(|dir| dir.join("src")) else {
+            continue;
+        };
+        if !src.is_dir() {
+            continue;
+        }
+        let src_dir = src
+            .strip_prefix(repo_root)
+            .unwrap_or(&src)
+            .to_string_lossy()
+            .replace('\\', "/");
         let mut files = Vec::new();
-        match read_rust_sources(&root, &root, &mut files) {
-            Ok(()) => errors.extend(module_cycle_errors(
-                src_dir,
-                &module_graph(&files),
-                ALLOWED_MODULE_CYCLES,
-            )),
+        match read_rust_sources(&src, &src, &mut files) {
+            Ok(()) => errors.extend(module_cycle_errors(&src_dir, &module_graph(&files), MODULE_KNOTS)),
             Err(err) => errors.push(err),
+        }
+        src_dirs.insert(src_dir);
+    }
+    for knot in MODULE_KNOTS {
+        if !src_dirs.contains(knot.src_dir) {
+            errors.push(format!(
+                "MODULE_KNOTS names `{}`, which is not the `src` of a workspace crate: remove the entry",
+                knot.src_dir
+            ));
         }
     }
 }
@@ -887,25 +961,32 @@ fn read_rust_sources(src_dir: &Path, dir: &Path, files: &mut Vec<(PathBuf, Strin
     Ok(())
 }
 
-fn module_cycle_errors(src_dir: &str, graph: &ModuleGraph, allowed: &[AllowedModuleCycle]) -> Vec<String> {
-    let mut cycles = module_cycles(graph);
-    let mut errors = Vec::new();
-    for entry in allowed.iter().filter(|entry| entry.src_dir == src_dir) {
-        let cycle = from_first_by_name(entry.cycle.iter().map(|&name| name.to_owned()).collect());
-        if !cycles.remove(&cycle) {
+fn module_cycle_errors(src_dir: &str, graph: &ModuleGraph, knots: &[ModuleKnot]) -> Vec<String> {
+    let cycles = module_cycles(graph);
+    let cyclic: BTreeSet<&str> = cycles.iter().flatten().map(String::as_str).collect();
+    let knot = knots.iter().find(|knot| knot.src_dir == src_dir);
+    let known: BTreeSet<&str> = knot
+        .map(|knot| knot.modules.iter().copied().collect())
+        .unwrap_or_default();
+
+    let mut errors: Vec<String> = cycles
+        .iter()
+        .filter(|cycle| cycle.iter().any(|module| !known.contains(module.as_str())))
+        .map(|cycle| {
+            format!(
+                "{src_dir}: top-level modules depend on each other in a cycle: {}",
+                cycle_text(cycle)
+            )
+        })
+        .collect();
+    if let Some(knot) = knot {
+        for module in known.difference(&cyclic) {
             errors.push(format!(
-                "{src_dir}: ALLOWED_MODULE_CYCLES lists `{}`, allowed because \"{}\", but that cycle is gone: remove the entry",
-                cycle_text(&cycle),
-                entry.reason
+                "{src_dir}: MODULE_KNOTS lists `{module}`, in the knot kept because \"{}\", but it is on no cycle now: remove it from the list",
+                knot.reason
             ));
         }
     }
-    errors.extend(cycles.iter().map(|cycle| {
-        format!(
-            "{src_dir}: top-level modules depend on each other in a cycle: {}",
-            cycle_text(cycle)
-        )
-    }));
     errors
 }
 
@@ -1996,7 +2077,7 @@ mod tests {
     }
 
     #[test]
-    fn an_allowed_module_cycle_passes_until_it_is_gone() {
+    fn a_knot_passes_until_a_module_leaves_it_and_takes_in_no_other() {
         let graph = |edges: &[(&str, &[&str])]| -> ModuleGraph {
             edges
                 .iter()
@@ -2008,52 +2089,28 @@ mod tests {
                 })
                 .collect()
         };
-        let allowed = [
-            AllowedModuleCycle {
-                src_dir: "some/src",
-                cycle: &["b", "a"],
-                reason: "the two are one feature",
-            },
-            AllowedModuleCycle {
-                src_dir: "some/src",
-                cycle: &["d", "e", "c"],
-                reason: "the three wait on a redesign",
-            },
-        ];
-        let cyclic = graph(&[
-            ("a", &["b"]),
-            ("b", &["a", "c"]),
-            ("c", &["b", "d"]),
-            ("d", &["e"]),
-            ("e", &["c"]),
-        ]);
+        let knots = [ModuleKnot {
+            src_dir: "some/src",
+            modules: &["a", "b", "c"],
+            reason: "the three share one state",
+        }];
+        let knotted = graph(&[("a", &["b"]), ("b", &["a", "c"]), ("c", &["b"]), ("d", &["a"])]);
+        assert_eq!(module_cycle_errors("some/src", &knotted, &knots), Vec::<String>::new());
 
-        let errors = module_cycle_errors("some/src", &cyclic, &allowed);
+        let errors = module_cycle_errors("other/src", &knotted, &knots);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+
+        let joined = graph(&[("a", &["b"]), ("b", &["a", "c"]), ("c", &["b", "d"]), ("d", &["c"])]);
         assert_eq!(
-            errors,
-            ["some/src: top-level modules depend on each other in a cycle: b -> c -> b"]
+            module_cycle_errors("some/src", &joined, &knots),
+            ["some/src: top-level modules depend on each other in a cycle: c -> d -> c"]
         );
 
-        let errors = module_cycle_errors("other/src", &cyclic, &allowed);
-        assert_eq!(errors.len(), 3, "{errors:?}");
-
-        let broken = graph(&[("a", &["b"]), ("b", &[]), ("c", &["d"]), ("d", &["e"]), ("e", &["c"])]);
-        let errors = module_cycle_errors("some/src", &broken, &allowed);
+        let left = graph(&[("a", &["b"]), ("b", &["a"]), ("c", &["b"])]);
+        let errors = module_cycle_errors("some/src", &left, &knots);
         assert_eq!(errors.len(), 1, "{errors:?}");
-        assert!(errors[0].contains("`a -> b -> a`"), "{errors:?}");
-        assert!(errors[0].contains("the two are one feature"), "{errors:?}");
-        assert!(errors[0].contains("remove the entry"), "{errors:?}");
-
-        let reversed = graph(&[
-            ("a", &["b"]),
-            ("b", &["a"]),
-            ("c", &["e"]),
-            ("e", &["d"]),
-            ("d", &["c"]),
-        ]);
-        let errors = module_cycle_errors("some/src", &reversed, &allowed);
-        assert_eq!(errors.len(), 2, "{errors:?}");
-        assert!(errors[0].contains("`c -> d -> e -> c`"), "{errors:?}");
-        assert!(errors[1].ends_with("in a cycle: c -> e -> d -> c"), "{errors:?}");
+        assert!(errors[0].contains("lists `c`"), "{errors:?}");
+        assert!(errors[0].contains("the three share one state"), "{errors:?}");
+        assert!(errors[0].contains("remove it from the list"), "{errors:?}");
     }
 }
