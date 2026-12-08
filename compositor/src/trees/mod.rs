@@ -28,14 +28,13 @@
 use std::{
     collections::{HashMap, VecDeque},
     hash::{Hash, Hasher},
-    time::Duration,
 };
 
 use fulcrum_wire::protocol::crowbar_agent_v1::{crowbar_agent_tree_update_v1, crowbar_agent_tree_v1};
 
 use crate::{
     limits::{TREE_NAME_BYTES, TREE_NODES, TREE_ROLE_BYTES},
-    model::trees::{Node, Staged, TREE_IDLE, TREE_WAIT, Trees, Watch, WindowTree},
+    model::trees::{Node, Staged, Watch, WindowTree},
 };
 
 pub(crate) const TREE_BRIDGE_VERSION: u32 = 1;
@@ -114,16 +113,6 @@ impl Staged {
         self.removes = Vec::new();
         self.dropped = true;
         self.fault = Some((crowbar_agent_tree_update_v1::reason::NOT_WATCHED, why.into()));
-    }
-}
-
-impl Trees {
-    fn wait(&self) -> Duration {
-        self.timeouts.map_or(TREE_WAIT, |t| t.0)
-    }
-
-    fn idle(&self) -> Duration {
-        self.timeouts.map_or(TREE_IDLE, |t| t.1)
     }
 }
 

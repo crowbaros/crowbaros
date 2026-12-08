@@ -41,18 +41,13 @@ impl State {
                 }
                 let surface = parse_window_id(window_id.trim());
                 // Drop any incomplete staged change from the same bridge/window when a new one starts.
-                for ((c, _), staged) in &mut self.trees.staged {
+                for ((c, _), staged) in self.trees.all_staged_mut() {
                     if *c == client_id && staged.surface == surface && !staged.dropped {
                         staged.drop_for("a newer change to the window superseded it");
                     }
                 }
-                let watched = surface.is_some_and(|s| self.trees.windows.contains_key(&s));
-                let open = self
-                    .trees
-                    .staged
-                    .iter()
-                    .filter(|((c, _), staged)| *c == client_id && !staged.dropped)
-                    .count();
+                let watched = surface.is_some_and(|s| self.trees.watches(s));
+                let open = self.trees.open_staged_of(client_id);
                 let fault = if surface.is_none() {
                     Some((
                         crowbar_agent_tree_update_v1::reason::INVALID_REQUEST,
@@ -72,7 +67,7 @@ impl State {
                 } else {
                     None
                 };
-                self.trees.staged.insert(
+                self.trees.stage(
                     (client_id, id.0),
                     Staged {
                         surface,
@@ -82,13 +77,13 @@ impl State {
                 );
             }
             crowbar_agent_tree_bridge_v1::Request::Unavailable { window_id, message } => {
-                if self.trees.bridge != Some((client_id, object_id)) {
+                if self.trees.bridge() != Some((client_id, object_id)) {
                     return Ok(());
                 }
                 let Some(surface) = parse_window_id(window_id.trim()) else {
                     return Ok(());
                 };
-                let Some(tree) = self.trees.windows.get_mut(&surface) else {
+                let Some(tree) = self.trees.tree_mut(surface) else {
                     return Ok(());
                 };
                 if let TreeState::Waiting(timer) = tree.state {
@@ -102,7 +97,7 @@ impl State {
                 self.refuse_readers_of(surface, "unavailable", &message);
             }
             crowbar_agent_tree_bridge_v1::Request::Destroy => {
-                if self.trees.bridge == Some((client_id, object_id)) {
+                if self.trees.bridge() == Some((client_id, object_id)) {
                     self.tree_bridge_gone();
                 }
             }
@@ -111,16 +106,16 @@ impl State {
     }
 
     fn tree_bridge_gone(&mut self) {
-        self.trees.bridge = None;
-        self.trees.staged.clear();
-        let surfaces: Vec<_> = self.trees.windows.keys().copied().collect();
+        self.trees.set_bridge(None);
+        self.trees.forget_all_staged();
+        let surfaces: Vec<_> = self.trees.watched();
         for surface in surfaces {
             self.refuse_readers_of(
                 surface,
                 "unavailable",
                 "Lever's bridge to the accessibility bus stopped",
             );
-            if let Some(tree) = self.trees.windows.remove(&surface) {
+            if let Some(tree) = self.trees.unwatch(surface) {
                 if let TreeState::Waiting(timer) = tree.state {
                     self.event_loop.cancel_timer(timer);
                 }
@@ -155,7 +150,7 @@ impl State {
                 width,
                 height,
             } => {
-                let Some(staged) = self.trees.staged.get_mut(&key) else {
+                let Some(staged) = self.trees.staged_mut(key) else {
                     return;
                 };
                 if staged.fault.is_some() {
@@ -191,7 +186,7 @@ impl State {
                 }
             }
             Request::Remove { id } => {
-                let Some(staged) = self.trees.staged.get_mut(&key) else {
+                let Some(staged) = self.trees.staged_mut(key) else {
                     return;
                 };
                 if staged.fault.is_some() {
@@ -204,12 +199,12 @@ impl State {
                 }
             }
             Request::Replace => {
-                if let Some(staged) = self.trees.staged.get_mut(&key) {
+                if let Some(staged) = self.trees.staged_mut(key) {
                     staged.replace = true;
                 }
             }
             Request::Commit { focus } => {
-                let Some(staged) = self.trees.staged.remove(&key) else {
+                let Some(staged) = self.trees.take_staged(key) else {
                     return;
                 };
                 let outcome = self.apply_tree_change(client_id, staged, focus);
@@ -227,7 +222,7 @@ impl State {
                 }
             }
             Request::Destroy => {
-                self.trees.staged.remove(&key);
+                self.trees.take_staged(key);
             }
         }
     }
@@ -236,7 +231,7 @@ impl State {
     /// and sends what changed to each reader of it.
     fn apply_tree_change(&mut self, client_id: ClientId, staged: Staged, focus: u32) -> Result<u32, (u32, String)> {
         use crowbar_agent_tree_update_v1::reason;
-        if self.trees.bridge.map(|(c, _)| c) != Some(client_id) {
+        if self.trees.bridge().map(|(c, _)| c) != Some(client_id) {
             return Err((reason::NOT_WATCHED, "this is not the bound bridge".into()));
         }
         if let Some(fault) = staged.fault {
@@ -245,7 +240,7 @@ impl State {
         let Some(surface) = staged.surface else {
             return Err((reason::NOT_WATCHED, "no window named".into()));
         };
-        let Some(tree) = self.trees.windows.get(&surface) else {
+        let Some(tree) = self.trees.tree(surface) else {
             return Err((reason::NOT_WATCHED, "Fulcrum is not watching that window".into()));
         };
         // Re-check visibility at commit because a lock or share end earlier in the turn precedes unwatch.
@@ -297,7 +292,7 @@ impl State {
         }
         let focus = if nodes.contains_key(&focus) { focus } else { 0 };
 
-        let Some(tree) = self.trees.windows.get_mut(&surface) else {
+        let Some(tree) = self.trees.tree_mut(surface) else {
             return Err((reason::NOT_WATCHED, "Fulcrum is not watching that window".into()));
         };
         let removed: Vec<u32> = tree
@@ -336,13 +331,7 @@ impl State {
             .map(Node::bytes)
             .sum();
 
-        let keys: Vec<_> = self
-            .trees
-            .readers
-            .iter()
-            .filter(|(_, r)| r.surface == surface)
-            .map(|(k, r)| (*k, r.started, r.thread.clone()))
-            .collect();
+        let keys = self.trees.readers_of_window(surface);
         for (key, started, thread) in keys {
             if !started || !was_ready {
                 self.send_whole_tree(key, surface);
@@ -392,7 +381,7 @@ impl State {
             w.workspace.hash(&mut h);
             let rect = self.window_rect(w);
             (rect.x, rect.y, rect.width, rect.height).hash(&mut h);
-            if self.trees.windows.contains_key(&w.surface) {
+            if self.trees.watches(w.surface) {
                 self.watch_of(w.surface).hash_into(&mut h);
             }
         }
@@ -403,21 +392,16 @@ impl State {
     /// the lock now refuses; drops the tree of each window no thread may see;
     /// and tells the bridge of a watched window's new title or geometry.
     pub(crate) fn reconcile_trees(&mut self) {
-        if self.trees.windows.is_empty() && self.trees.readers.is_empty() {
-            self.trees.last_fingerprint = None;
+        if self.trees.watches_nothing() && !self.trees.has_readers() {
+            self.trees.set_last_fingerprint(None);
             return;
         }
         let fingerprint = self.trees_fingerprint();
-        if self.trees.last_fingerprint == Some(fingerprint) {
+        if self.trees.last_fingerprint() == Some(fingerprint) {
             return;
         }
-        self.trees.last_fingerprint = Some(fingerprint);
-        let readers: Vec<_> = self
-            .trees
-            .readers
-            .iter()
-            .map(|(k, r)| (*k, r.thread.clone(), r.surface, r.started))
-            .collect();
+        self.trees.set_last_fingerprint(Some(fingerprint));
+        let readers = self.trees.readers();
         for (key, thread, surface, started) in readers {
             let gate = if started {
                 self.tree_change_gate(&thread, surface)
@@ -428,7 +412,7 @@ impl State {
                 self.refuse_reader(key, code, message);
             }
         }
-        let surfaces: Vec<_> = self.trees.windows.keys().copied().collect();
+        let surfaces: Vec<_> = self.trees.watched();
         for surface in surfaces {
             let exists = self.window_stack().iter().any(|w| w.surface == surface);
             if !exists || !self.some_thread_can_see(surface) {
@@ -437,7 +421,7 @@ impl State {
                 continue;
             }
             let watch = self.watch_of(surface);
-            if let Some(tree) = self.trees.windows.get_mut(&surface)
+            if let Some(tree) = self.trees.tree_mut(surface)
                 && tree.told != watch
             {
                 tree.told = watch.clone();
@@ -449,18 +433,12 @@ impl State {
     /// Forgets what a client held: its reads, its staged changes, and, for
     /// Lever's connection, the bridge and every tree.
     pub(crate) fn forget_client_trees(&mut self, client_id: ClientId) {
-        let keys: Vec<_> = self
-            .trees
-            .readers
-            .keys()
-            .filter(|(c, _)| *c == client_id)
-            .copied()
-            .collect();
+        let keys = self.trees.reader_keys_of(client_id);
         for key in keys {
             self.forget_reader(key);
         }
-        self.trees.staged.retain(|(c, _), _| *c != client_id);
-        if self.trees.bridge.is_some_and(|(c, _)| c == client_id) {
+        self.trees.forget_staged_of(client_id);
+        if self.trees.bridge().is_some_and(|(c, _)| c == client_id) {
             self.tree_bridge_gone();
         }
     }

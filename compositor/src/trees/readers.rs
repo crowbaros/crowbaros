@@ -27,17 +27,17 @@ impl State {
     /// Sets how long a read waits for the bridge and how long a window no
     /// one reads stays watched, for tests.
     pub fn set_tree_timeouts_for_test(&mut self, wait: Duration, idle: Duration) {
-        self.trees.timeouts = Some((wait, idle));
+        self.trees.set_timeouts(wait, idle);
     }
 
     /// Whether Fulcrum holds a tree, or waits for one, for this window.
     pub fn tree_is_watched(&self, window: &str) -> bool {
-        parse_window_id(window).is_some_and(|s| self.trees.windows.contains_key(&s))
+        parse_window_id(window).is_some_and(|s| self.trees.watches(s))
     }
 
     /// Whether a bridge is bound now. A second is refused while one is.
     pub(crate) fn prepare_tree_bridge(&self, registry: u32) -> Result<(), ProtocolError> {
-        if self.trees.bridge.is_some() {
+        if self.trees.bridge().is_some() {
             return Err(ProtocolError {
                 object: registry,
                 code: wl_display::error::NO_MEMORY,
@@ -49,7 +49,7 @@ impl State {
 
     /// Called when Lever binds `crowbar_agent_tree_bridge_v1`.
     pub(crate) fn tree_bridge_bound(&mut self, client_id: ClientId, object_id: u32) {
-        self.trees.bridge = Some((client_id, object_id));
+        self.trees.set_bridge(Some((client_id, object_id)));
         log::debug!("trees: Lever's bridge is bound");
     }
 
@@ -146,7 +146,7 @@ impl State {
     }
 
     pub(super) fn send_watch(&mut self, surface: SurfaceId, watch: &Watch) {
-        let Some((client_id, object)) = self.trees.bridge else {
+        let Some((client_id, object)) = self.trees.bridge() else {
             return;
         };
         if let Some(client) = self.client_mut(client_id) {
@@ -169,14 +169,14 @@ impl State {
     }
 
     fn watch_tree(&mut self, surface: SurfaceId) {
-        if self.trees.windows.contains_key(&surface) {
+        if self.trees.watches(surface) {
             return;
         }
         let told = self.watch_of(surface);
         let timer = self
             .event_loop
             .set_timer(Instant::now() + self.trees.wait(), TimerKey::TreeWait(surface));
-        self.trees.windows.insert(
+        self.trees.watch(
             surface,
             WindowTree {
                 nodes: HashMap::new(),
@@ -192,7 +192,7 @@ impl State {
     }
 
     pub(super) fn unwatch_tree(&mut self, surface: SurfaceId) {
-        let Some(tree) = self.trees.windows.remove(&surface) else {
+        let Some(tree) = self.trees.unwatch(surface) else {
             return;
         };
         if let TreeState::Waiting(timer) = tree.state {
@@ -201,13 +201,13 @@ impl State {
         if let Some(timer) = tree.idle {
             self.event_loop.cancel_timer(timer);
         }
-        for staged in self.trees.staged.values_mut() {
+        for staged in self.trees.all_staged_mut().map(|(_, staged)| staged) {
             if staged.surface == Some(surface) && !staged.dropped {
                 staged.drop_for("Fulcrum is not watching that window");
             }
         }
         log::debug!("trees: dropped the tree of window {}", window_id(surface));
-        if let Some((client_id, object)) = self.trees.bridge
+        if let Some((client_id, object)) = self.trees.bridge()
             && let Some(client) = self.client_mut(client_id)
         {
             client.send(
@@ -235,30 +235,24 @@ impl State {
     }
 
     pub(super) fn refuse_readers_of(&mut self, surface: SurfaceId, code: &str, message: &str) {
-        let keys: Vec<_> = self
-            .trees
-            .readers
-            .iter()
-            .filter(|(_, r)| r.surface == surface)
-            .map(|(k, _)| *k)
-            .collect();
+        let keys = self.trees.reader_keys_reading(surface);
         for key in keys {
             self.refuse_reader(key, code, message);
         }
     }
 
     /// Forgets one reader. When it was its window's last, the window stays
-    /// watched for [`TREE_IDLE`], and is then dropped.
+    /// watched for [`crate::model::trees::TREE_IDLE`], and is then dropped.
     pub(super) fn forget_reader(&mut self, key: (ClientId, u32)) {
-        let Some(reader) = self.trees.readers.remove(&key) else {
+        let Some(reader) = self.trees.take_reader(key) else {
             return;
         };
         let surface = reader.surface;
-        if self.trees.readers.values().any(|r| r.surface == surface) {
+        if self.trees.is_read(surface) {
             return;
         }
         let deadline = Instant::now() + self.trees.idle();
-        let Some(tree) = self.trees.windows.get_mut(&surface) else {
+        let Some(tree) = self.trees.tree_mut(surface) else {
             return;
         };
         if let Some(old) = tree.idle.take() {
@@ -269,14 +263,14 @@ impl State {
 
     /// No thread has read the window for a while: drop its tree.
     pub(crate) fn tree_idle_timer(&mut self, surface: SurfaceId) {
-        let Some(tree) = self.trees.windows.get(&surface) else {
+        let Some(tree) = self.trees.tree(surface) else {
             return;
         };
         match tree.idle {
             Some(timer) if !self.event_loop.timer_is_set(timer) => {}
             _ => return,
         }
-        if !self.trees.readers.values().any(|r| r.surface == surface) {
+        if !self.trees.is_read(surface) {
             self.unwatch_tree(surface);
         }
     }
@@ -292,14 +286,14 @@ impl State {
     /// and is told as `share_take`; a read only a one-shot share allowed then
     /// ends.
     pub(super) fn send_whole_tree(&mut self, key: (ClientId, u32), surface: SurfaceId) {
-        let Some((thread, started)) = self.trees.readers.get(&key).map(|r| (r.thread.clone(), r.started)) else {
+        let Some((thread, started)) = self.trees.reader(key).map(|r| (r.thread.clone(), r.started)) else {
             return;
         };
         if let Err((code, message)) = self.tree_read_gate(&thread, surface) {
             self.refuse_reader(key, code, message);
             return;
         }
-        let Some(tree) = self.trees.windows.get(&surface) else {
+        let Some(tree) = self.trees.tree(surface) else {
             return;
         };
         if !self.reader_has_room(key.0, tree.bytes) {
@@ -318,7 +312,7 @@ impl State {
             }
             client.send(key.1, crowbar_agent_tree_v1::Event::Done { focus });
         }
-        if let Some(reader) = self.trees.readers.get_mut(&key) {
+        if let Some(reader) = self.trees.reader_mut(key) {
             reader.started = true;
         }
         if started {
@@ -354,7 +348,7 @@ impl State {
         thread: Option<String>,
         window: &str,
     ) -> Result<(), ProtocolError> {
-        let held = self.trees.readers.keys().filter(|(c, _)| *c == client_id).count();
+        let held = self.trees.readers_of(client_id);
         if let Some(client) = self.client_mut(client_id) {
             client.create(
                 id,
@@ -381,7 +375,7 @@ impl State {
             self.refuse_reader(key, code, message);
             return Ok(());
         }
-        if self.trees.bridge.is_none() {
+        if self.trees.bridge().is_none() {
             self.refuse_reader(
                 key,
                 "unavailable",
@@ -389,7 +383,7 @@ impl State {
             );
             return Ok(());
         }
-        self.trees.readers.insert(
+        self.trees.add_reader(
             key,
             Reader {
                 thread,
@@ -398,10 +392,10 @@ impl State {
             },
         );
         self.watch_tree(surface);
-        if let Some(timer) = self.trees.windows.get_mut(&surface).and_then(|t| t.idle.take()) {
+        if let Some(timer) = self.trees.tree_mut(surface).and_then(|t| t.idle.take()) {
             self.event_loop.cancel_timer(timer);
         }
-        match &self.trees.windows[&surface].state {
+        match &self.trees.watched_tree(surface).state {
             TreeState::Ready => self.send_whole_tree(key, surface),
             TreeState::Unavailable(message) => {
                 let message = message.clone();
@@ -419,7 +413,7 @@ impl State {
 
     /// The bridge gave no tree in time.
     pub(crate) fn tree_wait_timer(&mut self, surface: SurfaceId) {
-        let Some(tree) = self.trees.windows.get_mut(&surface) else {
+        let Some(tree) = self.trees.tree_mut(surface) else {
             return;
         };
         if let TreeState::Waiting(timer) = tree.state {
