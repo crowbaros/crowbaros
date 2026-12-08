@@ -39,20 +39,6 @@ impl AgentController {
         effects.push(AgentEffect::NotifyDrawer);
     }
 
-    pub(super) fn set_composer_text_only(&mut self, text: impl Into<String>, effects: &mut Vec<AgentEffect>) {
-        let text = text.into();
-        self.current_draft = text.clone();
-        if let Some(prev) = effects
-            .iter_mut()
-            .rev()
-            .find(|e| matches!(e, AgentEffect::SetComposerText(_)))
-        {
-            *prev = AgentEffect::SetComposerText(text);
-        } else {
-            effects.push(AgentEffect::SetComposerText(text));
-        }
-    }
-
     pub(super) fn sync_composer_placeholder(&mut self, effects: &mut Vec<AgentEffect>) {
         let desired = self.composer_placeholder();
         if desired != self.last_composer_placeholder {
@@ -222,7 +208,7 @@ impl AgentController {
 
     /// Takes active `pending_question`, optionally saving its multi-question
     /// progress for later drawer/thread re-entry, and restores any stashed
-    /// thread draft back into `self.drafts`.
+    /// thread draft back into `self.composer.drafts`.
     ///
     /// Returns `None` if no question was active, `Some(None)` if a question
     /// was active with no prior composer draft, or `Some(Some((key, draft)))`
@@ -245,9 +231,9 @@ impl AgentController {
         }
         let restored = if let Some((stash_key, stashed)) = prev.stashed_composer_draft {
             if stashed.trim().is_empty() || slash::is_drawer_command(&stashed) {
-                self.drafts.remove(&stash_key);
+                self.composer.drafts.remove(&stash_key);
             } else {
-                self.drafts.insert(stash_key.clone(), stashed.clone());
+                self.composer.drafts.insert(stash_key.clone(), stashed.clone());
             }
             Some((stash_key, stashed))
         } else {
@@ -296,10 +282,12 @@ impl AgentController {
                 .filter(|(k, _)| k == &key)
                 .map(|(_, s)| s)
                 .or_else(|| {
-                    (!had_pending && !self.current_draft.is_empty() && !slash::is_drawer_command(&self.current_draft))
-                        .then(|| self.current_draft.clone())
+                    (!had_pending
+                        && !self.composer.current_draft.is_empty()
+                        && !slash::is_drawer_command(&self.composer.current_draft))
+                    .then(|| self.composer.current_draft.clone())
                 })
-                .or_else(|| self.drafts.get(&key).cloned());
+                .or_else(|| self.composer.drafts.get(&key).cloned());
             let saved = self.saved_question_progress.remove(&req_id);
             let question_index = saved
                 .as_ref()
@@ -319,7 +307,7 @@ impl AgentController {
                 stashed_composer_draft: to_stash.map(|s| (key, s)),
             });
             self.slash_menu.forget_dismissal();
-            self.set_composer_text_only(initial_custom, effects);
+            self.composer.set_composer_text_only(initial_custom, effects);
             self.sync_composer_placeholder(effects);
             return;
         }
@@ -329,9 +317,9 @@ impl AgentController {
                 let key = draft_key(&self.state);
                 let restored = match stashed_opt {
                     Some((stash_key, stashed)) if stash_key == key => stashed,
-                    _ => self.drafts.get(&key).cloned().unwrap_or_default(),
+                    _ => self.composer.drafts.get(&key).cloned().unwrap_or_default(),
                 };
-                self.set_composer_text_only(restored, effects);
+                self.composer.set_composer_text_only(restored, effects);
             }
             self.sync_composer_placeholder(effects);
         } else {
@@ -376,7 +364,7 @@ impl AgentController {
         } else {
             entry.selected = vec![option_label];
         }
-        self.set_composer_text_only(String::new(), effects);
+        self.composer.set_composer_text_only(String::new(), effects);
         self.sync_composer_placeholder(effects);
         effects.push(AgentEffect::SyncAgentView);
         effects.push(AgentEffect::NotifyDrawer);
@@ -415,7 +403,7 @@ impl AgentController {
             if let Some(pq) = &mut self.pending_question {
                 pq.question_index = next_idx;
             }
-            self.set_composer_text_only(next_custom, effects);
+            self.composer.set_composer_text_only(next_custom, effects);
             self.sync_composer_placeholder(effects);
             effects.push(AgentEffect::SyncAgentView);
             effects.push(AgentEffect::NotifyDrawer);
@@ -456,7 +444,7 @@ impl AgentController {
                 .map(|d| d.custom.clone())
                 .unwrap_or_default()
         };
-        self.set_composer_text_only(prev_custom, effects);
+        self.composer.set_composer_text_only(prev_custom, effects);
         self.sync_composer_placeholder(effects);
         effects.push(AgentEffect::SyncAgentView);
         effects.push(AgentEffect::NotifyDrawer);

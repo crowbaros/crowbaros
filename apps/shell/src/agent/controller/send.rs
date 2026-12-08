@@ -6,7 +6,7 @@ use crate::agent::slash::{self, Menu, Resolve, Run, Take};
 
 impl AgentController {
     pub(super) fn refuse(&mut self, why: String, effects: &mut Vec<AgentEffect>) {
-        self.said_of = Some(self.current_draft.clone());
+        self.composer.said_of = Some(self.composer.current_draft.clone());
         self.state.error = Some(why);
         effects.push(AgentEffect::SyncAgentView);
         effects.push(AgentEffect::NotifyDrawer);
@@ -196,7 +196,7 @@ impl AgentController {
             }
             Run::Settings => {
                 self.fetches.picker_put_away();
-                if typed || self.current_draft.starts_with('/') {
+                if typed || self.composer.current_draft.starts_with('/') {
                     self.set_composer_text("", effects);
                 }
                 if self.apply_action(ThreadAction::OpenSettings { page: None }, effects) {
@@ -276,7 +276,7 @@ impl AgentController {
         {
             return self.take(&menu, effects);
         }
-        let resolved = slash::resolve(self.current_draft.trim_end(), &self.state);
+        let resolved = slash::resolve(self.composer.current_draft.trim_end(), &self.state);
         match resolved {
             Resolve::Send => self.send(effects),
             Resolve::Run(run) => self.run(run, effects),
@@ -290,7 +290,7 @@ impl AgentController {
     }
 
     pub(super) fn send(&mut self, effects: &mut Vec<AgentEffect>) {
-        let query = self.current_draft.clone();
+        let query = self.composer.current_draft.clone();
         let trimmed = query.trim();
         if trimmed.is_empty() {
             return;
@@ -361,7 +361,7 @@ impl AgentController {
         let (shares, grants_before_send, route_via_share_worker) =
             self.shares.take_for_send(&self.state, &self.desktop, &thread);
 
-        self.submitted = Some((key, query));
+        self.composer.submitted = Some((key, query));
         self.reconcile_ui(effects);
         effects.push(AgentEffect::SyncAgentView);
         let instance = if thread.is_none() {

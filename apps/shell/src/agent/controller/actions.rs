@@ -78,7 +78,12 @@ impl AgentController {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread }));
                     }
                 }
-                let draft = self.drafts.get(&draft_key(&self.state)).cloned().unwrap_or_default();
+                let draft = self
+                    .composer
+                    .drafts
+                    .get(&draft_key(&self.state))
+                    .cloned()
+                    .unwrap_or_default();
                 self.set_composer_text(draft, effects);
                 self.sync_pending_question(effects);
                 self.expanded_acts.clear();

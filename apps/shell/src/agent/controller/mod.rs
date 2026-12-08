@@ -10,6 +10,7 @@
 //! unit-testable in-process without GPUI.
 
 mod actions;
+mod composer;
 mod desktop;
 mod fetches;
 mod fulcrum;
@@ -19,6 +20,8 @@ mod shares;
 mod slash_menu;
 mod types;
 
+pub(crate) use composer::reconcile_draft_on_sent;
+use composer::{Composer, draft_key};
 use desktop::Desktop;
 use fetches::CatalogFetches;
 #[cfg(test)]
@@ -33,7 +36,7 @@ use types::{DEFAULT_COMPOSER_PLACEHOLDER, PendingQuestionState, QueuedAsk, Saved
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::state::AgentState;
-use super::types::{AgentCommand, AgentEvent, DirListing, draft_after_send};
+use super::types::{AgentCommand, AgentEvent, DirListing};
 use crate::agent::slash::{self, Menu, MenuKind};
 use crate::compositor::Snapshot;
 
@@ -42,9 +45,6 @@ use crate::compositor::Snapshot;
 pub(crate) struct AgentController {
     state: AgentState,
     drawer_up: bool,
-    drafts: HashMap<String, String>,
-    current_draft: String,
-    submitted: Option<(String, String)>,
     confirm_delete: bool,
     /// The thread the delete question is about, when it was asked from a
     /// row of the list and not of the thread in front.
@@ -67,7 +67,7 @@ pub(crate) struct AgentController {
     expanded_context: HashSet<u64>,
     opened_turns: HashSet<u64>,
     expanded_subagents: HashSet<String>,
-    said_of: Option<String>,
+    composer: Composer,
     desktop: Desktop,
     shares: Shares,
     fetches: CatalogFetches,
@@ -91,9 +91,6 @@ impl AgentController {
         Self {
             state,
             drawer_up: false,
-            drafts: HashMap::new(),
-            current_draft: String::new(),
-            submitted: None,
             confirm_delete: false,
             delete_target: None,
             copying: HashSet::new(),
@@ -106,7 +103,7 @@ impl AgentController {
             expanded_context: HashSet::new(),
             opened_turns: HashSet::new(),
             expanded_subagents: HashSet::new(),
-            said_of: None,
+            composer: Composer::new(),
             desktop: Desktop::new(),
             shares: Shares::new(),
             fetches: CatalogFetches::new(seen_catalog_epoch),
@@ -131,7 +128,7 @@ impl AgentController {
 
     #[cfg(test)]
     pub(crate) fn draft_for(&self, key: &str) -> Option<&str> {
-        self.drafts.get(key).map(String::as_str)
+        self.composer.drafts.get(key).map(String::as_str)
     }
 
     pub(crate) fn project(&self) -> &ProjectFormState {
@@ -159,7 +156,7 @@ impl AgentController {
     }
 
     pub(crate) fn current_draft(&self) -> &str {
-        &self.current_draft
+        &self.composer.current_draft
     }
 
     pub(crate) fn project_form_open(&self) -> bool {
@@ -208,7 +205,7 @@ impl AgentController {
         let pending_ask = self.pending_ask_snapshot(pending_question.as_ref());
         AgentRenderSnapshot {
             state: self.state.clone(),
-            draft: self.current_draft.clone(),
+            draft: self.composer.current_draft.clone(),
             menu,
             list_snapshot,
             highlight: self.slash_menu.highlight,
@@ -263,14 +260,14 @@ impl AgentController {
         {
             return None;
         }
-        self.slash_menu.open_for(&self.current_draft, &self.state)
+        self.slash_menu.open_for(&self.composer.current_draft, &self.state)
     }
 
     fn reset_ephemeral_drawer_ui(&mut self) {
         self.take_pending_question(true);
         self.collapsed_ask_id = None;
         self.last_composer_placeholder = DEFAULT_COMPOSER_PLACEHOLDER.to_string();
-        self.current_draft.clear();
+        self.composer.current_draft.clear();
         self.confirm_delete = false;
         self.delete_target = None;
         // Where home is does not change with the drawer going up and away.
@@ -284,7 +281,7 @@ impl AgentController {
         self.opened_turns.clear();
         self.expanded_subagents.clear();
         self.slash_menu.drawer_reset();
-        self.said_of = None;
+        self.composer.said_of = None;
         self.fetches.drawer_reset(&self.state);
         self.shares.close_share_menu();
         self.was_choosing = self.state.needs_first_run_card();
@@ -434,7 +431,7 @@ impl AgentController {
 
         if is_disconnected {
             self.take_pending_question(true);
-            self.submitted = None;
+            self.composer.submitted = None;
             self.shares.disconnected(&self.state, &mut effects);
         }
 
@@ -444,14 +441,14 @@ impl AgentController {
         }
         if is_sent {
             self.shares.sent(&self.state, &mut effects);
-            if let Some((key, submitted_text)) = self.submitted.take() {
+            if let Some((key, submitted_text)) = self.composer.submitted.take() {
                 let new_key = draft_key(&self.state);
-                let open_input = self.drawer_up.then_some(self.current_draft.as_str());
+                let open_input = self.drawer_up.then_some(self.composer.current_draft.as_str());
                 if let Some(next) =
-                    reconcile_draft_on_sent(&mut self.drafts, &key, &new_key, &submitted_text, open_input)
+                    reconcile_draft_on_sent(&mut self.composer.drafts, &key, &new_key, &submitted_text, open_input)
                 {
                     self.slash_menu.forget_dismissal_unless_for(&next);
-                    self.current_draft = next.clone();
+                    self.composer.current_draft = next.clone();
                     effects.push(AgentEffect::SetComposerText(next));
                 }
             }
@@ -497,8 +494,13 @@ impl AgentController {
                         next: self.state.mark,
                     });
                 }
-                let draft = self.drafts.get(&draft_key(&self.state)).cloned().unwrap_or_default();
-                self.current_draft = draft.clone();
+                let draft = self
+                    .composer
+                    .drafts
+                    .get(&draft_key(&self.state))
+                    .cloned()
+                    .unwrap_or_default();
+                self.composer.current_draft = draft.clone();
                 if !draft.is_empty() {
                     effects.push(AgentEffect::SetComposerText(draft));
                 }
@@ -557,7 +559,7 @@ impl AgentController {
                         .find(|r| r.id == req_id)
                         .and_then(|r| r.questions.get(pq.question_index))
                         .map(|q| q.id.clone());
-                    self.current_draft = text.clone();
+                    self.composer.current_draft = text.clone();
                     if let Some(qid) = active_qid {
                         pq.drafts.entry(qid).or_default().custom = text;
                     }
@@ -565,19 +567,19 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                     return effects;
                 }
-                let text_changed = text != self.current_draft;
-                self.current_draft = text.clone();
+                let text_changed = text != self.composer.current_draft;
+                self.composer.current_draft = text.clone();
                 self.slash_menu.forget_dismissal_unless_for(&text);
                 if !self.state.list_view {
-                    if text_changed && self.said_of.as_deref() != Some(text.as_str()) {
-                        self.said_of = None;
+                    if text_changed && self.composer.said_of.as_deref() != Some(text.as_str()) {
+                        self.composer.said_of = None;
                         self.state.error = None;
                     }
                     let key = draft_key(&self.state);
                     if text.trim().is_empty() || slash::is_drawer_command(&text) {
-                        self.drafts.remove(&key);
+                        self.composer.drafts.remove(&key);
                     } else {
-                        self.drafts.insert(key, text);
+                        self.composer.drafts.insert(key, text);
                     }
                 }
                 self.reconcile_ui(&mut effects);
@@ -677,7 +679,7 @@ impl AgentController {
                 } else if self.project_form_open() {
                     self.apply_action(ThreadAction::CancelMakeProject, &mut effects);
                 } else if self.menu().is_some() {
-                    self.slash_menu.dismiss_for(self.current_draft.clone());
+                    self.slash_menu.dismiss_for(self.composer.current_draft.clone());
                     self.reconcile_ui(&mut effects);
                     effects.push(AgentEffect::NotifyDrawer);
                 }
@@ -834,7 +836,7 @@ impl AgentController {
             AgentIntent::SendNotSent { message } => {
                 // Keep `hands_stopped` true so the retry resumes Fulcrum before sending.
                 self.state.hands_stopped = true;
-                self.submitted = None;
+                self.composer.submitted = None;
                 self.shares.restore_unsent_picks();
                 self.shares.revoke_unsent_shares(&self.state, &mut effects);
                 self.state.share_grant_failed(None, message);
@@ -898,7 +900,7 @@ impl AgentController {
     }
 
     fn forget_ended_thread(&mut self, thread: &str, effects: &mut Vec<AgentEffect>) {
-        self.drafts.remove(thread);
+        self.composer.drafts.remove(thread);
         self.shares.forget_ended_thread(thread, effects);
     }
 
@@ -945,14 +947,14 @@ impl AgentController {
 
     fn set_composer_text(&mut self, text: impl Into<String>, effects: &mut Vec<AgentEffect>) {
         let text = text.into();
-        self.current_draft = text.clone();
+        self.composer.current_draft = text.clone();
         self.slash_menu.forget_dismissal_unless_for(&text);
         if !self.state.list_view {
             let key = draft_key(&self.state);
             if text.trim().is_empty() || slash::is_drawer_command(&text) {
-                self.drafts.remove(&key);
+                self.composer.drafts.remove(&key);
             } else {
-                self.drafts.insert(key, text.clone());
+                self.composer.drafts.insert(key, text.clone());
             }
         }
         if let Some(prev) = effects
@@ -1013,7 +1015,7 @@ impl AgentController {
             {
                 let has_levels = !levels.is_empty();
                 self.slash_menu.effort_after = None;
-                if has_levels && self.current_draft.is_empty() && !self.state.mode_locked() {
+                if has_levels && self.composer.current_draft.is_empty() && !self.state.mode_locked() {
                     self.set_composer_text("/effort ", effects);
                 }
             }
@@ -1033,7 +1035,7 @@ impl AgentController {
             self.slash_menu.last_menu_kind = menu_kind;
         }
 
-        self.slash_menu.highlight_start_of(&menu, &self.current_draft);
+        self.slash_menu.highlight_start_of(&menu, &self.composer.current_draft);
 
         self.fetches.prefetch_offer(&mut self.state, effects);
 
@@ -1060,58 +1062,6 @@ impl AgentController {
             changed = true;
         }
         changed
-    }
-}
-
-/// The key a thread's unsent words are kept under: its ID, or nothing for
-/// the thread that has not begun.
-pub(crate) fn draft_key(state: &AgentState) -> String {
-    state.thread.clone().unwrap_or_default()
-}
-
-/// Reconciles `drafts` when Lever acknowledges `Sent` for
-/// `(submitted_key, submitted_text)`.
-pub(crate) fn reconcile_draft_on_sent(
-    drafts: &mut HashMap<String, String>,
-    submitted_key: &str,
-    new_thread_key: &str,
-    submitted_text: &str,
-    open_input: Option<&str>,
-) -> Option<String> {
-    let store = |drafts: &mut HashMap<String, String>, key: &str, text: &str| {
-        if text.trim().is_empty() || slash::is_drawer_command(text) {
-            drafts.remove(key);
-        } else {
-            drafts.insert(key.to_string(), text.to_string());
-        }
-    };
-    match open_input {
-        Some(current) => {
-            if let Some(next) = draft_after_send(current, submitted_text) {
-                drafts.remove(submitted_key);
-                store(drafts, new_thread_key, &next);
-                Some(next)
-            } else {
-                if submitted_key != new_thread_key {
-                    drafts.remove(submitted_key);
-                }
-                store(drafts, new_thread_key, current);
-                None
-            }
-        }
-        None => {
-            let stored = drafts.get(submitted_key).cloned();
-            if let Some(stored) = stored {
-                if let Some(next) = draft_after_send(&stored, submitted_text) {
-                    drafts.remove(submitted_key);
-                    store(drafts, new_thread_key, &next);
-                } else if submitted_key != new_thread_key {
-                    drafts.remove(submitted_key);
-                    store(drafts, new_thread_key, &stored);
-                }
-            }
-            None
-        }
     }
 }
 
