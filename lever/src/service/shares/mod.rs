@@ -15,7 +15,6 @@ pub(super) use input::{
 pub(super) use crate::fulcrum::normalize_window_id;
 
 use super::Service;
-use super::share_audit_state::{ShareActState, ShareAuditMatch};
 use super::wire::{
     Broadcast, PeerReply, RequestOutcome, error_outcome_for_request, mcp_result, ok_reply, share_request_event,
 };
@@ -140,9 +139,9 @@ impl Service {
                 request_id,
             );
         }
-        self.turns.mark_fulcrum_turn(thread_id.to_string());
+        self.share_cards().turn_reached_fulcrum(thread_id);
         let Some((waiting_peer_id, tool, kind, target, turn, subagent_id, input_op, resolving)) = self
-            .turns
+            .share_cards()
             .waiting_share(request_id)
             .filter(|w| w.thread_id == thread_id)
             .map(|w| {
@@ -169,7 +168,7 @@ impl Service {
         }
 
         if answer == "no" {
-            let Some(waiting) = self.turns.take_waiting_share(request_id) else {
+            let Some(waiting) = self.share_cards().take(request_id) else {
                 return error_outcome_for_request(
                     ErrorCode::NoRequest,
                     "That share request no longer waits.",
@@ -202,14 +201,7 @@ impl Service {
                 message: mcp_result(false, refusal, None),
                 subscribe: None,
             });
-            let mut record = waiting.record;
-            record.state = ShareRequestState::Answered;
-            record.answer = Some("no".to_string());
-            self.turns.heard_from(thread_id);
-            broadcasts.push(Broadcast {
-                thread_id: thread_id.to_string(),
-                message: share_request_event(thread_id, turn, &record),
-            });
+            broadcasts.push(self.share_cards().answered(waiting, "no"));
             return RequestOutcome {
                 reply: Some(ok_reply()),
                 subscribe: None,
@@ -234,9 +226,7 @@ impl Service {
                 height,
             } = op
             {
-                if let Some(w) = self.turns.waiting_share_mut(request_id) {
-                    w.resolving = true;
-                }
+                self.share_cards().answer_under_way(request_id);
                 return self.start_mcp_zoom_capture(
                     CaptureSite {
                         peer_id: waiting_peer_id,
@@ -249,17 +239,13 @@ impl Service {
                 );
             }
             if let PendingInputOp::Wait { .. } = op {
-                if let Some(w) = self.turns.waiting_share_mut(request_id) {
-                    w.resolving = true;
-                }
+                self.share_cards().answer_under_way(request_id);
                 return self.start_draw_wait(waiting_peer_id, thread_id, turn, subagent_id, op, Some(answer_ctx));
             }
             return match self.execute_input_op(thread_id, &op) {
                 Ok(done) => {
                     if op.wants_capture() {
-                        if let Some(w) = self.turns.waiting_share_mut(request_id) {
-                            w.resolving = true;
-                        }
+                        self.share_cards().answer_under_way(request_id);
                         return self.start_post_input_capture(
                             CaptureSite {
                                 peer_id: waiting_peer_id,
@@ -274,7 +260,7 @@ impl Service {
                             Some(answer_ctx),
                         );
                     }
-                    let Some(waiting) = self.turns.take_waiting_share(request_id) else {
+                    let Some(waiting) = self.share_cards().take(request_id) else {
                         return error_outcome_for_request(
                             ErrorCode::NoRequest,
                             "That share request no longer waits.",
@@ -289,14 +275,7 @@ impl Service {
                         message: mcp_result(true, text, None),
                         subscribe: None,
                     });
-                    let mut record = waiting.record;
-                    record.state = ShareRequestState::Answered;
-                    record.answer = Some(answer.to_string());
-                    self.turns.heard_from(thread_id);
-                    broadcasts.push(Broadcast {
-                        thread_id: thread_id.to_string(),
-                        message: share_request_event(thread_id, turn, &record),
-                    });
+                    broadcasts.push(self.share_cards().answered(waiting, answer));
                     RequestOutcome {
                         reply: Some(ok_reply()),
                         subscribe: None,
@@ -309,7 +288,7 @@ impl Service {
                     request_id,
                 ),
                 Err(err) => {
-                    let Some(waiting) = self.turns.take_waiting_share(request_id) else {
+                    let Some(waiting) = self.share_cards().take(request_id) else {
                         return error_outcome_for_request(
                             ErrorCode::NoRequest,
                             "That share request no longer waits.",
@@ -324,14 +303,7 @@ impl Service {
                         message: mcp_result(false, msg, None),
                         subscribe: None,
                     });
-                    let mut record = waiting.record;
-                    record.state = ShareRequestState::Answered;
-                    record.answer = Some(answer.to_string());
-                    self.turns.heard_from(thread_id);
-                    broadcasts.push(Broadcast {
-                        thread_id: thread_id.to_string(),
-                        message: share_request_event(thread_id, turn, &record),
-                    });
+                    broadcasts.push(self.share_cards().answered(waiting, answer));
                     RequestOutcome {
                         reply: Some(ok_reply()),
                         subscribe: None,
@@ -348,9 +320,7 @@ impl Service {
             let Some(target) = target else {
                 return error_outcome_for_request(ErrorCode::InvalidRequest, "Missing capture target.", request_id);
             };
-            if let Some(w) = self.turns.waiting_share_mut(request_id) {
-                w.resolving = true;
-            }
+            self.share_cards().answer_under_way(request_id);
             return self.start_mcp_visual_capture(
                 CaptureSite {
                     peer_id: waiting_peer_id,
@@ -382,7 +352,7 @@ impl Service {
         };
         match read_result {
             Ok((text, image, audit)) => {
-                let Some(waiting) = self.turns.take_waiting_share(request_id) else {
+                let Some(waiting) = self.share_cards().take(request_id) else {
                     return error_outcome_for_request(
                         ErrorCode::NoRequest,
                         "That share request no longer waits.",
@@ -393,24 +363,17 @@ impl Service {
                     && (image.is_none() || matches!(kind.as_str(), "window" | "display")))
                 .then_some(text.as_str());
                 let extra_payload = image.as_ref().map(|img| img.data.as_str());
-                self.turns
-                    .record_share_audit(thread_id, &kind, audit, payload_hint, extra_payload);
+                self.share_cards()
+                    .shown(thread_id, &kind, audit, payload_hint, extra_payload);
                 self.reply_later(PeerReply {
                     peer_id: waiting.peer_id,
                     message: mcp_result(true, text, image),
                     subscribe: None,
                 });
-                let mut record = waiting.record;
-                record.state = ShareRequestState::Answered;
-                record.answer = Some(answer.to_string());
-                self.turns.heard_from(thread_id);
                 RequestOutcome {
                     reply: Some(ok_reply()),
                     subscribe: None,
-                    broadcasts: vec![Broadcast {
-                        thread_id: thread_id.to_string(),
-                        message: share_request_event(thread_id, turn, &record),
-                    }],
+                    broadcasts: vec![self.share_cards().answered(waiting, answer)],
                 }
             }
             Err(FulcrumError::NotShared) => error_outcome_for_request(
@@ -442,7 +405,7 @@ impl Service {
         reason: &str,
     ) -> Vec<Broadcast> {
         let mut ids: Vec<String> = self
-            .turns
+            .share_cards()
             .waiting_shares_by_id()
             .filter(|(_, w)| !w.resolving && which(w))
             .map(|(id, _)| id.clone())
@@ -450,7 +413,7 @@ impl Service {
         ids.sort();
         let mut broadcasts = Vec::new();
         for id in ids {
-            if let Some(mut waiting) = self.turns.take_waiting_share(&id) {
+            if let Some(mut waiting) = self.share_cards().take(&id) {
                 if let Some(op) = waiting.input_op.as_ref()
                     && !matches!(op, PendingInputOp::Zoom { .. } | PendingInputOp::ReadTerminal { .. })
                 {
@@ -479,15 +442,6 @@ impl Service {
         broadcasts
     }
 
-    /// Time until the next paused inline Share card expires, if any.
-    pub(super) fn next_share_request_timeout(&self) -> Option<Duration> {
-        self.turns
-            .waiting_shares()
-            .filter(|w| !w.resolving)
-            .map(|w| self.share_request_timeout.saturating_sub(w.created_at.elapsed()))
-            .min()
-    }
-
     /// Withdraws paused inline Share cards whose wait exceeded `share_request_timeout`.
     pub(super) fn expire_waiting_shares(&mut self) -> Vec<Broadcast> {
         let timeout = self.share_request_timeout;
@@ -500,11 +454,11 @@ impl Service {
     /// Tells Fulcrum a turn ended so turn-scoped (`once`) use shares and active
     /// window ownership for `thread_id` (and any pending alias) end immediately.
     pub(super) fn end_turn_in_fulcrum(&mut self, thread_id: &str) {
-        self.turns.forget_suppressed_input_acts(thread_id);
-        if !self.turns.end_fulcrum_turn(thread_id) {
+        self.share_cards().forget_suppressed_input_acts(thread_id);
+        if !self.share_cards().end_fulcrum_turn(thread_id) {
             return;
         }
-        let alias = self.turns.pending_share_alias(thread_id).cloned();
+        let alias = self.share_cards().alias(thread_id);
         if let Some(mgr) = self.fulcrum_wayland.as_mut() {
             let mut ok = mgr.end_turn(thread_id, fulcrum::SNAPSHOT_TIMEOUT);
             if let Some(alias) = alias {
@@ -512,7 +466,7 @@ impl Service {
             }
             if !ok {
                 // Keep thread marked active so the next turn end or cleanup retries.
-                self.turns.mark_fulcrum_turn(thread_id.to_string());
+                self.share_cards().turn_reached_fulcrum(thread_id);
             }
         }
         self.sync_fulcrum_wayland_generation();
@@ -521,18 +475,7 @@ impl Service {
     /// Revokes a thread's Fulcrum shares and removes any volatile capture files
     /// and buffered in-memory share payloads when a thread is archived or deleted.
     pub(super) fn cleanup_thread_shares(&mut self, thread_id: &str) {
-        let alias = self.turns.take_pending_share_alias(thread_id);
-        self.turns.end_fulcrum_turn(thread_id);
-        self.turns.forget_suppressed_input_acts(thread_id);
-        self.turns.clear_share_audits_for_thread(thread_id);
-        self.turns.clear_window_captures_for_thread(thread_id);
-        self.turns.drop_queued_shares_of(thread_id);
-        if let Some(active) = self.turns.working_turn_mut(thread_id) {
-            active.share_prompt = None;
-            active.share_images.clear();
-            active.share_audits.clear();
-        }
-        self.turns.clear_pending_steer_shares(thread_id);
+        let alias = self.share_cards().forget_thread(thread_id);
         if let Some(mgr) = self.fulcrum_wayland.as_mut() {
             mgr.revoke_thread_shares(thread_id, fulcrum::SNAPSHOT_TIMEOUT);
             if let Some(alias) = alias {
@@ -547,167 +490,6 @@ impl Service {
             for entry in entries {
                 attach::remove_volatile_capture_entry(&entry);
             }
-        }
-    }
-
-    /// Sanitizes an act's `detail` before persisting to SQLite so raw clipboard
-    /// or primary selection contents returned by MCP can never enter the database
-    /// or its WAL.
-    ///
-    /// - Keyed by `(thread_id, scope_id, harness_call_id)` (`""` for root acts,
-    ///   subagent ID for child acts) so root and subagent call IDs stay isolated.
-    /// - When `is_new` is true (`ToolCall`), resets prior tracking ONLY when
-    ///   `prev_turn != turn` to match `Store::upsert_act`, so a call ID reused
-    ///   on a later turn records its own fresh `ShareAudit` while duplicate
-    ///   same-turn `ToolCall`s keep their classification and consumed state.
-    /// - Matches exact/strong payload fingerprints in priority order (even when
-    ///   the share title is already known) so concurrent reads bind their own
-    ///   exact `ShareAudit` and raw text from the current turn never leaks.
-    ///
-    /// Returns `(safe_detail, replace_detail)`.
-    pub(super) fn sanitize_share_act_detail(
-        &mut self,
-        target: ShareActTarget<'_>,
-        fields: ShareActFields<'_>,
-    ) -> (Option<String>, bool) {
-        let ShareActTarget {
-            thread_id,
-            scope_id,
-            turn,
-            harness_call_id,
-            is_new,
-        } = target;
-        let ShareActFields {
-            kind: act_kind,
-            title,
-            state,
-            detail: raw_detail,
-        } = fields;
-        let call_key = (thread_id.to_string(), scope_id.to_string(), harness_call_id.to_string());
-        if is_new {
-            if self.turns.share_act_call(&call_key).is_some_and(|s| s.turn != turn) {
-                self.turns.forget_share_act_call(&call_key);
-            }
-            if self
-                .turns
-                .non_share_act_turn(&call_key)
-                .is_some_and(|&prev_turn| prev_turn != turn)
-            {
-                self.turns.forget_non_share_act(&call_key);
-            }
-        }
-        let known_non_share = self.turns.is_known_non_share_act(&call_key);
-        let title_or_prior_kind = title
-            .and_then(fulcrum::share_tool_kind)
-            .or_else(|| self.turns.share_act_call(&call_key).map(|s| s.kind));
-        let mut matched_audit = None;
-        let mut ambiguous_audit = false;
-        let mut fingerprint_only_redaction = false;
-        let detected = if let Some(kind) = title_or_prior_kind {
-            let needs_audit = self
-                .turns
-                .share_act_call(&call_key)
-                .is_none_or(|s| !s.audit_consumed && s.pending_audit.is_none());
-            if needs_audit && let Some(d) = raw_detail {
-                match self
-                    .turns
-                    .take_matching_share_audit(thread_id, Some(kind), act_kind, true, d)
-                {
-                    ShareAuditMatch::Matched(_, audit) => matched_audit = Some(audit),
-                    ShareAuditMatch::Ambiguous => ambiguous_audit = true,
-                    ShareAuditMatch::None => {}
-                }
-            }
-            Some(kind)
-        } else if let Some(d) = raw_detail {
-            match self.turns.take_matching_share_audit(thread_id, None, act_kind, true, d) {
-                ShareAuditMatch::Matched(kind, audit) => {
-                    matched_audit = Some(audit);
-                    Some(kind)
-                }
-                ShareAuditMatch::Ambiguous => {
-                    ambiguous_audit = true;
-                    fingerprint_only_redaction = true;
-                    Some("window")
-                }
-                ShareAuditMatch::None => {
-                    if let Some(kind) = self.turns.matches_turn_share_fingerprint(thread_id, d) {
-                        // Redact echoed payload via turn-wide fingerprint without consuming another read's queued audit.
-                        fingerprint_only_redaction = true;
-                        Some(kind)
-                    } else if crate::store::contains_base64_png_payload(d) {
-                        if let Some((kind, audit)) = self.turns.take_pending_image_share_audit(thread_id) {
-                            matched_audit = Some(audit);
-                            Some(kind)
-                        } else {
-                            fingerprint_only_redaction = true;
-                            Some("window")
-                        }
-                    } else {
-                        None
-                    }
-                }
-            }
-        } else {
-            None
-        };
-        let Some(kind) = detected else {
-            debug_assert!(
-                !raw_detail.is_some_and(crate::store::contains_base64_png_payload),
-                "raw base64 PNG payload must never pass sanitize_share_act_detail"
-            );
-            if known_non_share {
-                return (raw_detail.map(str::to_string), false);
-            }
-            if self.turns.has_pending_share_audit(thread_id) {
-                if title.is_none_or(is_placeholder_act_title) {
-                    return (None, false);
-                }
-                // Cache unmatched concrete-title acts as non-share so concurrent unrelated acts keep their output.
-                self.turns.note_non_share_act(call_key, turn);
-                return (raw_detail.map(str::to_string), false);
-            }
-            if let Some(t) = title
-                && !is_placeholder_act_title(t)
-            {
-                self.turns.note_non_share_act(call_key, turn);
-            }
-            return (raw_detail.map(str::to_string), false);
-        };
-        self.turns.forget_non_share_act(&call_key);
-        let entry = self.turns.share_act_call_or(
-            call_key,
-            ShareActState {
-                kind,
-                turn,
-                pending_audit: None,
-                ambiguous_audit,
-                audit_consumed: fingerprint_only_redaction,
-            },
-        );
-        entry.kind = kind;
-        if let Some(audit) = matched_audit {
-            entry.pending_audit = Some(audit);
-            entry.ambiguous_audit = false;
-        } else if ambiguous_audit {
-            entry.ambiguous_audit = true;
-        }
-        if entry.audit_consumed {
-            // Preserve already-saved `ShareAudit` rows (`replace_detail=false`) unless redacting a fingerprint-only echo.
-            return (None, fingerprint_only_redaction);
-        }
-        if state == Some(&ActState::Done) {
-            entry.audit_consumed = true;
-            let is_ambiguous = entry.ambiguous_audit;
-            let audit = entry.pending_audit.take().or_else(|| {
-                (!is_ambiguous)
-                    .then(|| self.turns.take_share_audit(thread_id, kind))
-                    .flatten()
-            });
-            let detail = audit.and_then(|a| serde_json::to_string(&a).ok());
-            (detail, true)
-        } else {
-            (None, true)
         }
     }
 }
@@ -762,12 +544,4 @@ pub(super) fn share_unavailable_message(kind: &str, msg: &str) -> String {
 pub(super) fn short_app_label(app_id: &str) -> &str {
     let trimmed = app_id.trim();
     trimmed.rsplit('.').next().filter(|s| !s.is_empty()).unwrap_or(trimmed)
-}
-
-fn is_placeholder_act_title(title: &str) -> bool {
-    let trimmed = title.trim();
-    trimmed.is_empty()
-        || trimmed.eq_ignore_ascii_case("tool")
-        || trimmed.eq_ignore_ascii_case("act")
-        || trimmed.eq_ignore_ascii_case("mcp")
 }

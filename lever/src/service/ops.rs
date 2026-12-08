@@ -140,7 +140,7 @@ impl Service {
                 }
             }
             let is_person = !(queued.from_surface || queued.context.is_some());
-            let queued_share = self.turns.take_queued_share(&queued.id);
+            let queued_share = self.turns.shares_mut().take_queued_share(&queued.id);
             let effective_share = match queued_share.clone() {
                 Some(share) => Some(share),
                 None if queued.had_shares => Some(AttachedSharePayload {
@@ -161,7 +161,7 @@ impl Service {
             };
             if outcome.reply.as_ref().and_then(ReplyFrame::sent_turn).is_none() {
                 if let Some(share) = queued_share {
-                    self.turns.keep_queued_share(queued.id.clone(), share);
+                    self.turns.shares_mut().keep_queued_share(queued.id.clone(), share);
                 }
                 self.record().queued_waits_again(&thread_id, &queued.id, log);
                 continue;
@@ -466,6 +466,7 @@ impl Service {
                         .any(|turn| turn.subagents.iter().any(|sub| sub.state == SubagentState::Working));
                 let mut waiting_shares: Vec<_> = self
                     .turns
+                    .shares()
                     .waiting_shares()
                     .filter(|w| w.thread_id == thread_id)
                     .collect();
@@ -979,7 +980,7 @@ impl Service {
         let handoff_pending = handoff_prompt.is_some();
         self.clear_idle_since(&thread_key);
         if !is_person || !attached.audits.is_empty() {
-            self.turns.mark_fulcrum_turn(target.thread_id.clone());
+            self.turns.shares_mut().turn_reached_fulcrum(&target.thread_id);
         }
         self.turns.begin_working_turn(
             target.thread_id.clone(),

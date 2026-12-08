@@ -23,6 +23,7 @@ mod requests;
 mod root_asks;
 mod share_audit_state;
 mod share_cards;
+mod share_ledger;
 mod shares;
 mod slots;
 mod socket;
@@ -954,7 +955,7 @@ impl Service {
             .filter_map(|(tid, active)| self.harness_turn_quiet_in(tid, active))
             .min();
         let discovery = self.discovery.next_wait(Instant::now());
-        let share_timeout = self.next_share_request_timeout();
+        let share_timeout = self.turns.shares().next_request_timeout(self.share_request_timeout);
         let terminal_timeout = self.terminal_reads.next_timeout();
         let wait_timeout = self.waits.next_timeout();
         let machine_timeout = self.machine_next_timeout();
@@ -1099,6 +1100,7 @@ impl Service {
                         .any(|w| &w.thread_id == *tid && w.turn == t.turn)
                     && !self
                         .turns
+                        .shares()
                         .waiting_shares()
                         .any(|w| &w.thread_id == *tid && w.turn == t.turn)
                     && !self.terminal_reads.has_work_for_turn(tid, t.turn)
@@ -1215,7 +1217,7 @@ impl Service {
         self.pending_peer_broadcasts.extend(cancelled_waits);
         self.captures.cancel_for_peer(peer_id, "The connection closed.");
         self.pending_actions.cancel_peer(peer_id);
-        if was_surface && self.surface_peers.is_empty() && self.turns.any_share_waits() {
+        if was_surface && self.surface_peers.is_empty() && self.turns.shares().any_share_waits() {
             let no_surface = self.withdraw_waiting_shares(
                 |_| true,
                 "The Agent's surface closed before the share request was answered.",

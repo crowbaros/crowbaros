@@ -938,19 +938,19 @@ impl Service {
         };
         let call_key = (thread_id.to_string(), format!("{}:{harness_call_id}", sub.id));
         if title.is_some_and(crate::fulcrum::is_input_tool_title) {
-            self.turns.suppress_input_act(call_key);
+            self.turns.shares_mut().suppress_input_act(call_key);
             return Effects {
                 broadcasts,
                 replies: Vec::new(),
             };
         }
-        if self.turns.input_act_suppressed(&call_key) {
+        if self.turns.shares().input_act_suppressed(&call_key) {
             return Effects {
                 broadcasts,
                 replies: Vec::new(),
             };
         }
-        let (safe_detail, is_share) = self.sanitize_share_act_detail(
+        let (safe_detail, is_share) = self.turns.shares_mut().sanitize_act_detail(
             super::shares::ShareActTarget {
                 thread_id,
                 scope_id: &sub.id,
@@ -1014,19 +1014,19 @@ impl Service {
         self.record().handoff_delivered(thread_id, log);
         let call_key = (thread_id.to_string(), harness_call_id.to_string());
         if title.is_some_and(crate::fulcrum::is_input_tool_title) {
-            self.turns.suppress_input_act(call_key);
+            self.turns.shares_mut().suppress_input_act(call_key);
             return Effects {
                 broadcasts,
                 replies: Vec::new(),
             };
         }
-        if self.turns.input_act_suppressed(&call_key) {
+        if self.turns.shares().input_act_suppressed(&call_key) {
             return Effects {
                 broadcasts,
                 replies: Vec::new(),
             };
         }
-        let (safe_detail, is_share) = self.sanitize_share_act_detail(
+        let (safe_detail, is_share) = self.turns.shares_mut().sanitize_act_detail(
             super::shares::ShareActTarget {
                 thread_id,
                 scope_id: "",

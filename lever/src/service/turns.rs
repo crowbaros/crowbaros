@@ -1,10 +1,7 @@
 //! Active turn state, dispatch, Stop handling, update routing, and activity tracking.
 
-mod share_audit;
-
-use super::coords::CaptureCoords;
-use super::share_audit_state::{PendingShareAudit, ShareActState};
-use super::shares::{AttachedShareImage, AttachedSharePayload, WaitingShare};
+use super::share_ledger::ShareLedger;
+use super::shares::{AttachedShareImage, WaitingShare};
 use super::wire::{
     ACTIVITY, Broadcast, Effects, NOT_SENT_MESSAGE, PeerReply, RequestOutcome, TurnEnd, UNSAVED_MESSAGE, error_outcome,
     error_reply, ok_reply, refusal_about, share_request_event, store_failed, to_wire, turn_ended, turn_failed,
@@ -212,34 +209,9 @@ pub(super) struct TurnTracker {
     working_subagents: HashMap<String, WorkingSubagent>,
     /// Requests that wait, by Lever's request ID.
     waiting: HashMap<String, Waiting>,
-    /// Inline Share requests pausing MCP `read_clipboard`/`read_selection` calls.
-    waiting_shares: HashMap<String, WaitingShare>,
-    /// In-memory explicit Share payloads attached at send time to queued
-    /// messages (keyed by queued ID). Never persisted to SQLite; cleared on
-    /// drain, unqueue, drop, stop, archive, delete, or Lever restart.
-    queued_shares: HashMap<String, AttachedSharePayload>,
-    /// Maps a newly created `thread_id` to its `"pending:..."` Fulcrum share
-    /// key until the shell finishes `bind_share` (or the thread ends).
-    pending_share_aliases: HashMap<String, String>,
-    /// Lightweight audit records of recent MCP share reads keyed by
-    /// `(thread_id, kind)` so completed act rows show audit metadata without
-    /// ever storing raw clipboard text in SQLite.
-    share_audits: HashMap<(String, String), VecDeque<PendingShareAudit>>,
-    /// Maps `(thread_id, scope_id, harness_call_id)` to Share classification
-    /// (`scope_id` is `""` for root acts and the subagent ID for child acts),
-    /// so late `ToolCallUpdate`s never leak raw output, wipe saved audits, or
-    /// collide between root and subagent call IDs.
-    share_act_calls: HashMap<(String, String, String), ShareActState>,
-    /// Acts already seen with a concrete non-share title while no share audit
-    /// was pending (keyed by `(thread_id, scope_id, harness_call_id)` -> `turn`),
-    /// so follow-up `title: None` updates on unrelated acts keep their detail
-    /// even if a share read runs concurrently.
-    known_non_share_acts: HashMap<(String, String, String), u64>,
-    /// Bounded in-memory fingerprints of all MCP Share payloads returned during
-    /// the current turn on each thread (cleared on `end_turn` and archive/delete),
-    /// so even after queued audits are consumed, raw clipboard/selection text
-    /// from the same turn cannot leak into SQLite under an arbitrary title.
-    turn_share_fingerprints: HashMap<String, Vec<(&'static str, String)>>,
+    /// What the shares part keeps: the cards that wait, and what each
+    /// thread was shown.
+    shares: ShareLedger,
     /// Per-stream chunk-boundary-safe PNG redactors for live harness text
     /// (`(thread_id, "")` for main answers; `(thread_id, "{sub_id}:{role}")`
     /// for subagent messages) so a base64 PNG split across streamed chunks
@@ -285,20 +257,33 @@ pub(super) struct TurnTracker {
     harness_children: HashMap<String, HashSet<String>>,
     /// What `activity` last said: threads working, and threads waiting.
     activity: (Vec<String>, Vec<String>),
-    /// Last capture dimensions per `(thread_id, canonical_window_id)` for
-    /// mapping capture pixel coordinates to window-local logical coordinates.
-    last_window_captures: HashMap<(String, String), CaptureCoords>,
-    /// Threads whose active turn came from the Agent's surface or interacted
-    /// with Fulcrum shares/input and therefore must send `end_turn` to Fulcrum
-    /// when the turn finishes (keeping pure terminal turns pull-only).
-    fulcrum_turn_active: HashSet<String>,
-    /// Harness `(thread_id, harness_call_id)` pairs for Crowbar input MCP tool
-    /// calls whose duplicate ACP `ToolCall`/`ToolCallUpdate` rows are suppressed
-    /// because `handle_mcp_input_tool` already records the canonical `input` act.
-    suppressed_input_act_calls: HashSet<(String, String)>,
 }
 
 impl TurnTracker {
+    /// What the shares part keeps, to be read.
+    pub(super) fn shares(&self) -> &ShareLedger {
+        &self.shares
+    }
+
+    /// What the shares part keeps, to be changed.
+    pub(super) fn shares_mut(&mut self) -> &mut ShareLedger {
+        &mut self.shares
+    }
+
+    /// Keeps the pending Fulcrum share key a new thread's shares were
+    /// granted under, and gives the key it put out to make room, a thread's
+    /// that works on no turn before any other's.
+    pub(super) fn insert_pending_share_alias(&mut self, thread_id: String, alias: String) -> Option<String> {
+        let working = &self.working_turns;
+        self.shares
+            .insert_pending_alias(thread_id, alias, |thread| working.contains_key(thread))
+    }
+
+    /// Forgets the redactors of a thread's streams of text.
+    pub(super) fn drop_text_redactors_of(&mut self, thread_id: &str) {
+        self.text_redactors.retain(|(tid, _), _| tid != thread_id);
+    }
+
     /// The turn a thread works on, if it works on one.
     pub(super) fn working_turn(&self, thread_id: &str) -> Option<&WorkingTurn> {
         self.working_turns.get(thread_id)
@@ -451,24 +436,6 @@ impl TurnTracker {
         self.waiting.remove(request_id)
     }
 
-    pub(super) fn waiting_share(&self, request_id: &str) -> Option<&WaitingShare> {
-        self.waiting_shares.get(request_id)
-    }
-
-    pub(super) fn waiting_share_mut(&mut self, request_id: &str) -> Option<&mut WaitingShare> {
-        self.waiting_shares.get_mut(request_id)
-    }
-
-    /// Every Share request that waits.
-    pub(super) fn waiting_shares(&self) -> hash_map::Values<'_, String, WaitingShare> {
-        self.waiting_shares.values()
-    }
-
-    /// Every Share request that waits, with Lever's ID for it.
-    pub(super) fn waiting_shares_by_id(&self) -> hash_map::Iter<'_, String, WaitingShare> {
-        self.waiting_shares.iter()
-    }
-
     /// The event for a card the person answered while it waited, whatever
     /// became of the act it let through: it shows what they chose.
     pub(super) fn answered_card_event(&mut self, waiting: WaitingShare, answer: &str) -> Broadcast {
@@ -480,91 +447,6 @@ impl TurnTracker {
             thread_id: waiting.thread_id.clone(),
             message: share_request_event(&waiting.thread_id, waiting.turn, &record),
         }
-    }
-
-    pub(super) fn any_share_waits(&self) -> bool {
-        !self.waiting_shares.is_empty()
-    }
-
-    /// Holds a Share request that waits for the person.
-    pub(super) fn hold_share_request(&mut self, request_id: String, waiting: WaitingShare) -> Option<WaitingShare> {
-        self.waiting_shares.insert(request_id, waiting)
-    }
-
-    /// Lets go of a Share request that waited, and gives it back.
-    pub(super) fn take_waiting_share(&mut self, request_id: &str) -> Option<WaitingShare> {
-        self.waiting_shares.remove(request_id)
-    }
-
-    /// Keeps the Share a queued message was sent with until the message goes.
-    pub(super) fn keep_queued_share(
-        &mut self,
-        queued_id: String,
-        share: AttachedSharePayload,
-    ) -> Option<AttachedSharePayload> {
-        self.queued_shares.insert(queued_id, share)
-    }
-
-    pub(super) fn take_queued_share(&mut self, queued_id: &str) -> Option<AttachedSharePayload> {
-        self.queued_shares.remove(queued_id)
-    }
-
-    pub(super) fn queued_shares(&self) -> hash_map::Values<'_, String, AttachedSharePayload> {
-        self.queued_shares.values()
-    }
-
-    /// Forgets the Shares of a thread's queued messages.
-    pub(super) fn drop_queued_shares_of(&mut self, thread_id: &str) {
-        self.queued_shares.retain(|_, payload| payload.thread_id != thread_id);
-    }
-
-    /// The pending Fulcrum share key a new thread's Shares were granted under.
-    pub(super) fn pending_share_alias(&self, thread_id: &str) -> Option<&String> {
-        self.pending_share_aliases.get(thread_id)
-    }
-
-    pub(super) fn take_pending_share_alias(&mut self, thread_id: &str) -> Option<String> {
-        self.pending_share_aliases.remove(thread_id)
-    }
-
-    /// Whether a thread already holds this pending share key.
-    pub(super) fn share_alias_in_use(&self, alias: &str) -> bool {
-        self.pending_share_aliases.values().any(|used| used == alias)
-    }
-
-    pub(super) fn share_act_call(&self, call_key: &(String, String, String)) -> Option<&ShareActState> {
-        self.share_act_calls.get(call_key)
-    }
-
-    pub(super) fn forget_share_act_call(&mut self, call_key: &(String, String, String)) -> Option<ShareActState> {
-        self.share_act_calls.remove(call_key)
-    }
-
-    /// What Lever knows of a Share tool's call, which is `state` when it
-    /// knew nothing of the call.
-    pub(super) fn share_act_call_or(
-        &mut self,
-        call_key: (String, String, String),
-        state: ShareActState,
-    ) -> &mut ShareActState {
-        self.share_act_calls.entry(call_key).or_insert(state)
-    }
-
-    pub(super) fn is_known_non_share_act(&self, call_key: &(String, String, String)) -> bool {
-        self.known_non_share_acts.contains_key(call_key)
-    }
-
-    /// The turn an act known to be no Share tool's was seen in.
-    pub(super) fn non_share_act_turn(&self, call_key: &(String, String, String)) -> Option<&u64> {
-        self.known_non_share_acts.get(call_key)
-    }
-
-    pub(super) fn note_non_share_act(&mut self, call_key: (String, String, String), turn: u64) -> Option<u64> {
-        self.known_non_share_acts.insert(call_key, turn)
-    }
-
-    pub(super) fn forget_non_share_act(&mut self, call_key: &(String, String, String)) -> Option<u64> {
-        self.known_non_share_acts.remove(call_key)
     }
 
     /// The redactor of one stream of a thread's text, begun when it has none.
@@ -734,38 +616,13 @@ impl TurnTracker {
         self.held_stops.remove(thread_id)
     }
 
-    /// Notes that a thread's turn must tell Fulcrum when it ends.
-    pub(super) fn mark_fulcrum_turn(&mut self, thread_id: String) -> bool {
-        self.fulcrum_turn_active.insert(thread_id)
-    }
-
-    /// Says whether a thread's turn must tell Fulcrum it ended, and forgets
-    /// that it must.
-    pub(super) fn end_fulcrum_turn(&mut self, thread_id: &str) -> bool {
-        self.fulcrum_turn_active.remove(thread_id)
-    }
-
-    /// Has the harness's own row for an input tool's call left out, since
-    /// Lever records the act itself.
-    pub(super) fn suppress_input_act(&mut self, call: (String, String)) -> bool {
-        self.suppressed_input_act_calls.insert(call)
-    }
-
-    pub(super) fn input_act_suppressed(&self, call: &(String, String)) -> bool {
-        self.suppressed_input_act_calls.contains(call)
-    }
-
-    pub(super) fn forget_suppressed_input_acts(&mut self, thread_id: &str) {
-        self.suppressed_input_act_calls.retain(|(tid, _)| tid != thread_id);
-    }
-
     /// Whether a thread has active work on its current harness session that
     /// prevents detaching or switching sessions right now.
     pub(super) fn has_live_session_work(&self, thread_id: &str) -> bool {
         self.working_turns.contains_key(thread_id)
             || self.working_subagents.values().any(|s| s.thread_id == thread_id)
             || self.waiting.values().any(|w| w.thread_id == thread_id)
-            || self.waiting_shares.values().any(|w| w.thread_id == thread_id)
+            || self.shares.waiting_shares().any(|w| w.thread_id == thread_id)
             || self.pending_steers.iter().any(|p| p.thread_id == thread_id)
     }
 
@@ -781,34 +638,7 @@ impl TurnTracker {
 
     pub(super) fn has_waiting_request(&self, thread_id: &str) -> bool {
         self.waiting.values().any(|w| w.thread_id == thread_id)
-            || self.waiting_shares.values().any(|w| w.thread_id == thread_id)
-    }
-
-    pub(super) fn remember_window_capture(
-        &mut self,
-        thread_id: &str,
-        window_id: &str,
-        cap: &crate::fulcrum::CapturePayload,
-    ) {
-        let norm = super::shares::normalize_window_id(window_id);
-        self.last_window_captures
-            .insert((thread_id.to_string(), norm), CaptureCoords::from_capture(cap));
-    }
-
-    /// Remembers what a capture of the window would be, for the pointer
-    /// tools, when the Agent found a place in its tree before it captured.
-    pub(super) fn remember_window_coords(&mut self, thread_id: &str, window_id: &str, coords: CaptureCoords) {
-        let norm = super::shares::normalize_window_id(window_id);
-        self.last_window_captures.insert((thread_id.to_string(), norm), coords);
-    }
-
-    pub(super) fn last_window_capture(&self, thread_id: &str, window_id: &str) -> Option<CaptureCoords> {
-        let norm = super::shares::normalize_window_id(window_id);
-        self.last_window_captures.get(&(thread_id.to_string(), norm)).copied()
-    }
-
-    pub(super) fn clear_window_captures_for_thread(&mut self, thread_id: &str) {
-        self.last_window_captures.retain(|(tid, _), _| tid != thread_id);
+            || self.shares.waiting_shares().any(|w| w.thread_id == thread_id)
     }
 
     pub(super) fn latest_desktop_context_for_thread(&self, thread_id: &str) -> Option<&DesktopContext> {
@@ -900,7 +730,7 @@ impl TurnTracker {
                 self.working_turns.contains_key(tid)
                     || self.has_working_subagent(tid)
                     || self.has_waiting_request(tid)
-                    || self.waiting_shares.values().any(|w| w.thread_id == *tid)
+                    || self.shares.waiting_shares().any(|w| w.thread_id == *tid)
                     || self.has_pending_steer(tid)
                     || has_delete
             }
@@ -1001,7 +831,7 @@ impl TurnTracker {
             .waiting
             .values()
             .map(|w| w.thread_id.clone())
-            .chain(self.waiting_shares.values().map(|w| w.thread_id.clone()))
+            .chain(self.shares.waiting_shares().map(|w| w.thread_id.clone()))
             .collect();
         waiting.sort();
         waiting.dedup();
@@ -1206,7 +1036,7 @@ impl Service {
             .cloned()
             .chain(self.turns.working_subagents().map(|s| s.thread_id.clone()))
             .chain(self.turns.waiting_requests().map(|w| w.thread_id.clone()))
-            .chain(self.turns.waiting_shares().map(|w| w.thread_id.clone()))
+            .chain(self.turns.shares().waiting_shares().map(|w| w.thread_id.clone()))
             .chain(
                 self.terminal_reads
                     .active
@@ -1218,7 +1048,7 @@ impl Service {
             .chain(self.captures.pending_thread_ids())
             .chain(self.waits.active_thread_ids())
             .chain(self.turns.threads_wanting_drain().cloned())
-            .chain(self.turns.queued_shares().map(|s| s.thread_id.clone()))
+            .chain(self.turns.shares().queued_shares().map(|s| s.thread_id.clone()))
             .chain(self.turns.pending_steers().map(|s| s.thread_id.clone()))
             .chain(self.discovery.pending_sends.iter().map(|s| s.thread_id.clone()))
             .chain(self.root_ask_thread_ids())
@@ -1685,7 +1515,7 @@ impl Service {
     ) -> Vec<Broadcast> {
         let broadcasts = self.record().flush_turn_text(thread_id, turn, log);
         // Clear unconsumed share audits at turn end (keeping share_act_calls for late updates) so future turns do not leak withholding.
-        self.turns.clear_pending_share_audits_for_thread(thread_id);
+        self.turns.shares_mut().clear_pending_share_audits_for_thread(thread_id);
         self.end_turn_in_fulcrum(thread_id);
         self.record().turn_ended(thread_id, turn, state, error, log);
         broadcasts

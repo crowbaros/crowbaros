@@ -311,7 +311,7 @@ impl Service {
         target: Option<&str>,
         token: Option<&str>,
     ) -> Result<(String, Option<McpImageBlock>, ShareAudit), FulcrumError> {
-        let alias = self.turns.pending_share_alias(thread_id).cloned();
+        let alias = self.share_cards().alias(thread_id);
         if self.fulcrum_wayland.is_none() {
             return Err(FulcrumError::Unavailable("Fulcrum is not configured.".to_string()));
         }
@@ -461,8 +461,8 @@ impl Service {
                 let payload_hint = (audit.mime != "empty" && (image.is_none() || matches!(kind, "window" | "display")))
                     .then_some(text.as_str());
                 let extra_payload = image.as_ref().map(|img| img.data.as_str());
-                self.turns
-                    .record_share_audit(thread_id, kind, audit, payload_hint, extra_payload);
+                self.share_cards()
+                    .shown(thread_id, kind, audit, payload_hint, extra_payload);
                 RequestOutcome {
                     reply: Some(mcp_result(true, text, image)),
                     subscribe: None,
@@ -527,23 +527,20 @@ impl Service {
                     state: ShareRequestState::Waiting,
                     answer: None,
                 };
-                self.turns.hold_share_request(
-                    id.clone(),
-                    WaitingShare {
-                        id,
-                        peer_id,
-                        thread_id: thread_id.to_string(),
-                        turn,
-                        subagent_id: None,
-                        kind: kind.to_string(),
-                        target,
-                        tool: tool.to_string(),
-                        input_op: None,
-                        record: record.clone(),
-                        created_at: Instant::now(),
-                        resolving: false,
-                    },
-                );
+                self.share_cards().hold(WaitingShare {
+                    id,
+                    peer_id,
+                    thread_id: thread_id.to_string(),
+                    turn,
+                    subagent_id: None,
+                    kind: kind.to_string(),
+                    target,
+                    tool: tool.to_string(),
+                    input_op: None,
+                    record: record.clone(),
+                    created_at: Instant::now(),
+                    resolving: false,
+                });
                 RequestOutcome {
                     reply: None,
                     subscribe: None,
@@ -565,8 +562,8 @@ impl Service {
         thread_id: &str,
         op: &PendingInputOp,
     ) -> Result<InputDonePayload, FulcrumError> {
-        let alias = self.turns.pending_share_alias(thread_id).cloned();
-        let coords = self.turns.last_window_capture(thread_id, op.window_id());
+        let alias = self.share_cards().alias(thread_id);
+        let coords = self.share_cards().last_capture(thread_id, op.window_id());
         if let PendingInputOp::Key { key, .. } = op
             && self.terminal_reads.active.is_some()
             && is_foot_pipe_chord(key)
@@ -745,7 +742,7 @@ impl Service {
         tool: &str,
         op: PendingInputOp,
     ) -> RequestOutcome {
-        self.turns.mark_fulcrum_turn(thread_id.to_string());
+        self.share_cards().turn_reached_fulcrum(thread_id);
         if let PendingInputOp::Zoom {
             id,
             x,
@@ -843,23 +840,20 @@ impl Service {
                     state: ShareRequestState::Waiting,
                     answer: None,
                 };
-                self.turns.hold_share_request(
-                    id.clone(),
-                    WaitingShare {
-                        id,
-                        peer_id,
-                        thread_id: thread_id.to_string(),
-                        turn,
-                        subagent_id,
-                        kind: kind.to_string(),
-                        target,
-                        tool: tool.to_string(),
-                        input_op: Some(op),
-                        record: record.clone(),
-                        created_at: Instant::now(),
-                        resolving: false,
-                    },
-                );
+                self.share_cards().hold(WaitingShare {
+                    id,
+                    peer_id,
+                    thread_id: thread_id.to_string(),
+                    turn,
+                    subagent_id,
+                    kind: kind.to_string(),
+                    target,
+                    tool: tool.to_string(),
+                    input_op: Some(op),
+                    record: record.clone(),
+                    created_at: Instant::now(),
+                    resolving: false,
+                });
                 RequestOutcome {
                     reply: None,
                     subscribe: None,

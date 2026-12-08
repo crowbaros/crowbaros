@@ -322,7 +322,7 @@ impl Service {
             && !is_archived
             && (share_prompt.is_some() || !share_images.is_empty() || !pre_strip_shares.is_empty())
         {
-            self.turns.keep_queued_share(
+            self.turns.shares_mut().keep_queued_share(
                 queued.id.clone(),
                 AttachedSharePayload {
                     thread_id: thread_id.clone(),
@@ -384,7 +384,7 @@ impl Service {
         if let Some(attached) = attached_shares
             && (attached.prompt.is_some() || !attached.images.is_empty() || !attached.audits.is_empty())
         {
-            self.turns.keep_queued_share(queued.id.clone(), attached);
+            self.turns.shares_mut().keep_queued_share(queued.id.clone(), attached);
         }
         self.announce_queued(peer_id, thread_id, turn, &queued)
     }
@@ -427,6 +427,7 @@ impl Service {
                 .map(|(turn, q)| {
                     if self
                         .turns
+                        .shares_mut()
                         .take_queued_share(&q.id)
                         .is_some_and(|share| !share.images.is_empty())
                     {
@@ -472,6 +473,7 @@ impl Service {
         }
         if self
             .turns
+            .shares_mut()
             .take_queued_share(id)
             .is_some_and(|share| !share.images.is_empty())
         {

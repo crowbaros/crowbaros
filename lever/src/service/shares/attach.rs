@@ -65,7 +65,7 @@ impl Service {
     /// `share_thread` is only valid when creating a brand-new thread, must be
     /// a `"pending:..."` key, and must not already be aliased to another thread.
     pub(in super::super) fn validate_send_shares(
-        &self,
+        &mut self,
         shares: &[SendShare],
         is_new_thread: bool,
     ) -> Result<(), RequestOutcome> {
@@ -83,7 +83,7 @@ impl Service {
                         "share_thread must be a non-empty pending: share key.",
                     ));
                 }
-                if self.turns.share_alias_in_use(alias) {
+                if self.share_cards().share_alias_in_use(alias) {
                     return Err(error_outcome(
                         ErrorCode::InvalidRequest,
                         "That pending share key is already bound to another thread.",
@@ -315,7 +315,7 @@ impl Service {
         }
         // Record image fingerprints so any later act echoing the base64 payload is redacted before SQLite.
         for img in &images {
-            self.turns
+            self.share_cards()
                 .record_turn_share_fingerprint(thread_id, &img.kind, &img.image.data_base64);
         }
         let supports_images = self
