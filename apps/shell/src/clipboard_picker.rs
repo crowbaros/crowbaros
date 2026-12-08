@@ -5,18 +5,13 @@ use crowbar_ui::{TextInput, TextInputStyle};
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use crate::{
+    compositor::Kind,
     picker_history, symbols,
     ui::{
         ActivePopover, Close, Model, Next, Open, Previous, clear_active_popover_if, close_active_popover, icon, layer,
         palette_keycap,
     },
 };
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Kind {
-    History,
-    Characters,
-}
 
 pub(crate) struct Picker {
     model: Entity<Model>,

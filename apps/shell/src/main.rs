@@ -8,6 +8,7 @@ mod appearance;
 mod calendar;
 mod capture;
 mod catalog;
+mod channel;
 mod chrome;
 mod clipboard_picker;
 mod composer;
@@ -395,7 +396,7 @@ fn run() -> anyhow::Result<()> {
     }
 
     let (tx, rx) = events::channel();
-    let compositor = CompositorClient::connect(tx.clone());
+    let compositor = CompositorClient::connect(tx.carrying());
     let launcher_client = LauncherClient::from_env();
     let unlock_client = UnlockClient::from_env();
 

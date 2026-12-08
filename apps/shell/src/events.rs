@@ -1,23 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! The shell-wide event bus: wakes GPUI only when an event arrives.
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MediaKey {
-    VolumeUp,
-    VolumeDown,
-    VolumeMute,
-    MicMute,
-    BrightnessUp,
-    BrightnessDown,
-}
-
 #[derive(Clone, Debug)]
 pub(crate) enum Event {
     Wallpaper(Option<crate::appearance::CustomWallpaper>),
     Themes(crate::theme::ThemeCatalog),
     Toggle,
     Screenshot,
-    Picker(crate::clipboard_picker::Kind),
+    Picker(crate::compositor::Kind),
     ClipboardChanged,
     /// The person made the summon gesture.
     Summon(crate::compositor::Summon),
@@ -27,7 +17,7 @@ pub(crate) enum Event {
     /// asks for the drawer to be put away.
     PutAgentAway,
     /// A hardware volume, mute, or brightness key was pressed.
-    MediaKey(MediaKey),
+    MediaKey(crate::compositor::MediaKey),
     /// Updated Quick Settings hardware status from the launcher service.
     QuickStatus(crate::quick_status::QuickStatus),
     /// A transient OSD update triggered by a hardware key or Quick Settings.
@@ -88,23 +78,35 @@ pub(crate) enum Event {
 
 /// The shell's events, from any thread to the interface. Sending one wakes
 /// the interface at once: it does not look for them on a timer.
-#[derive(Clone)]
-pub(crate) struct Sender(futures::channel::mpsc::UnboundedSender<Event>);
+pub(crate) type Sender = crate::channel::Sender<Event>;
 
 /// Where the interface takes the shell's events.
-pub(crate) type Receiver = futures::channel::mpsc::UnboundedReceiver<Event>;
-
-impl Sender {
-    /// Sends an event. An error once the interface has gone.
-    pub(crate) fn send(&self, event: Event) -> Result<(), Box<Event>> {
-        self.0
-            .unbounded_send(event)
-            .map_err(|error| Box::new(error.into_inner()))
-    }
-}
+pub(crate) type Receiver = crate::channel::Receiver<Event>;
 
 /// A new channel for the shell's events.
 pub(crate) fn channel() -> (Sender, Receiver) {
-    let (tx, rx) = futures::channel::mpsc::unbounded();
-    (Sender(tx), rx)
+    crate::channel::channel()
+}
+
+impl From<crate::compositor::Event> for Event {
+    fn from(event: crate::compositor::Event) -> Self {
+        use crate::compositor::Event as Told;
+        match event {
+            Told::Toggle => Event::Toggle,
+            Told::Screenshot => Event::Screenshot,
+            Told::Picker(kind) => Event::Picker(kind),
+            Told::ClipboardChanged => Event::ClipboardChanged,
+            Told::Summon(summon) => Event::Summon(summon),
+            Told::StopAgent => Event::StopAgent,
+            Told::PutAgentAway => Event::PutAgentAway,
+            Told::MediaKey(key) => Event::MediaKey(key),
+            Told::Lock(locked) => Event::Lock(locked),
+            Told::Snapshot(snapshot) => Event::Snapshot(snapshot),
+            Told::Displays(displays) => Event::Displays(displays),
+            Told::SharesChanged(shares) => Event::SharesChanged(shares),
+            Told::AsksWaiting(threads) => Event::AsksWaiting(threads),
+            Told::RootState(root) => Event::RootState(root),
+            Told::ShareTake(take) => Event::ShareTake(take),
+        }
+    }
 }

@@ -4,7 +4,7 @@ use super::hyprland::Hyprland;
 use super::protocol::snapshot_from;
 use super::test_support::{VERSION, exchange_versions, framed, read_frame, scripted};
 use super::*;
-use crate::events::{Event, channel};
+use crate::channel::{Receiver, channel};
 use std::{
     fs,
     io::{Read, Write},
@@ -17,7 +17,6 @@ use std::{
 
 #[test]
 fn clipboard_events_open_the_right_picker_without_carrying_contents() {
-    use crate::clipboard_picker::Kind;
     assert!(matches!(
         shell_event(&serde_json::json!({"event":"clipboard"})),
         Some(Event::Picker(Kind::History))
@@ -637,8 +636,8 @@ fn two_independent_compositor_clients_operate_without_global_state() {
         theirs_b
     });
 
-    let (tx_a, mut rx_a) = crate::events::channel();
-    let (tx_b, mut rx_b) = crate::events::channel();
+    let (tx_a, mut rx_a) = channel();
+    let (tx_b, mut rx_b) = channel();
     let client_a = CompositorClient::from_adapter(Arc::new(Compositor::new(ours_a, Some(tx_a)).unwrap()));
     let client_b = CompositorClient::from_adapter(Arc::new(Compositor::new(ours_b, Some(tx_b)).unwrap()));
 
@@ -648,7 +647,7 @@ fn two_independent_compositor_clients_operate_without_global_state() {
     let _end_a = peer_a.join().unwrap();
     let _end_b = peer_b.join().unwrap();
 
-    fn recv_within(rx: &mut crate::events::Receiver, timeout: Duration) -> Event {
+    fn recv_within(rx: &mut Receiver<Event>, timeout: Duration) -> Event {
         let deadline = Instant::now() + timeout;
         loop {
             match rx.try_recv() {

@@ -4,21 +4,12 @@
 use std::{process::Command, sync::Arc, time::Duration};
 
 use crate::capture::{FrozenOutput, Selection};
+use crate::compositor::Target;
 use crate::ui::{
     ActivePopover, CAPTURE_LAYER, Close, Model, Open, clear_active_popover_if, close_active_popover, layer, with_margin,
 };
 use anyhow::{Context as _, Result, ensure};
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
-use serde::Deserialize;
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct Target {
-    output: String,
-    width: i32,
-    height: i32,
-    scale_120: u32,
-    windows: Vec<[i32; 4]>,
-}
 
 impl Target {
     fn window_at(&self, (x, y): (f64, f64)) -> Option<Selection> {

@@ -8,7 +8,8 @@ use std::time::Instant;
 
 use crate::{
     chrome,
-    events::{Event, MediaKey},
+    compositor::MediaKey,
+    events::Event,
     launcher_client::LauncherClient,
     quick_status::{AudioQuickState, OSD_DURATION, OsdKind, OsdState},
     ui::{

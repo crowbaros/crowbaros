@@ -11,10 +11,10 @@ use std::{
 };
 
 use super::protocol::{
-    Adapter, CONTROL_VERSION, Frames, SharesGrantRequest, SharesSnapshot, Snapshot, deliver_compositor_event, frame,
-    parse_shares_message, snapshot_from,
+    Adapter, CONTROL_VERSION, Event, Frames, SharesGrantRequest, SharesSnapshot, Snapshot, Target,
+    deliver_compositor_event, frame, parse_shares_message, snapshot_from,
 };
-use crate::events::Sender;
+use crate::channel::Sender;
 
 /// The shell's end of the compositor's control channel.
 ///
@@ -27,7 +27,7 @@ pub(crate) struct Compositor {
     /// The socket. `None` once it has failed.
     channel: Mutex<Option<Channel>>,
     /// Where unsolicited compositor events are delivered.
-    events: Option<Sender>,
+    events: Option<Sender<Event>>,
 }
 
 struct Channel {
@@ -65,7 +65,7 @@ impl Compositor {
     /// Takes the socket and states the shell's version on it. The
     /// compositor's own version is checked when its first frame is read. If
     /// the version cannot be sent, the channel is closed from the start.
-    pub(crate) fn new(stream: UnixStream, events: Option<Sender>) -> Result<Self> {
+    pub(crate) fn new(stream: UnixStream, events: Option<Sender<Event>>) -> Result<Self> {
         stream.set_read_timeout(Some(Duration::from_millis(500)))?;
         stream.set_write_timeout(Some(Duration::from_millis(500)))?;
         let mut channel = Channel {
@@ -86,7 +86,7 @@ impl Compositor {
     /// Adopts the socket the compositor handed over, named by the value of
     /// `CROWBAR_SHELL_CONTROL_FD`. The descriptor is made close-on-exec, so
     /// the programs the shell starts do not inherit it.
-    pub(super) fn inherited(descriptor: &str, events: Option<Sender>) -> Result<Self> {
+    pub(super) fn inherited(descriptor: &str, events: Option<Sender<Event>>) -> Result<Self> {
         let fd: RawFd = descriptor.parse().context("Invalid compositor control channel")?;
         // SAFETY: compositor passed this fd for this process and CompositorClient::connect adopts it once.
         let stream = unsafe {
@@ -133,7 +133,11 @@ impl Compositor {
 }
 
 impl Channel {
-    fn exchange(&mut self, request: serde_json::Value, events: Option<&Sender>) -> Result<serde_json::Value, Failure> {
+    fn exchange(
+        &mut self,
+        request: serde_json::Value,
+        events: Option<&Sender<Event>>,
+    ) -> Result<serde_json::Value, Failure> {
         // A write that fails may have sent part of the frame.
         self.writer
             .write_all(&frame(&request))
@@ -224,7 +228,7 @@ impl Adapter for Compositor {
             .map(drop)
     }
 
-    fn prepare_screenshot(&self) -> Result<crate::screenshot::Target> {
+    fn prepare_screenshot(&self) -> Result<Target> {
         Ok(serde_json::from_value(
             self.request(serde_json::json!({"op":"prepare_screenshot"}))?,
         )?)

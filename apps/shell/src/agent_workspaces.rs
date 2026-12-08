@@ -13,7 +13,7 @@ use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use crate::{
     agent::types::ThreadSummary,
-    compositor::{AGENT_WORKSPACE, ActiveWindowUse, Adapter, Snapshot},
+    compositor::{AGENT_WORKSPACE, ActiveWindowUse, Request, Snapshot},
     ui::{ActivePopover, BAR_HEIGHT, Close, Model, clear_active_popover_if, close_active_popover, layer},
 };
 
@@ -132,26 +132,6 @@ pub(crate) fn menu_entries(snapshot: &Snapshot, thread: &str) -> Vec<MenuEntry> 
             }
         })
         .collect()
-}
-
-/// A request to the compositor for an Agent's workspace.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Request {
-    Show { thread: String },
-    Move { window: String, workspace: i32 },
-    Return { window: String },
-    FocusWorkspace(i32),
-}
-
-impl Request {
-    pub(crate) fn send(&self, adapter: &dyn Adapter) -> anyhow::Result<()> {
-        match self {
-            Request::Show { thread } => adapter.show_agent_workspace(thread),
-            Request::Move { window, workspace } => adapter.move_window(window, *workspace),
-            Request::Return { window } => adapter.return_window(window),
-            Request::FocusWorkspace(id) => adapter.focus_workspace(*id),
-        }
-    }
 }
 
 /// What a menu entry asks, in order. Bringing a window here moves it to the

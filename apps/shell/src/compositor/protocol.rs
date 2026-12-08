@@ -4,7 +4,7 @@ pub(crate) use crowbar_protocol::lever::AGENT_WORKSPACE;
 use serde::{Deserialize, Serialize};
 use std::{io::Read, os::unix::net::UnixStream, time::Duration};
 
-use crate::events::{Event, MediaKey, Sender};
+use crate::channel::Sender;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -55,6 +55,74 @@ pub(crate) struct Summon {
     pub(crate) width: f32,
     /// The keyboard is in the Agent's surface.
     pub(crate) keyboard: bool,
+}
+
+/// A hardware volume, mute, or brightness key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MediaKey {
+    VolumeUp,
+    VolumeDown,
+    VolumeMute,
+    MicMute,
+    BrightnessUp,
+    BrightnessDown,
+}
+
+/// Which picker the person asked for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Kind {
+    History,
+    Characters,
+}
+
+/// The display a screenshot is taken of, and the windows on it.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Target {
+    pub(crate) output: String,
+    pub(crate) width: i32,
+    pub(crate) height: i32,
+    pub(crate) scale_120: u32,
+    pub(crate) windows: Vec<[i32; 4]>,
+}
+
+/// A request to the compositor for an Agent's workspace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Request {
+    Show { thread: String },
+    Move { window: String, workspace: i32 },
+    Return { window: String },
+    FocusWorkspace(i32),
+}
+
+impl Request {
+    pub(crate) fn send(&self, adapter: &dyn Adapter) -> anyhow::Result<()> {
+        match self {
+            Request::Show { thread } => adapter.show_agent_workspace(thread),
+            Request::Move { window, workspace } => adapter.move_window(window, *workspace),
+            Request::Return { window } => adapter.return_window(window),
+            Request::FocusWorkspace(id) => adapter.focus_workspace(*id),
+        }
+    }
+}
+
+/// What the compositor tells the shell without being asked.
+#[derive(Clone, Debug)]
+pub(crate) enum Event {
+    Toggle,
+    Screenshot,
+    Picker(Kind),
+    ClipboardChanged,
+    Summon(Summon),
+    StopAgent,
+    PutAgentAway,
+    MediaKey(MediaKey),
+    Lock(bool),
+    Snapshot(Snapshot),
+    Displays(Vec<String>),
+    SharesChanged(SharesSnapshot),
+    AsksWaiting(Vec<String>),
+    RootState(RootState),
+    ShareTake(ShareTake),
 }
 
 fn is_false(b: &bool) -> bool {
@@ -174,7 +242,7 @@ pub(crate) struct SharesGrantRequest<'a> {
 /// What the shell asks of the compositor it runs under: the windows and
 /// workspaces, focus, lock, clipboard history, outputs, and settings.
 pub(crate) trait Adapter: Send + Sync {
-    fn prepare_screenshot(&self) -> Result<crate::screenshot::Target> {
+    fn prepare_screenshot(&self) -> Result<Target> {
         bail!("Screenshot needs Fulcrum")
     }
     fn clipboard_start(&self) -> Result<()> {
@@ -321,7 +389,7 @@ pub(crate) trait Adapter: Send + Sync {
 }
 
 /// One event the compositor sent, passed on to the interface.
-pub(super) fn deliver_compositor_event(events: Option<&Sender>, message: &serde_json::Value) {
+pub(super) fn deliver_compositor_event(events: Option<&Sender<Event>>, message: &serde_json::Value) {
     let event = &message["event"];
     if event.as_str() != Some("snapshot") {
         log::info!("SHELL event=compositor-event name={event}");
@@ -344,8 +412,8 @@ pub(crate) fn shell_event(message: &serde_json::Value) -> Option<Event> {
     match message["event"].as_str()? {
         "screenshot" => Some(Event::Screenshot),
         "clipboard_changed" => Some(Event::ClipboardChanged),
-        "clipboard" => Some(Event::Picker(crate::clipboard_picker::Kind::History)),
-        "characters" => Some(Event::Picker(crate::clipboard_picker::Kind::Characters)),
+        "clipboard" => Some(Event::Picker(Kind::History)),
+        "characters" => Some(Event::Picker(Kind::Characters)),
         "launcher" => Some(Event::Toggle),
         "locked" => Some(Event::Lock(true)),
         "unlocked" => Some(Event::Lock(false)),

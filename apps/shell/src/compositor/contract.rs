@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::test_support::scripted;
 use super::*;
-use crate::clipboard_picker::Kind;
-use crate::events::{Event, MediaKey};
 use std::collections::BTreeSet;
 
 macro_rules! contract {

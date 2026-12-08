@@ -10,9 +10,9 @@ use std::{
 use super::{
     fulcrum::Compositor,
     hyprland::Hyprland,
-    protocol::{Adapter, SharesGrantRequest, SharesSnapshot, Snapshot},
+    protocol::{Adapter, Event, Request, SharesGrantRequest, SharesSnapshot, Snapshot},
 };
-use crate::events::Sender;
+use crate::channel::Sender;
 
 /// Picks the adapter for the compositor the shell runs under.
 ///
@@ -22,7 +22,7 @@ use crate::events::Sender;
 pub(super) fn adapter_for(
     control_descriptor: Option<String>,
     hyprland_socket: Result<PathBuf>,
-    events: Option<Sender>,
+    events: Option<Sender<Event>>,
 ) -> Result<Arc<dyn Adapter>> {
     match control_descriptor {
         Some(descriptor) => Ok(Arc::new(Compositor::inherited(&descriptor, events)?)),
@@ -45,7 +45,7 @@ impl CompositorClient {
     /// Picks the compositor adapter, adopts `CROWBAR_SHELL_CONTROL_FD` (making
     /// it close-on-exec before any child process or thread is started), and
     /// enables clipboard capture.
-    pub(crate) fn connect(events: Sender) -> Self {
+    pub(crate) fn connect(events: Sender<Event>) -> Self {
         let adapter = adapter_for(
             std::env::var(shell_control::FD_ENV).ok(),
             Hyprland::socket_path(),
@@ -249,12 +249,12 @@ impl CompositorClient {
 
     /// Shows a thread's Agent's workspace in place of the person's.
     pub(crate) fn show_agent_workspace(&self, thread: String) {
-        self.agent_workspace_requests(vec![crate::agent_workspaces::Request::Show { thread }]);
+        self.agent_workspace_requests(vec![Request::Show { thread }]);
     }
 
     /// Asks for each of an Agent's workspace's requests in turn, in order,
     /// off the thread that draws the shell.
-    pub(crate) fn agent_workspace_requests(&self, requests: Vec<crate::agent_workspaces::Request>) {
+    pub(crate) fn agent_workspace_requests(&self, requests: Vec<Request>) {
         let Some(adapter) = self.adapter.clone() else {
             return;
         };
