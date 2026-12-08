@@ -707,6 +707,14 @@ fn workspace_dir(repo_root: &Path, manifest_path: &Path) -> PathBuf {
     }
 }
 
+/// The crate a dependency entry names: its `package`, or its key.
+fn package_name<'a>(key: &'a str, spec: &'a toml::Value) -> &'a str {
+    spec.as_table()
+        .and_then(|spec| spec.get("package"))
+        .and_then(toml::Value::as_str)
+        .unwrap_or(key)
+}
+
 fn dependency_tables(manifest: &toml::Table) -> Vec<&toml::Table> {
     const SECTIONS: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
     let targets = manifest
@@ -753,18 +761,27 @@ fn check_workspace_dependencies(repo_root: &Path, manifests: &[PathBuf], errors:
             .unwrap_or(manifest_path)
             .display()
             .to_string();
+        let pinned: BTreeSet<&str> = shared
+            .get(&workspace)
+            .into_iter()
+            .flatten()
+            .map(|(name, spec)| package_name(name, spec))
+            .collect();
         for table in dependency_tables(&manifest) {
             for (name, spec) in table {
-                let spec = spec.as_table();
-                if spec.is_some_and(|spec| spec.contains_key("path") || spec.contains_key("workspace")) {
+                if spec
+                    .as_table()
+                    .is_some_and(|spec| spec.contains_key("path") || spec.contains_key("workspace"))
+                {
                     continue;
                 }
-                if shared.get(&workspace).is_some_and(|table| table.contains_key(name)) {
+                let package = package_name(name, spec);
+                if pinned.contains(package) {
                     errors.push(format!(
-                        "{rel}: `{name}` is pinned in `[workspace.dependencies]` and must be taken with `workspace = true`"
+                        "{rel}: `{package}` is pinned in `[workspace.dependencies]` and must be taken with `workspace = true`"
                     ));
                 } else {
-                    own.entry((workspace.clone(), name.clone()))
+                    own.entry((workspace.clone(), package.to_owned()))
                         .or_default()
                         .insert(rel.clone());
                 }
@@ -780,11 +797,7 @@ fn check_workspace_dependencies(repo_root: &Path, manifests: &[PathBuf], errors:
     }
     for (workspace, table) in shared {
         for (name, spec) in &table {
-            let package = spec
-                .as_table()
-                .and_then(|spec| spec.get("package"))
-                .and_then(toml::Value::as_str)
-                .unwrap_or(name);
+            let package = package_name(name, spec);
             let no_defaults = spec
                 .as_table()
                 .and_then(|spec| spec.get("default-features"))
@@ -2357,18 +2370,25 @@ mod tests {
                 "a/Cargo.toml",
                 "[dependencies]\nserde = { workspace = true }\nb = { path = \"../b\" }\nlog = \"0.4\"\n",
             ),
-            write("b/Cargo.toml", "[dev-dependencies]\nserde = \"1\"\nanyhow = \"1\"\n"),
+            write(
+                "b/Cargo.toml",
+                "[dev-dependencies]\nserde = \"1\"\nanyhow = \"1\"\nui = { package = \"gpui-pre\", version = \"=0.3.15\" }\n",
+            ),
             write(
                 "c/Cargo.toml",
-                "[target.'cfg(unix)'.dependencies]\nlog = { version = \"0.4\", features = [\"std\"] }\n",
+                "[target.'cfg(unix)'.dependencies]\nlogging = { package = \"log\", version = \"0.4\" }\n",
             ),
         ];
         let mut errors = Vec::new();
         check_workspace_dependencies(&root, &manifests, &mut errors);
         let _ = fs::remove_dir_all(&root);
+        errors.sort();
 
-        assert_eq!(errors.len(), 3, "{errors:?}");
-        assert!(errors[0].starts_with("b/Cargo.toml: `serde` is pinned"), "{errors:?}");
+        assert_eq!(errors.len(), 4, "{errors:?}");
+        assert!(
+            errors[0].contains("`[workspace.dependencies]` `gpui` on `gpui-pre` must set `default-features = false`"),
+            "{errors:?}"
+        );
         assert!(
             errors[1].starts_with("`log` is declared with a version of its own"),
             "{errors:?}"
@@ -2378,9 +2398,10 @@ mod tests {
             "{errors:?}"
         );
         assert!(
-            errors[2].contains("`gpui` on `gpui-pre` must set `default-features = false`"),
+            errors[2].starts_with("b/Cargo.toml: `gpui-pre` is pinned"),
             "{errors:?}"
         );
+        assert!(errors[3].starts_with("b/Cargo.toml: `serde` is pinned"), "{errors:?}");
     }
 
     #[test]
