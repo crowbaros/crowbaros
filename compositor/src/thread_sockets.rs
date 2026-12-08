@@ -244,11 +244,6 @@ impl State {
         }
     }
 
-    /// Removes all thread socket files on compositor shutdown.
-    pub(crate) fn cleanup_all_thread_sockets(&mut self) {
-        self.thread_sockets.unlink_all();
-    }
-
     /// Returns the number of active per-thread Wayland sockets (for limits/tests).
     pub(crate) fn thread_socket_count(&self) -> usize {
         self.thread_sockets.count()

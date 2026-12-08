@@ -57,6 +57,9 @@ use crate::{
     model::ids::{BufferId, ClientId, PoolId, PositionerId, RegionId, SurfaceId},
 };
 
+mod registry;
+mod turn;
+
 impl State {
     pub(crate) fn dispatch(&mut self, client_id: ClientId, incoming: Incoming) -> Result<(), ProtocolError> {
         let Incoming { header, body } = incoming;

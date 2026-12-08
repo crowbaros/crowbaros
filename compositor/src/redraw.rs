@@ -19,7 +19,7 @@ use crate::{
     State,
     event_loop::TimerKey,
     model::{ids::SurfaceId, redraw::Redraw},
-    state::Drawn,
+    state::{Backend, Drawn},
 };
 
 /// Frame-callback pacing rate for active off-screen workspaces, in millihertz.
@@ -412,5 +412,11 @@ impl State {
     #[doc(hidden)]
     pub fn offscreen_draws(&self) -> u64 {
         self.offscreen_draws
+    }
+
+    /// Sets where frames go. Without a backend nothing is drawn.
+    pub fn set_backend(&mut self, backend: impl Backend + 'static) {
+        self.backend = Some(Box::new(backend));
+        self.queue_redraw_all();
     }
 }
