@@ -386,7 +386,7 @@ impl AcpHarness {
                 let close = CloseSessionRequest::new(SessionId::new(session_id));
                 let id = self.transport.send_request(AGENT_METHOD_NAMES.session_close, &close);
                 self.pending.insert(id, PendingRpc::CloseProbe);
-                let _ = self.transport.on_writable();
+                let _ = self.transport.process.on_writable();
             }
             return;
         }
@@ -523,7 +523,7 @@ impl AcpHarness {
                             prev_cursor: Some(cursor),
                         },
                     );
-                    let _ = self.transport.on_writable();
+                    let _ = self.transport.process.on_writable();
                 } else {
                     self.listing_sessions = false;
                     let sessions = std::mem::take(&mut self.live_sessions_acc);
@@ -687,7 +687,7 @@ impl AcpHarness {
                         .send_request(AGENT_METHOD_NAMES.session_set_config_option, &req);
                     self.pending
                         .insert(id, PendingRpc::ProbeEffortModel { model, session_id });
-                    let _ = self.transport.on_writable();
+                    let _ = self.transport.process.on_writable();
                 }
             }
             _ => {

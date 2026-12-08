@@ -16,6 +16,7 @@ pub(crate) mod format;
 pub(crate) mod fulcrum;
 pub(crate) mod handoff;
 pub mod harness;
+pub(crate) mod harness_process;
 pub mod keyring;
 pub mod log;
 pub mod mcp;

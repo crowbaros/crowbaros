@@ -32,7 +32,7 @@ impl AcpHarness {
                 } else {
                     self.transport.send_error_response(id, AcpError::method_not_found());
                 }
-                let _ = self.transport.on_writable();
+                let _ = self.transport.process.on_writable();
             }
             return;
         }
@@ -84,7 +84,7 @@ impl AcpHarness {
                 rpc_id,
                 RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled),
             );
-            let _ = self.transport.on_writable();
+            let _ = self.transport.process.on_writable();
             return;
         };
         if let Some(ref child_sid) = harness_subagent_id
@@ -94,7 +94,7 @@ impl AcpHarness {
                 rpc_id,
                 RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled),
             );
-            let _ = self.transport.on_writable();
+            let _ = self.transport.process.on_writable();
             return;
         }
         let mut options = Vec::new();
@@ -118,7 +118,7 @@ impl AcpHarness {
                 rpc_id,
                 RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled),
             );
-            let _ = self.transport.on_writable();
+            let _ = self.transport.process.on_writable();
             return;
         }
         let call = &request.tool_call;
@@ -179,7 +179,7 @@ impl AcpHarness {
                 permission.rpc_id,
                 RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled),
             );
-            let _ = self.transport.on_writable();
+            let _ = self.transport.process.on_writable();
             events.push(HarnessEvent::PermissionWithdrawn { handle });
         }
     }
@@ -890,7 +890,7 @@ impl AcpHarness {
                     let cancel = CancelNotification::new(SessionId::new(session_id.to_string()));
                     self.transport
                         .send_notification(AGENT_METHOD_NAMES.session_cancel, &cancel);
-                    let _ = self.transport.on_writable();
+                    let _ = self.transport.process.on_writable();
                 }
             }
             Ok(SessionUpdate::AvailableCommandsUpdate(update)) => {

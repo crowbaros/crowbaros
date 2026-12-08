@@ -3,21 +3,17 @@
 
 use crate::cgroup;
 use crate::harness::HarnessSpawnError;
+use crate::harness_process::HarnessProcess;
 use crate::mcp::{self, McpServerSpec};
 use crate::runtime_dir;
 use crate::sys::{self, SpawnHarnessError};
 use serde_json::{Map, Value, json};
 use std::ffi::OsStr;
-use std::io::{self, Read, Write};
-use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
+use std::io;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout};
-use std::time::{Duration, Instant};
-
-const READ_BUDGET: usize = 256 * 1024;
-const MAX_LINE: usize = 16 * 1024 * 1024;
-const LONG_LINE: &str = "wrote a line longer than 16 MiB";
+use std::time::Duration;
 
 /// Host Claude Code session/launcher variables scrubbed from child processes
 /// before applying instance config so an ambient parent session never leaks
@@ -274,16 +270,8 @@ pub(crate) fn unsaved_args() -> Vec<String> {
 
 /// Non-blocking stdio NDJSON transport owning one Claude Code child process.
 pub(crate) struct ClaudeTransport {
-    child: Child,
-    started: u64,
-    stdin: Option<ChildStdin>,
-    stdout: ChildStdout,
-    write_buf: Vec<u8>,
-    read_buf: Vec<u8>,
-    scanned: usize,
+    pub(super) process: HarnessProcess,
     next_id: u64,
-    fault: Option<&'static str>,
-    exited: bool,
     in_cgroup: bool,
     _mcp_config: Option<TempMcpConfigFile>,
 }
@@ -304,7 +292,7 @@ impl ClaudeTransport {
         mcp_config: Option<TempMcpConfigFile>,
     ) -> Result<Self, HarnessSpawnError> {
         let mut attempts = 0;
-        let (mut child, in_cgroup) = loop {
+        let (child, in_cgroup) = loop {
             let cgroup_procs = cgroup_dir
                 .map(cgroup::open_procs_for_exec)
                 .transpose()
@@ -325,34 +313,9 @@ impl ClaudeTransport {
                 }
             }
         };
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| HarnessSpawnError::Harness("harness child had no stdin pipe".to_string()))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| HarnessSpawnError::Harness("harness child had no stdout pipe".to_string()))?;
-        if let Err(e) = sys::set_nonblocking(stdin.as_raw_fd()).and_then(|()| sys::set_nonblocking(stdout.as_raw_fd()))
-        {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(HarnessSpawnError::Harness(format!(
-                "could not set the pipes of harness {name} nonblocking: {e}"
-            )));
-        }
-        let started = sys::start_time(child.id()).unwrap_or(0);
         Ok(Self {
-            child,
-            started,
-            stdin: Some(stdin),
-            stdout,
-            write_buf: Vec::new(),
-            read_buf: Vec::new(),
-            scanned: 0,
+            process: HarnessProcess::from_child(name, child)?,
             next_id: 1,
-            fault: None,
-            exited: false,
             in_cgroup,
             _mcp_config: mcp_config,
         })
@@ -362,41 +325,6 @@ impl ClaudeTransport {
         self.in_cgroup
     }
 
-    pub(crate) fn has_exited(&mut self) -> bool {
-        if self.exited {
-            return true;
-        }
-        if matches!(self.child.try_wait(), Ok(Some(_))) {
-            self.exited = true;
-            return true;
-        }
-        false
-    }
-
-    pub(crate) fn pid(&self) -> u32 {
-        self.child.id()
-    }
-
-    pub(crate) fn started(&self) -> u64 {
-        self.started
-    }
-
-    pub(crate) fn stdout_fd(&self) -> RawFd {
-        self.stdout.as_raw_fd()
-    }
-
-    pub(crate) fn stdin_fd(&self) -> Option<RawFd> {
-        self.stdin.as_ref().map(AsRawFd::as_raw_fd)
-    }
-
-    pub(crate) fn wants_write(&self) -> bool {
-        !self.write_buf.is_empty() && self.stdin.is_some()
-    }
-
-    pub(crate) fn fault(&self) -> Option<&'static str> {
-        self.fault
-    }
-
     pub(crate) fn next_request_id(&mut self) -> String {
         let id = self.next_id;
         self.next_id += 1;
@@ -404,131 +332,15 @@ impl ClaudeTransport {
     }
 
     pub(crate) fn send_json(&mut self, value: &Value) {
-        let line = value.to_string();
-        self.write_buf.extend_from_slice(line.as_bytes());
-        self.write_buf.push(b'\n');
-        let _ = self.on_writable();
+        self.process.queue_line(value);
+        let _ = self.process.on_writable();
     }
 
-    pub(crate) fn on_writable(&mut self) -> bool {
-        let Some(stdin) = self.stdin.as_mut() else {
-            return false;
-        };
-        while !self.write_buf.is_empty() {
-            match stdin.write(&self.write_buf) {
-                Ok(0) => return false,
-                Ok(n) => {
-                    self.write_buf.drain(..n);
-                }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => return false,
-            }
-        }
-        true
+    pub(crate) fn kill_tree(self, keep_pids: &[u32]) {
+        self.process.kill_tree(keep_pids);
     }
 
-    pub(crate) fn read_messages(&mut self, mut on_message: impl FnMut(Value)) -> bool {
-        let mut buf = [0u8; 16384];
-        let mut taken = 0;
-        while taken < READ_BUDGET {
-            match self.stdout.read(&mut buf) {
-                Ok(0) => {
-                    self.drain_lines(&mut on_message);
-                    return true;
-                }
-                Ok(n) => {
-                    taken += n;
-                    self.read_buf.extend_from_slice(&buf[..n]);
-                    self.drain_lines(&mut on_message);
-                    if self.read_buf.len() > MAX_LINE {
-                        self.fault = Some(LONG_LINE);
-                    }
-                    if self.fault.is_some() {
-                        return true;
-                    }
-                }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => return true,
-            }
-        }
-        false
-    }
-
-    fn drain_lines(&mut self, on_message: &mut impl FnMut(Value)) {
-        while let Some(found) = self.read_buf[self.scanned..].iter().position(|&b| b == b'\n') {
-            let pos = self.scanned + found;
-            if pos > MAX_LINE {
-                self.fault = Some(LONG_LINE);
-                return;
-            }
-            let line = self.read_buf[..pos].to_vec();
-            self.read_buf.drain(..=pos);
-            self.scanned = 0;
-            let Ok(text) = std::str::from_utf8(&line) else {
-                continue;
-            };
-            let trimmed = text.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
-                continue;
-            };
-            on_message(value);
-        }
-        self.scanned = self.read_buf.len();
-    }
-
-    pub(crate) fn kill_tree(mut self, keep_pids: &[u32]) {
-        self.stdin.take();
-        let pid = self.child.id();
-        sys::kill_all_of_harness(pid, self.started, keep_pids);
-        if !self.exited {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-            self.exited = true;
-        }
-        let deadline = Instant::now() + Duration::from_secs(1);
-        loop {
-            sys::reap_orphans(keep_pids);
-            if sys::live_of_harness(pid, self.started, keep_pids).is_empty() || Instant::now() >= deadline {
-                break;
-            }
-            sys::kill_all_of_harness(pid, self.started, keep_pids);
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    pub(crate) fn stop(mut self) {
-        self.stdin.take();
-        if self.exited {
-            return;
-        }
-        if self.wait_exit(Duration::from_millis(200)) {
-            self.exited = true;
-            return;
-        }
-        sys::signal_pid(self.child.id(), libc::SIGTERM);
-        if self.wait_exit(Duration::from_millis(500)) {
-            self.exited = true;
-            return;
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        self.exited = true;
-    }
-
-    fn wait_exit(&mut self, patience: Duration) -> bool {
-        let deadline = Instant::now() + patience;
-        loop {
-            match self.child.try_wait() {
-                Ok(Some(_)) => return true,
-                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-                Ok(None) => return false,
-                Err(_) => return true,
-            }
-        }
+    pub(crate) fn stop(self) {
+        self.process.stop();
     }
 }

@@ -335,7 +335,7 @@ impl AcpHarness {
 
         let id = harness.transport.send_request(AGENT_METHOD_NAMES.initialize, &init);
         harness.pending.insert(id, PendingRpc::Initialize);
-        let _ = harness.transport.on_writable();
+        let _ = harness.transport.process.on_writable();
         Ok(harness)
     }
 
@@ -364,7 +364,7 @@ impl AcpHarness {
             let close = CloseSessionRequest::new(session_id);
             let id = self.transport.send_request(AGENT_METHOD_NAMES.session_close, &close);
             self.pending.insert(id, PendingRpc::CloseProbe);
-            let _ = self.transport.on_writable();
+            let _ = self.transport.process.on_writable();
         }
     }
 
@@ -438,7 +438,7 @@ impl AcpHarness {
                 epoch,
             },
         );
-        let _ = self.transport.on_writable();
+        let _ = self.transport.process.on_writable();
     }
 
     pub(crate) fn bind_session(&mut self, thread_id: &str, session_id: &str) -> bool {
@@ -472,33 +472,33 @@ impl AcpHarness {
 
 impl Harness for AcpHarness {
     fn pid(&self) -> Option<u32> {
-        Some(self.transport.pid())
+        Some(self.transport.process.pid())
     }
 
     fn start_time(&self) -> Option<u64> {
-        Some(self.transport.started())
+        Some(self.transport.process.started())
     }
 
     fn stdout_fd(&self) -> Option<RawFd> {
-        Some(self.transport.stdout_fd())
+        Some(self.transport.process.stdout_fd())
     }
 
     fn stdin_fd(&self) -> Option<RawFd> {
-        self.transport.stdin_fd()
+        self.transport.process.stdin_fd()
     }
 
     fn wants_write(&self) -> bool {
-        self.transport.wants_write()
+        self.transport.process.wants_write()
     }
 
     fn on_writable(&mut self) -> bool {
-        self.transport.on_writable()
+        self.transport.process.on_writable()
     }
 
     fn on_readable(&mut self) -> Vec<HarnessEvent> {
         let mut events = Vec::new();
         let mut messages = Vec::new();
-        let exited = self.transport.read_messages(|msg| messages.push(msg));
+        let exited = self.transport.process.read_messages(|msg| messages.push(msg));
         for msg in messages {
             self.handle_message(msg, &mut events);
         }
@@ -509,19 +509,19 @@ impl Harness for AcpHarness {
     }
 
     fn fault(&self) -> Option<&'static str> {
-        self.transport.fault()
+        self.transport.process.fault()
     }
 
     fn has_exited(&mut self) -> bool {
-        self.transport.has_exited()
+        self.transport.process.has_exited()
     }
 
     fn kill_tree(self: Box<Self>, keep_pids: &[u32]) {
-        self.transport.kill_tree(keep_pids);
+        self.transport.process.kill_tree(keep_pids);
     }
 
     fn stop(self: Box<Self>) {
-        self.transport.stop();
+        self.transport.process.stop();
     }
 
     fn is_initialized(&self) -> bool {
@@ -603,7 +603,7 @@ impl Harness for AcpHarness {
                 let close = CloseSessionRequest::new(SessionId::new(sid));
                 let id = self.transport.send_request(AGENT_METHOD_NAMES.session_close, &close);
                 self.pending.insert(id, PendingRpc::CloseProbe);
-                let _ = self.transport.on_writable();
+                let _ = self.transport.process.on_writable();
             }
         }
     }
@@ -653,7 +653,7 @@ impl Harness for AcpHarness {
                 session_id: session_id.into(),
             },
         );
-        let _ = self.transport.on_writable();
+        let _ = self.transport.process.on_writable();
         true
     }
 
@@ -712,7 +712,7 @@ impl Harness for AcpHarness {
                 epoch: cur_epoch,
             }),
         );
-        let _ = self.transport.on_writable();
+        let _ = self.transport.process.on_writable();
     }
 
     fn load_session_history(
@@ -745,7 +745,7 @@ impl Harness for AcpHarness {
                 session_id: session_id.to_string(),
             },
         );
-        let _ = self.transport.on_writable();
+        let _ = self.transport.process.on_writable();
         true
     }
 
@@ -771,7 +771,7 @@ impl Harness for AcpHarness {
                 turn,
             },
         );
-        let _ = self.transport.on_writable();
+        let _ = self.transport.process.on_writable();
     }
 
     fn steer(
@@ -801,7 +801,7 @@ impl Harness for AcpHarness {
                 steer,
             },
         );
-        let _ = self.transport.on_writable();
+        let _ = self.transport.process.on_writable();
     }
 
     fn cancel_session(&mut self, session_id: &str) {
@@ -811,7 +811,7 @@ impl Harness for AcpHarness {
         let cancel = CancelNotification::new(SessionId::new(session_id.to_string()));
         self.transport
             .send_notification(AGENT_METHOD_NAMES.session_cancel, &cancel);
-        let _ = self.transport.on_writable();
+        let _ = self.transport.process.on_writable();
     }
 
     fn answer_permission(&mut self, handle: u64, answer: Option<&str>) -> bool {
@@ -832,7 +832,7 @@ impl Harness for AcpHarness {
         };
         self.transport
             .send_result_response(permission.rpc_id, RequestPermissionResponse::new(outcome));
-        let _ = self.transport.on_writable();
+        let _ = self.transport.process.on_writable();
         true
     }
 
@@ -848,7 +848,7 @@ impl Harness for AcpHarness {
         let req = NewSessionRequest::new(PathBuf::from(cwd));
         let id = self.transport.send_request(AGENT_METHOD_NAMES.session_new, &req);
         self.pending.insert(id, PendingRpc::ProbeModels);
-        let _ = self.transport.on_writable();
+        let _ = self.transport.process.on_writable();
     }
 
     fn probe_efforts(&mut self, cwd: &str, model: &str) {
@@ -863,7 +863,7 @@ impl Harness for AcpHarness {
                 model: model.to_string(),
             },
         );
-        let _ = self.transport.on_writable();
+        let _ = self.transport.process.on_writable();
     }
 
     fn take_new_probe_sessions(&mut self) -> Vec<String> {
@@ -889,7 +889,7 @@ impl Harness for AcpHarness {
                 model: model.to_string(),
             },
         );
-        let _ = self.transport.on_writable();
+        let _ = self.transport.process.on_writable();
     }
 
     fn set_session_mode(&mut self, thread_id: &str, turn: Option<u64>, session_id: &str, mode: &str) {
@@ -912,7 +912,7 @@ impl Harness for AcpHarness {
                 mode: mode.to_string(),
             },
         );
-        let _ = self.transport.on_writable();
+        let _ = self.transport.process.on_writable();
     }
 
     fn set_session_effort(&mut self, thread_id: &str, turn: u64, session_id: &str, effort: &str) {
@@ -938,7 +938,7 @@ impl Harness for AcpHarness {
                 effort: effort.to_string(),
             },
         );
-        let _ = self.transport.on_writable();
+        let _ = self.transport.process.on_writable();
     }
 
     fn is_listing_sessions(&self) -> bool {
@@ -969,7 +969,7 @@ impl Harness for AcpHarness {
                 prev_cursor: None,
             },
         );
-        let _ = self.transport.on_writable();
+        let _ = self.transport.process.on_writable();
         true
     }
 

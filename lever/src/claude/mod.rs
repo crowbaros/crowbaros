@@ -486,27 +486,27 @@ impl ClaudeHarness {
 
 impl Harness for ClaudeHarness {
     fn pid(&self) -> Option<u32> {
-        self.transport.as_ref().map(ClaudeTransport::pid)
+        self.transport.as_ref().map(|t| t.process.pid())
     }
 
     fn start_time(&self) -> Option<u64> {
-        self.transport.as_ref().map(ClaudeTransport::started)
+        self.transport.as_ref().map(|t| t.process.started())
     }
 
     fn stdout_fd(&self) -> Option<RawFd> {
-        self.transport.as_ref().map(ClaudeTransport::stdout_fd)
+        self.transport.as_ref().map(|t| t.process.stdout_fd())
     }
 
     fn stdin_fd(&self) -> Option<RawFd> {
-        self.transport.as_ref().and_then(ClaudeTransport::stdin_fd)
+        self.transport.as_ref().and_then(|t| t.process.stdin_fd())
     }
 
     fn wants_write(&self) -> bool {
-        self.transport.as_ref().is_some_and(ClaudeTransport::wants_write)
+        self.transport.as_ref().is_some_and(|t| t.process.wants_write())
     }
 
     fn on_writable(&mut self) -> bool {
-        self.transport.as_mut().is_none_or(ClaudeTransport::on_writable)
+        self.transport.as_mut().is_none_or(|t| t.process.on_writable())
     }
 
     fn on_readable(&mut self) -> Vec<HarnessEvent> {
@@ -521,7 +521,7 @@ impl Harness for ClaudeHarness {
         }
         let mut raw_messages = Vec::new();
         let eof = if let Some(transport) = self.transport.as_mut() {
-            transport.read_messages(|msg| raw_messages.push(msg))
+            transport.process.read_messages(|msg| raw_messages.push(msg))
         } else {
             false
         };
@@ -563,11 +563,11 @@ impl Harness for ClaudeHarness {
     }
 
     fn fault(&self) -> Option<&'static str> {
-        self.transport.as_ref().and_then(ClaudeTransport::fault)
+        self.transport.as_ref().and_then(|t| t.process.fault())
     }
 
     fn has_exited(&mut self) -> bool {
-        let exited = self.transport.as_mut().is_some_and(ClaudeTransport::has_exited);
+        let exited = self.transport.as_mut().is_some_and(|t| t.process.has_exited());
         if !exited {
             return false;
         }
@@ -576,7 +576,7 @@ impl Harness for ClaudeHarness {
             // Drain final stdout lines before deciding whether to retry a missing resume.
             let mut raw_messages = Vec::new();
             if let Some(transport) = self.transport.as_mut() {
-                let _ = transport.read_messages(|msg| raw_messages.push(msg));
+                let _ = transport.process.read_messages(|msg| raw_messages.push(msg));
             }
             for msg in raw_messages {
                 self.handle_message(msg, &mut events);
