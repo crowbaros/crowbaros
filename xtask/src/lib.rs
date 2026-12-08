@@ -125,74 +125,19 @@ const ROOT_HELPER_CLOSURE: &[&str] = &[
     "zmij",
 ];
 
-/// The modules directly inside one module directory that still depend on
-/// each other in cycles, and why. In every crate of both workspaces, at the
-/// crate root and inside every module, a module outside its directory's knot
-/// may be on no cycle, and a module named here that has left every cycle
-/// must leave the list: a knot only shrinks.
+/// Modules directly inside one module directory that are let depend on each
+/// other in cycles, and why. None is: in every crate of both workspaces, at
+/// the crate root and inside every module, no module may be on a cycle. An
+/// entry here would excuse the modules it names and no other, and a module
+/// named that has left every cycle must leave the list, so a knot could only
+/// shrink.
 struct ModuleKnot {
     src_dir: &'static str,
     modules: &'static [&'static str],
     reason: &'static str,
 }
 
-const MODULE_KNOTS: &[ModuleKnot] = &[ModuleKnot {
-    src_dir: "compositor/src",
-    modules: &[
-        "agent",
-        "agent_input",
-        "agent_ops",
-        "agent_workspaces",
-        "ask",
-        "backend",
-        "capture",
-        "client",
-        "clipboard",
-        "connections",
-        "control",
-        "cursor",
-        "cursor_shape",
-        "damage",
-        "data_device",
-        "default_scale",
-        "dmabuf",
-        "drag",
-        "evidence",
-        "explicit_sync",
-        "fractional_scale",
-        "globals",
-        "grabs",
-        "idle_inhibit",
-        "layer",
-        "limits",
-        "lock",
-        "modes",
-        "output",
-        "presentation",
-        "primary_selection",
-        "redraw",
-        "render",
-        "scene",
-        "screencopy",
-        "seat",
-        "shares",
-        "shm",
-        "state",
-        "surface",
-        "thread_sockets",
-        "trees",
-        "viewporter",
-        "virtual_input",
-        "window_actions",
-        "windows",
-        "wlr_toplevels",
-        "workspaces",
-        "xcursor",
-        "xdg",
-        "xdg_foreign",
-    ],
-    reason: "each is a set of methods on the one `State` in `state`, which holds a field from each of them",
-}];
+const MODULE_KNOTS: &[ModuleKnot] = &[];
 
 /// The files of the apps and the libraries that hold `unsafe` code outside
 /// tests, and why each must. Their other files may hold none, and a file
