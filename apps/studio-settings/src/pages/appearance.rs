@@ -10,32 +10,13 @@ use crowbar_actions::appearance::{
 };
 use crowbar_actions::watch::AppearanceSnapshot;
 use crowbar_theme::ActiveTheme;
+use crowbar_theme::store::{ShellAssetName, builtin_background_path};
 use crowbar_ui::{divider, toggle_pill};
 use gpui::{Context, Div, FocusHandle, FontWeight, ObjectFit, Role, Stateful, Window, div, img, prelude::*, px, rgb};
 use std::path::PathBuf;
 
 pub(crate) fn wallpaper_path(wallpaper: Wallpaper) -> Option<PathBuf> {
-    let installed = PathBuf::from("/usr/share/crowbaros-shell").join(wallpaper.asset_name());
-    if installed.is_file() {
-        return Some(installed);
-    }
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let shell_asset = manifest_dir.join("../shell/assets").join(wallpaper.asset_name());
-    if shell_asset.is_file() {
-        return Some(shell_asset);
-    }
-    let brand_kit_name = match wallpaper {
-        Wallpaper::SignalFeather => "signal-feather.png",
-        Wallpaper::Nightwatch => "nightwatch.png",
-        Wallpaper::QuietSignal => "quiet-signal-4k.png",
-    };
-    let brand_kit = manifest_dir
-        .join("../../docs/branding/crowbaros-brand-kit/wallpapers")
-        .join(brand_kit_name);
-    if brand_kit.is_file() {
-        return Some(brand_kit);
-    }
-    None
+    builtin_background_path(wallpaper.background_filename(), ShellAssetName::Shipped)
 }
 
 /// Pure, GPUI-independent state machine for Appearance preferences and live theme previewing.
@@ -977,6 +958,7 @@ mod tests {
         for wallpaper in Wallpaper::ALL {
             let path = wallpaper_path(wallpaper).unwrap_or_else(|| panic!("expected preview asset for {wallpaper:?}"));
             assert!(path.is_file(), "resolved path must exist: {}", path.display());
+            assert_eq!(path.file_name().unwrap(), wallpaper.asset_name());
         }
     }
 }
