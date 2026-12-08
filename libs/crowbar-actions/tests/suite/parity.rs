@@ -738,8 +738,9 @@ fn rule_findings(root: &Path, rule: &ParityRule) -> (Vec<String>, Vec<Bypass>) {
             continue;
         };
         let prod = production_source(&content);
+        let code = without_string_literals(&prod);
         for needle in *needles {
-            if !prod.contains(needle) {
+            if !code.contains(needle) {
                 violations.push(format!(
                     "[{}] {rel} must delegate through crowbar-actions (missing '{needle}')",
                     rule.surface
@@ -800,6 +801,20 @@ fn rule_findings(root: &Path, rule: &ParityRule) -> (Vec<String>, Vec<Bypass>) {
 
 /// The text of every string literal in `source`, raw or not, as it is
 /// spelled between its quotes.
+/// `source` with the text of every string literal taken out, so that a call
+/// named only inside a string is not a call.
+fn without_string_literals(source: &str) -> String {
+    let mut code = String::with_capacity(source.len());
+    let mut rest = source;
+    for literal in string_literals(source) {
+        let start = literal.as_ptr() as usize - rest.as_ptr() as usize;
+        code.push_str(&rest[..start]);
+        rest = &rest[start + literal.len()..];
+    }
+    code.push_str(rest);
+    code
+}
+
 fn string_literals(source: &str) -> Vec<&str> {
     let bytes = source.as_bytes();
     let mut literals = Vec::new();
@@ -850,6 +865,21 @@ fn check_rule_against(root: &Path, rule: &ParityRule) -> Vec<String> {
 
 /// The apps a fake repository's workspace manifest lists.
 const FAKE_APPS: &[&str] = &["apps/studio-settings", "apps/software", "apps/monitor", "apps/shell"];
+
+#[test]
+fn a_call_named_only_inside_a_string_is_not_a_call() {
+    let delegating = "fn list() { let _ = crowbar_actions::services::list(); }\n";
+    let pretending = "fn list() -> &'static str { \"use crowbar_actions::services::list( to read services\" }\n";
+    let raw = "fn list() -> &'static str { r#\"crowbar_actions::services::list(\"# }\n";
+    let needle = "crowbar_actions::services::list(";
+    assert!(without_string_literals(&production_source(delegating)).contains(needle));
+    assert!(!without_string_literals(&production_source(pretending)).contains(needle));
+    assert!(!without_string_literals(&production_source(raw)).contains(needle));
+    assert_eq!(
+        without_string_literals("let a = \"one\"; let b = \"two\";"),
+        "let a = \"\"; let b = \"\";"
+    );
+}
 
 #[test]
 fn parity_checker_fails_when_an_app_or_the_launcher_speaks_to_another_desktop() {
