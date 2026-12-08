@@ -1,7 +1,7 @@
 //! Per-instance cached harness catalog state (Models, Modes, Efforts, Commands,
 //! steering capability) and the peer requests that query or mutate them.
 
-use super::turns::TurnDispatch;
+use super::turns::{PendingSetModel, TurnDispatch};
 use super::wire::{
     ACTIVITY, Broadcast, Effects, NO_MODEL_MESSAGE, PeerReply, RequestOutcome, ThreadChange, commands_wire,
     default_cwd, efforts_reply, error_outcome, error_reply, models_event, models_reply, store_failed, thread_updated,
@@ -28,18 +28,6 @@ pub(super) struct PendingSetMode {
     /// The session is going back to `mode`, the thread's still, after the
     /// record did not take another.
     pub(super) reverting: bool,
-}
-
-pub(super) struct PendingSetModel {
-    /// Peer waiting for the reply, or `None` if that peer disconnected while
-    /// `session/set_config_option` was already in flight on the harness.
-    pub(super) peer_id: Option<u64>,
-    pub(super) instance_id: String,
-    pub(super) thread_id: String,
-    pub(super) model: String,
-    /// True when `session/set_config_option` is already in flight on an active
-    /// session; false when waiting on the harness's Model catalogue probe.
-    pub(super) in_flight_on_session: bool,
 }
 
 /// Cached catalog state for one harness instance.

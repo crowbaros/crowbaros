@@ -1,6 +1,5 @@
 //! Active turn state, dispatch, Stop handling, update routing, and activity tracking.
 
-use super::catalog::PendingSetModel;
 use super::coords::CaptureCoords;
 use super::share_audit::{PendingShareAudit, ShareActState};
 use super::shares::{AttachedShareImage, AttachedSharePayload, WaitingShare};
@@ -162,6 +161,18 @@ impl Wanted<'_> {
             || self.model.is_some_and(|m| meta.model.as_deref() != Some(m))
             || self.effort.is_some_and(|e| meta.effort.as_deref() != Some(e))
     }
+}
+
+pub(super) struct PendingSetModel {
+    /// Peer waiting for the reply, or `None` if that peer disconnected while
+    /// `session/set_config_option` was already in flight on the harness.
+    pub(super) peer_id: Option<u64>,
+    pub(super) instance_id: String,
+    pub(super) thread_id: String,
+    pub(super) model: String,
+    /// True when `session/set_config_option` is already in flight on an active
+    /// session; false when waiting on the harness's Model catalogue probe.
+    pub(super) in_flight_on_session: bool,
 }
 
 pub(super) struct DeleteTarget {
