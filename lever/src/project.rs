@@ -8,25 +8,25 @@
 use std::path::{Component, Path, PathBuf};
 
 /// The default parent directory under the person's home for new projects.
-pub const DEFAULT_PROJECTS_DIR: &str = "Projects";
+pub(crate) const DEFAULT_PROJECTS_DIR: &str = "Projects";
 
 /// Validation or filesystem failure while resolving or preparing a project
 /// folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ProjectError {
+pub(crate) enum ProjectError {
     Invalid(String),
     Filesystem(String),
 }
 
 impl ProjectError {
-    pub fn code(&self) -> &'static str {
+    pub(crate) fn code(&self) -> &'static str {
         match self {
             Self::Invalid(_) => "invalid-request",
             Self::Filesystem(_) => "project-error",
         }
     }
 
-    pub fn message(&self) -> &str {
+    pub(crate) fn message(&self) -> &str {
         match self {
             Self::Invalid(msg) | Self::Filesystem(msg) => msg,
         }
@@ -35,7 +35,7 @@ impl ProjectError {
 
 /// Validates a project name: must be non-empty after trimming, contain no path
 /// separators or control characters, and not be `.` or `..`.
-pub fn validate_name(raw: &str) -> Result<&str, ProjectError> {
+pub(crate) fn validate_name(raw: &str) -> Result<&str, ProjectError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(ProjectError::Invalid("Project name must not be empty.".to_string()));
@@ -88,7 +88,7 @@ fn expand_tilde_candidate(candidate: &str, home: &Path, label: &str) -> Result<P
 /// real filesystem traversal). Requires an absolute path after expansion and
 /// rejects control characters. Always preserves trailing spaces in the path
 /// itself so a directory like `notes ` never silently redirects to `notes`.
-pub fn expand_absolute_path(raw: &str, home: &Path, label: &str) -> Result<PathBuf, ProjectError> {
+pub(crate) fn expand_absolute_path(raw: &str, home: &Path, label: &str) -> Result<PathBuf, ProjectError> {
     if raw.trim().is_empty() {
         return Err(ProjectError::Invalid(format!("{label} must not be empty.")));
     }
@@ -103,7 +103,7 @@ pub fn expand_absolute_path(raw: &str, home: &Path, label: &str) -> Result<PathB
 
 /// Resolves a project folder from `name` and an optional parent `place`
 /// (defaulting to `<home>/Projects/<name>`).
-pub fn resolve_project_path(name: &str, place: Option<&str>, home: &Path) -> Result<PathBuf, ProjectError> {
+pub(crate) fn resolve_project_path(name: &str, place: Option<&str>, home: &Path) -> Result<PathBuf, ProjectError> {
     let valid_name = validate_name(name)?;
     let parent = match place.filter(|s| !s.trim().is_empty()) {
         Some(raw) => expand_absolute_path(raw, home, "Project place")?,
@@ -114,13 +114,13 @@ pub fn resolve_project_path(name: &str, place: Option<&str>, home: &Path) -> Res
 
 /// Resolves an explicit target project folder path (used when the person picks
 /// an exact folder in the UI or CLI).
-pub fn resolve_exact_path(path: &str, home: &Path) -> Result<PathBuf, ProjectError> {
+pub(crate) fn resolve_exact_path(path: &str, home: &Path) -> Result<PathBuf, ProjectError> {
     expand_absolute_path(path, home, "Project folder")
 }
 
 /// Bounded directory listing returned for the drawer's inline folder picker.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DirListing {
+pub(crate) struct DirListing {
     pub path: PathBuf,
     pub parent: Option<PathBuf>,
     pub entries: Vec<(String, PathBuf)>,
@@ -129,7 +129,7 @@ pub struct DirListing {
 /// Lists readable, non-hidden subdirectories of `raw` (or `home` when omitted),
 /// walking up to the nearest existing ancestor directory when `raw` does not
 /// exist yet. Capped at 64 entries so a huge directory cannot flood the UI.
-pub fn list_subdirectories(raw: Option<&str>, home: &Path) -> Result<DirListing, ProjectError> {
+pub(crate) fn list_subdirectories(raw: Option<&str>, home: &Path) -> Result<DirListing, ProjectError> {
     let start = match raw.filter(|s| !s.trim().is_empty()) {
         Some(p) => expand_absolute_path(p, home, "Folder")?,
         None => normalize_path(home, "Folder")?,
@@ -178,7 +178,7 @@ pub fn list_subdirectories(raw: Option<&str>, home: &Path) -> Result<DirListing,
 /// - If `path` exists and is not a directory, returns `Err(Filesystem)`.
 /// - If `path` does not exist, creates it (and any missing parents) and
 ///   returns `Ok(true)`.
-pub fn ensure_project_dir(path: &Path) -> Result<bool, ProjectError> {
+pub(crate) fn ensure_project_dir(path: &Path) -> Result<bool, ProjectError> {
     match std::fs::metadata(path) {
         Ok(meta) => {
             if meta.is_dir() {
@@ -476,7 +476,7 @@ mod tests {
         assert!(ensure_project_dir(&blocker).is_err());
         assert!(ensure_project_dir(&blocker.join("child")).is_err());
 
-        if unsafe { libc::geteuid() } != 0 {
+        if crate::sys::current_uid() != 0 {
             let ro = base.join("readonly");
             std::fs::create_dir_all(&ro).unwrap();
             std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();

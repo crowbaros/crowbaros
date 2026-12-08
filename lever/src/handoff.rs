@@ -13,7 +13,7 @@ use crate::store::{ActRecord, ThreadRecord, TurnRecord};
 
 /// Maximum UTF-8 byte length of the rendered `<thread-history>` context block
 /// handed to a fresh harness session when a thread moves to a project folder.
-pub const MAX_HANDOFF_BYTES: usize = 32 * 1024;
+pub(crate) const MAX_HANDOFF_BYTES: usize = 32 * 1024;
 
 /// Maximum UTF-8 bytes kept for a single act's detail line inside a handoff.
 const MAX_ACT_DETAIL_BYTES: usize = 240;
@@ -27,7 +27,7 @@ const MAX_SUBAGENT_ANSWER_BYTES: usize = 1024;
 /// block for a new harness session starting in `new_cwd`.
 ///
 /// Returns `None` when there are no prior turns to hand off.
-pub fn render_thread_handoff(
+pub(crate) fn render_thread_handoff(
     record: &ThreadRecord,
     new_cwd: &str,
     before_turn: Option<u64>,
@@ -255,7 +255,7 @@ fn format_turn_parts(turn: &TurnRecord, max_prompt_bytes: Option<usize>) -> (Str
         "done" | "working" => {}
         "failed" => match turn.error.as_deref() {
             Some(err) if !err.trim().is_empty() => {
-                body.push(format!("State: failed ({})", neutralize_tags(err.trim())))
+                body.push(format!("State: failed ({})", neutralize_tags(err.trim())));
             }
             _ => body.push("State: failed".to_string()),
         },

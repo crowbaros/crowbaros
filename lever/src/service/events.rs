@@ -83,17 +83,19 @@ impl Service {
                     self.mark_handoff_delivered(&thread_id, log);
                 }
                 self.record_request(
-                    &thread_id,
-                    harness_subagent_id.as_deref(),
-                    subagent_title.as_deref(),
-                    handle,
-                    &harness_call_id,
-                    kind.as_deref(),
-                    &title,
-                    detail.as_deref(),
-                    path.as_deref(),
-                    &answers,
-                    &questions,
+                    super::requests::RecordedRequest {
+                        thread_id: &thread_id,
+                        harness_subagent_id: harness_subagent_id.as_deref(),
+                        subagent_title: subagent_title.as_deref(),
+                        handle,
+                        harness_call_id: &harness_call_id,
+                        kind: kind.as_deref(),
+                        title: &title,
+                        detail: detail.as_deref(),
+                        path: path.as_deref(),
+                        answers: &answers,
+                        questions: &questions,
+                    },
                     log,
                 )
             }
@@ -108,10 +110,12 @@ impl Service {
             } => self.handle_subagent_updated(
                 &thread_id,
                 &harness_subagent_id,
-                title.as_deref(),
-                state.as_deref(),
-                error.as_deref(),
-                from_launcher,
+                super::subagents::SubagentUpdate {
+                    title: title.as_deref(),
+                    state: state.as_deref(),
+                    error: error.as_deref(),
+                    from_launcher,
+                },
                 log,
             ),
             HarnessEvent::SubagentMessage {
@@ -135,10 +139,12 @@ impl Service {
                 &harness_subagent_id,
                 subagent_title.as_deref(),
                 &harness_call_id,
-                kind.as_deref(),
-                title.as_deref(),
-                state.as_deref(),
-                detail.as_deref(),
+                super::shares::ShareActFields {
+                    kind: kind.as_deref(),
+                    title: title.as_deref(),
+                    state: state.as_deref(),
+                    detail: detail.as_deref(),
+                },
                 log,
             ),
             HarnessEvent::TextChunk { thread_id, text } => self.on_text_chunk(&thread_id, &text, log),
@@ -154,10 +160,12 @@ impl Service {
                 &thread_id,
                 &harness_call_id,
                 is_new,
-                kind.as_deref(),
-                title.as_deref(),
-                state.as_deref(),
-                detail.as_deref(),
+                super::shares::ShareActFields {
+                    kind: kind.as_deref(),
+                    title: title.as_deref(),
+                    state: state.as_deref(),
+                    detail: detail.as_deref(),
+                },
                 log,
             ),
             HarnessEvent::TitleUpdated { thread_id, title } => self.on_title_updated(&thread_id, &title, log),
@@ -778,9 +786,8 @@ impl Service {
                 broadcasts: self.continue_turn(thread_id, log),
                 replies: Vec::new(),
             };
-        } else {
-            self.catalog.modes_in_flight.retain(|(t, _)| t != thread_id);
         }
+        self.catalog.modes_in_flight.retain(|(t, _)| t != thread_id);
         Effects::default()
     }
 
@@ -963,19 +970,21 @@ impl Service {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn on_subagent_act(
         &mut self,
         thread_id: &str,
         harness_subagent_id: &str,
         subagent_title: Option<&str>,
         harness_call_id: &str,
-        kind: Option<&str>,
-        title: Option<&str>,
-        state: Option<&str>,
-        detail: Option<&str>,
+        fields: super::shares::ShareActFields<'_>,
         log: &mut Log,
     ) -> Effects {
+        let super::shares::ShareActFields {
+            kind,
+            title,
+            state,
+            detail: _,
+        } = fields;
         let mut broadcasts = Vec::new();
         let Some((turn, sub)) =
             self.ensure_subagent(thread_id, harness_subagent_id, subagent_title, &mut broadcasts, log)
@@ -997,15 +1006,14 @@ impl Service {
             };
         }
         let (safe_detail, is_share) = self.sanitize_share_act_detail(
-            thread_id,
-            &sub.id,
-            turn,
-            harness_call_id,
-            false,
-            kind,
-            title,
-            state,
-            detail,
+            super::shares::ShareActTarget {
+                thread_id,
+                scope_id: &sub.id,
+                turn,
+                harness_call_id,
+                is_new: false,
+            },
+            fields,
         );
         let patch = SubagentActPatch {
             subagent_id: &sub.id,
@@ -1073,18 +1081,20 @@ impl Service {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn on_act(
         &mut self,
         thread_id: &str,
         harness_call_id: &str,
         is_new: bool,
-        kind: Option<&str>,
-        title: Option<&str>,
-        state: Option<&str>,
-        detail: Option<&str>,
+        fields: super::shares::ShareActFields<'_>,
         log: &mut Log,
     ) -> Effects {
+        let super::shares::ShareActFields {
+            kind,
+            title,
+            state,
+            detail: _,
+        } = fields;
         // Only a new act (`is_new`) wakes an idle post-subagent thread; updates go to the existing turn.
         let mut broadcasts = Vec::new();
         let Some(turn) = self.turn_for_session_update(thread_id, is_new, &mut broadcasts, log) else {
@@ -1105,8 +1115,16 @@ impl Service {
                 replies: Vec::new(),
             };
         }
-        let (safe_detail, is_share) =
-            self.sanitize_share_act_detail(thread_id, "", turn, harness_call_id, is_new, kind, title, state, detail);
+        let (safe_detail, is_share) = self.sanitize_share_act_detail(
+            super::shares::ShareActTarget {
+                thread_id,
+                scope_id: "",
+                turn,
+                harness_call_id,
+                is_new,
+            },
+            fields,
+        );
         let patch = ActPatch {
             thread_id,
             turn_number: turn,

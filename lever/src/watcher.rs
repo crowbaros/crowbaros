@@ -7,10 +7,10 @@
 //! directory and automatically promotes the watch as directories are created (or
 //! re-arms on an ancestor if a watched directory is removed).
 
+use crate::inotify::Inotify;
 use std::collections::HashMap;
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::ffi::OsStrExt;
+use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 
 /// One directory a harness stores sessions in, and optionally which filenames
@@ -53,10 +53,10 @@ struct TargetState {
 
 /// Non-blocking Linux `inotify` watcher usable directly in `poll(2)`.
 pub struct StoreWatcher {
-    fd: OwnedFd,
+    inotify: Inotify,
     targets: Vec<TargetState>,
     /// Maps an active `inotify` watch descriptor to the target indices using it.
-    by_wd: HashMap<libc::c_int, Vec<usize>>,
+    by_wd: HashMap<i32, Vec<usize>>,
 }
 
 /// What changes a store. Closing a file written to is not watched: every
@@ -74,13 +74,7 @@ impl StoreWatcher {
         if specs.is_empty() {
             return Ok(None);
         }
-        // SAFETY: `inotify_init1` takes only flag bits and returns a new fd or -1.
-        let raw = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-        if raw < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: `raw` is a valid owned file descriptor from `inotify_init1`.
-        let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+        let inotify = Inotify::new()?;
         let targets = specs
             .into_iter()
             .map(|spec| TargetState {
@@ -91,7 +85,7 @@ impl StoreWatcher {
             })
             .collect();
         let mut watcher = Self {
-            fd,
+            inotify,
             targets,
             by_wd: HashMap::new(),
         };
@@ -100,76 +94,50 @@ impl StoreWatcher {
     }
 
     pub fn fd(&self) -> RawFd {
-        self.fd.as_raw_fd()
+        self.inotify.raw_fd()
     }
 
     /// Drains all pending `inotify` events and returns `true` if any watched
     /// store changed (or a watched directory was newly created).
     pub fn drain_changed(&mut self) -> bool {
-        let mut buf = [0u8; 8192];
         let mut changed = false;
         let mut needs_rearm = false;
 
         loop {
-            // SAFETY: reading into a properly aligned byte buffer from an owned non-blocking inotify fd.
-            let n = unsafe { libc::read(self.fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
-            if n < 0 {
-                let err = io::Error::last_os_error();
-                if err.kind() == io::ErrorKind::WouldBlock {
-                    break;
-                }
-                if err.kind() == io::ErrorKind::Interrupted {
+            let batch = self.inotify.read(64 * 1024);
+            if batch.overflowed {
+                changed = true;
+                needs_rearm = true;
+            }
+            for event in &batch.events {
+                let Some(indices) = self.by_wd.get(&event.wd) else {
                     continue;
-                }
-                break;
-            }
-            if n == 0 {
-                break;
-            }
-            let n = n as usize;
-            let mut offset = 0;
-            while offset + size_of::<libc::inotify_event>() <= n {
-                // SAFETY: `read_unaligned` safely reads the `inotify_event` header from `buf`.
-                let event = unsafe { std::ptr::read_unaligned(buf.as_ptr().add(offset).cast::<libc::inotify_event>()) };
-                let header_len = size_of::<libc::inotify_event>();
-                let name_len = event.len as usize;
-                let end = offset.saturating_add(header_len).saturating_add(name_len).min(n);
-                let name = if name_len > 0 && offset + header_len <= end {
-                    let raw_name = &buf[offset + header_len..end];
-                    let nul = raw_name.iter().position(|&b| b == 0).unwrap_or(raw_name.len());
-                    std::str::from_utf8(&raw_name[..nul]).ok()
-                } else {
-                    None
                 };
-
-                if event.mask & libc::IN_Q_OVERFLOW != 0 {
-                    changed = true;
-                    needs_rearm = true;
-                } else if let Some(indices) = self.by_wd.get(&event.wd) {
-                    for &idx in indices {
-                        let target = &self.targets[idx];
-                        if event.mask & (libc::IN_DELETE_SELF | libc::IN_MOVE_SELF | libc::IN_IGNORED) != 0 {
-                            needs_rearm = true;
-                            if target.at_target {
-                                changed = true;
-                            }
-                            continue;
-                        }
+                let name = event.name.as_deref().and_then(|n| n.to_str());
+                for &idx in indices {
+                    let target = &self.targets[idx];
+                    if event.mask & (libc::IN_DELETE_SELF | libc::IN_MOVE_SELF | libc::IN_IGNORED) != 0 {
+                        needs_rearm = true;
                         if target.at_target {
-                            if let Some(name) = name {
-                                if target.spec.matches_name(name) {
-                                    changed = true;
-                                }
-                            } else {
+                            changed = true;
+                        }
+                        continue;
+                    }
+                    if target.at_target {
+                        if let Some(name) = name {
+                            if target.spec.matches_name(name) {
                                 changed = true;
                             }
                         } else {
-                            needs_rearm = true;
+                            changed = true;
                         }
+                    } else {
+                        needs_rearm = true;
                     }
                 }
-
-                offset = offset.saturating_add(header_len).saturating_add(name_len);
+            }
+            if !batch.more {
+                break;
             }
         }
 
@@ -211,7 +179,7 @@ impl StoreWatcher {
             let mut active_wds: HashMap<libc::c_int, Vec<usize>> = HashMap::new();
 
             for (path, (wd_slot, mask)) in &mut new_wds {
-                if let Some(wd) = add_watch(self.fd.as_raw_fd(), path, *mask) {
+                if let Ok(wd) = self.inotify.add_watch(path, *mask) {
                     *wd_slot = wd;
                 }
             }
@@ -236,10 +204,7 @@ impl StoreWatcher {
 
             for old_wd in old_wds {
                 if !active_wds.contains_key(&old_wd) {
-                    // SAFETY: removing an existing watch descriptor from our inotify fd.
-                    unsafe {
-                        let _ = libc::inotify_rm_watch(self.fd.as_raw_fd(), old_wd);
-                    }
+                    self.inotify.rm_watch(old_wd);
                 }
             }
 
@@ -268,16 +233,6 @@ fn deepest_existing_dir(target: &Path) -> Option<(PathBuf, bool)> {
         exact = false;
         cur = cur.parent()?;
     }
-}
-
-fn add_watch(inotify_fd: RawFd, path: &Path, mask: u32) -> Option<libc::c_int> {
-    let bytes = path.as_os_str().as_bytes();
-    let mut nul_terminated = Vec::with_capacity(bytes.len() + 1);
-    nul_terminated.extend_from_slice(bytes);
-    nul_terminated.push(0);
-    // SAFETY: `nul_terminated` is a valid NUL-terminated C path string.
-    let wd = unsafe { libc::inotify_add_watch(inotify_fd, nul_terminated.as_ptr().cast(), mask) };
-    (wd >= 0).then_some(wd)
 }
 
 #[cfg(test)]

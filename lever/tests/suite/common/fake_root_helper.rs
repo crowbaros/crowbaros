@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// How the stand-in answers one request.
-pub enum Answer {
+pub(crate) enum Answer {
     /// The person said yes: `result` for the act.
     Yes(Value),
     /// The person said no.
@@ -31,7 +31,7 @@ pub enum Answer {
     Password,
 }
 
-pub struct FakeRootHelper {
+pub(crate) struct FakeRootHelper {
     pub path: PathBuf,
     /// Every request Lever sent, in order.
     pub requests: Arc<Mutex<Vec<Value>>>,
@@ -41,7 +41,7 @@ pub struct FakeRootHelper {
 
 impl FakeRootHelper {
     /// Listens at `path`; `answer` is called for each request, in order.
-    pub fn spawn(path: &Path, answer: impl FnMut(&Value) -> Answer + Send + 'static) -> Self {
+    pub(crate) fn spawn(path: &Path, answer: impl FnMut(&Value) -> Answer + Send + 'static) -> Self {
         let _ = std::fs::remove_file(path);
         let listener = UnixListener::bind(path).unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -135,15 +135,15 @@ impl FakeRootHelper {
 
     /// A stand-in that says yes to every act, answering with the action or
     /// command it was asked for and the thread Lever tagged it with.
-    pub fn always_yes(path: &Path) -> Self {
+    pub(crate) fn always_yes(path: &Path) -> Self {
         Self::spawn(path, |request| Answer::Yes(echo(request)))
     }
 
-    pub fn requests(&self) -> Vec<Value> {
+    pub(crate) fn requests(&self) -> Vec<Value> {
         self.requests.lock().unwrap().clone()
     }
 
-    pub fn wait_for_requests(&self, count: usize) -> Vec<Value> {
+    pub(crate) fn wait_for_requests(&self, count: usize) -> Vec<Value> {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let requests = self.requests();
@@ -159,7 +159,7 @@ impl FakeRootHelper {
         }
     }
 
-    pub fn wait_for_withdrawn(&self, count: usize) -> Vec<Value> {
+    pub(crate) fn wait_for_withdrawn(&self, count: usize) -> Vec<Value> {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let gone = self.withdrawn.lock().unwrap().clone();
@@ -174,7 +174,7 @@ impl FakeRootHelper {
 
 /// What the stand-in answers yes with: `action` as "<thing>_<act>" (or
 /// "command"), and the `thread` Lever tagged the request with.
-pub fn echo(request: &Value) -> Value {
+pub(crate) fn echo(request: &Value) -> Value {
     let act = &request["act"];
     let action = match act["kind"].as_str() {
         Some("action") => format!(
@@ -189,7 +189,7 @@ pub fn echo(request: &Value) -> Value {
 }
 
 /// The act's result in a tool's text: the JSON after "Result: ".
-pub fn result_of(text: &str) -> Value {
+pub(crate) fn result_of(text: &str) -> Value {
     let line = text
         .lines()
         .find_map(|line| line.strip_prefix("Result: "))

@@ -791,16 +791,16 @@ impl Service {
                 let wayland_display = self.thread_wayland_socket(&thread_id, log);
                 self.sync_fulcrum_wayland_generation();
                 let turn = self.turns.working_turns.get(&thread_id).map(|t| t.turn);
-                self.pending_actions.spawn(
+                self.pending_actions.spawn(super::ActionInvocationRequest {
                     peer_id,
                     thread_id,
                     turn,
                     bin,
                     action,
-                    arguments.clone(),
+                    arguments: arguments.clone(),
                     cgroup_dir,
                     wayland_display,
-                );
+                });
                 RequestOutcome {
                     reply: None,
                     subscribe: None,
@@ -933,7 +933,7 @@ fn parse_input_tool_args(tool: &str, arguments: &Value) -> Result<PendingInputOp
     if id.len() > 64 {
         return Err(format!("{tool} 'id' exceeds 64 bytes."));
     }
-    if !super::turns::is_valid_window_id(&id) {
+    if !super::coords::is_valid_window_id(&id) {
         let guidance = if tool == mcp::TOOL_ZOOM {
             "Zoom targets an open app window; call desktop_context to find a window ID and capture(id=\"0x...\") first."
         } else {

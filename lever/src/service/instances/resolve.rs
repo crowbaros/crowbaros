@@ -1,0 +1,491 @@
+//! Harness instance resolution, configuration/secret loading, and status snapshots.
+
+use super::super::Service;
+use super::super::wire::{ACTIVITY, Broadcast, RequestOutcome, error_outcome, store_failed, to_wire};
+use crate::harness::{HarnessConfig, ModelCatalog};
+use crate::keyring::{KEYRING_LOCKED_DETAIL, KeyringError};
+use crate::log::Log;
+use crate::probe::ProbeResult;
+use crate::settings;
+use crate::store::ThreadMeta;
+use crowbar_ipc::protocol::{
+    HarnessInfo, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceState, InstancesSnapshot, LastPick,
+    ModelInfo, NewThreadStart,
+};
+
+impl Service {
+    pub(in super::super) fn refuse_if_settings_error(&self) -> Option<RequestOutcome> {
+        self.instances.settings.error().map(|err| {
+            error_outcome(
+                "settings-error",
+                &format!("Fix Lever's settings file before changing settings: {err}"),
+            )
+        })
+    }
+
+    pub(in super::super) fn instances_broadcast(&self) -> Broadcast {
+        Broadcast {
+            thread_id: ACTIVITY.to_string(),
+            message: to_wire(&crowbar_ipc::protocol::Event::Instances(self.instances_snapshot())),
+        }
+    }
+
+    /// Builds the wire status of one instance from its config + latest probe.
+    pub(in super::super) fn instance_status(&self, inst: &HarnessInstanceConfig) -> HarnessInstanceStatus {
+        let probe = self
+            .instances
+            .probed
+            .get(&inst.id)
+            .cloned()
+            .unwrap_or(if !inst.enabled {
+                ProbeResult {
+                    installed: false,
+                    state: InstanceState::Off,
+                    version: None,
+                    signed_in_as: None,
+                    state_detail: None,
+                    sensitive_env_set: Vec::new(),
+                    keyring_locked: !inst.sensitive_env.is_empty(),
+                    keyring_probed: inst.sensitive_env.is_empty(),
+                }
+            } else {
+                ProbeResult {
+                    installed: true,
+                    state: match inst.kind {
+                        HarnessKind::Acp => InstanceState::Ready,
+                        HarnessKind::OpenCode | HarnessKind::ClaudeCode => InstanceState::NotSignedIn,
+                    },
+                    version: None,
+                    signed_in_as: None,
+                    state_detail: None,
+                    sensitive_env_set: Vec::new(),
+                    keyring_locked: !inst.sensitive_env.is_empty(),
+                    keyring_probed: inst.sensitive_env.is_empty(),
+                }
+            });
+        let mut state = probe.state;
+        let mut state_detail = probe.state_detail;
+        let keyring_locked = !inst.sensitive_env.is_empty() && probe.keyring_locked;
+        if inst.enabled
+            && keyring_locked
+            && !matches!(
+                state,
+                InstanceState::NotInstalled | InstanceState::UnsupportedVersion | InstanceState::Off
+            )
+        {
+            state = InstanceState::Locked;
+            if state_detail.is_none() {
+                state_detail = Some(KEYRING_LOCKED_DETAIL.to_string());
+            }
+        }
+        // Treat OpenCode as signed in once a live session reports non-empty Models, even before disk credentials appear.
+        if inst.kind == HarnessKind::OpenCode
+            && state == InstanceState::NotSignedIn
+            && self.instance_provider_models_seen(&inst.id)
+        {
+            state = InstanceState::SignedIn;
+        }
+        let sensitive_env_set = if keyring_locked {
+            Vec::new()
+        } else {
+            probe
+                .sensitive_env_set
+                .into_iter()
+                .filter(|k| inst.sensitive_env.contains(k))
+                .collect()
+        };
+        HarnessInstanceStatus {
+            config: inst.clone(),
+            builtin: settings::is_builtin(&inst.id),
+            installed: probe.installed,
+            state,
+            version: probe.version,
+            signed_in_as: probe.signed_in_as,
+            state_detail,
+            sensitive_env_set,
+            keyring_locked,
+        }
+    }
+
+    /// Full snapshot returned by `instances`, `check-instances`, and `Event::Instances`.
+    pub(in super::super) fn instances_snapshot(&self) -> InstancesSnapshot {
+        let settings = self.instances.settings.settings();
+        let instances = settings
+            .instances
+            .iter()
+            .map(|inst| self.instance_status(inst))
+            .collect();
+        InstancesSnapshot {
+            instances,
+            new_thread: settings.new_thread.clone(),
+            last_pick: self.instances.last_pick.clone(),
+            titles: settings.titles.clone(),
+            settings_path: self.instances.settings.path_string(),
+            settings_error: self.instances.settings.error().map(str::to_string),
+        }
+    }
+
+    /// Enabled instances formatted as `HarnessInfo` entries for `status`.
+    pub(in super::super) fn enabled_harness_infos(&self) -> Vec<HarnessInfo> {
+        self.instances
+            .settings
+            .settings()
+            .enabled_instances()
+            .map(|inst| {
+                let st = self.instance_status(inst);
+                HarnessInfo {
+                    id: inst.id.clone(),
+                    name: inst.name.clone(),
+                    kind: Some(inst.kind),
+                    accent: (!inst.accent.is_empty()).then(|| inst.accent.clone()),
+                    state: Some(st.state),
+                }
+            })
+            .collect()
+    }
+
+    pub(in super::super) fn instance_config(&self, id: &str) -> Option<&HarnessInstanceConfig> {
+        self.instances.settings.settings().instance(id)
+    }
+
+    /// Resolves a launch-ready [`HarnessConfig`] for `id`, reading any
+    /// `sensitive_env` values from the keyring right before spawning.
+    pub(in super::super) fn resolve_harness_config(&self, id: &str) -> Result<HarnessConfig, KeyringError> {
+        let Some(inst) = self.instance_config(id) else {
+            return Err(KeyringError::Failed(format!(
+                "Harness instance '{id}' is not configured."
+            )));
+        };
+        if inst.sensitive_env.is_empty() {
+            return Ok(settings::to_harness_config(inst));
+        }
+        let secrets = self.instances.keyring.read_env(&inst.id, &inst.sensitive_env)?;
+        Ok(settings::to_harness_config_with_secrets(inst, &secrets))
+    }
+
+    /// Returns the ID of the default instance when a client omits `instance`.
+    /// Preference order:
+    /// 1. Configured `new_thread.instance` (if present and enabled).
+    /// 2. `last_pick.instance` (if still present and enabled).
+    /// 3. First enabled instance in settings.
+    pub(in super::super) fn default_instance_id(&self) -> Option<String> {
+        let settings = self.instances.settings.settings();
+        if let Some(id) = settings.new_thread.instance.as_deref()
+            && settings.instance(id).is_some_and(|i| i.enabled)
+        {
+            return Some(id.to_string());
+        }
+        if let Some(id) = self.instances.last_pick.instance.as_deref()
+            && settings.instance(id).is_some_and(|i| i.enabled)
+        {
+            return Some(id.to_string());
+        }
+        settings.enabled_instances().next().map(|i| i.id.clone())
+    }
+
+    /// Resolves the target OpenCode instance for `set-free-models` when no
+    /// `instance` is specified: prefers the active default instance if it is an
+    /// enabled OpenCode, else built-in `opencode` if enabled, else any enabled
+    /// OpenCode, else built-in `opencode`, else any OpenCode.
+    pub(in super::super) fn default_opencode_instance_id(&self) -> Option<String> {
+        let settings = self.instances.settings.settings();
+        if let Some(id) = self.default_instance_id()
+            && settings
+                .instance(&id)
+                .is_some_and(|i| i.enabled && i.kind == HarnessKind::OpenCode)
+        {
+            return Some(id);
+        }
+        if settings
+            .instance(settings::OPENCODE_INSTANCE_ID)
+            .is_some_and(|i| i.enabled && i.kind == HarnessKind::OpenCode)
+        {
+            return Some(settings::OPENCODE_INSTANCE_ID.to_string());
+        }
+        settings
+            .instances
+            .iter()
+            .find(|i| i.kind == HarnessKind::OpenCode && i.enabled)
+            .or_else(|| {
+                settings
+                    .instance(settings::OPENCODE_INSTANCE_ID)
+                    .filter(|i| i.kind == HarnessKind::OpenCode)
+            })
+            .or_else(|| settings.instances.iter().find(|i| i.kind == HarnessKind::OpenCode))
+            .map(|i| i.id.clone())
+    }
+
+    /// Resolves an instance ID that is ready to run a harness process using
+    /// cached probe state (never blocking Lever's `poll(2)` loop on D-Bus), or
+    /// returns a clear refusal explaining why it cannot run.
+    pub(in super::super) fn resolve_runnable_instance(
+        &self,
+        id: &str,
+        for_existing_thread: bool,
+        recorded_name: Option<&str>,
+    ) -> Result<HarnessInstanceConfig, RequestOutcome> {
+        self.resolve_runnable_instance_inner(id, for_existing_thread, recorded_name, false)
+    }
+
+    /// Like [`Self::resolve_runnable_instance`], but for `send`, which reads
+    /// the keyring right before creating the thread/turn when launching a
+    /// harness. Allows proceeding if the cached `Locked` state came only from
+    /// an unprobed `quick_probe` at startup so `send` does not falsely fail
+    /// while the initial probe finishes.
+    pub(in super::super) fn resolve_send_instance(
+        &self,
+        id: &str,
+        for_existing_thread: bool,
+        recorded_name: Option<&str>,
+    ) -> Result<HarnessInstanceConfig, RequestOutcome> {
+        self.resolve_runnable_instance_inner(id, for_existing_thread, recorded_name, true)
+    }
+
+    fn resolve_runnable_instance_inner(
+        &self,
+        id: &str,
+        for_existing_thread: bool,
+        recorded_name: Option<&str>,
+        allow_unprobed_keyring: bool,
+    ) -> Result<HarnessInstanceConfig, RequestOutcome> {
+        let Some(inst) = self.instance_config(id) else {
+            if for_existing_thread {
+                let label = recorded_name.unwrap_or(id);
+                return Err(error_outcome(
+                    "instance-removed",
+                    &format!("This thread's harness '{label}' was removed."),
+                ));
+            }
+            return Err(error_outcome(
+                "no-instance",
+                &format!("There is no harness instance '{id}'."),
+            ));
+        };
+        if !inst.enabled {
+            let msg = if for_existing_thread {
+                format!("This thread's harness '{}' is switched off.", inst.name)
+            } else {
+                format!("Harness instance '{}' is switched off.", inst.name)
+            };
+            return Err(error_outcome("instance-off", &msg));
+        }
+        let st = self.instance_status(inst);
+        let keyring_probed = self
+            .instances
+            .probed
+            .get(&inst.id)
+            .map_or_else(|| inst.sensitive_env.is_empty(), |p| p.keyring_probed);
+        match st.state {
+            InstanceState::NotInstalled => {
+                return Err(error_outcome(
+                    "not-installed",
+                    &format!("Harness instance '{}' is not installed ({}).", inst.name, inst.program),
+                ));
+            }
+            InstanceState::UnsupportedVersion => {
+                let detail = st
+                    .state_detail
+                    .unwrap_or_else(|| format!("Harness instance '{}' is an unsupported version.", inst.name));
+                return Err(error_outcome("unsupported-version", &detail));
+            }
+            InstanceState::Locked => {
+                if !allow_unprobed_keyring || keyring_probed {
+                    return Err(error_outcome(
+                        "locked",
+                        &format!(
+                            "Harness instance '{}' is locked until the keyring is unlocked.",
+                            inst.name
+                        ),
+                    ));
+                }
+            }
+            InstanceState::Off => {
+                return Err(error_outcome(
+                    "instance-off",
+                    &format!("Harness instance '{}' is switched off.", inst.name),
+                ));
+            }
+            InstanceState::NotSignedIn | InstanceState::SignedIn | InstanceState::Ready => {}
+        }
+        Ok(inst.clone())
+    }
+
+    /// Updates cached sign-in status for `instance_id` when a live harness
+    /// session reports who is signed in (ADR 0064).
+    pub(in super::super) fn note_harness_signed_in_as(
+        &mut self,
+        instance_id: &str,
+        who: Option<&str>,
+    ) -> Vec<Broadcast> {
+        let Some(who) = who.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Vec::new();
+        };
+        let Some(probe) = self.instances.probed.get_mut(instance_id) else {
+            return Vec::new();
+        };
+        if matches!(
+            probe.state,
+            InstanceState::NotInstalled
+                | InstanceState::UnsupportedVersion
+                | InstanceState::Off
+                | InstanceState::Locked
+        ) {
+            return Vec::new();
+        }
+        let next_who = Some(who.to_string());
+        if probe.state == InstanceState::SignedIn && probe.signed_in_as == next_who {
+            return Vec::new();
+        }
+        probe.state = InstanceState::SignedIn;
+        probe.signed_in_as = next_who;
+        vec![self.instances_broadcast()]
+    }
+
+    /// Resolves which harness instance ID owns an existing thread, including
+    /// legacy threads recorded before `harness_instance` existed.
+    pub(in super::super) fn resolve_thread_instance(&self, meta: &ThreadMeta) -> Option<String> {
+        if let Some(id) = meta.harness_instance.as_deref().filter(|s| !s.is_empty()) {
+            return Some(id.to_string());
+        }
+        let settings = self.instances.settings.settings();
+        if let Some(name) = meta.harness_name.as_deref()
+            && let Some(found) = settings.instances.iter().find(|i| i.name.eq_ignore_ascii_case(name))
+        {
+            return Some(found.id.clone());
+        }
+        if settings.instance(settings::OPENCODE_INSTANCE_ID).is_some() {
+            return Some(settings::OPENCODE_INSTANCE_ID.to_string());
+        }
+        self.default_instance_id()
+    }
+
+    /// Resolves the display name of a thread's harness instance (preferring
+    /// the current instance's name if present, else the recorded name).
+    pub(in super::super) fn resolve_thread_harness_name(
+        &self,
+        instance_id: Option<&str>,
+        stored_name: Option<&str>,
+    ) -> Option<String> {
+        if let Some(id) = instance_id
+            && let Some(inst) = self.instance_config(id)
+        {
+            return Some(inst.name.clone());
+        }
+        stored_name
+            .map(str::to_string)
+            .or_else(|| instance_id.map(str::to_string))
+    }
+
+    /// Resolves which instance a query op (`models`, `efforts`, `commands`)
+    /// targets: explicit `instance` field, else default instance.
+    pub(in super::super) fn resolve_query_instance(
+        &self,
+        requested: Option<&str>,
+    ) -> Result<HarnessInstanceConfig, RequestOutcome> {
+        if let Some(id) = requested {
+            return self.resolve_runnable_instance(id, false, None);
+        }
+        let Some(id) = self.default_instance_id() else {
+            return Err(error_outcome("no-harness", "No harness is available."));
+        };
+        self.resolve_runnable_instance(&id, false, None)
+    }
+
+    /// Persists the person's last pick (instance, model, effort) to SQLite.
+    pub(in super::super) fn update_last_pick(
+        &mut self,
+        instance: Option<&str>,
+        model: Option<&str>,
+        effort: Option<Option<&str>>,
+        log: &mut Log,
+    ) {
+        let mut next = self.instances.last_pick.clone();
+        if let Some(inst) = instance
+            && next.instance.as_deref() != Some(inst)
+        {
+            next.instance = Some(inst.to_string());
+            next.model = None;
+            next.effort = None;
+        }
+        if let Some(m) = model
+            && next.model.as_deref() != Some(m)
+        {
+            next.model = Some(m.to_string());
+            next.effort = None;
+        }
+        if let Some(e) = effort {
+            next.effort = e.map(str::to_string);
+        }
+        if next != self.instances.last_pick {
+            self.instances.last_pick = next.clone();
+            if let Err(err) = self.store.set_last_pick(&next) {
+                store_failed(log, &err);
+            }
+        }
+    }
+
+    pub(in super::super) fn last_pick(&self) -> &LastPick {
+        &self.instances.last_pick
+    }
+
+    pub(in super::super) fn new_thread_start(&self) -> &NewThreadStart {
+        &self.instances.settings.settings().new_thread
+    }
+
+    /// Applies an instance's Model customizations (added Models, hidden
+    /// filter, starred flag, and custom ordering) to a raw harness catalog.
+    pub(in super::super) fn customized_models_for(
+        &self,
+        instance_id: &str,
+        catalog: &ModelCatalog,
+        include_hidden: bool,
+    ) -> Vec<ModelInfo> {
+        let cfg = self.instance_config(instance_id).map(|i| &i.models);
+        let mut models: Vec<ModelInfo> = catalog
+            .models
+            .iter()
+            .map(|m| ModelInfo {
+                id: m.id.clone(),
+                name: m.name.clone(),
+                provider: m.provider.as_ref().map(|(id, _)| id.clone()),
+                provider_name: m.provider.as_ref().map(|(_, name)| name.clone()),
+                starred: false,
+                added: false,
+            })
+            .collect();
+        let Some(cfg) = cfg else {
+            return models;
+        };
+        for added in &cfg.added {
+            if !models.iter().any(|m| m.id == added.id) {
+                models.push(ModelInfo {
+                    id: added.id.clone(),
+                    name: added.name.clone(),
+                    provider: added.provider.clone(),
+                    provider_name: added.provider_name.clone(),
+                    starred: false,
+                    added: true,
+                });
+            }
+        }
+        if !include_hidden && !cfg.hidden.is_empty() {
+            models.retain(|m| !cfg.hidden.iter().any(|h| h == &m.id));
+        }
+        for m in &mut models {
+            if cfg.starred.iter().any(|s| s == &m.id) {
+                m.starred = true;
+            }
+        }
+        if !cfg.order.is_empty() {
+            let mut ordered = Vec::with_capacity(models.len());
+            for id in &cfg.order {
+                if let Some(pos) = models.iter().position(|m| &m.id == id) {
+                    ordered.push(models.remove(pos));
+                }
+            }
+            ordered.extend(models);
+            models = ordered;
+        }
+        models
+    }
+}

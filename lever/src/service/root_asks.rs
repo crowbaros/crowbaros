@@ -18,6 +18,7 @@
 
 use super::Service;
 use super::wire::{Effects, PeerReply, RequestOutcome, unix_now};
+use crate::actions::IN_TURN_ROOT_WAIT;
 use crate::log::{Event, Log};
 use crate::store::RootAskRecord;
 use crate::sys;
@@ -29,18 +30,15 @@ use std::io::{Read, Write};
 use std::net::Shutdown;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-/// How long a thread's tool waits within its turn for the person's answer
-/// and the act, before the act is parked. Inside the MCP bridge's 210 s.
-pub const IN_TURN_ROOT_WAIT: Duration = Duration::from_secs(170);
 /// Most acts as root one thread may have waiting at once.
-pub const MAX_ROOT_ASKS_PER_THREAD: usize = 4;
+pub(crate) const MAX_ROOT_ASKS_PER_THREAD: usize = 4;
 /// Most acts as root waiting across every thread: the root helper serves
 /// others too.
-pub const MAX_ROOT_ASKS: usize = 8;
+pub(crate) const MAX_ROOT_ASKS: usize = 8;
 /// How much of an act's output a thread is told: the end of it.
 const MAX_OUTPUT_TAIL: usize = 4096;
 /// How often Lever tries again to send the acts its record keeps, while the
@@ -464,11 +462,6 @@ impl Service {
         self.root_asks.in_turn_wait = wait;
     }
 
-    /// The root helper socket Lever reaches.
-    pub fn root_helper_socket(&self) -> &Path {
-        &self.root_asks.socket
-    }
-
     pub(super) fn root_ask_wake_fd(&self) -> Option<RawFd> {
         self.root_asks.wake_fd()
     }
@@ -505,13 +498,14 @@ impl Service {
             ),
         };
         let thread_tag = Some(thread_id.to_string());
-        let request = match acts.len() {
-            1 => RootRequest::Act {
-                act: acts.into_iter().next().expect("one act"),
+        let mut iter = acts.into_iter();
+        let request = match (iter.next(), iter.next()) {
+            (Some(act), None) => RootRequest::Act {
+                act,
                 thread_id: thread_tag,
             },
-            _ => RootRequest::Batch {
-                acts,
+            (first, second) => RootRequest::Batch {
+                acts: first.into_iter().chain(second).chain(iter).collect(),
                 thread_id: thread_tag,
             },
         };
@@ -661,7 +655,17 @@ impl Service {
             Ok(Some((turn, _, _))) => turn,
             _ => 0,
         };
-        self.queue(None, thread_id, turn, text, false, None, log)
+        self.queue(
+            super::queue::QueuedMessage {
+                peer_id: None,
+                thread_id,
+                turn,
+                text,
+                from_surface: false,
+                attached_shares: None,
+            },
+            log,
+        )
     }
 
     /// Withdraws every act as root of `thread_id`: the root helper cancels

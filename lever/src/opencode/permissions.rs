@@ -1,0 +1,457 @@
+//! OpenCode Ask-first agent rules, config merging, and MCP server registration.
+
+use super::discoverer::env_var;
+use super::jsonc::parse_jsonc;
+use crate::mcp::{self, McpServerSpec};
+use serde_json::{Map, Value, json};
+use std::path::PathBuf;
+
+/// OpenCode MCP request timeout (5 minutes) so inline Share ask cards and
+/// paced Agent input ops never trip OpenCode's 5-second default timeout.
+pub(super) const OPENCODE_MCP_TIMEOUT_MS: u64 = 300_000;
+/// OpenCode `_meta` key identifying the calling native session on shared MCP servers.
+const OPENCODE_MCP_META_SESSION_KEY: &str = "ai.opencode/sessionID";
+
+/// The OpenCode agent that is Lever's Ask first mode.
+pub(crate) const ASK_FIRST_AGENT: &str = "crowbar-ask-first";
+/// Subagents Lever adds to OpenCode so Ask first subagents ask before commands,
+/// edits, or Lever tools instead of inheriting OpenCode's unrestricted built-in
+/// `general` and `explore` subagents.
+pub(super) const ASK_FIRST_GENERAL_SUBAGENT: &str = "crowbar-ask-first-general";
+pub(super) const ASK_FIRST_EXPLORE_SUBAGENT: &str = "crowbar-ask-first-explore";
+
+/// What a rule does.
+const ASK: &str = "ask";
+const ALLOW: &str = "allow";
+const DENY: &str = "deny";
+
+/// The settings documents OpenCode reads for every directory, in its order,
+/// with the environment the harness is given (`env`, where a key is set
+/// there) over Lever's own. `content` is `OPENCODE_CONFIG_CONTENT` as the
+/// harness would have it before Lever adds to it.
+pub(crate) fn person_settings(env: &[(String, String)], content: Option<&str>) -> Vec<Value> {
+    let var = |key: &str| env_var(env, key);
+    let config_dir = var("OPENCODE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| var("XDG_CONFIG_HOME").map(|x| PathBuf::from(x).join("opencode")))
+        .or_else(|| var("HOME").map(|h| PathBuf::from(h).join(".config/opencode")));
+    let mut files: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = config_dir {
+        files.push(dir.join("opencode.json"));
+        files.push(dir.join("opencode.jsonc"));
+    }
+    files.extend(var("OPENCODE_CONFIG").map(PathBuf::from));
+    let mut documents: Vec<Value> = files
+        .iter()
+        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .filter_map(|text| parse_jsonc(&text))
+        .collect();
+    documents.extend(content.and_then(parse_jsonc));
+    documents
+}
+
+/// Ask first's rules for one of OpenCode's permissions: ask before all,
+/// then the person's own rules for it, in their order. `action` is its name
+/// as OpenCode has it now (`shell`, `edit`), and a rule whose action is a
+/// pattern that matches it (`*`, `sh*`) is one for it too. Settings give
+/// rules as `permission` (a rule for everything, or a rule or rules by
+/// pattern for each action by its name, older names renamed as OpenCode
+/// renames them) or as `permissions` (a list of action, resource, and
+/// effect). A rule of the person's that allows
+/// everything is the one Ask first takes the place of, and asks.
+fn rules_for(documents: &[Value], agent_name: &str, action: &str) -> Value {
+    rules_for_with_default(documents, agent_name, action, ASK)
+}
+
+/// Rules for a read-only or Fulcrum-guarded Lever tool that Ask first allows
+/// by default while still honoring any explicit rule in the person's OpenCode
+/// configuration.
+fn rules_for_default_allow(documents: &[Value], agent_name: &str, action: &str) -> Value {
+    rules_for_with_default(documents, agent_name, action, ALLOW)
+}
+
+fn rules_for_with_default(documents: &[Value], agent_name: &str, action: &str, default_effect: &str) -> Value {
+    let named = |name: &str| matches_wildcard(action, name);
+    let mut rules: Vec<(String, String)> = Vec::new();
+    let mut collect_rules = |obj: &Value| {
+        match obj.get("permission") {
+            Some(Value::String(all)) => rules.push(("*".to_string(), all.clone())),
+            Some(Value::Object(by_name)) => {
+                for (_, rule) in by_name.iter().filter(|(name, _)| named(legacy_action(name))) {
+                    match rule {
+                        Value::String(effect) => rules.push(("*".to_string(), effect.clone())),
+                        Value::Object(patterns) => rules.extend(
+                            patterns
+                                .iter()
+                                .filter_map(|(pattern, effect)| Some((pattern.clone(), effect.as_str()?.to_string()))),
+                        ),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        for rule in obj.get("permissions").and_then(Value::as_array).into_iter().flatten() {
+            let field = |key: &str| rule.get(key).and_then(Value::as_str);
+            if let (Some(action), Some(effect)) = (field("action"), field("effect"))
+                && named(action)
+            {
+                rules.push((field("resource").unwrap_or("*").to_string(), effect.to_string()));
+            }
+        }
+    };
+    for document in documents {
+        collect_rules(document);
+    }
+    // Apply per-agent overrides after top-level rules without leaking primary-agent rules into subagents.
+    for document in documents {
+        if let Some(agent_cfg) = document.get("agent").and_then(|a| a.get(agent_name)) {
+            collect_rules(agent_cfg);
+        }
+    }
+    // Keep only the final occurrence of each pattern so last-match-wins holds after JSON key ordering.
+    let mut last: Vec<(String, String)> = Vec::new();
+    for (pattern, effect) in rules {
+        last.retain(|(p, _)| *p != pattern);
+        last.push((pattern, effect));
+    }
+    let mut out = Map::new();
+    if !last.iter().any(|(pattern, _)| pattern == "*") {
+        out.insert("*".to_string(), Value::from(default_effect));
+    }
+    for (pattern, effect) in last {
+        let effect = if default_effect == ASK && pattern == "*" && effect == ALLOW {
+            ASK.to_string()
+        } else {
+            effect
+        };
+        out.insert(pattern, Value::from(effect));
+    }
+    Value::Object(out)
+}
+
+/// The action a key of `permission` names, as OpenCode 2.4.1 renames its
+/// older names before it matches: only these names, and only whole.
+fn legacy_action(key: &str) -> &str {
+    match key {
+        "bash" => "shell",
+        "write" | "patch" | "apply_patch" => "edit",
+        other => other,
+    }
+}
+
+/// Whether `input` matches `pattern`, in which `*` stands for any run of
+/// characters and `?` for any one character, and nothing else is special.
+pub(super) fn matches_wildcard(input: &str, pattern: &str) -> bool {
+    let (text, pat): (Vec<char>, Vec<char>) = (input.chars().collect(), pattern.chars().collect());
+    let (mut t, mut p, mut star, mut from) = (0, 0, None, 0);
+    while t < text.len() {
+        if p < pat.len() && (pat[p] == '?' || pat[p] == text[t]) {
+            t += 1;
+            p += 1;
+        } else if p < pat.len() && pat[p] == '*' {
+            star = Some(p);
+            from = t;
+            p += 1;
+        } else if let Some(at) = star {
+            p = at + 1;
+            from += 1;
+            t = from;
+        } else {
+            return false;
+        }
+    }
+    pat[p..].iter().all(|c| *c == '*')
+}
+
+/// The Ask first agent's `permission`: it asks before a command, an edit, or
+/// non-root mutating Lever MCP tools (`crowbar_*`, `crowbar_make_project`, and
+/// generated OS actions with `mutates && !needs_root`), and allows read-only
+/// tools, Fulcrum-guarded share/input tools, and `needs_root` OS actions
+/// (which Fulcrum guards via the root helper per ADR 0054) by default, except
+/// where the person's own rules say otherwise. Concrete tool keys are emitted
+/// after `crowbar_*` so explicit rules and per-tool defaults take precedence
+/// over `crowbar_*`.
+#[cfg(test)]
+pub(crate) fn ask_first_permission(documents: &[Value]) -> Value {
+    ask_first_permission_for_with_actions(documents, ASK_FIRST_AGENT, &[])
+}
+
+fn ask_first_permission_for_with_actions(
+    documents: &[Value],
+    agent_name: &str,
+    actions: &[crate::actions::ActionPermission],
+) -> Value {
+    let mut permission = Map::new();
+    permission.insert("bash".to_string(), rules_for(documents, agent_name, "shell"));
+    permission.insert("edit".to_string(), rules_for(documents, agent_name, "edit"));
+    permission.insert("crowbar_*".to_string(), rules_for(documents, agent_name, "crowbar_*"));
+    let make_project = format!("{}_{}", crate::mcp::MCP_SERVER_NAME, crate::mcp::TOOL_MAKE_PROJECT);
+    permission.insert(make_project.clone(), rules_for(documents, agent_name, &make_project));
+    // Durable waits let the Agent schedule future work, so the thread mode gates them (ADR 0052).
+    let set_wait = format!("{}_{}", crate::mcp::MCP_SERVER_NAME, crate::mcp::TOOL_SET_WAIT);
+    permission.insert(set_wait.clone(), rules_for(documents, agent_name, &set_wait));
+    let desktop_context = format!("{}_{}", crate::mcp::MCP_SERVER_NAME, crate::mcp::TOOL_DESKTOP_CONTEXT);
+    permission.insert(
+        desktop_context.clone(),
+        rules_for_default_allow(documents, agent_name, &desktop_context),
+    );
+    for tool in [
+        crate::mcp::TOOL_READ_CLIPBOARD,
+        crate::mcp::TOOL_READ_SELECTION,
+        crate::mcp::TOOL_CAPTURE_WINDOW,
+        crate::mcp::TOOL_CAPTURE_DISPLAY,
+        crate::mcp::TOOL_CAPTURE,
+        crate::mcp::TOOL_CLICK,
+        crate::mcp::TOOL_DOUBLE_CLICK,
+        crate::mcp::TOOL_DRAG,
+        crate::mcp::TOOL_SCROLL,
+        crate::mcp::TOOL_TYPE,
+        crate::mcp::TOOL_KEY,
+        crate::mcp::TOOL_WAIT,
+        crate::mcp::TOOL_ZOOM,
+        crate::mcp::TOOL_READ_TERMINAL,
+        crate::mcp::TOOL_READ_TREE,
+        crate::mcp::TOOL_LIST_WAITS,
+        crate::mcp::TOOL_END_WAIT,
+        // Fulcrum guards root actions with its own ask (ADR 0054); avoid double-asking here.
+        crate::mcp::TOOL_RUN_AS_ROOT,
+        crate::mcp::TOOL_RUN_AS_ROOT_IN_ORDER,
+    ] {
+        let key = format!("{}_{tool}", crate::mcp::MCP_SERVER_NAME);
+        permission.insert(key.clone(), rules_for_default_allow(documents, agent_name, &key));
+    }
+    for action in actions {
+        let key = format!("{}_{}", crate::mcp::MCP_SERVER_NAME, action.tool_name);
+        // Root actions auto-allow (Fulcrum asks per ADR 0049/0054); non-root mutating actions follow thread mode.
+        let rules = if action.mutates && !action.needs_root {
+            rules_for(documents, agent_name, &key)
+        } else {
+            rules_for_default_allow(documents, agent_name, &key)
+        };
+        permission.insert(key, rules);
+    }
+    Value::Object(permission)
+}
+
+/// Builds OpenCode's spawn environment with self-update disabled, the Ask first
+/// agent injected via `OPENCODE_CONFIG_CONTENT`, and free hosted Models gated
+/// behind `free_hosted_models`.
+#[cfg(test)]
+pub(crate) fn build_harness_env(
+    extra: &[(String, String)],
+    existing_config_content: Option<&str>,
+    person: &[Value],
+    free_hosted_models: bool,
+) -> (Vec<(String, String)>, Vec<&'static str>) {
+    build_harness_env_with_mcp(extra, existing_config_content, person, free_hosted_models, None)
+}
+
+/// Like `build_harness_env`, also registering Lever's `crowbar` MCP server
+/// directly in `OPENCODE_CONFIG_CONTENT` with `codemode: false` so OpenCode
+/// exposes all `crowbar_*` tools as direct native tool calls (never truncated
+/// out of OpenCode's Code Mode catalog) with a generous timeout.
+pub(crate) fn build_harness_env_with_mcp(
+    extra: &[(String, String)],
+    existing_config_content: Option<&str>,
+    person: &[Value],
+    free_hosted_models: bool,
+    mcp_server: Option<&McpServerSpec>,
+) -> (Vec<(String, String)>, Vec<&'static str>) {
+    let mut env_set: Vec<(String, String)> = extra
+        .iter()
+        .filter(|(k, _)| {
+            k != "OPENCODE_CONFIG_CONTENT"
+                && k != "OPENCODE_DISABLE_FREE_MODELS"
+                && (free_hosted_models || k != "OPENCODE_DISABLE_MODELS_FETCH")
+        })
+        .cloned()
+        .collect();
+    env_set.push((
+        "OPENCODE_CONFIG_CONTENT".to_string(),
+        opencode_config_content_with_mcp(existing_config_content, person, mcp_server),
+    ));
+    let mut env_remove = Vec::new();
+    if free_hosted_models {
+        env_remove.push("OPENCODE_DISABLE_FREE_MODELS");
+    } else {
+        env_set.push(("OPENCODE_DISABLE_FREE_MODELS".to_string(), "1".to_string()));
+        env_set.push(("OPENCODE_DISABLE_MODELS_FETCH".to_string(), "1".to_string()));
+    }
+    (env_set, env_remove)
+}
+
+fn ask_first_primary_permission(person: &[Value], actions: &[crate::actions::ActionPermission]) -> Value {
+    let mut permission = ask_first_permission_for_with_actions(person, ASK_FIRST_AGENT, actions)
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let mut subagent = rules_for(person, ASK_FIRST_AGENT, "subagent")
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    // Route Ask first subagents through Lever's gated subagents unless all subagents are denied.
+    let denies_all_subagents = subagent.get("*").and_then(Value::as_str) == Some(DENY)
+        && subagent
+            .iter()
+            .next_back()
+            .is_some_and(|(k, v)| k == "*" && v.as_str() == Some(DENY));
+    if !denies_all_subagents {
+        subagent.insert("general".to_string(), Value::from(DENY));
+        subagent.insert("explore".to_string(), Value::from(DENY));
+        subagent.insert(ASK_FIRST_GENERAL_SUBAGENT.to_string(), Value::from(ALLOW));
+        subagent.insert(ASK_FIRST_EXPLORE_SUBAGENT.to_string(), Value::from(ALLOW));
+    }
+    permission.insert("subagent".to_string(), Value::Object(subagent));
+    Value::Object(permission)
+}
+
+fn ask_first_general_subagent_permission(person: &[Value], actions: &[crate::actions::ActionPermission]) -> Value {
+    let mut permission = ask_first_permission_for_with_actions(person, ASK_FIRST_GENERAL_SUBAGENT, actions)
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    permission.insert("question".to_string(), Value::from(DENY));
+    permission.insert("subagent".to_string(), Value::from(DENY));
+    Value::Object(permission)
+}
+
+fn ask_first_explore_subagent_permission(person: &[Value]) -> Value {
+    let mut permission = Map::new();
+    permission.insert("*".to_string(), Value::from(DENY));
+    permission.insert(
+        "bash".to_string(),
+        rules_for(person, ASK_FIRST_EXPLORE_SUBAGENT, "shell"),
+    );
+    permission.insert("grep".to_string(), Value::from(ALLOW));
+    permission.insert("glob".to_string(), Value::from(ALLOW));
+    permission.insert("webfetch".to_string(), Value::from(ALLOW));
+    permission.insert("websearch".to_string(), Value::from(ALLOW));
+    permission.insert(
+        "read".to_string(),
+        json!({
+            "*": "allow",
+            "*.env": "ask",
+            "*.env.*": "ask",
+            "*.env.example": "allow"
+        }),
+    );
+    permission.insert("external_directory".to_string(), Value::from(ALLOW));
+    permission.insert("subagent".to_string(), Value::from(DENY));
+    Value::Object(permission)
+}
+
+fn deny_ask_first_subagents(agents: &mut Map<String, Value>, name: &str) {
+    let mut agent = agents.get(name).and_then(Value::as_object).cloned().unwrap_or_default();
+    let mut permission = agent
+        .get("permission")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut subagent = match permission.get("subagent") {
+        Some(Value::Object(map)) => map.clone(),
+        Some(Value::String(effect)) => {
+            let mut map = Map::new();
+            map.insert("*".to_string(), Value::from(effect.as_str()));
+            map
+        }
+        _ => Map::new(),
+    };
+    subagent.insert(format!("{ASK_FIRST_AGENT}-*"), Value::from(DENY));
+    permission.insert("subagent".to_string(), Value::Object(subagent));
+    agent.insert("permission".to_string(), Value::Object(permission));
+    agents.insert(name.to_string(), Value::Object(agent));
+}
+
+/// Produces the `OPENCODE_CONFIG_CONTENT` JSON string: OpenCode's
+/// self-update switched off, and the Ask first agent, built from OpenCode's
+/// own permission settings, added and made the agent a session starts with.
+/// Ask first keeps the person's own rules for commands and edits (`person`,
+/// their settings documents). It merges into any existing JSON object from
+/// the environment, keeping the other agents there, and touches no file in
+/// the person's home.
+#[cfg(test)]
+pub(crate) fn opencode_config_content(existing: Option<&str>, person: &[Value]) -> String {
+    opencode_config_content_with_mcp(existing, person, None)
+}
+
+/// Like [`opencode_config_content`], also configuring `mcp_server` (when
+/// provided) under `"mcp"` with `"codemode": false` so all Lever tools stay
+/// directly callable rather than hidden behind OpenCode's Code Mode catalog.
+pub(crate) fn opencode_config_content_with_mcp(
+    existing: Option<&str>,
+    person: &[Value],
+    mcp_server: Option<&McpServerSpec>,
+) -> String {
+    let existing_doc = existing.and_then(parse_jsonc);
+    let mut map = existing_doc
+        .as_ref()
+        .and_then(|val| val.as_object().cloned())
+        .unwrap_or_default();
+    let effective_person: Vec<Value>;
+    let person_docs: &[Value] = match &existing_doc {
+        Some(doc) if person.last() != Some(doc) => {
+            effective_person = person.iter().cloned().chain(std::iter::once(doc.clone())).collect();
+            &effective_person
+        }
+        _ => person,
+    };
+    map.insert("update".to_string(), json!("disable"));
+    map.insert("default_agent".to_string(), json!(ASK_FIRST_AGENT));
+    let action_permissions = mcp_server.map(|s| s.action_permissions.as_slice()).unwrap_or(&[]);
+    let mut agents = map.get("agent").and_then(Value::as_object).cloned().unwrap_or_default();
+    agents.insert(
+        ASK_FIRST_AGENT.to_string(),
+        json!({
+            "mode": "primary",
+            "description": "Asks before it runs a command or edits a file.",
+            "permission": ask_first_primary_permission(person_docs, action_permissions),
+        }),
+    );
+    agents.insert(
+        ASK_FIRST_GENERAL_SUBAGENT.to_string(),
+        json!({
+            "mode": "subagent",
+            "description": "General-purpose agent for researching complex questions and executing multi-step tasks.",
+            "permission": ask_first_general_subagent_permission(person_docs, action_permissions),
+        }),
+    );
+    agents.insert(
+        ASK_FIRST_EXPLORE_SUBAGENT.to_string(),
+        json!({
+            "mode": "subagent",
+            "description": "Fast agent specialized for exploring codebases.",
+            "permission": ask_first_explore_subagent_permission(person_docs),
+        }),
+    );
+    deny_ask_first_subagents(&mut agents, "build");
+    deny_ask_first_subagents(&mut agents, "plan");
+    map.insert("agent".to_string(), Value::Object(agents));
+    if let Some(spec) = mcp_server {
+        let mut mcp_map = map.get("mcp").and_then(Value::as_object).cloned().unwrap_or_default();
+        let mut command = Vec::with_capacity(1 + spec.args.len());
+        command.push(spec.command.display().to_string());
+        command.extend(spec.args.iter().cloned());
+        let mut environment = Map::new();
+        for (k, v) in &spec.env {
+            if !v.is_empty() {
+                environment.insert(k.clone(), Value::String(v.clone()));
+            }
+        }
+        environment
+            .entry(mcp::ENV_MCP_META_SESSION_KEY.to_string())
+            .or_insert_with(|| Value::String(OPENCODE_MCP_META_SESSION_KEY.to_string()));
+        mcp_map.insert(
+            spec.name.clone(),
+            json!({
+                "type": "local",
+                "command": command,
+                "environment": Value::Object(environment),
+                "codemode": false,
+                "timeout": OPENCODE_MCP_TIMEOUT_MS,
+            }),
+        );
+        map.insert("mcp".to_string(), Value::Object(mcp_map));
+    }
+    Value::Object(map).to_string()
+}

@@ -520,7 +520,9 @@ impl Service {
         }
         let commands_probed = self.catalog.instance(&instance_id).is_some_and(|c| c.commands_probed);
         let probing = self.catalog.instance(&instance_id).is_some_and(|c| c.probe_wanted)
-            || self.probe_harness(&instance_id).is_some_and(|h| h.probing_models());
+            || self
+                .probe_harness(&instance_id)
+                .is_some_and(crate::harness::Harness::probing_models);
         if known.is_none() && !commands_probed && !probing && !self.any_free_models_stale_for(&instance_id) {
             self.read_what_the_harness_offers(&instance_id, log);
         }
@@ -866,7 +868,9 @@ impl Service {
         }
 
         if !self.turns.pending_session_resets.contains_key(thread_id)
-            && self.thread_harness(thread_id).is_some_and(|h| h.is_initialized())
+            && self
+                .thread_harness(thread_id)
+                .is_some_and(crate::harness::Harness::is_initialized)
             && let Some(session_id) = self
                 .thread_harness(thread_id)
                 .and_then(|h| h.session_for_thread(thread_id))

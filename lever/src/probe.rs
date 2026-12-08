@@ -8,11 +8,12 @@
 use crate::keyring::{KEYRING_LOCKED_DETAIL, Keyring, KeyringStatus, LockedKeyring};
 use crate::opencode;
 use crate::settings;
+use crate::sys::WakePipe;
 use crowbar_ipc::protocol::{HarnessInstanceConfig, HarnessKind, InstanceState};
 use rusqlite::{Connection, OpenFlags};
 use std::collections::HashMap;
 use std::io::{self, Read};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::RawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -725,8 +726,7 @@ enum ProbeMode {
 /// `poll(2)` loop over a self-pipe.
 pub struct ProbeRunner {
     prober: Arc<dyn InstanceProber>,
-    read_fd: OwnedFd,
-    write_fd: Arc<OwnedFd>,
+    wake: WakePipe,
     pending: Arc<Mutex<Option<ProbeBatch>>>,
     next_gen: u64,
     in_flight_gen: Option<u64>,
@@ -735,18 +735,10 @@ pub struct ProbeRunner {
 
 impl ProbeRunner {
     pub fn new(prober: Box<dyn InstanceProber>) -> io::Result<Self> {
-        let mut fds = [0 as RawFd; 2];
-        // SAFETY: `fds` is a valid two-element array for `pipe2`.
-        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: `pipe2` returned two owned descriptors.
-        let read_fd = unsafe { OwnedFd::from_raw_fd(fds[0]) };
-        let write_fd = Arc::new(unsafe { OwnedFd::from_raw_fd(fds[1]) });
+        let wake = WakePipe::new()?;
         Ok(Self {
             prober: Arc::from(prober),
-            read_fd,
-            write_fd,
+            wake,
             pending: Arc::new(Mutex::new(None)),
             next_gen: 0,
             in_flight_gen: None,
@@ -755,7 +747,7 @@ impl ProbeRunner {
     }
 
     pub fn fd(&self) -> RawFd {
-        self.read_fd.as_raw_fd()
+        self.wake.fd()
     }
 
     pub fn in_flight(&self) -> bool {
@@ -808,7 +800,7 @@ impl ProbeRunner {
         self.in_flight_gen = Some(generation);
         let prober = Arc::clone(&self.prober);
         let pending = Arc::clone(&self.pending);
-        let write_fd = Arc::clone(&self.write_fd);
+        let wake = self.wake.sender();
         let spawned = std::thread::Builder::new()
             .name("lever-probe".to_string())
             .spawn(move || {
@@ -835,11 +827,7 @@ impl ProbeRunner {
                 if let Ok(mut guard) = pending.lock() {
                     *guard = Some(ProbeBatch { generation, results });
                 }
-                let byte = 1u8;
-                // SAFETY: writing one byte to an owned non-blocking pipe descriptor.
-                unsafe {
-                    let _ = libc::write(write_fd.as_raw_fd(), (&raw const byte).cast(), 1);
-                }
+                wake.wake();
             });
         if spawned.is_err() {
             // Notify poll loop on spawn failure so waiting callers are never stranded.
@@ -852,25 +840,14 @@ impl ProbeRunner {
                     },
                 });
             }
-            let byte = 1u8;
-            // SAFETY: writing one byte to an owned non-blocking pipe descriptor.
-            unsafe {
-                let _ = libc::write(self.write_fd.as_raw_fd(), (&raw const byte).cast(), 1);
-            }
+            self.wake.sender().wake();
         }
     }
 
     /// Drains the wake pipe, returns any completed batch, and starts a queued
     /// follow-up probe if one arrived while this batch ran.
     pub fn take_result(&mut self) -> Option<ProbeBatch> {
-        let mut buf = [0u8; 64];
-        loop {
-            // SAFETY: draining an owned non-blocking pipe descriptor.
-            let n = unsafe { libc::read(self.read_fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
-            if n <= 0 {
-                break;
-            }
-        }
+        self.wake.drain();
         let batch = self.pending.lock().ok().and_then(|mut g| g.take())?;
         self.in_flight_gen = None;
         if let Some((next_mode, next_instances)) = self.queued.take() {

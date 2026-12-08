@@ -88,6 +88,7 @@ pub struct RequestOutcome {
 }
 
 /// Serializes any typed `crowbar-ipc` wire message to a JSON `Value`.
+#[expect(clippy::expect_used, reason = "wire protocol messages are always JSON-serializable")]
 pub(super) fn to_wire<T: Serialize>(msg: &T) -> Value {
     serde_json::to_value(msg).expect("wire protocol message always serializes to JSON")
 }
@@ -126,14 +127,18 @@ pub(super) fn error_outcome(code: &str, message: &str) -> RequestOutcome {
     }
 }
 
+pub(super) fn error_json_for_request(code: &str, message: &str, request: &str) -> Value {
+    to_wire(&wire::Reply::Error {
+        code: code.to_string(),
+        message: message.to_string(),
+        request: Some(request.to_string()),
+        thread: None,
+    })
+}
+
 pub(super) fn error_outcome_for_request(code: &str, message: &str, request: &str) -> RequestOutcome {
     RequestOutcome {
-        reply: Some(to_wire(&wire::Reply::Error {
-            code: code.to_string(),
-            message: message.to_string(),
-            request: Some(request.to_string()),
-            thread: None,
-        })),
+        reply: Some(error_json_for_request(code, message, request)),
         subscribe: None,
         broadcasts: Vec::new(),
     }

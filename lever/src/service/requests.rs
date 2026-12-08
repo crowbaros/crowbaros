@@ -12,6 +12,20 @@ use crowbar_ipc::protocol::RequestQuestion;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+pub(super) struct RecordedRequest<'a> {
+    pub(super) thread_id: &'a str,
+    pub(super) harness_subagent_id: Option<&'a str>,
+    pub(super) subagent_title: Option<&'a str>,
+    pub(super) handle: u64,
+    pub(super) harness_call_id: &'a str,
+    pub(super) kind: Option<&'a str>,
+    pub(super) title: &'a str,
+    pub(super) detail: Option<&'a str>,
+    pub(super) path: Option<&'a str>,
+    pub(super) answers: &'a [(String, String)],
+    pub(super) questions: &'a [RequestQuestion],
+}
+
 impl Service {
     pub(super) fn handle_answer(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
         let Some(thread_id) = value.get("thread").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
@@ -164,22 +178,20 @@ impl Service {
     /// Keeps a request the harness asked, and tells who watches its thread.
     /// A request the database does not take is answered `cancelled`: what the
     /// record cannot hold, nobody could answer after a restart either.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn record_request(
-        &mut self,
-        thread_id: &str,
-        harness_subagent_id: Option<&str>,
-        subagent_title: Option<&str>,
-        handle: u64,
-        harness_call_id: &str,
-        kind: Option<&str>,
-        title: &str,
-        detail: Option<&str>,
-        path: Option<&str>,
-        answers: &[(String, String)],
-        questions: &[RequestQuestion],
-        log: &mut Log,
-    ) -> Effects {
+    pub(super) fn record_request(&mut self, req: RecordedRequest<'_>, log: &mut Log) -> Effects {
+        let RecordedRequest {
+            thread_id,
+            harness_subagent_id,
+            subagent_title,
+            handle,
+            harness_call_id,
+            kind,
+            title,
+            detail,
+            path,
+            answers,
+            questions,
+        } = req;
         let mut effects = Effects::default();
         // Reject requests on deleting/stopped turns or subagents; older-turn subagents stay allowed unless their turn stopped.
         let stopped_turn = self

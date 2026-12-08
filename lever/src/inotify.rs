@@ -10,7 +10,7 @@ use std::path::Path;
 
 /// One event as the kernel gave it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RawEvent {
+pub(crate) struct RawEvent {
     pub wd: i32,
     pub mask: u32,
     /// The entry in the watched directory, when the event is about one.
@@ -19,7 +19,7 @@ pub struct RawEvent {
 
 /// What one read returned.
 #[derive(Debug, Default)]
-pub struct Batch {
+pub(crate) struct Batch {
     pub events: Vec<RawEvent>,
     /// The kernel's queue overflowed: events were lost.
     pub overflowed: bool,
@@ -27,12 +27,12 @@ pub struct Batch {
     pub more: bool,
 }
 
-pub struct Inotify {
+pub(crate) struct Inotify {
     fd: OwnedFd,
 }
 
 impl Inotify {
-    pub fn new() -> io::Result<Self> {
+    pub(crate) fn new() -> io::Result<Self> {
         // SAFETY: `inotify_init1` takes only flag bits and returns a new fd or -1.
         let raw = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
         if raw < 0 {
@@ -44,11 +44,11 @@ impl Inotify {
         })
     }
 
-    pub fn raw_fd(&self) -> RawFd {
+    pub(crate) fn raw_fd(&self) -> RawFd {
         self.fd.as_raw_fd()
     }
 
-    pub fn add_watch(&self, path: &Path, mask: u32) -> io::Result<i32> {
+    pub(crate) fn add_watch(&self, path: &Path, mask: u32) -> io::Result<i32> {
         let mut bytes = path.as_os_str().as_bytes().to_vec();
         if bytes.contains(&0) {
             return Err(io::Error::from(io::ErrorKind::InvalidInput));
@@ -63,7 +63,7 @@ impl Inotify {
         }
     }
 
-    pub fn rm_watch(&self, wd: i32) {
+    pub(crate) fn rm_watch(&self, wd: i32) {
         // SAFETY: removing a watch descriptor from our own instance; a stale one fails harmlessly.
         unsafe {
             libc::inotify_rm_watch(self.fd.as_raw_fd(), wd);
@@ -72,7 +72,7 @@ impl Inotify {
 
     /// Reads what waits, at most `max_bytes` of it, so a folder that never
     /// stops changing cannot hold Lever.
-    pub fn read(&self, max_bytes: usize) -> Batch {
+    pub(crate) fn read(&self, max_bytes: usize) -> Batch {
         let mut batch = Batch::default();
         let mut buf = vec![0u8; 16 * 1024];
         let mut total = 0usize;
@@ -83,7 +83,13 @@ impl Inotify {
             }
             // SAFETY: reading into a buffer we own, of the length we pass.
             let n = unsafe { libc::read(self.fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
-            if n <= 0 {
+            if n < 0 {
+                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return batch;
+            }
+            if n == 0 {
                 return batch;
             }
             let n = n as usize;

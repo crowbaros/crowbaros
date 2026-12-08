@@ -23,11 +23,15 @@ mod updates;
 #[cfg(test)]
 mod tests;
 
-pub use discovery::{AcpSessionDiscoverer, discoverer_for_harness, discoverer_for_harness_with_keyring};
+#[cfg(test)]
+pub(crate) use discovery::discoverer_for_harness;
+pub(crate) use discovery::discoverer_for_harness_with_keyring;
 
+#[cfg(test)]
+use crate::harness::HarnessFactory;
 use crate::harness::{
-    EffortSelector, ExternalSession, Harness, HarnessCapabilities, HarnessConfig, HarnessEvent, HarnessFactory,
-    HarnessLaunchOptions, HarnessSpawnError,
+    EffortSelector, ExternalSession, Harness, HarnessCapabilities, HarnessConfig, HarnessEvent, HarnessLaunchOptions,
+    HarnessSpawnError,
 };
 use crate::mcp::McpServerSpec;
 use crate::version::LEVER_VERSION;
@@ -48,9 +52,11 @@ use std::path::PathBuf;
 use transport::AcpTransport;
 
 /// Factory that spawns [`AcpHarness`] instances behind the [`HarnessFactory`] port.
+#[cfg(test)]
 #[derive(Debug, Default, Clone, Copy)]
-pub struct AcpHarnessFactory;
+pub(crate) struct AcpHarnessFactory;
 
+#[cfg(test)]
 impl HarnessFactory for AcpHarnessFactory {
     fn spawn(
         &mut self,
@@ -59,6 +65,15 @@ impl HarnessFactory for AcpHarnessFactory {
     ) -> Result<Box<dyn Harness>, HarnessSpawnError> {
         Ok(Box::new(AcpHarness::spawn_with_options(config, options)?))
     }
+}
+
+pub(super) struct LoadSessionContext {
+    pub(super) thread_id: String,
+    pub(super) turn: u64,
+    pub(super) session_id: String,
+    pub(super) cwd: String,
+    pub(super) mcp_servers: Vec<McpServerSpec>,
+    pub(super) epoch: u64,
 }
 
 pub(super) enum PendingRpc {
@@ -75,14 +90,7 @@ pub(super) enum PendingRpc {
         afresh: bool,
         epoch: u64,
     },
-    LoadSession {
-        thread_id: String,
-        turn: u64,
-        session_id: String,
-        cwd: String,
-        mcp_servers: Vec<McpServerSpec>,
-        epoch: u64,
-    },
+    LoadSession(LoadSessionContext),
     /// Loads an externally-started session via `session/load` and captures its
     /// replayed updates into a [`SessionHistory`](crate::harness::SessionHistory).
     LoadHistory {
@@ -152,7 +160,7 @@ struct Permission {
 }
 
 /// Live ACP v1 harness adapter.
-pub struct AcpHarness {
+pub(crate) struct AcpHarness {
     transport: AcpTransport,
     dialect: Box<dyn AcpDialect>,
     initialized: bool,
@@ -245,24 +253,8 @@ pub struct AcpHarness {
 }
 
 impl AcpHarness {
-    /// Spawns the configured ACP harness child using the dialect selected for `config`.
-    pub fn spawn(config: &HarnessConfig, free_hosted_models: bool) -> Result<Self, String> {
-        Self::spawn_with_options(
-            config,
-            HarnessLaunchOptions {
-                free_hosted_models,
-                mcp_server: None,
-                thread_id: None,
-                cgroup_dir: None,
-                wayland_display: None,
-                unsaved: false,
-            },
-        )
-        .map_err(|e| e.to_string())
-    }
-
     /// Spawns the configured ACP harness child with explicit [`HarnessLaunchOptions`].
-    pub fn spawn_with_options(
+    pub(crate) fn spawn_with_options(
         config: &HarnessConfig,
         options: HarnessLaunchOptions,
     ) -> Result<Self, HarnessSpawnError> {
@@ -427,12 +419,11 @@ impl AcpHarness {
 
     fn loading_thread(&self, session_id: &str) -> Option<String> {
         self.pending.values().find_map(|pending| match pending {
-            PendingRpc::LoadSession {
-                thread_id,
-                session_id: loading,
-                epoch,
-                ..
-            } if loading == session_id && *epoch == self.current_session_gen(thread_id) => Some(thread_id.clone()),
+            PendingRpc::LoadSession(ctx)
+                if ctx.session_id == session_id && ctx.epoch == self.current_session_gen(&ctx.thread_id) =>
+            {
+                Some(ctx.thread_id.clone())
+            }
             _ => None,
         })
     }
@@ -442,8 +433,7 @@ impl AcpHarness {
         self.pending.values().any(|pending| {
             matches!(
                 pending,
-                PendingRpc::LoadSession { thread_id: loading, epoch, .. }
-                    if loading == thread_id && *epoch == cur
+                PendingRpc::LoadSession(ctx) if ctx.thread_id == thread_id && ctx.epoch == cur
             )
         })
     }
@@ -704,14 +694,12 @@ impl Harness for AcpHarness {
                     turn: waiting_turn,
                     epoch,
                     ..
-                }
-                | PendingRpc::LoadSession {
-                    thread_id: waiting,
-                    turn: waiting_turn,
-                    epoch,
-                    ..
                 } if waiting == thread_id && *epoch == cur_epoch => {
                     *waiting_turn = turn;
+                    return;
+                }
+                PendingRpc::LoadSession(ctx) if ctx.thread_id == thread_id && ctx.epoch == cur_epoch => {
+                    ctx.turn = turn;
                     return;
                 }
                 _ => {}
@@ -736,14 +724,14 @@ impl Harness for AcpHarness {
         let id = self.transport.send_request(AGENT_METHOD_NAMES.session_load, &req);
         self.pending.insert(
             id,
-            PendingRpc::LoadSession {
+            PendingRpc::LoadSession(LoadSessionContext {
                 thread_id: thread_id.to_string(),
                 turn,
                 session_id: sid.to_string(),
                 cwd: cwd.to_string(),
                 mcp_servers: mcp_servers.to_vec(),
                 epoch: cur_epoch,
-            },
+            }),
         );
         let _ = self.transport.on_writable();
     }

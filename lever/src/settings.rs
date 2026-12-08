@@ -8,17 +8,14 @@
 //! and records why.
 
 use crate::harness::{self, HarnessConfig, HarnessDialect};
-use crate::sys;
 use crate::watcher::{StoreWatcher, WatchSpec};
+use crowbar_fs::{ReadError, crowbar_config_path, read_regular_bounded, write_private_atomic, xdg_config_dir};
 use crowbar_ipc::protocol::{
     HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, NewThreadStart, SecretValue, TitleModel,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
-use std::fs::OpenOptions;
-use std::io::{ErrorKind, Read, Write};
 use std::os::fd::RawFd;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 /// Fixed instance ID for the built-in OpenCode harness (ADR 0062).
@@ -46,19 +43,7 @@ const STARTING_MODES: [&str; 2] = ["ask-first", "full-access"];
 /// `$XDG_CONFIG_HOME/crowbaros/lever.json` when `XDG_CONFIG_HOME` is an
 /// absolute path, otherwise `$HOME/.config/crowbaros/lever.json`.
 pub fn default_settings_path() -> PathBuf {
-    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-        let path = PathBuf::from(xdg);
-        if path.is_absolute() {
-            return path.join("crowbaros").join("lever.json");
-        }
-    }
-    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-        let path = PathBuf::from(home);
-        if path.is_absolute() {
-            return path.join(".config").join("crowbaros").join("lever.json");
-        }
-    }
-    PathBuf::from(".config/crowbaros/lever.json")
+    crowbar_config_path("lever.json").unwrap_or_else(|_| PathBuf::from(".config/crowbaros/lever.json"))
 }
 
 /// Whether `id` is one of the two fixed built-in instance IDs.
@@ -146,15 +131,7 @@ pub fn expand_tilde(raw: &str) -> PathBuf {
 /// OpenCode's default config directory (`$XDG_CONFIG_HOME/opencode` or
 /// `$HOME/.config/opencode`).
 pub fn default_opencode_config_dir() -> Option<PathBuf> {
-    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-        let p = PathBuf::from(xdg);
-        if p.is_absolute() {
-            return Some(p.join("opencode"));
-        }
-    }
-    std::env::var_os("HOME")
-        .filter(|v| !v.is_empty())
-        .map(|h| PathBuf::from(h).join(".config").join("opencode"))
+    xdg_config_dir().ok().map(|d| d.join("opencode"))
 }
 
 /// Builds the effective environment variables for spawning or inspecting
@@ -553,41 +530,22 @@ pub enum ReadSettings {
 /// Reads and validates Lever's settings file without blocking on FIFOs or
 /// loading unbounded files.
 pub fn read_settings_file(path: &Path) -> ReadSettings {
-    let file = match OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == ErrorKind::NotFound => return ReadSettings::Missing,
-        Err(e) => {
+    let raw = match read_regular_bounded(path, MAX_SETTINGS_BYTES as u64) {
+        Ok(raw) => raw,
+        Err(ReadError::NotFound(_)) => return ReadSettings::Missing,
+        Err(ReadError::NotRegularFile) => {
+            return ReadSettings::Error(format!("Settings path {} is not a regular file.", path.display()));
+        }
+        Err(ReadError::TooLarge { max_bytes }) => {
+            return ReadSettings::Error(format!(
+                "Settings file {} is larger than {max_bytes} bytes.",
+                path.display()
+            ));
+        }
+        Err(ReadError::PermissionDenied(e) | ReadError::Io(e)) => {
             return ReadSettings::Error(format!("Could not read settings file {}: {e}", path.display()));
         }
     };
-    let meta = match file.metadata() {
-        Ok(m) => m,
-        Err(e) => {
-            return ReadSettings::Error(format!("Could not inspect settings file {}: {e}", path.display()));
-        }
-    };
-    if !meta.is_file() {
-        return ReadSettings::Error(format!("Settings path {} is not a regular file.", path.display()));
-    }
-    if meta.len() > MAX_SETTINGS_BYTES as u64 {
-        return ReadSettings::Error(format!(
-            "Settings file {} is larger than {} bytes.",
-            path.display(),
-            MAX_SETTINGS_BYTES
-        ));
-    }
-    let mut raw = Vec::new();
-    let mut limited = file.take((MAX_SETTINGS_BYTES + 1) as u64);
-    if let Err(e) = limited.read_to_end(&mut raw) {
-        return ReadSettings::Error(format!("Could not read settings file {}: {e}", path.display()));
-    }
-    if raw.len() > MAX_SETTINGS_BYTES {
-        return ReadSettings::Error(format!(
-            "Settings file {} is larger than {} bytes.",
-            path.display(),
-            MAX_SETTINGS_BYTES
-        ));
-    }
     let mut settings: LeverSettings = match serde_json::from_slice(&raw) {
         Ok(s) => s,
         Err(e) => {
@@ -606,16 +564,9 @@ pub fn read_settings_file(path: &Path) -> ReadSettings {
 /// all). Returns the exact serialized bytes written.
 pub fn write_settings_file(path: &Path, settings: &LeverSettings) -> Result<Vec<u8>, String> {
     validate_settings(settings)?;
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| format!("Settings path {} has no parent directory.", path.display()))?;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(parent)
-        .map_err(|e| format!("Could not create settings directory {}: {e}", parent.display()))?;
-
+    if path.parent().is_none_or(|p| p.as_os_str().is_empty()) {
+        return Err(format!("Settings path {} has no parent directory.", path.display()));
+    }
     let mut bytes = serde_json::to_vec_pretty(settings).map_err(|e| format!("Could not serialize settings: {e}"))?;
     bytes.push(b'\n');
     if bytes.len() > MAX_SETTINGS_BYTES {
@@ -625,24 +576,7 @@ pub fn write_settings_file(path: &Path, settings: &LeverSettings) -> Result<Vec<
             MAX_SETTINGS_BYTES
         ));
     }
-
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("lever.json");
-    let tmp = parent.join(format!(".{name}.{}.{}.tmp", std::process::id(), sys::random_hex(6)));
-    let write_res = (|| -> std::io::Result<()> {
-        let mut file = OpenOptions::new().create_new(true).write(true).mode(0o600).open(&tmp)?;
-        sys::fchmod(&file, 0o600)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        Ok(())
-    })();
-    if let Err(e) = write_res {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("Could not write settings file {}: {e}", path.display()));
-    }
-    if let Err(e) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("Could not replace settings file {}: {e}", path.display()));
-    }
+    write_private_atomic(path, &bytes).map_err(|e| format!("Could not write settings file {}: {e}", path.display()))?;
     Ok(bytes)
 }
 
@@ -822,6 +756,7 @@ fn build_watcher(path: &Path) -> Option<StoreWatcher> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sys;
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(

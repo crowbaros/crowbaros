@@ -28,7 +28,8 @@ pub mod atspi_state {
     pub const INDETERMINATE: u32 = 32;
     pub const REQUIRED: u32 = 33;
     pub const INVALID_ENTRY: u32 = 36;
-    pub const CHECKABLE: u32 = 41;
+    #[cfg(test)]
+    pub(crate) const CHECKABLE: u32 = 41;
     pub const READ_ONLY: u32 = 43;
 }
 
@@ -352,7 +353,7 @@ mod tests {
 
     #[test]
     fn acts_are_what_the_bus_names_for_each_toolkit() {
-        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let names = |n: &[&str]| n.iter().map(ToString::to_string).collect::<Vec<_>>();
         assert_eq!(actions(&names(&["click"]), true, false), action::CLICK);
         assert_eq!(
             actions(&names(&["activate"]), true, true),

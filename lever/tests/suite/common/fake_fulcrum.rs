@@ -15,10 +15,10 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-pub const DISPLAY_ID: u32 = 1;
+pub(crate) const DISPLAY_ID: u32 = 1;
 
 #[derive(Clone, Debug)]
-pub struct FakeWindow {
+pub(crate) struct FakeWindow {
     pub id: String,
     pub app_id: String,
     pub title: String,
@@ -26,7 +26,7 @@ pub struct FakeWindow {
 }
 
 #[derive(Default)]
-pub struct FakeFulcrumState {
+pub(crate) struct FakeFulcrumState {
     /// Windows visible on every watcher unless filtered by `visible_threads`.
     pub windows: Vec<(FakeWindow, Option<HashSet<String>>)>,
     /// Generation bumped on every mutation so connected watchers push diffs.
@@ -60,17 +60,17 @@ pub struct FakeFulcrumState {
 }
 
 impl FakeFulcrumState {
-    pub fn open_window(&mut self, win: FakeWindow, visible_threads: Option<HashSet<String>>) {
+    pub(crate) fn open_window(&mut self, win: FakeWindow, visible_threads: Option<HashSet<String>>) {
         self.windows.push((win, visible_threads));
         self.version += 1;
     }
 
-    pub fn close_window(&mut self, id: &str) {
+    pub(crate) fn close_window(&mut self, id: &str) {
         self.windows.retain(|(w, _)| w.id != id);
         self.version += 1;
     }
 
-    pub fn windows_for(&self, thread_id: Option<&str>) -> Vec<FakeWindow> {
+    pub(crate) fn windows_for(&self, thread_id: Option<&str>) -> Vec<FakeWindow> {
         self.windows
             .iter()
             .filter(|(_, allowed)| match (allowed, thread_id) {
@@ -84,14 +84,14 @@ impl FakeFulcrumState {
     }
 }
 
-pub struct FakeFulcrum {
+pub(crate) struct FakeFulcrum {
     pub socket: PathBuf,
     pub state: Arc<Mutex<FakeFulcrumState>>,
     pub handle: Option<JoinHandle<()>>,
 }
 
 impl FakeFulcrum {
-    pub fn start(dir: &Path, initial_windows: Vec<FakeWindow>) -> Self {
+    pub(crate) fn start(dir: &Path, initial_windows: Vec<FakeWindow>) -> Self {
         let socket = dir.join("fulcrum-wl");
         let thread_dir = dir.join("threads");
         std::fs::create_dir_all(&thread_dir).unwrap();
@@ -141,13 +141,13 @@ impl FakeFulcrum {
         }
     }
 
-    pub fn wait_thread_watcher_bound(&self, thread_id: &str) {
+    pub(crate) fn wait_thread_watcher_bound(&self, thread_id: &str) {
         wait_until(&format!("thread context watcher for {thread_id}"), || {
             self.state.lock().unwrap().bound_thread_watchers.contains(thread_id)
         });
     }
 
-    pub fn open_window(&self, id: &str, app_id: &str, title: &str, workspace: u32) {
+    pub(crate) fn open_window(&self, id: &str, app_id: &str, title: &str, workspace: u32) {
         self.state.lock().unwrap().open_window(
             FakeWindow {
                 id: id.to_string(),
@@ -159,7 +159,14 @@ impl FakeFulcrum {
         );
     }
 
-    pub fn open_window_for_threads(&self, id: &str, app_id: &str, title: &str, workspace: u32, threads: &[&str]) {
+    pub(crate) fn open_window_for_threads(
+        &self,
+        id: &str,
+        app_id: &str,
+        title: &str,
+        workspace: u32,
+        threads: &[&str],
+    ) {
         let set: HashSet<String> = threads.iter().map(|s| (*s).to_string()).collect();
         self.state.lock().unwrap().open_window(
             FakeWindow {
@@ -172,52 +179,52 @@ impl FakeFulcrum {
         );
     }
 
-    pub fn close_window(&self, id: &str) {
+    pub(crate) fn close_window(&self, id: &str) {
         self.state.lock().unwrap().close_window(id);
     }
 
-    pub fn set_omit_thread_context(&self, omit: bool) {
+    pub(crate) fn set_omit_thread_context(&self, omit: bool) {
         self.state.lock().unwrap().omit_thread_context = omit;
     }
 
-    pub fn wait_draw_waits_started(&self, expected: usize) {
+    pub(crate) fn wait_draw_waits_started(&self, expected: usize) {
         wait_until(&format!("{expected} draw wait(s) started"), || {
             self.state.lock().unwrap().draw_waits_started >= expected
         });
     }
 
-    pub fn draw_waits_destroyed(&self) -> usize {
+    pub(crate) fn draw_waits_destroyed(&self) -> usize {
         self.state.lock().unwrap().draw_waits_destroyed
     }
 
-    pub fn set_stall_thread_handshake(&self, stall: bool) {
+    pub(crate) fn set_stall_thread_handshake(&self, stall: bool) {
         self.state.lock().unwrap().stall_thread_handshake = stall;
     }
 
-    pub fn wait_stalled_handshake(&self) {
+    pub(crate) fn wait_stalled_handshake(&self) {
         wait_until("stalled thread handshake", || {
             self.state.lock().unwrap().stalled_handshakes >= 1
         });
     }
 
-    pub fn set_small_thread_backlog(&self, enabled: bool) {
+    pub(crate) fn set_small_thread_backlog(&self, enabled: bool) {
         self.state.lock().unwrap().small_thread_backlog = enabled;
     }
 
-    pub fn set_pause_thread_accept(&self, paused: bool) {
+    pub(crate) fn set_pause_thread_accept(&self, paused: bool) {
         self.state.lock().unwrap().pause_thread_accept = paused;
     }
 
     /// Every thread socket made from now on takes no connection: it has a
     /// backlog of one, nothing accepts on it, and its queue is already full.
-    pub fn set_new_thread_sockets_take_no_connection(&self) {
+    pub(crate) fn set_new_thread_sockets_take_no_connection(&self) {
         let mut state = self.state.lock().unwrap();
         state.small_thread_backlog = true;
         state.pause_thread_accept = true;
         state.fill_new_thread_queues = true;
     }
 
-    pub fn thread_socket_path(&self, thread_id: &str) -> PathBuf {
+    pub(crate) fn thread_socket_path(&self, thread_id: &str) -> PathBuf {
         wait_until(&format!("thread socket path for {thread_id}"), || {
             self.state.lock().unwrap().thread_socket_paths.contains_key(thread_id)
         });
@@ -225,7 +232,7 @@ impl FakeFulcrum {
     }
 }
 
-pub fn bind_unix_listener(path: &Path, backlog: i32) -> UnixListener {
+pub(crate) fn bind_unix_listener(path: &Path, backlog: i32) -> UnixListener {
     use std::os::fd::FromRawFd;
     use std::os::unix::ffi::OsStrExt;
     let bytes = path.as_os_str().as_bytes();
@@ -243,14 +250,14 @@ pub fn bind_unix_listener(path: &Path, backlog: i32) -> UnixListener {
     };
     assert!(fd >= 0, "socket failed");
     let addr_len = (std::mem::offset_of!(libc::sockaddr_un, sun_path) + bytes.len() + 1) as libc::socklen_t;
-    let rc = unsafe { libc::bind(fd, (&addr as *const libc::sockaddr_un).cast(), addr_len) };
+    let rc = unsafe { libc::bind(fd, std::ptr::from_ref(&addr).cast(), addr_len) };
     assert_eq!(rc, 0, "bind failed: {}", std::io::Error::last_os_error());
     let rc = unsafe { libc::listen(fd, backlog) };
     assert_eq!(rc, 0, "listen failed: {}", std::io::Error::last_os_error());
     unsafe { UnixListener::from_raw_fd(fd) }
 }
 
-pub fn fill_unix_accept_queue(path: &Path) -> Vec<std::os::fd::OwnedFd> {
+pub(crate) fn fill_unix_accept_queue(path: &Path) -> Vec<std::os::fd::OwnedFd> {
     use std::os::fd::FromRawFd;
     use std::os::unix::ffi::OsStrExt;
     let bytes = path.as_os_str().as_bytes();
@@ -270,7 +277,7 @@ pub fn fill_unix_accept_queue(path: &Path) -> Vec<std::os::fd::OwnedFd> {
             )
         };
         assert!(fd >= 0);
-        let rc = unsafe { libc::connect(fd, (&addr as *const libc::sockaddr_un).cast(), addr_len) };
+        let rc = unsafe { libc::connect(fd, std::ptr::from_ref(&addr).cast(), addr_len) };
         if rc == 0 {
             held.push(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) });
         } else {
@@ -297,7 +304,7 @@ impl Drop for FakeFulcrum {
     }
 }
 
-pub fn wl_send(conn: &mut Connection, object: u32, msg: impl Encode) {
+pub(crate) fn wl_send(conn: &mut Connection, object: u32, msg: impl Encode) {
     let mut writer = ArgWriter::default();
     let op = msg.opcode();
     msg.encode(&mut writer);
@@ -306,7 +313,7 @@ pub fn wl_send(conn: &mut Connection, object: u32, msg: impl Encode) {
     let _ = conn.flush();
 }
 
-pub fn emit_context_batch(
+pub(crate) fn emit_context_batch(
     conn: &mut Connection,
     ctx_id: u32,
     sent: &mut HashMap<String, FakeWindow>,
@@ -347,7 +354,7 @@ pub fn emit_context_batch(
     wl_send(conn, ctx_id, crowbar_agent_context_v1::Event::Done);
 }
 
-pub fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state: Arc<Mutex<FakeFulcrumState>>) {
+pub(crate) fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state: Arc<Mutex<FakeFulcrumState>>) {
     let _ = stream.set_nonblocking(true);
     let mut conn = Connection::new(stream).unwrap();
     let mut registry_id: Option<u32> = None;
@@ -498,7 +505,7 @@ pub fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state: Arc<Mu
     }
 }
 
-pub fn serve_thread_socket(listener: UnixListener, thread_id: String, state: Arc<Mutex<FakeFulcrumState>>) {
+pub(crate) fn serve_thread_socket(listener: UnixListener, thread_id: String, state: Arc<Mutex<FakeFulcrumState>>) {
     let mut conns: Vec<JoinHandle<()>> = Vec::new();
     while !state.lock().unwrap().stop {
         if state.lock().unwrap().pause_thread_accept {
@@ -522,7 +529,7 @@ pub fn serve_thread_socket(listener: UnixListener, thread_id: String, state: Arc
     }
 }
 
-pub fn serve_thread_conn(stream: UnixStream, thread_id: String, state: Arc<Mutex<FakeFulcrumState>>) {
+pub(crate) fn serve_thread_conn(stream: UnixStream, thread_id: String, state: Arc<Mutex<FakeFulcrumState>>) {
     let _ = stream.set_nonblocking(true);
     let mut conn = Connection::new(stream).unwrap();
     let mut registry_id: Option<u32> = None;

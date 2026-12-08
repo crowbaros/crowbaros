@@ -65,7 +65,7 @@ pub(crate) fn session_info_to_external(info: &SessionInfo) -> Option<ExternalSes
 /// Generic ACP v1 one-shot session discoverer: spawns an ACP harness, calls
 /// `initialize` + paginated `session/list`, and immediately stops the child so
 /// no harness process stays running for discovery.
-pub struct AcpSessionDiscoverer {
+pub(crate) struct AcpSessionDiscoverer {
     config: HarnessConfig,
     watch_specs: Vec<WatchSpec>,
     keyring: Option<Arc<dyn Keyring>>,
@@ -73,7 +73,7 @@ pub struct AcpSessionDiscoverer {
 }
 
 impl AcpSessionDiscoverer {
-    pub fn new(config: HarnessConfig, watch_specs: Vec<WatchSpec>) -> Self {
+    pub(crate) fn new(config: HarnessConfig, watch_specs: Vec<WatchSpec>) -> Self {
         Self {
             config,
             watch_specs,
@@ -82,7 +82,7 @@ impl AcpSessionDiscoverer {
         }
     }
 
-    pub fn with_keyring(
+    pub(crate) fn with_keyring(
         config: HarnessConfig,
         watch_specs: Vec<WatchSpec>,
         keyring: Arc<dyn Keyring>,
@@ -98,7 +98,7 @@ impl AcpSessionDiscoverer {
 
     /// Runs a single one-shot ACP `initialize` + `session/list` against
     /// `self.config` and immediately terminates the child process.
-    pub fn list_via_acp(&self) -> Result<Listing, String> {
+    pub(crate) fn list_via_acp(&self) -> Result<Listing, String> {
         // Watch the store before spawn so startup writes are separated from post-answer writes.
         let mut watcher = StoreWatcher::new(self.watch_specs.clone()).ok().flatten();
         let mut config = self.config.clone();
@@ -255,14 +255,15 @@ impl SessionDiscoverer for AcpSessionDiscoverer {
 /// single [`SessionDiscoverer`] contract, as OpenCode does. Any other ACP
 /// harness configured with `--harness-watch` gets the generic
 /// [`AcpSessionDiscoverer`].
-pub fn discoverer_for_harness(config: &HarnessConfig) -> Option<Box<dyn SessionDiscoverer>> {
+#[cfg(test)]
+pub(crate) fn discoverer_for_harness(config: &HarnessConfig) -> Option<Box<dyn SessionDiscoverer>> {
     discoverer_for_harness_inner(config, None, Vec::new())
 }
 
-/// Like [`discoverer_for_harness`], supplying a [`Keyring`] and `sensitive_env`
-/// variable names so one-shot discovery reads sensitive values right before
-/// spawning the child process on the background discovery thread.
-pub fn discoverer_for_harness_with_keyring(
+/// Selects a [`SessionDiscoverer`] for `config`, supplying a [`Keyring`] and
+/// `sensitive_env` variable names so one-shot discovery reads sensitive values
+/// right before spawning the child process on the background discovery thread.
+pub(crate) fn discoverer_for_harness_with_keyring(
     config: &HarnessConfig,
     keyring: Arc<dyn Keyring>,
     sensitive_env: Vec<String>,
@@ -367,7 +368,7 @@ fn recv_acp_response(
         match stdout.read(&mut chunk) {
             Ok(0) => return Err("discovery harness exited before answering".to_string()),
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(format!("could not read discovery harness: {e}")),
         }
     }

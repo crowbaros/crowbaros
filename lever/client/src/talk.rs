@@ -13,7 +13,7 @@ use std::io::{ErrorKind, IsTerminal, Result, Write, stderr};
 
 /// How a turn ended, as the client's exit status says it.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Ended {
+pub(crate) enum Ended {
     Done,
     /// The Agent gave no answer, the turn was interrupted, or no harness is available.
     Failed,
@@ -784,7 +784,7 @@ fn resume(lever: &mut Connection, thread: &str) -> Result<Option<Resumed>> {
 }
 
 /// `crowbar-agent [--resume ID] [--harness ID] [--model M] "<request>"`: one turn, and out.
-pub fn once(
+pub(crate) fn once(
     lever: &mut Connection,
     resumed: Option<&str>,
     instance: Option<&str>,
@@ -816,7 +816,7 @@ fn left(last: Ended) -> Ended {
 /// `crowbar-agent [--resume ID] [--harness ID] [--model M]`: a thread, a line at a time. A
 /// thread starts with its first message, so leaving at once leaves none behind.
 /// Ctrl-D leaves, and so does Ctrl-C between turns.
-pub fn repl(
+pub(crate) fn repl(
     lever: &mut Connection,
     resumed: Option<&str>,
     instance: Option<&str>,

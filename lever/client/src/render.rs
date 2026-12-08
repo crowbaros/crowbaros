@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::io::{IsTerminal, Result, Write, stderr};
 
 /// The answer as it is written out, which knows whether its last line has ended.
-pub struct Answer {
+pub(crate) struct Answer {
     out: std::io::Stdout,
     open: bool,
     /// A line on standard error has just ended the answer's line.
@@ -28,7 +28,7 @@ fn after_way(piece: &str) -> &str {
 }
 
 impl Answer {
-    pub fn new() -> Answer {
+    pub(crate) fn new() -> Answer {
         Answer {
             out: std::io::stdout(),
             open: false,
@@ -36,7 +36,7 @@ impl Answer {
         }
     }
 
-    pub fn write(&mut self, piece: &str) -> Result<()> {
+    pub(crate) fn write(&mut self, piece: &str) -> Result<()> {
         let piece = if std::mem::take(&mut self.way_made) {
             after_way(piece)
         } else {
@@ -51,7 +51,7 @@ impl Answer {
     }
 
     /// Ends the line the answer left open, so what is said next starts its own.
-    pub fn end(&mut self) -> Result<()> {
+    pub(crate) fn end(&mut self) -> Result<()> {
         if self.open { self.write("\n") } else { Ok(()) }
     }
 
@@ -59,7 +59,7 @@ impl Answer {
     /// Only where the two are one terminal does that line land in the
     /// answer's open line. Down a pipe or into a file nothing is put in the
     /// middle of the answer.
-    pub fn make_way(&mut self) -> Result<()> {
+    fn make_way(&mut self) -> Result<()> {
         if self.out.is_terminal() && stderr().is_terminal() {
             self.end()?;
             self.way_made = true;
@@ -69,7 +69,7 @@ impl Answer {
 }
 
 /// When a reply is an error, prints it to stderr and returns its error code.
-pub fn refused(reply: &Reply) -> Option<&str> {
+pub(crate) fn refused(reply: &Reply) -> Option<&str> {
     let Reply::Error { code, message, .. } = reply else {
         return None;
     };
@@ -78,7 +78,7 @@ pub fn refused(reply: &Reply) -> Option<&str> {
 }
 
 /// The person's name for a mode.
-pub fn mode_name(mode: &str) -> String {
+pub(crate) fn mode_name(mode: &str) -> String {
     canonical_mode_name(mode)
         .map(str::to_string)
         .unwrap_or_else(|| plain(mode).into_owned())
@@ -87,21 +87,21 @@ pub fn mode_name(mode: &str) -> String {
 /// What is known of the subagents of the threads watched, kept from one
 /// watch to the next: a subagent may outlive the turn that began it.
 #[derive(Default)]
-pub struct Subagents {
+pub(crate) struct Subagents {
     /// Titles, by Lever ID.
-    pub titles: HashMap<String, String>,
+    pub(crate) titles: HashMap<String, String>,
     /// Those still working, by Lever ID, with their thread.
-    pub working: HashMap<String, String>,
+    pub(crate) working: HashMap<String, String>,
     /// Answers written so far, shown when the subagent ends, by Lever ID.
-    pub answers: HashMap<String, String>,
+    answers: HashMap<String, String>,
 }
 
 impl Subagents {
-    pub fn working_on(&self, thread: &str) -> bool {
+    pub(crate) fn working_on(&self, thread: &str) -> bool {
         self.working.values().any(|t| t == thread)
     }
 
-    pub fn title_for_request(&self, request: &RequestWire) -> Option<&str> {
+    pub(crate) fn title_for_request(&self, request: &RequestWire) -> Option<&str> {
         request
             .subagent
             .as_deref()
@@ -112,7 +112,7 @@ impl Subagents {
     /// Applies and renders events that are handled identically in both `watch`
     /// and `repl` (`Subagent`, `SubagentText`, `SubagentAct`, `Act`).
     /// Returns `Ok(true)` if the event was handled here.
-    pub fn handle_shared_event(&mut self, answer: &mut Answer, event: &Event) -> Result<bool> {
+    pub(crate) fn handle_shared_event(&mut self, answer: &mut Answer, event: &Event) -> Result<bool> {
         match event {
             Event::Subagent { thread, subagent, .. } => {
                 let id = plain(&subagent.id).into_owned();
@@ -160,7 +160,7 @@ impl Subagents {
 }
 
 /// Prints one act to standard error with control characters neutralized.
-pub fn show_act(answer: &mut Answer, act: &ActWire) -> Result<()> {
+pub(crate) fn show_act(answer: &mut Answer, act: &ActWire) -> Result<()> {
     answer.make_way()?;
     let title = plain(&act.title);
     let state = plain(&act.state);
@@ -174,7 +174,7 @@ pub fn show_act(answer: &mut Answer, act: &ActWire) -> Result<()> {
 }
 
 /// The answers a request offers, as Lever names them.
-pub fn answers_of(request: &RequestWire) -> Vec<String> {
+pub(crate) fn answers_of(request: &RequestWire) -> Vec<String> {
     request
         .answers
         .iter()
@@ -184,12 +184,12 @@ pub fn answers_of(request: &RequestWire) -> Vec<String> {
 }
 
 /// Prints a subagent's status line from a live `subagent` event.
-pub fn show_subagent_event(answer: &mut Answer, subagent: &SubagentEventWire) -> Result<()> {
+fn show_subagent_event(answer: &mut Answer, subagent: &SubagentEventWire) -> Result<()> {
     show_subagent_fields(answer, &subagent.title, &subagent.state, subagent.error.as_deref())
 }
 
 /// Prints a subagent's status line from a resumed turn record.
-pub fn show_subagent(answer: &mut Answer, subagent: &SubagentWire) -> Result<()> {
+pub(crate) fn show_subagent(answer: &mut Answer, subagent: &SubagentWire) -> Result<()> {
     show_subagent_fields(answer, &subagent.title, &subagent.state, subagent.error.as_deref())
 }
 
@@ -207,7 +207,7 @@ fn show_subagent_fields(answer: &mut Answer, title: &str, state: &str, error: Op
 }
 
 /// Prints one subagent act to standard error.
-pub fn show_subagent_act(answer: &mut Answer, subagent_title: Option<&str>, act: &ActWire) -> Result<()> {
+pub(crate) fn show_subagent_act(answer: &mut Answer, subagent_title: Option<&str>, act: &ActWire) -> Result<()> {
     answer.make_way()?;
     let who = subagent_title.filter(|s| !s.is_empty()).unwrap_or("subagent");
     let title = plain(&act.title);
@@ -222,7 +222,7 @@ pub fn show_subagent_act(answer: &mut Answer, subagent_title: Option<&str>, act:
 }
 
 /// Prints a subagent's answer text to standard error.
-pub fn show_subagent_answer(answer: &mut Answer, subagent_title: Option<&str>, text_body: &str) -> Result<()> {
+pub(crate) fn show_subagent_answer(answer: &mut Answer, subagent_title: Option<&str>, text_body: &str) -> Result<()> {
     let trimmed = text_body.trim();
     if trimmed.is_empty() {
         return Ok(());
@@ -240,7 +240,7 @@ pub fn show_subagent_answer(answer: &mut Answer, subagent_title: Option<&str>, t
 /// Prints a request to standard error: what it asks to do, the exact command
 /// or the file and the change, and, when it waits, how to answer it. With
 /// `asking`, the answer is asked for here.
-pub fn show_request(
+pub(crate) fn show_request(
     answer: &mut Answer,
     request: &RequestWire,
     thread: &str,
@@ -293,7 +293,7 @@ pub fn show_request(
                                         plain(&opt.id),
                                         plain(&opt.label),
                                         plain(desc)
-                                    )
+                                    );
                                 }
                                 None => eprintln!("    {}. {} — {}", idx + 1, plain(&opt.id), plain(&opt.label)),
                             }
@@ -354,7 +354,7 @@ pub fn show_request(
 }
 
 /// Prints a queued message's state change to standard error.
-pub fn show_queued(answer: &mut Answer, queued: &QueuedWire, thread: &str) -> Result<()> {
+pub(crate) fn show_queued(answer: &mut Answer, queued: &QueuedWire, thread: &str) -> Result<()> {
     let line = match queued.state.as_str() {
         "queued" => format!(
             "[waiting] {} (`crowbar-agent --resume {} --unqueue {}` takes it back)",
@@ -371,7 +371,7 @@ pub fn show_queued(answer: &mut Answer, queued: &QueuedWire, thread: &str) -> Re
     Ok(())
 }
 
-pub fn show_note(answer: &mut Answer, note: &NoteWire) -> Result<()> {
+pub(crate) fn show_note(answer: &mut Answer, note: &NoteWire) -> Result<()> {
     answer.make_way()?;
     eprintln!("[update] {}", plain(&note.text));
     Ok(())
@@ -379,7 +379,7 @@ pub fn show_note(answer: &mut Answer, note: &NoteWire) -> Result<()> {
 
 /// Writes a turn's answer as the record has it, with each message the Agent
 /// took into the turn at the place in the answer it took it.
-pub fn write_answer(answer: &mut Answer, turn: &TurnWire) -> Result<()> {
+pub(crate) fn write_answer(answer: &mut Answer, turn: &TurnWire) -> Result<()> {
     let whole = plain(&turn.answer);
     let mut from = 0;
     for steered in &turn.steered {
@@ -398,7 +398,7 @@ pub fn write_answer(answer: &mut Answer, turn: &TurnWire) -> Result<()> {
 
 /// The line a turn begins with: the person's message, or, for a turn the
 /// harness began itself, as when a subagent reported, a mark saying so.
-pub fn message_line(origin: Option<&str>, text: &str) -> String {
+pub(crate) fn message_line(origin: Option<&str>, text: &str) -> String {
     if origin == Some("harness") {
         "[the Agent went on after a subagent reported]".to_string()
     } else {

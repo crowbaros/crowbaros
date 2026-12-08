@@ -3874,7 +3874,7 @@ fn serve_fake_share_thread_client(
                     match outcome {
                         Ok(drawn) => fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Done { drawn }),
                         Err((reason, message)) => {
-                            fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Refused { reason, message })
+                            fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Refused { reason, message });
                         }
                     }
                 }
@@ -3923,7 +3923,7 @@ fn serve_fake_share_thread_client(
                     match outcome {
                         Ok(drawn) => fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Done { drawn }),
                         Err((reason, message)) => {
-                            fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Refused { reason, message })
+                            fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Refused { reason, message });
                         }
                     }
                 }
@@ -3970,7 +3970,7 @@ fn serve_fake_share_thread_client(
                     match outcome {
                         Ok(drawn) => fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Done { drawn }),
                         Err((reason, message)) => {
-                            fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Refused { reason, message })
+                            fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Refused { reason, message });
                         }
                     }
                 }
@@ -4011,7 +4011,7 @@ fn serve_fake_share_thread_client(
                     match outcome {
                         Ok(drawn) => fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Done { drawn }),
                         Err((reason, message)) => {
-                            fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Refused { reason, message })
+                            fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Refused { reason, message });
                         }
                     }
                 }
@@ -4052,7 +4052,7 @@ fn serve_fake_share_thread_client(
                     match outcome {
                         Ok(drawn) => fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Done { drawn }),
                         Err((reason, message)) => {
-                            fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Refused { reason, message })
+                            fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Refused { reason, message });
                         }
                     }
                 }
@@ -4092,7 +4092,7 @@ fn serve_fake_share_thread_client(
                         Ok(Some(drawn)) => fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Done { drawn }),
                         Ok(None) => {}
                         Err((reason, message)) => {
-                            fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Refused { reason, message })
+                            fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Refused { reason, message });
                         }
                     }
                 }
@@ -9650,7 +9650,11 @@ fn read_terminal_reads_shared_foot_visible_and_scrollback_fences_and_keeps_raw_t
     assert_eq!(a1["app_id"], "foot");
     assert_eq!(a1["target"], "0x1");
     assert_eq!(a1["mime"], "text/plain;scope=visible");
-    assert!(!a1.get("truncated").and_then(|v| v.as_bool()).unwrap_or(false));
+    assert!(
+        !a1.get("truncated")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    );
     assert_eq!(a2["mime"], "text/plain;scope=scrollback");
     assert_eq!(a2["truncated"], true);
 

@@ -7,6 +7,13 @@ use crate::log::Log;
 use crate::store::{SubagentPatch, SubagentRecord};
 use std::time::Instant;
 
+pub(super) struct SubagentUpdate<'a> {
+    pub(super) title: Option<&'a str>,
+    pub(super) state: Option<&'a str>,
+    pub(super) error: Option<&'a str>,
+    pub(super) from_launcher: bool,
+}
+
 impl Service {
     pub(super) fn track_working_subagent(
         &mut self,
@@ -125,17 +132,19 @@ impl Service {
         Some((recorded_turn, record))
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn handle_subagent_updated(
         &mut self,
         thread_id: &str,
         harness_subagent_id: &str,
-        title: Option<&str>,
-        state: Option<&str>,
-        error: Option<&str>,
-        from_launcher: bool,
+        update: SubagentUpdate<'_>,
         log: &mut Log,
     ) -> Effects {
+        let SubagentUpdate {
+            title,
+            state,
+            error,
+            from_launcher,
+        } = update;
         if self.turns.deleting(thread_id) || self.subagent_owned_by_other_in_instance(thread_id, harness_subagent_id) {
             return Effects::default();
         }

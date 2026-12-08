@@ -111,7 +111,7 @@ pub fn connect(changes: Sender<Command>) -> Result<DbusBus, String> {
         .spawn(move || {
             for message in iterator {
                 let Ok(message) = message else { break };
-                let Some(sender) = message.header().sender().map(|s| s.to_string()) else {
+                let Some(sender) = message.header().sender().map(std::string::ToString::to_string) else {
                     continue;
                 };
                 if changes.send(Command::Changed(sender)).is_err() {

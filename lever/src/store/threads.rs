@@ -370,7 +370,10 @@ impl Store {
 
     /// Records a newly discovered external session as a thread whose history
     /// will be read from the harness when opened (`needs_history = 1`).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "row insertion helper maps directly onto threads table columns"
+    )]
     pub fn create_discovered_thread(
         &self,
         id: &str,

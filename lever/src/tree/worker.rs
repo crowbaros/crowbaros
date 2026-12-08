@@ -40,7 +40,7 @@ pub enum Command {
 }
 
 /// Makes the bus the bridge reads, given where its events go.
-pub type BusFactory = Box<dyn Fn(Sender<Command>) -> Result<Box<dyn Bus + Send>, String> + Send>;
+pub(crate) type BusFactory = Box<dyn Fn(Sender<Command>) -> Result<Box<dyn Bus + Send>, String> + Send>;
 
 /// How long a burst of changes is let settle before the bridge reads again.
 const SETTLE: Duration = Duration::from_millis(150);
@@ -48,7 +48,7 @@ const SETTLE: Duration = Duration::from_millis(150);
 const REREAD: Duration = Duration::from_secs(5);
 
 /// Lever's end of the bridge's thread.
-pub struct BridgeHandle {
+pub(crate) struct BridgeHandle {
     tx: Option<Sender<Command>>,
     out: Arc<Mutex<VecDeque<Output>>>,
     wake_read: OwnedFd,
@@ -58,7 +58,7 @@ pub struct BridgeHandle {
 impl BridgeHandle {
     /// Starts the bridge's thread. With no factory, as in Lever's tests,
     /// every window is said to have no tree.
-    pub fn start(factory: Option<BusFactory>) -> Result<Self, String> {
+    pub(crate) fn start(factory: Option<BusFactory>) -> Result<Self, String> {
         let (wake_read, wake_write) =
             pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).map_err(|e| format!("tree bridge wake pipe: {e}"))?;
         let (tx, rx) = mpsc::channel::<Command>();
@@ -88,21 +88,21 @@ impl BridgeHandle {
         })
     }
 
-    pub fn fd(&self) -> RawFd {
+    pub(crate) fn fd(&self) -> RawFd {
         self.wake_read.as_raw_fd()
     }
 
-    pub fn send(&self, command: Command) {
+    pub(crate) fn send(&self, command: Command) {
         if let Some(tx) = self.tx.as_ref() {
             let _ = tx.send(command);
         }
     }
 
     /// What the bridge has for Fulcrum.
-    pub fn drain(&self) -> Vec<Output> {
+    pub(crate) fn drain(&self) -> Vec<Output> {
         let mut buf = [0u8; 64];
         while matches!(read(&self.wake_read, &mut buf), Ok(n) if n > 0) {}
-        let mut queue = self.out.lock().unwrap_or_else(|p| p.into_inner());
+        let mut queue = self.out.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         queue.drain(..).collect()
     }
 }

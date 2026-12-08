@@ -14,7 +14,7 @@ use std::io::Result;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// `crowbar-agent --resume ID --model M`: set a thread's Model.
-pub fn set_model(lever: &mut Connection, thread: &str, model: &str) -> Result<Ended> {
+pub(crate) fn set_model(lever: &mut Connection, thread: &str, model: &str) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::SetModel {
         thread: thread.to_string(),
         model: model.to_string(),
@@ -30,7 +30,7 @@ pub fn set_model(lever: &mut Connection, thread: &str, model: &str) -> Result<En
 }
 
 /// `crowbar-agent --resume ID --mode M`: set a thread's mode.
-pub fn set_mode(lever: &mut Connection, thread: &str, mode: &str) -> Result<Ended> {
+pub(crate) fn set_mode(lever: &mut Connection, thread: &str, mode: &str) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::SetMode {
         thread: thread.to_string(),
         mode: mode.to_string(),
@@ -55,7 +55,7 @@ fn parse_answer_responses(answer: &str) -> Option<std::collections::BTreeMap<Str
 }
 
 /// `crowbar-agent --resume ID --answer REQUEST ANSWER`: answer a request.
-pub fn answer(lever: &mut Connection, thread: &str, request: &str, answer: &str) -> Result<Ended> {
+pub(crate) fn answer(lever: &mut Connection, thread: &str, request: &str, answer: &str) -> Result<Ended> {
     let responses = parse_answer_responses(answer);
     let reply = lever.request(&ClientRequest::Answer {
         thread: thread.to_string(),
@@ -78,7 +78,7 @@ pub fn answer(lever: &mut Connection, thread: &str, request: &str, answer: &str)
 }
 
 /// `crowbar-agent --resume ID --unqueue Q`: take back a message that waits.
-pub fn unqueue(lever: &mut Connection, thread: &str, queued: &str) -> Result<Ended> {
+pub(crate) fn unqueue(lever: &mut Connection, thread: &str, queued: &str) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::Unqueue {
         thread: thread.to_string(),
         queued: queued.to_string(),
@@ -105,7 +105,7 @@ fn from_now(at: i64, now: i64) -> String {
 
 /// `crowbar-agent waits`: every wait that outlasts its turn, with its thread,
 /// what it waits on, and how it stands.
-pub fn waits(lever: &mut Connection) -> Result<Ended> {
+pub(crate) fn waits(lever: &mut Connection) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::Waits {
         thread: None,
         watch: false,
@@ -157,7 +157,7 @@ pub fn waits(lever: &mut Connection) -> Result<Ended> {
 }
 
 /// `crowbar-agent end-wait W`: end a wait.
-pub fn end_wait(lever: &mut Connection, wait: &str) -> Result<Ended> {
+pub(crate) fn end_wait(lever: &mut Connection, wait: &str) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::EndWait { wait: wait.to_string() })?;
     if refused(&reply).is_some() {
         return Ok(Ended::Failed);
@@ -171,7 +171,7 @@ pub fn end_wait(lever: &mut Connection, wait: &str) -> Result<Ended> {
 
 /// `crowbar-agent --resume ID --project NAME [--place DIR | --path DIR]`:
 /// make a thread a project tied to a folder.
-pub fn make_project(
+pub(crate) fn make_project(
     lever: &mut Connection,
     thread: &str,
     name: Option<&str>,
@@ -202,7 +202,7 @@ pub fn make_project(
 
 /// `crowbar-agent default-mode [ask-first|full-access]`: show or set the mode
 /// new threads start in.
-pub fn default_mode(lever: &mut Connection, mode: Option<&str>) -> Result<Ended> {
+pub(crate) fn default_mode(lever: &mut Connection, mode: Option<&str>) -> Result<Ended> {
     let Some(mode) = mode else {
         let reply = lever.request(&ClientRequest::Status)?;
         if refused(&reply).is_some() {
@@ -227,7 +227,7 @@ pub fn default_mode(lever: &mut Connection, mode: Option<&str>) -> Result<Ended>
 }
 
 /// `crowbar-agent models [--harness ID]`: list the Models the harness offers.
-pub fn models(lever: &mut Connection, instance: Option<&str>) -> Result<Ended> {
+pub(crate) fn models(lever: &mut Connection, instance: Option<&str>) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::Models {
         instance: instance.map(str::to_string),
         refresh: false,
@@ -266,7 +266,7 @@ pub fn models(lever: &mut Connection, instance: Option<&str>) -> Result<Ended> {
 }
 
 /// `crowbar-agent efforts [--harness ID] M`: list the effort levels of a Model.
-pub fn efforts(lever: &mut Connection, instance: Option<&str>, model: &str) -> Result<Ended> {
+pub(crate) fn efforts(lever: &mut Connection, instance: Option<&str>, model: &str) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::Efforts {
         instance: instance.map(str::to_string),
         model: model.to_string(),
@@ -294,7 +294,7 @@ pub fn efforts(lever: &mut Connection, instance: Option<&str>, model: &str) -> R
 }
 
 /// `crowbar-agent --resume ID --effort E`: set a thread's effort.
-pub fn set_effort(lever: &mut Connection, thread: &str, effort: &str) -> Result<Ended> {
+pub(crate) fn set_effort(lever: &mut Connection, thread: &str, effort: &str) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::SetEffort {
         thread: thread.to_string(),
         effort: Some(effort.to_string()),
@@ -312,7 +312,7 @@ pub fn set_effort(lever: &mut Connection, thread: &str, effort: &str) -> Result<
 
 /// `crowbar-agent commands [--harness ID]`: list the commands the harness offers. Lever
 /// has the harness say when it has not yet, so this asks again for a while.
-pub fn commands(lever: &mut Connection, instance: Option<&str>) -> Result<Ended> {
+pub(crate) fn commands(lever: &mut Connection, instance: Option<&str>) -> Result<Ended> {
     let req = ClientRequest::Commands {
         thread: None,
         instance: instance.map(str::to_string),
@@ -348,7 +348,7 @@ pub fn commands(lever: &mut Connection, instance: Option<&str>) -> Result<Ended>
 }
 
 /// `crowbar-agent free-models [--harness ID] [on|off]`: show or switch OpenCode's free hosted Models.
-pub fn free_models(lever: &mut Connection, instance: Option<&str>, enabled: Option<bool>) -> Result<Ended> {
+pub(crate) fn free_models(lever: &mut Connection, instance: Option<&str>, enabled: Option<bool>) -> Result<Ended> {
     match enabled {
         None => {
             if let Some(id) = instance {
@@ -401,7 +401,7 @@ pub fn free_models(lever: &mut Connection, instance: Option<&str>, enabled: Opti
 }
 
 /// `crowbar-agent --stop ID`: stop a working turn in a thread.
-pub fn stop(lever: &mut Connection, thread: &str) -> Result<Ended> {
+pub(crate) fn stop(lever: &mut Connection, thread: &str) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::Stop {
         thread: thread.to_string(),
         turn: None,
@@ -418,7 +418,7 @@ pub fn stop(lever: &mut Connection, thread: &str) -> Result<Ended> {
 }
 
 /// `crowbar-agent status`: Lever's version and configured harnesses.
-pub fn status(lever: &mut Connection) -> Result<Ended> {
+pub(crate) fn status(lever: &mut Connection) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::Status)?;
     if refused(&reply).is_some() {
         return Ok(Ended::Failed);
@@ -474,7 +474,7 @@ fn ago(seconds: u64) -> String {
 }
 
 /// `crowbar-agent --list`: each thread on a line, the newest first.
-pub fn list(lever: &mut Connection) -> Result<Ended> {
+pub(crate) fn list(lever: &mut Connection) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::List {
         watch: false,
         archived: false,
@@ -526,7 +526,7 @@ pub fn list(lever: &mut Connection) -> Result<Ended> {
 }
 
 /// Archive preserves the record; delete asks the harness to remove its session too.
-pub fn lifecycle(lever: &mut Connection, op: &str, thread: &str) -> Result<Ended> {
+pub(crate) fn lifecycle(lever: &mut Connection, op: &str, thread: &str) -> Result<Ended> {
     let req = if op == "archive" {
         ClientRequest::Archive {
             thread: thread.to_string(),
@@ -613,7 +613,7 @@ fn print_instances_snapshot(snapshot: &InstancesSnapshot) {
 }
 
 /// `crowbar-agent harnesses`: list configured harness instances with their state.
-pub fn harnesses(lever: &mut Connection) -> Result<Ended> {
+pub(crate) fn harnesses(lever: &mut Connection) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::Instances)?;
     if refused(&reply).is_some() {
         return Ok(Ended::Failed);
@@ -626,7 +626,7 @@ pub fn harnesses(lever: &mut Connection) -> Result<Ended> {
 }
 
 /// `crowbar-agent harnesses check [ID]`: re-probe harness instances and print their state.
-pub fn harnesses_check(lever: &mut Connection, instance: Option<&str>) -> Result<Ended> {
+pub(crate) fn harnesses_check(lever: &mut Connection, instance: Option<&str>) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::CheckInstances {
         id: instance.map(str::to_string),
     })?;
@@ -642,20 +642,20 @@ pub fn harnesses_check(lever: &mut Connection, instance: Option<&str>) -> Result
 
 /// Parameters for `crowbar-agent harnesses add`.
 #[derive(Debug, PartialEq)]
-pub struct AddHarnessArgs {
-    pub id: String,
-    pub kind: HarnessKind,
-    pub program: String,
-    pub name: Option<String>,
-    pub accent: Option<String>,
-    pub config_dir: Option<String>,
-    pub args: Vec<String>,
-    pub env: BTreeMap<String, String>,
-    pub enabled: bool,
+pub(crate) struct AddHarnessArgs {
+    pub(crate) id: String,
+    pub(crate) kind: HarnessKind,
+    pub(crate) program: String,
+    pub(crate) name: Option<String>,
+    pub(crate) accent: Option<String>,
+    pub(crate) config_dir: Option<String>,
+    pub(crate) args: Vec<String>,
+    pub(crate) env: BTreeMap<String, String>,
+    pub(crate) enabled: bool,
 }
 
 /// `crowbar-agent harnesses add ...`: add a new harness instance.
-pub fn harnesses_add(lever: &mut Connection, opts: &AddHarnessArgs) -> Result<Ended> {
+pub(crate) fn harnesses_add(lever: &mut Connection, opts: &AddHarnessArgs) -> Result<Ended> {
     let name = opts.name.clone().unwrap_or_else(|| opts.id.clone());
     let config = HarnessInstanceConfig {
         id: opts.id.clone(),
@@ -689,20 +689,20 @@ pub fn harnesses_add(lever: &mut Connection, opts: &AddHarnessArgs) -> Result<En
 
 /// Parameters for `crowbar-agent harnesses set`.
 #[derive(Debug, PartialEq)]
-pub struct SetHarnessArgs {
-    pub id: String,
-    pub name: Option<String>,
-    pub accent: Option<String>,
-    pub enabled: Option<bool>,
-    pub program: Option<String>,
-    pub config_dir: Option<Option<String>>,
-    pub args: Option<Vec<String>>,
-    pub env_set: BTreeMap<String, String>,
-    pub env_unset: Vec<String>,
+pub(crate) struct SetHarnessArgs {
+    pub(crate) id: String,
+    pub(crate) name: Option<String>,
+    pub(crate) accent: Option<String>,
+    pub(crate) enabled: Option<bool>,
+    pub(crate) program: Option<String>,
+    pub(crate) config_dir: Option<Option<String>>,
+    pub(crate) args: Option<Vec<String>>,
+    pub(crate) env_set: BTreeMap<String, String>,
+    pub(crate) env_unset: Vec<String>,
 }
 
 /// `crowbar-agent harnesses set <id> ...`: update an existing harness instance.
-pub fn harnesses_set(lever: &mut Connection, opts: &SetHarnessArgs) -> Result<Ended> {
+pub(crate) fn harnesses_set(lever: &mut Connection, opts: &SetHarnessArgs) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::Instances)?;
     if refused(&reply).is_some() {
         return Ok(Ended::Failed);
@@ -751,7 +751,7 @@ pub fn harnesses_set(lever: &mut Connection, opts: &SetHarnessArgs) -> Result<En
 }
 
 /// `crowbar-agent harnesses remove <id>`: remove a custom harness instance.
-pub fn harnesses_remove(lever: &mut Connection, id: &str) -> Result<Ended> {
+pub(crate) fn harnesses_remove(lever: &mut Connection, id: &str) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::RemoveInstance { id: id.to_string() })?;
     if refused(&reply).is_some() {
         return Ok(Ended::Failed);
@@ -764,7 +764,7 @@ pub fn harnesses_remove(lever: &mut Connection, id: &str) -> Result<Ended> {
 }
 
 /// `crowbar-agent harnesses reset <id>`: reset a built-in harness instance to defaults.
-pub fn harnesses_reset(lever: &mut Connection, id: &str) -> Result<Ended> {
+pub(crate) fn harnesses_reset(lever: &mut Connection, id: &str) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::ResetInstance { id: id.to_string() })?;
     if refused(&reply).is_some() {
         return Ok(Ended::Failed);
@@ -777,7 +777,7 @@ pub fn harnesses_reset(lever: &mut Connection, id: &str) -> Result<Ended> {
 }
 
 /// `crowbar-agent default-start [...]`: show or set how new threads start.
-pub fn default_start(lever: &mut Connection, update: Option<NewThreadStart>) -> Result<Ended> {
+pub(crate) fn default_start(lever: &mut Connection, update: Option<NewThreadStart>) -> Result<Ended> {
     let (nt, lp) = match update {
         None => {
             let reply = lever.request(&ClientRequest::Instances)?;

@@ -803,7 +803,8 @@ pub struct ToolCallOutcome {
 
 /// Runs the MCP JSON-RPC 2.0 line loop over arbitrary `reader`/`writer` streams
 /// (allowing pure unit testing without sockets).
-pub fn serve_stdio<R, W, F>(reader: R, writer: W, on_tool_call: F) -> Result<(), String>
+#[cfg(test)]
+pub(crate) fn serve_stdio<R, W, F>(reader: R, writer: W, on_tool_call: F) -> Result<(), String>
 where
     R: BufRead,
     W: Write,
@@ -812,8 +813,8 @@ where
     serve_stdio_with_meta_key(reader, writer, None, on_tool_call)
 }
 
-/// Like [`serve_stdio`], also checking `extra_meta_session_key` inside `_meta`
-/// on `tools/call` requests.
+/// Runs the MCP JSON-RPC 2.0 line loop, also checking `extra_meta_session_key`
+/// inside `_meta` on `tools/call` requests.
 pub fn serve_stdio_with_meta_key<R, W, F>(
     reader: R,
     writer: W,

@@ -3,9 +3,11 @@
 //! its person socket, drives harnesses over ACP or Claude Code stream-json, and
 //! keeps the record of every thread in the person's home.
 
+#![deny(unsafe_code)]
+
 use crowbar_lever::cgroup::{CgroupManager, DEFAULT_CGROUP_DIR};
 use crowbar_lever::channel::{Channel, Peer};
-use crowbar_lever::claude::ProductionHarnessFactory;
+use crowbar_lever::factory::ProductionHarnessFactory;
 use crowbar_lever::keyring::{Keyring, KeyringSignal, SecretServiceKeyring};
 use crowbar_lever::log::{Event, Log};
 use crowbar_lever::mcp;
@@ -204,7 +206,7 @@ fn accept_pending(
                 }
             },
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(e) => {
                 let _ = log.write(Event::Error, &format!("accept failed: {e}"));
                 break;
@@ -423,7 +425,7 @@ fn try_bind_unique_tool_socket(
         }
         match bind_exclusive_socket(&candidate, 0o600) {
             Ok(listener) => return Ok(Some((candidate, listener))),
-            Err(e) if matches!(e.kind(), ErrorKind::AddrInUse | ErrorKind::AlreadyExists) => continue,
+            Err(e) if matches!(e.kind(), ErrorKind::AddrInUse | ErrorKind::AlreadyExists) => {}
             Err(e) => return Err(format!("could not bind MCP tool socket {}: {e}", candidate.display())),
         }
     }

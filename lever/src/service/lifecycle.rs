@@ -2,7 +2,7 @@
 
 use super::turns::{DeleteTarget, PendingDelete};
 use super::wire::{
-    Broadcast, Effects, PeerReply, RequestOutcome, error_outcome, refusal_about, store_failed, unix_now,
+    Broadcast, Effects, PeerReply, RequestOutcome, error_json, error_outcome, refusal_about, store_failed, unix_now,
 };
 use super::{HarnessKey, Service, session_owned_by_other_in};
 use crate::log::{Event, Log};
@@ -270,13 +270,12 @@ impl Service {
             {
                 store_failed(log, &err);
                 let pending = self.turns.pending_deletes.remove(i);
-                let outcome = error_outcome("storage-error", &err);
                 self.refresh_idle_timers();
                 return Effects {
-                    broadcasts: outcome.broadcasts,
+                    broadcasts: Vec::new(),
                     replies: vec![PeerReply {
                         peer_id: pending.peer_id,
-                        message: refusal_about(outcome.reply.unwrap(), thread),
+                        message: refusal_about(error_json("storage-error", &err), thread),
                         subscribe: None,
                     }],
                 };
@@ -303,11 +302,15 @@ impl Service {
             self.refresh_idle_timers();
             return Effects {
                 broadcasts: outcome.broadcasts,
-                replies: vec![PeerReply {
-                    peer_id: pending.peer_id,
-                    message: refusal_about(outcome.reply.unwrap(), thread),
-                    subscribe: None,
-                }],
+                replies: outcome
+                    .reply
+                    .map(|reply| PeerReply {
+                        peer_id: pending.peer_id,
+                        message: refusal_about(reply, thread),
+                        subscribe: None,
+                    })
+                    .into_iter()
+                    .collect(),
             };
         }
         let pending = self.turns.pending_deletes.remove(i);
@@ -319,11 +322,15 @@ impl Service {
         self.refresh_idle_timers();
         Effects {
             broadcasts: outcome.broadcasts,
-            replies: vec![PeerReply {
-                peer_id: pending.peer_id,
-                message: refusal_about(outcome.reply.unwrap(), thread),
-                subscribe: None,
-            }],
+            replies: outcome
+                .reply
+                .map(|reply| PeerReply {
+                    peer_id: pending.peer_id,
+                    message: refusal_about(reply, thread),
+                    subscribe: None,
+                })
+                .into_iter()
+                .collect(),
         }
     }
 

@@ -78,7 +78,8 @@ impl CgroupManager {
     }
 
     /// Whether new threads will be placed into per-thread control groups.
-    pub fn is_enabled(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn is_enabled(&self) -> bool {
         self.root_dir.is_some() && !self.placement_disabled
     }
 
@@ -628,6 +629,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        unsafe_code,
+        reason = "test isolates child PGID with pre_exec and kills with SIGKILL"
+    )]
     fn cgroup_backed_thread_does_not_accept_process_outside_cgroup_via_pgrp() {
         let dir = temp_dir("cgroup-auth");
         let log_path = dir.join("lever.log");

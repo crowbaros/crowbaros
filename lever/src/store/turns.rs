@@ -13,6 +13,17 @@ pub const ANSWER_BREAK: &str = "\n\n";
 /// and detail, and where in the answer it falls.
 type ExistingAct = (String, u64, String, String, String, Option<String>, Option<u64>);
 
+pub(crate) struct NewQueuedTurn<'a> {
+    pub(crate) thread_id: &'a str,
+    pub(crate) turn_number: u64,
+    pub(crate) text: &'a str,
+    pub(crate) context: Option<&'a str>,
+    pub(crate) from_surface: bool,
+    pub(crate) had_shares: bool,
+    pub(crate) state: &'a str,
+    pub(crate) now: i64,
+}
+
 impl Store {
     /// Begins a turn with the person's message, in a new thread when
     /// `new_thread` is given. The turn, and the thread from it on, is in
@@ -450,18 +461,17 @@ impl Store {
     /// gives it Lever's ID. One in `state` `steering` is a message steered
     /// into the turn whose place in the queue is kept until the harness says
     /// whether it took it: it is not shown, and does not go.
-    #[allow(clippy::too_many_arguments)]
-    pub fn insert_queued(
-        &self,
-        thread_id: &str,
-        turn_number: u64,
-        text: &str,
-        context: Option<&str>,
-        from_surface: bool,
-        had_shares: bool,
-        state: &str,
-        now: i64,
-    ) -> Result<QueuedRecord, String> {
+    pub(crate) fn insert_queued(&self, queued: NewQueuedTurn<'_>) -> Result<QueuedRecord, String> {
+        let NewQueuedTurn {
+            thread_id,
+            turn_number,
+            text,
+            context,
+            from_surface,
+            had_shares,
+            state,
+            now,
+        } = queued;
         let id = format!("q-{}", sys::random_hex(6));
         self.all_or_none("queue the message", || {
             self.conn

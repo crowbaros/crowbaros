@@ -23,11 +23,11 @@ use std::path::{Path, PathBuf};
 /// The most of the report Lever reads. `crowbar-monitor-status` writes at most 64 KiB.
 const MAX_REPORT: u64 = 128 * 1024;
 /// The longest service name Lever takes from the report.
-pub const MAX_NAME: usize = 64;
+pub(crate) const MAX_NAME: usize = 64;
 
 /// How one service stands in one report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ServiceState {
+pub(crate) struct ServiceState {
     pub running: bool,
     pub pid: Option<u32>,
     /// runit wants it up: it was not taken down on purpose.
@@ -36,13 +36,13 @@ pub struct ServiceState {
 
 /// What happened to a service between two reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Change {
+pub(crate) enum Change {
     Started,
     Failed,
 }
 
 impl Change {
-    pub fn event_name(self) -> &'static str {
+    pub(crate) fn event_name(self) -> &'static str {
         match self {
             Self::Started => "service_started",
             Self::Failed => "service_failed",
@@ -52,7 +52,7 @@ impl Change {
 
 /// Whether `name` is a service name Lever passes on: a runit service
 /// directory's name, of letters, digits, and `._@+-`.
-pub fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_NAME
         && !name.starts_with('.')
@@ -94,7 +94,7 @@ fn parse_line(line: &str) -> Option<(String, ServiceState)> {
 }
 
 /// Reads a whole report. A service named twice keeps its first line.
-pub fn parse(text: &str) -> BTreeMap<String, ServiceState> {
+pub(crate) fn parse(text: &str) -> BTreeMap<String, ServiceState> {
     let mut services = BTreeMap::new();
     for line in text.lines() {
         if let Some((name, state)) = parse_line(line.trim()) {
@@ -108,7 +108,7 @@ pub fn parse(text: &str) -> BTreeMap<String, ServiceState> {
 /// `before` said of a service `now` leaves out. `crowbar-monitor-status`
 /// cuts `sv status` off after 3 s, so a report may be short; a service it
 /// leaves out has not started again when the next one names it.
-pub fn merge(
+pub(crate) fn merge(
     mut before: BTreeMap<String, ServiceState>,
     now: BTreeMap<String, ServiceState>,
 ) -> BTreeMap<String, ServiceState> {
@@ -117,7 +117,10 @@ pub fn merge(
 }
 
 /// What changed from `before` to `now`, in the order of the services' names.
-pub fn changes(before: &BTreeMap<String, ServiceState>, now: &BTreeMap<String, ServiceState>) -> Vec<(String, Change)> {
+pub(crate) fn changes(
+    before: &BTreeMap<String, ServiceState>,
+    now: &BTreeMap<String, ServiceState>,
+) -> Vec<(String, Change)> {
     let mut out = Vec::new();
     for (name, new) in now {
         let Some(old) = before.get(name) else {
@@ -146,7 +149,7 @@ pub fn changes(before: &BTreeMap<String, ServiceState>, now: &BTreeMap<String, S
 }
 
 /// Reads the report at `path`, at most [`MAX_REPORT`] of it.
-pub fn read(path: &Path) -> std::io::Result<String> {
+pub(crate) fn read(path: &Path) -> std::io::Result<String> {
     let mut text = String::new();
     std::fs::File::open(path)?.take(MAX_REPORT).read_to_string(&mut text)?;
     Ok(text)
@@ -154,13 +157,13 @@ pub fn read(path: &Path) -> std::io::Result<String> {
 
 /// Watches the report's directory, as `crowbar-monitor-status` puts each
 /// report in place with a rename.
-pub struct ReportWatcher {
+pub(crate) struct ReportWatcher {
     inotify: Inotify,
     path: PathBuf,
 }
 
 impl ReportWatcher {
-    pub fn open(path: &Path) -> std::io::Result<Self> {
+    pub(crate) fn open(path: &Path) -> std::io::Result<Self> {
         let dir = path
             .parent()
             .filter(|d| !d.as_os_str().is_empty())
@@ -177,18 +180,18 @@ impl ReportWatcher {
         })
     }
 
-    pub fn raw_fd(&self) -> std::os::fd::RawFd {
+    pub(crate) fn raw_fd(&self) -> std::os::fd::RawFd {
         self.inotify.raw_fd()
     }
 
     /// Whether a new report is in place since the last look.
-    pub fn changed(&self) -> bool {
+    pub(crate) fn changed(&self) -> bool {
         let name = self.path.file_name();
         let batch = self.inotify.read(64 * 1024);
         batch.overflowed || batch.more || batch.events.iter().any(|e| e.name.as_deref() == name)
     }
 
-    pub fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 }

@@ -8,7 +8,7 @@ use std::{
 };
 
 use super::Service;
-use super::turns::CaptureCoords;
+use super::coords::CaptureCoords;
 use super::wire::unix_now;
 use crate::{
     fulcrum::{self, DesktopContext, FulcrumError},
@@ -71,7 +71,7 @@ impl Service {
         let events = self
             .fulcrum_wayland
             .as_mut()
-            .map(|m| m.take_tree_events())
+            .map(crate::wayland::FulcrumWaylandManager::take_tree_events)
             .unwrap_or_default();
         if !events.is_empty()
             && let Some(bridge) = self.tree_bridge()
@@ -122,7 +122,7 @@ impl Service {
         window_id: &str,
     ) -> Result<(String, ShareAudit), FulcrumError> {
         let window_id = super::shares::normalize_window_id(window_id);
-        if !super::turns::is_valid_window_id(&window_id) {
+        if !super::coords::is_valid_window_id(&window_id) {
             return Err(FulcrumError::InvalidRequest(format!(
                 "{window_id:?} is not a window ID (window IDs look like \"0x5\" from desktop_context)."
             )));

@@ -2,22 +2,10 @@
 
 use crate::common;
 
-#[allow(unused_imports)]
 use common::*;
-#[allow(unused_imports)]
 use serde_json::{Value, json};
-#[allow(unused_imports)]
-use std::io::{self, Read, Write};
-#[allow(unused_imports)]
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
-#[allow(unused_imports)]
-use std::os::unix::net::UnixStream;
-#[allow(unused_imports)]
 use std::path::{Path, PathBuf};
-#[allow(unused_imports)]
-use std::process::{Child, Command, Stdio};
-#[allow(unused_imports)]
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 #[test]
 fn subagent_outlives_turn_raises_request_keeps_harness_alive_and_hides_harness_names() {

@@ -8,16 +8,17 @@
 use crate::fulcrum::CLIPBOARD_TEXT_CAP;
 use crate::version::PROTOCOL_VERSION;
 use crowbar_ipc::frames::{self, DEFAULT_MAX_FRAME};
+use crowbar_ipc::protocol::default_person_socket_path;
 use serde_json::{Value, json};
 use std::io::{self, Read};
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 /// Scope label for `foot`'s `pipe-visible` binding.
-pub const SCOPE_VISIBLE: &str = "visible";
+pub(crate) const SCOPE_VISIBLE: &str = "visible";
 /// Scope label for `foot`'s `pipe-scrollback` binding.
-pub const SCOPE_SCROLLBACK: &str = "scrollback";
+pub(crate) const SCOPE_SCROLLBACK: &str = "scrollback";
 
 /// Upper bound on total bytes drained from `foot`'s pipe so a runaway producer
 /// cannot keep the helper running indefinitely. If scrollback ever exceeds
@@ -29,10 +30,10 @@ const PIPE_SOCKET_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Bounded UTF-8 text captured from `foot`'s pipe standard input.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CapturedPipeText {
-    pub text: String,
-    pub truncated: bool,
-    pub total_bytes: u64,
+struct CapturedPipeText {
+    text: String,
+    truncated: bool,
+    total_bytes: u64,
 }
 
 /// Entry point for `crowbar-lever foot-pipe <visible|scrollback>`.
@@ -48,33 +49,11 @@ pub fn run_foot_pipe(scope: &str) -> Result<(), String> {
     send_terminal_text(&socket, scope, &captured)
 }
 
-/// Resolves Lever's person socket path for the current person account, matching
-/// `crowbar-agent`: `$CROWBAR_LEVER_SOCKET`, then `$XDG_RUNTIME_DIR/crowbar-lever/person`,
-/// then `/run/user/<euid>/crowbar-lever/person`.
-pub fn default_person_socket_path() -> PathBuf {
-    if let Some(explicit) = std::env::var_os("CROWBAR_LEVER_SOCKET").filter(|v| !v.is_empty()) {
-        return PathBuf::from(explicit);
-    }
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            // SAFETY: `geteuid` has no preconditions and returns the effective UID.
-            let uid = unsafe { libc::geteuid() };
-            PathBuf::from(format!("/run/user/{uid}"))
-        });
-    runtime.join("crowbar-lever/person")
-}
-
 /// Reads plain terminal text from `reader` within `cap` bytes on valid UTF-8
 /// boundaries. For `visible`, retains the head up to `cap` bytes; for
 /// `scrollback`, retains the most recent (tail) `cap` bytes so the latest
 /// terminal output is preserved.
-pub fn read_bounded_terminal_input<R: Read>(
-    mut reader: R,
-    scope: &str,
-    cap: usize,
-) -> Result<CapturedPipeText, String> {
+fn read_bounded_terminal_input<R: Read>(mut reader: R, scope: &str, cap: usize) -> Result<CapturedPipeText, String> {
     let mut chunk = [0u8; 8192];
     let mut total_bytes: u64 = 0;
 
@@ -196,7 +175,7 @@ fn trim_utf8_tail_cap(text: String, cap: usize, already_truncated: bool) -> (Str
 }
 
 /// Delivers `captured` terminal text to Lever's person socket over protocol v1.
-pub fn send_terminal_text(socket_path: &Path, scope: &str, captured: &CapturedPipeText) -> Result<(), String> {
+fn send_terminal_text(socket_path: &Path, scope: &str, captured: &CapturedPipeText) -> Result<(), String> {
     let mut stream =
         UnixStream::connect(socket_path).map_err(|e| format!("could not connect to {}: {e}", socket_path.display()))?;
     let _ = stream.set_read_timeout(Some(PIPE_SOCKET_TIMEOUT));

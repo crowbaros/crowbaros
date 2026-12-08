@@ -12,15 +12,16 @@
 //! tests: tests inject [`MemoryKeyring`] / [`LockedKeyring`] without a bus, and
 //! the real Secret Service is exercised in Base's boot check inside the guest.
 
+use crate::sys::{WakePipe, WakeSender};
 use crowbar_ipc::protocol::SecretValue;
 use crowbar_ipc::secret::wipe;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::RawFd;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use zbus::blocking::connection::Builder;
 use zbus::blocking::{Connection, MessageIterator};
@@ -87,7 +88,8 @@ impl KeyringError {
         }
     }
 
-    pub fn is_locked(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn is_locked(&self) -> bool {
         matches!(self, Self::Locked(_))
     }
 }
@@ -172,11 +174,11 @@ impl MemoryKeyring {
     }
 
     pub fn set_locked(&self, locked: bool) {
-        self.inner.lock().unwrap().locked = locked;
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner).locked = locked;
     }
 
     pub fn fail_next(&self, err: KeyringError) {
-        self.inner.lock().unwrap().fail_next = Some(err);
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner).fail_next = Some(err);
     }
 
     /// Pre-populates an entry even while the fake keyring is locked (simulates
@@ -184,7 +186,7 @@ impl MemoryKeyring {
     pub fn seed(&self, instance_id: &str, name: &str, value: &str) {
         self.inner
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .entries
             .insert((instance_id.to_string(), name.to_string()), SecretValue::new(value));
     }
@@ -192,7 +194,7 @@ impl MemoryKeyring {
     pub fn contains(&self, instance_id: &str, name: &str) -> bool {
         self.inner
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .entries
             .contains_key(&(instance_id.to_string(), name.to_string()))
     }
@@ -200,7 +202,7 @@ impl MemoryKeyring {
     pub fn keys_for(&self, instance_id: &str) -> Vec<String> {
         self.inner
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .entries
             .keys()
             .filter(|(inst, _)| inst == instance_id)
@@ -211,7 +213,7 @@ impl MemoryKeyring {
 
 impl Keyring for MemoryKeyring {
     fn status(&self, instance_id: &str, names: &[String]) -> KeyringStatus {
-        let state = self.inner.lock().unwrap();
+        let state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if state.locked {
             return KeyringStatus::Locked(KEYRING_LOCKED_DETAIL.to_string());
         }
@@ -224,7 +226,7 @@ impl Keyring for MemoryKeyring {
     }
 
     fn read_env(&self, instance_id: &str, names: &[String]) -> Result<Vec<(String, SecretValue)>, KeyringError> {
-        let mut state = self.inner.lock().unwrap();
+        let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(err) = state.fail_next.take() {
             return Err(err);
         }
@@ -241,7 +243,7 @@ impl Keyring for MemoryKeyring {
     }
 
     fn set(&self, instance_id: &str, name: &str, value: &SecretValue) -> Result<(), KeyringError> {
-        let mut state = self.inner.lock().unwrap();
+        let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(err) = state.fail_next.take() {
             return Err(err);
         }
@@ -255,7 +257,7 @@ impl Keyring for MemoryKeyring {
     }
 
     fn remove(&self, instance_id: &str, name: &str) -> Result<(), KeyringError> {
-        let mut state = self.inner.lock().unwrap();
+        let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(err) = state.fail_next.take() {
             return Err(err);
         }
@@ -267,7 +269,7 @@ impl Keyring for MemoryKeyring {
     }
 
     fn remove_instance(&self, instance_id: &str) -> Result<(), KeyringError> {
-        let mut state = self.inner.lock().unwrap();
+        let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(err) = state.fail_next.take() {
             return Err(err);
         }
@@ -521,7 +523,7 @@ impl Keyring for SecretServiceKeyring {
             match self.get_property_raw::<bool>(&conn, item.as_str(), ITEM_IFACE, "Locked") {
                 Ok(true) => return KeyringStatus::Locked(KEYRING_LOCKED_DETAIL.to_string()),
                 Ok(false) => present.push(var.clone()),
-                Err(e) if is_missing_object(&e) => continue,
+                Err(e) if is_missing_object(&e) => {}
                 Err(e) => {
                     return KeyringStatus::Locked(
                         classify_dbus_error("item lock check", &e.to_string())
@@ -623,44 +625,29 @@ impl Keyring for SecretServiceKeyring {
 /// Non-blocking self-pipe waking Lever's `poll(2)` loop when the keyring
 /// unlocks, locks, or changes.
 pub struct KeyringSignal {
-    read_fd: OwnedFd,
-    write_fd: Arc<OwnedFd>,
+    wake: WakePipe,
     stop: Arc<AtomicBool>,
 }
 
 /// Sender half of [`KeyringSignal`] for background D-Bus watchers or unit tests.
 #[derive(Clone)]
 pub struct KeyringNotifier {
-    write_fd: Arc<OwnedFd>,
+    sender: WakeSender,
 }
 
 impl KeyringNotifier {
     pub fn notify(&self) {
-        let byte = [1u8];
-        // SAFETY: `write_fd` is a valid non-blocking pipe write end.
-        unsafe {
-            let _ = libc::write(self.write_fd.as_raw_fd(), byte.as_ptr().cast(), 1);
-        }
+        self.sender.wake();
     }
 }
 
 impl KeyringSignal {
     pub fn new() -> io::Result<(Self, KeyringNotifier)> {
-        let mut fds = [0 as RawFd; 2];
-        // SAFETY: `fds` is a valid two-element array for `pipe2`.
-        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: `pipe2` returned two owned descriptors.
-        let read_fd = unsafe { OwnedFd::from_raw_fd(fds[0]) };
-        let write_fd = Arc::new(unsafe { OwnedFd::from_raw_fd(fds[1]) });
-        let notifier = KeyringNotifier {
-            write_fd: Arc::clone(&write_fd),
-        };
+        let wake = WakePipe::new()?;
+        let notifier = KeyringNotifier { sender: wake.sender() };
         Ok((
             Self {
-                read_fd,
-                write_fd,
+                wake,
                 stop: Arc::new(AtomicBool::new(false)),
             },
             notifier,
@@ -668,23 +655,12 @@ impl KeyringSignal {
     }
 
     pub fn fd(&self) -> RawFd {
-        self.read_fd.as_raw_fd()
+        self.wake.fd()
     }
 
     /// Drains all pending wake bytes and returns whether at least one arrived.
     pub fn drain(&self) -> bool {
-        let mut any = false;
-        let mut buf = [0u8; 64];
-        loop {
-            // SAFETY: `read_fd` is a valid non-blocking pipe read end.
-            let n = unsafe { libc::read(self.read_fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
-            if n > 0 {
-                any = true;
-            } else {
-                break;
-            }
-        }
-        any
+        self.wake.drain()
     }
 
     /// Spawns a background thread watching the person's session bus for
@@ -705,7 +681,6 @@ impl KeyringSignal {
 impl Drop for KeyringSignal {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        let _ = &self.write_fd;
     }
 }
 
@@ -736,7 +711,7 @@ fn watch_secret_service_loop(notifier: KeyringNotifier, stop: Arc<AtomicBool>) {
                 continue;
             }
             let header = msg.header();
-            let iface = header.interface().map(|i| i.as_str()).unwrap_or("");
+            let iface = header.interface().map_or("", zbus::names::InterfaceName::as_str);
             if !matches!(
                 iface,
                 "org.freedesktop.DBus" | "org.freedesktop.DBus.Properties" | SERVICE_IFACE

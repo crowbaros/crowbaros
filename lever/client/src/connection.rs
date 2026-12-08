@@ -6,33 +6,15 @@
 
 use crate::sys;
 use crowbar_ipc::frames::{FrameDecoder, LARGE_MAX_FRAME, VERSION_1, encode_frame, states_version};
-use crowbar_ipc::protocol::{ClientRequest, Event, Reply, ServerMessage};
+use crowbar_ipc::protocol::{ClientRequest, Event, Reply, ServerMessage, default_person_socket_path};
 use serde_json::json;
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::io::{Error, ErrorKind, Read, Result, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
 
-/// Where Lever listens for the person: in their runtime directory, which is
-/// `/run/user/<user ID>` where nothing says otherwise, as on a console or over
-/// SSH.
-pub fn socket_path() -> PathBuf {
-    let runtime = match std::env::var_os("XDG_RUNTIME_DIR") {
-        Some(runtime) if !runtime.is_empty() => PathBuf::from(runtime),
-        _ => PathBuf::from(format!("/run/user/{}", sys::uid())),
-    };
-    runtime.join("crowbar-lever/person")
-}
-
-/// Text from outside the client, as a terminal may be given it. A Model is
-/// not trusted, and what it says reaches the person's terminal, where a
-/// control character could move the cursor, write over what was said
-/// before, or set the clipboard. Each one is shown as its picture, `␛` for
-/// escape, and does nothing. Line ends and tabs stay, and a carriage return
-/// is dropped.
-pub fn plain(text: &str) -> Cow<'_, str> {
+pub(crate) fn plain(text: &str) -> Cow<'_, str> {
     let stays = |character: char| !character.is_control() || character == '\n' || character == '\t';
     if text.chars().all(stays) {
         return Cow::Borrowed(text);
@@ -52,7 +34,7 @@ pub fn plain(text: &str) -> Cow<'_, str> {
 
 /// What `next` does with the person's typing while it waits.
 #[derive(Clone, Copy, PartialEq)]
-pub enum Typing {
+pub(crate) enum Typing {
     /// It waits in the terminal, unread.
     Waits,
     /// A line of it is what is waited for.
@@ -65,7 +47,7 @@ pub enum Typing {
 }
 
 /// What the client waited for, and got.
-pub enum Happening {
+pub(crate) enum Happening {
     /// A reply or broadcast event from Lever.
     Server(Box<ServerMessage>),
     /// A line the person typed, without its end.
@@ -76,7 +58,7 @@ pub enum Happening {
     Interrupt,
 }
 
-pub struct Connection {
+pub(crate) struct Connection {
     stream: UnixStream,
     decoder: FrameDecoder,
     /// Events that came while a reply was waited for.
@@ -106,7 +88,7 @@ pub struct Connection {
 }
 
 /// Why there is no connection to Lever.
-pub enum Unconnected {
+pub(crate) enum Unconnected {
     /// In words for the person.
     Why(String),
     /// The person pressed Ctrl-C while Lever was waited for.
@@ -116,8 +98,8 @@ pub enum Unconnected {
 impl Connection {
     /// Connects to Lever and states the version. An error says why not, in
     /// words for the person.
-    pub fn connect() -> std::result::Result<Connection, Unconnected> {
-        let path = socket_path();
+    pub(crate) fn connect() -> std::result::Result<Connection, Unconnected> {
+        let path = default_person_socket_path();
         let stream = UnixStream::connect(&path).map_err(|error| {
             Unconnected::Why(format!(
                 "Lever is not running: nothing answers at {} ({error}).",
@@ -213,11 +195,11 @@ impl Connection {
     /// for `next`, in their order. So are the replies to requests `send` did
     /// not wait for, which are not this one's. Unrecognized broadcast events
     /// are skipped so forward-compatible additions do not terminate the session.
-    pub fn request(&mut self, request: &ClientRequest) -> Result<Reply> {
+    pub(crate) fn request(&mut self, request: &ClientRequest) -> Result<Reply> {
         self.write_request(request)?;
         loop {
             match self.message()? {
-                ServerMessage::Event(Event::Unknown) => continue,
+                ServerMessage::Event(Event::Unknown) => {}
                 ServerMessage::Event(event) => {
                     if !self.withdrawn_by_stop(&event) {
                         self.events.push_back(ServerMessage::Event(event));
@@ -235,7 +217,7 @@ impl Connection {
     /// Sends Stop for one turn of a thread. Until Lever replies to it, a
     /// request of that turn that waits is one it withdraws, and is not
     /// given: Lever sent it before it took the Stop.
-    pub fn stop(&mut self, thread: &str, turn: u64) -> Result<()> {
+    pub(crate) fn stop(&mut self, thread: &str, turn: u64) -> Result<()> {
         self.send(&ClientRequest::Stop {
             thread: thread.to_string(),
             turn: Some(turn),
@@ -276,7 +258,7 @@ impl Connection {
     /// Sends a request whose reply is not waited for here: `next` gives it
     /// as a server message, so nothing is missed while it comes. If `next` is
     /// not asked before the next `request`, that drops it.
-    pub fn send(&mut self, request: &ClientRequest) -> Result<()> {
+    pub(crate) fn send(&mut self, request: &ClientRequest) -> Result<()> {
         self.write_request(request)?;
         self.owed += 1;
         Ok(())
@@ -284,7 +266,7 @@ impl Connection {
 
     /// Waits for the next thing to happen: a server message, Ctrl-C, or, as
     /// `typing` has it, a line from the person or the end of their typing.
-    pub fn next(&mut self, typing: Typing) -> Result<Happening> {
+    pub(crate) fn next(&mut self, typing: Typing) -> Result<Happening> {
         // Re-check stdin when a line is wanted; Ctrl-C may have dropped earlier type-ahead.
         if typing == Typing::Wanted {
             self.typed_ahead = false;

@@ -15,11 +15,12 @@
 //!    [`SessionHistory`](crate::harness::SessionHistory).
 
 use crate::harness::ExternalSession;
+use crate::sys::{self, WakePipe};
 use crate::watcher::{StoreWatcher, WatchSpec};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::RawFd;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -127,8 +128,7 @@ pub type FinishedJob = (Result<(Classified, u64), String>, bool);
 /// Lever's `poll(2)` loop over a self-pipe.
 pub struct DiscoveryRunner {
     discoverer: Arc<dyn SessionDiscoverer>,
-    read_fd: OwnedFd,
-    write_fd: Arc<OwnedFd>,
+    wake: WakePipe,
     result: PendingScan,
     in_flight: bool,
     rescan_wanted: bool,
@@ -136,18 +136,10 @@ pub struct DiscoveryRunner {
 
 impl DiscoveryRunner {
     pub fn new(discoverer: Box<dyn SessionDiscoverer>) -> io::Result<Self> {
-        let mut fds = [0 as RawFd; 2];
-        // SAFETY: `fds` is a valid two-element array for `pipe2`.
-        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: `pipe2` returned two owned descriptors.
-        let read_fd = unsafe { OwnedFd::from_raw_fd(fds[0]) };
-        let write_fd = Arc::new(unsafe { OwnedFd::from_raw_fd(fds[1]) });
+        let wake = WakePipe::new()?;
         Ok(Self {
             discoverer: Arc::from(discoverer),
-            read_fd,
-            write_fd,
+            wake,
             result: Arc::new(Mutex::new(None)),
             in_flight: false,
             rescan_wanted: false,
@@ -155,7 +147,7 @@ impl DiscoveryRunner {
     }
 
     pub fn fd(&self) -> RawFd {
-        self.read_fd.as_raw_fd()
+        self.wake.fd()
     }
 
     pub fn watch_specs(&self) -> Vec<WatchSpec> {
@@ -214,7 +206,7 @@ impl DiscoveryRunner {
         }
         self.in_flight = true;
         let result_slot = Arc::clone(&self.result);
-        let write_fd = Arc::clone(&self.write_fd);
+        let wake = self.wake.sender();
         let spawned = std::thread::Builder::new().name(name.to_string()).spawn(move || {
             // A job that panics still reports, so discovery is never left in flight.
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
@@ -222,11 +214,7 @@ impl DiscoveryRunner {
             if let Ok(mut guard) = result_slot.lock() {
                 *guard = Some(outcome);
             }
-            let byte = 1u8;
-            // SAFETY: writing one byte to an owned non-blocking pipe descriptor.
-            unsafe {
-                let _ = libc::write(write_fd.as_raw_fd(), (&raw const byte).cast(), 1);
-            }
+            wake.wake();
         });
         if spawned.is_err() {
             self.in_flight = false;
@@ -237,14 +225,7 @@ impl DiscoveryRunner {
     /// fingerprint of what it listed, and whether another scan was requested
     /// while it ran.
     pub fn take_result(&mut self) -> Option<FinishedJob> {
-        let mut buf = [0u8; 64];
-        loop {
-            // SAFETY: draining an owned non-blocking pipe descriptor.
-            let n = unsafe { libc::read(self.read_fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
-            if n <= 0 {
-                break;
-            }
-        }
+        self.wake.drain();
         let outcome = self.result.lock().ok().and_then(|mut g| g.take())?;
         self.in_flight = false;
         let rescan = std::mem::take(&mut self.rescan_wanted);
@@ -517,7 +498,7 @@ pub fn parse_rfc3339_unix(input: &str) -> Option<i64> {
     }
     let mut rest = &s[19..];
     if let Some(after_dot) = rest.strip_prefix('.') {
-        let digits = after_dot.bytes().take_while(|b| b.is_ascii_digit()).count();
+        let digits = after_dot.bytes().take_while(u8::is_ascii_digit).count();
         if digits == 0 {
             return None;
         }
@@ -539,31 +520,8 @@ pub fn parse_rfc3339_unix(input: &str) -> Option<i64> {
     } else {
         return None;
     };
-    let days = days_from_civil(year, month, day)?;
+    let days = sys::days_from_civil(year, month, day)?;
     Some(days * 86_400 + hour * 3600 + minute * 60 + second - offset_secs)
-}
-
-/// Howard Hinnant's civil-from-epoch day count (1970-01-01 => 0).
-fn days_from_civil(year: i64, month: u32, day: u32) -> Option<i64> {
-    let max_day = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
-            if leap { 29 } else { 28 }
-        }
-        _ => return None,
-    };
-    if day > max_day {
-        return None;
-    }
-    let y = year - i64::from(month <= 2);
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400) as u64;
-    let m = u64::from(month);
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + u64::from(day) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    Some(era * 146_097 + doe as i64 - 719_468)
 }
 
 #[cfg(test)]

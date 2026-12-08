@@ -1,0 +1,218 @@
+//! Background worker pool and cancellation tracking for non-root `crowbar` OS actions.
+
+use super::wire::PeerReply;
+use super::{HarnessKey, ManagedHarness};
+use crate::actions::ActionCatalog;
+use serde_json::json;
+use std::collections::{BTreeMap, HashMap};
+use std::os::fd::RawFd;
+use std::path::PathBuf;
+
+/// Shared field-level helper so callers that hold disjoint borrows on `Service`
+/// (such as `handle_mcp_call`) refresh `actions` and mark running harnesses
+/// stale identically to [`Service::refresh_actions`].
+pub(super) fn refresh_actions_catalog(
+    actions: &mut ActionCatalog,
+    harnesses: &mut BTreeMap<HarnessKey, ManagedHarness>,
+) -> bool {
+    match actions.refresh() {
+        Ok(true) => {
+            for slot in harnesses.values_mut() {
+                slot.env_stale = true;
+            }
+            true
+        }
+        Ok(false) | Err(_) => false,
+    }
+}
+
+struct PendingActionEntry {
+    req_id: u64,
+    thread_id: String,
+    turn: Option<u64>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Coordinates background worker threads running non-root `crowbar` OS actions.
+pub(super) struct PendingActions {
+    wake_rx: Option<std::os::unix::net::UnixStream>,
+    wake_tx: Option<std::os::unix::net::UnixStream>,
+    next_req_id: u64,
+    tx: std::sync::mpsc::Sender<(u64, u64, bool, String)>,
+    rx: std::sync::mpsc::Receiver<(u64, u64, bool, String)>,
+    active: HashMap<u64, PendingActionEntry>,
+}
+
+impl Default for PendingActions {
+    fn default() -> Self {
+        let (wake_rx, wake_tx) = match std::os::unix::net::UnixStream::pair() {
+            Ok((rx, tx)) => {
+                let _ = rx.set_nonblocking(true);
+                let _ = tx.set_nonblocking(true);
+                (Some(rx), Some(tx))
+            }
+            Err(_) => (None, None),
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        Self {
+            wake_rx,
+            wake_tx,
+            next_req_id: 0,
+            tx,
+            rx,
+            active: HashMap::new(),
+        }
+    }
+}
+
+impl Drop for PendingActions {
+    fn drop(&mut self) {
+        for entry in self.active.values() {
+            entry.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+pub(super) struct ActionInvocationRequest {
+    pub(super) peer_id: u64,
+    pub(super) thread_id: String,
+    pub(super) turn: Option<u64>,
+    pub(super) bin: PathBuf,
+    pub(super) action: crate::actions::ActionTool,
+    pub(super) arguments: serde_json::Value,
+    pub(super) cgroup_dir: Option<PathBuf>,
+    pub(super) wayland_display: Option<PathBuf>,
+}
+
+impl PendingActions {
+    pub(super) fn wake_fd(&self) -> Option<RawFd> {
+        use std::os::fd::AsRawFd;
+        self.wake_rx.as_ref().map(AsRawFd::as_raw_fd)
+    }
+
+    pub(super) fn drain_wake(&mut self) {
+        use std::io::Read;
+        if let Some(rx) = self.wake_rx.as_mut() {
+            let mut buf = [0u8; 64];
+            while rx.read(&mut buf).is_ok_and(|n| n > 0) {}
+        }
+    }
+
+    pub(super) fn has_work_for_thread(&self, thread_id: &str) -> bool {
+        self.active.values().any(|e| e.thread_id == thread_id)
+    }
+
+    pub(super) fn has_work_for_turn(&self, thread_id: &str, turn: u64) -> bool {
+        self.active
+            .values()
+            .any(|e| e.thread_id == thread_id && e.turn == Some(turn))
+    }
+
+    pub(super) fn active_thread_ids(&self) -> Vec<String> {
+        self.active.values().map(|e| e.thread_id.clone()).collect()
+    }
+
+    pub(super) fn spawn(&mut self, req: ActionInvocationRequest) {
+        let ActionInvocationRequest {
+            peer_id,
+            thread_id,
+            turn,
+            bin,
+            action,
+            arguments,
+            cgroup_dir,
+            wayland_display,
+        } = req;
+        if let Some(prev) = self.active.remove(&peer_id) {
+            prev.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.next_req_id = self.next_req_id.wrapping_add(1);
+        let req_id = self.next_req_id;
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.active.insert(
+            peer_id,
+            PendingActionEntry {
+                req_id,
+                thread_id: thread_id.clone(),
+                turn,
+                cancel: cancel.clone(),
+            },
+        );
+        let tx = self.tx.clone();
+        let wake = self.wake_tx.as_ref().and_then(|s| s.try_clone().ok());
+        std::thread::spawn(move || {
+            let (ok, text) = crate::actions::invoke_binary(
+                &bin,
+                &action,
+                &arguments,
+                crate::actions::ActionRunContext {
+                    thread_id: Some(&thread_id),
+                    cgroup_dir: cgroup_dir.as_deref(),
+                    wayland_display: wayland_display.as_deref(),
+                    cancel: Some(&cancel),
+                },
+                None,
+            );
+            let _ = tx.send((peer_id, req_id, ok, text));
+            if let Some(mut w) = wake {
+                use std::io::Write;
+                let _ = w.write_all(&[1]);
+            }
+        });
+    }
+
+    pub(super) fn drain_replies(&mut self) -> Vec<PeerReply> {
+        self.drain_wake();
+        let mut replies = Vec::new();
+        while let Ok((peer_id, req_id, ok, text)) = self.rx.try_recv() {
+            if self.active.get(&peer_id).is_some_and(|e| e.req_id == req_id) {
+                self.active.remove(&peer_id);
+                replies.push(PeerReply {
+                    peer_id,
+                    message: json!({
+                        "reply": "mcp-result",
+                        "ok": ok,
+                        "text": text,
+                    }),
+                    subscribe: None,
+                });
+            }
+        }
+        replies
+    }
+
+    pub(super) fn cancel_peer(&mut self, peer_id: u64) {
+        if let Some(entry) = self.active.remove(&peer_id) {
+            entry.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn cancel_thread(&mut self, thread_id: &str, why: &str) -> Vec<PeerReply> {
+        self.cancel_for_turn(thread_id, None, why)
+    }
+
+    pub(super) fn cancel_for_turn(&mut self, thread_id: &str, turn: Option<u64>, why: &str) -> Vec<PeerReply> {
+        let matching: Vec<u64> = self
+            .active
+            .iter()
+            .filter(|(_, entry)| entry.thread_id == thread_id && turn.is_none_or(|t| entry.turn == Some(t)))
+            .map(|(peer, _)| *peer)
+            .collect();
+        let mut replies = Vec::new();
+        for peer_id in matching {
+            if let Some(entry) = self.active.remove(&peer_id) {
+                entry.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                replies.push(PeerReply {
+                    peer_id,
+                    message: json!({
+                        "reply": "mcp-result",
+                        "ok": false,
+                        "text": why,
+                    }),
+                    subscribe: None,
+                });
+            }
+        }
+        replies
+    }
+}

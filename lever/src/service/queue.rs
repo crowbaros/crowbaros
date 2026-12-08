@@ -12,6 +12,25 @@ use crate::store::{QueuedRecord, ThreadMeta};
 use crowbar_ipc::protocol::SendShare;
 use serde_json::{Value, json};
 
+pub(super) struct PendingTurnInput<'a> {
+    pub(super) value: &'a Value,
+    pub(super) thread_id: &'a str,
+    pub(super) meta: &'a ThreadMeta,
+    pub(super) text: &'a str,
+    pub(super) shares: &'a [SendShare],
+    pub(super) pre_attached: Option<AttachedSharePayload>,
+    pub(super) wanted: Wanted<'a>,
+}
+
+pub(super) struct QueuedMessage<'a> {
+    pub(super) peer_id: Option<u64>,
+    pub(super) thread_id: &'a str,
+    pub(super) turn: u64,
+    pub(super) text: &'a str,
+    pub(super) from_surface: bool,
+    pub(super) attached_shares: Option<AttachedSharePayload>,
+}
+
 impl Service {
     /// The person's turn a message sent now could be steered into, with its
     /// session: one whose prompt the harness is working on, that the person
@@ -30,39 +49,32 @@ impl Service {
     /// Steers a message into a thread's turn under way, when its harness can
     /// take one. The reply waits on the harness's answer: `steered`, or
     /// `not-steered` with why.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn steer_into_turn(
         &mut self,
         peer_id: u64,
         is_person: bool,
-        value: &Value,
-        thread_id: &str,
         turn: u64,
         session_id: &str,
-        meta: &ThreadMeta,
-        text: &str,
-        shares: &[SendShare],
-        pre_attached: Option<AttachedSharePayload>,
-        wanted: Wanted<'_>,
+        input: PendingTurnInput<'_>,
         log: &mut Log,
     ) -> RequestOutcome {
         // Queue if the harness cannot steer or a subagent request is waiting (all harnesses, ADR 0037).
-        if !self.thread_harness(thread_id).is_some_and(|h| h.can_steer(session_id))
-            || self.turns.has_waiting_subagent_request(thread_id)
+        if !self
+            .thread_harness(input.thread_id)
+            .is_some_and(|h| h.can_steer(session_id))
+            || self.turns.has_waiting_subagent_request(input.thread_id)
         {
-            return self.queue_message(
-                peer_id,
-                is_person,
-                value,
-                thread_id,
-                meta,
-                text,
-                shares,
-                pre_attached,
-                wanted,
-                log,
-            );
+            return self.queue_message(peer_id, is_person, input, log);
         }
+        let PendingTurnInput {
+            value,
+            thread_id,
+            meta,
+            text,
+            shares,
+            pre_attached,
+            wanted,
+        } = input;
         if wanted.changes(meta) {
             return error_outcome("working", STEER_CHANGES_MESSAGE);
         }
@@ -79,10 +91,12 @@ impl Service {
                     visual_shares,
                 }) => {
                     return self.start_send_visual_captures(
-                        peer_id,
-                        is_person,
+                        super::ops::SendOrigin {
+                            peer_id,
+                            is_person,
+                            from_queue: false,
+                        },
                         value.clone(),
-                        false,
                         thread_id.to_string(),
                         pre_attached,
                         visual_shares,
@@ -106,16 +120,16 @@ impl Service {
         // Persist steering reservation before RPC so store errors never dispatch; drain recomputes ambient context via from_surface.
         let has_explicit_shares =
             attached.prompt.is_some() || !attached.images.is_empty() || !attached.audits.is_empty();
-        let queued = match self.store.insert_queued(
+        let queued = match self.store.insert_queued(crate::store::NewQueuedTurn {
             thread_id,
-            turn,
+            turn_number: turn,
             text,
-            None,
-            !is_person,
-            has_explicit_shares,
-            "steering",
-            unix_now(),
-        ) {
+            context: None,
+            from_surface: !is_person,
+            had_shares: has_explicit_shares,
+            state: "steering",
+            now: unix_now(),
+        }) {
             Ok(queued) => queued,
             Err(err) => {
                 store_failed(log, &err);
@@ -196,20 +210,22 @@ impl Service {
     /// shares are captured at send time and held in memory (never SQLite) under
     /// the queued item's ID so one-shot grants are consumed immediately and
     /// remain bound to what the person attached on send (ADR 0044).
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn queue_message(
         &mut self,
         peer_id: u64,
         is_person: bool,
-        value: &Value,
-        thread_id: &str,
-        meta: &ThreadMeta,
-        text: &str,
-        shares: &[SendShare],
-        pre_attached: Option<AttachedSharePayload>,
-        wanted: Wanted<'_>,
+        input: PendingTurnInput<'_>,
         log: &mut Log,
     ) -> RequestOutcome {
+        let PendingTurnInput {
+            value,
+            thread_id,
+            meta,
+            text,
+            shares,
+            pre_attached,
+            wanted,
+        } = input;
         if wanted.changes(meta) {
             return error_outcome("working", STEER_CHANGES_MESSAGE);
         }
@@ -235,10 +251,12 @@ impl Service {
                     visual_shares,
                 }) => {
                     return self.start_send_visual_captures(
-                        peer_id,
-                        is_person,
+                        super::ops::SendOrigin {
+                            peer_id,
+                            is_person,
+                            from_queue: false,
+                        },
                         value.clone(),
-                        false,
                         thread_id.to_string(),
                         pre_attached,
                         visual_shares,
@@ -254,7 +272,17 @@ impl Service {
             Ok(None) => 0,
             Err(err) => return error_outcome("storage-error", &err),
         };
-        let effects = self.queue(Some(peer_id), thread_id, turn, text, !is_person, attached, log);
+        let effects = self.queue(
+            QueuedMessage {
+                peer_id: Some(peer_id),
+                thread_id,
+                turn,
+                text,
+                from_surface: !is_person,
+                attached_shares: attached,
+            },
+            log,
+        );
         let mut replies = effects.replies.into_iter();
         let reply = replies.next();
         RequestOutcome {
@@ -320,17 +348,15 @@ impl Service {
 
     /// Keeps a message behind `turn`, tells who watches the thread, and
     /// answers `peer_id` with `queued`.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn queue(
-        &mut self,
-        peer_id: Option<u64>,
-        thread_id: &str,
-        turn: u64,
-        text: &str,
-        from_surface: bool,
-        attached_shares: Option<AttachedSharePayload>,
-        log: &mut Log,
-    ) -> Effects {
+    pub(super) fn queue(&mut self, msg: QueuedMessage<'_>, log: &mut Log) -> Effects {
+        let QueuedMessage {
+            peer_id,
+            thread_id,
+            turn,
+            text,
+            from_surface,
+            attached_shares,
+        } = msg;
         let had_shares = attached_shares
             .as_ref()
             .is_some_and(|a| a.prompt.is_some() || !a.images.is_empty() || !a.audits.is_empty());
@@ -338,16 +364,16 @@ impl Service {
         if attached_shares.as_ref().is_some_and(|a| !a.images.is_empty()) {
             self.drop_thread_capture_sessions(thread_id);
         }
-        let queued = match self.store.insert_queued(
+        let queued = match self.store.insert_queued(crate::store::NewQueuedTurn {
             thread_id,
-            turn,
+            turn_number: turn,
             text,
-            None,
+            context: None,
             from_surface,
             had_shares,
-            "queued",
-            unix_now(),
-        ) {
+            state: "queued",
+            now: unix_now(),
+        }) {
             Ok(queued) => queued,
             Err(err) => {
                 store_failed(log, &err);

@@ -17,13 +17,13 @@ use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
 /// How long a Model has to write a title before Lever ends the run.
-pub const DEFAULT_TITLE_TIMEOUT: Duration = Duration::from_secs(90);
+pub(crate) const DEFAULT_TITLE_TIMEOUT: Duration = Duration::from_secs(90);
 /// How long a harness has to delete the run's session before Lever ends it.
 const DELETE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How many titles are written at once. The rest wait their turn.
 const MAX_RUNS: usize = 2;
 /// The most of a title Lever keeps.
-pub const MAX_TITLE_CHARS: usize = 80;
+pub(crate) const MAX_TITLE_CHARS: usize = 80;
 /// The most of the thread a title's prompt carries, and of any one message.
 const MAX_CONTEXT_CHARS: usize = 8000;
 const MAX_MESSAGE_CHARS: usize = 2000;
@@ -735,7 +735,7 @@ impl Service {
             }
             match event {
                 HarnessEvent::Initialized if matches!(run.phase, Phase::Starting) && run.outcome.is_none() => {
-                    Self::open_title_session(run)
+                    Self::open_title_session(run);
                 }
                 HarnessEvent::InitializeFailed { message } => {
                     run.opening = false;

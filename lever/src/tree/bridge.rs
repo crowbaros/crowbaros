@@ -341,8 +341,10 @@ pub fn match_frame<B: Bus>(bus: &mut B, watch: &Watch) -> Result<NodeKey, String
         .into_iter()
         .filter(|(_, f)| f.extents.is_some_and(|(_, _, w, h)| fits((w, h), watch)))
         .collect();
-    if sized.len() == 1 {
-        return Ok(sized.into_iter().next().expect("one").0);
+    if sized.len() == 1
+        && let Some((id, _)) = sized.first()
+    {
+        return Ok(id.clone());
     }
     let (count, which) = if sized.len() > 1 {
         (sized.len(), " of this size")
@@ -650,7 +652,9 @@ impl<B: Bus> BridgeCore<B> {
     }
 
     fn id_for(&mut self, window_id: &str, key: &NodeKey) -> u32 {
-        let window = self.windows.get_mut(window_id).expect("watched");
+        let Some(window) = self.windows.get_mut(window_id) else {
+            return 0;
+        };
         if let Some(id) = window.ids.get(key) {
             return *id;
         }

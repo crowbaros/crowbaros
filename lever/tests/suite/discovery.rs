@@ -2,22 +2,10 @@
 
 use crate::common;
 
-#[allow(unused_imports)]
 use common::*;
-#[allow(unused_imports)]
 use serde_json::{Value, json};
-#[allow(unused_imports)]
-use std::io::{self, Read, Write};
-#[allow(unused_imports)]
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
-#[allow(unused_imports)]
-use std::os::unix::net::UnixStream;
-#[allow(unused_imports)]
 use std::path::{Path, PathBuf};
-#[allow(unused_imports)]
-use std::process::{Child, Command, Stdio};
-#[allow(unused_imports)]
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 fn start_lever_with_discovery(dir: &Path, script: &Path, log: Option<&Path>, watch_dir: &Path) -> RunningLever {
     let mut extra: Vec<String> = vec![
@@ -1597,8 +1585,8 @@ fn exports_while_lever_cannot_write(export: &str, refuse: &str) -> usize {
         "--discovery-debounce-ms",
         "40",
     ]
-    .iter()
-    .map(|s| s.to_string())
+    .into_iter()
+    .map(str::to_string)
     .collect();
     let mut lever = RunningLever::start_with_extra(&dir.0, my_uid(), my_uid(), &extra);
     lever.signal(libc::SIGTERM);

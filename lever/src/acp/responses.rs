@@ -5,7 +5,6 @@ use super::format::{extract_effort, extract_model_catalog, extract_modes, model_
 use super::history::HistoryBuilder;
 use super::{AcpHarness, PendingRpc};
 use crate::harness::{Harness, HarnessEvent, ModelCatalog, TurnOutcome};
-use crate::mcp::McpServerSpec;
 use agent_client_protocol_schema::ProtocolVersion;
 use agent_client_protocol_schema::v1::{
     AGENT_METHOD_NAMES, CloseSessionRequest, Error as AcpError, ErrorCode, InitializeResponse, ListSessionsRequest,
@@ -47,14 +46,7 @@ impl AcpHarness {
                 afresh,
                 epoch,
             } => self.on_new_session_result(thread_id, turn, afresh, epoch, result, events),
-            PendingRpc::LoadSession {
-                thread_id,
-                turn,
-                session_id,
-                cwd,
-                mcp_servers,
-                epoch,
-            } => self.on_load_session_result(thread_id, turn, session_id, cwd, mcp_servers, epoch, result, events),
+            PendingRpc::LoadSession(ctx) => self.on_load_session_result(ctx, result, events),
             PendingRpc::LoadHistory { thread_id, session_id } => {
                 self.on_load_history_result(thread_id, session_id, result, events);
             }
@@ -139,17 +131,10 @@ impl AcpHarness {
                     });
                 }
             }
-            PendingRpc::LoadSession {
-                thread_id,
-                turn,
-                session_id,
-                cwd,
-                mcp_servers,
-                epoch,
-            } => {
-                self.loading_sessions.remove(&session_id);
-                if epoch == self.current_session_gen(&thread_id) {
-                    self.request_new_session(&thread_id, turn, &cwd, true, &mcp_servers, epoch);
+            PendingRpc::LoadSession(ctx) => {
+                self.loading_sessions.remove(&ctx.session_id);
+                if ctx.epoch == self.current_session_gen(&ctx.thread_id) {
+                    self.request_new_session(&ctx.thread_id, ctx.turn, &ctx.cwd, true, &ctx.mcp_servers, ctx.epoch);
                 }
             }
             PendingRpc::LoadHistory { thread_id, session_id } => {
@@ -380,18 +365,20 @@ impl AcpHarness {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn on_load_session_result(
         &mut self,
-        thread_id: String,
-        turn: u64,
-        session_id: String,
-        cwd: String,
-        mcp_servers: Vec<McpServerSpec>,
-        epoch: u64,
+        ctx: super::LoadSessionContext,
         result: Value,
         events: &mut Vec<HarnessEvent>,
     ) {
+        let super::LoadSessionContext {
+            thread_id,
+            turn,
+            session_id,
+            cwd,
+            mcp_servers,
+            epoch,
+        } = ctx;
         self.loading_sessions.remove(&session_id);
         if epoch != self.current_session_gen(&thread_id) {
             if self.supports_close_session {

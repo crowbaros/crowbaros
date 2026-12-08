@@ -25,9 +25,10 @@ fn stub_harness_children(lever_pid: u32) -> Vec<u32> {
     direct_children(lever_pid)
         .into_iter()
         .filter(|&pid| {
-            std::fs::read(format!("/proc/{pid}/cmdline"))
-                .ok()
-                .is_some_and(|raw| String::from_utf8_lossy(&raw).contains("crowbar-stub-harness"))
+            matches!(
+                std::fs::read(format!("/proc/{pid}/cmdline")),
+                Ok(raw) if String::from_utf8_lossy(&raw).contains("crowbar-stub-harness")
+            )
         })
         .collect()
 }

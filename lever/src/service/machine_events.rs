@@ -30,9 +30,9 @@ use std::time::{Duration, Instant};
 
 /// Most events of one kind Lever keeps before a wait takes them: services',
 /// notifications', and each thread's files'.
-pub const MAX_MACHINE_EVENTS: usize = 64;
+pub(crate) const MAX_MACHINE_EVENTS: usize = 64;
 /// The longest app name a notification event carries.
-pub const MAX_APP_NAME: usize = crowbar_ipc::notifications::MAX_APP_NAME;
+pub(crate) const MAX_APP_NAME: usize = crowbar_ipc::notifications::MAX_APP_NAME;
 /// How often Lever tries again to watch Base's service report when it could not.
 const REPORT_RETRY: Duration = Duration::from_secs(5);
 /// A report older than this is not being written: Monitor refuses one too.
@@ -418,10 +418,12 @@ impl Service {
         project_path(&root, rel)?;
         let (dir, mut recursive) = scope_dir(&root, rel);
         let machine = &mut self.waits.machine;
-        if machine.files.is_none() {
-            machine.files = Some(ProjectFiles::new().map_err(|e| format!("Lever cannot watch files: {e}"))?);
-        }
-        let files = machine.files.as_mut().expect("made above");
+        let files = match machine.files {
+            Some(ref mut f) => f,
+            None => machine
+                .files
+                .insert(ProjectFiles::new().map_err(|e| format!("Lever cannot watch files: {e}"))?),
+        };
         files.add_scope(owner, &dir, recursive)?;
         if !recursive {
             // Re-check scope_dir after watching parent in case the target directory was created in between.

@@ -764,7 +764,7 @@ pub(crate) fn format_exit_plan_mode(
             tracked_plan_files
                 .get(p)
                 .or_else(|| {
-                    let norm = super::normalize_lexical(Path::new(p));
+                    let norm = crate::sys::normalize_lexical(Path::new(p));
                     tracked_plan_files.get(norm.to_string_lossy().as_ref())
                 })
                 .cloned()

@@ -133,7 +133,7 @@ impl AcpTransport {
             method: method.into(),
             params: Some(params),
         });
-        self.queue_json(&serde_json::to_value(msg).expect("serialize JSON-RPC request"));
+        self.queue_serialized(&msg);
         id
     }
 
@@ -142,17 +142,26 @@ impl AcpTransport {
             method: method.into(),
             params: Some(params),
         });
-        self.queue_json(&serde_json::to_value(msg).expect("serialize JSON-RPC notification"));
+        self.queue_serialized(&msg);
     }
 
     pub(super) fn send_result_response<R: serde::Serialize>(&mut self, id: RequestId, result: R) {
         let msg = JsonRpcMessage::wrap(Response::<R, AcpError>::new(id, Ok(result)));
-        self.queue_json(&serde_json::to_value(msg).expect("serialize JSON-RPC result response"));
+        self.queue_serialized(&msg);
     }
 
     pub(super) fn send_error_response(&mut self, id: RequestId, err: AcpError) {
         let msg = JsonRpcMessage::wrap(Response::<Value, AcpError>::new(id, Err(err)));
-        self.queue_json(&serde_json::to_value(msg).expect("serialize JSON-RPC error response"));
+        self.queue_serialized(&msg);
+    }
+
+    #[expect(
+        clippy::expect_used,
+        reason = "JSON-RPC protocol messages are always JSON-serializable"
+    )]
+    fn queue_serialized<T: serde::Serialize>(&mut self, msg: &T) {
+        let value = serde_json::to_value(msg).expect("serialize JSON-RPC message");
+        self.queue_json(&value);
     }
 
     fn queue_json(&mut self, value: &Value) {
@@ -174,7 +183,7 @@ impl AcpTransport {
                     self.write_buf.drain(..n);
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(_) => return false,
             }
         }
@@ -206,7 +215,7 @@ impl AcpTransport {
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(_) => return true,
             }
         }

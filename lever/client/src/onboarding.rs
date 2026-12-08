@@ -224,7 +224,7 @@ fn validate_requested_target(
 /// `crowbar-agent login [--harness ID]`: runs the harness's own sign-in in this
 /// terminal against the named instance (or active OpenCode instance when none
 /// is named), then asks Lever to look again and refreshes Models on success.
-pub fn login(requested: Option<&str>) -> ExitCode {
+pub(crate) fn login(requested: Option<&str>) -> ExitCode {
     let mut lever_reached = false;
     let target = Connection::connect().ok().and_then(|mut lever| {
         lever_reached = true;
@@ -253,7 +253,11 @@ pub fn login(requested: Option<&str>) -> ExitCode {
 /// available. When OpenCode's free hosted Models are off and no provider is
 /// signed in, offers the choice on a terminal: enable free hosted Models, or
 /// sign in. Non-interactive (piped) input is never read as a choice.
-pub fn ensure_model_choice(lever: &mut Connection, instance: Option<&str>, interactive: bool) -> Result<Option<Ended>> {
+pub(crate) fn ensure_model_choice(
+    lever: &mut Connection,
+    instance: Option<&str>,
+    interactive: bool,
+) -> Result<Option<Ended>> {
     let inst_owned = instance.map(str::to_string);
     let reply = lever.request(&ClientRequest::Models {
         instance: inst_owned.clone(),
@@ -296,7 +300,7 @@ pub fn ensure_model_choice(lever: &mut Connection, instance: Option<&str>, inter
                 eprintln!();
                 return Ok(Some(Ended::Stopped));
             }
-            Happening::Server(_) => continue,
+            Happening::Server(_) => {}
         }
     };
 

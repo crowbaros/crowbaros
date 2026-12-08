@@ -20,7 +20,7 @@ use crate::{
 /// One control, as Fulcrum holds it: its place in the window's own logical
 /// coordinates.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReadNode {
+pub(crate) struct ReadNode {
     pub id: u32,
     pub parent: u32,
     pub index: u32,
@@ -34,7 +34,7 @@ pub struct ReadNode {
 
 /// A whole tree, as it was when Fulcrum said done.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct TreeSnapshot {
+pub(crate) struct TreeSnapshot {
     pub nodes: BTreeMap<u32, ReadNode>,
     pub focus: u32,
 }
@@ -42,7 +42,7 @@ pub struct TreeSnapshot {
 impl TreeSnapshot {
     /// The root, then each node under it in its parent's order, with its
     /// depth.
-    pub fn in_order(&self) -> Vec<(usize, &ReadNode)> {
+    pub(crate) fn in_order(&self) -> Vec<(usize, &ReadNode)> {
         let mut children: BTreeMap<u32, Vec<&ReadNode>> = BTreeMap::new();
         let mut roots = Vec::new();
         for node in self.nodes.values() {
@@ -68,7 +68,7 @@ impl TreeSnapshot {
 }
 
 /// A read in progress.
-pub struct TreeRead {
+pub(crate) struct TreeRead {
     raw: RawWayland,
     read_id: u32,
     tree: TreeSnapshot,
@@ -88,7 +88,7 @@ fn refusal(reason: u32, message: String) -> FulcrumError {
 
 impl TreeRead {
     /// Connects to the thread's socket and asks for `window_id`'s tree.
-    pub fn start(socket_path: &Path, window_id: &str, deadline: Instant) -> Result<Self, FulcrumError> {
+    pub(crate) fn start(socket_path: &Path, window_id: &str, deadline: Instant) -> Result<Self, FulcrumError> {
         let (mut raw, ops_id) = connect_thread_ops(socket_path, deadline)?;
         let read_id = raw.alloc_id();
         raw.send(
@@ -109,7 +109,7 @@ impl TreeRead {
 
     /// Reads what Fulcrum has sent until `until`: the whole tree once it has
     /// all come, or None while it has not.
-    pub fn poll(&mut self, until: Instant) -> Result<Option<TreeSnapshot>, FulcrumError> {
+    pub(crate) fn poll(&mut self, until: Instant) -> Result<Option<TreeSnapshot>, FulcrumError> {
         loop {
             let Some(msg) = self
                 .raw

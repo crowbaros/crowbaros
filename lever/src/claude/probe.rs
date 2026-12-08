@@ -135,22 +135,17 @@ pub(crate) fn probe_claude_account(
         let Some(left) = deadline.checked_duration_since(Instant::now()) else {
             break;
         };
-        let timeout_ms = left.as_millis().min(libc::c_int::MAX as u128) as libc::c_int;
-        let mut pfd = libc::pollfd {
+        let timeout_ms = left.as_millis().clamp(1, libc::c_int::MAX as u128) as libc::c_int;
+        let mut pfd = [libc::pollfd {
             fd: stdout.as_raw_fd(),
             events: libc::POLLIN,
             revents: 0,
+        }];
+        let Ok(ready) = crate::sys::poll(&mut pfd, timeout_ms) else {
+            break;
         };
-        // SAFETY: polling one valid non-blocking descriptor.
-        let rc = unsafe { libc::poll(&raw mut pfd, 1, timeout_ms) };
-        if rc < 0 {
-            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            break;
-        }
-        if rc == 0 {
-            break;
+        if ready == 0 {
+            continue;
         }
         loop {
             match stdout.read(&mut chunk) {
@@ -165,7 +160,7 @@ pub(crate) fn probe_claude_account(
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(_) => {
                     eof = true;
                     break;

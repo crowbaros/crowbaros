@@ -1,0 +1,287 @@
+use super::*;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+#[test]
+fn the_reaper_and_the_harness_stop_leave_a_workers_child_alone() {
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", "exit 7"]);
+    let mut child = WorkerChild::spawn(cmd).unwrap();
+    let pid = child.child().id();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while process_state(pid) != Some('Z') && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(process_state(pid), Some('Z'));
+    reap_orphans(&[]);
+    assert!(!live_of_harness(u32::MAX, 0, &[]).contains(&pid));
+    let status = child.finish(Duration::from_secs(1)).unwrap();
+    assert_eq!(status.code(), Some(7));
+}
+
+#[test]
+fn a_running_workers_child_is_not_the_harnesss() {
+    let mut cmd = Command::new("sleep");
+    cmd.arg("5");
+    let mut child = WorkerChild::spawn(cmd).unwrap();
+    let pid = child.child().id();
+    assert!(!live_of_harness(u32::MAX, 0, &[]).contains(&pid));
+    child.finish(Duration::from_millis(10));
+}
+
+#[test]
+fn killing_one_harness_leaves_another_harness_and_its_children_alive() {
+    let mut child_a = spawn_harness("sh", &["-c".into(), "sleep 30 & wait".into()], &[], &[]).unwrap();
+    let mut child_b = spawn_harness("sh", &["-c".into(), "sleep 30 & wait".into()], &[], &[]).unwrap();
+    let pid_a = child_a.id();
+    let pid_b = child_b.id();
+    let start_a = start_time(pid_a).unwrap_or(0);
+    assert_eq!(process_group(pid_a), Some(pid_a));
+    assert_eq!(process_group(pid_b), Some(pid_b));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while (descendants(pid_a).is_empty() || descendants(pid_b).is_empty()) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let desc_a = descendants(pid_a);
+    let desc_b = descendants(pid_b);
+    assert!(!desc_a.is_empty());
+    assert!(!desc_b.is_empty());
+
+    kill_all_of_harness(pid_a, start_a, &[pid_b]);
+    let _ = child_a.wait();
+    for pid in desc_a {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !matches!(process_state(pid), None | Some('Z' | 'X')) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(matches!(process_state(pid), None | Some('Z' | 'X')));
+    }
+    assert!(
+        !matches!(process_state(pid_b), None | Some('Z' | 'X')),
+        "second harness must remain alive"
+    );
+    for &pid in &desc_b {
+        assert!(
+            !matches!(process_state(pid), None | Some('Z' | 'X')),
+            "second harness descendant {pid} must remain alive"
+        );
+    }
+    let start_b = start_time(pid_b).unwrap_or(0);
+    kill_all_of_harness(pid_b, start_b, &[]);
+    let _ = child_b.wait();
+}
+
+#[test]
+fn a_command_that_runs_too_long_is_ended_with_what_it_started() {
+    let marker = std::env::temp_dir().join(format!("lever-group-{}", random_hex(4)));
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", &format!("sleep 30 & echo $! > {}; wait", marker.display())]);
+    let started = Instant::now();
+    assert!(run_bounded(cmd, Duration::from_millis(300), 1024).is_err());
+    let grandchild: u32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
+    let _ = std::fs::remove_file(&marker);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !matches!(process_state(grandchild), None | Some('Z' | 'X')) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        matches!(process_state(grandchild), None | Some('Z' | 'X')),
+        "what it started still runs"
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn what_a_timed_out_command_started_is_ended_though_it_ignores_sigterm() {
+    let marker = std::env::temp_dir().join(format!("lever-group-term-{}", random_hex(4)));
+    let mut cmd = Command::new("sh");
+    cmd.args([
+        "-c",
+        &format!("(trap '' TERM; exec sleep 30) & echo $! > {}; wait", marker.display()),
+    ]);
+    assert!(run_bounded(cmd, Duration::from_millis(300), 1024).is_err());
+    let grandchild: u32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
+    let _ = std::fs::remove_file(&marker);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !matches!(process_state(grandchild), None | Some('Z' | 'X')) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        matches!(process_state(grandchild), None | Some('Z' | 'X')),
+        "it outlived the timeout"
+    );
+}
+
+#[test]
+fn what_a_command_leaves_behind_when_it_ends_is_ended_too() {
+    let marker = std::env::temp_dir().join(format!("lever-group-left-{}", random_hex(4)));
+    let mut cmd = Command::new("sh");
+    cmd.args([
+        "-c",
+        &format!("sleep 30 >/dev/null & echo $! > {}; echo done", marker.display()),
+    ]);
+    let out = run_bounded(cmd, Duration::from_secs(5), 1024).unwrap();
+    assert!(out.success);
+    let left: u32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
+    let _ = std::fs::remove_file(&marker);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !matches!(process_state(left), None | Some('Z' | 'X')) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        matches!(process_state(left), None | Some('Z' | 'X')),
+        "what it left still runs"
+    );
+}
+
+#[test]
+fn a_bounded_run_ends_a_command_that_runs_too_long() {
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", "echo started; exec sleep 30"]);
+    let started = Instant::now();
+    let err = run_bounded(cmd, Duration::from_millis(200), 1024).unwrap_err();
+    assert!(err.contains("timed out"), "{err}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", "echo done"]);
+    let out = run_bounded(cmd, Duration::from_secs(5), 1024).unwrap();
+    assert!(out.success);
+    assert_eq!(out.stdout, b"done\n");
+}
+
+#[test]
+fn live_in_process_group_ignores_recycled_pgid() {
+    let mut child = spawn_harness_in_cgroup("/bin/sleep", &["30".to_string()], &[], &[], None).unwrap();
+    let pid = child.id();
+    let real_started = start_time(pid).expect("child start time");
+    assert!(has_live_in_process_group(pid, real_started, &[]));
+    assert!(!has_live_in_process_group(pid, real_started.saturating_sub(1), &[]));
+    assert!(!has_live_in_process_group(pid, real_started.saturating_add(1), &[]));
+    assert!(!has_live_in_process_group(pid, 0, &[]));
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn live_of_harness_ignores_recycled_pid() {
+    let mut child = spawn_harness_in_cgroup("/bin/sleep", &["30".to_string()], &[], &[], None).unwrap();
+    let pid = child.id();
+    let real_started = start_time(pid).expect("child start time");
+    assert!(live_of_harness(pid, real_started, &[]).contains(&pid));
+    assert!(live_of_harness(pid, real_started.saturating_sub(1), &[]).is_empty());
+    assert!(live_of_harness(pid, real_started.saturating_add(1), &[]).is_empty());
+    assert!(live_of_harness(pid, 0, &[]).is_empty());
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn pidfd_wakes_on_exit_and_reads_exit_code_and_signal() {
+    let mut child = Command::new("sh").args(["-c", "sleep 0.05; exit 42"]).spawn().unwrap();
+    let pid = child.id();
+    let pidfd = PidFd::open(pid).unwrap();
+    assert_eq!(pidfd.pid(), pid);
+    let mut pfd = [libc::pollfd {
+        fd: pidfd.raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    }];
+    let rc = poll(&mut pfd, 3000).unwrap();
+    assert!(rc > 0 && (pfd[0].revents & libc::POLLIN) != 0);
+    assert!(pidfd.has_exited());
+    let status = pidfd.read_exit_status().expect("exit status readable before reap");
+    assert_eq!(status.exit_code, Some(42));
+    assert_eq!(status.signal, None);
+    let _ = child.wait();
+
+    let mut killed = Command::new("sleep").arg("30").spawn().unwrap();
+    let kpid = killed.id();
+    let kfd = PidFd::open(kpid).unwrap();
+    signal_pid(kpid, libc::SIGTERM);
+    let mut kpfd = [libc::pollfd {
+        fd: kfd.raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    }];
+    let rc = poll(&mut kpfd, 3000).unwrap();
+    assert!(rc > 0 && (kpfd[0].revents & libc::POLLIN) != 0);
+    let kstatus = kfd.read_exit_status().expect("signal status readable before reap");
+    assert_eq!(kstatus.exit_code, None);
+    assert_eq!(kstatus.signal, Some(libc::SIGTERM));
+    assert_eq!(signal_label(libc::SIGTERM), Some("SIGTERM"));
+    let _ = killed.wait();
+}
+
+/// One netlink message holding a `struct proc_event` of kind `what`.
+fn proc_event_message(what: u32, data: &[u32]) -> Vec<u8> {
+    let len = NLMSG_HEADER_LEN + CN_MSG_HEADER_LEN + PROC_EVENT_DATA_OFFSET + data.len() * 4;
+    let mut msg = Vec::new();
+    msg.extend_from_slice(&(len as u32).to_ne_bytes());
+    msg.extend_from_slice(&[0u8; NLMSG_HEADER_LEN - 4]);
+    msg.extend_from_slice(&[0u8; CN_MSG_HEADER_LEN]);
+    msg.extend_from_slice(&what.to_ne_bytes());
+    msg.extend_from_slice(&[0u8; PROC_EVENT_DATA_OFFSET - 4]);
+    for word in data {
+        msg.extend_from_slice(&word.to_ne_bytes());
+    }
+    msg
+}
+
+#[test]
+fn process_events_are_read_for_processes_and_not_for_their_threads() {
+    let mut datagram = Vec::new();
+    datagram.extend(proc_event_message(PROC_EVENT_FORK, &[100, 100, 200, 200]));
+    datagram.extend(proc_event_message(PROC_EVENT_FORK, &[200, 200, 201, 200]));
+    datagram.extend(proc_event_message(PROC_EVENT_EXEC, &[200, 200]));
+    datagram.extend(proc_event_message(PROC_EVENT_EXIT, &[201, 200, 0, 17, 100, 100]));
+    datagram.extend(proc_event_message(PROC_EVENT_EXIT, &[200, 200, 7 << 8, 17, 100, 100]));
+    datagram.extend(proc_event_message(PROC_EVENT_EXIT, &[300, 300, 9, 17, 100, 100]));
+    datagram.extend(proc_event_message(0x200, &[200, 200]));
+    datagram.extend_from_slice(&proc_event_message(PROC_EVENT_EXIT, &[400, 400, 0, 17])[..40]);
+
+    let mut events = Vec::new();
+    parse_proc_events(&datagram, &mut events);
+    assert_eq!(
+        events,
+        vec![
+            ProcEvent::Fork {
+                parent: 100,
+                child: 200
+            },
+            ProcEvent::Exec { pid: 200 },
+            ProcEvent::Exit {
+                pid: 200,
+                status: ProcessExitStatus {
+                    exit_code: Some(7),
+                    signal: None
+                }
+            },
+            ProcEvent::Exit {
+                pid: 300,
+                status: ProcessExitStatus {
+                    exit_code: None,
+                    signal: Some(libc::SIGKILL)
+                }
+            },
+        ]
+    );
+}
+
+#[test]
+fn civil_date_roundtrips_and_validates_leap_days() {
+    assert_eq!(days_from_civil(1970, 1, 1), Some(0));
+    assert_eq!(civil_from_days(0), (1970, 1, 1));
+    let leap = days_from_civil(2024, 2, 29).unwrap();
+    assert_eq!(civil_from_days(leap), (2024, 2, 29));
+    assert_eq!(days_from_civil(2025, 2, 29), None);
+    assert_eq!(days_from_civil(2025, 4, 31), None);
+    assert_eq!(days_from_civil(2025, 1, 0), None);
+}
+
+#[test]
+fn normalize_lexical_collapses_dot_and_parent_without_disk_access() {
+    assert_eq!(normalize_lexical(Path::new("/a/./b/../c")), PathBuf::from("/a/c"));
+    assert_eq!(normalize_lexical(Path::new("x/y/../z")), PathBuf::from("x/z"));
+}

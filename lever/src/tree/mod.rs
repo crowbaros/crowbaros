@@ -4,6 +4,6 @@
 pub mod bridge;
 pub mod dbus;
 pub mod driver;
-pub mod read;
+pub(crate) mod read;
 pub mod vocab;
-pub mod worker;
+pub(crate) mod worker;

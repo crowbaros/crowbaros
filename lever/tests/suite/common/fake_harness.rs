@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 /// Every outbound call `Service` makes into `FakeHarness`, recorded for
 /// deterministic assertions in in-process tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RecordedCall {
+pub(crate) enum RecordedCall {
     Spawn {
         free_hosted_models: bool,
     },
@@ -215,12 +215,12 @@ impl Inner {
 /// Shared handle held by both the test and the [`FakeHarness`] instances
 /// spawned by [`FakeHarnessFactory`].
 #[derive(Clone)]
-pub struct FakeHarnessHandle {
+pub(crate) struct FakeHarnessHandle {
     inner: Arc<Mutex<Inner>>,
 }
 
 impl FakeHarnessHandle {
-    pub fn new(capabilities: HarnessCapabilities) -> Self {
+    pub(crate) fn new(capabilities: HarnessCapabilities) -> Self {
         Self {
             inner: Arc::new(Mutex::new(Inner {
                 capabilities,
@@ -229,27 +229,27 @@ impl FakeHarnessHandle {
         }
     }
 
-    pub fn factory(&self) -> FakeHarnessFactory {
+    pub(crate) fn factory(&self) -> FakeHarnessFactory {
         FakeHarnessFactory { handle: self.clone() }
     }
 
-    pub fn set_capabilities(&self, capabilities: HarnessCapabilities) {
+    pub(crate) fn set_capabilities(&self, capabilities: HarnessCapabilities) {
         self.inner.lock().unwrap().capabilities = capabilities;
     }
 
-    pub fn set_spawn_error(&self, err: Option<String>) {
+    pub(crate) fn set_spawn_error(&self, err: Option<String>) {
         self.inner.lock().unwrap().spawn_error = err;
     }
 
-    pub fn wayland_displays(&self) -> Vec<(Option<String>, Option<std::path::PathBuf>)> {
+    pub(crate) fn wayland_displays(&self) -> Vec<(Option<String>, Option<std::path::PathBuf>)> {
         self.inner.lock().unwrap().wayland_displays.clone()
     }
 
-    pub fn set_decline_steer(&self, decline: bool) {
+    pub(crate) fn set_decline_steer(&self, decline: bool) {
         self.inner.lock().unwrap().decline_steer = decline;
     }
 
-    pub fn set_session_model(&self, session_id: &str, model: &str) {
+    pub(crate) fn set_session_model(&self, session_id: &str, model: &str) {
         self.inner
             .lock()
             .unwrap()
@@ -257,7 +257,7 @@ impl FakeHarnessHandle {
             .insert(session_id.to_string(), model.to_string());
     }
 
-    pub fn set_session_mode(&self, session_id: &str, mode: &str) {
+    pub(crate) fn set_session_mode(&self, session_id: &str, mode: &str) {
         self.inner
             .lock()
             .unwrap()
@@ -265,7 +265,7 @@ impl FakeHarnessHandle {
             .insert(session_id.to_string(), mode.to_string());
     }
 
-    pub fn set_session_effort(&self, session_id: &str, selector: EffortSelector) {
+    pub(crate) fn set_session_effort(&self, session_id: &str, selector: EffortSelector) {
         self.inner
             .lock()
             .unwrap()
@@ -273,15 +273,15 @@ impl FakeHarnessHandle {
             .insert(session_id.to_string(), selector);
     }
 
-    pub fn session_current_mode(&self, session_id: &str) -> Option<String> {
+    pub(crate) fn session_current_mode(&self, session_id: &str) -> Option<String> {
         self.inner.lock().unwrap().session_modes.get(session_id).cloned()
     }
 
-    pub fn session_current_model(&self, session_id: &str) -> Option<String> {
+    pub(crate) fn session_current_model(&self, session_id: &str) -> Option<String> {
         self.inner.lock().unwrap().session_models.get(session_id).cloned()
     }
 
-    pub fn register_subagent(&self, child_session_id: &str, launcher: Option<&str>) {
+    pub(crate) fn register_subagent(&self, child_session_id: &str, launcher: Option<&str>) {
         let mut g = self.inner.lock().unwrap();
         g.subagent_sessions.insert(child_session_id.to_string());
         if let Some(l) = launcher {
@@ -289,24 +289,24 @@ impl FakeHarnessHandle {
         }
     }
 
-    pub fn push_event(&self, event: HarnessEvent) {
+    pub(crate) fn push_event(&self, event: HarnessEvent) {
         self.inner.lock().unwrap().events.push_back(event);
     }
 
-    pub fn push_events(&self, events: impl IntoIterator<Item = HarnessEvent>) {
+    pub(crate) fn push_events(&self, events: impl IntoIterator<Item = HarnessEvent>) {
         let mut g = self.inner.lock().unwrap();
         g.events.extend(events);
     }
 
-    pub fn take_calls(&self) -> Vec<RecordedCall> {
+    pub(crate) fn take_calls(&self) -> Vec<RecordedCall> {
         std::mem::take(&mut self.inner.lock().unwrap().calls)
     }
 
-    pub fn calls(&self) -> Vec<RecordedCall> {
+    pub(crate) fn calls(&self) -> Vec<RecordedCall> {
         self.inner.lock().unwrap().calls.clone()
     }
 
-    pub fn mcp_servers_for(&self, thread_id: &str) -> Vec<McpServerSpec> {
+    pub(crate) fn mcp_servers_for(&self, thread_id: &str) -> Vec<McpServerSpec> {
         self.inner
             .lock()
             .unwrap()
@@ -316,16 +316,16 @@ impl FakeHarnessHandle {
             .unwrap_or_default()
     }
 
-    pub fn spawns(&self) -> usize {
+    pub(crate) fn spawns(&self) -> usize {
         self.inner.lock().unwrap().spawns
     }
 
-    pub fn mark_exited(&self, thread_id: &str) {
+    pub(crate) fn mark_exited(&self, thread_id: &str) {
         self.inner.lock().unwrap().exited_threads.insert(thread_id.to_string());
     }
 }
 
-pub struct FakeHarnessFactory {
+pub(crate) struct FakeHarnessFactory {
     handle: FakeHarnessHandle,
 }
 
@@ -375,7 +375,7 @@ impl HarnessFactory for FakeHarnessFactory {
     }
 }
 
-pub struct FakeHarness {
+pub(crate) struct FakeHarness {
     handle: FakeHarnessHandle,
     owner: Option<String>,
     initialized: bool,
@@ -853,12 +853,12 @@ impl Harness for FakeHarness {
 }
 
 /// Simple in-memory [`SessionDiscoverer`] for in-process discovery tests.
-pub struct FakeSessionDiscoverer {
+pub(crate) struct FakeSessionDiscoverer {
     sessions: Arc<Mutex<Vec<ExternalSession>>>,
 }
 
 impl FakeSessionDiscoverer {
-    pub fn new(sessions: Vec<ExternalSession>) -> (Self, Arc<Mutex<Vec<ExternalSession>>>) {
+    pub(crate) fn new(sessions: Vec<ExternalSession>) -> (Self, Arc<Mutex<Vec<ExternalSession>>>) {
         let shared = Arc::new(Mutex::new(sessions));
         (
             Self {

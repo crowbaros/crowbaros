@@ -20,6 +20,7 @@ mod tests;
 pub use records::*;
 pub use root_asks::RootAskRecord;
 pub use turns::ANSWER_BREAK;
+pub(crate) use turns::NewQueuedTurn;
 pub use waits::WaitRecord;
 
 use crate::harness::STARTING_MODE;

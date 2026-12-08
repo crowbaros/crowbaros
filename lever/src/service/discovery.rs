@@ -328,11 +328,6 @@ impl Service {
         self.watcher_fds().into_iter().next().map(|(_, fd)| fd)
     }
 
-    /// Single-instance convenience accessor kept for in-process tests.
-    pub fn discovery_fd(&self) -> Option<RawFd> {
-        self.discovery_fds().into_iter().next().map(|(_, fd)| fd)
-    }
-
     /// Drains `inotify` events from `instance_id`'s watched store.
     pub fn on_store_changed_for(&mut self, instance_id: &str) {
         let Some(disc) = self.discovery.by_instance.get_mut(instance_id) else {
@@ -345,14 +340,6 @@ impl Service {
             }
             let busy = disc.busy();
             disc.schedule.store_changed(now, busy);
-        }
-    }
-
-    /// Drains `inotify` events across all watched stores (convenience for tests).
-    pub fn on_store_changed(&mut self) {
-        let ids: Vec<String> = self.discovery.by_instance.keys().cloned().collect();
-        for id in ids {
-            self.on_store_changed_for(&id);
         }
     }
 
@@ -450,12 +437,9 @@ impl Service {
         else {
             return Effects::default();
         };
-        let (found, fingerprint) = match outcome {
-            Ok(done) => done,
-            Err(_) => {
-                self.listing_failed(instance_id, rescan, log);
-                return Effects::default();
-            }
+        let Ok((found, fingerprint)) = outcome else {
+            self.listing_failed(instance_id, rescan, log);
+            return Effects::default();
         };
         if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
             d.export_retry_pending = found.retry_at.is_some();
@@ -631,12 +615,9 @@ impl Service {
         } else {
             false
         };
-        let sessions = match result {
-            Ok(sessions) => sessions,
-            Err(_) => {
-                self.listing_failed(&instance_id, rescan, log);
-                return Effects::default();
-            }
+        let Ok(sessions) = result else {
+            self.listing_failed(&instance_id, rescan, log);
+            return Effects::default();
         };
         let needs_classify = self
             .discovery
@@ -920,7 +901,9 @@ impl Service {
             .loading_history
             .entry(thread_id.to_string())
             .or_insert_with(|| (session_id.to_string(), cwd.to_string()));
-        if self.thread_harness(thread_id).is_some_and(|h| h.is_initialized())
+        if self
+            .thread_harness(thread_id)
+            .is_some_and(crate::harness::Harness::is_initialized)
             && !self.discovery.dispatched_history.contains(thread_id)
         {
             if self.session_owned_or_loading_elsewhere(&instance_id, thread_id, session_id) {

@@ -1,0 +1,1059 @@
+use super::*;
+use crate::discovery::{KnownSessions, Listing, SessionDiscoverer};
+use crate::harness::{ExternalSession, HarnessConfig};
+use crate::mcp::McpServerSpec;
+use crate::sys;
+use crate::watcher::WatchSpec;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+#[test]
+fn settings_with_comments_and_trailing_commas_are_read() {
+    let text = r#"{
+            // the person's own
+            "permission": { "bash": { "rm *": "deny", }, /* and edits */ "edit": "ask", },
+            "url": "https://example.org/a//b",
+            "quote": "a \" // not a comment",
+        }"#;
+    assert_eq!(
+        parse_jsonc(text),
+        Some(json!({
+            "permission": { "bash": { "rm *": "deny" }, "edit": "ask" },
+            "url": "https://example.org/a//b",
+            "quote": "a \" // not a comment",
+        }))
+    );
+    let commented = "{ \"permission\": { \"bash\": {\n  \"rm *\": \"deny\", // keep\n  // \"ls\": \"allow\"\n} } }";
+    assert_eq!(
+        parse_jsonc(commented),
+        Some(json!({ "permission": { "bash": { "rm *": "deny" } } }))
+    );
+    assert_eq!(parse_jsonc("{\"a\": [1, /* two */],}"), Some(json!({ "a": [1] })));
+    assert_eq!(parse_jsonc("[1, 2]"), None);
+    assert_eq!(parse_jsonc("not json"), None);
+}
+
+#[test]
+fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
+    assert_eq!(
+        ask_first_permission(&[]),
+        json!({
+            "bash": { "*": "ask" },
+            "edit": { "*": "ask" },
+            "crowbar_*": { "*": "ask" },
+            "crowbar_make_project": { "*": "ask" },
+            "crowbar_set_wait": { "*": "ask" },
+            "crowbar_desktop_context": { "*": "allow" },
+            "crowbar_read_clipboard": { "*": "allow" },
+            "crowbar_read_selection": { "*": "allow" },
+            "crowbar_capture_window": { "*": "allow" },
+            "crowbar_capture_display": { "*": "allow" },
+            "crowbar_capture": { "*": "allow" },
+            "crowbar_click": { "*": "allow" },
+            "crowbar_double_click": { "*": "allow" },
+            "crowbar_drag": { "*": "allow" },
+            "crowbar_scroll": { "*": "allow" },
+            "crowbar_type": { "*": "allow" },
+            "crowbar_key": { "*": "allow" },
+            "crowbar_wait": { "*": "allow" },
+            "crowbar_zoom": { "*": "allow" },
+            "crowbar_read_terminal": { "*": "allow" },
+            "crowbar_read_tree": { "*": "allow" },
+            "crowbar_list_waits": { "*": "allow" },
+            "crowbar_end_wait": { "*": "allow" },
+            "crowbar_run_as_root": { "*": "allow" },
+            "crowbar_run_as_root_in_order": { "*": "allow" }
+        })
+    );
+
+    let theirs = json!({
+        "permission": {
+            "bash": { "*": "allow", "git status": "allow", "rm *": "deny" },
+            "edit": { "secret/**": "deny" },
+            "webfetch": "deny",
+            "crowbar_capture_display": "deny"
+        }
+    });
+    let permission = ask_first_permission(&[theirs]);
+    assert_eq!(
+        permission,
+        json!({
+            "bash": { "*": "ask", "git status": "allow", "rm *": "deny" },
+            "edit": { "*": "ask", "secret/**": "deny" },
+            "crowbar_*": { "*": "ask" },
+            "crowbar_make_project": { "*": "ask" },
+            "crowbar_set_wait": { "*": "ask" },
+            "crowbar_desktop_context": { "*": "allow" },
+            "crowbar_read_clipboard": { "*": "allow" },
+            "crowbar_read_selection": { "*": "allow" },
+            "crowbar_capture_window": { "*": "allow" },
+            "crowbar_capture_display": { "*": "deny" },
+            "crowbar_capture": { "*": "allow" },
+            "crowbar_click": { "*": "allow" },
+            "crowbar_double_click": { "*": "allow" },
+            "crowbar_drag": { "*": "allow" },
+            "crowbar_scroll": { "*": "allow" },
+            "crowbar_type": { "*": "allow" },
+            "crowbar_key": { "*": "allow" },
+            "crowbar_wait": { "*": "allow" },
+            "crowbar_zoom": { "*": "allow" },
+            "crowbar_read_terminal": { "*": "allow" },
+            "crowbar_read_tree": { "*": "allow" },
+            "crowbar_list_waits": { "*": "allow" },
+            "crowbar_end_wait": { "*": "allow" },
+            "crowbar_run_as_root": { "*": "allow" },
+            "crowbar_run_as_root_in_order": { "*": "allow" }
+        })
+    );
+    let bash: Vec<&String> = permission["bash"].as_object().unwrap().keys().collect();
+    assert_eq!(bash, ["*", "git status", "rm *"]);
+    let top_keys: Vec<&String> = permission.as_object().unwrap().keys().collect();
+    let star_pos = top_keys.iter().position(|k| k.as_str() == "crowbar_*").unwrap();
+    let make_pos = top_keys
+        .iter()
+        .position(|k| k.as_str() == "crowbar_make_project")
+        .unwrap();
+    let ctx_pos = top_keys
+        .iter()
+        .position(|k| k.as_str() == "crowbar_desktop_context")
+        .unwrap();
+    let clip_pos = top_keys
+        .iter()
+        .position(|k| k.as_str() == "crowbar_read_clipboard")
+        .unwrap();
+    let sel_pos = top_keys
+        .iter()
+        .position(|k| k.as_str() == "crowbar_read_selection")
+        .unwrap();
+    let cap_win_pos = top_keys
+        .iter()
+        .position(|k| k.as_str() == "crowbar_capture_window")
+        .unwrap();
+    let cap_disp_pos = top_keys
+        .iter()
+        .position(|k| k.as_str() == "crowbar_capture_display")
+        .unwrap();
+    assert!(
+        make_pos > star_pos
+            && ctx_pos > star_pos
+            && clip_pos > star_pos
+            && sel_pos > star_pos
+            && cap_win_pos > star_pos
+            && cap_disp_pos > star_pos
+    );
+
+    let deny_all = json!({ "permission": { "bash": { "git *": "allow", "*": "deny" }, "edit": "deny" } });
+    let permission = ask_first_permission(&[deny_all]);
+    let bash: Vec<(&String, &Value)> = permission["bash"].as_object().unwrap().iter().collect();
+    assert_eq!(
+        bash,
+        [
+            (&"git *".to_string(), &json!("allow")),
+            (&"*".to_string(), &json!("deny"))
+        ]
+    );
+    assert_eq!(permission["edit"], json!({ "*": "deny" }));
+
+    let every = json!({ "permission": { "*": "deny", "read": "allow", "bash": { "git status": "allow" } } });
+    assert_eq!(
+        ask_first_permission(&[every]),
+        json!({
+            "bash": { "*": "deny", "git status": "allow" },
+            "edit": { "*": "deny" },
+            "crowbar_*": { "*": "deny" },
+            "crowbar_make_project": { "*": "deny" },
+            "crowbar_set_wait": { "*": "deny" },
+            "crowbar_desktop_context": { "*": "deny" },
+            "crowbar_read_clipboard": { "*": "deny" },
+            "crowbar_read_selection": { "*": "deny" },
+            "crowbar_capture_window": { "*": "deny" },
+            "crowbar_capture_display": { "*": "deny" },
+            "crowbar_capture": { "*": "deny" },
+            "crowbar_click": { "*": "deny" },
+            "crowbar_double_click": { "*": "deny" },
+            "crowbar_drag": { "*": "deny" },
+            "crowbar_scroll": { "*": "deny" },
+            "crowbar_type": { "*": "deny" },
+            "crowbar_key": { "*": "deny" },
+            "crowbar_wait": { "*": "deny" },
+            "crowbar_zoom": { "*": "deny" },
+            "crowbar_read_terminal": { "*": "deny" },
+            "crowbar_read_tree": { "*": "deny" },
+            "crowbar_list_waits": { "*": "deny" },
+            "crowbar_end_wait": { "*": "deny" },
+            "crowbar_run_as_root": { "*": "deny" },
+            "crowbar_run_as_root_in_order": { "*": "deny" }
+        })
+    );
+    let listed = json!({ "permissions": [
+            { "action": "shell", "resource": "rm *", "effect": "deny" },
+            { "action": "edit", "resource": "secret/**", "effect": "deny" },
+            { "action": "read", "resource": "*", "effect": "deny" }
+        ] });
+    assert_eq!(
+        ask_first_permission(&[listed]),
+        json!({
+            "bash": { "*": "ask", "rm *": "deny" },
+            "edit": { "*": "ask", "secret/**": "deny" },
+            "crowbar_*": { "*": "ask" },
+            "crowbar_make_project": { "*": "ask" },
+            "crowbar_set_wait": { "*": "ask" },
+            "crowbar_desktop_context": { "*": "allow" },
+            "crowbar_read_clipboard": { "*": "allow" },
+            "crowbar_read_selection": { "*": "allow" },
+            "crowbar_capture_window": { "*": "allow" },
+            "crowbar_capture_display": { "*": "allow" },
+            "crowbar_capture": { "*": "allow" },
+            "crowbar_click": { "*": "allow" },
+            "crowbar_double_click": { "*": "allow" },
+            "crowbar_drag": { "*": "allow" },
+            "crowbar_scroll": { "*": "allow" },
+            "crowbar_type": { "*": "allow" },
+            "crowbar_key": { "*": "allow" },
+            "crowbar_wait": { "*": "allow" },
+            "crowbar_zoom": { "*": "allow" },
+            "crowbar_read_terminal": { "*": "allow" },
+            "crowbar_read_tree": { "*": "allow" },
+            "crowbar_list_waits": { "*": "allow" },
+            "crowbar_end_wait": { "*": "allow" },
+            "crowbar_run_as_root": { "*": "allow" },
+            "crowbar_run_as_root_in_order": { "*": "allow" }
+        })
+    );
+
+    let deny_make = json!({ "permission": { "crowbar_make_project": "deny" } });
+    let perm_deny_make = ask_first_permission(&[deny_make]);
+    assert_eq!(perm_deny_make["crowbar_*"], json!({ "*": "ask" }));
+    assert_eq!(perm_deny_make["crowbar_make_project"], json!({ "*": "deny" }));
+    assert_eq!(perm_deny_make["crowbar_desktop_context"], json!({ "*": "allow" }));
+    assert_eq!(perm_deny_make["crowbar_read_clipboard"], json!({ "*": "allow" }));
+    assert_eq!(perm_deny_make["crowbar_read_selection"], json!({ "*": "allow" }));
+
+    let ask_ctx = json!({ "permission": { "crowbar_desktop_context": "ask" } });
+    assert_eq!(
+        ask_first_permission(&[ask_ctx])["crowbar_desktop_context"],
+        json!({ "*": "ask" })
+    );
+    let deny_ctx = json!({ "permission": { "crowbar_desktop_context": "deny" } });
+    assert_eq!(
+        ask_first_permission(&[deny_ctx])["crowbar_desktop_context"],
+        json!({ "*": "deny" })
+    );
+    let ask_clip = json!({ "permission": { "crowbar_read_clipboard": "ask" } });
+    assert_eq!(
+        ask_first_permission(&[ask_clip])["crowbar_read_clipboard"],
+        json!({ "*": "ask" })
+    );
+    let deny_sel = json!({ "permission": { "crowbar_read_selection": "deny" } });
+    assert_eq!(
+        ask_first_permission(&[deny_sel])["crowbar_read_selection"],
+        json!({ "*": "deny" })
+    );
+    let deny_all_crowbar = json!({ "permission": { "crowbar_*": "deny" } });
+    let perm_deny_all = ask_first_permission(&[deny_all_crowbar]);
+    assert_eq!(perm_deny_all["crowbar_desktop_context"], json!({ "*": "deny" }));
+    assert_eq!(perm_deny_all["crowbar_read_clipboard"], json!({ "*": "deny" }));
+    assert_eq!(perm_deny_all["crowbar_read_selection"], json!({ "*": "deny" }));
+
+    let existing_agent_override = json!({
+        "agent": {
+            ASK_FIRST_AGENT: {
+                "permission": {
+                    "crowbar_desktop_context": "deny",
+                    "bash": { "git status": "allow" }
+                }
+            }
+        }
+    })
+    .to_string();
+    let cfg_with_override: Value =
+        serde_json::from_str(&opencode_config_content(Some(&existing_agent_override), &[])).unwrap();
+    assert_eq!(
+        cfg_with_override["agent"][ASK_FIRST_AGENT]["permission"]["crowbar_desktop_context"],
+        json!({ "*": "deny" })
+    );
+    assert_eq!(
+        cfg_with_override["agent"][ASK_FIRST_AGENT]["permission"]["bash"],
+        json!({ "*": "ask", "git status": "allow" })
+    );
+    assert_eq!(
+        cfg_with_override["agent"][ASK_FIRST_GENERAL_SUBAGENT]["permission"]["bash"],
+        json!({ "*": "ask" })
+    );
+    assert_eq!(
+        cfg_with_override["agent"][ASK_FIRST_GENERAL_SUBAGENT]["permission"]["crowbar_desktop_context"],
+        json!({ "*": "allow" })
+    );
+    assert_eq!(
+        cfg_with_override["agent"][ASK_FIRST_EXPLORE_SUBAGENT]["permission"]["bash"],
+        json!({ "*": "ask" })
+    );
+    let first_pass = opencode_config_content(None, &[]);
+    let second_pass = opencode_config_content(Some(&first_pass), &[]);
+    let second_cfg: Value = serde_json::from_str(&second_pass).unwrap();
+    assert_eq!(
+        second_cfg["agent"][ASK_FIRST_AGENT]["permission"]["crowbar_desktop_context"],
+        json!({ "*": "allow" })
+    );
+    assert_eq!(
+        second_cfg["agent"][ASK_FIRST_AGENT]["permission"]["crowbar_make_project"],
+        json!({ "*": "ask" })
+    );
+
+    let deny_pattern = json!({ "permissions": [
+            { "action": "crowbar_make_*", "resource": "*", "effect": "deny" }
+        ] });
+    assert_eq!(
+        ask_first_permission(&[deny_pattern])["crowbar_make_project"],
+        json!({ "*": "deny" })
+    );
+
+    let patterned = json!({
+        "permission": { "sh*": { "rm *": "deny" } },
+        "permissions": [{ "action": "ed?t", "resource": "secret/**", "effect": "deny" }]
+    });
+    assert_eq!(
+        ask_first_permission(&[patterned]),
+        json!({
+            "bash": { "*": "ask", "rm *": "deny" },
+            "edit": { "*": "ask", "secret/**": "deny" },
+            "crowbar_*": { "*": "ask" },
+            "crowbar_make_project": { "*": "ask" },
+            "crowbar_set_wait": { "*": "ask" },
+            "crowbar_desktop_context": { "*": "allow" },
+            "crowbar_read_clipboard": { "*": "allow" },
+            "crowbar_read_selection": { "*": "allow" },
+            "crowbar_capture_window": { "*": "allow" },
+            "crowbar_capture_display": { "*": "allow" },
+            "crowbar_capture": { "*": "allow" },
+            "crowbar_click": { "*": "allow" },
+            "crowbar_double_click": { "*": "allow" },
+            "crowbar_drag": { "*": "allow" },
+            "crowbar_scroll": { "*": "allow" },
+            "crowbar_type": { "*": "allow" },
+            "crowbar_key": { "*": "allow" },
+            "crowbar_wait": { "*": "allow" },
+            "crowbar_zoom": { "*": "allow" },
+            "crowbar_read_terminal": { "*": "allow" },
+            "crowbar_read_tree": { "*": "allow" },
+            "crowbar_list_waits": { "*": "allow" },
+            "crowbar_end_wait": { "*": "allow" },
+            "crowbar_run_as_root": { "*": "allow" },
+            "crowbar_run_as_root_in_order": { "*": "allow" }
+        })
+    );
+    let older = json!({
+        "permission": { "ba*": { "ls": "allow" }, "write": { "secret/**": "deny" }, "bash": { "rm *": "deny" } }
+    });
+    assert_eq!(
+        ask_first_permission(&[older]),
+        json!({
+            "bash": { "*": "ask", "rm *": "deny" },
+            "edit": { "*": "ask", "secret/**": "deny" },
+            "crowbar_*": { "*": "ask" },
+            "crowbar_make_project": { "*": "ask" },
+            "crowbar_set_wait": { "*": "ask" },
+            "crowbar_desktop_context": { "*": "allow" },
+            "crowbar_read_clipboard": { "*": "allow" },
+            "crowbar_read_selection": { "*": "allow" },
+            "crowbar_capture_window": { "*": "allow" },
+            "crowbar_capture_display": { "*": "allow" },
+            "crowbar_capture": { "*": "allow" },
+            "crowbar_click": { "*": "allow" },
+            "crowbar_double_click": { "*": "allow" },
+            "crowbar_drag": { "*": "allow" },
+            "crowbar_scroll": { "*": "allow" },
+            "crowbar_type": { "*": "allow" },
+            "crowbar_key": { "*": "allow" },
+            "crowbar_wait": { "*": "allow" },
+            "crowbar_zoom": { "*": "allow" },
+            "crowbar_read_terminal": { "*": "allow" },
+            "crowbar_read_tree": { "*": "allow" },
+            "crowbar_list_waits": { "*": "allow" },
+            "crowbar_end_wait": { "*": "allow" },
+            "crowbar_run_as_root": { "*": "allow" },
+            "crowbar_run_as_root_in_order": { "*": "allow" }
+        })
+    );
+    assert!(matches_wildcard("shell", "*"));
+    assert!(matches_wildcard("shell", "s*l"));
+    assert!(!matches_wildcard("shell", "sh"));
+    assert!(!matches_wildcard("bash", "edit"));
+
+    let first = json!({ "permission": { "bash": { "rm *": "deny", "ls": "allow" } } });
+    let second = json!({ "permission": { "shell": { "rm *": "ask" } } });
+    assert_eq!(
+        ask_first_permission(&[first, second])["bash"],
+        json!({ "*": "ask", "ls": "allow", "rm *": "ask" })
+    );
+    let order: Vec<String> = ask_first_permission(&[
+        json!({ "permission": { "bash": { "rm *": "deny", "ls": "allow" } } }),
+        json!({ "permission": { "bash": { "rm *": "deny" } } }),
+    ])["bash"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    assert_eq!(order, ["*", "ls", "rm *"]);
+}
+
+#[test]
+fn the_database_watched_is_the_one_opencode_uses() {
+    let env = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect()
+    };
+    let data = [("XDG_DATA_HOME", "/data"), ("OPENCODE_DB", "")];
+    assert_eq!(
+        database_path(&env(&data)),
+        Some(PathBuf::from("/data/opencode/opencode.db"))
+    );
+    let named = [("XDG_DATA_HOME", "/data"), ("OPENCODE_DB", "profile.db")];
+    assert_eq!(
+        database_path(&env(&named)),
+        Some(PathBuf::from("/data/opencode/profile.db"))
+    );
+    let absolute = [("XDG_DATA_HOME", "/data"), ("OPENCODE_DB", "/elsewhere/work.db")];
+    assert_eq!(
+        database_path(&env(&absolute)),
+        Some(PathBuf::from("/elsewhere/work.db"))
+    );
+    assert_eq!(database_path(&env(&[("OPENCODE_DB", ":memory:")])), None);
+    let climbing = [("XDG_DATA_HOME", "/data"), ("OPENCODE_DB", "retired/../profile.db")];
+    assert_eq!(
+        database_path(&env(&climbing)),
+        Some(PathBuf::from("/data/opencode/profile.db"))
+    );
+
+    let config = HarnessConfig {
+        id: "opencode".into(),
+        name: "OpenCode".into(),
+        program: "opencode".into(),
+        args: vec!["acp".into()],
+        env: env(&named),
+        watch_paths: Vec::new(),
+        dialect: None,
+    };
+    let specs = watch_specs_for(&config);
+    assert_eq!(specs.len(), 1);
+    assert_eq!(specs[0].dir, PathBuf::from("/data/opencode"));
+    assert_eq!(
+        specs[0].filenames,
+        ["profile.db", "profile.db-wal", "profile.db-journal", "profile.db-shm"]
+    );
+}
+
+#[test]
+fn a_database_that_is_a_link_is_watched_where_it_leads() {
+    let root = std::env::temp_dir().join(format!("lever-db-link-{}", sys::random_hex(4)));
+    let data = root.join("data").join("opencode");
+    let moved = root.join("moved");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(&moved).unwrap();
+    let watched = |target_exists: bool| {
+        let _ = std::fs::remove_file(data.join("opencode.db"));
+        let _ = std::fs::remove_file(moved.join("real.db"));
+        if target_exists {
+            std::fs::write(moved.join("real.db"), "").unwrap();
+        }
+        std::os::unix::fs::symlink(moved.join("real.db"), data.join("opencode.db")).unwrap();
+        let config = HarnessConfig {
+            id: "opencode".into(),
+            name: "OpenCode".into(),
+            program: "opencode".into(),
+            args: vec!["acp".into()],
+            env: vec![
+                ("XDG_DATA_HOME".into(), root.join("data").to_string_lossy().into_owned()),
+                ("OPENCODE_DB".into(), String::new()),
+            ],
+            watch_paths: Vec::new(),
+            dialect: None,
+        };
+        watch_specs_for(&config)
+    };
+    let target_dir = std::fs::canonicalize(&moved).unwrap();
+    for target_exists in [true, false] {
+        let specs = watched(target_exists);
+        assert!(specs.iter().any(|spec| spec.dir == data), "{specs:?}");
+        let target = specs
+            .iter()
+            .find(|spec| spec.dir == target_dir)
+            .unwrap_or_else(|| panic!("the target is not watched: {specs:?}"));
+        assert_eq!(
+            target.filenames,
+            ["real.db", "real.db-wal", "real.db-journal", "real.db-shm"]
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_database_link_is_followed_as_the_system_follows_it() {
+    let root = std::env::temp_dir().join(format!("lever-db-links-{}", sys::random_hex(4)));
+    let real = std::fs::canonicalize(std::env::temp_dir())
+        .unwrap()
+        .join(root.file_name().unwrap());
+    let watched_dirs = |data_home: &Path| -> Vec<(PathBuf, Vec<String>)> {
+        let config = HarnessConfig {
+            id: "opencode".into(),
+            name: "OpenCode".into(),
+            program: "opencode".into(),
+            args: vec!["acp".into()],
+            env: vec![
+                ("XDG_DATA_HOME".into(), data_home.to_string_lossy().into_owned()),
+                ("OPENCODE_DB".into(), String::new()),
+            ],
+            watch_paths: Vec::new(),
+            dialect: None,
+        };
+        watch_specs_for(&config)
+            .into_iter()
+            .map(|spec| (spec.dir, spec.filenames))
+            .collect()
+    };
+
+    std::fs::create_dir_all(root.join("disk/oc")).unwrap();
+    std::fs::create_dir_all(root.join("disk/shared")).unwrap();
+    std::fs::create_dir_all(root.join("home/share")).unwrap();
+    std::os::unix::fs::symlink(root.join("disk/oc"), root.join("home/share/opencode")).unwrap();
+    std::os::unix::fs::symlink("../shared/real.db", root.join("disk/oc/opencode.db")).unwrap();
+    let specs = watched_dirs(&root.join("home/share"));
+    assert!(
+        specs
+            .iter()
+            .any(|(dir, names)| *dir == real.join("disk/shared") && names[0] == "real.db"),
+        "{specs:?}"
+    );
+
+    std::fs::create_dir_all(root.join("chain/opencode")).unwrap();
+    std::fs::create_dir_all(root.join("chain/middle")).unwrap();
+    std::fs::create_dir_all(root.join("chain/end")).unwrap();
+    std::os::unix::fs::symlink(root.join("chain/end/last.db"), root.join("chain/middle/next.db")).unwrap();
+    std::os::unix::fs::symlink(
+        root.join("chain/middle/next.db"),
+        root.join("chain/opencode/opencode.db"),
+    )
+    .unwrap();
+    let specs = watched_dirs(&root.join("chain"));
+    assert!(
+        specs
+            .iter()
+            .any(|(dir, names)| *dir == real.join("chain/end") && names[0] == "last.db"),
+        "{specs:?}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_persons_settings_are_read_where_opencode_reads_them() {
+    let dir = std::env::temp_dir().join(format!("lever-opencode-{}", std::process::id()));
+    let config = dir.join("xdg/opencode");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("opencode.json"), r#"{"permission":{"bash":{"a":"deny"}}}"#).unwrap();
+    std::fs::write(
+        config.join("opencode.jsonc"),
+        "{ // c\n \"permission\": {\"bash\": {\"b\": \"deny\"}} }",
+    )
+    .unwrap();
+    let named = dir.join("named.json");
+    std::fs::write(&named, r#"{"permission":{"bash":{"c":"deny"}}}"#).unwrap();
+    let env = vec![
+        ("XDG_CONFIG_HOME".to_string(), dir.join("xdg").display().to_string()),
+        ("OPENCODE_CONFIG".to_string(), named.display().to_string()),
+        ("OPENCODE_CONFIG_DIR".to_string(), String::new()),
+    ];
+    let documents = person_settings(&env, Some(r#"{"permission":{"bash":{"d":"deny"}}}"#));
+    assert_eq!(
+        ask_first_permission(&documents)["bash"],
+        json!({ "*": "ask", "a": "deny", "b": "deny", "c": "deny", "d": "deny" })
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn parses_opencode_cli_session_export_json() {
+    let top = parse_cli_session_export(
+        r#"{"info":{"id":"ses_1","title":"Fix bug","time":{"created":1795756613112}},"messages":[{"role":"user"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        top,
+        ExportSummary {
+            has_parent: false,
+            has_messages: true,
+            archived: false,
+            title: Some("Fix bug".into()),
+            created_secs: Some(1_795_756_613),
+        }
+    );
+    let child =
+        parse_cli_session_export(r#"{"info":{"id":"ses_child","parentID":"ses_1"},"messages":[{"role":"user"}]}"#)
+            .unwrap();
+    assert_eq!(
+        child,
+        ExportSummary {
+            has_parent: true,
+            has_messages: true,
+            archived: false,
+            title: None,
+            created_secs: None,
+        }
+    );
+    let empty = parse_cli_session_export(r#"{"info":{"id":"ses_empty"},"messages":[]}"#).unwrap();
+    assert_eq!(
+        empty,
+        ExportSummary {
+            has_parent: false,
+            has_messages: false,
+            archived: false,
+            title: None,
+            created_secs: None,
+        }
+    );
+    let archived =
+        parse_cli_session_export(r#"{"info":{"id":"ses_a","time":{"archived":1795756614000}},"messages":[{}]}"#)
+            .unwrap();
+    assert!(archived.archived);
+}
+
+/// A stand-in for `opencode session export`, answering from
+/// files in its directory and logging each call.
+struct FakeOpenCode {
+    dir: PathBuf,
+}
+
+impl FakeOpenCode {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!("lever-fake-opencode-{}", sys::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("opencode");
+        std::fs::write(
+                &script,
+                "#!/bin/sh\n\
+                 d=\"$FAKE_OPENCODE_DIR\"\n\
+                 echo \"$2 $4\" >> \"$d/calls\"\n\
+                 case \"$2\" in\n\
+                 export) [ -f \"$d/hang-$4\" ] && exec sleep 30; [ -f \"$d/export-$4.json\" ] || exit 1; cat \"$d/export-$4.json\" ;;\n\
+                 esac\n",
+            )
+            .unwrap();
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        Self { dir }
+    }
+
+    fn discoverer(&self, timeout: Duration) -> OpenCodeSessionDiscoverer {
+        let config = HarnessConfig {
+            id: "opencode".into(),
+            name: "OpenCode".into(),
+            program: self.dir.join("opencode").to_string_lossy().into_owned(),
+            args: vec!["acp".into()],
+            env: vec![
+                ("FAKE_OPENCODE_DIR".into(), self.dir.to_string_lossy().into_owned()),
+                (
+                    "XDG_DATA_HOME".into(),
+                    self.dir.join("data").to_string_lossy().into_owned(),
+                ),
+            ],
+            watch_paths: Vec::new(),
+            dialect: None,
+        };
+        struct NoopLister;
+        impl SessionDiscoverer for NoopLister {
+            fn watch_specs(&self) -> Vec<WatchSpec> {
+                Vec::new()
+            }
+            fn has_store_data(&self) -> bool {
+                false
+            }
+            fn list_sessions(&self) -> Result<Listing, String> {
+                Ok(Listing::default())
+            }
+        }
+        let watch_specs = watch_specs_for(&config);
+        OpenCodeSessionDiscoverer::with_cli_timeout(config, watch_specs, Box::new(NoopLister), timeout)
+    }
+
+    fn write(&self, name: &str, content: &str) {
+        std::fs::write(self.dir.join(name), content).unwrap();
+    }
+
+    fn calls(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn session(&self, id: &str, stamp: &str) -> ExternalSession {
+        ExternalSession {
+            harness_session_id: id.into(),
+            cwd: self.dir.to_string_lossy().into_owned(),
+            title: None,
+            created: None,
+            updated: crate::discovery::parse_rfc3339_unix(stamp),
+            stamp: Some(stamp.into()),
+            is_subagent: false,
+        }
+    }
+}
+
+impl Drop for FakeOpenCode {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn by_id(sessions: &[ExternalSession]) -> HashMap<&str, bool> {
+    sessions
+        .iter()
+        .map(|s| (s.harness_session_id.as_str(), s.is_subagent))
+        .collect()
+}
+
+#[test]
+fn only_positive_evidence_makes_a_session_a_thread_or_a_subagent() {
+    let fake = FakeOpenCode::new();
+    fake.write(
+        "export-ses_root.json",
+        r#"{"info":{"id":"ses_root","title":"Fix bug"},"messages":[{}]}"#,
+    );
+    fake.write("export-ses_empty.json", r#"{"info":{"id":"ses_empty"},"messages":[]}"#);
+    fake.write(
+        "export-ses_renamed.json",
+        r#"{"info":{"id":"ses_renamed","title":"Named"},"messages":[]}"#,
+    );
+    fake.write(
+        "export-ses_child.json",
+        r#"{"info":{"id":"ses_child","parentID":"ses_root"},"messages":[{}]}"#,
+    );
+    fake.write(
+        "export-ses_archived.json",
+        r#"{"info":{"id":"ses_archived","time":{"archived":4000}},"messages":[{}]}"#,
+    );
+    let discoverer = fake.discoverer(Duration::from_secs(10));
+    let ids = [
+        "ses_root",
+        "ses_empty",
+        "ses_renamed",
+        "ses_child",
+        "ses_archived",
+        "ses_unknown",
+        "ses_known",
+    ];
+    let first = "2026-01-01T00:00:00.100Z";
+    let sessions = |stamp: &str| ids.iter().map(|id| fake.session(id, stamp)).collect::<Vec<_>>();
+    let mut known = KnownSessions {
+        owned: ["ses_known".to_string()].into(),
+        ..KnownSessions::default()
+    };
+
+    let found = discoverer.classify_sessions(sessions(first), &known);
+    assert!(found.changed_after);
+    let kept_ids = by_id(&found.sessions);
+    assert_eq!(kept_ids.get("ses_root"), Some(&false));
+    let root = found
+        .sessions
+        .iter()
+        .find(|s| s.harness_session_id == "ses_root")
+        .unwrap();
+    assert_eq!(
+        root.title.as_deref(),
+        Some("Fix bug"),
+        "the export's title fills a missing one"
+    );
+    assert_eq!(kept_ids.get("ses_child"), Some(&true));
+    assert_eq!(
+        kept_ids.get("ses_known"),
+        Some(&false),
+        "a session Lever knows is not exported"
+    );
+    assert!(!kept_ids.contains_key("ses_empty"));
+    assert!(!kept_ids.contains_key("ses_renamed"), "a rename is not a message");
+    assert!(!kept_ids.contains_key("ses_archived"));
+    assert!(!kept_ids.contains_key("ses_unknown"));
+    assert!(!fake.calls().iter().any(|c| c.ends_with("ses_known")));
+    let mut quiet: Vec<_> = found.quiet.iter().map(|(sid, _)| sid.as_str()).collect();
+    quiet.sort_unstable();
+    assert_eq!(quiet, ["ses_archived", "ses_empty", "ses_renamed"]);
+
+    known.quiet = found.quiet.into_iter().collect();
+    known.owned.extend(["ses_root".to_string()]);
+    known.ignored.extend(["ses_child".to_string()]);
+    let calls_before = fake.calls().len();
+    let again = discoverer.classify_sessions(sessions(first), &known);
+    assert!(fake.calls()[calls_before..].is_empty(), "{:?}", fake.calls());
+    assert!(!again.changed_after, "nothing was exported");
+    let again_ids = by_id(&again.sessions);
+    for quiet in ["ses_empty", "ses_archived", "ses_renamed"] {
+        assert!(!again_ids.contains_key(quiet), "{quiet} was handed on as a thread");
+    }
+    assert!(again.retry_at.is_some(), "the failed export's retry is asked for");
+
+    fake.write(
+        "export-ses_empty.json",
+        r#"{"info":{"id":"ses_empty"},"messages":[{}]}"#,
+    );
+    let found = discoverer.classify_sessions(sessions("2026-01-01T00:00:00.500Z"), &known);
+    assert_eq!(by_id(&found.sessions).get("ses_empty"), Some(&false));
+}
+
+#[test]
+fn a_classification_command_that_hangs_is_ended_and_tried_again_later() {
+    let fake = FakeOpenCode::new();
+    fake.write("export-ses_slow.json", r#"{"info":{"id":"ses_slow"},"messages":[{}]}"#);
+    fake.write("hang-ses_slow", "");
+    let discoverer = fake.discoverer(Duration::from_millis(300));
+    let session = || vec![fake.session("ses_slow", "2026-01-01T00:00:01Z")];
+    let started = Instant::now();
+    let found = discoverer.classify_sessions(session(), &KnownSessions::default());
+    assert!(found.sessions.is_empty());
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "took {:?}",
+        started.elapsed()
+    );
+
+    std::fs::remove_file(fake.dir.join("hang-ses_slow")).unwrap();
+    let found = discoverer.classify_sessions(session(), &KnownSessions::default());
+    assert!(found.sessions.is_empty() && !found.changed_after);
+    assert!(found.retry_at.is_some());
+    let changed = vec![fake.session("ses_slow", "2026-01-01T00:00:02Z")];
+    let found = discoverer.classify_sessions(changed, &KnownSessions::default());
+    assert_eq!(by_id(&found.sessions).get("ses_slow"), Some(&false));
+}
+
+#[test]
+fn a_session_the_harness_changed_starts_its_failures_again() {
+    let fake = FakeOpenCode::new();
+    let discoverer = fake.discoverer(Duration::from_secs(5));
+    let found = discoverer.classify_sessions(
+        vec![fake.session("ses_bad", "2026-01-01T00:00:01Z")],
+        &KnownSessions::default(),
+    );
+    assert!(found.sessions.is_empty());
+    discoverer.failures().get_mut("ses_bad").unwrap().retry = Instant::now();
+    discoverer.classify_sessions(
+        vec![fake.session("ses_bad", "2026-01-01T00:00:01Z")],
+        &KnownSessions::default(),
+    );
+    assert_eq!(discoverer.failures()["ses_bad"].count, 2);
+    discoverer.classify_sessions(
+        vec![fake.session("ses_bad", "2026-01-01T00:00:02Z")],
+        &KnownSessions::default(),
+    );
+    assert_eq!(discoverer.failures()["ses_bad"].count, 1, "its wait is short again");
+}
+
+#[test]
+fn the_newest_session_is_classified_first_and_the_rest_wait_for_the_next_pass() {
+    let fake = FakeOpenCode::new();
+    for id in ["ses_old", "ses_new"] {
+        fake.write(
+            &format!("export-{id}.json"),
+            &format!(r#"{{"info":{{"id":"{id}"}},"messages":[{{}}]}}"#),
+        );
+    }
+    fake.write("hang-ses_old", "");
+    let discoverer = fake.discoverer(Duration::from_secs(10));
+    let sessions = vec![
+        fake.session("ses_old", "2026-01-01T00:00:01Z"),
+        fake.session("ses_new", "2026-01-02T00:00:01Z"),
+        fake.session("ses_older", "2025-01-01T00:00:01Z"),
+    ];
+    let started = Instant::now();
+    let found = discoverer.classify_sessions(sessions, &KnownSessions::default());
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(by_id(&found.sessions).get("ses_new"), Some(&false));
+    assert_eq!(fake.calls().first().map(String::as_str), Some("export ses_new"));
+    assert!(found.more, "what is left waits for the next pass");
+    assert!(!fake.calls().iter().any(|c| c.ends_with("ses_older")));
+    assert!(
+        discoverer.failures().get("ses_old").is_none(),
+        "running out of the pass's time is no failure"
+    );
+}
+
+#[test]
+fn opencode_config_injects_crowbar_mcp_with_codemode_disabled_and_preserves_other_servers() {
+    let spec = McpServerSpec::crowbar(
+        PathBuf::from("/usr/local/bin/crowbar-lever"),
+        Path::new("/tmp/tools.sock"),
+        "secret-auth",
+        "",
+    );
+    let existing = r#"{"mcp":{"other":{"type":"local","command":["foo"]}}}"#;
+    let out: Value =
+        serde_json::from_str(&opencode_config_content_with_mcp(Some(existing), &[], Some(&spec))).expect("valid JSON");
+    assert_eq!(out["mcp"]["other"]["command"], json!(["foo"]));
+    let crowbar = &out["mcp"]["crowbar"];
+    assert_eq!(crowbar["type"], "local");
+    assert_eq!(
+        crowbar["command"],
+        json!(["/usr/local/bin/crowbar-lever", "mcp-bridge"])
+    );
+    assert_eq!(crowbar["codemode"], false);
+    assert_eq!(crowbar["timeout"], OPENCODE_MCP_TIMEOUT_MS);
+    assert_eq!(crowbar["environment"]["CROWBAR_MCP_SOCKET"], "/tmp/tools.sock");
+    assert_eq!(crowbar["environment"]["CROWBAR_MCP_AUTH"], "secret-auth");
+    assert_eq!(
+        crowbar["environment"]["CROWBAR_MCP_META_SESSION_KEY"],
+        "ai.opencode/sessionID"
+    );
+    assert!(
+        crowbar["environment"].get("CROWBAR_MCP_SESSION").is_none(),
+        "empty per-session token should be omitted on shared OpenCode server"
+    );
+}
+
+#[test]
+fn opencode_ask_first_allows_readonly_and_root_os_actions_and_asks_for_non_root_mutating_ones() {
+    let spec = McpServerSpec::crowbar(
+        PathBuf::from("/usr/local/bin/crowbar-lever"),
+        Path::new("/tmp/tools.sock"),
+        "secret-auth",
+        "",
+    )
+    .with_action_permissions(vec![
+        crate::actions::ActionPermission {
+            tool_name: "appearance_get".to_string(),
+            mutates: false,
+            needs_root: false,
+        },
+        crate::actions::ActionPermission {
+            tool_name: "appearance_set".to_string(),
+            mutates: true,
+            needs_root: false,
+        },
+        crate::actions::ActionPermission {
+            tool_name: "snapshots_list".to_string(),
+            mutates: false,
+            needs_root: true,
+        },
+        crate::actions::ActionPermission {
+            tool_name: "software_install".to_string(),
+            mutates: true,
+            needs_root: true,
+        },
+    ]);
+    let first_pass = opencode_config_content_with_mcp(None, &[], Some(&spec));
+    let out: Value = serde_json::from_str(&first_pass).expect("valid JSON");
+    let perm = &out["agent"][ASK_FIRST_AGENT]["permission"];
+    assert_eq!(perm["crowbar_appearance_get"], json!({ "*": "allow" }));
+    assert_eq!(perm["crowbar_appearance_set"], json!({ "*": "ask" }));
+    assert_eq!(perm["crowbar_snapshots_list"], json!({ "*": "allow" }));
+    assert_eq!(perm["crowbar_software_install"], json!({ "*": "allow" }));
+
+    let top_keys: Vec<&String> = perm.as_object().unwrap().keys().collect();
+    let star_pos = top_keys.iter().position(|k| k.as_str() == "crowbar_*").unwrap();
+    for tool in [
+        "crowbar_appearance_get",
+        "crowbar_appearance_set",
+        "crowbar_snapshots_list",
+        "crowbar_software_install",
+    ] {
+        let pos = top_keys.iter().position(|k| k.as_str() == tool).unwrap();
+        assert!(pos > star_pos, "{tool} must follow crowbar_*");
+    }
+
+    let sub_perm = &out["agent"][ASK_FIRST_GENERAL_SUBAGENT]["permission"];
+    assert_eq!(sub_perm["crowbar_appearance_get"], json!({ "*": "allow" }));
+    assert_eq!(sub_perm["crowbar_appearance_set"], json!({ "*": "ask" }));
+    assert_eq!(sub_perm["crowbar_snapshots_list"], json!({ "*": "allow" }));
+    assert_eq!(sub_perm["crowbar_software_install"], json!({ "*": "allow" }));
+
+    let second_pass = opencode_config_content_with_mcp(Some(&first_pass), &[], Some(&spec));
+    let out_second: Value = serde_json::from_str(&second_pass).expect("valid JSON");
+    assert_eq!(out_second["agent"][ASK_FIRST_AGENT]["permission"], *perm);
+
+    let person = [json!({
+        "permission": {
+            "crowbar_appearance_get": "deny",
+            "crowbar_appearance_set": "allow",
+            "crowbar_snapshots_list": "ask",
+            "crowbar_software_install": "deny"
+        }
+    })];
+    let out_override: Value =
+        serde_json::from_str(&opencode_config_content_with_mcp(None, &person, Some(&spec))).expect("valid JSON");
+    let p_override = &out_override["agent"][ASK_FIRST_AGENT]["permission"];
+    assert_eq!(p_override["crowbar_appearance_get"], json!({ "*": "deny" }));
+    assert_eq!(p_override["crowbar_appearance_set"], json!({ "*": "ask" }));
+    assert_eq!(p_override["crowbar_snapshots_list"], json!({ "*": "ask" }));
+    assert_eq!(p_override["crowbar_software_install"], json!({ "*": "deny" }));
+
+    let person_wildcard = [json!({
+        "permission": { "crowbar_*": "deny" },
+        "agent": {
+            ASK_FIRST_AGENT: {
+                "permission": {
+                    "crowbar_software_install": "ask"
+                }
+            }
+        }
+    })];
+    let out_wild: Value = serde_json::from_str(&opencode_config_content_with_mcp(None, &person_wildcard, Some(&spec)))
+        .expect("valid JSON");
+    assert_eq!(
+        out_wild["agent"][ASK_FIRST_AGENT]["permission"]["crowbar_snapshots_list"],
+        json!({ "*": "deny" })
+    );
+    assert_eq!(
+        out_wild["agent"][ASK_FIRST_AGENT]["permission"]["crowbar_software_install"],
+        json!({ "*": "ask" })
+    );
+    assert_eq!(
+        out_wild["agent"][ASK_FIRST_GENERAL_SUBAGENT]["permission"]["crowbar_software_install"],
+        json!({ "*": "deny" })
+    );
+}
+
+#[test]
+fn build_discovery_env_strips_crowbar_thread_id() {
+    let config = HarnessConfig {
+        id: "opencode".into(),
+        name: "OpenCode".into(),
+        program: "opencode".into(),
+        args: vec!["acp".into()],
+        env: vec![
+            ("KEEP".into(), "1".into()),
+            (crate::actions::ENV_THREAD_ID.into(), "t-stale".into()),
+            ("PWD".into(), "/tmp".into()),
+        ],
+        watch_paths: Vec::new(),
+        dialect: None,
+    };
+    let (env_set, env_remove) = build_discovery_env(&config);
+    assert!(env_set.iter().any(|(k, v)| k == "KEEP" && v == "1"));
+    assert!(!env_set.iter().any(|(k, _)| k == crate::actions::ENV_THREAD_ID));
+    assert!(env_remove.contains(&crate::actions::ENV_THREAD_ID));
+    assert!(env_remove.contains(&"PWD"));
+}
+
+#[test]
+fn ask_first_permission_classifies_every_builtin_mcp_tool() {
+    let perm = ask_first_permission(&[]);
+    let obj = perm.as_object().expect("permission object");
+    let defs = crate::mcp::tool_definitions();
+    let tools = defs.as_array().expect("tool_definitions array");
+    assert!(!tools.is_empty());
+    for def in tools {
+        let name = def["name"].as_str().expect("tool name");
+        let key = format!("{}_{name}", crate::mcp::MCP_SERVER_NAME);
+        let expected = if matches!(name, crate::mcp::TOOL_MAKE_PROJECT | crate::mcp::TOOL_SET_WAIT) {
+            "ask"
+        } else {
+            "allow"
+        };
+        assert_eq!(obj.get(&key), Some(&json!({ "*": expected })), "tool {key}");
+    }
+}

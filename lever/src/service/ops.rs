@@ -21,6 +21,13 @@ use crowbar_ipc::protocol::SendShare;
 use serde_json::{Value, json};
 use std::path::Path;
 
+#[derive(Clone, Copy)]
+pub(super) struct SendOrigin {
+    pub(super) peer_id: u64,
+    pub(super) is_person: bool,
+    pub(super) from_queue: bool,
+}
+
 /// Computed ambient desktop context for one surface turn or steer.
 #[derive(Default)]
 pub(super) struct AmbientContext {
@@ -467,18 +474,20 @@ impl Service {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn resolve_send_target(
         &mut self,
-        peer_id: u64,
-        is_person: bool,
+        origin: SendOrigin,
         value: &Value,
         parsed: &ParsedSend<'_>,
-        from_queue: bool,
         queued_share: Option<AttachedSharePayload>,
         pre_thread_id: Option<String>,
         log: &mut Log,
     ) -> Result<SendTarget, RequestOutcome> {
+        let SendOrigin {
+            peer_id,
+            is_person,
+            from_queue,
+        } = origin;
         let woken = parsed
             .requested_thread
             .and_then(|tid| self.turns.harness_turn_to_take_over(tid));
@@ -603,13 +612,15 @@ impl Service {
             return Err(self.queue_message(
                 peer_id,
                 is_person,
-                value,
-                tid,
-                &meta,
-                parsed.text,
-                &parsed.shares,
-                queued_share,
-                wanted,
+                super::queue::PendingTurnInput {
+                    value,
+                    thread_id: tid,
+                    meta: &meta,
+                    text: parsed.text,
+                    shares: &parsed.shares,
+                    pre_attached: queued_share,
+                    wanted,
+                },
                 log,
             ));
         }
@@ -620,15 +631,17 @@ impl Service {
                 return Err(self.steer_into_turn(
                     peer_id,
                     is_person,
-                    value,
-                    tid,
                     turn,
                     &session_id,
-                    &meta,
-                    parsed.text,
-                    &parsed.shares,
-                    queued_share,
-                    wanted,
+                    super::queue::PendingTurnInput {
+                        value,
+                        thread_id: tid,
+                        meta: &meta,
+                        text: parsed.text,
+                        shares: &parsed.shares,
+                        pre_attached: queued_share,
+                        wanted,
+                    },
                     log,
                 ));
             }
@@ -636,13 +649,15 @@ impl Service {
                 return Err(self.queue_message(
                     peer_id,
                     is_person,
-                    value,
-                    tid,
-                    &meta,
-                    parsed.text,
-                    &parsed.shares,
-                    queued_share,
-                    wanted,
+                    super::queue::PendingTurnInput {
+                        value,
+                        thread_id: tid,
+                        meta: &meta,
+                        text: parsed.text,
+                        shares: &parsed.shares,
+                        pre_attached: queued_share,
+                        wanted,
+                    },
                     log,
                 ));
             }
@@ -707,20 +722,32 @@ impl Service {
         queued_share: Option<AttachedSharePayload>,
         log: &mut Log,
     ) -> RequestOutcome {
-        self.send_message_with_shares_and_thread(peer_id, is_person, value, from_queue, queued_share, None, log)
+        self.send_message_with_shares_and_thread(
+            SendOrigin {
+                peer_id,
+                is_person,
+                from_queue,
+            },
+            value,
+            queued_share,
+            None,
+            log,
+        )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn send_message_with_shares_and_thread(
         &mut self,
-        peer_id: u64,
-        is_person: bool,
+        origin: SendOrigin,
         value: &Value,
-        from_queue: bool,
         queued_share: Option<AttachedSharePayload>,
         pre_thread_id: Option<String>,
         log: &mut Log,
     ) -> RequestOutcome {
+        let SendOrigin {
+            peer_id,
+            is_person,
+            from_queue,
+        } = origin;
         let parsed = match self.parse_send_request(value) {
             Ok(p) => p,
             Err(outcome) => return outcome,
@@ -737,16 +764,7 @@ impl Service {
             );
         }
 
-        let target = match self.resolve_send_target(
-            peer_id,
-            is_person,
-            value,
-            &parsed,
-            from_queue,
-            queued_share.clone(),
-            pre_thread_id,
-            log,
-        ) {
+        let target = match self.resolve_send_target(origin, value, &parsed, queued_share.clone(), pre_thread_id, log) {
             Ok(target) => target,
             Err(outcome) => return outcome,
         };
@@ -790,10 +808,12 @@ impl Service {
                     visual_shares,
                 }) => {
                     return self.start_send_visual_captures(
-                        peer_id,
-                        is_person,
+                        SendOrigin {
+                            peer_id,
+                            is_person,
+                            from_queue,
+                        },
                         value.clone(),
-                        from_queue,
                         target.thread_id,
                         pre_attached,
                         visual_shares,
@@ -986,7 +1006,7 @@ impl Service {
 
         if self
             .thread_harness(&target.thread_id)
-            .is_some_and(|h| h.is_initialized())
+            .is_some_and(crate::harness::Harness::is_initialized)
         {
             broadcasts.extend(self.dispatch_turn(&target.thread_id, log));
         }

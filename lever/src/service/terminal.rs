@@ -128,7 +128,9 @@ pub(super) fn is_foot_pipe_chord(spec: &str) -> bool {
     if parts.len() < 2 {
         return false;
     }
-    let main_key = parts.last().unwrap().to_ascii_lowercase();
+    let Some(main_key) = parts.last().map(|s| s.to_ascii_lowercase()) else {
+        return false;
+    };
     if !matches!(main_key.as_str(), "print" | "sys_req") {
         return false;
     }
@@ -194,7 +196,7 @@ pub(super) fn parse_read_terminal_args(arguments: &Value) -> Result<(String, Str
     if id.len() > 64 {
         return Err("read_terminal 'id' exceeds 64 bytes.".to_string());
     }
-    if !super::turns::is_valid_window_id(&id) {
+    if !super::coords::is_valid_window_id(&id) {
         return Err(format!(
             "{id:?} is not a window ID (window IDs look like \"0x5\" from desktop_context). Call desktop_context to find a foot window ID first."
         ));
@@ -255,8 +257,8 @@ impl Service {
             crate::agent_ops::send_input_op_on_socket(path, &op, timeout)
         }) {
             Ok(_) => Ok(()),
-            Err(FulcrumError::NotShared) if alias.is_some() => self
-                .with_thread_wayland_socket(thread_id, alias.as_deref().unwrap(), |path| {
+            Err(FulcrumError::NotShared) if let Some(alias_key) = alias.as_deref() => self
+                .with_thread_wayland_socket(thread_id, alias_key, |path| {
                     crate::agent_ops::send_input_op_on_socket(path, &op, timeout)
                 })
                 .map(|_| ()),
@@ -276,8 +278,8 @@ impl Service {
             crate::agent_ops::send_input_op_on_socket(path, &op, timeout)
         }) {
             Ok(_) => Ok(()),
-            Err(FulcrumError::NotShared) if alias.is_some() => self
-                .with_thread_wayland_socket(thread_id, alias.as_deref().unwrap(), |path| {
+            Err(FulcrumError::NotShared) if let Some(alias_key) = alias.as_deref() => self
+                .with_thread_wayland_socket(thread_id, alias_key, |path| {
                     crate::agent_ops::send_input_op_on_socket(path, &op, timeout)
                 })
                 .map(|_| ()),
@@ -434,7 +436,9 @@ impl Service {
         let win = match self.resolve_foot_window(window_id) {
             Ok(win) => win,
             Err(msg) => {
-                let waiting = self.turns.waiting_shares.remove(request_id).unwrap();
+                let Some(waiting) = self.turns.waiting_shares.remove(request_id) else {
+                    return error_outcome_for_request("no-request", "That share request no longer waits.", request_id);
+                };
                 let turn = waiting.turn;
                 self.pending_peer_replies.push(PeerReply {
                     peer_id: waiting.peer_id,
@@ -460,7 +464,13 @@ impl Service {
             // Verify Fulcrum's grant before answering the share card so unverified answer-share cannot bypass Fulcrum.
             match self.verify_foot_use_share(thread_id, window_id) {
                 Ok(()) => {
-                    let waiting = self.turns.waiting_shares.remove(request_id).unwrap();
+                    let Some(waiting) = self.turns.waiting_shares.remove(request_id) else {
+                        return error_outcome_for_request(
+                            "no-request",
+                            "That share request no longer waits.",
+                            request_id,
+                        );
+                    };
                     let turn = waiting.turn;
                     if self.terminal_reads.queued.len() >= MAX_QUEUED_TERMINAL_READS {
                         self.pending_peer_replies.push(PeerReply {
@@ -503,7 +513,13 @@ impl Service {
                     );
                 }
                 Err(err) => {
-                    let waiting = self.turns.waiting_shares.remove(request_id).unwrap();
+                    let Some(waiting) = self.turns.waiting_shares.remove(request_id) else {
+                        return error_outcome_for_request(
+                            "no-request",
+                            "That share request no longer waits.",
+                            request_id,
+                        );
+                    };
                     let turn = waiting.turn;
                     let msg = format_input_refusal(&err, "use_window", true);
                     self.pending_peer_replies.push(PeerReply {
@@ -529,7 +545,9 @@ impl Service {
 
         match self.press_foot_pipe_chord(thread_id, window_id, scope) {
             Ok(()) => {
-                let waiting = self.turns.waiting_shares.remove(request_id).unwrap();
+                let Some(waiting) = self.turns.waiting_shares.remove(request_id) else {
+                    return error_outcome_for_request("no-request", "That share request no longer waits.", request_id);
+                };
                 let turn = waiting.turn;
                 let deadline = self.terminal_reads.timeout;
                 self.terminal_reads.active = Some(ActiveTerminalRead {
@@ -566,7 +584,9 @@ impl Service {
                 request_id,
             ),
             Err(err) => {
-                let waiting = self.turns.waiting_shares.remove(request_id).unwrap();
+                let Some(waiting) = self.turns.waiting_shares.remove(request_id) else {
+                    return error_outcome_for_request("no-request", "That share request no longer waits.", request_id);
+                };
                 let turn = waiting.turn;
                 let msg = format_input_refusal(&err, "use_window", true);
                 self.pending_peer_replies.push(PeerReply {
@@ -636,7 +656,13 @@ impl Service {
             };
         }
 
-        let active = self.terminal_reads.active.take().unwrap();
+        let Some(active) = self.terminal_reads.active.take() else {
+            return RequestOutcome {
+                reply: Some(json!({ "reply": "ok", "accepted": false })),
+                subscribe: None,
+                broadcasts: Vec::new(),
+            };
+        };
         if active.abandoned {
             let broadcasts = self.advance_terminal_read_queue();
             return RequestOutcome {
@@ -691,7 +717,9 @@ impl Service {
         if !self.terminal_reads.active_is_overdue() {
             return Vec::new();
         }
-        let mut active = self.terminal_reads.active.take().unwrap();
+        let Some(mut active) = self.terminal_reads.active.take() else {
+            return Vec::new();
+        };
         if !active.abandoned {
             let msg = timeout_error(&active.req.window_id, &active.req.scope);
             self.turns.heard_from(&active.req.thread_id);
