@@ -117,7 +117,10 @@ const SETTINGS_FILE_OWNERS: &[(&str, &str)] = &[
 /// Words that carry a meaning between programs, each with the one crate
 /// that writes and reads them. Text that holds such words anywhere else,
 /// outside tests, is a second definition of what they mean.
-const PHRASE_OWNERS: &[(&str, &str)] = &[("at Fulcrum's ask", "libs/crowbar-ipc")];
+const PHRASE_OWNERS: &[(&str, &str)] = &[
+    ("at Fulcrum's ask", "libs/crowbar-ipc"),
+    ("mcp__crowbar__", "libs/crowbar-protocol"),
+];
 
 /// Strings outside an owner's crate that still spell a name of
 /// [`SETTINGS_FILE_OWNERS`] or words of [`PHRASE_OWNERS`], each as its file
