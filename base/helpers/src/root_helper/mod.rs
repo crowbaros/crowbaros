@@ -49,8 +49,8 @@ use crowbar_ipc::cgroup::{
 };
 use crowbar_ipc::peer::peer_cred;
 use crowbar_ipc::root_helper::{
-    CallerIdentity, DEFAULT_SOCKET_PATH, MAX_BATCH_ACTS, OutputStream, RootErrorCode, SERVICE_DIR,
-    is_valid_service_name, resolve_fulcrum_ask_socket_path,
+    CallerIdentity, DEFAULT_FULCRUM_ASK_SOCKET, DEFAULT_SOCKET_PATH, MAX_BATCH_ACTS, OutputStream, RootErrorCode,
+    SERVICE_DIR, is_valid_service_name,
 };
 use fulcrum::{AskOutcome, ask_fulcrum_on_socket};
 use serde_json::{Value, json};
@@ -86,7 +86,7 @@ impl Default for Config {
             person_uid: crate::PERSON_UID,
             cgroup_dir: PathBuf::from(DEFAULT_LEVER_CGROUP_DIR),
             lever_subtree: DEFAULT_LEVER_CGROUP_PATH.to_string(),
-            fulcrum_socket: resolve_fulcrum_ask_socket_path(),
+            fulcrum_socket: PathBuf::from(DEFAULT_FULCRUM_ASK_SOCKET),
         }
     }
 }

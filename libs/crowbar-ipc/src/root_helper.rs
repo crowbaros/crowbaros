@@ -33,9 +33,6 @@ pub const ENV_SOCKET_PATH: &str = "CROWBAR_ROOT_HELPER_SOCKET";
 /// Default Unix socket path where Fulcrum listens for root helper asks (ADR 0054).
 pub const DEFAULT_FULCRUM_ASK_SOCKET: &str = "/run/crowbar-trusted/root-helper/compositor";
 
-/// Optional environment variable overriding [`DEFAULT_FULCRUM_ASK_SOCKET`] (for tests).
-pub const ENV_FULCRUM_ASK_SOCKET: &str = "CROWBAR_FULCRUM_ASK_SOCKET";
-
 /// Wire protocol version spoken on the root helper's socket.
 pub const PROTOCOL_VERSION: u32 = frames::VERSION_1;
 
@@ -66,18 +63,6 @@ pub fn resolve_socket_path() -> PathBuf {
         return PathBuf::from(path);
     }
     PathBuf::from(DEFAULT_SOCKET_PATH)
-}
-
-/// Resolves Fulcrum's root-helper ask socket path from
-/// [`ENV_FULCRUM_ASK_SOCKET`] (when set and non-empty) or
-/// [`DEFAULT_FULCRUM_ASK_SOCKET`].
-pub fn resolve_fulcrum_ask_socket_path() -> PathBuf {
-    if let Some(path) = std::env::var_os(ENV_FULCRUM_ASK_SOCKET)
-        && !path.is_empty()
-    {
-        return PathBuf::from(path);
-    }
-    PathBuf::from(DEFAULT_FULCRUM_ASK_SOCKET)
 }
 
 /// Validates a Void XBPS package name or `<name>-<version>` operand so option

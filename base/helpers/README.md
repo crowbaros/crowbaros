@@ -109,8 +109,8 @@ are settled here:
      helper builds the exact canonical act string (the exact argv it will
      run, with no shell, or for a snapshot change its label and what it
      does), connects to Fulcrum's root-only ask socket
-     (`/run/crowbar-trusted/root-helper/compositor`, or
-     `CROWBAR_FULCRUM_ASK_SOCKET` in tests), sends `ask` with `"caller":"person"`
+     (`/run/crowbar-trusted/root-helper/compositor`, or the path
+     `--fulcrum-socket` names), sends `ask` with `"caller":"person"`
      or `"caller":"thread","thread":"<thread_id>"`, and cancels the ask if
      the caller disconnects while waiting. The helper runs the act only if
      Fulcrum answers `yes` with the exact same `id` and `act` bytes; a `no`, a
