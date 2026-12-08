@@ -3,9 +3,9 @@
 //! every selection is made against the same pixels and excludes its controls.
 use std::{process::Command, sync::Arc, time::Duration};
 
+use crate::capture::{FrozenOutput, Selection};
 use crate::ui::{ActivePopover, Close, Model, Open, clear_active_popover_if, close_active_popover, layer, with_margin};
 use anyhow::{Context as _, Result, ensure};
-use crowbaros_shell::capture::{FrozenOutput, Selection};
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use serde::Deserialize;
 

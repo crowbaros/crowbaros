@@ -5,7 +5,7 @@ use image::{ExtendedColorType, GenericImageView, ImageEncoder, ImageResult, Rgba
 
 /// Positions are in logical pixels relative to this output's top-left corner.
 #[derive(Clone, Copy, Debug)]
-pub enum Selection {
+pub(crate) enum Selection {
     Region {
         start: (f64, f64),
         end: (f64, f64),
@@ -18,21 +18,21 @@ pub enum Selection {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PixelRect {
-    pub x: u32,
-    pub y: u32,
-    pub width: u32,
-    pub height: u32,
+pub(crate) struct PixelRect {
+    pub(crate) x: u32,
+    pub(crate) y: u32,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
 }
 
 /// A single capture in display orientation, taken before opening the overlay.
-pub struct FrozenOutput {
+pub(crate) struct FrozenOutput {
     frame: RgbaImage,
     logical_size: (f64, f64),
 }
 
 impl FrozenOutput {
-    pub fn new(frame: RgbaImage, logical_size: (f64, f64)) -> Option<Self> {
+    pub(crate) fn new(frame: RgbaImage, logical_size: (f64, f64)) -> Option<Self> {
         let (w, h) = logical_size;
         (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 && frame.width() > 0 && frame.height() > 0)
             .then_some(Self { frame, logical_size })
@@ -40,7 +40,7 @@ impl FrozenOutput {
 
     /// Shared by the live dimension label and final crop. Include partially
     /// selected edge pixels, but a click alone selects no region.
-    pub fn pixel_rect(&self, selection: Selection) -> Option<PixelRect> {
+    pub(crate) fn pixel_rect(&self, selection: Selection) -> Option<PixelRect> {
         let (w, h) = self.frame.dimensions();
         let (start, end) = match selection {
             Selection::Region { start, end } => (start, end),
@@ -60,7 +60,7 @@ impl FrozenOutput {
     }
 
     /// Encode once so the clipboard and saved file can use identical bytes.
-    pub fn png(&self, selection: Selection) -> ImageResult<Option<Vec<u8>>> {
+    pub(crate) fn png(&self, selection: Selection) -> ImageResult<Option<Vec<u8>>> {
         let Some(rect) = self.pixel_rect(selection) else {
             return Ok(None);
         };

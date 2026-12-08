@@ -6,6 +6,7 @@ mod agent;
 mod agent_workspaces;
 mod appearance;
 mod calendar;
+mod capture;
 mod catalog;
 mod chrome;
 mod clipboard_picker;
